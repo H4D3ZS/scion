@@ -1,6 +1,6 @@
 use scion_core::{
-    Align, Dimension, Frame, Insets, KeyboardBehavior, MutationOp, NodeId, Runtime, ScrollAxis,
-    Size, SizeClass, Viewport,
+    Align, ContentMode, Dimension, Frame, ImageSource, Insets, KeyboardBehavior, MutationOp,
+    NodeId, Runtime, ScrollAxis, Size, SizeClass, TransitionSpec, Viewport,
 };
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 
@@ -610,4 +610,44 @@ fn landscape_side_notch_insets_and_hstack_min_width_zero_prevent_overflow() {
         tf.height > 20.0,
         "text should wrap onto multiple lines inside constrained HStack: {tf:?}"
     );
+}
+
+#[test]
+fn image_aspect_ratio_and_transition_spec_propagate_on_set_frame() {
+    let vp = Viewport {
+        width: 375.0,
+        height: 812.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+    let mut rt = Runtime::with_viewport(vp);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+    let spring = TransitionSpec::spring(300, 0.8, 0.35);
+
+    let mut img_id = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            img_id = cx
+                .image(ImageSource::Asset("hero.png".into()))
+                .content_mode(ContentMode::Cover)
+                .width(Dimension::Px(200.0))
+                .aspect_ratio(16.0 / 9.0)
+                .transition(spring)
+                .id();
+        });
+    });
+
+    let _ = rt.flush_mutations();
+    let ops = engine.compute(&mut rt, &mut measurer);
+    let frame = engine.frame(img_id).expect("image frame");
+    assert_eq!(frame.width, 200.0);
+    assert!((frame.height - 112.5).abs() <= 0.5, "got {frame:?}");
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        MutationOp::SetFrame { id, transition, .. } if *id == img_id && *transition == Some(spring)
+    )));
 }

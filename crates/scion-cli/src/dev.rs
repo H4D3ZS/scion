@@ -8,6 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Serialize;
 
 use crate::paths::{cached_ios_shell_app, find_android_sdk, latest_subdir, shared_target_dir};
+use crate::plugin::{discover_plugins, merge_ios_plist};
+use crate::ship::append_android_16kb_rustflags;
 
 /// Summary returned by [`run_gc`].
 #[derive(Clone, Debug, Serialize)]
@@ -228,7 +230,9 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
                         "<string>com.scion.app</string>",
                         &format!("<string>com.scion.{}</string>", opts.package),
                     );
-                fs::write(app_bundle.join("Info.plist"), patched)
+                let plugins = discover_plugins(&opts.project_root)?;
+                let merged = merge_ios_plist(&patched, &plugins);
+                fs::write(app_bundle.join("Info.plist"), merged)
                     .map_err(|e| format!("failed to write Info.plist: {e}"))?;
             }
 
@@ -258,6 +262,8 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
                 .join(host_tag)
                 .join("bin/aarch64-linux-android24-clang");
 
+            let existing_rustflags = std::env::var("RUSTFLAGS").ok();
+            let android_rustflags = append_android_16kb_rustflags(existing_rustflags.as_deref());
             let status = Command::new("cargo")
                 .args([
                     "build",
@@ -270,6 +276,7 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
                 .current_dir(&opts.project_root)
                 .env("CARGO_TARGET_DIR", &target_dir)
                 .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &linker)
+                .env("RUSTFLAGS", &android_rustflags)
                 .status()
                 .map_err(|e| format!("failed to run cargo build for Android: {e}"))?;
             if !status.success() {

@@ -23,7 +23,10 @@ pub use crate::id::{
     node_id_to_i32_pair, node_id_to_u64, signal_id_from_u64, signal_id_to_u64, store_id_from_u64,
     store_id_to_u64,
 };
-pub use crate::mutation::{EventKind, EventPayload, MutationOp, WidgetKind};
+pub use crate::mutation::{
+    A11yRole, ContentMode, EventKind, EventPayload, ImageSource, MutationOp, TransitionSpec,
+    WidgetKind,
+};
 pub use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,

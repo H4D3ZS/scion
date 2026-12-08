@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::id::{HandlerId, NodeId};
-use crate::mutation::{EventKind, WidgetKind};
+use crate::mutation::{A11yRole, ContentMode, EventKind, ImageSource, TransitionSpec, WidgetKind};
 use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, Viewport};
 
 /// Concrete layout container strategy mapped 1:1 to `taffy::Style` in `scion-layout`.
@@ -591,6 +591,14 @@ pub struct UiNode {
     pub text: Option<String>,
     /// Placeholder text for `TextInput`.
     pub placeholder: Option<String>,
+    /// Native image source and content scaling mode for `WidgetKind::Image`.
+    pub image: Option<(ImageSource, ContentMode)>,
+    /// Optional declarative 120fps animation transition for frame and visibility updates.
+    pub transition: Option<TransitionSpec>,
+    /// Explicit accessibility label (`VoiceOver` / `TalkBack`).
+    pub a11y_label: Option<String>,
+    /// Semantic accessibility role.
+    pub a11y_role: A11yRole,
     /// Typography settings.
     pub text_style: TextStyle,
     /// Background color, corner radius, and border settings.
@@ -607,6 +615,8 @@ pub struct UiNode {
     pub content_size: Option<Size>,
     /// Total virtualized item count for `WidgetKind::LazyList`.
     pub lazy_item_count: Option<usize>,
+    /// Reuse pool template identifier for `WidgetKind::LazyList`.
+    pub lazy_template_id: Option<u32>,
     /// Registered native event handlers keyed by [`EventKind`].
     pub event_handlers: BTreeMap<EventKind, HandlerId>,
 }
@@ -628,6 +638,10 @@ impl UiNode {
             children: Vec::new(),
             text: None,
             placeholder: None,
+            image: None,
+            transition: None,
+            a11y_label: None,
+            a11y_role: A11yRole::None,
             text_style: TextStyle::default(),
             background: BackgroundStyle::default(),
             visibility: VisibilityStyle::default(),
@@ -636,6 +650,7 @@ impl UiNode {
             frame: None,
             content_size: None,
             lazy_item_count: None,
+            lazy_template_id: None,
             event_handlers: BTreeMap::new(),
         }
     }

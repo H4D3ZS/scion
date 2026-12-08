@@ -21,7 +21,13 @@ pub mod prelude {
     pub use crate::run_app;
     pub use scion_core::*;
     pub use scion_layout::{LayoutEngine, MockTextMeasurer, TextMeasurer};
-    pub use scion_platform::{Clipboard, HapticStyle, Haptics, LifecycleEvent, SecureStorage};
+    pub use scion_platform::{
+        BiometricKind, Biometrics, CameraCapture, CapturedPhoto, Clipboard, Coordinates, DeepLinks,
+        HapticStyle, Haptics, LifecycleEvent, Location, MockBiometrics, MockCameraCapture,
+        MockDeepLinks, MockLocation, MockPushToken, MockWebAuth, PermissionStatus, PlatformError,
+        PushToken, SecureStorage, WebAuth,
+    };
+    pub use scion_router::{Route, Router, RouterBloc, RouterEvent, RouterState, SheetPresentation};
 }
 
 /// Registers the Android `cdylib` entry point (`JNI_OnLoad`) for a Project Scion app

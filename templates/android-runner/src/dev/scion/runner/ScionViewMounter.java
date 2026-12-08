@@ -1,5 +1,8 @@
 package dev.scion.runner;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -8,21 +11,29 @@ import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 
 /**
  * Unpacks Project Scion's 3-buffer packed-array JNI batch directly onto authentic Android views
- * in one single JNI call per frame, and provides {@link StaticLayout} text measurement.
+ * in one single JNI call per frame, supporting native {@link ImageView}, 120fps {@code
+ * ViewPropertyAnimator} transitions, TalkBack accessibility labels, {@code LazyList} template view
+ * pooling, native sheet overlays, and {@link StaticLayout} text measurement.
  */
 public final class ScionViewMounter {
     private static final int OP_CREATE_VIEW = 1;
@@ -36,6 +47,14 @@ public final class ScionViewMounter {
     private static final int OP_SET_BACKGROUND = 9;
     private static final int OP_SET_VISIBILITY = 10;
     private static final int OP_BIND_EVENT = 11;
+    private static final int OP_SET_IMAGE = 12;
+    private static final int OP_SET_ACCESSIBILITY = 13;
+    private static final int OP_BIND_LIST_TEMPLATE = 14;
+    private static final int OP_UPDATE_LIST_ITEM = 15;
+    private static final int OP_PUSH_ROUTE = 16;
+    private static final int OP_POP_ROUTE = 17;
+    private static final int OP_PRESENT_SHEET = 18;
+    private static final int OP_DISMISS_SHEET = 19;
 
     private static final int KIND_SCREEN = 0;
     private static final int KIND_VIEW = 1;
@@ -45,6 +64,7 @@ public final class ScionViewMounter {
     private static final int KIND_SCROLL_VIEW = 5;
     private static final int KIND_LAZY_LIST = 6;
     private static final int KIND_METAL_SURFACE = 7;
+    private static final int KIND_IMAGE = 8;
 
     private static final int EVENT_TAP = 0;
     private static final int EVENT_TEXT_CHANGED = 1;
@@ -54,8 +74,12 @@ public final class ScionViewMounter {
     private final HashMap<Long, View> views = new HashMap<>();
     private final HashMap<Long, ViewGroup> childHosts = new HashMap<>();
     private final HashMap<Long, TextWatcher> textWatchers = new HashMap<>();
+    private final HashMap<Integer, ArrayDeque<View>> templatePools = new HashMap<>();
+    private final HashMap<Long, HashMap<Integer, View>> boundListSlots = new HashMap<>();
+    private final ArrayDeque<String> routeStack = new ArrayDeque<>();
     private final TextPaint measurePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
 
+    private FrameLayout activeSheetOverlay = null;
     private float density;
     private float fontScale;
     private boolean updatingTextFromRust = false;
@@ -71,6 +95,19 @@ public final class ScionViewMounter {
     public void updateMetrics(float density, float fontScale) {
         this.density = Math.max(density, 1f);
         this.fontScale = fontScale > 0f ? fontScale : 1f;
+    }
+
+    /** Handles Android system back gesture/button by dismissing active sheets or popping routes. */
+    public boolean handleBackPress() {
+        if (activeSheetOverlay != null) {
+            dismissSheet(true);
+            return true;
+        }
+        if (!routeStack.isEmpty()) {
+            popRoute(true);
+            return true;
+        }
+        return false;
     }
 
     private static long unpackId(int hi, int lo) {
@@ -93,16 +130,11 @@ public final class ScionViewMounter {
         return weight >= 600 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
     }
 
-    /**
-     * Native text leaf measurement called by Rust's {@code AndroidTextMeasurer} during {@code
-     * taffy} layout computation.
-     *
-     * @param text UTF-8 text string to measure.
-     * @param scaledFontSizeSp Font size already scaled by {@code viewport.font_scale}.
-     * @param weight Numeric CSS font weight ({@code 100..=900}).
-     * @param maxWidthDp Optional wrap width in dp, or {@code < 0} for unbounded.
-     * @return Packed {@code (widthDp << 32) | heightDp} float bits.
-     */
+    private static String safeString(String[] strings, int index) {
+        return (strings != null && index >= 0 && index < strings.length) ? strings[index] : "";
+    }
+
+    /** Native text leaf measurement called by Rust's {@code AndroidTextMeasurer}. */
     public long measureText(
             String text, float scaledFontSizeSp, int weight, float maxWidthDp) {
         String sample = (text == null || text.isEmpty()) ? " " : text;
@@ -139,9 +171,7 @@ public final class ScionViewMounter {
         return (wBits << 32) | hBits;
     }
 
-    /**
-     * Applies an entire frame's packed {@code MutationOp} delta in a single JNI crossing.
-     */
+    /** Applies an entire frame's packed {@code MutationOp} delta in a single JNI crossing. */
     public void applyBatch(int[] opcodes, float[] floats, String[] strings) {
         if (opcodes == null || opcodes.length == 0) {
             return;
@@ -182,7 +212,14 @@ public final class ScionViewMounter {
                     float y = floats[fi++];
                     float w = floats[fi++];
                     float h = floats[fi++];
-                    setFrame(id, x, y, w, h);
+                    int transitionMode = opcodes[oi++];
+                    int durationMs = opcodes[oi++];
+                    float damping = 0.85f;
+                    if (transitionMode == 2) {
+                        damping = floats[fi++];
+                        fi++; // spring response
+                    }
+                    setFrame(id, x, y, w, h, transitionMode, durationMs, damping);
                     break;
                 }
                 case OP_SET_CONTENT_SIZE: {
@@ -194,10 +231,7 @@ public final class ScionViewMounter {
                 }
                 case OP_SET_TEXT: {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    int strIdx = opcodes[oi++];
-                    String text = (strings != null && strIdx >= 0 && strIdx < strings.length)
-                            ? strings[strIdx]
-                            : "";
+                    String text = safeString(strings, opcodes[oi++]);
                     setText(id, text);
                     break;
                 }
@@ -222,7 +256,14 @@ public final class ScionViewMounter {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     boolean hidden = opcodes[oi++] != 0;
                     float opacity = floats[fi++];
-                    setVisibility(id, hidden, opacity);
+                    int transitionMode = opcodes[oi++];
+                    int durationMs = opcodes[oi++];
+                    float damping = 0.85f;
+                    if (transitionMode == 2) {
+                        damping = floats[fi++];
+                        fi++; // spring response
+                    }
+                    setVisibility(id, hidden, opacity, transitionMode, durationMs, damping);
                     break;
                 }
                 case OP_BIND_EVENT: {
@@ -230,6 +271,71 @@ public final class ScionViewMounter {
                     int eventKind = opcodes[oi++];
                     long handlerId = unpackId(opcodes[oi++], opcodes[oi++]);
                     bindEvent(id, eventKind, handlerId);
+                    break;
+                }
+                case OP_SET_IMAGE: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int srcKind = opcodes[oi++];
+                    String payload = safeString(strings, opcodes[oi++]);
+                    int contentMode = opcodes[oi++];
+                    setImage(id, srcKind, payload, contentMode);
+                    break;
+                }
+                case OP_SET_ACCESSIBILITY: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    boolean hasLabel = opcodes[oi++] != 0;
+                    int labelIdx = opcodes[oi++];
+                    int roleCode = opcodes[oi++];
+                    String label = hasLabel ? safeString(strings, labelIdx) : null;
+                    setAccessibility(id, label, roleCode);
+                    break;
+                }
+                case OP_BIND_LIST_TEMPLATE: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int templateId = opcodes[oi++];
+                    int itemCount = opcodes[oi++];
+                    bindListTemplate(id, templateId, itemCount);
+                    break;
+                }
+                case OP_UPDATE_LIST_ITEM: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int templateId = opcodes[oi++];
+                    int slotIndex = opcodes[oi++];
+                    int itemIndex = opcodes[oi++];
+                    updateListItem(id, templateId, slotIndex, itemIndex);
+                    break;
+                }
+                case OP_PUSH_ROUTE: {
+                    String routeId = safeString(strings, opcodes[oi++]);
+                    boolean hasTitle = opcodes[oi++] != 0;
+                    int titleIdx = opcodes[oi++];
+                    boolean animated = opcodes[oi++] != 0;
+                    String title = hasTitle ? safeString(strings, titleIdx) : null;
+                    pushRoute(routeId, title, animated);
+                    break;
+                }
+                case OP_POP_ROUTE: {
+                    boolean animated = opcodes[oi++] != 0;
+                    popRoute(animated);
+                    break;
+                }
+                case OP_PRESENT_SHEET: {
+                    String sheetId = safeString(strings, opcodes[oi++]);
+                    boolean animated = opcodes[oi++] != 0;
+                    int detentCount = opcodes[oi++];
+                    float primaryDetent = 0.55f;
+                    for (int d = 0; d < detentCount; d++) {
+                        float val = floats[fi++];
+                        if (d == 0) {
+                            primaryDetent = val;
+                        }
+                    }
+                    presentSheet(sheetId, primaryDetent, animated);
+                    break;
+                }
+                case OP_DISMISS_SHEET: {
+                    boolean animated = opcodes[oi++] != 0;
+                    dismissSheet(animated);
                     break;
                 }
                 default:
@@ -304,6 +410,12 @@ public final class ScionViewMounter {
                 view = new SurfaceView(activity);
                 break;
             }
+            case KIND_IMAGE: {
+                ImageView img = new ImageView(activity);
+                img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                view = img;
+                break;
+            }
             default: {
                 FrameLayout fallback = new FrameLayout(activity);
                 childHosts.put(id, fallback);
@@ -318,6 +430,7 @@ public final class ScionViewMounter {
         View view = views.remove(id);
         childHosts.remove(id);
         textWatchers.remove(id);
+        boundListSlots.remove(id);
         if (view != null && view.getParent() instanceof ViewGroup) {
             ((ViewGroup) view.getParent()).removeView(view);
         }
@@ -347,7 +460,15 @@ public final class ScionViewMounter {
         }
     }
 
-    private void setFrame(long id, float xDp, float yDp, float wDp, float hDp) {
+    private void setFrame(
+            long id,
+            float xDp,
+            float yDp,
+            float wDp,
+            float hDp,
+            int transitionMode,
+            int durationMs,
+            float damping) {
         View view = views.get(id);
         if (view == null) {
             return;
@@ -357,10 +478,36 @@ public final class ScionViewMounter {
         int xPx = dpToPx(xDp);
         int yPx = dpToPx(yDp);
 
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
+        int prevX = 0;
+        int prevY = 0;
+        boolean hadPrev = false;
+        if (view.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams prev = (FrameLayout.LayoutParams) view.getLayoutParams();
+            prevX = prev.leftMargin;
+            prevY = prev.topMargin;
+            hadPrev = prev.width > 0 || prev.height > 0;
+        }
+
+        FrameLayout.LayoutParams lp =
+                new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
         lp.leftMargin = xPx;
         lp.topMargin = yPx;
         view.setLayoutParams(lp);
+
+        if (transitionMode != 0 && durationMs > 0 && hadPrev && (prevX != xPx || prevY != yPx)) {
+            view.animate().cancel();
+            view.setTranslationX(prevX - xPx);
+            view.setTranslationY(prevY - yPx);
+            view.animate()
+                    .translationX(0f)
+                    .translationY(0f)
+                    .setDuration(durationMs)
+                    .setInterpolator(
+                            transitionMode == 2
+                                    ? new OvershootInterpolator(Math.max(0.2f, 1.4f - damping))
+                                    : new DecelerateInterpolator())
+                    .start();
+        }
     }
 
     private void setContentSize(long id, float wDp, float hDp) {
@@ -370,7 +517,8 @@ public final class ScionViewMounter {
         }
         int wPx = Math.max(0, dpToPx(wDp));
         int hPx = Math.max(0, dpToPx(hDp));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
+        FrameLayout.LayoutParams lp =
+                new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
         content.setLayoutParams(lp);
     }
 
@@ -425,13 +573,200 @@ public final class ScionViewMounter {
         view.setClipToOutline(cornerRadiusDp > 0f);
     }
 
-    private void setVisibility(long id, boolean hidden, float opacity) {
+    private void setVisibility(
+            long id,
+            boolean hidden,
+            float opacity,
+            int transitionMode,
+            int durationMs,
+            float damping) {
         View view = views.get(id);
         if (view == null) {
             return;
         }
-        view.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
-        view.setAlpha(Math.max(0f, Math.min(1f, opacity)));
+        float clampedAlpha = Math.max(0f, Math.min(1f, opacity));
+        if (transitionMode != 0 && durationMs > 0) {
+            if (!hidden) {
+                view.setVisibility(View.VISIBLE);
+            }
+            view.animate().cancel();
+            view.animate()
+                    .alpha(hidden ? 0f : clampedAlpha)
+                    .setDuration(durationMs)
+                    .setInterpolator(
+                            transitionMode == 2
+                                    ? new OvershootInterpolator(Math.max(0.2f, 1.4f - damping))
+                                    : new DecelerateInterpolator())
+                    .withEndAction(
+                            () -> {
+                                if (hidden) {
+                                    view.setVisibility(View.INVISIBLE);
+                                }
+                            })
+                    .start();
+        } else {
+            view.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
+            view.setAlpha(clampedAlpha);
+        }
+    }
+
+    private void setImage(long id, int srcKind, String payload, int contentMode) {
+        View view = views.get(id);
+        if (!(view instanceof ImageView)) {
+            return;
+        }
+        ImageView img = (ImageView) view;
+        if (contentMode == 1) {
+            img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        } else if (contentMode == 2) {
+            img.setScaleType(ImageView.ScaleType.FIT_XY);
+        } else {
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        }
+
+        if (srcKind == 0 && !payload.isEmpty()) {
+            try {
+                byte[] decoded = Base64.decode(payload, Base64.DEFAULT);
+                Bitmap bmp = BitmapFactory.decodeByteArray(decoded, 0, decoded.length);
+                if (bmp != null) {
+                    img.setImageBitmap(bmp);
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Ignore invalid base64 payloads.
+            }
+        } else if (srcKind == 1 && !payload.isEmpty()) {
+            try (InputStream is = activity.getAssets().open(payload)) {
+                Bitmap bmp = BitmapFactory.decodeStream(is);
+                if (bmp != null) {
+                    img.setImageBitmap(bmp);
+                }
+            } catch (Exception ignored) {
+                // Asset may not exist in minimal runner bundle.
+            }
+        }
+    }
+
+    private void setAccessibility(long id, String label, int roleCode) {
+        View view = views.get(id);
+        if (view == null) {
+            return;
+        }
+        if (label != null) {
+            view.setContentDescription(label);
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            view.setAccessibilityHeading(roleCode == 2);
+        }
+    }
+
+    private void bindListTemplate(long id, int templateId, int itemCount) {
+        templatePools.computeIfAbsent(templateId, k -> new ArrayDeque<>());
+        boundListSlots.computeIfAbsent(id, k -> new HashMap<>());
+        View host = childHosts.get(id);
+        if (host != null) {
+            host.setTag(Integer.valueOf(itemCount));
+        }
+    }
+
+    private void updateListItem(long id, int templateId, int slotIndex, int itemIndex) {
+        HashMap<Integer, View> slots = boundListSlots.computeIfAbsent(id, k -> new HashMap<>());
+        ArrayDeque<View> pool = templatePools.computeIfAbsent(templateId, k -> new ArrayDeque<>());
+        View slotView = slots.get(slotIndex);
+        if (slotView == null) {
+            slotView = pool.pollFirst();
+            if (slotView == null) {
+                slotView = new FrameLayout(activity);
+            }
+            slots.put(slotIndex, slotView);
+        }
+        slotView.setTag(Integer.valueOf(itemIndex));
+    }
+
+    private void pushRoute(String routeId, String title, boolean animated) {
+        routeStack.push(routeId);
+        if (title != null && !title.isEmpty()) {
+            activity.setTitle(title);
+        }
+        if (animated && rootContainer.getWidth() > 0) {
+            rootContainer.setTranslationX(rootContainer.getWidth() * 0.08f);
+            rootContainer
+                    .animate()
+                    .translationX(0f)
+                    .setDuration(220)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
+    }
+
+    private void popRoute(boolean animated) {
+        if (!routeStack.isEmpty()) {
+            routeStack.pop();
+        }
+        if (animated && rootContainer.getWidth() > 0) {
+            rootContainer.setTranslationX(-rootContainer.getWidth() * 0.06f);
+            rootContainer
+                    .animate()
+                    .translationX(0f)
+                    .setDuration(200)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
+    }
+
+    private void presentSheet(String sheetId, float detentFraction, boolean animated) {
+        dismissSheet(false);
+        FrameLayout overlay = new FrameLayout(activity);
+        overlay.setBackgroundColor(Color.argb(110, 0, 0, 0));
+        overlay.setTag(sheetId);
+        overlay.setOnClickListener(v -> dismissSheet(true));
+
+        int sheetHeightPx =
+                Math.max(
+                        dpToPx(240f),
+                        Math.round(rootContainer.getHeight() * Math.max(0.25f, Math.min(0.95f, detentFraction))));
+        FrameLayout card = new FrameLayout(activity);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.WHITE);
+        float r = dpToPx(20f);
+        bg.setCornerRadii(new float[] {r, r, r, r, 0f, 0f, 0f, 0f});
+        card.setBackground(bg);
+
+        FrameLayout.LayoutParams cardLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, sheetHeightPx, Gravity.BOTTOM);
+        overlay.addView(card, cardLp);
+        rootContainer.addView(
+                overlay,
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        activeSheetOverlay = overlay;
+
+        if (animated) {
+            card.setTranslationY(sheetHeightPx);
+            card.animate()
+                    .translationY(0f)
+                    .setDuration(260)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
+    }
+
+    private void dismissSheet(boolean animated) {
+        if (activeSheetOverlay == null) {
+            return;
+        }
+        final FrameLayout overlay = activeSheetOverlay;
+        activeSheetOverlay = null;
+        if (animated) {
+            overlay.animate()
+                    .alpha(0f)
+                    .setDuration(180)
+                    .withEndAction(() -> rootContainer.removeView(overlay))
+                    .start();
+        } else {
+            rootContainer.removeView(overlay);
+        }
     }
 
     private void bindEvent(long id, int eventKind, long handlerId) {

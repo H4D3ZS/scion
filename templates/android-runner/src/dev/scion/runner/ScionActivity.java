@@ -15,6 +15,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.window.OnBackInvokedDispatcher;
 
 /**
  * Zero-Gradle precompiled Android runner host for Project Scion.
@@ -67,6 +68,26 @@ public class ScionActivity extends Activity {
                 });
 
         rootView.requestApplyInsets();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher()
+                    .registerOnBackInvokedCallback(
+                            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                            () -> {
+                                if (mounter == null || !mounter.handleBackPress()) {
+                                    finish();
+                                }
+                            });
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (mounter != null && mounter.handleBackPress()) {
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override

@@ -85,6 +85,15 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
         "type_text",
         "run_verify",
         "with_native_view",
+        "ImageSource",
+        "TransitionSpec",
+        "Router",
+        "a11y_label",
+        "WebAuth",
+        "Biometrics",
+        "scion-plugin.toml",
+        "PrivacyInfo.xcprivacy",
+        "scion sdk",
     ] {
         assert!(
             docs.contains(required),
@@ -125,11 +134,18 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
         );
     }
 
-    // Negative check: verify catches horizontal overflow and sub-44pt touch targets.
+    // Negative check: verify catches horizontal overflow, sub-44pt touch targets,
+    // and interactive controls missing accessible labels.
     let bad = run_verify_with_builder("broken-app", |rt| {
+        let input_sig = rt.create_signal(String::new());
         rt.build(|cx| {
             cx.screen(|cx| {
                 cx.button("Tiny").width(30.0).height(30.0).tag("tiny_btn");
+                cx.button("").width(48.0).height(48.0).tag("unlabeled_icon_btn");
+                cx.text_input(input_sig)
+                    .width(200.0)
+                    .height(48.0)
+                    .tag("unlabeled_input");
                 cx.view(|_| {}).width(900.0).height(50.0).tag("overflow_box");
             });
         });
@@ -147,6 +163,20 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
             .iter()
             .any(|v| v.kind == "horizontal_overflow"),
         "expected horizontal_overflow violation: {:?}",
+        bad.violations
+    );
+    assert!(
+        bad.violations
+            .iter()
+            .any(|v| v.kind == "missing_a11y_label" && v.tag.as_deref() == Some("unlabeled_icon_btn")),
+        "expected missing_a11y_label on unlabeled icon button: {:?}",
+        bad.violations
+    );
+    assert!(
+        bad.violations
+            .iter()
+            .any(|v| v.kind == "missing_a11y_label" && v.tag.as_deref() == Some("unlabeled_input")),
+        "expected missing_a11y_label on unlabeled text input: {:?}",
         bad.violations
     );
 }

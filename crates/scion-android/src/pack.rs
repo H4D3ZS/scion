@@ -7,8 +7,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use scion_core::{
-    EventKind, EventPayload, Frame, HandlerId, Insets, MutationOp, NodeId, Runtime, Viewport,
-    WidgetKind, node_id_from_i32_pair, node_id_to_i32_pair,
+    A11yRole, ContentMode, EventKind, EventPayload, Frame, HandlerId, ImageSource, Insets,
+    MutationOp, NodeId, Runtime, TransitionSpec, Viewport, WidgetKind, node_id_from_i32_pair,
+    node_id_to_i32_pair,
 };
 use scion_layout::{LayoutEngine, TextMeasurer};
 
@@ -34,16 +35,33 @@ pub const OP_SET_BACKGROUND: i32 = 9;
 pub const OP_SET_VISIBILITY: i32 = 10;
 /// Opcode tag for [`MutationOp::BindEvent`].
 pub const OP_BIND_EVENT: i32 = 11;
+/// Opcode tag for [`MutationOp::SetImage`].
+pub const OP_SET_IMAGE: i32 = 12;
+/// Opcode tag for [`MutationOp::SetAccessibility`].
+pub const OP_SET_ACCESSIBILITY: i32 = 13;
+/// Opcode tag for [`MutationOp::BindListTemplate`].
+pub const OP_BIND_LIST_TEMPLATE: i32 = 14;
+/// Opcode tag for [`MutationOp::UpdateListItem`].
+pub const OP_UPDATE_LIST_ITEM: i32 = 15;
+/// Opcode tag for [`MutationOp::PushRoute`].
+pub const OP_PUSH_ROUTE: i32 = 16;
+/// Opcode tag for [`MutationOp::PopRoute`].
+pub const OP_POP_ROUTE: i32 = 17;
+/// Opcode tag for [`MutationOp::PresentSheet`].
+pub const OP_PRESENT_SHEET: i32 = 18;
+/// Opcode tag for [`MutationOp::DismissSheet`].
+pub const OP_DISMISS_SHEET: i32 = 19;
 
 /// Three flat primitive buffers representing an entire frame's [`MutationOp`] delta,
 /// flushed across the Android JNI boundary in a single `applyBatch(int[], float[], String[])` call.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PackedBatch {
     /// Flat integer command stream (opcode tags, generational `NodeId` high/low pairs,
-    /// `HandlerId` high/low pairs, RGBA colors, widget/event codes, and string table indices).
+    /// `HandlerId` high/low pairs, RGBA colors, widget/event/role codes, transition tags,
+    /// and string table indices).
     pub opcodes: Vec<i32>,
     /// Flat float payload stream (`x`, `y`, `width`, `height`, `font_size`, `corner_radius`,
-    /// `border_width`, `opacity`).
+    /// `border_width`, `opacity`, spring parameters, and sheet detents).
     pub floats: Vec<f32>,
     /// Deduplicated UTF-8 string table referenced by index in [`Self::opcodes`].
     pub strings: Vec<String>,
@@ -70,8 +88,16 @@ pub enum PackError {
     UnknownWidgetKind(i32),
     /// Unknown [`EventKind`] discriminant encountered.
     UnknownEventKind(i32),
+    /// Unknown [`ContentMode`] or [`ImageSource`] discriminant encountered.
+    UnknownImageCode(i32),
+    /// Unknown [`A11yRole`] discriminant encountered.
+    UnknownA11yRole(i32),
+    /// Unknown transition encoding mode.
+    UnknownTransitionMode(i32),
     /// String table index out of bounds.
     InvalidStringIndex(i32),
+    /// Invalid base64 payload in an encoded [`ImageSource::Bytes`].
+    InvalidBase64Payload,
 }
 
 /// Encodes a [`WidgetKind`] into its compact wire `i32` code.
@@ -86,6 +112,7 @@ pub const fn widget_kind_to_code(kind: WidgetKind) -> i32 {
         WidgetKind::ScrollView => 5,
         WidgetKind::LazyList => 6,
         WidgetKind::MetalSurface => 7,
+        WidgetKind::Image => 8,
     }
 }
 
@@ -101,6 +128,7 @@ pub const fn code_to_widget_kind(code: i32) -> Result<WidgetKind, PackError> {
         5 => Ok(WidgetKind::ScrollView),
         6 => Ok(WidgetKind::LazyList),
         7 => Ok(WidgetKind::MetalSurface),
+        8 => Ok(WidgetKind::Image),
         other => Err(PackError::UnknownWidgetKind(other)),
     }
 }
@@ -127,6 +155,62 @@ pub const fn code_to_event_kind(code: i32) -> Result<EventKind, PackError> {
         3 => Ok(EventKind::Scroll),
         4 => Ok(EventKind::Submit),
         other => Err(PackError::UnknownEventKind(other)),
+    }
+}
+
+/// Encodes a [`ContentMode`] into its wire `i32` code.
+#[inline]
+pub const fn content_mode_to_code(mode: ContentMode) -> i32 {
+    match mode {
+        ContentMode::Cover => 0,
+        ContentMode::Contain => 1,
+        ContentMode::Fill => 2,
+    }
+}
+
+/// Decodes a wire `i32` code back into a [`ContentMode`].
+#[inline]
+pub const fn code_to_content_mode(code: i32) -> Result<ContentMode, PackError> {
+    match code {
+        0 => Ok(ContentMode::Cover),
+        1 => Ok(ContentMode::Contain),
+        2 => Ok(ContentMode::Fill),
+        other => Err(PackError::UnknownImageCode(other)),
+    }
+}
+
+/// Encodes an [`A11yRole`] into its wire `i32` code.
+#[inline]
+pub const fn a11y_role_to_code(role: A11yRole) -> i32 {
+    match role {
+        A11yRole::None => 0,
+        A11yRole::Button => 1,
+        A11yRole::Header => 2,
+        A11yRole::Text => 3,
+        A11yRole::Image => 4,
+        A11yRole::Input => 5,
+        A11yRole::Link => 6,
+        A11yRole::Tab => 7,
+        A11yRole::List => 8,
+        A11yRole::Alert => 9,
+    }
+}
+
+/// Decodes a wire `i32` code back into an [`A11yRole`].
+#[inline]
+pub const fn code_to_a11y_role(code: i32) -> Result<A11yRole, PackError> {
+    match code {
+        0 => Ok(A11yRole::None),
+        1 => Ok(A11yRole::Button),
+        2 => Ok(A11yRole::Header),
+        3 => Ok(A11yRole::Text),
+        4 => Ok(A11yRole::Image),
+        5 => Ok(A11yRole::Input),
+        6 => Ok(A11yRole::Link),
+        7 => Ok(A11yRole::Tab),
+        8 => Ok(A11yRole::List),
+        9 => Ok(A11yRole::Alert),
+        other => Err(PackError::UnknownA11yRole(other)),
     }
 }
 
@@ -162,7 +246,7 @@ pub const fn android_argb_to_rgba(argb: i32) -> u32 {
 /// coordinates, deduplicating UTF-8 strings into `strings`.
 pub fn pack_raw(ops: &[MutationOp]) -> PackedBatch {
     let mut batch = PackedBatch::default();
-    let mut string_index: HashMap<&str, i32> = HashMap::new();
+    let mut string_index: HashMap<String, i32> = HashMap::new();
 
     for op in ops {
         encode_op(op, &mut batch, &mut string_index);
@@ -171,24 +255,56 @@ pub fn pack_raw(ops: &[MutationOp]) -> PackedBatch {
     batch
 }
 
-fn intern_string<'a>(
-    text: &'a str,
+fn intern_string(
+    text: &str,
     batch: &mut PackedBatch,
-    table: &mut HashMap<&'a str, i32>,
+    table: &mut HashMap<String, i32>,
 ) -> i32 {
     if let Some(&idx) = table.get(text) {
         return idx;
     }
     let idx = batch.strings.len() as i32;
-    batch.strings.push(text.to_owned());
-    table.insert(text, idx);
+    let owned = text.to_owned();
+    batch.strings.push(owned.clone());
+    table.insert(owned, idx);
     idx
 }
 
-fn encode_op<'a>(
-    op: &'a MutationOp,
+fn encode_transition(transition: Option<TransitionSpec>, batch: &mut PackedBatch) {
+    match transition {
+        None => {
+            batch.opcodes.extend_from_slice(&[0, 0]);
+        }
+        Some(TransitionSpec {
+            duration_ms,
+            spring_damping: Some(damping),
+            spring_response: Some(response),
+        }) => {
+            batch.opcodes.extend_from_slice(&[2, duration_ms as i32]);
+            batch.floats.extend_from_slice(&[damping, response]);
+        }
+        Some(TransitionSpec {
+            duration_ms,
+            spring_damping,
+            spring_response,
+        }) => {
+            if spring_damping.is_some() || spring_response.is_some() {
+                batch.opcodes.extend_from_slice(&[2, duration_ms as i32]);
+                batch.floats.extend_from_slice(&[
+                    spring_damping.unwrap_or(0.85),
+                    spring_response.unwrap_or(0.35),
+                ]);
+            } else {
+                batch.opcodes.extend_from_slice(&[1, duration_ms as i32]);
+            }
+        }
+    }
+}
+
+fn encode_op(
+    op: &MutationOp,
     batch: &mut PackedBatch,
-    string_table: &mut HashMap<&'a str, i32>,
+    string_table: &mut HashMap<String, i32>,
 ) {
     match op {
         MutationOp::CreateView { id, kind } => {
@@ -225,10 +341,12 @@ fn encode_op<'a>(
             y,
             width,
             height,
+            transition,
         } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
             batch.opcodes.extend_from_slice(&[OP_SET_FRAME, hi, lo]);
             batch.floats.extend_from_slice(&[*x, *y, *width, *height]);
+            encode_transition(*transition, batch);
         }
         MutationOp::SetContentSize { id, width, height } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
@@ -283,6 +401,7 @@ fn encode_op<'a>(
             id,
             hidden,
             opacity,
+            transition,
         } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
             batch.opcodes.extend_from_slice(&[
@@ -292,6 +411,7 @@ fn encode_op<'a>(
                 if *hidden { 1 } else { 0 },
             ]);
             batch.floats.push(*opacity);
+            encode_transition(*transition, batch);
         }
         MutationOp::BindEvent {
             id,
@@ -308,6 +428,114 @@ fn encode_op<'a>(
                 hhi,
                 hlo,
             ]);
+        }
+        MutationOp::SetImage {
+            id,
+            source,
+            content_mode,
+        } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let (src_kind, payload) = match source {
+                ImageSource::Bytes(bytes) => (0, base64_encode(bytes)),
+                ImageSource::Asset(name) => (1, name.clone()),
+                ImageSource::Url(url) => (2, url.clone()),
+            };
+            let sidx = intern_string(&payload, batch, string_table);
+            batch.opcodes.extend_from_slice(&[
+                OP_SET_IMAGE,
+                hi,
+                lo,
+                src_kind,
+                sidx,
+                content_mode_to_code(*content_mode),
+            ]);
+        }
+        MutationOp::SetAccessibility { id, label, role } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let (has_label, sidx) = match label {
+                Some(text) => (1, intern_string(text, batch, string_table)),
+                None => (0, -1),
+            };
+            batch.opcodes.extend_from_slice(&[
+                OP_SET_ACCESSIBILITY,
+                hi,
+                lo,
+                has_label,
+                sidx,
+                a11y_role_to_code(*role),
+            ]);
+        }
+        MutationOp::BindListTemplate {
+            id,
+            template_id,
+            item_count,
+        } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[
+                OP_BIND_LIST_TEMPLATE,
+                hi,
+                lo,
+                *template_id as i32,
+                *item_count as i32,
+            ]);
+        }
+        MutationOp::UpdateListItem {
+            id,
+            template_id,
+            slot_index,
+            item_index,
+        } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[
+                OP_UPDATE_LIST_ITEM,
+                hi,
+                lo,
+                *template_id as i32,
+                *slot_index as i32,
+                *item_index as i32,
+            ]);
+        }
+        MutationOp::PushRoute {
+            route_id,
+            title,
+            animated,
+        } => {
+            let route_idx = intern_string(route_id, batch, string_table);
+            let (has_title, title_idx) = match title {
+                Some(t) => (1, intern_string(t, batch, string_table)),
+                None => (0, -1),
+            };
+            batch.opcodes.extend_from_slice(&[
+                OP_PUSH_ROUTE,
+                route_idx,
+                has_title,
+                title_idx,
+                if *animated { 1 } else { 0 },
+            ]);
+        }
+        MutationOp::PopRoute { animated } => {
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_POP_ROUTE, if *animated { 1 } else { 0 }]);
+        }
+        MutationOp::PresentSheet {
+            sheet_id,
+            detents,
+            animated,
+        } => {
+            let sheet_idx = intern_string(sheet_id, batch, string_table);
+            batch.opcodes.extend_from_slice(&[
+                OP_PRESENT_SHEET,
+                sheet_idx,
+                if *animated { 1 } else { 0 },
+                detents.len() as i32,
+            ]);
+            batch.floats.extend_from_slice(detents);
+        }
+        MutationOp::DismissSheet { animated } => {
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_DISMISS_SHEET, if *animated { 1 } else { 0 }]);
         }
     }
 }
@@ -334,6 +562,28 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
         *fi += 1;
         Ok(v)
     };
+    let read_string = |sidx: i32| -> Result<String, PackError> {
+        usize::try_from(sidx)
+            .ok()
+            .and_then(|i| batch.strings.get(i))
+            .cloned()
+            .ok_or(PackError::InvalidStringIndex(sidx))
+    };
+    let read_transition =
+        |oi: &mut usize, fi: &mut usize| -> Result<Option<TransitionSpec>, PackError> {
+            let mode = next_i32(oi)?;
+            let duration_ms = next_i32(oi)? as u32;
+            match mode {
+                0 => Ok(None),
+                1 => Ok(Some(TransitionSpec::ease(duration_ms))),
+                2 => {
+                    let damping = next_f32(fi)?;
+                    let response = next_f32(fi)?;
+                    Ok(Some(TransitionSpec::spring(duration_ms, damping, response)))
+                }
+                other => Err(PackError::UnknownTransitionMode(other)),
+            }
+        };
 
     while oi < batch.opcodes.len() {
         let tag = next_i32(&mut oi)?;
@@ -368,12 +618,14 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                 let y = next_f32(&mut fi)?;
                 let width = next_f32(&mut fi)?;
                 let height = next_f32(&mut fi)?;
+                let transition = read_transition(&mut oi, &mut fi)?;
                 ops.push(MutationOp::SetFrame {
                     id,
                     x,
                     y,
                     width,
                     height,
+                    transition,
                 });
             }
             OP_SET_CONTENT_SIZE => {
@@ -384,12 +636,7 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             }
             OP_SET_TEXT => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
-                let sidx = next_i32(&mut oi)?;
-                let text = usize::try_from(sidx)
-                    .ok()
-                    .and_then(|i| batch.strings.get(i))
-                    .ok_or(PackError::InvalidStringIndex(sidx))?
-                    .clone();
+                let text = read_string(next_i32(&mut oi)?)?;
                 ops.push(MutationOp::SetText { id, text });
             }
             OP_SET_TEXT_STYLE => {
@@ -422,10 +669,12 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let hidden = next_i32(&mut oi)? != 0;
                 let opacity = next_f32(&mut fi)?;
+                let transition = read_transition(&mut oi, &mut fi)?;
                 ops.push(MutationOp::SetVisibility {
                     id,
                     hidden,
                     opacity,
+                    transition,
                 });
             }
             OP_BIND_EVENT => {
@@ -438,11 +687,150 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                     handler_id,
                 });
             }
+            OP_SET_IMAGE => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let src_kind = next_i32(&mut oi)?;
+                let payload = read_string(next_i32(&mut oi)?)?;
+                let content_mode = code_to_content_mode(next_i32(&mut oi)?)?;
+                let source = match src_kind {
+                    0 => ImageSource::Bytes(base64_decode(&payload)?),
+                    1 => ImageSource::Asset(payload),
+                    2 => ImageSource::Url(payload),
+                    other => return Err(PackError::UnknownImageCode(other)),
+                };
+                ops.push(MutationOp::SetImage {
+                    id,
+                    source,
+                    content_mode,
+                });
+            }
+            OP_SET_ACCESSIBILITY => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let has_label = next_i32(&mut oi)? != 0;
+                let sidx = next_i32(&mut oi)?;
+                let label = if has_label {
+                    Some(read_string(sidx)?)
+                } else {
+                    None
+                };
+                let role = code_to_a11y_role(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::SetAccessibility { id, label, role });
+            }
+            OP_BIND_LIST_TEMPLATE => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let template_id = next_i32(&mut oi)? as u32;
+                let item_count = next_i32(&mut oi)? as usize;
+                ops.push(MutationOp::BindListTemplate {
+                    id,
+                    template_id,
+                    item_count,
+                });
+            }
+            OP_UPDATE_LIST_ITEM => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let template_id = next_i32(&mut oi)? as u32;
+                let slot_index = next_i32(&mut oi)? as usize;
+                let item_index = next_i32(&mut oi)? as usize;
+                ops.push(MutationOp::UpdateListItem {
+                    id,
+                    template_id,
+                    slot_index,
+                    item_index,
+                });
+            }
+            OP_PUSH_ROUTE => {
+                let route_id = read_string(next_i32(&mut oi)?)?;
+                let has_title = next_i32(&mut oi)? != 0;
+                let title_idx = next_i32(&mut oi)?;
+                let title = if has_title {
+                    Some(read_string(title_idx)?)
+                } else {
+                    None
+                };
+                let animated = next_i32(&mut oi)? != 0;
+                ops.push(MutationOp::PushRoute {
+                    route_id,
+                    title,
+                    animated,
+                });
+            }
+            OP_POP_ROUTE => {
+                let animated = next_i32(&mut oi)? != 0;
+                ops.push(MutationOp::PopRoute { animated });
+            }
+            OP_PRESENT_SHEET => {
+                let sheet_id = read_string(next_i32(&mut oi)?)?;
+                let animated = next_i32(&mut oi)? != 0;
+                let count = next_i32(&mut oi)? as usize;
+                let mut detents = Vec::with_capacity(count);
+                for _ in 0..count {
+                    detents.push(next_f32(&mut fi)?);
+                }
+                ops.push(MutationOp::PresentSheet {
+                    sheet_id,
+                    detents,
+                    animated,
+                });
+            }
+            OP_DISMISS_SHEET => {
+                let animated = next_i32(&mut oi)? != 0;
+                ops.push(MutationOp::DismissSheet { animated });
+            }
             other => return Err(PackError::UnknownOpcode(other)),
         }
     }
 
     Ok(ops)
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>, PackError> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in input.bytes() {
+        if b == b'=' || b.is_ascii_whitespace() {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err(PackError::InvalidBase64Payload),
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
 }
 
 /// Converts absolute screen-space [`Frame`]s emitted by `scion-layout` into parent-relative
@@ -569,6 +957,7 @@ impl AndroidFramePacker {
                             y: local.y,
                             width: local.width,
                             height: local.height,
+                            transition: None,
                         });
                     }
                 }
@@ -586,6 +975,7 @@ impl AndroidFramePacker {
                     y,
                     width,
                     height,
+                    transition,
                 } => {
                     let (local, child_updates) = self.resolver.set_abs_frame(
                         *id,
@@ -602,6 +992,7 @@ impl AndroidFramePacker {
                         y: local.y,
                         width: local.width,
                         height: local.height,
+                        transition: *transition,
                     });
                     for (cid, cf) in child_updates {
                         resolved.push(MutationOp::SetFrame {
@@ -610,6 +1001,7 @@ impl AndroidFramePacker {
                             y: cf.y,
                             width: cf.width,
                             height: cf.height,
+                            transition: *transition,
                         });
                     }
                 }

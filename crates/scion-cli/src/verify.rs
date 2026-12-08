@@ -523,6 +523,28 @@ fn audit_runtime_tree(
             });
         }
 
+        // 3b. Accessibility label enforcement on interactive controls (VoiceOver / TalkBack).
+        if matches!(node.kind, WidgetKind::Button | WidgetKind::TextInput) {
+            let has_explicit_a11y = node
+                .a11y_label
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_button_text = node.kind == WidgetKind::Button
+                && node.text.as_deref().is_some_and(|s| !s.trim().is_empty());
+            if !has_explicit_a11y && !has_button_text {
+                out.push(AuditViolation {
+                    scenario: scenario.to_string(),
+                    kind: "missing_a11y_label".to_string(),
+                    node_id: node_id_to_u64(id),
+                    tag: node.tag.clone(),
+                    message: format!(
+                        "{:?} interactive control is missing an accessible label (.a11y_label(...))",
+                        node.kind
+                    ),
+                });
+            }
+        }
+
         // 4. Dynamic Type text truncation check (using resolved fluid/responsive font size).
         if matches!(node.kind, WidgetKind::Text | WidgetKind::Button) {
             if let Some(ref text) = node.text {

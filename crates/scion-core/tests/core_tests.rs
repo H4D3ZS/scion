@@ -460,6 +460,7 @@ fn native_view_escape_hatch_lazy_list_metal_surface_and_ffi_id_roundtrip() {
                 y: 47.0,
                 width: 375.0,
                 height: 200.0,
+                transition: None,
             },
             MutationOp::SetContentSize {
                 id: list_id,
@@ -613,5 +614,6 @@ fn responsive_viewport_metrics_fluid_values_rules_and_theme_style() {
         id: sidebar_id,
         hidden: false,
         opacity: 1.0,
+        transition: None,
     }));
 }

@@ -1,11 +1,16 @@
-//! Unified cross-platform entry, secure storage, clipboard, haptics, and lifecycle traits.
+//! Unified cross-platform entry, secure storage, clipboard, haptics, lifecycle, and Tier-A
+//! native capability traits (`WebAuth`, `Location`, `CameraCapture`, `Biometrics`, `PushToken`,
+//! `DeepLinks`) with mockable host implementations.
 //!
-//! All user-facing platform abstractions are 100% Safe Rust (`#![forbid(unsafe_code)]`).
+//! All user-facing platform abstractions are 100% Safe Rust (`#![forbid(unsafe_code)]`) and
+//! integrate directly with `scion-core`'s [`EffectDispatcher`] for unidirectional BLoC flows.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use scion_core::Viewport;
+use std::fmt;
+
+use scion_core::{EffectDispatcher, Viewport};
 
 /// Haptic feedback intensity levels supported by iOS `UIImpactFeedbackGenerator` and
 /// Android `HapticFeedbackConstants`.
@@ -33,6 +38,45 @@ pub enum LifecycleEvent {
     /// System requested releasing non-essential caches.
     MemoryWarning,
 }
+
+/// Cross-platform runtime permission state returned by OS capability APIs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PermissionStatus {
+    /// The user granted permission.
+    Granted,
+    /// The user explicitly denied permission.
+    Denied,
+    /// Restricted by parental controls or enterprise MDM policy.
+    Restricted,
+    /// Permission has not been requested yet.
+    NotDetermined,
+}
+
+/// Unified error returned by Tier-A cross-platform native capabilities.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlatformError {
+    /// The required OS permission was denied or restricted.
+    PermissionDenied(String),
+    /// The user cancelled the native modal prompt or auth sheet.
+    Cancelled,
+    /// The capability or hardware sensor is unavailable on this device.
+    Unavailable(String),
+    /// An underlying OS framework error occurred.
+    System(String),
+}
+
+impl fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PermissionDenied(msg) => write!(f, "permission denied: {msg}"),
+            Self::Cancelled => write!(f, "operation cancelled by user"),
+            Self::Unavailable(msg) => write!(f, "capability unavailable: {msg}"),
+            Self::System(msg) => write!(f, "platform error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PlatformError {}
 
 /// Cross-platform encrypted key-value store backed by iOS Keychain (`Security.framework`)
 /// and Android KeyStore / `EncryptedSharedPreferences`.
@@ -63,4 +107,395 @@ pub trait Clipboard {
 pub trait Haptics {
     /// Triggers a single platform haptic impulse.
     fn impact(&mut self, style: HapticStyle);
+}
+
+// ============================================================================
+// Tier-A Native Platform APIs + Deterministic Host Mocks
+// ============================================================================
+
+/// Cross-platform OAuth / OIDC system browser authentication session backed by
+/// iOS `ASWebAuthenticationSession` and Android Chrome Custom Tabs.
+pub trait WebAuth {
+    /// Launches an ephemeral system authentication sheet for `auth_url` expecting a redirect
+    /// matching `callback_scheme`, returning the full redirect callback URL on success.
+    fn authenticate(
+        &mut self,
+        auth_url: &str,
+        callback_scheme: &str,
+    ) -> Result<String, PlatformError>;
+}
+
+/// Deterministic host mock for [`WebAuth`] used in desktop tests and `scion verify`.
+#[derive(Clone, Debug)]
+pub struct MockWebAuth {
+    response: Result<String, PlatformError>,
+    last_request: Option<(String, String)>,
+}
+
+impl MockWebAuth {
+    /// Creates a mock returning `Ok(callback_url)` on every authentication request.
+    pub fn returning_url(callback_url: impl Into<String>) -> Self {
+        Self {
+            response: Ok(callback_url.into()),
+            last_request: None,
+        }
+    }
+
+    /// Creates a mock returning `Err(error)` on every authentication request.
+    pub fn failing(error: PlatformError) -> Self {
+        Self {
+            response: Err(error),
+            last_request: None,
+        }
+    }
+
+    /// Returns the most recent `(auth_url, callback_scheme)` passed to [`WebAuth::authenticate`].
+    pub fn last_request(&self) -> Option<(&str, &str)> {
+        self.last_request
+            .as_ref()
+            .map(|(url, scheme)| (url.as_str(), scheme.as_str()))
+    }
+}
+
+impl WebAuth for MockWebAuth {
+    fn authenticate(
+        &mut self,
+        auth_url: &str,
+        callback_scheme: &str,
+    ) -> Result<String, PlatformError> {
+        self.last_request = Some((auth_url.to_string(), callback_scheme.to_string()));
+        self.response.clone()
+    }
+}
+
+/// Geographic coordinate sample returned by [`Location`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coordinates {
+    /// Latitude in WGS-84 decimal degrees.
+    pub latitude: f64,
+    /// Longitude in WGS-84 decimal degrees.
+    pub longitude: f64,
+    /// Horizontal accuracy radius in meters.
+    pub accuracy_meters: f32,
+    /// Sample timestamp in milliseconds.
+    pub timestamp_ms: u64,
+}
+
+/// Cross-platform location services trait backed by iOS `CoreLocation` and Android
+/// `LocationManager` / Fused Location Provider.
+pub trait Location {
+    /// Returns the current OS location permission status.
+    fn permission_status(&self) -> PermissionStatus;
+
+    /// Requests a one-shot current device location fix.
+    fn request_current_location(&mut self) -> Result<Coordinates, PlatformError>;
+}
+
+/// Deterministic host mock for [`Location`].
+#[derive(Clone, Debug)]
+pub struct MockLocation {
+    status: PermissionStatus,
+    coords: Coordinates,
+}
+
+impl MockLocation {
+    /// Creates a mock with granted permission and fixed coordinates.
+    pub fn fixed(coords: Coordinates) -> Self {
+        Self {
+            status: PermissionStatus::Granted,
+            coords,
+        }
+    }
+
+    /// Overrides the simulated OS permission status.
+    pub fn with_status(mut self, status: PermissionStatus) -> Self {
+        self.status = status;
+        self
+    }
+}
+
+impl Location for MockLocation {
+    fn permission_status(&self) -> PermissionStatus {
+        self.status
+    }
+
+    fn request_current_location(&mut self) -> Result<Coordinates, PlatformError> {
+        match self.status {
+            PermissionStatus::Granted => Ok(self.coords),
+            PermissionStatus::Denied | PermissionStatus::Restricted => Err(
+                PlatformError::PermissionDenied("location permission not granted".into()),
+            ),
+            PermissionStatus::NotDetermined => Err(PlatformError::PermissionDenied(
+                "location permission not determined".into(),
+            )),
+        }
+    }
+}
+
+/// Still photograph captured via [`CameraCapture`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedPhoto {
+    /// Encoded image payload (JPEG or PNG bytes).
+    pub bytes: Vec<u8>,
+    /// Pixel width of the captured image.
+    pub width: u32,
+    /// Pixel height of the captured image.
+    pub height: u32,
+    /// Capture timestamp in milliseconds.
+    pub timestamp_ms: u64,
+}
+
+/// Cross-platform camera capture trait backed by iOS `AVFoundation` / `UIImagePickerController`
+/// and Android `Camera2` / `ActivityResultContracts.TakePicture`.
+pub trait CameraCapture {
+    /// Returns the current camera permission status.
+    fn permission_status(&self) -> PermissionStatus;
+
+    /// Captures a single still photo.
+    fn capture_photo(&mut self) -> Result<CapturedPhoto, PlatformError>;
+}
+
+/// Deterministic host mock for [`CameraCapture`].
+#[derive(Clone, Debug)]
+pub struct MockCameraCapture {
+    status: PermissionStatus,
+    photo: CapturedPhoto,
+}
+
+impl MockCameraCapture {
+    /// Creates a mock returning `photo` whenever camera permission is granted.
+    pub fn returning(photo: CapturedPhoto) -> Self {
+        Self {
+            status: PermissionStatus::Granted,
+            photo,
+        }
+    }
+
+    /// Overrides the simulated camera permission status.
+    pub fn with_status(mut self, status: PermissionStatus) -> Self {
+        self.status = status;
+        self
+    }
+}
+
+impl CameraCapture for MockCameraCapture {
+    fn permission_status(&self) -> PermissionStatus {
+        self.status
+    }
+
+    fn capture_photo(&mut self) -> Result<CapturedPhoto, PlatformError> {
+        if self.status != PermissionStatus::Granted {
+            return Err(PlatformError::PermissionDenied(
+                "camera permission not granted".into(),
+            ));
+        }
+        Ok(self.photo.clone())
+    }
+}
+
+/// Native biometric authenticator hardware type reported by the OS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BiometricKind {
+    /// Apple Face ID.
+    FaceId,
+    /// Apple Touch ID.
+    TouchId,
+    /// Android fingerprint sensor.
+    Fingerprint,
+    /// Android Class 3 strong biometric (face/iris/fingerprint).
+    StrongBiometric,
+    /// No biometric hardware enrolled or available.
+    None,
+}
+
+/// Cross-platform biometric authentication trait backed by iOS `LocalAuthentication` (`LAContext`)
+/// and Android `BiometricPrompt`.
+pub trait Biometrics {
+    /// Reports the strongest enrolled biometric modality available on the device.
+    fn available_kind(&self) -> BiometricKind;
+
+    /// Prompts the user to authenticate with biometrics displaying `reason`.
+    fn authenticate(&mut self, reason: &str) -> Result<bool, PlatformError>;
+}
+
+/// Deterministic host mock for [`Biometrics`].
+#[derive(Clone, Debug)]
+pub struct MockBiometrics {
+    kind: BiometricKind,
+    outcome: Result<bool, PlatformError>,
+    last_reason: Option<String>,
+}
+
+impl MockBiometrics {
+    /// Creates a mock simulating an enrolled biometric authenticator that succeeds.
+    pub fn succeeding(kind: BiometricKind) -> Self {
+        Self {
+            kind,
+            outcome: Ok(true),
+            last_reason: None,
+        }
+    }
+
+    /// Creates a mock that returns a specific result (`Ok(false)` or `Err(...)`).
+    pub fn with_outcome(kind: BiometricKind, outcome: Result<bool, PlatformError>) -> Self {
+        Self {
+            kind,
+            outcome,
+            last_reason: None,
+        }
+    }
+
+    /// Returns the most recent localized reason passed to [`Biometrics::authenticate`].
+    pub fn last_reason(&self) -> Option<&str> {
+        self.last_reason.as_deref()
+    }
+}
+
+impl Biometrics for MockBiometrics {
+    fn available_kind(&self) -> BiometricKind {
+        self.kind
+    }
+
+    fn authenticate(&mut self, reason: &str) -> Result<bool, PlatformError> {
+        self.last_reason = Some(reason.to_string());
+        if self.kind == BiometricKind::None {
+            return Err(PlatformError::Unavailable(
+                "no biometric hardware enrolled".into(),
+            ));
+        }
+        self.outcome.clone()
+    }
+}
+
+/// Cross-platform push notification device token registration backed by APNs (`UIApplication`)
+/// on iOS and Firebase Cloud Messaging / UnifiedPush on Android.
+///
+/// Feeds token updates directly into a BLoC [`scion_core::Store`] via [`EffectDispatcher`].
+pub trait PushToken<E: 'static> {
+    /// Registers an [`EffectDispatcher`] + event mapper invoked whenever the OS issues or rotates
+    /// the device's push notification token.
+    fn register_token_listener(
+        &mut self,
+        dispatcher: EffectDispatcher<E>,
+        map_event: impl Fn(String) -> E + 'static,
+    );
+
+    /// Returns the most recently received device push token, if any.
+    fn current_token(&self) -> Option<&str>;
+}
+
+/// Deterministic host mock for [`PushToken`] delivering simulated APNs/FCM tokens directly
+/// into `scion_core::EffectDispatcher`.
+pub struct MockPushToken<E: 'static> {
+    token: Option<String>,
+    listeners: Vec<Box<dyn Fn(&str)>>,
+    _marker: std::marker::PhantomData<E>,
+}
+
+impl<E: 'static> Default for MockPushToken<E> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<E: 'static> MockPushToken<E> {
+    /// Creates an empty mock push token hub.
+    pub fn new() -> Self {
+        Self {
+            token: None,
+            listeners: Vec::new(),
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    /// Simulates the OS delivering a fresh APNs/FCM device token, immediately dispatching mapped
+    /// events into every registered [`EffectDispatcher`].
+    pub fn simulate_token(&mut self, token: impl Into<String>) {
+        let token = token.into();
+        for listener in &self.listeners {
+            listener(&token);
+        }
+        self.token = Some(token);
+    }
+}
+
+impl<E: 'static> PushToken<E> for MockPushToken<E> {
+    fn register_token_listener(
+        &mut self,
+        dispatcher: EffectDispatcher<E>,
+        map_event: impl Fn(String) -> E + 'static,
+    ) {
+        self.listeners.push(Box::new(move |token: &str| {
+            dispatcher.dispatch(map_event(token.to_string()));
+        }));
+    }
+
+    fn current_token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+}
+
+/// Cross-platform incoming Universal Link / Android App Link listener feeding URLs directly into
+/// a BLoC [`scion_core::Store`] (or `scion-router`'s `Router`) via [`EffectDispatcher`].
+pub trait DeepLinks<E: 'static> {
+    /// Registers an [`EffectDispatcher`] + event mapper invoked whenever the OS opens the app via
+    /// a custom URL scheme, Universal Link, or Android App Link.
+    fn register_link_listener(
+        &mut self,
+        dispatcher: EffectDispatcher<E>,
+        map_event: impl Fn(String) -> E + 'static,
+    );
+
+    /// Returns the initial launch URL if the app was cold-started from a deep link.
+    fn initial_url(&self) -> Option<&str>;
+}
+
+/// Deterministic host mock for [`DeepLinks`] feeding simulated incoming URLs directly into
+/// [`EffectDispatcher`].
+pub struct MockDeepLinks<E: 'static> {
+    initial_url: Option<String>,
+    listeners: Vec<Box<dyn Fn(&str)>>,
+    _marker: std::marker::PhantomData<E>,
+}
+
+impl<E: 'static> Default for MockDeepLinks<E> {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl<E: 'static> MockDeepLinks<E> {
+    /// Creates a mock deep-link hub with an optional cold-start launch URL.
+    pub fn new(initial_url: Option<String>) -> Self {
+        Self {
+            initial_url,
+            listeners: Vec::new(),
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    /// Simulates the OS routing an incoming deep link URL to the app.
+    pub fn simulate_open_url(&mut self, url: impl Into<String>) {
+        let url = url.into();
+        for listener in &self.listeners {
+            listener(&url);
+        }
+        self.initial_url = Some(url);
+    }
+}
+
+impl<E: 'static> DeepLinks<E> for MockDeepLinks<E> {
+    fn register_link_listener(
+        &mut self,
+        dispatcher: EffectDispatcher<E>,
+        map_event: impl Fn(String) -> E + 'static,
+    ) {
+        self.listeners.push(Box::new(move |url: &str| {
+            dispatcher.dispatch(map_event(url.to_string()));
+        }));
+    }
+
+    fn initial_url(&self) -> Option<&str> {
+        self.initial_url.as_deref()
+    }
 }

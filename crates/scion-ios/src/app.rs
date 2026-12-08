@@ -11,9 +11,10 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, 
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor, UIScene,
-    UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
-    UITraitCollection, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor,
+    UINavigationController, UIScene, UISceneConfiguration, UISceneConnectionOptions,
+    UISceneDelegate, UISceneSession, UITraitCollection, UIView, UIViewController, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 use scion_core::{EventPayload, HandlerId, Runtime};
 use scion_layout::LayoutEngine;
@@ -337,13 +338,15 @@ fn bootstrap_window_for_scene(
 ) -> Retained<UIWindow> {
     let window = UIWindow::initWithWindowScene(mtm.alloc(), window_scene);
     let root_vc = ScionRootViewController::new(mtm);
+    let nav_vc = UINavigationController::initWithRootViewController(mtm.alloc(), root_vc.as_ref());
+    nav_vc.setNavigationBarHidden(true);
 
     let root_view: Retained<UIView> = root_vc
         .view()
         .unwrap_or_else(|| UIView::initWithFrame(mtm.alloc(), window.bounds()));
     root_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
     window.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
-    window.setRootViewController(Some(root_vc.as_ref()));
+    window.setRootViewController(Some(nav_vc.as_ref()));
     window.makeKeyAndVisible();
 
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
@@ -355,7 +358,8 @@ fn bootstrap_window_for_scene(
 
     let layout = LayoutEngine::new();
     let measurer = IosTextMeasurer::new(mtm);
-    let mounter = IosMounter::new(root_view, mtm);
+    let mut mounter = IosMounter::new(root_view, mtm);
+    mounter.set_navigation_controller(nav_vc);
     let observer = ScionNotificationObserver::register(mtm);
 
     let mut state = IosAppState {

@@ -17,7 +17,184 @@ use crate::paths::{
     find_android_platform_jar, find_android_sdk, find_bundletool, find_jdk_tool,
     find_tool_in_path, shared_target_dir,
 };
+use crate::plugin::{
+    discover_plugins, merge_android_manifest, merge_ios_entitlements, merge_ios_plist,
+};
 use crate::verify::{VerifyReport, run_verify_hello_lippie};
+
+/// Linker flag enforcing Google Play's mandatory 16 KB ELF `PT_LOAD` page alignment on
+/// `aarch64-linux-android` shared libraries.
+pub const ANDROID_16KB_LINK_FLAG: &str = "-C link-arg=-Wl,-z,max-page-size=16384";
+
+/// Minimum required `p_align` value (16 KiB) for `aarch64-linux-android` ELF `PT_LOAD` segments.
+pub const ANDROID_MIN_PAGE_ALIGN: u64 = 16_384;
+
+/// Appends [`ANDROID_16KB_LINK_FLAG`] to an existing `RUSTFLAGS` string without duplicating it.
+pub fn append_android_16kb_rustflags(existing: Option<&str>) -> String {
+    match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(prev) if prev.contains("max-page-size=16384") => prev.to_string(),
+        Some(prev) => format!("{prev} {ANDROID_16KB_LINK_FLAG}"),
+        None => ANDROID_16KB_LINK_FLAG.to_string(),
+    }
+}
+
+/// Pure-Rust ELF64 `PT_LOAD` alignment validator ensuring every loadable segment has
+/// `p_align >= 16384` (Google Play 16 KB page-size compliance).
+///
+/// Returns the list of all `PT_LOAD` segment `p_align` values on success.
+pub fn verify_elf_16kb_alignment(bytes: &[u8]) -> Result<Vec<u64>, String> {
+    if bytes.len() < 64 {
+        return Err(format!(
+            "invalid ELF binary: truncated header ({} bytes < 64)",
+            bytes.len()
+        ));
+    }
+    if &bytes[0..4] != b"\x7fELF" {
+        return Err("invalid ELF binary: missing 0x7F 'E' 'L' 'F' magic".to_string());
+    }
+    let ei_class = bytes[4];
+    if ei_class != 2 {
+        return Err(format!(
+            "unsupported ELF class {ei_class}: expected ELFCLASS64 (2) for arm64-v8a"
+        ));
+    }
+    let little_endian = match bytes[5] {
+        1 => true,
+        2 => false,
+        other => return Err(format!("invalid ELF endianness byte {other}")),
+    };
+
+    let read_u16 = |off: usize| -> u16 {
+        let arr = [bytes[off], bytes[off + 1]];
+        if little_endian {
+            u16::from_le_bytes(arr)
+        } else {
+            u16::from_be_bytes(arr)
+        }
+    };
+    let read_u32 = |off: usize| -> u32 {
+        let arr = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
+        if little_endian {
+            u32::from_le_bytes(arr)
+        } else {
+            u32::from_be_bytes(arr)
+        }
+    };
+    let read_u64 = |off: usize| -> u64 {
+        let arr = [
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+            bytes[off + 4],
+            bytes[off + 5],
+            bytes[off + 6],
+            bytes[off + 7],
+        ];
+        if little_endian {
+            u64::from_le_bytes(arr)
+        } else {
+            u64::from_be_bytes(arr)
+        }
+    };
+
+    let e_phoff = read_u64(32) as usize;
+    let e_phentsize = read_u16(54) as usize;
+    let e_phnum = read_u16(56) as usize;
+
+    if e_phentsize < 56 {
+        return Err(format!(
+            "invalid ELF64 program header entry size {e_phentsize} (expected >= 56)"
+        ));
+    }
+
+    let mut load_alignments = Vec::new();
+    for idx in 0..e_phnum {
+        let off = e_phoff
+            .checked_add(idx.saturating_mul(e_phentsize))
+            .ok_or("ELF program header offset overflow")?;
+        if off + 56 > bytes.len() {
+            return Err(format!(
+                "truncated ELF program header #{idx} at offset {off}"
+            ));
+        }
+        let p_type = read_u32(off);
+        const PT_LOAD: u32 = 1;
+        if p_type == PT_LOAD {
+            // In Elf64_Phdr: p_type(0..4), p_flags(4..8), p_offset(8..16),
+            // p_vaddr(16..24), p_paddr(24..32), p_filesz(32..40), p_memsz(40..48), p_align(48..56).
+            let p_align = read_u64(off + 48);
+            if p_align < ANDROID_MIN_PAGE_ALIGN {
+                return Err(format!(
+                    "Android 16 KB compliance violation: ELF PT_LOAD segment #{idx} has p_align={p_align} (< {ANDROID_MIN_PAGE_ALIGN}); rebuild with `{ANDROID_16KB_LINK_FLAG}`"
+                ));
+            }
+            load_alignments.push(p_align);
+        }
+    }
+
+    if load_alignments.is_empty() {
+        return Err("ELF binary contains zero PT_LOAD program headers".to_string());
+    }
+    Ok(load_alignments)
+}
+
+/// Reads an ELF `.so` file from disk and validates 16 KB `PT_LOAD` page alignment.
+pub fn verify_elf_file_16kb_alignment(path: &Path) -> Result<Vec<u64>, String> {
+    let bytes = fs::read(path)
+        .map_err(|e| format!("failed to read ELF binary {}: {e}", path.display()))?;
+    verify_elf_16kb_alignment(&bytes)
+        .map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// Generates an Apple App Store compliant `PrivacyInfo.xcprivacy` manifest declaring
+/// the standard Rust stdlib / Scion required-reason API categories:
+/// - `NSPrivacyAccessedAPICategoryFileTimestamp` (`C617.1`)
+/// - `NSPrivacyAccessedAPICategorySystemBootTime` (`35F9.1`)
+/// - `NSPrivacyAccessedAPICategoryDiskSpace` (`E174.1`)
+pub fn generate_ios_privacy_manifest() -> String {
+    r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSPrivacyTracking</key>
+    <false/>
+    <key>NSPrivacyTrackingDomains</key>
+    <array/>
+    <key>NSPrivacyCollectedDataTypes</key>
+    <array/>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>C617.1</string>
+            </array>
+        </dict>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>35F9.1</string>
+            </array>
+        </dict>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>E174.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>
+"#
+    .to_string()
+}
 
 /// Target platform for `scion ship`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1208,11 +1385,20 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
         .map_err(|e| format!("failed to copy iOS binary into bundle: {e}"))?;
     set_executable_permissions(&staged_bin)?;
 
+    let plugins = discover_plugins(&opts.project_root)?;
+    let merged_plist = merge_ios_plist(&generate_ios_release_plist(&spec), &plugins);
+    fs::write(app_bundle.join("Info.plist"), merged_plist)
+        .map_err(|e| format!("failed to write Info.plist: {e}"))?;
     fs::write(
-        app_bundle.join("Info.plist"),
-        generate_ios_release_plist(&spec),
+        app_bundle.join("PrivacyInfo.xcprivacy"),
+        generate_ios_privacy_manifest(),
     )
-    .map_err(|e| format!("failed to write Info.plist: {e}"))?;
+    .map_err(|e| format!("failed to write PrivacyInfo.xcprivacy: {e}"))?;
+    if let Some(entitlements) = merge_ios_entitlements(&plugins) {
+        fs::write(app_bundle.join("Entitlements.plist"), entitlements)
+            .map_err(|e| format!("failed to write Entitlements.plist: {e}"))?;
+        notes.push("merged plugin iOS entitlements into Entitlements.plist".to_string());
+    }
     fs::write(app_bundle.join("PkgInfo"), b"APPL????")
         .map_err(|e| format!("failed to write PkgInfo: {e}"))?;
 
@@ -1236,12 +1422,18 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
     let out_ipa = opts.out_dir.join(format!("{}.ipa", opts.package));
     let ipa_size = package_ipa(staging.path(), &out_ipa)?;
 
-    // Verify ZIP archive structure.
+    // Verify ZIP archive structure including mandatory Apple PrivacyInfo.xcprivacy.
     let entries = inspect_zip_entries(&out_ipa)?;
     let expected_plist = format!("Payload/{app_name}.app/Info.plist");
     if !entries.iter().any(|e| e == &expected_plist) {
         return Err(format!(
             "packaged .ipa missing required entry {expected_plist}"
+        ));
+    }
+    let expected_privacy = format!("Payload/{app_name}.app/PrivacyInfo.xcprivacy");
+    if !entries.iter().any(|e| e == &expected_privacy) {
+        return Err(format!(
+            "packaged .ipa missing required Apple privacy manifest {expected_privacy}"
         ));
     }
 
@@ -1486,19 +1678,24 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
         let linker = find_android_ndk_linker(&sdk, abi)
             .ok_or_else(|| format!("Android NDK clang linker not found for ABI '{abi}'"))?;
 
-        let status = Command::new("cargo")
-            .args([
-                "build",
-                "--release",
-                "--target",
-                triple,
-                "-p",
-                &opts.package,
-                "--lib",
-            ])
-            .current_dir(&opts.project_root)
-            .env("CARGO_TARGET_DIR", &target_dir)
-            .env(linker_env, &linker)
+        let mut cmd = Command::new("cargo");
+        cmd.args([
+            "build",
+            "--release",
+            "--target",
+            triple,
+            "-p",
+            &opts.package,
+            "--lib",
+        ])
+        .current_dir(&opts.project_root)
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .env(linker_env, &linker);
+        if triple == "aarch64-linux-android" {
+            let existing = std::env::var("RUSTFLAGS").ok();
+            cmd.env("RUSTFLAGS", append_android_16kb_rustflags(existing.as_deref()));
+        }
+        let status = cmd
             .status()
             .map_err(|e| format!("failed to build Android release cdylib for {triple}: {e}"))?;
         if !status.success() {
@@ -1509,6 +1706,9 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
             .join(triple)
             .join("release")
             .join(format!("lib{lib_name}.so"));
+        if abi == "arm64-v8a" {
+            verify_elf_file_16kb_alignment(&so_path)?;
+        }
         let so_size = fs::metadata(&so_path)
             .map_err(|e| format!("expected cdylib at {}: {e}", so_path.display()))?
             .len();
@@ -1524,12 +1724,11 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
     // 2. Resolve or create signing keystore.
     let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
     let staging = TempDirGuard::new("android_ship")?;
+    let plugins = discover_plugins(&opts.project_root)?;
     let release_manifest = staging.path().join("AndroidManifest.xml");
-    fs::write(
-        &release_manifest,
-        generate_android_release_manifest(&manifest_spec),
-    )
-    .map_err(|e| format!("failed to write release AndroidManifest.xml: {e}"))?;
+    let merged_manifest = merge_android_manifest(&generate_android_release_manifest(&manifest_spec), &plugins);
+    fs::write(&release_manifest, merged_manifest)
+        .map_err(|e| format!("failed to write release AndroidManifest.xml: {e}"))?;
 
     fs::create_dir_all(&opts.out_dir)
         .map_err(|e| format!("failed to create {}: {e}", opts.out_dir.display()))?;
