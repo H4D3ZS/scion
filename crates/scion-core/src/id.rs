@@ -11,6 +11,9 @@ slotmap::new_key_type! {
 
     /// 64-bit generational identifier for a reactive signal stored in the runtime.
     pub struct SignalId;
+
+    /// 64-bit generational identifier for a BLoC [`crate::Store`] registered in the runtime.
+    pub struct StoreId;
 }
 
 /// Unique identifier for a scheduled timer on [`crate::VirtualClock`].
@@ -60,4 +63,16 @@ pub fn signal_id_to_u64(id: SignalId) -> u64 {
 #[inline]
 pub fn signal_id_from_u64(raw: u64) -> SignalId {
     SignalId::from(KeyData::from_ffi(raw))
+}
+
+/// Converts a [`StoreId`] into a raw 64-bit FFI representation.
+#[inline]
+pub fn store_id_to_u64(id: StoreId) -> u64 {
+    id.data().as_ffi()
+}
+
+/// Reconstructs a [`StoreId`] from its raw 64-bit FFI representation.
+#[inline]
+pub fn store_id_from_u64(raw: u64) -> StoreId {
+    StoreId::from(KeyData::from_ffi(raw))
 }

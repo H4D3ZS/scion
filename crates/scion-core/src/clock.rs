@@ -161,6 +161,49 @@ impl VirtualClock {
         fired
     }
 
+    /// Pops the next single timer due at or before `target_ms`, advancing `now_ms` to its
+    /// deadline. Returns `Some((timer_id, is_repeating))` or `None` if no timer is due.
+    pub(crate) fn pop_next_due(&mut self, target_ms: u64) -> Option<(TimerId, bool)> {
+        let idx = self
+            .timers
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.deadline_ms <= target_ms)
+            .min_by_key(|(_, t)| (t.deadline_ms, t.id))
+            .map(|(idx, _)| idx)?;
+
+        let due_at = self.timers[idx].deadline_ms;
+        self.now_ms = due_at;
+        let timer_id = self.timers[idx].id;
+
+        if let Some(interval) = self.timers[idx].interval_ms {
+            self.timers[idx].deadline_ms = due_at.saturating_add(interval);
+            Some((timer_id, true))
+        } else {
+            let removed = self.timers.swap_remove(idx);
+            if let Some(key) = removed.debounce_key {
+                if self.debounce_keys.get(&key) == Some(&timer_id) {
+                    self.debounce_keys.remove(&key);
+                }
+            }
+            Some((timer_id, false))
+        }
+    }
+
+    /// Returns `true` if `id` is currently scheduled on this clock.
+    #[inline]
+    pub(crate) fn has_timer(&self, id: TimerId) -> bool {
+        self.timers.iter().any(|t| t.id == id)
+    }
+
+    /// Advances `now_ms` directly to `target_ms` (never moving backwards).
+    #[inline]
+    pub(crate) fn set_now_ms(&mut self, target_ms: u64) {
+        if target_ms > self.now_ms {
+            self.now_ms = target_ms;
+        }
+    }
+
     fn alloc_id(&mut self) -> TimerId {
         self.next_timer_id += 1;
         TimerId(self.next_timer_id)

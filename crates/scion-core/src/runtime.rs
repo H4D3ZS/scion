@@ -2,8 +2,9 @@
 //! native view escape hatch hooks, and minimal-delta `MutationOp` emission.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::rc::Rc;
 
 use slotmap::SlotMap;
@@ -17,12 +18,17 @@ use crate::node::{
     TextStyle, UiNode, VisibilityStyle,
 };
 use crate::signal::{Signal, SignalStore, SignalStoreExt, enter_store, install_default_store};
+#[cfg(debug_assertions)]
+use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
+use crate::store::{
+    Bloc, ClockHub, Store, StoreObserver, StoreRegistry, enter_store_registry,
+    install_default_store_registry,
+};
 use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
 
 type ReactiveUpdater = Box<dyn Fn(&mut NodePatch<'_>)>;
 type EventCallback = Box<dyn Fn(EventPayload)>;
 type NativeViewHook = Box<dyn Fn(&mut dyn Any)>;
-type TimerCallback = Box<dyn FnMut()>;
 type LazyItemBuilder = Box<dyn Fn(&mut UiContext<'_>, usize) -> NodeId>;
 
 /// Snapshot of the last state flushed to the native platform view for a mounted [`NodeId`].
@@ -44,14 +50,14 @@ pub struct Runtime {
     nodes: SlotMap<NodeId, UiNode>,
     root: Option<NodeId>,
     signals: Rc<RefCell<SignalStore>>,
+    stores: Rc<RefCell<StoreRegistry>>,
     viewport: Viewport,
     theme_style: ThemeStyle,
-    clock: VirtualClock,
+    clock_hub: Rc<RefCell<ClockHub>>,
     reactive_updaters: HashMap<NodeId, ReactiveUpdater>,
     event_handlers: HashMap<HandlerId, EventCallback>,
     native_view_hooks: HashMap<NodeId, Vec<NativeViewHook>>,
     lazy_item_builders: HashMap<NodeId, LazyItemBuilder>,
-    timer_callbacks: HashMap<TimerId, TimerCallback>,
     mounted: HashMap<NodeId, MountedSnapshot>,
     pending_structural_ops: Vec<MutationOp>,
     next_handler_id: HandlerId,
@@ -66,7 +72,7 @@ impl Default for Runtime {
 
 impl Runtime {
     /// Creates a new [`Runtime`] with default [`Viewport`] and [`VirtualClock`] at `0ms`,
-    /// binding its signal store as the active thread-local context.
+    /// binding its signal and store registries as the active thread-local context.
     pub fn new() -> Self {
         Self::with_viewport(Viewport::default())
     }
@@ -74,19 +80,25 @@ impl Runtime {
     /// Creates a new [`Runtime`] configured with a specific initial [`Viewport`].
     pub fn with_viewport(viewport: Viewport) -> Self {
         let signals = Rc::new(RefCell::new(SignalStore::default()));
+        let clock_hub = Rc::new(RefCell::new(ClockHub::default()));
+        let stores = Rc::new(RefCell::new(StoreRegistry::new(
+            Rc::clone(&signals),
+            Rc::clone(&clock_hub),
+        )));
         install_default_store(&signals);
+        install_default_store_registry(&stores);
         Self {
             nodes: SlotMap::with_key(),
             root: None,
             signals,
+            stores,
             viewport,
             theme_style: ThemeStyle::Unified,
-            clock: VirtualClock::new(),
+            clock_hub,
             reactive_updaters: HashMap::new(),
             event_handlers: HashMap::new(),
             native_view_hooks: HashMap::new(),
             lazy_item_builders: HashMap::new(),
-            timer_callbacks: HashMap::new(),
             mounted: HashMap::new(),
             pending_structural_ops: Vec::new(),
             next_handler_id: 0,
@@ -94,11 +106,77 @@ impl Runtime {
         }
     }
 
-    /// Runs `f` with this runtime's signal store bound as the active thread-local context,
-    /// restoring any previously active runtime on exit.
+    /// Runs `f` with this runtime's signal and store registries bound as the active thread-local
+    /// context, restoring any previously active runtime on exit.
     pub fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
-        let _guard = enter_store(&self.signals);
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
         f()
+    }
+
+    /// Creates and registers a new BLoC [`Store<B>`] inside this runtime, making it accessible
+    /// via [`Self::use_store`] / [`UiContext::use_store`] with zero provider tree nesting.
+    pub fn create_store<B: Bloc>(&self, initial_state: B::State) -> Store<B> {
+        self.stores.borrow_mut().create_store::<B>(initial_state)
+    }
+
+    /// Creates and registers a new BLoC [`Store<B>`] with debug inspection enabled
+    /// (recording `Debug`-formatted events and state snapshots under `#[cfg(debug_assertions)]`
+    /// for `scion mcp` `get_stores`).
+    pub fn create_debug_store<B>(&self, initial_state: B::State) -> Store<B>
+    where
+        B: Bloc,
+        B::State: fmt::Debug,
+        B::Event: fmt::Debug,
+    {
+        self.stores
+            .borrow_mut()
+            .create_debug_store::<B>(initial_state)
+    }
+
+    /// Looks up the singleton [`Store<B>`] registered in this runtime by `TypeId`.
+    ///
+    /// # Panics
+    /// Panics if no [`Store<B>`] has been created via [`Self::create_store`] or
+    /// [`Self::create_debug_store`].
+    pub fn use_store<B: Bloc>(&self) -> Store<B> {
+        self.try_use_store::<B>().unwrap_or_else(|| {
+            panic!(
+                "Store<{}> not found in Runtime; register it with create_store::<{}>()",
+                std::any::type_name::<B>(),
+                std::any::type_name::<B>()
+            )
+        })
+    }
+
+    /// Looks up the singleton [`Store<B>`] registered in this runtime by `TypeId`, returning
+    /// `None` if not yet registered.
+    pub fn try_use_store<B: Bloc>(&self) -> Option<Store<B>> {
+        self.stores.borrow().try_use_store::<B>()
+    }
+
+    /// Registers a [`StoreObserver`] middleware hook notified on every store event and transition.
+    pub fn add_store_observer(&self, observer: impl StoreObserver) {
+        self.stores.borrow_mut().add_observer(observer);
+    }
+
+    /// Returns the number of registered BLoC stores in this runtime.
+    #[inline]
+    pub fn store_count(&self) -> usize {
+        self.stores.borrow().store_count()
+    }
+
+    /// Returns debug snapshots of all registered [`Store`]s (stripped from `--release` builds).
+    #[cfg(debug_assertions)]
+    pub fn store_snapshots(&self) -> Vec<StoreDebugSnapshot> {
+        self.stores.borrow().debug_snapshots()
+    }
+
+    /// Returns the bounded ring buffer of recent store transitions (last 100 events; stripped from
+    /// `--release` builds).
+    #[cfg(debug_assertions)]
+    pub fn store_history(&self) -> Vec<StoreTransitionRecord> {
+        self.stores.borrow().debug_history()
     }
 
     /// Allocates a new `Copy` [`Signal<T>`] stored inside this runtime.
@@ -187,22 +265,23 @@ impl Runtime {
         }
     }
 
-    /// Returns a shared reference to the seekable [`VirtualClock`].
+    /// Returns a shared reference guard to the seekable [`VirtualClock`].
     #[inline]
-    pub fn clock(&self) -> &VirtualClock {
-        &self.clock
+    pub fn clock(&self) -> Ref<'_, VirtualClock> {
+        Ref::map(self.clock_hub.borrow(), |hub| &hub.clock)
     }
 
-    /// Returns a mutable reference to the seekable [`VirtualClock`].
+    /// Returns a mutable reference guard to the seekable [`VirtualClock`].
     #[inline]
-    pub fn clock_mut(&mut self) -> &mut VirtualClock {
-        &mut self.clock
+    pub fn clock_mut(&mut self) -> RefMut<'_, VirtualClock> {
+        RefMut::map(self.clock_hub.borrow_mut(), |hub| &mut hub.clock)
     }
 
     /// Schedules a one-shot callback on the [`VirtualClock`] that runs after `delay_ms`.
     pub fn schedule_after(&mut self, delay_ms: u64, callback: impl FnMut() + 'static) -> TimerId {
-        let id = self.clock.schedule_after(delay_ms);
-        self.timer_callbacks.insert(id, Box::new(callback));
+        let mut hub = self.clock_hub.borrow_mut();
+        let id = hub.clock.schedule_after(delay_ms);
+        hub.callbacks.insert(id, Box::new(callback));
         id
     }
 
@@ -212,8 +291,9 @@ impl Runtime {
         interval_ms: u64,
         callback: impl FnMut() + 'static,
     ) -> TimerId {
-        let id = self.clock.schedule_interval(interval_ms);
-        self.timer_callbacks.insert(id, Box::new(callback));
+        let mut hub = self.clock_hub.borrow_mut();
+        let id = hub.clock.schedule_interval(interval_ms);
+        hub.callbacks.insert(id, Box::new(callback));
         id
     }
 
@@ -224,42 +304,46 @@ impl Runtime {
         delay_ms: u64,
         callback: impl FnMut() + 'static,
     ) -> TimerId {
-        let id = self.clock.schedule_debounce(key, delay_ms);
-        self.timer_callbacks.insert(id, Box::new(callback));
+        let mut hub = self.clock_hub.borrow_mut();
+        let id = hub.clock.schedule_debounce(key, delay_ms);
+        hub.callbacks.insert(id, Box::new(callback));
         id
     }
 
     /// Cancels a scheduled timer and drops its associated callback.
     pub fn cancel_timer(&mut self, id: TimerId) -> bool {
-        self.timer_callbacks.remove(&id);
-        self.clock.cancel_timer(id)
+        let mut hub = self.clock_hub.borrow_mut();
+        hub.callbacks.remove(&id);
+        hub.clock.cancel_timer(id)
     }
 
     /// Fast-forwards the [`VirtualClock`] by `ms` milliseconds in 0ms wall-clock time,
-    /// executing all fired timer callbacks inside this runtime's reactive context and
-    /// returning the fired [`TimerId`]s in deterministic order.
+    /// executing all fired timer callbacks (including `Effect::delay` and `Effect::debounce`
+    /// store effects) inside this runtime's reactive context and returning the fired [`TimerId`]s
+    /// in deterministic chronological order.
     pub fn advance_clock(&mut self, ms: u64) -> Vec<TimerId> {
-        let fired = self.clock.advance_clock(ms);
-        let _guard = enter_store(&self.signals);
-        for &id in &fired {
-            if let Some(mut cb) = self.timer_callbacks.remove(&id) {
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
+        let target_ms = self.clock_hub.borrow().clock.now_ms().saturating_add(ms);
+        let mut fired = Vec::new();
+
+        loop {
+            let next = self.clock_hub.borrow_mut().clock.pop_next_due(target_ms);
+            let Some((id, is_repeating)) = next else {
+                break;
+            };
+            fired.push(id);
+            let cb_opt = self.clock_hub.borrow_mut().callbacks.remove(&id);
+            if let Some(mut cb) = cb_opt {
                 cb();
-                // Keep callback registered if the timer is a repeating interval still pending.
-                if self.clock.next_deadline_ms().is_some()
-                    && self.is_timer_still_pending(id)
-                {
-                    self.timer_callbacks.insert(id, cb);
+                if is_repeating && self.clock_hub.borrow().clock.has_timer(id) {
+                    self.clock_hub.borrow_mut().callbacks.insert(id, cb);
                 }
             }
         }
-        fired
-    }
 
-    fn is_timer_still_pending(&self, id: TimerId) -> bool {
-        // Re-check via a non-destructive clone probe is unnecessary if we track repeating IDs;
-        // instead, check whether cancelling a clone succeeds.
-        let mut probe = self.clock.clone();
-        probe.cancel_timer(id)
+        self.clock_hub.borrow_mut().clock.set_now_ms(target_ms);
+        fired
     }
 
     /// Returns the root [`NodeId`], if one has been created.
@@ -310,7 +394,8 @@ impl Runtime {
 
     /// Builds UI nodes inside a scoped [`UiContext`] with this runtime active on the thread.
     pub fn build<R>(&mut self, f: impl FnOnce(&mut UiContext<'_>) -> R) -> R {
-        let _guard = enter_store(&self.signals);
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
         let mut cx = UiContext {
             runtime: self,
             current_parent: None,
@@ -326,7 +411,8 @@ impl Runtime {
             return None;
         }
         let builder = self.lazy_item_builders.remove(&list_id)?;
-        let _guard = enter_store(&self.signals);
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
         let child_id = {
             let mut cx = UiContext {
                 runtime: self,
@@ -464,7 +550,8 @@ impl Runtime {
         let Some(callback) = self.event_handlers.remove(&handler_id) else {
             return false;
         };
-        let _guard = enter_store(&self.signals);
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
         callback(payload);
         self.event_handlers.insert(handler_id, callback);
         true
@@ -477,7 +564,8 @@ impl Runtime {
         let Some(hooks) = self.native_view_hooks.get(&id) else {
             return 0;
         };
-        let _guard = enter_store(&self.signals);
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
         for hook in hooks {
             hook(native_view);
         }
@@ -494,7 +582,8 @@ impl Runtime {
     /// Evaluates dirty reactive nodes and produces the minimal flat `Vec<MutationOp>` delta
     /// required to synchronize native OS views with Rust state.
     pub fn flush_mutations(&mut self) -> Vec<MutationOp> {
-        let _guard = enter_store(&self.signals);
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
         let mut ops = std::mem::take(&mut self.pending_structural_ops);
 
         // 1. Mount any newly created nodes in top-down tree order (parents before children).
@@ -827,6 +916,36 @@ impl<'a> UiContext<'a> {
     /// Allocates a new `Copy` [`Signal<T>`] within the runtime.
     pub fn create_signal<T: 'static>(&self, initial: T) -> Signal<T> {
         self.runtime.create_signal(initial)
+    }
+
+    /// Creates and registers a new BLoC [`Store<B>`] inside the runtime.
+    pub fn create_store<B: Bloc>(&self, initial_state: B::State) -> Store<B> {
+        self.runtime.create_store::<B>(initial_state)
+    }
+
+    /// Creates and registers a new debug-inspectable BLoC [`Store<B>`] inside the runtime.
+    pub fn create_debug_store<B>(&self, initial_state: B::State) -> Store<B>
+    where
+        B: Bloc,
+        B::State: fmt::Debug,
+        B::Event: fmt::Debug,
+    {
+        self.runtime.create_debug_store::<B>(initial_state)
+    }
+
+    /// Retrieves the app-wide singleton [`Store<B>`] by `TypeId` (zero `BlocProvider` nesting).
+    pub fn use_store<B: Bloc>(&self) -> Store<B> {
+        self.runtime.use_store::<B>()
+    }
+
+    /// Retrieves the app-wide singleton [`Store<B>`] by `TypeId`, or `None` if unregistered.
+    pub fn try_use_store<B: Bloc>(&self) -> Option<Store<B>> {
+        self.runtime.try_use_store::<B>()
+    }
+
+    /// Registers a [`StoreObserver`] middleware hook on the runtime.
+    pub fn add_store_observer(&self, observer: impl StoreObserver) {
+        self.runtime.add_store_observer(observer);
     }
 
     /// Creates a [`WidgetKind::Screen`] root container with automatic safe-area injection.

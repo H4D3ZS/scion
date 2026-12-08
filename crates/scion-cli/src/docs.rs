@@ -71,12 +71,19 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `ThemeStyle::Unified` (default cross-OS visual parity) | `ThemeStyle::PlatformNative` on `Runtime` / `UiContext`
 - Overflow-safe `HStack`: `Text`, `TextInput`, and flex-growing children default to `min_width = 0.0` + `flex_shrink = 1.0` so narrow `320pt`–`360pt` screens wrap cleanly without pushing siblings off-screen.
 
-## Copy Reactive Signals (`Signal<T>`)
-- `Signal<T>` is `Copy` even when `T: !Copy` (e.g., `Signal<String>`).
-- Allocate: `let s = rt.create_signal(initial);` or `cx.create_signal(initial)`
-- Read (tracks active reactive `NodeId`): `s.get()`, `s.with(\|v\| ...)`
-- Read untracked: `s.get_untracked()`, `s.with_untracked(\|v\| ...)`
-- Write (marks ONLY subscribed `NodeId`s dirty): `s.set(val)`, `s.set_if_changed(val)`, `s.update(\|v\| ...)`
+## Copy Reactive Signals (`Signal<T>`) vs. BLoC State Management (`Store<B>`)
+- **Use `Signal<T>`** for local, ephemeral UI state (text input buffers, toggle flags, hover/focus, single-screen counters):
+  - `Signal<T>` is `Copy` even when `T: !Copy` (e.g., `Signal<String>`).
+  - Allocate: `let s = rt.create_signal(initial);` or `cx.create_signal(initial)`
+  - Read (tracks active reactive `NodeId`): `s.get()`, `s.with(\|v\| ...)` (untracked: `get_untracked`, `with_untracked`)
+  - Write (marks ONLY subscribed `NodeId`s dirty): `s.set(val)`, `s.set_if_changed(val)`, `s.update(\|v\| ...)`
+- **Use `Store<B>` (`Bloc`)** for shared business logic, multi-step workflows, timers/debounced search, and auditable unidirectional state machines:
+  - Implement `Bloc`: `fn reduce(state: &mut Self::State, event: Self::Event) -> Effect<Self::Event>`
+  - Register once: `let store = cx.create_store::<MyBloc>(initial);` (or `create_debug_store` for `Debug` snapshots in `scion mcp`); look up anywhere with zero provider nesting via `let store = cx.use_store::<MyBloc>();`.
+  - Dispatch from any callback with zero `Rc::clone`: `move \|\| store.dispatch(MyEvent::Submit)` (read full state via `store.with_state(\|s\| ...)`).
+  - Fine-grained slices: `let count = store.select(\|s\| s.count);` returns a `Copy` `Selector<T>` (`PartialEq` diffed — mutating unrelated state fields marks ZERO unsubscribed `NodeId`s dirty).
+  - Declarative `Effect<E>`: `Effect::none()`, `Effect::emit(ev)`, `Effect::batch(vec![...])`, `Effect::delay(ms, ev)` (`VirtualClock`), `Effect::debounce(key, ms, ev)` (`VirtualClock`), `Effect::custom(\|ctx\| ...)` (escape hatch calling `ctx.dispatch(ev)` or `ctx.dispatcher()`).
+  - Middleware: `cx.add_store_observer(observer)` implementing `StoreObserver` (`on_event`, `on_transition`).
 
 ## Dimension, Alignment & Scroll Axes
 - `Dimension::Auto | Dimension::Px(f32) | Dimension::Percent(f32)` (`f32` converts into `Dimension::Px`)
@@ -102,6 +109,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion mcp` — JSON-RPC 2.0 stdio MCP server exposing:
   - `inspect_tree`: returns every node's `node_id`, `kind`, `tag`, `text`, `hidden`, snapped `frame`, `content_size`
   - `get_signals`: returns live signal count, dirty nodes, clock timestamp, and reactive text values
+  - `get_stores`: returns registered BLoC stores, debug state snapshots, and bounded transition history (`#[cfg(debug_assertions)]`)
   - `get_viewport` / `set_viewport`: read or resize viewport, dark mode, font scale, and keyboard height
   - `advance_clock`: fast-forward `VirtualClock` by `ms` milliseconds in 0ms
   - `tap_node`: dispatch `EventKind::Tap` by `node_id`, `tag`, or `(x, y)` hit-test

@@ -71,6 +71,13 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
         "ThemeStyle",
         "Universal Device Matrix",
         "Signal<T>",
+        "Store<B>",
+        "Bloc",
+        "Effect",
+        "Selector<T>",
+        "StoreObserver",
+        "use_store",
+        "get_stores",
         "VirtualClock",
         "advance_clock",
         "inspect_tree",
@@ -177,6 +184,7 @@ fn scion_mcp_json_rpc_drives_inspect_tap_type_viewport_clock_and_verify() {
     for expected in [
         "inspect_tree",
         "get_signals",
+        "get_stores",
         "get_viewport",
         "set_viewport",
         "advance_clock",
@@ -293,4 +301,135 @@ fn scion_gc_dry_run_reports_cleanly() {
     assert!(report.dry_run);
     assert_eq!(report.removed_entries, 0);
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn scion_mcp_get_stores_reports_live_bloc_state_history_and_clock_effects() {
+    use scion_core::{Bloc, Effect};
+
+    #[derive(Clone, Debug, Default)]
+    struct CounterState {
+        count: i32,
+        settled: bool,
+    }
+
+    #[derive(Clone, Debug)]
+    enum CounterEvent {
+        BumpAndDelay,
+        FinishDelay,
+    }
+
+    struct CounterBloc;
+
+    impl Bloc for CounterBloc {
+        type State = CounterState;
+        type Event = CounterEvent;
+
+        fn reduce(state: &mut Self::State, event: Self::Event) -> Effect<Self::Event> {
+            match event {
+                CounterEvent::BumpAndDelay => {
+                    state.count += 1;
+                    state.settled = false;
+                    Effect::delay(200, CounterEvent::FinishDelay)
+                }
+                CounterEvent::FinishDelay => {
+                    state.settled = true;
+                    Effect::none()
+                }
+            }
+        }
+    }
+
+    let mut server = McpServer::with_builder(|rt| {
+        let store = rt.create_debug_store::<CounterBloc>(CounterState::default());
+        let count = store.select(|s| s.count);
+        let settled = store.select(|s| s.settled);
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.reactive_text(move || {
+                    format!("count={} settled={}", count.get(), settled.get())
+                })
+                .tag("status_label");
+                cx.button("Bump")
+                    .tag("bump_btn")
+                    .min_height(48.0)
+                    .on_tap(move || store.dispatch(CounterEvent::BumpAndDelay));
+            });
+        });
+    });
+
+    // 1. Initial `get_stores` shows 1 registered store with empty history.
+    let initial = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "get_stores", "arguments": {} }
+        }))
+        .expect("get_stores initial");
+    let sc = &initial["result"]["structuredContent"];
+    assert_eq!(sc["store_count"], 1);
+    assert_eq!(sc["stores"].as_array().unwrap().len(), 1);
+    assert!(sc["stores"][0]["state_debug"]
+        .as_str()
+        .unwrap()
+        .contains("count: 0"));
+    assert!(sc["history"].as_array().unwrap().is_empty());
+
+    // 2. Tap button -> dispatches `BumpAndDelay` and schedules 200ms Effect::delay.
+    let _ = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "tap_node", "arguments": { "tag": "bump_btn" } }
+        }))
+        .expect("tap bump_btn");
+
+    let mid = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": { "name": "get_stores", "arguments": {} }
+        }))
+        .expect("get_stores after tap");
+    let mid_sc = &mid["result"]["structuredContent"];
+    assert_eq!(mid_sc["pending_timers"], 1);
+    assert!(mid_sc["stores"][0]["state_debug"]
+        .as_str()
+        .unwrap()
+        .contains("count: 1, settled: false"));
+    assert_eq!(mid_sc["history"].as_array().unwrap().len(), 1);
+    assert_eq!(mid_sc["history"][0]["event_debug"], "BumpAndDelay");
+
+    // 3. Advance VirtualClock by 200ms -> fires `FinishDelay` deterministically in 0ms.
+    let _ = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": { "name": "advance_clock", "arguments": { "ms": 200 } }
+        }))
+        .expect("advance_clock 200");
+
+    let after = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": { "name": "get_stores", "arguments": {} }
+        }))
+        .expect("get_stores after clock advance");
+    let after_sc = &after["result"]["structuredContent"];
+    assert_eq!(after_sc["clock_now_ms"], 200);
+    assert_eq!(after_sc["pending_timers"], 0);
+    assert!(after_sc["stores"][0]["state_debug"]
+        .as_str()
+        .unwrap()
+        .contains("count: 1, settled: true"));
+    let history = after_sc["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1]["event_debug"], "FinishDelay");
+    assert_eq!(history[1]["timestamp_ms"], 200);
 }

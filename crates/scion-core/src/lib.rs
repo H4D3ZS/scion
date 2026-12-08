@@ -12,14 +12,16 @@ mod clock;
 mod id;
 mod mutation;
 mod node;
-mod signal;
 mod runtime;
+mod signal;
+mod store;
 mod viewport;
 
 pub use crate::clock::VirtualClock;
 pub use crate::id::{
-    HandlerId, NodeId, SignalId, TimerId, node_id_from_i32_pair, node_id_from_u64,
-    node_id_to_i32_pair, node_id_to_u64, signal_id_from_u64, signal_id_to_u64,
+    HandlerId, NodeId, SignalId, StoreId, TimerId, node_id_from_i32_pair, node_id_from_u64,
+    node_id_to_i32_pair, node_id_to_u64, signal_id_from_u64, signal_id_to_u64, store_id_from_u64,
+    store_id_to_u64,
 };
 pub use crate::mutation::{EventKind, EventPayload, MutationOp, WidgetKind};
 pub use crate::node::{
@@ -29,4 +31,9 @@ pub use crate::node::{
 };
 pub use crate::runtime::{NodeBuilder, Runtime, UiContext};
 pub use crate::signal::Signal;
+pub use crate::store::{
+    Bloc, Effect, EffectContext, EffectDispatcher, Selector, Store, StoreObserver,
+};
+#[cfg(debug_assertions)]
+pub use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
 pub use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};

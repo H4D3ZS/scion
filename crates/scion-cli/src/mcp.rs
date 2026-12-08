@@ -184,6 +184,7 @@ impl McpServer {
         match name {
             "inspect_tree" => Ok(self.tool_inspect_tree()),
             "get_signals" => Ok(self.tool_get_signals()),
+            "get_stores" => Ok(self.tool_get_stores()),
             "get_viewport" => Ok(self.tool_get_viewport()),
             "set_viewport" => self.tool_set_viewport(args),
             "advance_clock" => self.tool_advance_clock(args),
@@ -316,6 +317,24 @@ impl McpServer {
         })
     }
 
+    fn tool_get_stores(&self) -> Value {
+        #[cfg(debug_assertions)]
+        let (stores, history) = (
+            self.runtime.store_snapshots(),
+            self.runtime.store_history(),
+        );
+        #[cfg(not(debug_assertions))]
+        let (stores, history): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+
+        json!({
+            "store_count": self.runtime.store_count(),
+            "clock_now_ms": self.runtime.clock().now_ms(),
+            "pending_timers": self.runtime.clock().pending_count(),
+            "stores": stores,
+            "history": history
+        })
+    }
+
     fn tool_get_viewport(&self) -> Value {
         let vp = self.runtime.viewport();
         json!({
@@ -438,6 +457,11 @@ fn tool_definitions() -> Value {
         {
             "name": "get_signals",
             "description": "Read reactive signal count, dirty NodeIds, VirtualClock timestamp, and current text node values.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "get_stores",
+            "description": "Inspect registered BLoC Stores, current debug state snapshots, and recent event transition history (debug builds).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
