@@ -1,7 +1,8 @@
 //! `scion mcp` — JSON-RPC 2.0 stdio Model Context Protocol (MCP) server driving a live
 //! headless `scion-core` + `scion-layout` runtime for Codex, Claude Code, and ACP clients.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
+use std::net::{TcpListener, TcpStream};
 
 use scion_core::{
     EventKind, EventPayload, Insets, NodeId, Runtime, SwipeDirection, Viewport, node_id_from_u64,
@@ -11,6 +12,18 @@ use scion_layout::{LayoutEngine, MockTextMeasurer};
 use serde_json::{Value, json};
 
 use crate::verify::run_verify_hello_lippie;
+
+/// Returns `true` if `host` is a loopback address (`127.0.0.1`, `::1`, or `localhost`).
+///
+/// `scion mcp` / `scion web dev` bind to loopback by default; a non-loopback `--host` is treated
+/// as remotely reachable and therefore requires a bearer session token.
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim();
+    h.eq_ignore_ascii_case("localhost")
+        || h.parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
 
 /// Live headless Project Scion MCP server handling JSON-RPC 2.0 requests (`initialize`,
 /// `tools/list`, `tools/call`) against a `Runtime` + `LayoutEngine`.
@@ -95,6 +108,80 @@ impl McpServer {
             }
         }
         Ok(())
+    }
+
+    /// Serves the MCP JSON-RPC API over HTTP/1.1 (one JSON-RPC message per `POST` body).
+    ///
+    /// When `required_token` is `Some`, every request must carry a matching
+    /// `Authorization: Bearer <token>` header or it is rejected with `401 Unauthorized`. A
+    /// non-loopback `host` must always pass a token (see [`is_loopback_host`]). Blocks forever,
+    /// handling one connection at a time (dev server; not for production traffic).
+    pub fn serve_http(
+        &mut self,
+        host: &str,
+        port: u16,
+        required_token: Option<String>,
+    ) -> Result<(), String> {
+        let listener = TcpListener::bind((host, port))
+            .map_err(|e| format!("failed to bind {host}:{port}: {e}"))?;
+        for stream in listener.incoming() {
+            let mut stream = match stream {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let Some(raw) = read_http_request(&mut stream) else {
+                continue;
+            };
+            let response = self.handle_http_request(&raw, required_token.as_deref());
+            let _ = stream.write_all(&response);
+            let _ = stream.flush();
+        }
+        Ok(())
+    }
+
+    /// Parses one raw HTTP/1.1 request, enforces bearer auth when `required_token` is `Some`, and
+    /// returns the full HTTP response bytes. Pure (no I/O) so auth + dispatch are unit-testable.
+    pub fn handle_http_request(&mut self, raw: &[u8], required_token: Option<&str>) -> Vec<u8> {
+        let text = String::from_utf8_lossy(raw);
+        let (head, body) = match text.split_once("\r\n\r\n") {
+            Some((h, b)) => (h, b),
+            None => (text.as_ref(), ""),
+        };
+
+        // Bearer authentication: reject any request lacking the exact token.
+        if let Some(expected) = required_token {
+            let presented = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("authorization")
+                    .then(|| value.trim())
+            });
+            let authorized = presented
+                .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+                .map(|tok| bytes_eq_ct(tok.trim().as_bytes(), expected.as_bytes()))
+                .unwrap_or(false);
+            if !authorized {
+                let body = r#"{"error":"unauthorized","message":"missing or invalid Authorization: Bearer <SCION_MCP_TOKEN>"}"#;
+                return http_response(401, "Unauthorized", body, true);
+            }
+        }
+
+        let req: Value = match serde_json::from_str(body.trim()) {
+            Ok(v) => v,
+            Err(err) => {
+                let payload = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("parse error: {err}") }
+                });
+                return http_response(200, "OK", &payload.to_string(), false);
+            }
+        };
+        let body = match self.handle_request(&req) {
+            Some(resp) => resp.to_string(),
+            None => String::new(), // notification: no body
+        };
+        http_response(200, "OK", &body, false)
     }
 
     /// Handles a single JSON-RPC 2.0 message, returning `Some(response)` for requests and
@@ -550,6 +637,78 @@ impl McpServer {
             "tree": self.tool_inspect_tree()
         }))
     }
+}
+
+/// Reads one HTTP/1.1 request (headers + `Content-Length` body) from `stream`.
+fn read_http_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    // Read until the end of headers.
+    let header_end = loop {
+        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+            break pos + 4;
+        }
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > 8 * 1024 * 1024 {
+            return None; // headers too large
+        }
+    };
+    // Determine the declared body length and read the remainder.
+    let head = String::from_utf8_lossy(&buf[..header_end]);
+    let content_length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0)
+        .min(16 * 1024 * 1024);
+    while buf.len() < header_end + content_length {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Some(buf)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Builds a complete `HTTP/1.1` response. `auth_challenge` adds a `WWW-Authenticate` header.
+fn http_response(status: u16, reason: &str, body: &str, auth_challenge: bool) -> Vec<u8> {
+    let challenge = if auth_challenge {
+        "WWW-Authenticate: Bearer\r\n"
+    } else {
+        ""
+    };
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n{challenge}Connection: close\r\n\r\n{body}",
+        len = body.len(),
+    )
+    .into_bytes()
+}
+
+/// Length-aware constant-time byte-slice comparison for bearer tokens (avoids early-exit timing
+/// leaks on the shared session secret).
+fn bytes_eq_ct(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn tool_definitions() -> Value {

@@ -219,6 +219,9 @@ fn inspect_rust_file(
         });
     }
 
+    // Flag secrets stored in plaintext `storage::kv()` instead of the encrypted `SecureStorage`.
+    flag_insecure_secret_storage(&content, rel, diagnostics);
+
     // Validate explicit `assets/...` string literals resolve on disk.
     for token in content.split('"') {
         if token.starts_with("assets/") && !token.contains('{') && !token.contains(' ') {
@@ -233,6 +236,81 @@ fn inspect_rust_file(
             }
         }
     }
+}
+
+/// Sensitive key names that must never be persisted via plaintext `storage::kv()`; they belong in
+/// the OS-encrypted `scion_platform::SecureStorage` (iOS Keychain / Android KeyStore).
+const SENSITIVE_KEY_NAMES: &[&str] = &[
+    "token",
+    "secret",
+    "password",
+    "api_key",
+    "private_key",
+    "refresh_token",
+];
+
+/// Flags a store method call on the plaintext key/value store that reads or writes a value under a
+/// sensitive key name (e.g. a bearer token or password) — these must use the encrypted
+/// `SecureStorage` API instead of the plaintext app-data key/value store. Emits `SCION008`.
+///
+/// Matches only a genuine method-call expression on the kv store (a `.` must follow the call),
+/// so mere mentions of the API in comments, docs, or diagnostic strings are not flagged.
+fn flag_insecure_secret_storage(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiagnostic>) {
+    // Needle is the full call with closing paren; a method access (`.`) must follow.
+    const NEEDLE: &str = "storage::kv()";
+    // Bounded forward window scanned after the method access for a sensitive string-literal key.
+    const WINDOW: usize = 200;
+    let mut search_from = 0usize;
+    while let Some(rel_idx) = content[search_from..].find(NEEDLE) {
+        let after = search_from + rel_idx + NEEDLE.len();
+        search_from = after;
+        // Require a method call directly on the store handle (skip insignificant whitespace).
+        let rest = content[after..].trim_start();
+        if !rest.starts_with('.') {
+            continue;
+        }
+        let mut window_end = (after + WINDOW).min(content.len());
+        while window_end > after && !content.is_char_boundary(window_end) {
+            window_end -= 1;
+        }
+        if let Some(key) = sensitive_key_in_literal(&content[after..window_end]) {
+            diagnostics.push(CheckDiagnostic {
+                severity: Severity::Error,
+                code: "SCION008".to_string(),
+                file: rel.to_string(),
+                message: format!(
+                    "sensitive key '{key}' stored via plaintext `storage::kv()`; use encrypted \
+                     `scion_platform::SecureStorage` (iOS Keychain / Android KeyStore) instead"
+                ),
+            });
+        }
+    }
+}
+
+/// Returns the sensitive key name found inside a double-quoted string literal within `window`,
+/// matching case-insensitively against [`SENSITIVE_KEY_NAMES`].
+fn sensitive_key_in_literal(window: &str) -> Option<&'static str> {
+    let bytes = window.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let rest = &window[i + 1..];
+            if let Some(close) = rest.find('"') {
+                let literal = rest[..close].to_ascii_lowercase();
+                for &key in SENSITIVE_KEY_NAMES {
+                    if literal.contains(key) {
+                        return Some(key);
+                    }
+                }
+                i += 1 + close + 1;
+                continue;
+            } else {
+                break;
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Scans Rust source code for `unsafe {` blocks while ignoring line/block comments and

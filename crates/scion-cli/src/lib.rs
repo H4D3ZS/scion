@@ -19,6 +19,7 @@ pub mod scaffold;
 pub mod sdk;
 pub mod skills;
 pub mod ship;
+pub mod supply_chain;
 pub mod verify;
 pub mod web;
 pub mod ota;

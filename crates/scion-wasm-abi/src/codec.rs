@@ -1219,3 +1219,138 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
     r.finish()?;
     Ok(ops)
 }
+
+#[cfg(test)]
+mod adversarial_tests {
+    //! Adversarial malformed-input hardening for the binary ABI codec. Every decoder must return
+    //! a typed [`AbiError`] rather than panicking, indexing out of bounds, or over-allocating.
+    use super::*;
+    use scion_core::MutationOp;
+
+    #[test]
+    fn empty_and_truncated_headers_error() {
+        assert_eq!(decode_mutation_ops(&[]), Err(AbiError::UnexpectedEof));
+        assert_eq!(decode_mutation_ops(b"SC"), Err(AbiError::UnexpectedEof));
+        assert_eq!(decode_viewport(b"SCV"), Err(AbiError::UnexpectedEof));
+    }
+
+    #[test]
+    fn wrong_magic_is_rejected() {
+        assert_eq!(decode_mutation_ops(b"XXXX\x00\x00\x00\x00"), Err(AbiError::InvalidMagic));
+        // A viewport buffer fed to the ops decoder must be rejected by magic, not misparsed.
+        let vp = encode_viewport(&Viewport {
+            width: 1.0,
+            height: 1.0,
+            scale_factor: 1.0,
+            font_scale: 1.0,
+            dark_mode: false,
+            safe_insets: Insets { top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 },
+            keyboard_height: 0.0,
+        });
+        assert_eq!(decode_mutation_ops(&vp), Err(AbiError::InvalidMagic));
+    }
+
+    #[test]
+    fn u32_max_count_does_not_oom_and_errors_with_eof() {
+        // SCOP magic + count = u32::MAX, but zero op bytes follow.
+        let mut buf = MAGIC_OPS.to_vec();
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        // Must not try to allocate 4 billion ops; the first op read hits EOF.
+        assert_eq!(decode_mutation_ops(&buf), Err(AbiError::UnexpectedEof));
+    }
+
+    #[test]
+    fn u32_max_string_length_errors_without_allocating() {
+        // SCOP + count 1 + opcode SetText(7) + node_id(8 bytes) + string len = u32::MAX.
+        let mut buf = MAGIC_OPS.to_vec();
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.push(7);
+        buf.extend_from_slice(&0u64.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_mutation_ops(&buf), Err(AbiError::UnexpectedEof));
+    }
+
+    #[test]
+    fn invalid_utf8_string_is_rejected() {
+        // SCOP + count 1 + SetText + node_id + len 2 + invalid UTF-8 bytes.
+        let mut buf = MAGIC_OPS.to_vec();
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.push(7);
+        buf.extend_from_slice(&0u64.to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&[0xff, 0xfe]);
+        assert_eq!(decode_mutation_ops(&buf), Err(AbiError::InvalidUtf8));
+    }
+
+    #[test]
+    fn unknown_opcode_tag_is_rejected() {
+        let mut buf = MAGIC_OPS.to_vec();
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.push(254);
+        assert_eq!(
+            decode_mutation_ops(&buf),
+            Err(AbiError::InvalidTag { kind: "MutationOp", tag: 254 })
+        );
+    }
+
+    #[test]
+    fn unknown_widget_kind_tag_is_rejected() {
+        let mut buf = MAGIC_OPS.to_vec();
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.push(1); // CreateView
+        buf.extend_from_slice(&0u64.to_le_bytes());
+        buf.push(200); // invalid WidgetKind
+        assert_eq!(
+            decode_mutation_ops(&buf),
+            Err(AbiError::InvalidTag { kind: "WidgetKind", tag: 200 })
+        );
+    }
+
+    #[test]
+    fn trailing_garbage_after_valid_ops_is_rejected() {
+        let mut buf = encode_mutation_ops(&[MutationOp::PopRoute { animated: true }]);
+        buf.push(0xAB);
+        buf.push(0xCD);
+        assert_eq!(decode_mutation_ops(&buf), Err(AbiError::TrailingBytes(2)));
+    }
+
+    #[test]
+    fn guest_event_wrong_envelope_marker_is_rejected() {
+        // A standalone-payload envelope (marker 0) fed to the guest-event decoder (expects 1).
+        let bytes = encode_event_payload(&EventPayload::Click);
+        assert!(matches!(
+            decode_guest_event(&bytes),
+            Err(AbiError::InvalidTag { kind: "EventEnvelope", .. })
+        ));
+    }
+
+    #[test]
+    fn host_effect_truncated_payload_errors() {
+        // SCFX magic then a channel length that overruns the buffer.
+        let mut buf = MAGIC_FX.to_vec();
+        buf.extend_from_slice(&64u32.to_le_bytes());
+        buf.extend_from_slice(b"abc");
+        assert_eq!(decode_host_effect(&buf), Err(AbiError::UnexpectedEof));
+    }
+
+    #[test]
+    fn oversized_sheet_detent_count_does_not_oom() {
+        // PresentSheet(18): sheet_id "" (len 0) + detent count u32::MAX + no floats.
+        let mut buf = MAGIC_OPS.to_vec();
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.push(18);
+        buf.extend_from_slice(&0u32.to_le_bytes()); // sheet_id len 0
+        buf.extend_from_slice(&u32::MAX.to_le_bytes()); // detent count
+        assert_eq!(decode_mutation_ops(&buf), Err(AbiError::UnexpectedEof));
+    }
+
+    #[test]
+    fn roundtrip_still_succeeds_after_hardening() {
+        let ops = vec![
+            MutationOp::PopRoute { animated: false },
+            MutationOp::SetText { id: scion_core::node_id_from_u64(0), text: "hi".into() },
+        ];
+        let encoded = encode_mutation_ops(&ops);
+        assert_eq!(decode_mutation_ops(&encoded), Ok(ops));
+    }
+}
