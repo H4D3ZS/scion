@@ -13,6 +13,8 @@ pub mod common;
 #[cfg(target_os = "ios")]
 pub mod app;
 #[cfg(target_os = "ios")]
+pub mod fonts;
+#[cfg(target_os = "ios")]
 pub mod measure;
 #[cfg(target_os = "ios")]
 pub mod mounter;
@@ -25,6 +27,8 @@ pub use crate::common::{
     EventQueue, FrameResolver, PendingEvent, RgbaColor, content_size_category_to_font_scale,
     css_weight_to_uikit_weight, flush_frame_cycle, normalize_viewport, rgba_u32_to_components,
 };
+#[cfg(target_os = "ios")]
+pub use crate::fonts::FontRegistry;
 #[cfg(target_os = "ios")]
 pub use crate::measure::IosTextMeasurer;
 #[cfg(target_os = "ios")]

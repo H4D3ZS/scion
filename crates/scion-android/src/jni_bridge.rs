@@ -2,18 +2,21 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{Global, JFloatArray, JIntArray, JObject, JObjectArray, JString, JValue};
+use jni::objects::{
+    Global, JByteArray, JFloatArray, JIntArray, JObject, JObjectArray, JString, JValue,
+};
 use jni::sys::{JNI_VERSION_1_6, JavaVM, jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
-use scion_core::{EventPayload, Insets, Runtime};
+use scion_core::{EventPayload, Insets, MainThreadWaker, Runtime};
 use scion_layout::LayoutEngine;
 
 use crate::measure::AndroidTextMeasurer;
 use crate::pack::{
-    AndroidFramePacker, EventQueue, PackedBatch, flush_frame_batch, normalize_viewport,
+    AndroidFramePacker, EventQueue, PackedBatch, StringInterner, flush_frame_batch,
+    normalize_viewport, pan_event_from_wire, swipe_direction_from_code,
 };
 
 type AndroidAppBuilder = Box<dyn Fn(&mut Runtime) + Send + Sync>;
@@ -48,6 +51,38 @@ struct AndroidAppState {
 
 thread_local! {
     static APP_STATE: RefCell<Option<AndroidAppState>> = const { RefCell::new(None) };
+    /// Persistent, monotonic string-interning table for the zero-GC JNI string channel. Lives on
+    /// the single JNI/UI thread (every flush runs there, as [`APP_STATE`] does), shared across the
+    /// native and OTA-guest flush paths, and reset by `nativeInit` so it stays in lock-step with a
+    /// freshly-created `ScionViewMounter`'s mirror cache. See [`StringInterner`] for the contract.
+    static STRING_INTERNER: RefCell<StringInterner> = RefCell::new(StringInterner::new());
+}
+
+/// Platform [`MainThreadWaker`] that bounces background-task completions onto the Android UI
+/// thread by invoking `ScionActivity.postToMainThread()` over JNI. The Kotlin side posts a
+/// `Handler(Looper.getMainLooper())` message that calls `nativeFlushFrame`, which drains the async
+/// inbox and flushes the resulting diff — keeping the framework free of polling timers.
+///
+/// `wake` is invoked from arbitrary background worker threads, so it attaches the current thread to
+/// the JVM before the call; both held handles (`JavaVM` and the activity [`Global`] reference) are
+/// `Send + Sync`.
+struct AndroidMainThreadWaker {
+    vm: jni::JavaVM,
+    activity: Global<JObject<'static>>,
+}
+
+impl MainThreadWaker for AndroidMainThreadWaker {
+    fn wake(&self) {
+        // Best-effort: a failure to attach or post simply drops this wake; the next UI event or
+        // frame flush will still drain the inbox. We never panic across the FFI boundary.
+        let _ = self
+            .vm
+            .attach_current_thread(|env| -> jni::errors::Result<()> {
+                let local = env.new_local_ref(self.activity.as_obj())?;
+                env.call_method(&local, jni_str!("postToMainThread"), jni_sig!("()V"), &[])?;
+                Ok(())
+            });
+    }
 }
 
 fn push_batch_to_java<'local>(
@@ -69,22 +104,47 @@ fn push_batch_to_java<'local>(
         j_floats.set_region(env, 0, &batch.floats)?;
     }
 
+    // Zero-GC string channel: translate the per-frame local string table into persistent ids. A
+    // slot whose id is non-negative is new and ships its UTF-8 value this frame; a negative id
+    // (sign-bit sentinel) was already cached on the Kotlin side and ships an empty placeholder.
+    let string_ids =
+        STRING_INTERNER.with(|interner| interner.borrow_mut().encode_table(&batch.strings));
+
+    let j_string_ids = JIntArray::new(env, string_ids.len())?;
+    if !string_ids.is_empty() {
+        j_string_ids.set_region(env, 0, &string_ids)?;
+    }
+
     let empty = JString::from_str(env, "")?;
     let j_strings = JObjectArray::<JString>::new(env, batch.strings.len(), &empty)?;
     for (idx, s) in batch.strings.iter().enumerate() {
-        let js = JString::from_str(env, s)?;
-        j_strings.set_element(env, idx, &js)?;
+        // Only marshal the text for slots the interner flagged as new (non-negative id); cached
+        // slots keep the empty initializer and are ignored by the Kotlin resolver.
+        if string_ids.get(idx).is_some_and(|&id| id >= 0) {
+            let js = JString::from_str(env, s)?;
+            j_strings.set_element(env, idx, &js)?;
+        }
+    }
+
+    // Binary blob channel (e.g. RegisterFont TTF/OTF bytes) as a Java `byte[][]`.
+    let empty_blob = JByteArray::new(env, 0)?;
+    let j_blobs = JObjectArray::<JByteArray>::new(env, batch.blobs.len(), &empty_blob)?;
+    for (idx, bytes) in batch.blobs.iter().enumerate() {
+        let jb = env.byte_array_from_slice(bytes)?;
+        j_blobs.set_element(env, idx, &jb)?;
     }
 
     // Single JNI boundary crossing per frame!
     env.call_method(
         mounter,
         jni_str!("applyBatch"),
-        jni_sig!("([I[F[Ljava/lang/String;)V"),
+        jni_sig!("([I[F[I[Ljava/lang/String;[[B)V"),
         &[
             JValue::Object(j_opcodes.as_ref()),
             JValue::Object(j_floats.as_ref()),
+            JValue::Object(j_string_ids.as_ref()),
             JValue::Object(j_strings.as_ref()),
+            JValue::Object(j_blobs.as_ref()),
         ],
     )?;
 
@@ -110,6 +170,9 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
             }
             return mount_guest_frame(env, &mounter_local, &mut state.packer, &ops);
         }
+        // Deliver any background-task events the registered waker scheduled onto this UI thread
+        // before computing the frame, so async results (fetches, timers) land in the same flush.
+        let _ = state.runtime.drain_inbox();
         let batch = {
             let mut measurer = AndroidTextMeasurer::new(env, &mounter_local);
             flush_frame_batch(
@@ -131,7 +194,7 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
-    _activity: JObject<'caller>,
+    activity: JObject<'caller>,
     mounter: JObject<'caller>,
     width: jfloat,
     height: jfloat,
@@ -146,6 +209,13 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         let mounter_global = env.new_global_ref(&mounter)?;
+        // A fresh activity means a fresh `ScionViewMounter` with an empty string/bitmap cache;
+        // reset the interner so Rust ids and the Kotlin mirror cache start from zero together.
+        STRING_INTERNER.with(|interner| interner.borrow_mut().reset());
+        let waker: Arc<dyn MainThreadWaker> = Arc::new(AndroidMainThreadWaker {
+            vm: env.get_java_vm()?,
+            activity: env.new_global_ref(&activity)?,
+        });
         let viewport = normalize_viewport(
             width,
             height,
@@ -162,6 +232,12 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
         );
 
         let mut runtime = Runtime::with_viewport(viewport);
+        // Register the UI-thread waker and a thread-based background spawner so `Effect::task`
+        // runs off the UI thread and completions bounce back through `postToMainThread`.
+        runtime.set_waker(waker);
+        runtime.set_task_spawner(Arc::new(|task: Box<dyn FnOnce() + Send>| {
+            std::thread::spawn(move || task());
+        }));
         let packer = AndroidFramePacker::new();
         #[cfg(feature = "ota")]
         let mut packer = packer;
@@ -286,6 +362,76 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchText<'c
                 state
                     .events
                     .push(handler_id as u64, EventPayload::Text(rust_text));
+            }
+        });
+        flush_active_state(env)
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Dispatches a payload-less native gesture (`LongPress`, pull-to-`Refresh`, keyboard `Submit`)
+/// into Rust's reactive signal graph and flushes the resulting diff. All three bind handlers whose
+/// callbacks ignore the payload, so [`EventPayload::Empty`] carries them uniformly.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchSimple<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    handler_id: jlong,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        APP_STATE.with(|cell| {
+            if let Some(state) = cell.borrow_mut().as_mut() {
+                state.events.push(handler_id as u64, EventPayload::Empty);
+            }
+        });
+        flush_active_state(env)
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Dispatches a recognized directional swipe (`direction_code` per `pack::SWIPE_*`) into Rust.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchSwipe<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    handler_id: jlong,
+    direction_code: jint,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        APP_STATE.with(|cell| {
+            if let Some(state) = cell.borrow_mut().as_mut() {
+                state.events.push(
+                    handler_id as u64,
+                    EventPayload::Swipe(swipe_direction_from_code(direction_code)),
+                );
+            }
+        });
+        flush_active_state(env)
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Dispatches an interactive pan phase (`phase` per `pack::PAN_*`) with cumulative translation
+/// `(dx, dy)` and velocity `(vx, vy)` in logical points into Rust for velocity-retaining gestures.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchPan<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    handler_id: jlong,
+    phase: jint,
+    dx: jfloat,
+    dy: jfloat,
+    vx: jfloat,
+    vy: jfloat,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        APP_STATE.with(|cell| {
+            if let Some(state) = cell.borrow_mut().as_mut() {
+                state.events.push(
+                    handler_id as u64,
+                    EventPayload::Pan(pan_event_from_wire(phase, dx, dy, vx, vy)),
+                );
             }
         });
         flush_active_state(env)

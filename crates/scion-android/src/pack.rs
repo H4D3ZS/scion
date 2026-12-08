@@ -8,8 +8,9 @@ use std::collections::{HashMap, VecDeque};
 
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
-    ImageSource, Insets, MutationOp, NodeId, ProgressValue, ReturnKeyType, Runtime, TransitionSpec,
-    Viewport, WidgetKind, node_id_from_i32_pair, node_id_to_i32_pair,
+    ImageSource, Insets, MutationOp, NodeId, PanEvent, ProgressValue, ReturnKeyType, Runtime,
+    SwipeDirection, TransitionSpec, Viewport, WidgetKind, node_id_from_i32_pair,
+    node_id_to_i32_pair,
 };
 use scion_layout::{LayoutEngine, TextMeasurer};
 
@@ -404,6 +405,58 @@ pub const fn code_to_return_key_type(code: i32) -> Result<ReturnKeyType, PackErr
         2 => Ok(ReturnKeyType::Search),
         3 => Ok(ReturnKeyType::Send),
         other => Err(PackError::UnknownReturnKeyType(other)),
+    }
+}
+
+/// Swipe wire code for [`SwipeDirection::Left`] delivered by the Android gesture detector.
+pub const SWIPE_LEFT: i32 = 0;
+/// Swipe wire code for [`SwipeDirection::Right`].
+pub const SWIPE_RIGHT: i32 = 1;
+/// Swipe wire code for [`SwipeDirection::Up`].
+pub const SWIPE_UP: i32 = 2;
+/// Swipe wire code for [`SwipeDirection::Down`].
+pub const SWIPE_DOWN: i32 = 3;
+
+/// Encodes a [`SwipeDirection`] into its compact wire `i32` code.
+#[inline]
+pub const fn swipe_direction_to_code(dir: SwipeDirection) -> i32 {
+    match dir {
+        SwipeDirection::Left => SWIPE_LEFT,
+        SwipeDirection::Right => SWIPE_RIGHT,
+        SwipeDirection::Up => SWIPE_UP,
+        SwipeDirection::Down => SWIPE_DOWN,
+    }
+}
+
+/// Decodes a swipe wire `i32` code from the Android gesture detector into a [`SwipeDirection`],
+/// saturating any out-of-range code to [`SwipeDirection::Left`] (gesture codes originate in our
+/// own trusted Kotlin runner, so a malformed value is clamped rather than surfaced as an error).
+#[inline]
+pub const fn swipe_direction_from_code(code: i32) -> SwipeDirection {
+    match code {
+        SWIPE_RIGHT => SwipeDirection::Right,
+        SWIPE_UP => SwipeDirection::Up,
+        SWIPE_DOWN => SwipeDirection::Down,
+        _ => SwipeDirection::Left,
+    }
+}
+
+/// Pan wire phase for [`PanEvent::Began`] delivered by the Android touch tracker.
+pub const PAN_BEGAN: i32 = 0;
+/// Pan wire phase for [`PanEvent::Changed`].
+pub const PAN_CHANGED: i32 = 1;
+/// Pan wire phase for [`PanEvent::Ended`].
+pub const PAN_ENDED: i32 = 2;
+
+/// Reconstructs a [`PanEvent`] from the Android touch tracker's wire form: a phase code plus the
+/// cumulative translation (`dx`, `dy`) and current/release velocity (`vx`, `vy`) in logical points.
+/// `Began`/`Ended` ignore the translation operands; an unknown phase is treated as `Changed`.
+#[inline]
+pub const fn pan_event_from_wire(phase: i32, dx: f32, dy: f32, vx: f32, vy: f32) -> PanEvent {
+    match phase {
+        PAN_BEGAN => PanEvent::Began,
+        PAN_ENDED => PanEvent::Ended { vx, vy },
+        _ => PanEvent::Changed { dx, dy, vx, vy },
     }
 }
 
@@ -1447,4 +1500,84 @@ pub fn flush_frame_batch(
         ops.extend(layout_ops);
     }
     packer.pack_frame(&ops)
+}
+
+/// Monotonic, persistent string-interning table for the Android JNI flusher (zero-GC string path).
+///
+/// `scion-core` emits a fresh per-frame [`PackedBatch::strings`] table whose entries are referenced
+/// by *local* slot index from the opcode stream. Re-marshaling the full UTF-8 text of every string
+/// every frame — list labels, route titles, and large base64 image payloads — allocates a Java
+/// `String` per slot per frame and thrashes the ART garbage collector.
+///
+/// [`StringInterner`] assigns each distinct string a stable monotonic id the first time it is seen.
+/// [`StringInterner::encode_table`] turns a per-frame local table into a parallel `string_ids`
+/// stream using a sign-bit sentinel, so the Kotlin side can cache each string by id:
+///
+/// - a **non-negative** entry `id` means "this slot carries a *new* string — cache it under `id`";
+///   the matching `string_values` slot carries the UTF-8 text.
+/// - a **negative** entry `-(id + 1)` means "this slot already crossed the boundary — reuse the
+///   value cached under `id`"; the matching `string_values` slot is left empty and ignored.
+///
+/// The Android `ScionViewMounter` keeps the mirror `id -> String` cache (plus an `id -> Bitmap`
+/// cache for decoded images keyed by the same id), so a given string — including a base64 image
+/// payload — crosses the JNI boundary at most once per activity launch and each image decodes once.
+///
+/// Ids occupy 31 bits (the sign bit is the sentinel), ceiling unique strings per launch at ~2.1
+/// billion — far beyond any real session. [`StringInterner::reset`] clears the table when a new
+/// `ScionActivity` / `ScionViewMounter` pair is created so both sides start empty together.
+#[derive(Clone, Debug, Default)]
+pub struct StringInterner {
+    ids: HashMap<String, u32>,
+    next: u32,
+}
+
+impl StringInterner {
+    /// Creates an empty [`StringInterner`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clears every interned id, resetting the monotonic counter to zero. Called on `nativeInit`
+    /// so the Rust table and the freshly-created Kotlin cache start in lock-step.
+    pub fn reset(&mut self) {
+        self.ids.clear();
+        self.next = 0;
+    }
+
+    /// Returns the number of distinct strings currently interned.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Returns `true` when no strings have been interned yet.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// Returns `(id, is_new)` for `text`, assigning a fresh monotonic id on first sight.
+    pub fn intern(&mut self, text: &str) -> (u32, bool) {
+        if let Some(&id) = self.ids.get(text) {
+            return (id, false);
+        }
+        let id = self.next;
+        self.next = self.next.wrapping_add(1);
+        self.ids.insert(text.to_owned(), id);
+        (id, true)
+    }
+
+    /// Encodes a per-frame local string table into a parallel `string_ids` stream (see the type
+    /// docs for the sentinel contract). Result index `i` corresponds to local slot `i` of
+    /// `strings`; a non-negative entry marks a slot whose value must be marshaled this frame.
+    pub fn encode_table(&mut self, strings: &[String]) -> Vec<i32> {
+        strings
+            .iter()
+            .map(|s| {
+                let (id, is_new) = self.intern(s);
+                let signed = id as i32;
+                if is_new { signed } else { -signed - 1 }
+            })
+            .collect()
+    }
 }
