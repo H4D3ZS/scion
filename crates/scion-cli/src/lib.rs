@@ -11,6 +11,8 @@ pub mod check;
 pub mod dev;
 pub mod device;
 pub mod docs;
+pub mod identity;
+pub mod links;
 pub mod doctor;
 pub mod mcp;
 pub mod paths;

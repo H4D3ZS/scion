@@ -166,3 +166,86 @@ fn router_deep_links_and_fine_grained_selectors() {
     assert!(!dirty_sheet.contains(&route_node.unwrap()));
     assert!(!dirty_sheet.contains(&tab_node.unwrap()));
 }
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use scion_router::DeepLinkTable;
+
+static GATE_SIGNED_IN: AtomicBool = AtomicBool::new(false);
+
+fn gate_is_signed_in() -> bool {
+    GATE_SIGNED_IN.load(Ordering::SeqCst)
+}
+
+#[test]
+fn router_gate_shows_fallback_until_signed_in_then_restores_primary_stack() {
+    GATE_SIGNED_IN.store(false, Ordering::SeqCst);
+    let rt = Runtime::new();
+    let router = Router::new(&rt, AppRoute::Home);
+    rt.enter(|| {
+        // Build a primary stack: Home -> Settings.
+        router.push(AppRoute::Settings);
+        assert_eq!(router.depth(), 2);
+
+        // Install the gate while signed out: active view switches to the fallback.
+        router.gate(gate_is_signed_in, AppRoute::Feed);
+        assert!(router.is_gated());
+        assert_eq!(router.current(), AppRoute::Feed);
+        assert_eq!(router.depth(), 1);
+
+        // Sign in and re-evaluate: the saved primary stack is restored intact.
+        GATE_SIGNED_IN.store(true, Ordering::SeqCst);
+        router.refresh_gate();
+        assert!(!router.is_gated());
+        assert_eq!(router.current(), AppRoute::Settings);
+        assert_eq!(router.depth(), 2);
+
+        // Sign back out: fallback again.
+        GATE_SIGNED_IN.store(false, Ordering::SeqCst);
+        router.refresh_gate();
+        assert!(router.is_gated());
+        assert_eq!(router.current(), AppRoute::Feed);
+    });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ShopRoute {
+    Cart,
+    Product(u64),
+    Review(String),
+    OrderItem(u64, String),
+    Promo(bool),
+}
+
+#[test]
+fn typed_deep_link_table_matches_typed_path_patterns() {
+    let table = DeepLinkTable::new()
+        .link0("cart", || ShopRoute::Cart)
+        .link1("products/{id}", |id: u64| ShopRoute::Product(id))
+        .link1("reviews/{slug}", |slug: String| ShopRoute::Review(slug))
+        .link1("promo/{on}", |on: bool| ShopRoute::Promo(on))
+        .link2("orders/{id}/items/{sku}", |id: u64, sku: String| {
+            ShopRoute::OrderItem(id, sku)
+        });
+
+    // Scheme + query/fragment are stripped; typed captures parse.
+    assert_eq!(
+        table.resolve_url("lippie://products/42"),
+        Some(ShopRoute::Product(42))
+    );
+    assert_eq!(table.resolve("cart"), Some(ShopRoute::Cart));
+    assert_eq!(
+        table.resolve("reviews/best-lipstick"),
+        Some(ShopRoute::Review("best-lipstick".into()))
+    );
+    assert_eq!(table.resolve("promo/true"), Some(ShopRoute::Promo(true)));
+    assert_eq!(
+        table.resolve_url("lippie://orders/7/items/SKU-9?ref=push"),
+        Some(ShopRoute::OrderItem(7, "SKU-9".into()))
+    );
+
+    // Typed mismatch (u64 cannot parse) and unknown shapes fall through to None.
+    assert_eq!(table.resolve("products/not-a-number"), None);
+    assert_eq!(table.resolve("promo/maybe"), None);
+    assert_eq!(table.resolve("unknown/path/here"), None);
+}

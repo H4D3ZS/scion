@@ -1391,7 +1391,9 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
     set_executable_permissions(&staged_bin)?;
 
     let plugins = discover_plugins(&opts.project_root)?;
+    let links = crate::links::load_scion_links(&opts.project_root);
     let merged_plist = merge_ios_plist(&generate_ios_release_plist(&spec), &plugins);
+    let merged_plist = crate::links::inject_ios_url_types(&merged_plist, &links);
     fs::write(app_bundle.join("Info.plist"), merged_plist)
         .map_err(|e| format!("failed to write Info.plist: {e}"))?;
     fs::write(
@@ -1730,8 +1732,10 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
     let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
     let staging = TempDirGuard::new("android_ship")?;
     let plugins = discover_plugins(&opts.project_root)?;
+    let links = crate::links::load_scion_links(&opts.project_root);
     let release_manifest = staging.path().join("AndroidManifest.xml");
     let merged_manifest = merge_android_manifest(&generate_android_release_manifest(&manifest_spec), &plugins);
+    let merged_manifest = crate::links::inject_android_intent_filters(&merged_manifest, &links);
     fs::write(&release_manifest, merged_manifest)
         .map_err(|e| format!("failed to write release AndroidManifest.xml: {e}"))?;
 
@@ -2106,7 +2110,7 @@ fn set_executable_permissions(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn xml_escape(input: &str) -> String {
+pub(crate) fn xml_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
         .replace('<', "&lt;")

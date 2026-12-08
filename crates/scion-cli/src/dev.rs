@@ -37,6 +37,9 @@ pub struct DevOptions {
     pub project_root: PathBuf,
     /// If `true`, perform a single build/package/install pass and exit instead of watching `src/`.
     pub once: bool,
+    /// Optional deep-link route to boot directly into (`--screen <route>`), bypassing
+    /// login/onboarding. Forwarded to the launched app via the `SCION_INITIAL_SCREEN` env var.
+    pub initial_screen: Option<String>,
 }
 
 /// Runs `scion gc`: prunes stale files/dirs in `target_dir` older than `max_age_days`
@@ -247,6 +250,15 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
             let _ = Command::new("xcrun")
                 .args(["simctl", "install", "booted", &app_bundle.display().to_string()])
                 .status();
+
+            // Deep-launch directly into a single screen, bypassing login/onboarding.
+            if let Some(screen) = opts.initial_screen.as_deref() {
+                let bundle_id = format!("com.scion.{}", opts.package);
+                let _ = Command::new("xcrun")
+                    .args(["simctl", "launch", "booted", &bundle_id])
+                    .env("SIMCTL_CHILD_SCION_INITIAL_SCREEN", screen)
+                    .status();
+            }
             Ok(())
         }
         "android" => {
@@ -289,13 +301,16 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
                 let out_apk = target_dir
                     .join("android")
                     .join(format!("{}.apk", opts.package));
-                let _ = Command::new("bash")
-                    .arg(&packager)
+                let mut cmd = Command::new("bash");
+                cmd.arg(&packager)
                     .arg(&opts.package)
                     .arg(&lib_name)
                     .arg(&out_apk)
-                    .current_dir(&opts.project_root)
-                    .status();
+                    .current_dir(&opts.project_root);
+                if let Some(screen) = opts.initial_screen.as_deref() {
+                    cmd.env("SCION_INITIAL_SCREEN", screen);
+                }
+                let _ = cmd.status();
             }
             Ok(())
         }

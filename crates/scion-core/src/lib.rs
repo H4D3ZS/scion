@@ -11,6 +11,7 @@
 mod clock;
 mod focus;
 mod id;
+mod identity;
 mod locale;
 mod media;
 mod mutation;
@@ -31,6 +32,10 @@ pub use crate::locale::{
 pub use crate::perf::{
     DirtyKind, FRAME_BUDGET_P99_MS, PanAxis, SharedElementDelta, keyboard_docked_offset,
     lock_pan_axis, shared_element_delta,
+};
+pub use crate::identity::{
+    ElementFrame, IdentityReport, IdentityViolation, MIN_TOUCH_TARGET, PlatformFrames,
+    audit_identity,
 };
 pub use crate::query::{Query, QueryState};
 pub use crate::redact::{REDACTION_PLACEHOLDER, Redacted};

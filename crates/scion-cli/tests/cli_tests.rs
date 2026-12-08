@@ -744,3 +744,119 @@ fn scion_check_flags_sensitive_keys_stored_in_plaintext_kv() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+// ---- feat/dx-identity-and-router-ergonomics ----
+
+#[test]
+fn scion_identity_passes_for_hello_lippie_and_reports_elements() {
+    let report = scion_cli::identity::audit(360.0, 0.5);
+    assert!(
+        report.passed,
+        "hello-lippie must be cross-platform identical: {:?}",
+        report.violations
+    );
+    assert!(report.reference_element_count > 0);
+    assert_eq!(report.platforms, ["ios", "android", "web"]);
+}
+
+#[test]
+fn scion_identity_detects_touch_target_and_parity_violations() {
+    use scion_core::{ElementFrame, PlatformFrames, audit_identity};
+
+    // Too-small interactive control + a cross-platform frame drift.
+    let ios = vec![
+        ElementFrame::new("title", 16.0, 0.0, 300.0, 30.0),
+        ElementFrame::new("buy", 16.0, 50.0, 40.0, 30.0).interactive(),
+    ];
+    let android = vec![
+        ElementFrame::new("title", 28.0, 0.0, 300.0, 30.0), // x drift
+        ElementFrame::new("buy", 16.0, 50.0, 40.0, 30.0).interactive(),
+    ];
+    let report = audit_identity(
+        &[
+            PlatformFrames::new("ios", ios),
+            PlatformFrames::new("android", android),
+        ],
+        0.5,
+    );
+    assert!(!report.passed);
+    assert!(report.violations.iter().any(|v| v.kind == "parity_drift"));
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| v.kind == "small_touch_target")
+    );
+}
+
+#[test]
+fn scion_verify_screen_flag_boots_into_deep_linked_route() {
+    use scion_cli::verify::{resolve_initial_screen, run_verify_hello_lippie_on_screen};
+
+    assert_eq!(resolve_initial_screen(Some("/cart")), Some("cart".to_string()));
+    assert_eq!(resolve_initial_screen(Some("  ")), None);
+    assert_eq!(resolve_initial_screen(None), None);
+
+    let report = run_verify_hello_lippie_on_screen(Some("checkout"));
+    assert_eq!(report.booted_screen.as_deref(), Some("checkout"));
+    assert!(report.passed, "deep-launched verify must still pass audits");
+}
+
+#[test]
+fn scion_docs_topic_scoped_references_have_required_sections() {
+    use scion_cli::docs::{TOPICS, generate_llms_index, generate_topic_reference};
+
+    assert!(generate_topic_reference("bogus").is_none());
+
+    for topic in TOPICS {
+        let body = generate_topic_reference(topic)
+            .unwrap_or_else(|| panic!("missing topic reference for {topic}"));
+        for section in ["## API", "## Rules", "## Parity", "## Migration"] {
+            assert!(
+                body.contains(section),
+                "topic '{topic}' missing section '{section}'"
+            );
+        }
+    }
+
+    // Topic-specific signal tokens.
+    assert!(generate_topic_reference("navigation").unwrap().contains(".gate"));
+    assert!(
+        generate_topic_reference("navigation")
+            .unwrap()
+            .contains("DeepLinkTable")
+    );
+    assert!(generate_topic_reference("state").unwrap().contains("then_if"));
+
+    let index = generate_llms_index();
+    assert!(index.contains("scion identity"));
+    for topic in TOPICS {
+        assert!(index.contains(topic), "index missing topic '{topic}'");
+    }
+}
+
+#[test]
+fn scion_toml_links_emit_ios_url_types_and_android_intent_filters() {
+    use scion_cli::links::{
+        inject_android_intent_filters, inject_ios_url_types, parse_scion_links,
+    };
+
+    let cfg = parse_scion_links(
+        "[links]\nscheme = \"lippie\"\nhosts = [\"app.lippie.com\"]\n",
+    );
+    assert_eq!(cfg.scheme.as_deref(), Some("lippie"));
+
+    let plist = inject_ios_url_types(
+        "<plist>\n<dict>\n    <key>X</key>\n</dict>\n</plist>\n",
+        &cfg,
+    );
+    assert!(plist.contains("CFBundleURLSchemes"));
+    assert!(plist.contains("<string>lippie</string>"));
+
+    let manifest = inject_android_intent_filters(
+        "<manifest>\n<application>\n<activity>\n</activity>\n</application>\n</manifest>\n",
+        &cfg,
+    );
+    assert!(manifest.contains("android:scheme=\"lippie\""));
+    assert!(manifest.contains("android:host=\"app.lippie.com\""));
+}

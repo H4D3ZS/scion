@@ -45,6 +45,43 @@ pub struct SheetPresentation {
     pub detents: Vec<f32>,
 }
 
+/// A `Copy` wrapper around a gate's `fn() -> bool` predicate whose `PartialEq` compares function
+/// addresses via [`std::ptr::fn_addr_eq`] (bare `fn` pointer `==` is lint-flagged as unreliable).
+#[derive(Clone, Copy)]
+pub struct GatePredicate(fn() -> bool);
+
+impl GatePredicate {
+    #[inline]
+    fn eval(self) -> bool {
+        (self.0)()
+    }
+}
+
+impl PartialEq for GatePredicate {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for GatePredicate {}
+
+impl fmt::Debug for GatePredicate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GatePredicate(fn)")
+    }
+}
+
+/// An installed authentication/authorization gate: a predicate, the `fallback` route shown while
+/// it returns `false`, and the primary stack saved for restoration.
+#[derive(Clone, Debug, PartialEq)]
+struct RouteGate<R: Route> {
+    predicate: GatePredicate,
+    fallback: R,
+    saved_stack: Option<Vec<R>>,
+    active: bool,
+}
+
 /// Immutable-by-convention state managed by [`RouterBloc<R>`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RouterState<R: Route> {
@@ -53,6 +90,49 @@ pub struct RouterState<R: Route> {
     active_sheet: Option<SheetPresentation>,
     pending_ops: Vec<MutationOp>,
     last_deep_link_matched: bool,
+    gate: Option<RouteGate<R>>,
+}
+
+/// Re-evaluates an installed [`RouteGate`] against its predicate, swapping the active tab stack
+/// to the fallback route when access is denied and restoring the saved primary stack when
+/// access is restored. No-op when no gate is installed or its state already matches.
+fn apply_gate<R: Route>(state: &mut RouterState<R>) {
+    let Some(gate) = state.gate.as_ref() else {
+        return;
+    };
+    let allowed = gate.predicate.eval();
+    let active = gate.active;
+    if !allowed && !active {
+        let fallback = gate.fallback.clone();
+        let route_id = fallback.route_id();
+        let title = fallback.title();
+        let saved = state.tabs[state.active_tab].clone();
+        state.tabs[state.active_tab] = vec![fallback];
+        if let Some(g) = state.gate.as_mut() {
+            g.saved_stack = Some(saved);
+            g.active = true;
+        }
+        state.pending_ops.push(MutationOp::PushRoute {
+            route_id,
+            title,
+            animated: false,
+        });
+    } else if allowed && active {
+        let saved = state.gate.as_mut().and_then(|g| {
+            g.active = false;
+            g.saved_stack.take()
+        });
+        if let Some(saved) = saved {
+            state.tabs[state.active_tab] = saved;
+        }
+        if let Some(top) = state.tabs[state.active_tab].last().cloned() {
+            state.pending_ops.push(MutationOp::PushRoute {
+                route_id: top.route_id(),
+                title: top.title(),
+                animated: false,
+            });
+        }
+    }
 }
 
 impl<R: Route> RouterState<R> {
@@ -64,6 +144,7 @@ impl<R: Route> RouterState<R> {
             active_sheet: None,
             pending_ops: Vec::new(),
             last_deep_link_matched: false,
+            gate: None,
         }
     }
 
@@ -82,6 +163,7 @@ impl<R: Route> RouterState<R> {
             active_sheet: None,
             pending_ops: Vec::new(),
             last_deep_link_matched: false,
+            gate: None,
         }
     }
 
@@ -141,6 +223,12 @@ impl<R: Route> RouterState<R> {
     pub fn last_deep_link_matched(&self) -> bool {
         self.last_deep_link_matched
     }
+
+    /// Returns `true` while an installed auth gate is denying access (showing its fallback route).
+    #[inline]
+    pub fn is_gated(&self) -> bool {
+        self.gate.as_ref().is_some_and(|g| g.active)
+    }
 }
 
 /// Events dispatched into [`RouterBloc<R>`] to drive native navigation and modal sheets.
@@ -187,6 +275,16 @@ pub enum RouterEvent<R: Route> {
         /// Raw deep link URL string.
         url: String,
     },
+    /// Installs an auth gate: a `fn() -> bool` predicate and the `fallback` route shown while it
+    /// returns `false`. Evaluated immediately on install.
+    InstallGate {
+        /// Access predicate; `false` switches the active view to `fallback`.
+        predicate: GatePredicate,
+        /// Route displayed while access is denied.
+        fallback: R,
+    },
+    /// Re-evaluates the installed auth gate (dispatch after a sign-in/sign-out state change).
+    EvaluateGate,
     /// Clears queued native [`MutationOp`]s after they have been flushed into [`Runtime`].
     ClearPendingOps,
 }
@@ -289,6 +387,21 @@ impl<R: Route> Bloc for RouterBloc<R> {
                 } else {
                     state.last_deep_link_matched = false;
                 }
+            }
+            RouterEvent::InstallGate {
+                predicate,
+                fallback,
+            } => {
+                state.gate = Some(RouteGate {
+                    predicate,
+                    fallback,
+                    saved_stack: None,
+                    active: false,
+                });
+                apply_gate(state);
+            }
+            RouterEvent::EvaluateGate => {
+                apply_gate(state);
             }
             RouterEvent::ClearPendingOps => {
                 state.pending_ops.clear();
@@ -434,6 +547,30 @@ impl<R: Route> Router<R> {
         self.store.with_state(|s| s.last_deep_link_matched())
     }
 
+    /// Installs an authentication gate: while `predicate()` returns `false`, the active view is
+    /// switched to `fallback` (e.g. a login screen) and the primary navigation stack is saved;
+    /// when it returns `true` again (after [`Router::refresh_gate`]), the saved stack is restored.
+    ///
+    /// `predicate` is a plain `fn() -> bool` (a non-capturing closure coerces), typically reading
+    /// a global auth `Store` via `Store::from_runtime`. Evaluated immediately on install.
+    pub fn gate(self, predicate: fn() -> bool, fallback: R) {
+        self.store.dispatch(RouterEvent::InstallGate {
+            predicate: GatePredicate(predicate),
+            fallback,
+        });
+    }
+
+    /// Re-evaluates the installed auth gate. Dispatch this right after the auth state changes
+    /// (sign-in or sign-out) so the router shows the fallback or restores the primary stack.
+    pub fn refresh_gate(self) {
+        self.store.dispatch(RouterEvent::EvaluateGate);
+    }
+
+    /// Returns `true` while the installed auth gate is denying access (showing its fallback).
+    pub fn is_gated(self) -> bool {
+        self.store.with_state(|s| s.is_gated())
+    }
+
     /// Returns a clone of the currently active top route.
     pub fn current(self) -> R {
         self.store.with_state(|s| s.current().clone())
@@ -493,5 +630,173 @@ impl<R: Route> Router<R> {
             rt.push_mutation_op(op);
         }
         count
+    }
+}
+
+/// A typed path segment parsed from a deep-link URL (`{id}` capture).
+pub trait FromSegment: Sized {
+    /// Parses one URL path segment into `Self`, returning `None` on a type mismatch.
+    fn from_segment(segment: &str) -> Option<Self>;
+}
+
+impl FromSegment for String {
+    #[inline]
+    fn from_segment(segment: &str) -> Option<Self> {
+        Some(segment.to_string())
+    }
+}
+
+impl FromSegment for i64 {
+    #[inline]
+    fn from_segment(segment: &str) -> Option<Self> {
+        segment.parse().ok()
+    }
+}
+
+impl FromSegment for u64 {
+    #[inline]
+    fn from_segment(segment: &str) -> Option<Self> {
+        segment.parse().ok()
+    }
+}
+
+impl FromSegment for bool {
+    #[inline]
+    fn from_segment(segment: &str) -> Option<Self> {
+        segment.parse().ok()
+    }
+}
+
+/// Strips a `scheme://` (or `scheme://host`-less) prefix and any query/fragment, returning the
+/// bare path used for pattern matching.
+fn url_path(url: &str) -> &str {
+    let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let path = after_scheme
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    path.trim_matches('/')
+}
+
+/// Matches `path` against `template` (e.g. `"products/{id}"`), returning the captured dynamic
+/// segments in order, or `None` if the shape does not match.
+fn match_template(template: &str, path: &str) -> Option<Vec<String>> {
+    let t: Vec<&str> = template
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let p: Vec<&str> = path
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if t.len() != p.len() {
+        return None;
+    }
+    let mut caps = Vec::new();
+    for (tt, pp) in t.iter().zip(p.iter()) {
+        if tt.starts_with('{') && tt.ends_with('}') {
+            caps.push((*pp).to_string());
+        } else if tt != pp {
+            return None;
+        }
+    }
+    Some(caps)
+}
+
+/// A typed deep-link routing table mapping URL path patterns to a user route enum `R`.
+///
+/// Register patterns with typed captures and resolve an incoming URL to a route without hand
+/// parsing:
+///
+/// ```ignore
+/// let table = DeepLinkTable::new()
+///     .link0("cart", || ShopRoute::Cart)
+///     .link1("products/{id}", |id: u64| ShopRoute::Product(id))
+///     .link2("orders/{id}/items/{sku}", |id: u64, sku: String| ShopRoute::OrderItem(id, sku));
+/// assert_eq!(table.resolve_url("lippie://products/42"), Some(ShopRoute::Product(42)));
+/// ```
+///
+/// Supported capture types (via [`FromSegment`]): `String`, `i64`, `u64`, `bool`. Patterns are
+/// tried in registration order; the first shape+type match wins.
+pub struct DeepLinkTable<R> {
+    #[allow(clippy::type_complexity)]
+    routes: Vec<Box<dyn Fn(&str) -> Option<R>>>,
+}
+
+impl<R: 'static> Default for DeepLinkTable<R> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<R: 'static> fmt::Debug for DeepLinkTable<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeepLinkTable")
+            .field("routes", &self.routes.len())
+            .finish()
+    }
+}
+
+impl<R: 'static> DeepLinkTable<R> {
+    /// Creates an empty table.
+    pub fn new() -> Self {
+        Self { routes: Vec::new() }
+    }
+
+    /// Registers a static (zero-capture) pattern, e.g. `"cart"`.
+    pub fn link0(mut self, template: &str, make: fn() -> R) -> Self {
+        let tmpl = template.to_string();
+        self.routes.push(Box::new(move |path| {
+            let caps = match_template(&tmpl, path)?;
+            caps.is_empty().then(make)
+        }));
+        self
+    }
+
+    /// Registers a single-capture pattern, e.g. `"products/{id}"` with `|id: u64| ...`.
+    pub fn link1<A: FromSegment + 'static>(mut self, template: &str, make: fn(A) -> R) -> Self {
+        let tmpl = template.to_string();
+        self.routes.push(Box::new(move |path| {
+            let caps = match_template(&tmpl, path)?;
+            if caps.len() != 1 {
+                return None;
+            }
+            Some(make(A::from_segment(&caps[0])?))
+        }));
+        self
+    }
+
+    /// Registers a two-capture pattern, e.g. `"orders/{id}/items/{sku}"`.
+    pub fn link2<A: FromSegment + 'static, B: FromSegment + 'static>(
+        mut self,
+        template: &str,
+        make: fn(A, B) -> R,
+    ) -> Self {
+        let tmpl = template.to_string();
+        self.routes.push(Box::new(move |path| {
+            let caps = match_template(&tmpl, path)?;
+            if caps.len() != 2 {
+                return None;
+            }
+            Some(make(
+                A::from_segment(&caps[0])?,
+                B::from_segment(&caps[1])?,
+            ))
+        }));
+        self
+    }
+
+    /// Resolves a bare path (`"products/42"`) to a route.
+    pub fn resolve(&self, path: &str) -> Option<R> {
+        let path = path.trim_matches('/');
+        self.routes.iter().find_map(|r| r(path))
+    }
+
+    /// Resolves a full deep-link URL (`"lippie://products/42"`) to a route, stripping the scheme
+    /// and any query/fragment first.
+    pub fn resolve_url(&self, url: &str) -> Option<R> {
+        self.resolve(url_path(url))
     }
 }

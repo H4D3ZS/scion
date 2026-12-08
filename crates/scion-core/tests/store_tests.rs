@@ -285,6 +285,33 @@ fn effect_batch_and_chained_emit_execute_in_deterministic_fifo_order() {
 }
 
 #[test]
+fn then_if_runs_callback_only_when_predicate_holds_post_mutation() {
+    let rt = Runtime::new();
+    let store = rt.create_store::<AppBloc>(AppState::default());
+    let ran = Rc::new(RefCell::new(0u32));
+
+    // After one Increment, count == 1; predicate (>= 2) is false -> callback skipped.
+    let r1 = Rc::clone(&ran);
+    store.then_if(
+        AppEvent::Increment,
+        |s| s.count >= 2,
+        move || *r1.borrow_mut() += 1,
+    );
+    assert_eq!(store.with_state(|s| s.count), 1);
+    assert_eq!(*ran.borrow(), 0, "callback must not run while predicate is false");
+
+    // After the second Increment, count == 2; predicate holds -> callback runs exactly once.
+    let r2 = Rc::clone(&ran);
+    store.then_if(
+        AppEvent::Increment,
+        |s| s.count >= 2,
+        move || *r2.borrow_mut() += 1,
+    );
+    assert_eq!(store.with_state(|s| s.count), 2);
+    assert_eq!(*ran.borrow(), 1, "callback runs once the post-mutation state qualifies");
+}
+
+#[test]
 fn use_store_retrieves_singleton_across_siblings_and_children_with_zero_nesting() {
     let mut rt = Runtime::new();
     let mut label_id = NodeId::default();
