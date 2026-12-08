@@ -1,0 +1,345 @@
+//! Unified Cargo invocation policy for every `scion` subcommand that compiles Rust.
+//!
+//! [`ScionCargoRunner`] routes builds into one versioned machine-wide artifact directory
+//! (`~/.scion/cache/target/v<cli version>`), isolates `wasm32-unknown-unknown` guests in
+//! `~/.scion/cache/wasm-target`, and transparently enables `sccache` / `mold` when installed.
+//!
+//! `RUSTFLAGS` is never touched: it is part of every Cargo fingerprint, so setting it here would
+//! force a full rebuild whenever the user alternates between `scion` and plain `cargo`.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::paths::find_tool_in_path;
+
+/// Environment lookup used by the pure resolvers, so tests can pass a fake map.
+pub type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<OsString>;
+
+/// What a [`ScionCargoRunner`] is about to compile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildKind {
+    /// Code for the machine running `scion` (`scion check`, `scion ai test`).
+    Host,
+    /// An iOS or Android cross-compile (`scion dev`, `scion ship`).
+    Cross,
+    /// A `wasm32-unknown-unknown` guest (`scion web`, `scion go`, `scion ota build`).
+    Wasm,
+}
+
+/// Fast linker detected on a Linux host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FastLinker {
+    /// `mold`, enabled by running Cargo under `mold -run`.
+    Mold(PathBuf),
+    /// `lld`. Reported only: rustc already links with its bundled `rust-lld` on
+    /// `x86_64-unknown-linux-gnu`, and selecting a system one would require `RUSTFLAGS`.
+    Lld(PathBuf),
+}
+
+/// Resolves the Cargo artifact directory for a build.
+///
+/// 1. A non-empty `CARGO_TARGET_DIR` always wins (a leading `~/` is expanded).
+/// 2. `SCION_LOCAL_TARGET=1` selects the project-local `target/` (returned as a relative path).
+/// 3. Otherwise wasm guests use `~/.scion/cache/wasm-target` and everything else uses
+///    `~/.scion/cache/target/v<cli version>`.
+pub fn resolve_target_dir(env: EnvLookup<'_>, is_wasm: bool) -> PathBuf {
+    if let Some(explicit) = explicit_target_dir(env) {
+        return match explicit.strip_prefix("~") {
+            Ok(rest) => home(env).join(rest),
+            Err(_) => explicit,
+        };
+    }
+    if env("SCION_LOCAL_TARGET").is_some_and(|v| v == "1" || v == "true") {
+        return PathBuf::from("target");
+    }
+    let cache = home(env).join(".scion").join("cache");
+    if is_wasm {
+        cache.join("wasm-target")
+    } else {
+        cache
+            .join("target")
+            .join(concat!("v", env!("CARGO_PKG_VERSION")))
+    }
+}
+
+/// Decides whether `sccache` should be installed as `RUSTC_WRAPPER`.
+///
+/// Returns `None` when the user already configured a wrapper through the environment (an empty
+/// value counts: it is how wrappers are disabled) or through any of `cargo_configs`, because
+/// `RUSTC_WRAPPER` would silently override that choice. Also returns `None` when incremental
+/// compilation is forced on, which `sccache` refuses to run under.
+pub fn resolve_rustc_wrapper(
+    env: EnvLookup<'_>,
+    cargo_configs: &[String],
+    sccache: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let configured = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]
+        .iter()
+        .any(|var| env(var).is_some())
+        || cargo_configs.iter().any(|c| declares_rustc_wrapper(c));
+    let forced_incremental = ["CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL"]
+        .iter()
+        .any(|var| env(var).is_some_and(|v| v == "1"));
+    if configured || forced_incremental {
+        None
+    } else {
+        sccache
+    }
+}
+
+/// Picks the fastest available linker on Linux hosts (`mold`, then `lld`); `None` elsewhere.
+pub fn resolve_linker(
+    is_linux: bool,
+    find: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<FastLinker> {
+    if !is_linux {
+        return None;
+    }
+    find("mold")
+        .map(FastLinker::Mold)
+        .or_else(|| find("ld.lld").or_else(|| find("lld")).map(FastLinker::Lld))
+}
+
+/// A resolved Cargo invocation policy; see the [module docs](self).
+#[derive(Clone, Debug)]
+pub struct ScionCargoRunner {
+    kind: BuildKind,
+    target_dir: PathBuf,
+    rustc_wrapper: Option<PathBuf>,
+    linker: Option<FastLinker>,
+}
+
+impl ScionCargoRunner {
+    /// Resolves the policy for `kind` from the process environment, for the project at
+    /// `project_root`.
+    pub fn detect(kind: BuildKind, project_root: &Path) -> Self {
+        let env: EnvLookup<'_> = &|key| std::env::var_os(key);
+        let dir = resolve_target_dir(env, kind == BuildKind::Wasm);
+        // A relative `CARGO_TARGET_DIR` is relative to where the user ran `scion`; the local
+        // `target/` is relative to the project. Both must be absolute because Cargo may run in a
+        // different directory from the code that later reads its artifacts.
+        let dir = if explicit_target_dir(env).is_some() {
+            dir
+        } else {
+            project_root.join(dir)
+        };
+        Self {
+            kind,
+            target_dir: std::path::absolute(&dir).unwrap_or(dir),
+            rustc_wrapper: resolve_rustc_wrapper(
+                env,
+                &cargo_configs(project_root, env),
+                find_tool_in_path("sccache"),
+            ),
+            linker: resolve_linker(cfg!(target_os = "linux"), find_tool_in_path),
+        }
+    }
+
+    /// Replaces the artifact directory.
+    pub fn with_target_dir(mut self, target_dir: impl Into<PathBuf>) -> Self {
+        self.target_dir = target_dir.into();
+        self
+    }
+
+    /// Absolute artifact directory this runner builds into.
+    pub fn target_dir(&self) -> &Path {
+        &self.target_dir
+    }
+
+    /// Compiler cache this runner adds as `RUSTC_WRAPPER`, if any.
+    pub fn rustc_wrapper(&self) -> Option<&Path> {
+        self.rustc_wrapper.as_deref()
+    }
+
+    /// Fast linker detected on this host, if any.
+    pub fn linker(&self) -> Option<&FastLinker> {
+        self.linker.as_ref()
+    }
+
+    /// Returns a `cargo` command carrying this policy; callers append the subcommand and flags.
+    pub fn command(&self) -> Command {
+        let mut cmd = match (&self.linker, self.kind) {
+            // `mold -run` intercepts every `ld` a child spawns, including the NDK's, so it is
+            // limited to host builds.
+            (Some(FastLinker::Mold(mold)), BuildKind::Host) => {
+                let mut cmd = Command::new(mold);
+                cmd.args(["-run", "cargo"]);
+                cmd
+            }
+            _ => Command::new("cargo"),
+        };
+        cmd.env("CARGO_TARGET_DIR", &self.target_dir);
+        if let Some(wrapper) = &self.rustc_wrapper {
+            cmd.env("RUSTC_WRAPPER", wrapper);
+        }
+        cmd
+    }
+}
+
+fn explicit_target_dir(env: EnvLookup<'_>) -> Option<PathBuf> {
+    env("CARGO_TARGET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn home(env: EnvLookup<'_>) -> PathBuf {
+    env("HOME")
+        .or_else(|| env("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Reads every Cargo config file that applies to `project_root`.
+fn cargo_configs(project_root: &Path, env: EnvLookup<'_>) -> Vec<String> {
+    let root = std::path::absolute(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let cargo_home = env("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home(env).join(".cargo"));
+    root.ancestors()
+        .map(|dir| dir.join(".cargo"))
+        .chain([cargo_home])
+        .flat_map(|dir| [dir.join("config.toml"), dir.join("config")])
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect()
+}
+
+/// Whether a Cargo config sets `rustc-wrapper` (under `[build]` or as `build.rustc-wrapper`).
+fn declares_rustc_wrapper(config: &str) -> bool {
+    config.lines().any(|line| {
+        line.split('#')
+            .next()
+            .and_then(|code| code.split_once('='))
+            .is_some_and(|(key, _)| {
+                let key = key.trim();
+                key == "rustc-wrapper" || key == "build.rustc-wrapper"
+            })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(vars: &[(&str, &str)], is_wasm: bool) -> PathBuf {
+        resolve_target_dir(&|key| lookup(vars, key), is_wasm)
+    }
+
+    fn lookup(vars: &[(&str, &str)], key: &str) -> Option<OsString> {
+        vars.iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| OsString::from(v))
+    }
+
+    #[test]
+    fn default_is_the_shared_versioned_cache() {
+        assert_eq!(
+            resolve(&[("HOME", "/home/u")], false),
+            Path::new("/home/u/.scion/cache/target").join(concat!("v", env!("CARGO_PKG_VERSION")))
+        );
+    }
+
+    #[test]
+    fn wasm_guests_are_isolated_from_the_host_cache() {
+        let host = resolve(&[("HOME", "/home/u")], false);
+        let wasm = resolve(&[("HOME", "/home/u")], true);
+        assert_eq!(wasm, Path::new("/home/u/.scion/cache/wasm-target"));
+        assert!(!wasm.starts_with(&host) && !host.starts_with(&wasm));
+    }
+
+    #[test]
+    fn local_target_opts_out_only_when_enabled() {
+        let home = ("HOME", "/home/u");
+        for is_wasm in [false, true] {
+            assert_eq!(
+                resolve(&[home, ("SCION_LOCAL_TARGET", "1")], is_wasm),
+                Path::new("target")
+            );
+        }
+        assert_eq!(
+            resolve(&[home, ("SCION_LOCAL_TARGET", "0")], false),
+            resolve(&[home], false)
+        );
+    }
+
+    #[test]
+    fn explicit_cargo_target_dir_wins_over_everything() {
+        let vars = [
+            ("HOME", "/home/u"),
+            ("SCION_LOCAL_TARGET", "1"),
+            ("CARGO_TARGET_DIR", "/elsewhere"),
+        ];
+        assert_eq!(resolve(&vars, false), Path::new("/elsewhere"));
+        assert_eq!(resolve(&vars, true), Path::new("/elsewhere"));
+        // Nothing expands `~` in a JSON or TOML env block, so a literal one must not create `./~`.
+        assert_eq!(
+            resolve(&[("HOME", "/home/u"), ("CARGO_TARGET_DIR", "~/t")], false),
+            Path::new("/home/u/t")
+        );
+        assert_eq!(
+            resolve(&[("HOME", "/home/u"), ("CARGO_TARGET_DIR", "")], false),
+            resolve(&[("HOME", "/home/u")], false)
+        );
+    }
+
+    #[test]
+    fn sccache_never_overrides_a_configured_wrapper() {
+        let sccache = Some(PathBuf::from("/bin/sccache"));
+        let wrapper = |vars: &[(&str, &str)], config: &str| {
+            resolve_rustc_wrapper(
+                &|key| lookup(vars, key),
+                &[config.to_string()],
+                sccache.clone(),
+            )
+        };
+        assert_eq!(wrapper(&[], ""), sccache);
+        assert_eq!(wrapper(&[], "[build]\n# rustc-wrapper = \"x\"\n"), sccache);
+        assert_eq!(wrapper(&[], "[build]\nrustc-wrapper = \"kache\"\n"), None);
+        assert_eq!(wrapper(&[], "build.rustc-wrapper = \"kache\"\n"), None);
+        assert_eq!(wrapper(&[("RUSTC_WRAPPER", "")], ""), None);
+        assert_eq!(wrapper(&[("CARGO_BUILD_RUSTC_WRAPPER", "x")], ""), None);
+        assert_eq!(wrapper(&[("CARGO_INCREMENTAL", "1")], ""), None);
+        assert_eq!(wrapper(&[("CARGO_INCREMENTAL", "0")], ""), sccache);
+        // Absent sccache is simply not used.
+        assert_eq!(resolve_rustc_wrapper(&|_| None, &[], None), None);
+    }
+
+    #[test]
+    fn linker_detection_is_linux_only_and_prefers_mold() {
+        let all = |tool: &str| Some(PathBuf::from(tool));
+        assert_eq!(resolve_linker(false, all), None);
+        assert_eq!(
+            resolve_linker(true, all),
+            Some(FastLinker::Mold("mold".into()))
+        );
+        assert_eq!(
+            resolve_linker(true, |t| (t == "lld").then(|| t.into())),
+            Some(FastLinker::Lld("lld".into()))
+        );
+        assert_eq!(resolve_linker(true, |_| None), None);
+    }
+
+    #[test]
+    fn command_carries_the_policy_without_touching_rustflags() {
+        let runner = ScionCargoRunner {
+            kind: BuildKind::Cross,
+            target_dir: "/cache".into(),
+            rustc_wrapper: Some("/bin/sccache".into()),
+            linker: Some(FastLinker::Mold("/bin/mold".into())),
+        };
+        let cmd = runner.command();
+        // Cross builds must not run under `mold -run`.
+        assert_eq!(cmd.get_program(), "cargo");
+        let envs: Vec<_> = cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
+        assert_eq!(envs, ["CARGO_TARGET_DIR", "RUSTC_WRAPPER"]);
+
+        let host = ScionCargoRunner {
+            kind: BuildKind::Host,
+            ..runner
+        };
+        assert_eq!(host.command().get_program(), "/bin/mold");
+    }
+}

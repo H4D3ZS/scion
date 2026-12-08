@@ -13,7 +13,7 @@ pub struct ScaffoldResult {
 }
 
 /// Scaffolds a minimal 3-file Safe Rust Project Scion application (`Cargo.toml`,
-/// `src/lib.rs`, `src/main.rs`) plus `.mcp.json` pre-wired to `scion mcp`.
+/// `src/lib.rs`, `src/main.rs`) plus `.cargo/config.toml` and `.mcp.json` pre-wired to `scion mcp`.
 ///
 /// Generates zero Xcode, Gradle, Swift, or Kotlin files.
 pub fn scaffold_project(parent_dir: &Path, name: &str) -> Result<ScaffoldResult, String> {
@@ -25,9 +25,9 @@ pub fn scaffold_project(parent_dir: &Path, name: &str) -> Result<ScaffoldResult,
     }
 
     let lib_ident = name.replace('-', "_");
-    let src_dir = root.join("src");
-    fs::create_dir_all(&src_dir)
-        .map_err(|e| format!("failed to create {}: {e}", src_dir.display()))?;
+    for dir in [root.join("src"), root.join(".cargo")] {
+        fs::create_dir_all(&dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+    }
 
     let cargo_toml = format!(
         r#"[package]
@@ -41,6 +41,21 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 scion-ui = "0.1"
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 1
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
 "#
     );
 
@@ -110,17 +125,20 @@ fn main() {{
   "mcpServers": {
     "scion": {
       "command": "scion",
-      "args": ["mcp"],
-      "env": {
-        "CARGO_TARGET_DIR": "~/.scion/cache/target"
-      }
+      "args": ["mcp"]
     }
   }
 }
 "#;
 
+    let cargo_config = r#"# Leave macOS debug info in the object files so incremental links skip `dsymutil`.
+[profile.dev]
+split-debuginfo = "unpacked"
+"#;
+
     let files = [
         ("Cargo.toml", cargo_toml),
+        (".cargo/config.toml", cargo_config.to_string()),
         ("src/lib.rs", lib_rs),
         ("src/main.rs", main_rs),
         (".mcp.json", mcp_json.to_string()),

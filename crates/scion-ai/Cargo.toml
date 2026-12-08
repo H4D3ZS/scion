@@ -7,18 +7,22 @@ license.workspace = true
 [dependencies]
 scion-core.workspace = true
 sha2.workspace = true
+
+# The remote client's TLS stack does not build for wasm guests, which use host effects instead.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-ureq = { version = "2.12", optional = true }
+ureq = { version = "2.12", features = ["json"], optional = true }
 
 [features]
-default = []
+# `local-llama` and `local-candle` are heavyweight and stay opt-in.
+default = ["apple-foundation-models", "remote-openai"]
 # iOS 26/27 Apple Intelligence shim (quarantined C ABI in src/ffi/apple_fm.rs; links a tiny
-# precompiled .xcframework shipped via .scion-pkg).
+# precompiled .xcframework shipped via .scion-pkg). Compiles to nothing on other targets.
 apple-foundation-models = []
 # Direct llama.cpp C FFI (quarantined in src/ffi/llama.rs; links prebuilt libllama archives).
 local-llama = []
 # Pure-Rust candle inference adapter.
 local-candle = []
-# LAN / cloud OpenAI-compatible SSE client.
+# LAN / cloud OpenAI-compatible SSE client (compiles to nothing on wasm32).
 remote-openai = ["dep:serde", "dep:serde_json", "dep:ureq"]

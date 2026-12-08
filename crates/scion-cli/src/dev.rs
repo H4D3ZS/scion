@@ -7,7 +7,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
-use crate::paths::{cached_ios_shell_app, find_android_sdk, latest_subdir, shared_target_dir};
+use crate::build_cache::{BuildKind, ScionCargoRunner};
+use crate::cache::prune_target_dir;
+use crate::paths::{android_cc_env, cached_ios_shell_app, find_android_sdk, latest_subdir};
 use crate::plugin::{discover_plugins, merge_ios_plist};
 use crate::ship::append_android_16kb_rustflags;
 
@@ -42,25 +44,10 @@ pub struct DevOptions {
     pub initial_screen: Option<String>,
 }
 
-/// Runs `scion gc`: prunes stale files/dirs in `target_dir` older than `max_age_days`
+/// Runs `scion gc`: evicts Cargo units in `target_dir` unused for `max_age_days`
 /// and runs `xcrun simctl delete unavailable` on macOS.
 pub fn run_gc(target_dir: &Path, max_age_days: u64, dry_run: bool) -> GcReport {
-    let cutoff = SystemTime::now()
-        .checked_sub(Duration::from_secs(max_age_days.saturating_mul(86_400)))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-
-    let mut removed_entries = 0usize;
-    let mut reclaimed_bytes = 0u64;
-
-    if target_dir.is_dir() {
-        prune_stale_entries(
-            target_dir,
-            cutoff,
-            dry_run,
-            &mut removed_entries,
-            &mut reclaimed_bytes,
-        );
-    }
+    let pruned = prune_target_dir(target_dir, max_age_days, dry_run);
 
     let cleaned_simulators = if cfg!(target_os = "macos") && !dry_run {
         Command::new("xcrun")
@@ -73,60 +60,11 @@ pub fn run_gc(target_dir: &Path, max_age_days: u64, dry_run: bool) -> GcReport {
 
     GcReport {
         target_dir: target_dir.display().to_string(),
-        removed_entries,
-        reclaimed_bytes,
+        removed_entries: pruned.evicted_units,
+        reclaimed_bytes: pruned.before_bytes.saturating_sub(pruned.after_bytes),
         cleaned_simulators,
         dry_run,
     }
-}
-
-fn prune_stale_entries(
-    dir: &Path,
-    cutoff: SystemTime,
-    dry_run: bool,
-    removed_entries: &mut usize,
-    reclaimed_bytes: &mut u64,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let modified = meta.modified().unwrap_or(SystemTime::now());
-        if modified < cutoff {
-            let size = entry_size(&path);
-            *removed_entries += 1;
-            *reclaimed_bytes = reclaimed_bytes.saturating_add(size);
-            if !dry_run {
-                if meta.is_dir() {
-                    let _ = fs::remove_dir_all(&path);
-                } else {
-                    let _ = fs::remove_file(&path);
-                }
-            }
-        } else if meta.is_dir() {
-            prune_stale_entries(&path, cutoff, dry_run, removed_entries, reclaimed_bytes);
-        }
-    }
-}
-
-fn entry_size(path: &Path) -> u64 {
-    let Ok(meta) = fs::metadata(path) else {
-        return 0;
-    };
-    if meta.is_file() {
-        return meta.len();
-    }
-    let mut total = 0u64;
-    if let Ok(entries) = fs::read_dir(path) {
-        for e in entries.flatten() {
-            total = total.saturating_add(entry_size(&e.path()));
-        }
-    }
-    total
 }
 
 /// Checks whether nightly Cranelift codegen (`-Zcodegen-backend=cranelift`) is available
@@ -138,15 +76,17 @@ pub fn has_cranelift_backend() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Runs the incremental `scion dev` build + package + watch loop using
-/// `CARGO_TARGET_DIR=~/.scion/cache/target` with zero Xcode DerivedData and zero Gradle.
+/// Runs the incremental `scion dev` build + package + watch loop using the shared
+/// [`ScionCargoRunner`] artifact directory with zero Xcode DerivedData and zero Gradle.
 pub fn run_dev(opts: &DevOptions) -> Result<(), String> {
     let use_cranelift = has_cranelift_backend();
     println!(
         "[scion dev] platform={} package={} target_dir={} codegen={}",
         opts.platform,
         opts.package,
-        shared_target_dir().display(),
+        ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root)
+            .target_dir()
+            .display(),
         if use_cranelift { "cranelift" } else { "rustc" }
     );
 
@@ -179,12 +119,13 @@ pub fn run_dev(opts: &DevOptions) -> Result<(), String> {
 }
 
 fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), String> {
-    let target_dir = shared_target_dir();
-    let _ = fs::create_dir_all(&target_dir);
+    let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
+    let target_dir = runner.target_dir();
+    let _ = fs::create_dir_all(target_dir);
 
     match opts.platform.as_str() {
         "ios" => {
-            let mut cmd = Command::new("cargo");
+            let mut cmd = runner.command();
             if use_cranelift {
                 cmd.arg("+nightly");
             }
@@ -195,8 +136,7 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
                 "-p",
                 &opts.package,
             ])
-            .current_dir(&opts.project_root)
-            .env("CARGO_TARGET_DIR", &target_dir);
+            .current_dir(&opts.project_root);
             if use_cranelift {
                 cmd.env("RUSTFLAGS", "-Zcodegen-backend=cranelift");
             }
@@ -276,7 +216,8 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
 
             let existing_rustflags = std::env::var("RUSTFLAGS").ok();
             let android_rustflags = append_android_16kb_rustflags(existing_rustflags.as_deref());
-            let status = Command::new("cargo")
+            let status = runner
+                .command()
                 .args([
                     "build",
                     "--target",
@@ -286,8 +227,8 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
                     "--lib",
                 ])
                 .current_dir(&opts.project_root)
-                .env("CARGO_TARGET_DIR", &target_dir)
                 .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &linker)
+                .envs(android_cc_env("aarch64-linux-android", &linker))
                 .env("RUSTFLAGS", &android_rustflags)
                 .status()
                 .map_err(|e| format!("failed to run cargo build for Android: {e}"))?;

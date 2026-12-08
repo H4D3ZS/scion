@@ -11,11 +11,13 @@ use apple_codesign::cryptography::{InMemoryPrivateKey, parse_pfx_data};
 use apple_codesign::{SettingsScope, SigningSettings, UnifiedSigner};
 use serde::Serialize;
 
+use crate::ai::local_ai_feature_args;
+use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::check::{CheckReport, run_check};
 use crate::paths::{
-    android_abi_spec, cached_android_keystore, find_android_build_tool, find_android_ndk_linker,
+    android_abi_spec, android_cc_env, cached_android_keystore, find_android_build_tool, find_android_ndk_linker,
     find_android_platform_jar, find_android_sdk, find_bundletool, find_jdk_tool,
-    find_tool_in_path, shared_target_dir,
+    find_tool_in_path,
 };
 use crate::plugin::{
     discover_plugins, merge_android_manifest, merge_ios_entitlements, merge_ios_plist,
@@ -267,6 +269,8 @@ pub struct ShipOptions {
     pub ad_hoc: bool,
     /// Skip `cargo check` inside `scion check` (useful for fast offline static pre-flight tests).
     pub static_check_only: bool,
+    /// Compile native GGUF inference into the app (`--features local-llama`).
+    pub with_local_ai: bool,
     /// iOS: dispatch build to an ephemeral Tart macOS VM (`tart clone/run/exec/delete`).
     pub cloud: bool,
     /// iOS: Tart base macOS image name (default `"ghcr.io/cirruslabs/macos-sequoia-xcode:latest"`).
@@ -316,6 +320,7 @@ impl ShipOptions {
             strict: false,
             ad_hoc: false,
             static_check_only: false,
+            with_local_ai: false,
             cloud: false,
             tart_image: "ghcr.io/cirruslabs/macos-sequoia-xcode:latest".to_string(),
             p12_path: None,
@@ -1018,6 +1023,9 @@ pub fn build_tart_cloud_plan(opts: &ShipOptions) -> CloudDispatchPlan {
     if opts.strict {
         inner_cmd.push_str(" --strict");
     }
+    if opts.with_local_ai {
+        inner_cmd.push_str(" --with-local-ai");
+    }
 
     CloudDispatchPlan {
         base_image: opts.tart_image.clone(),
@@ -1349,9 +1357,11 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
     }
 
     // 1. Cross-compile release binary for `aarch64-apple-ios`.
-    let target_dir = shared_target_dir();
-    let _ = fs::create_dir_all(&target_dir);
-    let build_status = Command::new("cargo")
+    let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
+    let target_dir = runner.target_dir();
+    let _ = fs::create_dir_all(target_dir);
+    let build_status = runner
+        .command()
         .args([
             "build",
             "--release",
@@ -1360,8 +1370,8 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
             "-p",
             &opts.package,
         ])
+        .args(local_ai_feature_args(opts.with_local_ai))
         .current_dir(&opts.project_root)
-        .env("CARGO_TARGET_DIR", &target_dir)
         .status()
         .map_err(|e| format!("failed to run cargo build --release for aarch64-apple-ios: {e}"))?;
     if !build_status.success() {
@@ -1542,11 +1552,12 @@ fn execute_tart_cloud_build(
 
     // Wait briefly for Tart guest agent readiness, then execute inner `scion ship`.
     let exec_cmd = format!(
-        "cd '/Volumes/My Shared Files/workspace' && scion ship --platform ios --package {} --version {} --build-number {}{}",
+        "cd '/Volumes/My Shared Files/workspace' && scion ship --platform ios --package {} --version {} --build-number {}{}{}",
         opts.package,
         opts.version,
         opts.build_number,
         if opts.ad_hoc { " --ad-hoc" } else { "" },
+        if opts.with_local_ai { " --with-local-ai" } else { "" },
     );
     let exec_status = Command::new("tart")
         .args(["exec", &plan.vm_name, "/bin/zsh", "-lc", &exec_cmd])
@@ -1675,8 +1686,9 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
     }
 
     // 1. Cross-compile stripped `--release` cdylib for each requested ABI.
-    let target_dir = shared_target_dir();
-    let _ = fs::create_dir_all(&target_dir);
+    let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
+    let target_dir = runner.target_dir();
+    let _ = fs::create_dir_all(target_dir);
     let mut compiled_libs: Vec<(String, PathBuf, u64)> = Vec::new();
     let mut artifacts = Vec::new();
 
@@ -1685,7 +1697,7 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
         let linker = find_android_ndk_linker(&sdk, abi)
             .ok_or_else(|| format!("Android NDK clang linker not found for ABI '{abi}'"))?;
 
-        let mut cmd = Command::new("cargo");
+        let mut cmd = runner.command();
         cmd.args([
             "build",
             "--release",
@@ -1695,9 +1707,10 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
             &opts.package,
             "--lib",
         ])
+        .args(local_ai_feature_args(opts.with_local_ai))
         .current_dir(&opts.project_root)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .env(linker_env, &linker);
+        .env(linker_env, &linker)
+        .envs(android_cc_env(triple, &linker));
         if triple == "aarch64-linux-android" {
             let existing = std::env::var("RUSTFLAGS").ok();
             cmd.env("RUSTFLAGS", append_android_16kb_rustflags(existing.as_deref()));

@@ -2,11 +2,10 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use serde::Serialize;
 
-use crate::paths::shared_target_dir;
+use crate::build_cache::{BuildKind, ScionCargoRunner};
 
 /// Severity level for a `scion check` diagnostic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -80,11 +79,11 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
     scan_directory(project_root, project_root, &mut rust_files_scanned, &mut diagnostics);
 
     if run_cargo_check && diagnostics.iter().all(|d| d.severity != Severity::Error) {
-        let output = Command::new("cargo")
+        let output = ScionCargoRunner::detect(BuildKind::Host, project_root)
+            .command()
             .arg("check")
             .arg("--manifest-path")
             .arg(&manifest)
-            .env("CARGO_TARGET_DIR", shared_target_dir())
             .output();
 
         match output {

@@ -53,11 +53,12 @@ scion-ui = { path = "crates/scion-ui" }
 [profile.dev]
 opt-level = 0
 debug = "line-tables-only"
+incremental = true
 split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 opt-level = 1
-debug = false
+debug = 0
 incremental = false
 
 [profile.release]
@@ -65,3 +66,6 @@ opt-level = "z"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+# `OtaManager`'s `catch_unwind` cannot run under `abort`. A panic while booting a patch instead
+# leaves `pending_patch.lock` armed, so the next launch rejects that patch and falls back to native.
+panic = "abort"

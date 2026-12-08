@@ -1,0 +1,7 @@
+# Leave macOS debug info in the object files so incremental links skip `dsymutil`.
+#
+# This is a profile key: Cargo ignores `split-debuginfo` under `[target.*]` ("unused key"), and
+# passing it through rustflags would invalidate every fingerprint. Cargo drops the setting on
+# targets that do not support it.
+[profile.dev]
+split-debuginfo = "unpacked"

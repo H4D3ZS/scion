@@ -23,7 +23,7 @@ fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
 fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check() {
     let tmp = unique_temp_dir("new");
     let res = scaffold_project(&tmp, "demo-app").expect("scaffold project");
-    assert_eq!(res.files.len(), 4);
+    assert_eq!(res.files.len(), 5);
     assert!(res.root.join("Cargo.toml").is_file());
     assert!(res.root.join("src/lib.rs").is_file());
     assert!(res.root.join("src/main.rs").is_file());
@@ -34,6 +34,18 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
     let mcp_json: Value = serde_json::from_str(&mcp_raw).expect("valid .mcp.json");
     assert_eq!(mcp_json["mcpServers"]["scion"]["command"], "scion");
     assert_eq!(mcp_json["mcpServers"]["scion"]["args"][0], "mcp");
+
+    // Low-disk profiles, plus `split-debuginfo` where Cargo actually reads it.
+    let manifest = fs::read_to_string(res.root.join("Cargo.toml")).unwrap();
+    for profile in [
+        "[profile.dev]\ndebug = \"line-tables-only\"\nincremental = true\n",
+        "[profile.dev.package.\"*\"]\ndebug = 0\nopt-level = 1\n",
+        "[profile.release]\nopt-level = \"z\"\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"symbols\"\npanic = \"abort\"\n",
+    ] {
+        assert!(manifest.contains(profile), "missing {profile:?} in:\n{manifest}");
+    }
+    let config = fs::read_to_string(res.root.join(".cargo/config.toml")).unwrap();
+    assert!(config.contains("[profile.dev]\nsplit-debuginfo = \"unpacked\"\n"));
 
     // Static check passes cleanly on freshly scaffolded repo.
     let clean = run_check(&res.root, false);
@@ -368,6 +380,14 @@ fn scion_gc_dry_run_reports_cleanly() {
     let report = run_gc(&tmp, 7, true);
     assert!(report.dry_run);
     assert_eq!(report.removed_entries, 0);
+
+    // A versioned target directory untouched for a month must not take a live build inside it.
+    let live = tmp.join("v0.1.0/debug/.fingerprint/app-0123456789abcdef/lib-app");
+    fs::create_dir_all(live.parent().unwrap()).unwrap();
+    fs::write(&live, "").unwrap();
+    let month_ago = SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+    fs::File::open(tmp.join("v0.1.0")).unwrap().set_modified(month_ago).unwrap();
+    assert_eq!(run_gc(&tmp, 7, true).removed_entries, 0);
     let _ = fs::remove_dir_all(&tmp);
 }
 

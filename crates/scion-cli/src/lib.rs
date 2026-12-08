@@ -1,12 +1,15 @@
 //! `scion-cli` — Project Scion developer toolchain (`scion new`, `scion doctor`,
 //! `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`,
-//! `scion verify`, `scion ship`, `scion sdk`, `scion skills`, and `scion gc`).
+//! `scion verify`, `scion ship`, `scion sdk`, `scion skills`, `scion cache`, `scion clean`, and
+//! `scion gc`).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod ai;
 pub mod backend;
+pub mod build_cache;
+pub mod cache;
 pub mod check;
 pub mod dev;
 pub mod go;
