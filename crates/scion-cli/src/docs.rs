@@ -52,19 +52,23 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 | `cx.lazy_list(count, \|cx, i\| NodeId)` | `LazyList` | `UIScrollView` (pooled) | `ScrollView` (pooled) |
 | `cx.lazy_list_templated(template_id, count, \|cx, i\| NodeId)` | `LazyList` | `UIScrollView` (pooled) | `ScrollView` (pooled) |
 | `cx.metal_surface()` | `MetalSurface` | `ScionMetalView` (`CAMetalLayer`) | `SurfaceView` |
+| `cx.overlay(Signal<bool>, dismiss_on_backdrop, \|cx\| ...)` | `View` (`ZStack`, top-level portal) | `UIView` (above `UINavigationController`) | `FrameLayout` (above back stack) |
 
 ## `NodeBuilder<'_>` Modifiers (Layout, Responsive, Style, Animation, Accessibility, Events)
 - Identity: `.id() -> NodeId`, `.tag(&str)`
 - Layout: `.padding(Insets)`, `.padding_all(f32)`, `.gap(f32)`, `.width(impl Into<Dimension>)`, `.height(impl Into<Dimension>)`, `.width_pct(f32)`, `.height_pct(f32)`, `.min_width(impl Into<Dimension>)`, `.min_height(impl Into<Dimension>)`, `.max_width(impl Into<Dimension>)`, `.max_height(impl Into<Dimension>)`, `.aspect_ratio(f32)`, `.flex_grow(f32)`, `.flex_shrink(f32)`, `.flex_wrap(bool)`, `.wrap()`, `.align_items(Align)`, `.align_self(Align)`, `.justify_content(Justify)`, `.layout(LayoutStyle)`
 - Responsive & Fluid: `.fluid_font(min, vw_pct, max)`, `.fluid_padding(min, vw_pct, max)`, `.fluid_gap(min, vw_pct, max)`, `.on_compact_narrow(\|s\| ...)`, `.on_compact(\|s\| ...)`, `.on_medium(\|s\| ...)`, `.on_expanded(\|s\| ...)`, `.on_landscape(\|s\| ...)`, `.on_portrait(\|s\| ...)`, `.responsive_rule(ResponsiveCondition, \|s\| ...)`
 - Screen Insets: `.ignore_safe_area()`, `.avoid_keyboard(KeyboardBehavior::PadBottom | KeyboardBehavior::None)` (automatically applies top, bottom, and horizontal left/right landscape cutout insets)
-- Typography: `.font_size(f32)`, `.font_weight(u16)`, `.text_color(u32 /* 0xRRGGBBAA */)`, `.placeholder(&str)`
-- Images: `ImageSource::Bytes(Vec<u8>) | Asset(String) | Url(String)`, `.content_mode(ContentMode::Cover | Contain | Fill)`
+- Typography: `.font_size(f32)`, `.font_weight(u16 | FontWeight::Regular|Medium|SemiBold|Bold)`, `.font_family(&str)`, `.text_color(u32 /* 0xRRGGBBAA */)`, `.placeholder(&str)`
+  - Bundle custom fonts for pixel-identical glyph metrics across iOS (CoreText), Android (`Typeface`), and Web (`@font-face`): `rt.register_font(FontAsset { family, weight: FontWeight, bytes })` emits `MutationOp::RegisterFont`; reference via `.font_family("Inter")`.
+- Images: `ImageSource::Bytes(Vec<u8>) | Asset(String) | Url(String)`, `.content_mode(ContentMode::Cover | Contain | Fill)`, `.placeholder_color(u32 | Rgba)`, `.fallback_asset(&str)`
+  - Remote `ImageSource::Url` is loaded through an injectable `ImageFetcher` (`MockImageFetcher` for tests / `scion verify`) feeding a bounded LRU `ImageCache` (default 32 MiB): `rt.set_image_fetcher(Arc<dyn ImageFetcher>)`, `rt.request_image(node, url) -> ImageLoadState::{Idle,Loading,Ready,Failed}`, `rt.poll_images()`. Concurrent requests for one URL are deduplicated; completions for unmounted nodes are cancelled; decoded bytes are delivered on the UI thread via the `MainThreadWaker`.
 - 120fps OS-Thread Transitions: `.transition(TransitionSpec::ease(duration_ms))` or `.transition(TransitionSpec::spring(duration_ms, damping, response))` — drives `UIViewPropertyAnimator` on iOS and `ViewPropertyAnimator` on Android (instant `CATransaction::setDisableActions(true)` when omitted)
 - Accessibility (VoiceOver / TalkBack): `.a11y_label(&str)`, `.a11y_role(A11yRole::Button | Header | Text | Image | Input | Link | Tab | Switch | None)` (`scion verify` enforces labels & `44×44pt` hit targets on interactive controls)
 - `LazyList` View Pooling: `.template_id(u32)` + `rt.update_list_item(list_id, slot_index, item_index)` emitting `MutationOp::BindListTemplate` / `MutationOp::UpdateListItem`
 - Surface: `.background(u32 /* 0xRRGGBBAA */)`, `.corner_radius(f32)`, `.border(f32, u32)`, `.hidden(bool)`, `.opacity(f32)`
-- Events: `.on_tap(\|\| ...)`, `.on_text_changed(\|String\| ...)`, `.on_event(EventKind, \|EventPayload\| ...)`
+- Events: `.on_tap(\|\| ...)`, `.on_text_changed(\|String\| ...)`, `.on_submit(\|\| ...)`, `.on_long_press(\|\| ...)`, `.on_swipe(\|SwipeDirection::Left|Right|Up|Down\| ...)`, `.on_refresh(\|\| ...)`, `.on_event(EventKind, \|EventPayload\| ...)`
+- Forms & Gestures: `.return_key_type(ReturnKeyType::Done|Next|Search|Send)` on `TextInput`; `.refreshing(Signal<bool>)` drives the native pull-to-refresh spinner (`UIRefreshControl` / swipe-refresh) on `ScrollView` / `LazyList`.
 - Reactivity: `.reactive(\|patch: &mut NodePatch<'_>\| ...)`
 - Raw OS View Escape Hatch: `.with_native_view(\|view: &mut dyn Any\| ...)` (`Retained<UIView>` on iOS)
 
@@ -99,8 +103,21 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
   - Register once: `let store = cx.create_store::<MyBloc>(initial);` (or `create_debug_store` for `Debug` snapshots in `scion mcp`); look up anywhere with zero provider nesting via `let store = cx.use_store::<MyBloc>();`.
   - Dispatch from any callback with zero `Rc::clone`: `move \|\| store.dispatch(MyEvent::Submit)` (read full state via `store.with_state(\|s\| ...)`).
   - Fine-grained slices: `let count = store.select(\|s\| s.count);` returns a `Copy` `Selector<T>` (`PartialEq` diffed — mutating unrelated state fields marks ZERO unsubscribed `NodeId`s dirty).
-  - Declarative `Effect<E>`: `Effect::none()`, `Effect::emit(ev)`, `Effect::batch(vec![...])`, `Effect::delay(ms, ev)` (`VirtualClock`), `Effect::debounce(key, ms, ev)` (`VirtualClock`), `Effect::custom(\|ctx\| ...)` (escape hatch calling `ctx.dispatch(ev)` or `ctx.dispatcher()`).
+  - Declarative `Effect<E>`: `Effect::none()`, `Effect::emit(ev)`, `Effect::batch(vec![...])`, `Effect::delay(ms, ev)` (`VirtualClock`), `Effect::debounce(key, ms, ev)` (`VirtualClock`), `Effect::custom(\|ctx\| ...)` (escape hatch calling `ctx.dispatch(ev)` or `ctx.dispatcher()`), `Effect::task(\|handle: TaskHandle<E>\| ...)` (executor-agnostic background work; `E: Send`).
   - Middleware: `cx.add_store_observer(observer)` implementing `StoreObserver` (`on_event`, `on_transition`).
+
+## Thread-Safe Main-Loop Wakeup & Executor-Agnostic Async Tasks
+- `Effect::task(\|handle: TaskHandle<E>\| ...)` runs background work off the UI thread (no mandatory `tokio`); call `handle.dispatch(event)` from any thread to feed a typed `Event` back into `Store<B>::reduce`. Events cross the boundary type-erased and are re-dispatched on the UI thread, so `B::Event: Send` is required only at the task call site.
+- Platform hosts register a `MainThreadWaker` (`Send + Sync`) via `rt.set_waker(Arc<dyn MainThreadWaker>)` — GCD `dispatch_async_f` (iOS), `Handler(Looper.getMainLooper()).post` (Android), microtask / `requestAnimationFrame` (Web). Background dispatches enqueue onto a thread-safe inbox and call `waker.wake()` with zero polling timers.
+- `rt.set_task_spawner(Arc<dyn Fn(Box<dyn FnOnce()+Send>)+Send+Sync>)` injects the background executor (`std::thread`, GCD global queue, …); with none set, tasks run inline for deterministic headless execution.
+- Drain on the UI thread (and deterministically under `scion verify` / `scion mcp` / tests): `rt.drain_inbox() -> usize`; inspect queue depth with `rt.pending_tasks()`. Obtain a standalone `TaskHandle<B::Event>` for platform bridges via `rt.async_task_handle(store)`.
+
+## Form Focus & Keyboard Avoidance (`FocusManager`)
+- `rt.focus(node)`, `rt.blur()`, `rt.focus_next() -> Option<NodeId>`, `rt.focused_node() -> Option<NodeId>` emit `MutationOp::SetFocus(Option<NodeId>)` mapped to `becomeFirstResponder`/`resignFirstResponder` (iOS), `requestFocus` + `InputMethodManager` (Android), and `.focus()`/`.blur()` (Web). Mounted `TextInput`s auto-register into the focus traversal order.
+- Keyboard-overlap avoidance math: `keyboard_avoidance_offset(field_bottom, viewport_height, keyboard_height, margin) -> f32` returns how far a `ScrollView` must scroll up so a focused field's bottom edge plus `KEYBOARD_AVOIDANCE_MARGIN` clears the keyboard top; returns `0.0` when the keyboard is hidden or the field is already clear.
+
+## Overlay Portals (`cx.overlay`)
+- `cx.overlay(visible: Signal<bool>, dismiss_on_backdrop: bool, \|cx\| ...)` renders a top-level portal above the active `Router` stack (Toasts, Alert Dialogs, Popovers) with no z-index fighting, emitting `MutationOp::PresentOverlay` / `DismissOverlay`. Visibility is reactive on `visible`; tapping the backdrop sets `visible = false` when `dismiss_on_backdrop` is set.
 
 ## Dimension, Alignment & Scroll Axes
 - `Dimension::Auto | Dimension::Px(f32) | Dimension::Percent(f32)` (`f32` converts into `Dimension::Px`)
@@ -121,6 +138,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion doctor [--json]` — verify iOS/Android toolchains + exact fix commands
 - `scion check [path] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics
 - `scion docs --llms` — emit this machine-readable reference
+- `scion mcp` — stdio JSON-RPC agent server exposing `inspect_tree`, `get_signals`, `get_stores`, `get_viewport`, `set_viewport`, `advance_clock`, `tap_node`, `type_text`, `focus_node`, `submit_input`, `long_press_node`, `swipe_node(direction)`, `trigger_refresh`, and `run_verify` for driving multi-field forms, overlays, and pull-to-refresh flows deterministically
 - `scion device <list|boot|screenshot|tap>` — unified iOS (`simctl`) + Android (`emulator`/`adb`) JSON device control
 - `scion dev --platform <ios|android> [--once]` — shared-cache incremental build, package & hot-reload
 - `scion verify [path]` — Universal Device Matrix audit (`320×568` Mini/Split View, `360×800`, `375×667`, `393×852` + IME `336pt`, `430×932`, `852×393` landscape with `59pt` side cutouts, `673×841` foldable, `834×1194`, `1024×1366` tablets; light/dark; `1.0x`/`1.5x`/`2.0x` font scale; overflow, `44×44pt` touch targets, truncation, sibling overlap) + 42 parity conformance cases

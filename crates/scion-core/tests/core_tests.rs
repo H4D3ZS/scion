@@ -609,6 +609,7 @@ fn responsive_viewport_metrics_fluid_values_rules_and_theme_style() {
         font_size: 32.0,
         weight: 400,
         color_rgba: 0x1111_11FF,
+        font_family: None,
     }));
     assert!(ops.contains(&MutationOp::SetVisibility {
         id: sidebar_id,

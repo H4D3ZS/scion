@@ -9,7 +9,9 @@
 #![warn(missing_docs)]
 
 mod clock;
+mod focus;
 mod id;
+mod media;
 mod mutation;
 mod node;
 mod runtime;
@@ -18,14 +20,19 @@ mod store;
 mod viewport;
 
 pub use crate::clock::VirtualClock;
+pub use crate::focus::{FocusManager, KEYBOARD_AVOIDANCE_MARGIN, keyboard_avoidance_offset};
+pub use crate::media::{
+    DEFAULT_IMAGE_CACHE_BYTES, ImageCache, ImageCompletionSink, ImageDelivery, ImageFetcher,
+    ImageLoadState, ImageLoader, MockImageFetcher, Rgba,
+};
 pub use crate::id::{
     HandlerId, NodeId, SignalId, StoreId, TimerId, node_id_from_i32_pair, node_id_from_u64,
     node_id_to_i32_pair, node_id_to_u64, signal_id_from_u64, signal_id_to_u64, store_id_from_u64,
     store_id_to_u64,
 };
 pub use crate::mutation::{
-    A11yRole, ContentMode, EventKind, EventPayload, ImageSource, MutationOp, TransitionSpec,
-    WidgetKind,
+    A11yRole, ContentMode, EventKind, EventPayload, FontAsset, FontWeight, ImageSource,
+    IntoFontWeight, MutationOp, ReturnKeyType, SwipeDirection, TransitionSpec, WidgetKind,
 };
 pub use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
@@ -35,7 +42,8 @@ pub use crate::node::{
 pub use crate::runtime::{NodeBuilder, Runtime, UiContext};
 pub use crate::signal::Signal;
 pub use crate::store::{
-    Bloc, Effect, EffectContext, EffectDispatcher, Selector, Store, StoreObserver,
+    Bloc, Effect, EffectContext, EffectDispatcher, MainThreadWaker, Selector, Store, StoreObserver,
+    TaskHandle, TaskSpawner,
 };
 #[cfg(debug_assertions)]
 pub use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};

@@ -19,6 +19,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex};
 
 use slotmap::SlotMap;
 
@@ -56,6 +57,10 @@ pub struct Effect<E: 'static> {
 /// Boxed one-shot custom effect closure (aliased to satisfy `clippy::type_complexity`).
 type CustomEffect<E> = Box<dyn FnOnce(&mut EffectContext<E>)>;
 
+/// Boxed background task closure receiving a [`TaskHandle<E>`] to feed events back onto the
+/// UI thread (aliased to satisfy `clippy::type_complexity`).
+type TaskClosure<E> = Box<dyn FnOnce(TaskHandle<E>) + Send>;
+
 enum EffectKind<E: 'static> {
     None,
     Emit(E),
@@ -63,6 +68,7 @@ enum EffectKind<E: 'static> {
     Delay { ms: u64, event: E },
     Debounce { key: String, ms: u64, event: E },
     Custom(CustomEffect<E>),
+    Task(TaskClosure<E>),
 }
 
 impl<E: 'static> Default for Effect<E> {
@@ -130,6 +136,106 @@ impl<E: 'static> Effect<E> {
             kind: EffectKind::Custom(Box::new(f)),
         }
     }
+
+    /// Spawns executor-agnostic background work that feeds typed events back into
+    /// [`Bloc::reduce`] on the UI thread.
+    ///
+    /// The closure runs on whichever [`TaskSpawner`] the platform host registered via
+    /// [`crate::Runtime::set_task_spawner`] (GCD / a thread pool / a web microtask); with no
+    /// spawner set it runs inline for deterministic headless execution under `scion verify`,
+    /// `scion mcp`, and tests. Call [`TaskHandle::dispatch`] from the background thread to
+    /// enqueue an event onto the thread-safe inbox and wake the UI thread via the registered
+    /// [`MainThreadWaker`]. `scion-core` pulls in zero async-runtime dependencies.
+    #[inline]
+    pub fn task(f: impl FnOnce(TaskHandle<E>) + Send + 'static) -> Self
+    where
+        E: Send,
+    {
+        Self {
+            kind: EffectKind::Task(Box::new(f)),
+        }
+    }
+}
+
+/// Platform host hook that schedules [`crate::Runtime::drain_inbox`] to run on the UI thread,
+/// draining background-task events with zero polling timers.
+///
+/// Implemented by each platform: GCD main-queue `dispatch_async_f` on iOS, a
+/// `Handler(Looper.getMainLooper()).post(...)` JNI callback on Android, and a
+/// microtask / `requestAnimationFrame` callback on Web. Headless hosts (`scion verify`,
+/// `scion mcp`, tests) drain deterministically instead of waking.
+pub trait MainThreadWaker: Send + Sync + 'static {
+    /// Requests that the UI thread drain the async event inbox as soon as possible.
+    fn wake(&self);
+}
+
+/// Type-erased, `Send` message executed on the UI thread to deliver one background event.
+type InboxMessage = Box<dyn FnOnce() + Send>;
+
+/// Thread-safe inbox of pending UI-thread dispatch messages produced by background tasks.
+pub(crate) type AsyncInbox = Arc<Mutex<Vec<InboxMessage>>>;
+
+/// Background-task spawner injected by a platform host (GCD global queue, Android executor,
+/// `std::thread`, or a web microtask adapter).
+pub type TaskSpawner = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// Thread-safe async coordination hub (inbox + waker + spawner) owned by [`StoreRegistry`].
+pub(crate) struct AsyncHub {
+    pub(crate) inbox: AsyncInbox,
+    pub(crate) waker: Option<Arc<dyn MainThreadWaker>>,
+    pub(crate) spawner: Option<TaskSpawner>,
+}
+
+impl Default for AsyncHub {
+    fn default() -> Self {
+        Self {
+            inbox: Arc::new(Mutex::new(Vec::new())),
+            waker: None,
+            spawner: None,
+        }
+    }
+}
+
+/// Type-erased UI-thread event sink shared with background tasks (aliased for
+/// `clippy::type_complexity`).
+type EventSink = Arc<dyn Fn(Box<dyn Any + Send>) + Send + Sync>;
+
+/// `Send + Sync` handle passed into an [`Effect::task`] closure for dispatching typed events
+/// back into the originating [`Store`] from any background thread.
+///
+/// Events are transported type-erased as `Box<dyn Any + Send>` across the thread boundary and
+/// downcast back to the concrete event type on the UI thread, so the thread-local store registry
+/// is only ever touched on the UI thread.
+pub struct TaskHandle<E: 'static> {
+    sink: EventSink,
+    _marker: PhantomData<fn() -> E>,
+}
+
+impl<E: 'static> Clone for TaskHandle<E> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            sink: Arc::clone(&self.sink),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<E: 'static> fmt::Debug for TaskHandle<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskHandle")
+            .field("event", &type_name::<E>())
+            .finish()
+    }
+}
+
+impl<E: Send + 'static> TaskHandle<E> {
+    /// Enqueues `event` onto the thread-safe inbox and wakes the UI thread so it is reduced
+    /// into the originating store on the next drain.
+    #[inline]
+    pub fn dispatch(&self, event: E) {
+        (self.sink)(Box::new(event));
+    }
 }
 
 /// Cloneable event dispatcher handle obtained from [`EffectContext::dispatcher`] for deferred
@@ -162,6 +268,47 @@ impl<E: 'static> EffectDispatcher<E> {
     #[inline]
     pub fn dispatch(&self, event: E) {
         (self.dispatch_fn)(event);
+    }
+}
+
+/// Builds a type-erased UI-thread [`EventSink`] delivering `B::Event`s enqueued from a
+/// background thread into `store` via the thread-local registry on the next inbox drain.
+///
+/// Events cross the thread boundary type-erased as `Box<dyn Any + Send>` and are downcast back
+/// to `B::Event` on the UI thread, so `B::Event` need not itself be `Send` here — only at the
+/// [`Effect::task`] / [`TaskHandle::dispatch`] call sites.
+fn make_event_sink<B: Bloc>(
+    inbox: AsyncInbox,
+    waker: Option<Arc<dyn MainThreadWaker>>,
+    store: Store<B>,
+) -> EventSink {
+    Arc::new(move |boxed_any: Box<dyn Any + Send>| {
+        if let Ok(mut queue) = inbox.lock() {
+            queue.push(Box::new(move || {
+                if let Ok(event) = boxed_any.downcast::<B::Event>() {
+                    store.dispatch(*event);
+                }
+            }));
+        }
+        if let Some(w) = &waker {
+            w.wake();
+        }
+    })
+}
+
+/// Builds a standalone [`TaskHandle`] bound to `store_id`, for platform bridges (push tokens,
+/// deep links, sensors) that dispatch events into a store from an arbitrary background thread.
+pub(crate) fn make_task_handle<B: Bloc>(
+    registry: &Rc<RefCell<StoreRegistry>>,
+    store_id: StoreId,
+) -> TaskHandle<B::Event> {
+    let (inbox, waker) = {
+        let reg = registry.borrow();
+        (Arc::clone(&reg.async_hub.inbox), reg.async_hub.waker.clone())
+    };
+    TaskHandle {
+        sink: make_event_sink::<B>(inbox, waker, Store::<B>::from_id(store_id)),
+        _marker: PhantomData,
     }
 }
 
@@ -465,6 +612,7 @@ pub(crate) struct StoreRegistry {
     observers: Vec<Box<dyn StoreObserver>>,
     signals: Rc<RefCell<SignalStore>>,
     clock_hub: Rc<RefCell<ClockHub>>,
+    async_hub: AsyncHub,
     #[cfg(debug_assertions)]
     history: VecDeque<StoreTransitionRecord>,
 }
@@ -480,9 +628,39 @@ impl StoreRegistry {
             observers: Vec::new(),
             signals,
             clock_hub,
+            async_hub: AsyncHub::default(),
             #[cfg(debug_assertions)]
             history: VecDeque::with_capacity(MAX_DEBUG_HISTORY),
         }
+    }
+
+    /// Registers the platform [`MainThreadWaker`] used to flush background-task events.
+    pub(crate) fn set_waker(&mut self, waker: Arc<dyn MainThreadWaker>) {
+        self.async_hub.waker = Some(waker);
+    }
+
+    /// Registers the platform background-task [`TaskSpawner`]; `None` restores inline execution.
+    pub(crate) fn set_task_spawner(&mut self, spawner: Option<TaskSpawner>) {
+        self.async_hub.spawner = spawner;
+    }
+
+    /// Returns a clone of the shared thread-safe inbox handle.
+    pub(crate) fn inbox(&self) -> AsyncInbox {
+        Arc::clone(&self.async_hub.inbox)
+    }
+
+    /// Returns a clone of the registered [`MainThreadWaker`], if any.
+    pub(crate) fn waker(&self) -> Option<Arc<dyn MainThreadWaker>> {
+        self.async_hub.waker.clone()
+    }
+
+    /// Returns the number of background-task messages currently queued in the inbox.
+    pub(crate) fn pending_inbox_len(&self) -> usize {
+        self.async_hub
+            .inbox
+            .lock()
+            .map(|q| q.len())
+            .unwrap_or(0)
     }
 
     pub(crate) fn create_store<B: Bloc>(&mut self, initial_state: B::State) -> Store<B> {
@@ -881,6 +1059,27 @@ fn execute_effect<B: Bloc>(
             };
             handler(&mut ctx);
             pending_events.extend(ctx.sync_queue);
+        }
+        EffectKind::Task(task_fn) => {
+            // Snapshot the thread-safe inbox + waker + spawner without holding the registry
+            // borrow across the (possibly reentrant) spawn.
+            let (inbox, waker, spawner) = {
+                let reg = registry.borrow();
+                (
+                    Arc::clone(&reg.async_hub.inbox),
+                    reg.async_hub.waker.clone(),
+                    reg.async_hub.spawner.clone(),
+                )
+            };
+            let store = Store::<B>::from_id(id);
+            let handle = TaskHandle {
+                sink: make_event_sink::<B>(inbox, waker, store),
+                _marker: PhantomData,
+            };
+            match spawner {
+                Some(spawn) => spawn(Box::new(move || task_fn(handle))),
+                None => task_fn(handle),
+            }
         }
     }
 }

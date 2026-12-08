@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use scion_core::{
-    Align, ContainerKind, Dimension, Frame, Insets, Justify, NodeId, Orientation, Runtime,
-    SizeClass, SizeTier, Viewport, WidgetKind, node_id_to_u64,
+    Align, ContainerKind, Dimension, Frame, Insets, Justify, KEYBOARD_AVOIDANCE_MARGIN, MutationOp,
+    NodeId, Orientation, Runtime, ScrollAxis, SizeClass, SizeTier, Viewport, WidgetKind,
+    keyboard_avoidance_offset, node_id_to_u64,
 };
 use scion_layout::{
     AvailableSpace, HitShape, LayoutEngine, MockTextMeasurer, ScrollSnapAlign, ScrollSnapTarget,
@@ -82,10 +83,23 @@ pub struct ParityReport {
     pub failures: Vec<String>,
 }
 
+/// Conformance results for form focus / keyboard avoidance and overlay portal assertions.
+#[derive(Clone, Debug, Serialize)]
+pub struct InteractionReport {
+    /// `true` when both the keyboard-avoidance and overlay assertions passed.
+    pub passed: bool,
+    /// Whether a focused `TextInput` remains visible above the software keyboard on a compact phone.
+    pub keyboard_avoidance_passed: bool,
+    /// Whether an active overlay is visible, non-clipping, and rendered above the base route.
+    pub overlay_passed: bool,
+    /// Detailed failure messages (empty on pass).
+    pub failures: Vec<String>,
+}
+
 /// Complete structured JSON report emitted by `scion verify`.
 #[derive(Clone, Debug, Serialize)]
 pub struct VerifyReport {
-    /// Overall pass/fail status (`true` iff zero violations and all parity cases pass).
+    /// Overall pass/fail status (`true` iff zero violations and all parity/interaction cases pass).
     pub passed: bool,
     /// Audited application name.
     pub app: String,
@@ -99,6 +113,8 @@ pub struct VerifyReport {
     pub violations: Vec<AuditViolation>,
     /// Preserved cross-platform parity conformance results.
     pub parity: ParityReport,
+    /// Form focus / keyboard avoidance and overlay portal conformance.
+    pub interaction: InteractionReport,
 }
 
 /// Returns named viewport scenarios shared by native and interpreted verification.
@@ -411,8 +427,9 @@ pub fn run_verify_with_builder(
     }
 
     let parity = run_parity_conformance();
+    let interaction = run_interaction_conformance();
     let total_violations = violations.len();
-    let passed = total_violations == 0 && parity.passed;
+    let passed = total_violations == 0 && parity.passed && interaction.passed;
 
     VerifyReport {
         passed,
@@ -422,6 +439,159 @@ pub fn run_verify_with_builder(
         scenarios,
         violations,
         parity,
+        interaction,
+    }
+}
+
+/// Compact phone viewport (393×852 @3x) with the software keyboard shown, used by the
+/// interaction conformance assertions.
+fn keyboard_phone_viewport() -> Viewport {
+    Viewport {
+        width: 393.0,
+        height: 852.0,
+        scale_factor: 3.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets {
+            top: 59.0,
+            bottom: 34.0,
+            left: 0.0,
+            right: 0.0,
+        },
+        keyboard_height: 336.0,
+    }
+}
+
+/// Runs the focus/keyboard-avoidance and overlay portal conformance assertions.
+pub fn run_interaction_conformance() -> InteractionReport {
+    let mut failures = Vec::new();
+
+    // 1. A focused TextInput near the bottom of a scroll view must be scrollable clear of the
+    //    software keyboard (plus a breathing margin) on a compact phone.
+    let keyboard_avoidance_passed = {
+        let vp = keyboard_phone_viewport();
+        let mut rt = Runtime::with_viewport(vp);
+        let binding = rt.create_signal(String::new());
+        let input_id = rt.build(|cx| {
+            let mut input = None;
+            cx.screen(|cx| {
+                cx.scroll_view(ScrollAxis::Vertical, |cx| {
+                    // Tall spacer pushes the field down beneath the keyboard line.
+                    cx.view(|_| {}).height(640.0);
+                    input = Some(cx.text_input(binding).tag("email").height(44.0).id());
+                });
+            });
+            input
+        });
+        match input_id {
+            None => {
+                failures.push("keyboard avoidance: failed to build focusable input".to_string());
+                false
+            }
+            Some(input_id) => {
+                rt.focus(input_id);
+                let _ = rt.flush_mutations();
+                let mut layout = LayoutEngine::new();
+                let mut measurer = MockTextMeasurer::new();
+                let _ = layout.compute(&mut rt, &mut measurer);
+                match layout.frame(input_id) {
+                    Some(frame) => {
+                        let field_bottom = frame.y + frame.height;
+                        let keyboard_top = vp.height - vp.keyboard_height;
+                        let offset = keyboard_avoidance_offset(
+                            field_bottom,
+                            vp.height,
+                            vp.keyboard_height,
+                            KEYBOARD_AVOIDANCE_MARGIN,
+                        );
+                        if field_bottom <= keyboard_top {
+                            failures.push(format!(
+                                "keyboard avoidance: field bottom {field_bottom:.1} did not overlap keyboard top {keyboard_top:.1}; assertion is vacuous"
+                            ));
+                            false
+                        } else {
+                            let adjusted_bottom = field_bottom - offset;
+                            let clears =
+                                adjusted_bottom + KEYBOARD_AVOIDANCE_MARGIN <= keyboard_top + 0.5;
+                            if !clears {
+                                failures.push(format!(
+                                    "keyboard avoidance: adjusted field bottom {adjusted_bottom:.1} (offset {offset:.1}) does not clear keyboard top {keyboard_top:.1}"
+                                ));
+                            }
+                            clears
+                        }
+                    }
+                    None => {
+                        failures.push(
+                            "keyboard avoidance: focused input has no layout frame".to_string(),
+                        );
+                        false
+                    }
+                }
+            }
+        }
+    };
+
+    // 2. An active overlay must be visible, rendered above the base route, and non-clipping.
+    let overlay_passed = {
+        let vp = keyboard_phone_viewport();
+        let mut rt = Runtime::with_viewport(vp);
+        let visible = rt.create_signal(true);
+        let overlay_id = rt.build(|cx| {
+            let mut oid = None;
+            cx.screen(|cx| {
+                cx.text("base route content");
+                oid = Some(
+                    cx.overlay(visible, true, |cx| {
+                        cx.text("Toast!");
+                    })
+                    .id(),
+                );
+            });
+            oid
+        });
+        let ops = rt.flush_mutations();
+        let mut layout = LayoutEngine::new();
+        let mut measurer = MockTextMeasurer::new();
+        let _ = layout.compute(&mut rt, &mut measurer);
+        match overlay_id {
+            Some(oid) => {
+                let presented = ops.iter().any(|op| {
+                    matches!(op, MutationOp::PresentOverlay { id, .. } if *id == oid)
+                });
+                let not_hidden = rt
+                    .get_node(oid)
+                    .map(|n| n.is_overlay && !n.resolved_visibility(&vp).hidden)
+                    .unwrap_or(false);
+                let within = layout.frame(oid).is_some_and(|f| {
+                    f.x >= -0.5
+                        && f.y >= -0.5
+                        && f.x + f.width <= vp.width + 0.5
+                        && f.y + f.height <= vp.height + 0.5
+                });
+                if !presented {
+                    failures.push("overlay: PresentOverlay was not emitted".to_string());
+                }
+                if !not_hidden {
+                    failures.push("overlay: active overlay resolved hidden".to_string());
+                }
+                if !within {
+                    failures.push("overlay: overlay frame clips outside the viewport".to_string());
+                }
+                presented && not_hidden && within
+            }
+            None => {
+                failures.push("overlay: failed to build overlay node".to_string());
+                false
+            }
+        }
+    };
+
+    InteractionReport {
+        passed: keyboard_avoidance_passed && overlay_passed,
+        keyboard_avoidance_passed,
+        overlay_passed,
+        failures,
     }
 }
 

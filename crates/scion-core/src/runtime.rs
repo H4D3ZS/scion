@@ -6,14 +6,18 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use slotmap::SlotMap;
 
 use crate::clock::VirtualClock;
+use crate::focus::FocusManager;
 use crate::id::{HandlerId, NodeId, SignalId, TimerId};
+use crate::media::{ImageFetcher, ImageLoader};
+use crate::media::Rgba;
 use crate::mutation::{
-    A11yRole, ContentMode, EventKind, EventPayload, ImageSource, MutationOp, TransitionSpec,
-    WidgetKind,
+    A11yRole, ContentMode, EventKind, EventPayload, FontAsset, ImageSource, IntoFontWeight,
+    MutationOp, ReturnKeyType, SwipeDirection, TransitionSpec, WidgetKind,
 };
 use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
@@ -24,8 +28,8 @@ use crate::signal::{Signal, SignalStore, SignalStoreExt, enter_store, install_de
 #[cfg(debug_assertions)]
 use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
 use crate::store::{
-    Bloc, ClockHub, EffectDispatcher, Store, StoreObserver, StoreRegistry, enter_store_registry,
-    install_default_store_registry,
+    Bloc, ClockHub, EffectDispatcher, MainThreadWaker, Store, StoreObserver, StoreRegistry,
+    TaskHandle, TaskSpawner, enter_store_registry, install_default_store_registry,
 };
 use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
 
@@ -48,6 +52,8 @@ struct MountedSnapshot {
     frame: Option<Frame>,
     content_size: Option<Size>,
     event_handlers: BTreeMap<EventKind, HandlerId>,
+    refreshing: bool,
+    return_key_type: Option<ReturnKeyType>,
 }
 
 /// Core Project Scion UI runtime owning the flat `SlotMap<NodeId, UiNode>` arena,
@@ -69,6 +75,8 @@ pub struct Runtime {
     pending_structural_ops: Vec<MutationOp>,
     next_handler_id: HandlerId,
     layout_dirty: bool,
+    focus: FocusManager,
+    image_loader: Option<ImageLoader>,
 }
 
 impl Default for Runtime {
@@ -110,6 +118,8 @@ impl Runtime {
             pending_structural_ops: Vec::new(),
             next_handler_id: 0,
             layout_dirty: true,
+            focus: FocusManager::new(),
+            image_loader: None,
         }
     }
 
@@ -171,6 +181,169 @@ impl Runtime {
     /// platform events (`PushToken`, `DeepLinks`, webhooks, sensors) directly into a BLoC store.
     pub fn store_dispatcher<B: Bloc>(&self, store: Store<B>) -> EffectDispatcher<B::Event> {
         crate::store::make_store_dispatcher::<B>(&self.stores, store.id())
+    }
+
+    /// Moves native input focus to `node`, emitting [`MutationOp::SetFocus`].
+    pub fn focus(&mut self, node: NodeId) {
+        let focused = self.focus.focus(node);
+        self.pending_structural_ops
+            .push(MutationOp::SetFocus { id: focused });
+    }
+
+    /// Clears native input focus (dismissing the keyboard), emitting [`MutationOp::SetFocus`].
+    pub fn blur(&mut self) {
+        self.focus.blur();
+        self.pending_structural_ops
+            .push(MutationOp::SetFocus { id: None });
+    }
+
+    /// Advances focus to the next registered input in traversal order (wrapping), emitting
+    /// [`MutationOp::SetFocus`]. Returns the newly focused node.
+    pub fn focus_next(&mut self) -> Option<NodeId> {
+        let focused = self.focus.focus_next();
+        self.pending_structural_ops
+            .push(MutationOp::SetFocus { id: focused });
+        focused
+    }
+
+    /// Returns the currently focused node, if any.
+    #[inline]
+    pub fn focused_node(&self) -> Option<NodeId> {
+        self.focus.focused()
+    }
+
+    /// Returns a mutable reference to the [`FocusManager`] for advanced traversal control.
+    #[inline]
+    pub fn focus_manager_mut(&mut self) -> &mut FocusManager {
+        &mut self.focus
+    }
+
+    /// Installs the injectable [`ImageFetcher`] and builds the backing [`ImageLoader`], wiring in
+    /// any already-registered [`MainThreadWaker`] so completed fetches flush onto the UI thread.
+    pub fn set_image_fetcher(&mut self, fetcher: Arc<dyn ImageFetcher>) {
+        let mut loader = ImageLoader::new(fetcher);
+        if let Some(waker) = self.stores.borrow().waker() {
+            loader.set_waker(waker);
+        }
+        self.image_loader = Some(loader);
+    }
+
+    /// Requests an async load of `url` for the image `node`, returning the resulting load state
+    /// (`Ready` immediately on a cache hit). Requires an [`ImageFetcher`] via
+    /// [`Self::set_image_fetcher`]; otherwise returns [`crate::ImageLoadState::Idle`].
+    pub fn request_image(&mut self, node: NodeId, url: &str) -> crate::media::ImageLoadState {
+        match self.image_loader.as_mut() {
+            Some(loader) => loader.request(node, url),
+            None => crate::media::ImageLoadState::Idle,
+        }
+    }
+
+    /// Applies completed image fetches: decoded bytes replace each node's source (marking layout
+    /// dirty for the next flush), and failures fall back to the node's fallback asset when set.
+    /// Returns the number of nodes updated. Platform wakers and `scion verify` call this on the
+    /// UI thread after a fetch completes.
+    pub fn poll_images(&mut self) -> usize {
+        let Some(mut loader) = self.image_loader.take() else {
+            return 0;
+        };
+        let mut updated = 0usize;
+        for (node_id, result) in loader.poll_ready() {
+            if let Some(node) = self.nodes.get_mut(node_id) {
+                let mode = node.image.as_ref().map(|(_, m)| *m).unwrap_or_default();
+                match result {
+                    Ok(bytes) => {
+                        node.image = Some((ImageSource::Bytes((*bytes).clone()), mode));
+                        updated += 1;
+                    }
+                    Err(_) => {
+                        if let Some(fallback) = node.fallback_asset.clone() {
+                            node.image = Some((ImageSource::Asset(fallback), mode));
+                            updated += 1;
+                        }
+                    }
+                }
+                self.layout_dirty = true;
+            }
+        }
+        self.image_loader = Some(loader);
+        updated
+    }
+
+    /// Returns the current [`crate::ImageLoadState`] tracked for an image `node`.
+    pub fn image_load_state(&self, node: NodeId) -> crate::media::ImageLoadState {
+        self.image_loader
+            .as_ref()
+            .map(|l| l.state_of(node))
+            .unwrap_or(crate::media::ImageLoadState::Idle)
+    }
+
+    /// Registers a bundled custom [`FontAsset`], emitting [`MutationOp::RegisterFont`] on the next
+    /// flush so every platform resolves `.font_family(...)` to identical glyph metrics.
+    pub fn register_font(&mut self, font: FontAsset) {
+        self.pending_structural_ops.push(MutationOp::RegisterFont {
+            family: font.family,
+            weight: font.weight,
+            bytes: font.bytes,
+        });
+    }
+
+    /// Registers the platform [`MainThreadWaker`] that schedules [`Self::drain_inbox`] on the UI
+    /// thread whenever a background task dispatches an event, enabling zero-polling async flushes.
+    pub fn set_waker(&self, waker: Arc<dyn MainThreadWaker>) {
+        self.stores.borrow_mut().set_waker(waker);
+    }
+
+    /// Registers the platform background-task [`TaskSpawner`] used by [`Effect::task`]
+    /// (GCD global queue, Android executor, `std::thread`, or a web microtask adapter).
+    ///
+    /// With no spawner registered, tasks run inline for deterministic headless execution under
+    /// `scion verify`, `scion mcp`, and tests.
+    pub fn set_task_spawner(&self, spawner: TaskSpawner) {
+        self.stores.borrow_mut().set_task_spawner(Some(spawner));
+    }
+
+    /// Clears any registered background-task spawner, restoring inline task execution.
+    pub fn clear_task_spawner(&self) {
+        self.stores.borrow_mut().set_task_spawner(None);
+    }
+
+    /// Returns a `Send + Sync` [`TaskHandle`] bound to `store` for dispatching events into it
+    /// from an arbitrary background thread (platform bridges, sensors, native callbacks).
+    pub fn async_task_handle<B: Bloc>(&self, store: Store<B>) -> TaskHandle<B::Event> {
+        crate::store::make_task_handle::<B>(&self.stores, store.id())
+    }
+
+    /// Returns the number of background-task events currently queued in the thread-safe inbox
+    /// awaiting the next [`Self::drain_inbox`].
+    #[inline]
+    pub fn pending_tasks(&self) -> usize {
+        self.stores.borrow().pending_inbox_len()
+    }
+
+    /// Drains every queued background-task event, reducing each into its originating store on the
+    /// UI thread. Returns the number of events processed.
+    ///
+    /// Platform wakers call this from the main thread; headless hosts (`scion verify`,
+    /// `scion mcp`, tests) call it deterministically after advancing work.
+    pub fn drain_inbox(&mut self) -> usize {
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
+        let inbox = self.stores.borrow().inbox();
+        let mut processed = 0usize;
+        loop {
+            let batch: Vec<_> = match inbox.lock() {
+                Ok(mut queue) => queue.drain(..).collect(),
+                Err(_) => break,
+            };
+            if batch.is_empty() {
+                break;
+            }
+            for message in batch {
+                message();
+                processed += 1;
+            }
+        }
+        processed
     }
 
     /// Returns the number of registered BLoC stores in this runtime.
@@ -558,18 +731,29 @@ impl Runtime {
             self.remove_subtree_recursive(child);
         }
 
-        if let Some(removed) = self.nodes.remove(id) {
+        let was_overlay = if let Some(removed) = self.nodes.remove(id) {
             for handler_id in removed.event_handlers.values() {
                 self.event_handlers.remove(handler_id);
             }
-        }
+            removed.is_overlay
+        } else {
+            false
+        };
 
         self.signals.borrow_mut().remove_node(id);
         self.reactive_updaters.remove(&id);
         self.native_view_hooks.remove(&id);
         self.lazy_item_builders.remove(&id);
+        self.focus.remove(id);
+        if let Some(loader) = self.image_loader.as_mut() {
+            loader.unmount(id);
+        }
 
         if self.mounted.remove(&id).is_some() {
+            if was_overlay {
+                self.pending_structural_ops
+                    .push(MutationOp::DismissOverlay { id });
+            }
             self.pending_structural_ops
                 .push(MutationOp::DestroyView { id });
         }
@@ -728,6 +912,34 @@ impl Runtime {
             });
         }
 
+        if let Some(color) = node.placeholder_color {
+            ops.push(MutationOp::SetImagePlaceholder {
+                id,
+                color_rgba: color.to_u32(),
+            });
+        }
+
+        if node.kind == WidgetKind::TextInput {
+            self.focus.register(id);
+            if let Some(kind) = node.return_key_type {
+                ops.push(MutationOp::SetReturnKeyType { id, kind });
+            }
+        }
+
+        if matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList) && node.refreshing {
+            ops.push(MutationOp::SetRefreshing {
+                id,
+                refreshing: true,
+            });
+        }
+
+        if node.is_overlay {
+            ops.push(MutationOp::PresentOverlay {
+                id,
+                dismiss_on_backdrop: node.overlay_dismiss_on_backdrop,
+            });
+        }
+
         if node.a11y_label.is_some() || node.a11y_role != A11yRole::None {
             ops.push(MutationOp::SetAccessibility {
                 id,
@@ -757,6 +969,7 @@ impl Runtime {
                 font_size: resolved_text_style.font_size,
                 weight: resolved_text_style.weight,
                 color_rgba: resolved_text_style.color_rgba,
+                font_family: resolved_text_style.font_family.clone(),
             });
         }
 
@@ -821,6 +1034,8 @@ impl Runtime {
                 frame: node.frame,
                 content_size: node.content_size,
                 event_handlers: node.event_handlers,
+                refreshing: node.refreshing,
+                return_key_type: node.return_key_type,
             },
         );
     }
@@ -904,6 +1119,21 @@ impl Runtime {
             snapshot.lazy_template = lazy_template;
         }
 
+        if node.refreshing != snapshot.refreshing {
+            ops.push(MutationOp::SetRefreshing {
+                id,
+                refreshing: node.refreshing,
+            });
+            snapshot.refreshing = node.refreshing;
+        }
+
+        if node.return_key_type != snapshot.return_key_type {
+            if let Some(kind) = node.return_key_type {
+                ops.push(MutationOp::SetReturnKeyType { id, kind });
+            }
+            snapshot.return_key_type = node.return_key_type;
+        }
+
         let resolved_text_style = node.resolved_text_style(&self.viewport);
         if resolved_text_style != snapshot.text_style {
             ops.push(MutationOp::SetTextStyle {
@@ -911,6 +1141,7 @@ impl Runtime {
                 font_size: resolved_text_style.font_size,
                 weight: resolved_text_style.weight,
                 color_rgba: resolved_text_style.color_rgba,
+                font_family: resolved_text_style.font_family.clone(),
             });
             snapshot.text_style = resolved_text_style;
         }
@@ -1120,6 +1351,38 @@ impl<'a> UiContext<'a> {
     /// Creates a generic box container (`WidgetKind::View` + `ContainerKind::Box`).
     pub fn view(&mut self, children: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'_> {
         self.container(WidgetKind::View, ContainerKind::Box, children)
+    }
+
+    /// Creates a top-level overlay portal rendered above the active router stack (Toasts, Alert
+    /// Dialogs, Popovers) without z-index fighting.
+    ///
+    /// The overlay's visibility is driven reactively by the `visible` signal; when
+    /// `dismiss_on_backdrop` is set, tapping the backdrop sets `visible` to `false`.
+    pub fn overlay(
+        &mut self,
+        visible: Signal<bool>,
+        dismiss_on_backdrop: bool,
+        children: impl FnOnce(&mut UiContext<'_>),
+    ) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::View, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.layout.container = ContainerKind::ZStack;
+            node.is_overlay = true;
+            node.overlay_dismiss_on_backdrop = dismiss_on_backdrop;
+        }
+        self.with_parent(id, children);
+        let builder = NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+        .reactive(move |patch| {
+            patch.set_hidden(!visible.get());
+        });
+        if dismiss_on_backdrop {
+            builder.on_tap(move || visible.set(false))
+        } else {
+            builder
+        }
     }
 
     /// Creates a native [`WidgetKind::ScrollView`] with the given [`ScrollAxis`].
@@ -1585,10 +1848,23 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
-    /// Sets numeric font weight (e.g., `400`, `600`, `700`).
-    pub fn font_weight(self, weight: u16) -> Self {
+    /// Sets font weight, accepting either a raw numeric weight (`.font_weight(700)`) or the
+    /// [`FontWeight`] enum (`.font_weight(FontWeight::Bold)`).
+    pub fn font_weight(self, weight: impl IntoFontWeight) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.text_style.weight = weight;
+            node.text_style.weight = weight.into_weight();
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets the registered custom font family name resolved via [`Runtime::register_font`].
+    ///
+    /// All three platforms resolve the same family to identical glyph metrics (CoreText on iOS,
+    /// `Typeface` on Android, `@font-face` on Web).
+    pub fn font_family(self, family: impl Into<String>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.text_style.font_family = Some(family.into());
             self.runtime.layout_dirty = true;
         }
         self
@@ -1653,6 +1929,31 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
+    /// Sets the placeholder fill shown on a [`WidgetKind::Image`] while a remote URL loads or
+    /// after it fails. Accepts a raw `u32` (`0xRRGGBBAA`) or an [`Rgba`].
+    pub fn placeholder_color(self, color: impl Into<Rgba>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.placeholder_color = Some(color.into());
+        }
+        self
+    }
+
+    /// Sets the bundled fallback asset shown on a [`WidgetKind::Image`] when a remote URL fails.
+    pub fn fallback_asset(self, asset: impl Into<String>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.fallback_asset = Some(asset.into());
+        }
+        self
+    }
+
+    /// Sets the native keyboard return-key action on a [`WidgetKind::TextInput`].
+    pub fn return_key_type(self, kind: ReturnKeyType) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.return_key_type = Some(kind);
+        }
+        self
+    }
+
     /// Attaches a declarative 120fps OS-thread [`TransitionSpec`] to frame and visibility updates.
     pub fn transition(self, spec: TransitionSpec) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
@@ -1696,6 +1997,39 @@ impl<'a> NodeBuilder<'a> {
             if let EventPayload::Text(text) = payload {
                 callback(text);
             }
+        })
+    }
+
+    /// Binds a keyboard submit / return-key callback (`Submit`) to a [`WidgetKind::TextInput`].
+    pub fn on_submit(self, callback: impl Fn() + 'static) -> Self {
+        self.on_event(EventKind::Submit, move |_| callback())
+    }
+
+    /// Binds a long-press gesture callback (`UILongPressGestureRecognizer` / `OnLongClickListener`).
+    pub fn on_long_press(self, callback: impl Fn() + 'static) -> Self {
+        self.on_event(EventKind::LongPress, move |_| callback())
+    }
+
+    /// Binds a directional swipe gesture callback (`UISwipeGestureRecognizer` / touch detector).
+    pub fn on_swipe(self, callback: impl Fn(SwipeDirection) + 'static) -> Self {
+        self.on_event(EventKind::Swipe, move |payload| {
+            if let EventPayload::Swipe(direction) = payload {
+                callback(direction);
+            }
+        })
+    }
+
+    /// Binds a pull-to-refresh callback on a `ScrollView` / `LazyList` (`UIRefreshControl` /
+    /// swipe-refresh). Pair with [`Self::refreshing`] to drive the native spinner state.
+    pub fn on_refresh(self, callback: impl Fn() + 'static) -> Self {
+        self.on_event(EventKind::Refresh, move |_| callback())
+    }
+
+    /// Reactively binds the pull-to-refresh spinner state to a `Signal<bool>`, emitting
+    /// [`MutationOp::SetRefreshing`] whenever it changes.
+    pub fn refreshing(self, refreshing: Signal<bool>) -> Self {
+        self.reactive(move |patch| {
+            patch.set_refreshing(refreshing.get());
         })
     }
 

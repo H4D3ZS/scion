@@ -94,6 +94,22 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
         "scion-plugin.toml",
         "PrivacyInfo.xcprivacy",
         "scion sdk",
+        // Runtime-completeness primitives.
+        "Effect::task",
+        "MainThreadWaker",
+        "register_font",
+        "ImageCache",
+        "FocusManager",
+        "keyboard_avoidance_offset",
+        "ReturnKeyType",
+        "on_long_press",
+        "on_swipe",
+        "on_refresh",
+        "cx.overlay",
+        "focus_node",
+        "submit_input",
+        "swipe_node",
+        "trigger_refresh",
     ] {
         assert!(
             docs.contains(required),
@@ -220,6 +236,11 @@ fn scion_mcp_json_rpc_drives_inspect_tap_type_viewport_clock_and_verify() {
         "advance_clock",
         "tap_node",
         "type_text",
+        "focus_node",
+        "submit_input",
+        "long_press_node",
+        "swipe_node",
+        "trigger_refresh",
         "run_verify",
     ] {
         assert!(tool_names.contains(&expected), "missing MCP tool {expected}");
@@ -462,4 +483,66 @@ fn scion_mcp_get_stores_reports_live_bloc_state_history_and_clock_effects() {
     assert_eq!(history.len(), 2);
     assert_eq!(history[1]["event_debug"], "FinishDelay");
     assert_eq!(history[1]["timestamp_ms"], 200);
+}
+
+#[test]
+fn scion_mcp_drives_focus_submit_gesture_and_refresh_tools() {
+    let mut server = McpServer::with_builder(|rt| {
+        let field = rt.create_signal(String::new());
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.text_input(field).tag("email").on_submit(|| {});
+                cx.view(|_| {})
+                    .tag("card")
+                    .on_long_press(|| {})
+                    .on_swipe(|_| {});
+                cx.scroll_view(scion_core::ScrollAxis::Vertical, |_| {})
+                    .tag("list")
+                    .on_refresh(|| {});
+            });
+        });
+    });
+
+    let mut rpc_id = 100;
+    let mut call = |server: &mut McpServer, name: &str, args: Value| -> Value {
+        rpc_id += 1;
+        server
+            .handle_request(&json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            }))
+            .unwrap_or_else(|| panic!("{name} response"))
+    };
+
+    // focus_node moves input focus and reports the focused node.
+    let focused = call(&mut server, "focus_node", json!({ "tag": "email" }));
+    let sc = &focused["result"]["structuredContent"];
+    assert!(sc["focused_node"].as_u64().is_some(), "focus_node reports focused node");
+
+    // submit_input dispatches the bound Submit handler.
+    let submitted = call(&mut server, "submit_input", json!({ "tag": "email" }));
+    assert_eq!(
+        submitted["result"]["structuredContent"]["dispatched"], true,
+        "submit_input dispatched"
+    );
+
+    // long_press_node dispatches the bound LongPress handler.
+    let long = call(&mut server, "long_press_node", json!({ "tag": "card" }));
+    assert_eq!(long["result"]["structuredContent"]["dispatched"], true);
+
+    // swipe_node dispatches a directional Swipe gesture.
+    let swipe = call(&mut server, "swipe_node", json!({ "tag": "card", "direction": "left" }));
+    let swipe_sc = &swipe["result"]["structuredContent"];
+    assert_eq!(swipe_sc["dispatched"], true);
+    assert_eq!(swipe_sc["direction"], "left");
+
+    // trigger_refresh dispatches the bound Refresh handler on the scroll container.
+    let refresh = call(&mut server, "trigger_refresh", json!({ "tag": "list" }));
+    assert_eq!(refresh["result"]["structuredContent"]["dispatched"], true);
+
+    // An invalid swipe direction is rejected.
+    let bad = call(&mut server, "swipe_node", json!({ "tag": "card", "direction": "sideways" }));
+    assert!(bad["result"]["isError"].as_bool().unwrap_or(false) || bad.get("error").is_some());
 }

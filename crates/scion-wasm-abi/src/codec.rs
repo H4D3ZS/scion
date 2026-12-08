@@ -6,8 +6,9 @@
 use std::fmt;
 
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, HandlerId, ImageSource, Insets, MutationOp,
-    NodeId, TransitionSpec, Viewport, WidgetKind, node_id_from_u64, node_id_to_u64,
+    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, HandlerId, ImageSource, Insets,
+    MutationOp, NodeId, ReturnKeyType, SwipeDirection, TransitionSpec, Viewport, WidgetKind,
+    node_id_from_u64, node_id_to_u64,
 };
 
 const MAGIC_OPS: [u8; 4] = *b"SCOP";
@@ -314,6 +315,9 @@ fn event_kind_to_u8(kind: EventKind) -> u8 {
         EventKind::FocusChanged => 2,
         EventKind::Scroll => 3,
         EventKind::Submit => 4,
+        EventKind::LongPress => 5,
+        EventKind::Swipe => 6,
+        EventKind::Refresh => 7,
     }
 }
 
@@ -324,8 +328,77 @@ fn event_kind_from_u8(tag: u8) -> Result<EventKind, AbiError> {
         2 => Ok(EventKind::FocusChanged),
         3 => Ok(EventKind::Scroll),
         4 => Ok(EventKind::Submit),
+        5 => Ok(EventKind::LongPress),
+        6 => Ok(EventKind::Swipe),
+        7 => Ok(EventKind::Refresh),
         _ => Err(AbiError::InvalidTag {
             kind: "EventKind",
+            tag,
+        }),
+    }
+}
+
+fn swipe_direction_to_u8(dir: SwipeDirection) -> u8 {
+    match dir {
+        SwipeDirection::Left => 0,
+        SwipeDirection::Right => 1,
+        SwipeDirection::Up => 2,
+        SwipeDirection::Down => 3,
+    }
+}
+
+fn swipe_direction_from_u8(tag: u8) -> Result<SwipeDirection, AbiError> {
+    match tag {
+        0 => Ok(SwipeDirection::Left),
+        1 => Ok(SwipeDirection::Right),
+        2 => Ok(SwipeDirection::Up),
+        3 => Ok(SwipeDirection::Down),
+        _ => Err(AbiError::InvalidTag {
+            kind: "SwipeDirection",
+            tag,
+        }),
+    }
+}
+
+fn font_weight_to_u8(weight: FontWeight) -> u8 {
+    match weight {
+        FontWeight::Regular => 0,
+        FontWeight::Medium => 1,
+        FontWeight::SemiBold => 2,
+        FontWeight::Bold => 3,
+    }
+}
+
+fn font_weight_from_u8(tag: u8) -> Result<FontWeight, AbiError> {
+    match tag {
+        0 => Ok(FontWeight::Regular),
+        1 => Ok(FontWeight::Medium),
+        2 => Ok(FontWeight::SemiBold),
+        3 => Ok(FontWeight::Bold),
+        _ => Err(AbiError::InvalidTag {
+            kind: "FontWeight",
+            tag,
+        }),
+    }
+}
+
+fn return_key_type_to_u8(kind: ReturnKeyType) -> u8 {
+    match kind {
+        ReturnKeyType::Done => 0,
+        ReturnKeyType::Next => 1,
+        ReturnKeyType::Search => 2,
+        ReturnKeyType::Send => 3,
+    }
+}
+
+fn return_key_type_from_u8(tag: u8) -> Result<ReturnKeyType, AbiError> {
+    match tag {
+        0 => Ok(ReturnKeyType::Done),
+        1 => Ok(ReturnKeyType::Next),
+        2 => Ok(ReturnKeyType::Search),
+        3 => Ok(ReturnKeyType::Send),
+        _ => Err(AbiError::InvalidTag {
+            kind: "ReturnKeyType",
             tag,
         }),
     }
@@ -448,6 +521,10 @@ fn write_event_payload(w: &mut Writer, payload: &EventPayload) {
             w.f32(*x);
             w.f32(*y);
         }
+        EventPayload::Swipe(direction) => {
+            w.u8(5);
+            w.u8(swipe_direction_to_u8(*direction));
+        }
     }
 }
 
@@ -461,6 +538,7 @@ fn read_event_payload(r: &mut Reader<'_>) -> Result<EventPayload, AbiError> {
             x: r.f32()?,
             y: r.f32()?,
         }),
+        5 => Ok(EventPayload::Swipe(swipe_direction_from_u8(r.u8()?)?)),
         tag => Err(AbiError::InvalidTag {
             kind: "EventPayload",
             tag,
@@ -607,12 +685,14 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                 font_size,
                 weight,
                 color_rgba,
+                font_family,
             } => {
                 w.u8(8);
                 w.node_id(*id);
                 w.f32(*font_size);
                 w.u16(*weight);
                 w.u32(*color_rgba);
+                w.opt_str(font_family.as_deref());
             }
             MutationOp::SetBackground {
                 id,
@@ -732,6 +812,53 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                 w.u8(19);
                 w.bool(*animated);
             }
+            MutationOp::RegisterFont {
+                family,
+                weight,
+                bytes,
+            } => {
+                w.u8(20);
+                w.str(family);
+                w.u8(font_weight_to_u8(*weight));
+                w.bytes(bytes);
+            }
+            MutationOp::SetImagePlaceholder { id, color_rgba } => {
+                w.u8(21);
+                w.node_id(*id);
+                w.u32(*color_rgba);
+            }
+            MutationOp::SetFocus { id } => {
+                w.u8(22);
+                match id {
+                    Some(node) => {
+                        w.bool(true);
+                        w.node_id(*node);
+                    }
+                    None => w.bool(false),
+                }
+            }
+            MutationOp::SetReturnKeyType { id, kind } => {
+                w.u8(23);
+                w.node_id(*id);
+                w.u8(return_key_type_to_u8(*kind));
+            }
+            MutationOp::SetRefreshing { id, refreshing } => {
+                w.u8(24);
+                w.node_id(*id);
+                w.bool(*refreshing);
+            }
+            MutationOp::PresentOverlay {
+                id,
+                dismiss_on_backdrop,
+            } => {
+                w.u8(25);
+                w.node_id(*id);
+                w.bool(*dismiss_on_backdrop);
+            }
+            MutationOp::DismissOverlay { id } => {
+                w.u8(26);
+                w.node_id(*id);
+            }
         }
     }
     w.finish()
@@ -781,6 +908,7 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
                 font_size: r.f32()?,
                 weight: r.u16()?,
                 color_rgba: r.u32()?,
+                font_family: r.opt_str()?,
             },
             9 => MutationOp::SetBackground {
                 id: r.node_id()?,
@@ -862,6 +990,35 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             19 => MutationOp::DismissSheet {
                 animated: r.bool()?,
             },
+            20 => MutationOp::RegisterFont {
+                family: r.str()?,
+                weight: font_weight_from_u8(r.u8()?)?,
+                bytes: r.bytes()?,
+            },
+            21 => MutationOp::SetImagePlaceholder {
+                id: r.node_id()?,
+                color_rgba: r.u32()?,
+            },
+            22 => MutationOp::SetFocus {
+                id: if r.bool()? {
+                    Some(r.node_id()?)
+                } else {
+                    None
+                },
+            },
+            23 => MutationOp::SetReturnKeyType {
+                id: r.node_id()?,
+                kind: return_key_type_from_u8(r.u8()?)?,
+            },
+            24 => MutationOp::SetRefreshing {
+                id: r.node_id()?,
+                refreshing: r.bool()?,
+            },
+            25 => MutationOp::PresentOverlay {
+                id: r.node_id()?,
+                dismiss_on_backdrop: r.bool()?,
+            },
+            26 => MutationOp::DismissOverlay { id: r.node_id()? },
             tag => {
                 return Err(AbiError::InvalidTag {
                     kind: "MutationOp",

@@ -71,6 +71,7 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             font_size: 18.5,
             weight: 700,
             color_rgba: 0x1122_33FF,
+            font_family: Some("Inter".to_string()),
         },
         MutationOp::SetBackground {
             id: child,
@@ -138,11 +139,53 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             event: EventKind::TextChanged,
             handler_id: 42,
         },
+        MutationOp::BindEvent {
+            id: child,
+            event: EventKind::LongPress,
+            handler_id: 43,
+        },
+        MutationOp::BindEvent {
+            id: child,
+            event: EventKind::Swipe,
+            handler_id: 44,
+        },
+        MutationOp::BindEvent {
+            id: parent,
+            event: EventKind::Refresh,
+            handler_id: 45,
+        },
+        MutationOp::RegisterFont {
+            family: "Inter".to_string(),
+            weight: scion_core::FontWeight::Bold,
+            bytes: vec![0x00, 0x01, 0x00, 0x00, 0x4F, 0x54, 0x54, 0x4F, 0xDE, 0xAD],
+        },
+        MutationOp::SetImagePlaceholder {
+            id: child,
+            color_rgba: 0xE5E7_EBFF,
+        },
+        MutationOp::SetFocus { id: Some(child) },
+        MutationOp::SetFocus { id: None },
+        MutationOp::SetReturnKeyType {
+            id: child,
+            kind: scion_core::ReturnKeyType::Next,
+        },
+        MutationOp::SetRefreshing {
+            id: parent,
+            refreshing: true,
+        },
+        MutationOp::PresentOverlay {
+            id: parent,
+            dismiss_on_backdrop: true,
+        },
+        MutationOp::DismissOverlay { id: parent },
         MutationOp::DetachChild { parent, child },
         MutationOp::DestroyView { id: child },
     ];
 
     let batch = pack_raw(&all_ops);
+    // Font bytes must round-trip through the blob channel.
+    assert_eq!(batch.blobs.len(), 1);
+    assert_eq!(batch.blobs[0].len(), 10);
     // Identical "Hello Android" string must be interned only once.
     assert_eq!(
         batch
@@ -260,6 +303,7 @@ fn unpack_rejects_truncated_and_invalid_batches() {
         opcodes: vec![999],
         floats: vec![],
         strings: vec![],
+        blobs: vec![],
     };
     assert_eq!(unpack_batch(&bad_opcode), Err(PackError::UnknownOpcode(999)));
 
@@ -267,6 +311,7 @@ fn unpack_rejects_truncated_and_invalid_batches() {
         opcodes: vec![1, 0], // CreateView expects 3 more i32s
         floats: vec![],
         strings: vec![],
+        blobs: vec![],
     };
     assert_eq!(
         unpack_batch(&truncated),
