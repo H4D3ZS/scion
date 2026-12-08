@@ -16,7 +16,9 @@ use scion_cli::mcp::McpServer;
 use scion_cli::paths::shared_target_dir;
 use scion_cli::scaffold::scaffold_project;
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
-use scion_cli::skills::{SkillTarget, install_skills};
+use scion_cli::skills::{
+    BUNDLED_SKILLS, SkillTarget, find_skill, install_selected, install_skills, write_agents_md,
+};
 use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
 use scion_cli::verify::{run_verify_hello_lippie, run_verify_hello_lippie_on_screen};
 
@@ -102,8 +104,8 @@ COMMANDS:
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
     sdk <status|verify|pin> [--dir <path>] [--json]
                                         Inspect, pin, and verify scion.lock runner SHA-256 checksums
-    skills install [path] [--target claude|codex|agents|all]
-                                        Install the React Native & Flutter migration SKILL.md files
+    skills list | install [path] [--target claude|codex|agents|all] [--skill <name>|all]
+                                        List or install the 6 bundled skills + references + AGENTS.md
     gc [--max-age-days <N>] [--dry-run] Prune stale target cache & unavailable simulators
 "#,
         env!("CARGO_PKG_VERSION")
@@ -136,7 +138,7 @@ fn cmd_new(args: &[String]) -> ExitCode {
                 println!("  + {f}");
             }
             if has_flag(args, "--with-skills") {
-                match install_skills(&res.root, &[SkillTarget::Claude]) {
+                match install_skills(&res.root, &[SkillTarget::Claude, SkillTarget::Agents]) {
                     Ok(installed) => {
                         for s in &installed {
                             println!(
@@ -148,6 +150,16 @@ fn cmd_new(args: &[String]) -> ExitCode {
                             );
                         }
                     }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                match write_agents_md(&res.root) {
+                    Ok(path) => println!(
+                        "  + {}",
+                        path.strip_prefix(&res.root).unwrap_or(&path).display()
+                    ),
                     Err(err) => {
                         eprintln!("error: {err}");
                         return ExitCode::FAILURE;
@@ -165,11 +177,18 @@ fn cmd_new(args: &[String]) -> ExitCode {
 
 fn cmd_skills(args: &[String]) -> ExitCode {
     let Some(action) = args.first().map(String::as_str) else {
-        eprintln!("usage: scion skills install [path] [--target claude|codex|agents|all]");
+        eprintln!("usage: scion skills <list|install> [path] [--target claude|codex|agents|all] [--skill <name>|all]");
         return ExitCode::FAILURE;
     };
     let rest = &args[1..];
     match action {
+        "list" => {
+            println!("Project Scion bundled skills ({}):\n", BUNDLED_SKILLS.len());
+            for s in BUNDLED_SKILLS {
+                println!("  {}\n    {}\n", s.name, s.description);
+            }
+            ExitCode::SUCCESS
+        }
         "install" => {
             let project_root = rest
                 .iter()
@@ -184,15 +203,36 @@ fn cmd_skills(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match install_skills(&project_root, &targets) {
+            // Optional single-skill selection; default installs all six.
+            let selected: Vec<_> = match flag_value(rest, "--skill") {
+                None => BUNDLED_SKILLS.to_vec(),
+                Some(ref name) if name == "all" => BUNDLED_SKILLS.to_vec(),
+                Some(ref name) => match find_skill(name) {
+                    Some(s) => vec![*s],
+                    None => {
+                        eprintln!(
+                            "error: unknown skill '{name}' (run `scion skills list` to see all)"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                },
+            };
+            match install_selected(&project_root, &targets, &selected) {
                 Ok(installed) => {
                     println!(
-                        "Installed {} migration skill file(s) under {}",
+                        "Installed {} skill file(s) under {}",
                         installed.len(),
                         project_root.display()
                     );
                     for s in &installed {
                         println!("  + {}", s.path.display());
+                    }
+                    match write_agents_md(&project_root) {
+                        Ok(path) => println!("  + {}", path.display()),
+                        Err(err) => {
+                            eprintln!("error: {err}");
+                            return ExitCode::FAILURE;
+                        }
                     }
                     ExitCode::SUCCESS
                 }
@@ -203,7 +243,7 @@ fn cmd_skills(args: &[String]) -> ExitCode {
             }
         }
         other => {
-            eprintln!("unknown skills subcommand '{other}' (expected install)");
+            eprintln!("unknown skills subcommand '{other}' (expected list|install)");
             ExitCode::FAILURE
         }
     }

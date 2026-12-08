@@ -16,6 +16,9 @@ pub const TOPICS: &[&str] = &[
     "security",
     "ota",
     "shipping",
+    "ui-craft",
+    "ddd",
+    "ship",
 ];
 
 /// Generates the root `llms.txt` index: the architecture invariants, the build/verify commands,
@@ -55,6 +58,9 @@ fn topic_one_liner(topic: &str) -> &'static str {
         "security" => "Redacted<T>, SecureStorage, OTA anti-downgrade, OtaLimits sandbox (SCION008)",
         "ota" => "signed wasmi interpreted hotfixes, ABI fingerprint, anti-downgrade",
         "shipping" => "pure-Rust iOS/Android signing, PrivacyInfo.xcprivacy, 16KB ELF alignment",
+        "ui-craft" => "anti-slop native screens: tokens, spacing, 4-state screens, 120-200 FPS motion (SCION009/011)",
+        "ddd" => "Clean Architecture / DDD: pure domain, i64 money, newtypes, closed enums (SCION010/012)",
+        "ship" => "pre-release audit: check/verify/identity, Redacted+SecureStorage, OTA, privacy, alignment",
         _ => "",
     }
 }
@@ -71,6 +77,9 @@ pub fn generate_topic_reference(topic: &str) -> Option<String> {
         "security" => SECURITY_TOPIC,
         "ota" => OTA_TOPIC,
         "shipping" => SHIPPING_TOPIC,
+        "ui-craft" => UI_CRAFT_TOPIC,
+        "ddd" => DDD_TOPIC,
+        "ship" => SHIP_TOPIC,
         _ => return None,
     };
     Some(body.to_string())
@@ -205,6 +214,7 @@ const AI_TOPIC: &str = r#"# Project Scion — Topic: ai
 let eff = AiEffect::stream_chat(engine, req.with_thinking_budget(2048), cancel,
     |chunk| ChatEvent::Delta(chunk));
 ```
+Read the `scion-ai-patterns` skill (+ `references/mobile-memory-and-ota.md`) before any AI feature; treat model/catalog text as untrusted and gate tool calls behind explicit confirmation.
 "#;
 
 const SECURITY_TOPIC: &str = r#"# Project Scion — Topic: security
@@ -276,6 +286,80 @@ const SHIPPING_TOPIC: &str = r#"# Project Scion — Topic: shipping
 scheme = "lippie"
 hosts = ["app.lippie.com"]   # -> CFBundleURLTypes + <intent-filter> on ship
 ```
+"#;
+
+const UI_CRAFT_TOPIC: &str = r##"# Project Scion — Topic: ui-craft (skill: scion-ui-craft)
+
+## API
+- Tokens: `ThemeStyle` semantic colors (`surface`, `surface_elevated`, `ink_primary`, `ink_secondary`, `accent`, `success`, `danger`, `border_hairline`); 4/8pt spacing (`4,8,12,16,24,32`); 3-tier type (Title/Body/Meta).
+- Async screen states: `cx.shimmer()` (Loading), Empty CTA, inline Error retry (keeps `QueryState::Stale`), pooled `cx.lazy_list(..).template_id(..)` (Populated).
+- Motion: `rt.set_transform(node, Transform{..})`/`.transform(..)` (`DirtyKind::PaintOnly`), `SpringSpec`, `.on_pan`, `.shared_element("tag")`, `.keyboard_docked()`, `.haptic(..)`.
+
+## Rules (scion check / verify / identity)
+- SCION009: no raw hex color literals (`0xRRGGBBAA` / `"#rrggbb"`) in UI modules — use tokens.
+- SCION011: every `Query<T>` screen handles all four states; `lazy_list` declares a `template_id`.
+- No emoji as UI icons; `tabular-nums` on dynamic prices/counters; `>= 44x44` hit targets (`scion verify`/`identity`); CTAs in the thumb zone with `.keyboard_docked()` when inputs exist.
+
+## Parity
+- React Native: StyleSheet/NativeWind tokens -> `ThemeStyle`; `FlatList` -> pooled `lazy_list`; Reanimated -> `SetTransform` + `SpringSpec`.
+- Flutter: `ThemeData`/`ColorScheme` -> `ThemeStyle`; `ListView.builder` -> `lazy_list`; `Hero` -> `.shared_element`.
+
+## Migration
+```rust
+match q.state() {
+    QueryState::Loading => cx.shimmer(),
+    QueryState::Error(_) => retry_banner(cx),
+    QueryState::Ready(v) | QueryState::Stale(v) => cx.lazy_list(v.len(), row).template_id(1),
+    QueryState::Idle => { q.begin_load(); }
+}
+```
+Read the `scion-ui-craft` skill (+ `references/motion-and-gestures.md`) before any screen.
+"##;
+
+const DDD_TOPIC: &str = r#"# Project Scion — Topic: ddd (skill: scion-rust-ddd)
+
+## API
+- Layers (inward-only deps): `domain-*` (pure) <- `app-*` (`Store<B>`/`Query<T>`/`Effect`, `app-ports` traits) <- `infra-*` (`TryFrom<Dto>` ACLs) <- `ui-*`/`apps/*`.
+- Value objects: `Money { currency, minor_units: i64 }` with `checked_add/checked_sub/checked_mul/apply_bps`; newtypes `ProductId`/`Sku`/`OrderId`/`IdempotencyKey`; closed enums (`OrderStatus`); `thiserror` domain errors.
+
+## Rules (scion check)
+- SCION010: no `f32`/`f64` in domain crates or money-named fields (`price/amount/total/subtotal/tax/discount/balance`) — model money as `i64` minor units with checked arithmetic.
+- SCION012: `domain-*` crates must not import `scion_core`/`scion_ui`/`scion_platform`/`scion_ios`/`scion_android`/`scion_web`/`scion_ai` or IO/DTO crates.
+- No `.unwrap()`/`.expect()` in non-test code; exhaustive `match` on domain enums (no catch-all `_`).
+
+## Parity
+- React Native: Redux/Zustand slices -> `Store<B>` + `app-ports`; TS branded types -> newtypes; dinero.js -> `Money` i64 minor units.
+- Flutter: Bloc/Cubit + freezed unions -> `Store<B>` + closed enums; `Decimal` money -> `Money` i64 minor units.
+
+## Migration
+```rust
+pub struct Money { pub currency: CurrencyCode, pub minor_units: i64 }
+impl Money { pub fn checked_add(self, o: Money) -> Result<Money, CatalogDomainError> { /* i64 */ } }
+```
+Read the `scion-rust-ddd` skill (+ `references/bloc-and-ports.md`) before designing crates/BLoCs.
+"#;
+
+const SHIP_TOPIC: &str = r#"# Project Scion — Topic: ship (skill: scion-ship-audit)
+
+## API
+- Gates: `scion check`, `scion verify` (<2.0ms P99), `scion identity --tolerance 0.5`, `cargo clippy -D warnings`, `cargo test --workspace`.
+- `scion ship --platform <ios|android> [--format apk|aab] [--dry-run] [--cloud]` (pure-Rust signing).
+
+## Rules (scion check / ship)
+- Secrets/PII in `Redacted<T>`, persisted only via `SecureStorage` (SCION008 bans plaintext `storage::kv()`).
+- OTA: Ed25519 + SHA-256 + ABI-fingerprint + monotonic anti-downgrade; `OtaLimits` caps; `[ota.allowed_plugins]`.
+- iOS `PrivacyInfo.xcprivacy` + non-empty `Info.plist` usage descriptions per privacy capability; Android 16 KB ELF `PT_LOAD` alignment; https-only SHA-256'd artifacts; Zip-Slip-safe extraction.
+
+## Parity
+- React Native: Fastlane/EAS + manual privacy manifest -> `scion ship` + auto `PrivacyInfo.xcprivacy`.
+- Flutter: `flutter build ipa/appbundle` + store console -> `scion ship` pre-flight gate.
+
+## Migration
+```sh
+scion check && scion verify && scion identity --tolerance 0.5
+scion ship --platform ios --dry-run   # inspect generated Info.plist + signing
+```
+Read the `scion-ship-audit` skill and work its checklist top to bottom before a release.
 "#;
 
 /// Generates Project Scion's machine-readable `llms.txt` reference covering every
@@ -464,7 +548,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion ota build PACKAGE VERSION DIR` signs a screen hotfix using SCION_SIGNING_KEY_FILE against the last shipped scion-abi.lock. Use SCION_PUBLIC_KEY_FILE with `scion ota verify DIR`. Ship native capabilities, permissions, and ABI changes through store review. Interpretation and signing alone do not establish store approval.
 - `scion new <name>` — scaffold minimal Safe Rust app + `.mcp.json`
 - `scion doctor [--json]` — verify iOS/Android toolchains + exact fix commands
-- `scion check [path] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics
+- `scion check [path] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics. Rules: SCION001-008 (safe-Rust/no-Gradle-Xcode/assets/secrets) plus anti-slop & DDD lints SCION009 (no raw hex colors in UI modules), SCION010 (no float money / domain floats — use `i64` minor units), SCION011 (4-state `Query<T>` + pooled `LazyList` with `template_id`), SCION012 (pure `domain-*` crates: no `scion_*`/IO imports)
 - `scion docs --llms [--index | --topic <layout|state|navigation|data|ai|security|ota|shipping>]` — emit this reference, the root topic index, or one topic-scoped `API`/`Rules`/`Parity`/`Migration` guide
 - `scion identity [--tolerance 0.5] [--width 360.0] [--json]` — audit cross-platform frame identity (single geometry authority) and `44×44` touch targets at a normalized width
 - `scion dev ... [--screen <route>]` / `scion verify [--screen <route>]` — deep-launch directly into a single screen, bypassing login/onboarding
@@ -486,11 +570,15 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
   - `type_text`: dispatch `EventKind::TextChanged` by `node_id` or `tag`
   - `run_verify`: run the full autonomous layout + parity audit and return JSON
 
-## Migration Skills (open `SKILL.md` standard)
-- Two official agent workflows ship inside the `scion` binary and install with `scion skills install [path] [--target claude|codex|agents|all]` (default `all`) into `<target>/skills/<name>/SKILL.md`:
+## Agent Skills (open `SKILL.md` standard, progressive disclosure)
+- Six official skills ship inside the `scion` binary. `scion skills list` prints them; `scion skills install [path] [--target claude|codex|agents|all] [--skill <name>|all]` (default: all skills, all targets) writes `<target>/skills/<name>/SKILL.md` + `references/*.md` and generates a lean root `AGENTS.md` (<100 lines: invariants, build/verify commands, and triggers for when to read each skill). `scion new <name> --with-skills` scaffolds with all six pre-installed under `.claude/skills/` + `.agents/skills/` and an `AGENTS.md`.
+  - `scion-ui-craft` (+ `references/motion-and-gestures.md`): anti-slop native screens — token-only color (SCION009), 4/8pt spacing, 3-tier type, mandatory 4-state async screens + pooled `LazyList` (SCION011), thumb-zone ergonomics, 120–200 FPS GPU motion. Read before any UI screen/component.
+  - `scion-rust-ddd` (+ `references/bloc-and-ports.md`): Clean Architecture / DDD — pure `domain-*` crates (SCION012), `app-ports` traits, infra `TryFrom<Dto>` ACLs, thin UI; `i64` money (SCION010), newtypes, closed enums, typed `thiserror`, zero `.unwrap()`. Read before designing crates/domain/BLoCs.
+  - `scion-ai-patterns` (+ `references/mobile-memory-and-ota.md`): zero-bridge local & hybrid AI — `LlmEngine` + `AiEffect::stream_chat` + `HybridRouterEngine`, `thinking_budget`, `CancelToken`, `DeviceMemoryGuard` sizing, confirmation-gated tool calls, OTA-hot-patched prompts. Read before any AI feature.
+  - `scion-ship-audit`: pre-release checklist — `scion check`/`verify`/`identity`, `Redacted<T>` + `SecureStorage` hygiene, OTA anti-downgrade, `PrivacyInfo.xcprivacy`, 16 KB Android ELF alignment. Read before cutting a release.
+- The two migration workflows (also installed above):
   - `migrate-from-react-native`: port a React Native / Expo app — native SDK inventory, a strict RN→Scion mapping (`View`/`Text`/`Pressable`/`FlatList` -> Scion nodes & pooled `LazyList`, `useState` -> `Signal<T>`, Zustand/Redux -> `Store<B>` + `Effect`, Expo Router -> `Router<R>`, Expo modules -> `scion-platform` / `scion-plugin.toml`, EAS Update -> `scion-ota`), phased route-by-route porting, and the mandatory `scion verify` + `scion mcp` parity gates.
   - `migrate-from-flutter`: port a Flutter app — `pubspec.yaml` plugin inventory, a strict Flutter→Scion mapping (`Column`/`Row`/`Stack`/`Expanded` -> `VStack`/`HStack`/`ZStack`/`.flex_grow`, Bloc/Cubit -> `Store<B>` + `store.select(..)`, `ThemeData` -> `ThemeStyle::Unified` + bundled fonts, GoRouter -> `Router<R>`, Shorebird -> `scion-ota`), phased porting, and the same `scion verify` + `scion mcp` gates.
-- `scion new <name> --with-skills` scaffolds a project with both skills pre-installed under `.claude/skills/`.
 "#
     .to_string()
 }

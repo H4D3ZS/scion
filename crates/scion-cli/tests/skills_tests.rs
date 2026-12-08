@@ -1,7 +1,9 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use scion_cli::skills::{SkillTarget, install_skills};
+use scion_cli::skills::{
+    BUNDLED_SKILLS, SkillTarget, generate_agents_md, install_selected, install_skills,
+};
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
     let nanos = SystemTime::now()
@@ -30,8 +32,17 @@ fn parse_frontmatter(src: &str) -> Vec<(String, String)> {
     panic!("unterminated YAML frontmatter (missing closing `---`)");
 }
 
+const ALL_SKILLS: [&str; 6] = [
+    "scion-ui-craft",
+    "scion-rust-ddd",
+    "scion-ai-patterns",
+    "scion-ship-audit",
+    "migrate-from-react-native",
+    "migrate-from-flutter",
+];
+
 #[test]
-fn scion_skills_install_writes_both_migration_skill_md_files_with_valid_frontmatter() {
+fn scion_skills_install_writes_all_six_skill_md_files_with_valid_frontmatter() {
     let tmp = unique_temp_dir("skills");
 
     let installed = install_skills(
@@ -40,18 +51,17 @@ fn scion_skills_install_writes_both_migration_skill_md_files_with_valid_frontmat
     )
     .expect("install skills");
 
-    // Two skills across three targets => six written files.
-    assert_eq!(installed.len(), 6);
+    // Six skills across three targets => eighteen written SKILL.md files.
+    assert_eq!(BUNDLED_SKILLS.len(), 6);
+    assert_eq!(installed.len(), 18);
 
     for root in [".claude", ".codex", ".agents"] {
-        for name in ["migrate-from-react-native", "migrate-from-flutter"] {
+        for name in ALL_SKILLS {
             let path = tmp.join(root).join("skills").join(name).join("SKILL.md");
             assert!(path.is_file(), "expected {} to exist", path.display());
 
             let body = fs::read_to_string(&path).expect("read SKILL.md");
             let fm = parse_frontmatter(&body);
-
-            // Frontmatter carries both required keys.
             let name_val = fm
                 .iter()
                 .find(|(k, _)| k == "name")
@@ -62,33 +72,44 @@ fn scion_skills_install_writes_both_migration_skill_md_files_with_valid_frontmat
                 "frontmatter missing `description:` key in {}",
                 path.display()
             );
-
-            // The `name` value matches the skill slug / directory.
             assert_eq!(name_val, name, "frontmatter name mismatch in {}", path.display());
+
+            // SKILL.md entrypoints stay lean (< 140 lines).
+            assert!(
+                body.lines().count() < 140,
+                "{} SKILL.md must be < 140 lines, got {}",
+                name,
+                body.lines().count()
+            );
         }
     }
 
-    // Spot-check the exact slugs the standard requires.
-    let names: Vec<&str> = installed.iter().map(|s| s.name.as_str()).collect();
-    assert!(names.contains(&"migrate-from-react-native"));
-    assert!(names.contains(&"migrate-from-flutter"));
+    // References are installed alongside the skills that ship them.
+    for (skill, reference) in [
+        ("scion-ui-craft", "motion-and-gestures.md"),
+        ("scion-rust-ddd", "bloc-and-ports.md"),
+        ("scion-ai-patterns", "mobile-memory-and-ota.md"),
+    ] {
+        let path = tmp
+            .join(".claude/skills")
+            .join(skill)
+            .join("references")
+            .join(reference);
+        assert!(path.is_file(), "expected reference {} to exist", path.display());
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
-fn scion_skills_install_default_claude_only_target_parses() {
+fn scion_skills_install_single_target_writes_six() {
     let tmp = unique_temp_dir("skills_claude");
 
     let targets = SkillTarget::parse("claude").expect("parse target");
     let installed = install_skills(&tmp, &targets).expect("install skills");
-    assert_eq!(installed.len(), 2);
+    assert_eq!(installed.len(), 6);
     assert!(
-        tmp.join(".claude/skills/migrate-from-react-native/SKILL.md")
-            .is_file()
-    );
-    assert!(
-        tmp.join(".claude/skills/migrate-from-flutter/SKILL.md")
+        tmp.join(".claude/skills/scion-ui-craft/SKILL.md")
             .is_file()
     );
     assert!(!tmp.join(".codex").exists());
@@ -97,4 +118,44 @@ fn scion_skills_install_default_claude_only_target_parses() {
     assert!(SkillTarget::parse("bogus").is_err());
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn scion_skills_install_single_skill_filter() {
+    let tmp = unique_temp_dir("skills_one");
+    let one = [*scion_cli::skills::find_skill("scion-ship-audit").expect("skill exists")];
+    let installed =
+        install_selected(&tmp, &[SkillTarget::Agents], &one).expect("install one skill");
+    assert_eq!(installed.len(), 1);
+    assert!(
+        tmp.join(".agents/skills/scion-ship-audit/SKILL.md")
+            .is_file()
+    );
+    assert!(!tmp.join(".agents/skills/scion-ui-craft").exists());
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn generated_agents_md_is_under_100_lines_and_covers_invariants_and_triggers() {
+    let agents = generate_agents_md();
+    let line_count = agents.lines().count();
+    assert!(
+        line_count < 100,
+        "AGENTS.md must be strictly under 100 lines, got {line_count}"
+    );
+    // Core invariants + commands.
+    for needle in [
+        "forbid(unsafe_code)",
+        "minor units",
+        "SCION009",
+        "SCION012",
+        "scion verify",
+        "scion identity",
+    ] {
+        assert!(agents.contains(needle), "AGENTS.md missing `{needle}`");
+    }
+    // Progressive-disclosure triggers naming every skill.
+    for skill in ALL_SKILLS {
+        assert!(agents.contains(skill), "AGENTS.md missing trigger for `{skill}`");
+    }
 }

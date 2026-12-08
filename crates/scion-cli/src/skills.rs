@@ -1,37 +1,87 @@
-//! `scion skills install` — Install Project Scion's official AI-agent migration
-//! skills (following the open `SKILL.md` standard) into a project's agent
-//! toolchain directories (`.claude/`, `.codex/`, `.agents/`).
+//! `scion skills` — list and install Project Scion's official AI-agent skills
+//! (open `SKILL.md` standard, with on-demand `references/` guides) into a project's
+//! agent toolchain directories (`.claude/`, `.codex/`, `.agents/`), plus the lean
+//! root `AGENTS.md` generator used by `scion new --with-skills`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Embedded `SKILL.md` body for the React Native / Expo migration skill.
-pub const MIGRATE_FROM_REACT_NATIVE: &str =
-    include_str!("../../../skills/migrate-from-react-native/SKILL.md");
+/// An on-demand reference guide bundled alongside a skill.
+#[derive(Clone, Copy, Debug)]
+pub struct BundledReference {
+    /// File name under the skill's `references/` directory (e.g. `motion-and-gestures.md`).
+    pub name: &'static str,
+    /// Full markdown body.
+    pub body: &'static str,
+}
 
-/// Embedded `SKILL.md` body for the Flutter migration skill.
-pub const MIGRATE_FROM_FLUTTER: &str = include_str!("../../../skills/migrate-from-flutter/SKILL.md");
-
-/// A single bundled migration skill: its slug (directory name) and `SKILL.md` body.
+/// A single bundled skill: slug, one-line description, `SKILL.md` body, and references.
 #[derive(Clone, Copy, Debug)]
 pub struct BundledSkill {
     /// Skill slug, used as the `skills/<name>/` directory name and `name:` key.
     pub name: &'static str,
+    /// One-line description (progressive-disclosure trigger shown by `scion skills list`).
+    pub description: &'static str,
     /// Full `SKILL.md` contents (YAML frontmatter + markdown body).
     pub body: &'static str,
+    /// On-demand reference guides written under `references/`.
+    pub references: &'static [BundledReference],
 }
 
-/// The two official migration skills shipped inside the `scion` binary.
-pub const MIGRATION_SKILLS: &[BundledSkill] = &[
+/// The six official skills shipped inside the `scion` binary: four craft/architecture skills and
+/// the two migration skills.
+pub const BUNDLED_SKILLS: &[BundledSkill] = &[
+    BundledSkill {
+        name: "scion-ui-craft",
+        description: "Anti-slop native screens: token-only color, 4/8pt spacing, 4-state async, thumb-zone ergonomics, 120-200 FPS motion. Read before any UI screen/component.",
+        body: include_str!("../../../skills/scion-ui-craft/SKILL.md"),
+        references: &[BundledReference {
+            name: "motion-and-gestures.md",
+            body: include_str!("../../../skills/scion-ui-craft/references/motion-and-gestures.md"),
+        }],
+    },
+    BundledSkill {
+        name: "scion-rust-ddd",
+        description: "Clean Architecture / DDD: pure domain crates, app-ports, infra ACLs, thin UI; i64 money, newtypes, closed enums, no unwrap. Read before designing crates/domain/BLoCs.",
+        body: include_str!("../../../skills/scion-rust-ddd/SKILL.md"),
+        references: &[BundledReference {
+            name: "bloc-and-ports.md",
+            body: include_str!("../../../skills/scion-rust-ddd/references/bloc-and-ports.md"),
+        }],
+    },
+    BundledSkill {
+        name: "scion-ai-patterns",
+        description: "Zero-bridge local & hybrid AI: LlmEngine + AiEffect::stream_chat + HybridRouterEngine, thinking_budget, CancelToken, memory sizing, confirmation-gated tool calls. Read before any AI feature.",
+        body: include_str!("../../../skills/scion-ai-patterns/SKILL.md"),
+        references: &[BundledReference {
+            name: "mobile-memory-and-ota.md",
+            body: include_str!("../../../skills/scion-ai-patterns/references/mobile-memory-and-ota.md"),
+        }],
+    },
+    BundledSkill {
+        name: "scion-ship-audit",
+        description: "Pre-release checklist: scion check/verify/identity, Redacted<T>+SecureStorage hygiene, OTA anti-downgrade, PrivacyInfo.xcprivacy, 16 KB Android alignment. Read before cutting a release.",
+        body: include_str!("../../../skills/scion-ship-audit/SKILL.md"),
+        references: &[],
+    },
     BundledSkill {
         name: "migrate-from-react-native",
-        body: MIGRATE_FROM_REACT_NATIVE,
+        description: "Port a React Native / Expo app to Scion behind scion verify + scion mcp parity gates.",
+        body: include_str!("../../../skills/migrate-from-react-native/SKILL.md"),
+        references: &[],
     },
     BundledSkill {
         name: "migrate-from-flutter",
-        body: MIGRATE_FROM_FLUTTER,
+        description: "Port a Flutter app to Scion behind scion verify + scion mcp parity gates.",
+        body: include_str!("../../../skills/migrate-from-flutter/SKILL.md"),
+        references: &[],
     },
 ];
+
+/// Returns the skill with slug `name`, if bundled.
+pub fn find_skill(name: &str) -> Option<&'static BundledSkill> {
+    BUNDLED_SKILLS.iter().find(|s| s.name == name)
+}
 
 /// Target agent toolchain whose `skills/` directory receives the `SKILL.md` files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,24 +129,34 @@ impl SkillTarget {
 pub struct InstalledSkill {
     /// Agent toolchain root directory it was written under (e.g. `.claude`).
     pub target: String,
-    /// Skill slug (e.g. `migrate-from-react-native`).
+    /// Skill slug (e.g. `scion-ui-craft`).
     pub name: String,
     /// Absolute path of the written `SKILL.md`.
     pub path: PathBuf,
 }
 
-/// Installs both migration skills into each requested target under `project_root`,
-/// writing `<target>/skills/<name>/SKILL.md` and creating directories as needed.
-///
-/// Overwrites existing `SKILL.md` files so re-running picks up newer bundled copies.
-/// Returns one [`InstalledSkill`] per file written, in `(target, skill)` order.
+/// Installs all six bundled skills into each requested target under `project_root`.
+/// See [`install_selected`].
 pub fn install_skills(
     project_root: &Path,
     targets: &[SkillTarget],
 ) -> Result<Vec<InstalledSkill>, String> {
-    let mut installed = Vec::with_capacity(targets.len() * MIGRATION_SKILLS.len());
+    install_selected(project_root, targets, BUNDLED_SKILLS)
+}
+
+/// Installs `skills` into each requested target under `project_root`, writing
+/// `<target>/skills/<name>/SKILL.md` plus every `references/<file>`, creating directories as
+/// needed and overwriting existing files so re-running picks up newer bundled copies.
+///
+/// Returns one [`InstalledSkill`] per `SKILL.md` written, in `(target, skill)` order.
+pub fn install_selected(
+    project_root: &Path,
+    targets: &[SkillTarget],
+    skills: &[BundledSkill],
+) -> Result<Vec<InstalledSkill>, String> {
+    let mut installed = Vec::with_capacity(targets.len() * skills.len());
     for target in targets {
-        for skill in MIGRATION_SKILLS {
+        for skill in skills {
             let dir = project_root
                 .join(target.root_dir())
                 .join("skills")
@@ -106,6 +166,16 @@ pub fn install_skills(
             let path = dir.join("SKILL.md");
             fs::write(&path, skill.body)
                 .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+            if !skill.references.is_empty() {
+                let ref_dir = dir.join("references");
+                fs::create_dir_all(&ref_dir)
+                    .map_err(|e| format!("failed to create {}: {e}", ref_dir.display()))?;
+                for reference in skill.references {
+                    let ref_path = ref_dir.join(reference.name);
+                    fs::write(&ref_path, reference.body)
+                        .map_err(|e| format!("failed to write {}: {e}", ref_path.display()))?;
+                }
+            }
             installed.push(InstalledSkill {
                 target: target.root_dir().to_string(),
                 name: skill.name.to_string(),
@@ -114,4 +184,64 @@ pub fn install_skills(
         }
     }
     Ok(installed)
+}
+
+/// Generates the lean root `AGENTS.md` (strictly under 100 lines): core invariants, build/verify
+/// commands, and progressive-disclosure triggers telling agents which skill to read when.
+pub fn generate_agents_md() -> String {
+    let mut s = String::new();
+    s.push_str(
+        r#"# AGENTS.md — Project Scion app
+
+100% Safe Rust app driving authentic native OS views (UIKit / Android Views) at
+runtime through one geometry authority (`scion-layout` / `taffy`). No Swift/Kotlin
+transpilation, no DSL, no proc-macros, no nested generic widget types.
+
+## Non-negotiable invariants (CI + `scion check` enforce)
+- `#![forbid(unsafe_code)]` in every crate; `#![warn(missing_docs)]`.
+- Zero proc-macros. Zero `.unwrap()` / `.expect()` in non-test code (use `?` / match).
+- Money is `i64` minor units with checked arithmetic — never `f32`/`f64` (SCION010).
+- No raw hex colors in UI; use `ThemeStyle` tokens (SCION009). No emoji as UI icons.
+- Every async screen handles all four `Query<T>` states + pooled `LazyList` with an
+  explicit `template_id` (SCION011).
+- `domain-*` crates are pure Rust: no `scion_*`, IO, or DTO imports (SCION012).
+- Secrets/PII in `Redacted<T>`, persisted only via `SecureStorage` (SCION008).
+
+## Build & verify (run before every PR)
+```
+cargo clippy --workspace --all-targets --no-deps -- -D warnings   # 0 warnings
+cargo test --workspace                                            # all green
+scion check                                                       # PASS, 0 diagnostics
+scion verify                                                      # "passed": true, P99 < 2.0 ms
+scion identity --tolerance 0.5                                    # cross-platform parity
+```
+
+## Architecture (Clean Architecture / DDD, inward-only deps)
+`domain-*` (pure) ← `app-*` (`Store<B>`/`Query<T>`/`Effect`, `app-ports` traits)
+← `infra-*` (`TryFrom<Dto>` anti-corruption) ← `ui-*` + `apps/*` (thin views).
+
+## Progressive disclosure — read the skill before you do the work
+Skills are installed under `.agents/skills/<name>/SKILL.md` and `.claude/skills/`.
+- Writing or changing a UI screen or component → read `scion-ui-craft`
+  (its `references/motion-and-gestures.md` for transitions/springs/gestures).
+- Laying out crates, modeling domain types, or writing a `Store<B>` → read
+  `scion-rust-ddd` (its `references/bloc-and-ports.md` for BLoC/port patterns).
+- Wiring any LLM / on-device AI feature → read `scion-ai-patterns`
+  (its `references/mobile-memory-and-ota.md` for sizing + OTA trust boundary).
+- Cutting a release / TestFlight / Play upload → read `scion-ship-audit`.
+- Porting a React Native / Expo app → read `migrate-from-react-native`.
+- Porting a Flutter app → read `migrate-from-flutter`.
+
+Reinstall or refresh these with `scion skills install` (`scion skills list` to see all).
+"#,
+    );
+    s
+}
+
+/// Writes the generated [`generate_agents_md`] to `<project_root>/AGENTS.md`.
+pub fn write_agents_md(project_root: &Path) -> Result<PathBuf, String> {
+    let path = project_root.join("AGENTS.md");
+    fs::write(&path, generate_agents_md())
+        .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    Ok(path)
 }

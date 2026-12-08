@@ -860,3 +860,93 @@ fn scion_toml_links_emit_ios_url_types_and_android_intent_filters() {
     assert!(manifest.contains("android:scheme=\"lippie\""));
     assert!(manifest.contains("android:host=\"app.lippie.com\""));
 }
+
+// ---- feat/scion-agent-skills-and-lints ----
+
+#[test]
+fn scion_docs_exposes_craft_ddd_ai_ship_topics_and_scion_lints() {
+    use scion_cli::docs::{generate_llms_txt, generate_topic_reference};
+
+    for topic in ["ui-craft", "ddd", "ai", "ship"] {
+        let body = generate_topic_reference(topic)
+            .unwrap_or_else(|| panic!("missing topic '{topic}'"));
+        for section in ["## API", "## Rules", "## Parity", "## Migration"] {
+            assert!(body.contains(section), "topic '{topic}' missing '{section}'");
+        }
+    }
+    assert!(generate_topic_reference("ui-craft").unwrap().contains("SCION009"));
+    assert!(generate_topic_reference("ddd").unwrap().contains("SCION012"));
+    assert!(generate_topic_reference("ai").unwrap().contains("scion-ai-patterns"));
+    assert!(generate_topic_reference("ship").unwrap().contains("scion-ship-audit"));
+
+    // The monolith reference surfaces the four skills and the new lint codes.
+    let full = generate_llms_txt();
+    for needle in [
+        "scion-ui-craft",
+        "scion-rust-ddd",
+        "scion-ai-patterns",
+        "scion-ship-audit",
+        "SCION009",
+        "SCION010",
+        "SCION011",
+        "SCION012",
+    ] {
+        assert!(full.contains(needle), "llms.txt missing `{needle}`");
+    }
+}
+
+#[test]
+fn run_check_flags_scion009_through_012_on_violating_fixtures() {
+    let root = unique_temp_dir("lint_fix");
+    let write = |rel: &str, body: &str| {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, body).unwrap();
+    };
+    // Minimal manifest so the scan has a root; run_cargo_check=false avoids a real build.
+    write("Cargo.toml", "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n");
+    // SCION009: raw hex in a UI screen module.
+    write("crates/ui-screens/src/catalog.rs", "fn v(cx: &C) { cx.rect().background(0xFF3366FF); }\n");
+    // SCION010: float money field.
+    write("crates/domain-cart/src/money.rs", "pub struct Line { pub price: f64 }\n");
+    // SCION011: unpooled lazy_list.
+    write("crates/ui-screens/src/feed.rs", "fn v(cx: &C) { cx.lazy_list(n, row); }\n");
+    // SCION012: framework import in a domain crate.
+    write("crates/domain-cart/src/lib.rs", "use scion_core::Signal;\n");
+
+    let report = run_check(&root, false);
+    let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"SCION009"), "codes: {codes:?}");
+    assert!(codes.contains(&"SCION010"), "codes: {codes:?}");
+    assert!(codes.contains(&"SCION011"), "codes: {codes:?}");
+    assert!(codes.contains(&"SCION012"), "codes: {codes:?}");
+    assert!(!report.passed);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn run_check_passes_compliant_ddd_and_ui_fixtures() {
+    let root = unique_temp_dir("lint_ok");
+    let write = |rel: &str, body: &str| {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, body).unwrap();
+    };
+    write("Cargo.toml", "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n");
+    // Token color, pooled list + full 4-state handling.
+    write(
+        "crates/ui-screens/src/catalog.rs",
+        "fn v(cx: &C, q: Q) { cx.rect().background(theme.accent); match q { QueryState::Loading=>a, QueryState::Error(_)=>b, QueryState::Ready(x)=>c, QueryState::Idle=>d }; cx.lazy_list(n, row).template_id(1); }\n",
+    );
+    // i64 money, pure domain.
+    write("crates/domain-cart/src/lib.rs", "use std::fmt; pub struct Money { pub minor_units: i64 }\n");
+
+    let report = run_check(&root, false);
+    let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    for c in ["SCION009", "SCION010", "SCION011", "SCION012"] {
+        assert!(!codes.contains(&c), "unexpected {c} on compliant fixture: {codes:?}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
