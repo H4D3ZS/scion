@@ -546,3 +546,32 @@ fn scion_mcp_drives_focus_submit_gesture_and_refresh_tools() {
     let bad = call(&mut server, "swipe_node", json!({ "tag": "card", "direction": "sideways" }));
     assert!(bad["result"]["isError"].as_bool().unwrap_or(false) || bad.get("error").is_some());
 }
+
+#[test]
+fn backend_resolution_detects_fast_drivers_and_falls_back_to_cargo() {
+    use scion_cli::backend::{DevBackend, ResolvedBackend, parse_backend, resolve_backend};
+
+    assert_eq!(parse_backend("auto"), Some(DevBackend::Auto));
+    assert_eq!(parse_backend("FLINT"), Some(DevBackend::Flint));
+    assert_eq!(parse_backend("cranelift"), Some(DevBackend::Cranelift));
+    assert_eq!(parse_backend("llvm"), Some(DevBackend::Llvm));
+    assert_eq!(parse_backend("nonsense"), None);
+
+    let none = |_: &str| false;
+    let only_flint = |t: &str| t == "flint";
+    let only_cranelift = |t: &str| t == "rustc_codegen_cranelift";
+
+    // Auto prefers flint, then cranelift, then cargo.
+    assert_eq!(resolve_backend(DevBackend::Auto, only_flint), ResolvedBackend::Flint);
+    assert_eq!(
+        resolve_backend(DevBackend::Auto, only_cranelift),
+        ResolvedBackend::Cranelift
+    );
+    assert_eq!(resolve_backend(DevBackend::Auto, none), ResolvedBackend::Cargo);
+
+    // Forced backends fall back to cargo when unavailable; llvm is always cargo.
+    assert_eq!(resolve_backend(DevBackend::Flint, none), ResolvedBackend::Cargo);
+    assert_eq!(resolve_backend(DevBackend::Cranelift, none), ResolvedBackend::Cargo);
+    assert_eq!(resolve_backend(DevBackend::Llvm, only_flint), ResolvedBackend::Cargo);
+    assert_eq!(resolve_backend(DevBackend::Flint, only_flint), ResolvedBackend::Flint);
+}

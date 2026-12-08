@@ -166,19 +166,14 @@ pub enum SwipeDirection {
 }
 
 /// Progress value for a [`WidgetKind::ProgressBar`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ProgressValue {
     /// Fractional progress in `0.0..=1.0`.
     Determinate(f32),
     /// Indeterminate (spinning) progress.
+    #[default]
     Indeterminate,
-}
-
-impl Default for ProgressValue {
-    fn default() -> Self {
-        ProgressValue::Indeterminate
-    }
 }
 
 /// Native haptic feedback style mapped to iOS `UIImpactFeedbackGenerator` /
