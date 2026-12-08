@@ -88,6 +88,8 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
                         name_input = cx
                             .text_input(name)
                             .tag("name_input")
+                            .a11y_label("Your name")
+                            .a11y_role(A11yRole::Input)
                             .placeholder("Enter your name...")
                             .fluid_font(14.0, 3.6, 17.0)
                             .text_color(TEXT_PRIMARY)
@@ -102,6 +104,8 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
                                 increment_button = cx
                                     .button("Increment (+1)")
                                     .tag("increment_button")
+                                    .a11y_label("Increment tap counter")
+                                    .a11y_role(A11yRole::Button)
                                     .fluid_font(15.0, 3.8, 18.0)
                                     .font_weight(600)
                                     .text_color(0xFFFF_FFFF)
@@ -115,6 +119,8 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
                                 reset_button = cx
                                     .button("Reset")
                                     .tag("reset_button")
+                                    .a11y_label("Reset tap counter")
+                                    .a11y_role(A11yRole::Button)
                                     .fluid_font(15.0, 3.6, 17.0)
                                     .font_weight(600)
                                     .text_color(TEXT_PRIMARY)

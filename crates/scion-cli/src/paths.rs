@@ -32,6 +32,11 @@ pub fn cached_android_keystore() -> PathBuf {
     scion_home().join("cache").join("debug.keystore")
 }
 
+/// Returns the cached `.scion-pkg` plugin artifact directory (`~/.scion/cache/plugins`).
+pub fn cached_plugins_dir() -> PathBuf {
+    scion_home().join("cache").join("plugins")
+}
+
 /// Searches `PATH` for an executable named `tool`.
 pub fn find_tool_in_path(tool: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;

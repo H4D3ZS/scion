@@ -235,6 +235,25 @@ impl LayoutEngine {
                         let scaled_font = node.resolved_font_size(&viewport) * viewport.font_scale;
                         measurer.measure(sample, scaled_font, node.text_style.weight, max_width)
                     }
+                    WidgetKind::Image => {
+                        let aspect = node.resolved_layout(&viewport).aspect_ratio;
+                        match (
+                            layout_input.known_dimensions.width,
+                            layout_input.known_dimensions.height,
+                            aspect,
+                        ) {
+                            (Some(w), Some(h), _) => (w, h),
+                            (Some(w), None, Some(r)) if r > 0.0 => (w, w / r),
+                            (None, Some(h), Some(r)) if r > 0.0 => (h * r, h),
+                            (Some(w), None, None) => (w, w),
+                            (None, Some(h), None) => (h, h),
+                            (None, None, Some(r)) if r > 0.0 => {
+                                let w = max_width.unwrap_or(100.0);
+                                (w, w / r)
+                            }
+                            _ => (0.0, 0.0),
+                        }
+                    }
                     _ => (0.0, 0.0),
                 };
 
@@ -364,6 +383,7 @@ impl LayoutEngine {
                 y: snapped_abs.y,
                 width: snapped_abs.width,
                 height: snapped_abs.height,
+                transition: node.transition,
             });
         }
 

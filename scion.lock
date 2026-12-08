@@ -1,0 +1,8 @@
+# Project Scion runner artifact lockfile — managed by `scion sdk pin` / `scion sdk verify`
+schema_version = 1
+sdk_version = "0.1.0"
+
+[runners]
+ios_shell_sha256 = "460c970aa7ad344bd698379fbbdb2c357704682537fe6f1720147ad5c94eb68a"
+android_aar_sha256 = "9d769622ae6c8879eb998c92fe8a70d6259daee2ae75c1039622aa033ae6a277"
+android_dex_sha256 = "8e628a6f594d02e5c526d566c4023c46d8274a67091a89ca1e99748275b6acb1"

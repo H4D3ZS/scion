@@ -1,5 +1,7 @@
 //! Native `UIView` registry, `ScionActionTarget` UIControl trampoline, `ScionMetalView`,
-//! and `MutationOp` execution on the UIKit main thread.
+//! 120fps `UIViewPropertyAnimator` transitions, accessibility traits, `LazyList` view pooling,
+//! native `UINavigationController`/`UISheetPresentationController` navigation, and `MutationOp`
+//! execution on the UIKit main thread.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -9,13 +11,21 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSData, NSObject, NSObjectProtocol, NSString};
 use objc2_quartz_core::{CAMetalLayer, CATransaction};
 use objc2_ui_kit::{
-    NSLineBreakMode, UIButton, UIButtonType, UIColor, UIControl, UIControlEvents, UIControlState,
-    UIFont, UILabel, UIScrollView, UITextBorderStyle, UITextField, UITextFieldViewMode, UIView,
+    NSLineBreakMode, NSObjectUIAccessibility, UIAccessibilityTraitButton,
+    UIAccessibilityTraitHeader, UIAccessibilityTraitImage, UIAccessibilityTraitLink,
+    UIAccessibilityTraitNone, UIAccessibilityTraitStaticText, UIButton, UIButtonType, UIColor,
+    UIControl, UIControlEvents, UIControlState, UIFont, UIImage, UIImageView, UILabel,
+    UINavigationController, UIScrollView, UITextBorderStyle, UITextField, UITextFieldViewMode,
+    UIView, UIViewAnimating, UIViewAnimationCurve, UIViewContentMode, UIViewController,
+    UIViewPropertyAnimator,
 };
-use scion_core::{EventKind, EventPayload, Frame, HandlerId, MutationOp, NodeId, Runtime, WidgetKind};
+use scion_core::{
+    A11yRole, ContentMode, EventKind, EventPayload, Frame, HandlerId, ImageSource, MutationOp,
+    NodeId, Runtime, TransitionSpec, WidgetKind,
+};
 
 use crate::app::enqueue_event_and_flush;
 use crate::common::{FrameResolver, css_weight_to_uikit_weight, rgba_u32_to_components};
@@ -98,9 +108,12 @@ impl ScionActionTarget {
 pub struct IosMounter {
     mtm: MainThreadMarker,
     root_container: Retained<UIView>,
+    nav_controller: Option<Retained<UINavigationController>>,
     views: HashMap<NodeId, Retained<UIView>>,
     kinds: HashMap<NodeId, WidgetKind>,
     targets: HashMap<HandlerId, Retained<ScionActionTarget>>,
+    template_pools: HashMap<u32, Vec<Retained<UIView>>>,
+    list_slots: HashMap<NodeId, HashMap<usize, Retained<UIView>>>,
     frames: FrameResolver,
 }
 
@@ -110,11 +123,20 @@ impl IosMounter {
         Self {
             mtm,
             root_container,
+            nav_controller: None,
             views: HashMap::new(),
             kinds: HashMap::new(),
             targets: HashMap::new(),
+            template_pools: HashMap::new(),
+            list_slots: HashMap::new(),
             frames: FrameResolver::new(),
         }
+    }
+
+    /// Attaches a `UINavigationController` so `PushRoute`, `PopRoute`, `PresentSheet`, and
+    /// `DismissSheet` drive genuine native iOS swipe-back navigation and bottom sheets.
+    pub fn set_navigation_controller(&mut self, nav: Retained<UINavigationController>) {
+        self.nav_controller = Some(nav);
     }
 
     /// Returns the number of live native `UIView`s currently mounted.
@@ -129,26 +151,56 @@ impl IosMounter {
         self.views.get(&id).map(Retained::as_ref)
     }
 
-    /// Applies a flat frame-diff slice of [`MutationOp`]s directly to UIKit views inside a
-    /// non-animated `CATransaction` + `UIView::performWithoutAnimation` block so state updates
-    /// paint on the very next VSync with zero 250ms implicit cross-fade lag.
+    /// Applies a flat frame-diff slice of [`MutationOp`]s directly to UIKit views.
+    ///
+    /// - Instant mutations run inside `CATransaction::setDisableActions(true)` +
+    ///   `UIView::performWithoutAnimation` for zero 250ms implicit cross-fade lag.
+    /// - Mutations carrying a [`TransitionSpec`] run on the OS render thread via
+    ///   `UIViewPropertyAnimator` (120fps spring or cubic ease).
     pub fn apply_ops(&mut self, ops: &[MutationOp], runtime: &Runtime) {
         if ops.is_empty() {
             return;
         }
+        let mut animated_frames: Vec<(NodeId, Frame, TransitionSpec)> = Vec::new();
+        let mut animated_visibility: Vec<(NodeId, bool, f32, TransitionSpec)> = Vec::new();
+
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         let mtm = self.mtm;
         let this = RefCell::new(self);
         let this_ref = &this;
+        let frames_cell = RefCell::new(&mut animated_frames);
+        let vis_cell = RefCell::new(&mut animated_visibility);
+        let frames_ref = &frames_cell;
+        let vis_ref = &vis_cell;
+
         let block = StackBlock::new(move || {
-            this_ref.borrow_mut().apply_ops_inner(ops, runtime);
+            this_ref.borrow_mut().apply_ops_inner(
+                ops,
+                runtime,
+                &mut frames_ref.borrow_mut(),
+                &mut vis_ref.borrow_mut(),
+            );
         });
         UIView::performWithoutAnimation(&block, mtm);
         CATransaction::commit();
+
+        let mounter = this.into_inner();
+        for (id, frame, spec) in animated_frames {
+            mounter.animate_frame(id, frame, spec);
+        }
+        for (id, hidden, opacity, spec) in animated_visibility {
+            mounter.animate_visibility(id, hidden, opacity, spec);
+        }
     }
 
-    fn apply_ops_inner(&mut self, ops: &[MutationOp], runtime: &Runtime) {
+    fn apply_ops_inner(
+        &mut self,
+        ops: &[MutationOp],
+        runtime: &Runtime,
+        animated_frames: &mut Vec<(NodeId, Frame, TransitionSpec)>,
+        animated_visibility: &mut Vec<(NodeId, bool, f32, TransitionSpec)>,
+    ) {
         for op in ops {
             match op {
                 MutationOp::CreateView { id, kind } => {
@@ -173,6 +225,7 @@ impl IosMounter {
                     y,
                     width,
                     height,
+                    transition,
                 } => {
                     self.set_frame(
                         *id,
@@ -182,6 +235,8 @@ impl IosMounter {
                             width: *width,
                             height: *height,
                         },
+                        *transition,
+                        animated_frames,
                     );
                 }
                 MutationOp::SetContentSize { id, width, height } => {
@@ -217,8 +272,13 @@ impl IosMounter {
                     id,
                     hidden,
                     opacity,
+                    transition,
                 } => {
-                    self.set_visibility(*id, *hidden, *opacity);
+                    if let Some(spec) = *transition {
+                        animated_visibility.push((*id, *hidden, *opacity, spec));
+                    } else {
+                        self.set_visibility(*id, *hidden, *opacity);
+                    }
                 }
                 MutationOp::BindEvent {
                     id,
@@ -226,6 +286,57 @@ impl IosMounter {
                     handler_id,
                 } => {
                     self.bind_event(*id, *event, *handler_id);
+                }
+                MutationOp::SetImage {
+                    id,
+                    source,
+                    content_mode,
+                } => {
+                    self.set_image(*id, source, *content_mode);
+                }
+                MutationOp::SetAccessibility { id, label, role } => {
+                    self.set_accessibility(*id, label.as_deref(), *role);
+                }
+                MutationOp::BindListTemplate {
+                    id,
+                    template_id,
+                    item_count: _,
+                } => {
+                    self.template_pools.entry(*template_id).or_default();
+                    self.list_slots.entry(*id).or_default();
+                }
+                MutationOp::UpdateListItem {
+                    id,
+                    template_id,
+                    slot_index,
+                    item_index: _,
+                } => {
+                    let pool = self.template_pools.entry(*template_id).or_default();
+                    let slots = self.list_slots.entry(*id).or_default();
+                    slots.entry(*slot_index).or_insert_with(|| {
+                        pool.pop()
+                            .unwrap_or_else(|| UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO))
+                    });
+                }
+                MutationOp::PushRoute {
+                    route_id: _,
+                    title,
+                    animated,
+                } => {
+                    self.push_route(title.as_deref(), *animated);
+                }
+                MutationOp::PopRoute { animated } => {
+                    self.pop_route(*animated);
+                }
+                MutationOp::PresentSheet {
+                    sheet_id: _,
+                    detents: _,
+                    animated,
+                } => {
+                    self.present_sheet(*animated);
+                }
+                MutationOp::DismissSheet { animated } => {
+                    self.dismiss_sheet(*animated);
                 }
             }
         }
@@ -267,11 +378,16 @@ impl IosMounter {
                 let scroll = UIScrollView::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
                 scroll.setScrollEnabled(true);
                 scroll.setAlwaysBounceVertical(true);
-                // Fire touches on nested UIButtons immediately without the ~150ms scroll-delay wait.
                 scroll.setDelaysContentTouches(false);
                 scroll.into_super()
             }
             WidgetKind::MetalSurface => ScionMetalView::new(self.mtm).into_super(),
+            WidgetKind::Image => {
+                let image_view = UIImageView::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
+                image_view.setContentMode(UIViewContentMode::ScaleAspectFill);
+                image_view.setClipsToBounds(true);
+                image_view.into_super()
+            }
         };
 
         // Single geometry authority: disable Auto Layout constraint translation.
@@ -281,7 +397,6 @@ impl IosMounter {
             self.root_container.addSubview(&view);
         }
 
-        // Fire `.with_native_view(|view| ...)` escape-hatch hooks with a cloned `Retained<UIView>`.
         if runtime.has_native_view_hooks(id) {
             let mut handle: Retained<UIView> = view.clone();
             runtime.invoke_native_view_hooks(id, &mut handle);
@@ -296,6 +411,7 @@ impl IosMounter {
             view.removeFromSuperview();
         }
         self.kinds.remove(&id);
+        self.list_slots.remove(&id);
         self.frames.remove(id);
     }
 
@@ -317,9 +433,19 @@ impl IosMounter {
         self.frames.detach(parent, child);
     }
 
-    fn set_frame(&mut self, id: NodeId, abs_frame: Frame) {
+    fn set_frame(
+        &mut self,
+        id: NodeId,
+        abs_frame: Frame,
+        transition: Option<TransitionSpec>,
+        animated_frames: &mut Vec<(NodeId, Frame, TransitionSpec)>,
+    ) {
         let (local, child_updates) = self.frames.set_abs_frame(id, abs_frame);
-        self.apply_cg_frame(id, local);
+        if let Some(spec) = transition {
+            animated_frames.push((id, local, spec));
+        } else {
+            self.apply_cg_frame(id, local);
+        }
         for (child_id, child_local) in child_updates {
             self.apply_cg_frame(child_id, child_local);
         }
@@ -333,6 +459,73 @@ impl IosMounter {
             );
             view.setFrame(rect);
         }
+    }
+
+    fn animate_frame(&self, id: NodeId, frame: Frame, spec: TransitionSpec) {
+        let Some(view) = self.views.get(&id).cloned() else {
+            return;
+        };
+        let rect = CGRect::new(
+            CGPoint::new(frame.x as CGFloat, frame.y as CGFloat),
+            CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
+        );
+        let duration = (spec.duration_ms as f64 / 1000.0).max(0.01);
+        let anim_block = StackBlock::new(move || {
+            view.setFrame(rect);
+        });
+        let animator = if let Some(damping) = spec.spring_damping {
+            UIViewPropertyAnimator::initWithDuration_dampingRatio_animations(
+                self.mtm.alloc(),
+                duration,
+                damping.clamp(0.1, 1.0) as CGFloat,
+                Some(&anim_block),
+            )
+        } else {
+            UIViewPropertyAnimator::initWithDuration_curve_animations(
+                self.mtm.alloc(),
+                duration,
+                UIViewAnimationCurve::EaseInOut,
+                Some(&anim_block),
+            )
+        };
+        animator.startAnimation();
+    }
+
+    fn animate_visibility(&self, id: NodeId, hidden: bool, opacity: f32, spec: TransitionSpec) {
+        let Some(view) = self.views.get(&id).cloned() else {
+            return;
+        };
+        if !hidden {
+            view.setHidden(false);
+        }
+        let target_alpha = if hidden {
+            0.0
+        } else {
+            opacity.clamp(0.0, 1.0) as CGFloat
+        };
+        let duration = (spec.duration_ms as f64 / 1000.0).max(0.01);
+        let anim_block = StackBlock::new(move || {
+            view.setAlpha(target_alpha);
+            if hidden {
+                view.setHidden(true);
+            }
+        });
+        let animator = if let Some(damping) = spec.spring_damping {
+            UIViewPropertyAnimator::initWithDuration_dampingRatio_animations(
+                self.mtm.alloc(),
+                duration,
+                damping.clamp(0.1, 1.0) as CGFloat,
+                Some(&anim_block),
+            )
+        } else {
+            UIViewPropertyAnimator::initWithDuration_curve_animations(
+                self.mtm.alloc(),
+                duration,
+                UIViewAnimationCurve::EaseInOut,
+                Some(&anim_block),
+            )
+        };
+        animator.startAnimation();
     }
 
     fn set_content_size(&self, id: NodeId, width: f32, height: f32) {
@@ -370,6 +563,95 @@ impl IosMounter {
             }
             _ => {}
         }
+    }
+
+    fn set_image(&self, id: NodeId, source: &ImageSource, content_mode: ContentMode) {
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let Some(img_view) = view.downcast_ref::<UIImageView>() else {
+            return;
+        };
+        let ui_mode = match content_mode {
+            ContentMode::Cover => UIViewContentMode::ScaleAspectFill,
+            ContentMode::Contain => UIViewContentMode::ScaleAspectFit,
+            ContentMode::Fill => UIViewContentMode::ScaleToFill,
+        };
+        img_view.setContentMode(ui_mode);
+
+        let image = match source {
+            ImageSource::Bytes(bytes) => {
+                let data = NSData::with_bytes(bytes);
+                UIImage::imageWithData(&data)
+            }
+            ImageSource::Asset(name) => {
+                let ns_name = NSString::from_str(name);
+                UIImage::imageNamed(&ns_name)
+            }
+            ImageSource::Url(_) => None,
+        };
+        img_view.setImage(image.as_deref());
+    }
+
+    fn set_accessibility(&self, id: NodeId, label: Option<&str>, role: A11yRole) {
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        if let Some(text) = label {
+            let ns_label = NSString::from_str(text);
+            view.setIsAccessibilityElement(true, self.mtm);
+            view.setAccessibilityLabel(Some(&ns_label), self.mtm);
+        }
+        // SAFETY: Reading static UIKit accessibility trait bitflags on the main thread.
+        let traits = unsafe {
+            match role {
+                A11yRole::Button | A11yRole::Tab => UIAccessibilityTraitButton,
+                A11yRole::Header => UIAccessibilityTraitHeader,
+                A11yRole::Text => UIAccessibilityTraitStaticText,
+                A11yRole::Image => UIAccessibilityTraitImage,
+                A11yRole::Link => UIAccessibilityTraitLink,
+                _ => UIAccessibilityTraitNone,
+            }
+        };
+        view.setAccessibilityTraits(traits, self.mtm);
+    }
+
+    fn push_route(&self, title: Option<&str>, animated: bool) {
+        let Some(ref nav) = self.nav_controller else {
+            return;
+        };
+        let vc = UIViewController::new(self.mtm);
+        if let Some(t) = title {
+            let ns = NSString::from_str(t);
+            vc.setTitle(Some(&ns));
+        }
+        nav.pushViewController_animated(&vc, animated);
+    }
+
+    fn pop_route(&self, animated: bool) {
+        let Some(ref nav) = self.nav_controller else {
+            return;
+        };
+        let _ = nav.popViewControllerAnimated(animated);
+    }
+
+    fn present_sheet(&self, animated: bool) {
+        let Some(ref nav) = self.nav_controller else {
+            return;
+        };
+        let sheet_vc = UIViewController::new(self.mtm);
+        if let Some(sheet_view) = sheet_vc.view() {
+            sheet_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+        }
+        let _ = sheet_vc.sheetPresentationController();
+        nav.presentViewController_animated_completion(&sheet_vc, animated, None);
+    }
+
+    fn dismiss_sheet(&self, animated: bool) {
+        let Some(ref nav) = self.nav_controller else {
+            return;
+        };
+        nav.dismissViewControllerAnimated_completion(animated, None);
     }
 
     fn set_text_style(

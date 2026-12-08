@@ -3,11 +3,18 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use scion_cli::plugin::{
+    merge_android_manifest, merge_ios_entitlements, merge_ios_plist, parse_plugin_manifest,
+    sha256_hex, verify_cached_plugin_artifact,
+};
+use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::ship::{
-    AndroidFormat, AndroidReleaseSpec, AscCredentials, IosBundleSpec, ShipOptions, ShipPlatform,
-    build_altool_upload_args, build_asc_jwt_unsigned_payload, build_tart_cloud_plan,
-    generate_android_release_manifest, generate_ephemeral_xcodeproj, generate_ios_release_plist,
-    inspect_zip_entries, package_ipa, run_preflight, run_ship, verify_release_profile,
+    ANDROID_16KB_LINK_FLAG, AndroidFormat, AndroidReleaseSpec, AscCredentials, IosBundleSpec,
+    ShipOptions, ShipPlatform, append_android_16kb_rustflags, build_altool_upload_args,
+    build_asc_jwt_unsigned_payload, build_tart_cloud_plan, generate_android_release_manifest,
+    generate_ephemeral_xcodeproj, generate_ios_privacy_manifest, generate_ios_release_plist,
+    inspect_zip_entries, package_ipa, run_preflight, run_ship, verify_elf_16kb_alignment,
+    verify_release_profile,
 };
 use serde_json::Value;
 
@@ -255,4 +262,229 @@ fn scion_ship_cli_dry_run_outputs_valid_json_for_ios_and_android() {
         err.contains("--keystore") && err.contains("--ad-hoc"),
         "unexpected error: {err}"
     );
+}
+
+fn synthetic_elf64_with_pt_load_align(p_align: u64) -> Vec<u8> {
+    let mut buf = vec![0u8; 64 + 56];
+    // ELF64 little-endian header
+    buf[0..4].copy_from_slice(b"\x7fELF");
+    buf[4] = 2; // ELFCLASS64
+    buf[5] = 1; // ELFDATA2LSB
+    buf[6] = 1; // EV_CURRENT
+    buf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff = 64
+    buf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize = 56
+    buf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum = 1
+
+    // Program header #0: PT_LOAD (1)
+    let ph = 64;
+    buf[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes()); // p_type = PT_LOAD
+    buf[ph + 48..ph + 56].copy_from_slice(&p_align.to_le_bytes());
+    buf
+}
+
+#[test]
+fn android_16kb_elf_alignment_checker_and_rustflags_injection() {
+    assert_eq!(append_android_16kb_rustflags(None), ANDROID_16KB_LINK_FLAG);
+    let combined = append_android_16kb_rustflags(Some("-D warnings"));
+    assert!(combined.contains("-D warnings"));
+    assert!(combined.contains("max-page-size=16384"));
+    // Idempotent: never duplicates the flag.
+    assert_eq!(append_android_16kb_rustflags(Some(&combined)), combined);
+
+    let ok_elf = synthetic_elf64_with_pt_load_align(16_384);
+    assert_eq!(verify_elf_16kb_alignment(&ok_elf).unwrap(), vec![16_384]);
+
+    let aligned_64k = synthetic_elf64_with_pt_load_align(65_536);
+    assert_eq!(
+        verify_elf_16kb_alignment(&aligned_64k).unwrap(),
+        vec![65_536]
+    );
+
+    let bad_4k_elf = synthetic_elf64_with_pt_load_align(4_096);
+    let err = verify_elf_16kb_alignment(&bad_4k_elf).expect_err("4KB ELF must be rejected");
+    assert!(
+        err.contains("16 KB") && err.contains("4096"),
+        "unexpected alignment error: {err}"
+    );
+}
+
+#[test]
+fn ios_privacy_manifest_covers_required_categories_and_validates_in_ipa() {
+    let privacy = generate_ios_privacy_manifest();
+    for required in [
+        "<key>NSPrivacyTracking</key>",
+        "<false/>",
+        "NSPrivacyAccessedAPICategoryFileTimestamp",
+        "C617.1",
+        "NSPrivacyAccessedAPICategorySystemBootTime",
+        "35F9.1",
+        "NSPrivacyAccessedAPICategoryDiskSpace",
+        "E174.1",
+    ] {
+        assert!(
+            privacy.contains(required),
+            "PrivacyInfo.xcprivacy missing {required}"
+        );
+    }
+
+    let tmp = unique_temp_dir("ipa_privacy");
+    let app_dir = tmp.join("Payload").join("HelloLippie.app");
+    fs::create_dir_all(&app_dir).unwrap();
+    let spec = IosBundleSpec {
+        executable: "hello-lippie".to_string(),
+        app_name: "HelloLippie".to_string(),
+        bundle_id: "com.scion.hello-lippie".to_string(),
+        short_version: "0.1.0".to_string(),
+        build_version: "1".to_string(),
+        min_ios_version: "15.0".to_string(),
+    };
+    fs::write(app_dir.join("Info.plist"), generate_ios_release_plist(&spec)).unwrap();
+    fs::write(app_dir.join("PrivacyInfo.xcprivacy"), &privacy).unwrap();
+    fs::write(app_dir.join("PkgInfo"), b"APPL????").unwrap();
+    fs::write(app_dir.join("hello-lippie"), b"mock-macho").unwrap();
+
+    let out_ipa = tmp.join("hello-lippie.ipa");
+    package_ipa(&tmp, &out_ipa).expect("package ipa with privacy manifest");
+    let entries = inspect_zip_entries(&out_ipa).expect("inspect zip");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e == "Payload/HelloLippie.app/PrivacyInfo.xcprivacy"),
+        "expected PrivacyInfo.xcprivacy in .ipa: {entries:?}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn scion_plugin_toml_parses_verifies_sha256_and_merges_ios_and_android_manifests() {
+    let toml_src = r#"
+[plugin]
+name = "scion-camera-auth"
+version = "1.2.0"
+
+[ios]
+xcframework_url = "https://cdn.scion.dev/plugins/camera-1.2.0.xcframework.zip"
+xcframework_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[ios.info_plist]
+NSCameraUsageDescription = "Take profile photos"
+NSFaceIDUsageDescription = "Unlock secure vault"
+
+[ios.entitlements]
+aps-environment = "production"
+
+[android]
+permissions = [
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_FINE_LOCATION",
+]
+activities = [
+    "<activity android:name=\"dev.scion.camera.CaptureActivity\" android:exported=\"false\" />",
+]
+aar_url = "https://cdn.scion.dev/plugins/camera-1.2.0.aar"
+aar_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+"#;
+
+    let manifest = parse_plugin_manifest(toml_src).expect("parse scion-plugin.toml");
+    assert_eq!(manifest.name, "scion-camera-auth");
+    assert_eq!(manifest.version, "1.2.0");
+    assert_eq!(
+        manifest.ios.info_plist.get("NSCameraUsageDescription").map(String::as_str),
+        Some("Take profile photos")
+    );
+    assert_eq!(manifest.android.permissions.len(), 2);
+    assert_eq!(manifest.android.activities.len(), 1);
+
+    // Pure-Rust SHA-256 verification against known FIPS 180-4 test vectors.
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    let tmp = unique_temp_dir("plugin_sha");
+    let fake_archive = tmp.join("empty.aar");
+    fs::write(&fake_archive, b"").unwrap();
+    verify_cached_plugin_artifact(
+        &fake_archive,
+        manifest.android.aar_sha256.as_deref().unwrap(),
+    )
+    .expect("matching SHA-256 passes");
+    assert!(verify_cached_plugin_artifact(&fake_archive, "0000").is_err());
+
+    // Merge into iOS Info.plist + Entitlements.plist (idempotent).
+    let ios_spec = IosBundleSpec {
+        executable: "hello-lippie".to_string(),
+        app_name: "HelloLippie".to_string(),
+        bundle_id: "com.scion.hello-lippie".to_string(),
+        short_version: "0.1.0".to_string(),
+        build_version: "1".to_string(),
+        min_ios_version: "15.0".to_string(),
+    };
+    let merged_plist = merge_ios_plist(&generate_ios_release_plist(&ios_spec), &[manifest.clone()]);
+    assert!(merged_plist.contains("<key>NSCameraUsageDescription</key>"));
+    assert!(merged_plist.contains("<string>Take profile photos</string>"));
+    assert!(merged_plist.contains("<key>NSFaceIDUsageDescription</key>"));
+    let merged_twice = merge_ios_plist(&merged_plist, &[manifest.clone()]);
+    assert_eq!(merged_plist, merged_twice);
+
+    let ent = merge_ios_entitlements(&[manifest.clone()]).expect("entitlements plist");
+    assert!(ent.contains("<key>aps-environment</key>"));
+    assert!(ent.contains("<string>production</string>"));
+
+    // Merge into AndroidManifest.xml (idempotent).
+    let android_spec = AndroidReleaseSpec {
+        package_id: "com.scion.hello_lippie".to_string(),
+        app_label: "HelloLippie".to_string(),
+        native_lib: "hello_lippie".to_string(),
+        version_name: "0.1.0".to_string(),
+        version_code: 1,
+    };
+    let merged_xml = merge_android_manifest(
+        &generate_android_release_manifest(&android_spec),
+        &[manifest.clone()],
+    );
+    assert!(merged_xml.contains(r#"<uses-permission android:name="android.permission.CAMERA" />"#));
+    assert!(merged_xml.contains(
+        r#"<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />"#
+    ));
+    assert!(merged_xml.contains("dev.scion.camera.CaptureActivity"));
+    let merged_xml_twice = merge_android_manifest(&merged_xml, &[manifest]);
+    assert_eq!(merged_xml, merged_xml_twice);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn scion_sdk_lockfile_pins_verifies_and_detects_runner_tampering() {
+    let tmp = unique_temp_dir("sdk_lock");
+    let ios_dir = tmp.join("templates").join("ios-shell.app");
+    let android_dir = tmp.join("templates").join("android-runner");
+    fs::create_dir_all(&ios_dir).unwrap();
+    fs::create_dir_all(&android_dir).unwrap();
+    fs::write(ios_dir.join("Info.plist"), "<plist/>").unwrap();
+    fs::write(android_dir.join("ScionActivity.aar"), b"aar-bytes-v1").unwrap();
+    fs::write(android_dir.join("classes.dex"), b"dex-bytes-v1").unwrap();
+
+    // Missing lockfile fails `verify_sdk_lockfile`.
+    assert!(verify_sdk_lockfile(&tmp).is_err());
+
+    // Pin creates scion.lock and verify passes.
+    let pinned = write_sdk_lockfile(&tmp).expect("write scion.lock");
+    assert_eq!(pinned.schema_version, 1);
+    let status = inspect_sdk_status(&tmp).expect("inspect sdk status");
+    assert!(status.ok);
+    assert!(status.lockfile_exists);
+    assert_eq!(status.artifacts.len(), 3);
+    assert!(verify_sdk_lockfile(&tmp).is_ok());
+
+    // Tampering with ScionActivity.aar triggers immediate checksum mismatch.
+    fs::write(android_dir.join("ScionActivity.aar"), b"tampered-aar").unwrap();
+    let err = verify_sdk_lockfile(&tmp).expect_err("tampered runner must fail verify");
+    assert!(err.contains("android_aar"), "unexpected sdk error: {err}");
+
+    let _ = fs::remove_dir_all(&tmp);
 }

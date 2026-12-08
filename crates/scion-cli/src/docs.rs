@@ -48,19 +48,36 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 | `cx.reactive_text(\|\| String)` | `Text` | `UILabel` | `TextView` |
 | `cx.button(label)` | `Button` | `UIButton` | `Button` |
 | `cx.text_input(Signal<String>)` | `TextInput` | `UITextField` | `EditText` |
-| `cx.lazy_list(count, \|cx, i\| NodeId)` | `LazyList` | `UIScrollView` | `ScrollView` |
+| `cx.image(ImageSource)` | `Image` | `UIImageView` | `ImageView` |
+| `cx.lazy_list(count, \|cx, i\| NodeId)` | `LazyList` | `UIScrollView` (pooled) | `ScrollView` (pooled) |
+| `cx.lazy_list_templated(template_id, count, \|cx, i\| NodeId)` | `LazyList` | `UIScrollView` (pooled) | `ScrollView` (pooled) |
 | `cx.metal_surface()` | `MetalSurface` | `ScionMetalView` (`CAMetalLayer`) | `SurfaceView` |
 
-## `NodeBuilder<'_>` Modifiers (Layout, Responsive, Style, Events, Escape Hatch)
+## `NodeBuilder<'_>` Modifiers (Layout, Responsive, Style, Animation, Accessibility, Events)
 - Identity: `.id() -> NodeId`, `.tag(&str)`
 - Layout: `.padding(Insets)`, `.padding_all(f32)`, `.gap(f32)`, `.width(impl Into<Dimension>)`, `.height(impl Into<Dimension>)`, `.width_pct(f32)`, `.height_pct(f32)`, `.min_width(impl Into<Dimension>)`, `.min_height(impl Into<Dimension>)`, `.max_width(impl Into<Dimension>)`, `.max_height(impl Into<Dimension>)`, `.aspect_ratio(f32)`, `.flex_grow(f32)`, `.flex_shrink(f32)`, `.flex_wrap(bool)`, `.wrap()`, `.align_items(Align)`, `.align_self(Align)`, `.justify_content(Justify)`, `.layout(LayoutStyle)`
 - Responsive & Fluid: `.fluid_font(min, vw_pct, max)`, `.fluid_padding(min, vw_pct, max)`, `.fluid_gap(min, vw_pct, max)`, `.on_compact_narrow(\|s\| ...)`, `.on_compact(\|s\| ...)`, `.on_medium(\|s\| ...)`, `.on_expanded(\|s\| ...)`, `.on_landscape(\|s\| ...)`, `.on_portrait(\|s\| ...)`, `.responsive_rule(ResponsiveCondition, \|s\| ...)`
 - Screen Insets: `.ignore_safe_area()`, `.avoid_keyboard(KeyboardBehavior::PadBottom | KeyboardBehavior::None)` (automatically applies top, bottom, and horizontal left/right landscape cutout insets)
 - Typography: `.font_size(f32)`, `.font_weight(u16)`, `.text_color(u32 /* 0xRRGGBBAA */)`, `.placeholder(&str)`
+- Images: `ImageSource::Bytes(Vec<u8>) | Asset(String) | Url(String)`, `.content_mode(ContentMode::Cover | Contain | Fill)`
+- 120fps OS-Thread Transitions: `.transition(TransitionSpec::ease(duration_ms))` or `.transition(TransitionSpec::spring(duration_ms, damping, response))` — drives `UIViewPropertyAnimator` on iOS and `ViewPropertyAnimator` on Android (instant `CATransaction::setDisableActions(true)` when omitted)
+- Accessibility (VoiceOver / TalkBack): `.a11y_label(&str)`, `.a11y_role(A11yRole::Button | Header | Text | Image | Input | Link | Tab | Switch | None)` (`scion verify` enforces labels & `44×44pt` hit targets on interactive controls)
+- `LazyList` View Pooling: `.template_id(u32)` + `rt.update_list_item(list_id, slot_index, item_index)` emitting `MutationOp::BindListTemplate` / `MutationOp::UpdateListItem`
 - Surface: `.background(u32 /* 0xRRGGBBAA */)`, `.corner_radius(f32)`, `.border(f32, u32)`, `.hidden(bool)`, `.opacity(f32)`
 - Events: `.on_tap(\|\| ...)`, `.on_text_changed(\|String\| ...)`, `.on_event(EventKind, \|EventPayload\| ...)`
 - Reactivity: `.reactive(\|patch: &mut NodePatch<'_>\| ...)`
 - Raw OS View Escape Hatch: `.with_native_view(\|view: &mut dyn Any\| ...)` (`Retained<UIView>` on iOS)
+
+## Native Stack, Tabs & Bottom Sheet Router (`scion_router::Router<R>`)
+- Implement `Route` (`route_id`, optional `title`, optional `parse_deep_link(&str) -> Option<Self>`).
+- Create once with `Router::new(&rt, Home)` or `Router::with_tabs(&rt, vec![Home, Feed])` (backed by `Store<RouterBloc<R>>`, `Copy` handle).
+- Navigate cleanly: `router.push(route)`, `router.pop()`, `router.replace(route)`, `router.switch_tab(idx)`, `router.present_sheet("filters", vec![0.5, 1.0])`, `router.dismiss_sheet()`, `router.handle_deep_link("app://profile/1")`.
+- Fine-grained selectors: `router.select_current()`, `router.select_tab()`, `router.select_sheet_id()`.
+- Flush native transitions (`PushRoute`, `PopRoute`, `PresentSheet`, `DismissSheet`) via `router.flush_to_runtime(&mut rt)` -> `UINavigationController` / `UISheetPresentationController` on iOS and `OnBackInvokedCallback` + sheet overlay on Android.
+
+## Tier-A `scion-platform` Native APIs & Zero-Gradle Plugins (`scion-plugin.toml`)
+- `scion-platform` traits + deterministic host mocks (`Mock*`): `SecureStorage`, `Clipboard`, `Haptics`, `WebAuth` (`ASWebAuthenticationSession` / Chrome Custom Tabs), `Location` (`CoreLocation` / `LocationManager`), `CameraCapture` (`AVFoundation` / `Camera2`), `Biometrics` (`LocalAuthentication` / `BiometricPrompt`), `PushToken` (APNs/FCM -> `EffectDispatcher`), `DeepLinks` (Universal/App Links -> `EffectDispatcher`).
+- Declarative `scion-plugin.toml` manifests (in project root or `plugins/*/scion-plugin.toml`) declare `[ios.info_plist]`, `[ios.entitlements]`, `xcframework_url`+`xcframework_sha256`, and `[android]` `permissions`, `activities`, `aar_url`+`aar_sha256`, cached in `~/.scion/cache/plugins/` and merged into `Info.plist` / `AndroidManifest.xml` in pure Rust during `scion dev` and `scion ship`.
 
 ## Responsive Design System (`Viewport`, `FluidValue`, `ThemeStyle`)
 - `Orientation::Portrait` (`height >= width`) | `Orientation::Landscape` (`width > height`)
@@ -104,7 +121,8 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion device <list|boot|screenshot|tap>` — unified iOS (`simctl`) + Android (`emulator`/`adb`) JSON device control
 - `scion dev --platform <ios|android> [--once]` — shared-cache incremental build, package & hot-reload
 - `scion verify [path]` — Universal Device Matrix audit (`320×568` Mini/Split View, `360×800`, `375×667`, `393×852` + IME `336pt`, `430×932`, `852×393` landscape with `59pt` side cutouts, `673×841` foldable, `834×1194`, `1024×1366` tablets; light/dark; `1.0x`/`1.5x`/`2.0x` font scale; overflow, `44×44pt` touch targets, truncation, sibling overlap) + 42 parity conformance cases
-- `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud]` — pre-flight release gate, pure-Rust `apple-codesign` `.ipa` / zero-Gradle `.apk` & `.aab` shipping
+- `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud]` — pre-flight release gate, pure-Rust `apple-codesign` `.ipa` (auto-injecting `PrivacyInfo.xcprivacy`), zero-Gradle `.apk` & `.aab` with Android 16 KB ELF `PT_LOAD` page-alignment verification
+- `scion sdk <status|verify|pin>` — inspect, pin, and validate `scion.lock` SHA-256 digests for `ios-shell.app` and `ScionActivity.aar`
 - `scion gc [--max-age-days 7] [--dry-run]` — prune `~/.scion/cache/target` & unavailable simulators
 - `scion mcp` — JSON-RPC 2.0 stdio MCP server exposing:
   - `inspect_tree`: returns every node's `node_id`, `kind`, `tag`, `text`, `hidden`, snapped `frame`, `content_size`

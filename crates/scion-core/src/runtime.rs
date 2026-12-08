@@ -11,7 +11,10 @@ use slotmap::SlotMap;
 
 use crate::clock::VirtualClock;
 use crate::id::{HandlerId, NodeId, SignalId, TimerId};
-use crate::mutation::{EventKind, EventPayload, MutationOp, WidgetKind};
+use crate::mutation::{
+    A11yRole, ContentMode, EventKind, EventPayload, ImageSource, MutationOp, TransitionSpec,
+    WidgetKind,
+};
 use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
@@ -21,7 +24,7 @@ use crate::signal::{Signal, SignalStore, SignalStoreExt, enter_store, install_de
 #[cfg(debug_assertions)]
 use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
 use crate::store::{
-    Bloc, ClockHub, Store, StoreObserver, StoreRegistry, enter_store_registry,
+    Bloc, ClockHub, EffectDispatcher, Store, StoreObserver, StoreRegistry, enter_store_registry,
     install_default_store_registry,
 };
 use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
@@ -35,6 +38,10 @@ type LazyItemBuilder = Box<dyn Fn(&mut UiContext<'_>, usize) -> NodeId>;
 #[derive(Clone, Debug, PartialEq)]
 struct MountedSnapshot {
     text: Option<String>,
+    image: Option<(ImageSource, ContentMode)>,
+    a11y_label: Option<String>,
+    a11y_role: A11yRole,
+    lazy_template: Option<(u32, usize)>,
     text_style: TextStyle,
     background: BackgroundStyle,
     visibility: VisibilityStyle,
@@ -158,6 +165,12 @@ impl Runtime {
     /// Registers a [`StoreObserver`] middleware hook notified on every store event and transition.
     pub fn add_store_observer(&self, observer: impl StoreObserver) {
         self.stores.borrow_mut().add_observer(observer);
+    }
+
+    /// Returns a cloneable [`EffectDispatcher`] bound to `store`, suitable for feeding external
+    /// platform events (`PushToken`, `DeepLinks`, webhooks, sensors) directly into a BLoC store.
+    pub fn store_dispatcher<B: Bloc>(&self, store: Store<B>) -> EffectDispatcher<B::Event> {
+        crate::store::make_store_dispatcher::<B>(&self.stores, store.id())
     }
 
     /// Returns the number of registered BLoC stores in this runtime.
@@ -390,6 +403,27 @@ impl Runtime {
     #[inline]
     pub fn clear_layout_dirty(&mut self) {
         self.layout_dirty = false;
+    }
+
+    /// Queues a native navigation or list-recycling [`MutationOp`] (such as `PushRoute`,
+    /// `PopRoute`, `PresentSheet`, `DismissSheet`, or `UpdateListItem`) into the next frame diff.
+    pub fn push_mutation_op(&mut self, op: MutationOp) {
+        self.pending_structural_ops.push(op);
+    }
+
+    /// Emits a [`MutationOp::UpdateListItem`] recycling hint for a pooled `LazyList` slot.
+    pub fn update_list_item(&mut self, list_id: NodeId, slot_index: usize, item_index: usize) {
+        if let Some(node) = self.nodes.get(list_id) {
+            if node.kind == WidgetKind::LazyList {
+                let template_id = node.lazy_template_id.unwrap_or(0);
+                self.pending_structural_ops.push(MutationOp::UpdateListItem {
+                    id: list_id,
+                    template_id,
+                    slot_index,
+                    item_index,
+                });
+            }
+        }
     }
 
     /// Builds UI nodes inside a scoped [`UiContext`] with this runtime active on the thread.
@@ -688,6 +722,36 @@ impl Runtime {
             });
         }
 
+        if let Some((ref source, content_mode)) = node.image {
+            ops.push(MutationOp::SetImage {
+                id,
+                source: source.clone(),
+                content_mode,
+            });
+        }
+
+        if node.a11y_label.is_some() || node.a11y_role != A11yRole::None {
+            ops.push(MutationOp::SetAccessibility {
+                id,
+                label: node.a11y_label.clone(),
+                role: node.a11y_role,
+            });
+        }
+
+        let lazy_template = if node.kind == WidgetKind::LazyList {
+            node.lazy_item_count
+                .map(|count| (node.lazy_template_id.unwrap_or(0), count))
+        } else {
+            None
+        };
+        if let Some((template_id, item_count)) = lazy_template {
+            ops.push(MutationOp::BindListTemplate {
+                id,
+                template_id,
+                item_count,
+            });
+        }
+
         let resolved_text_style = node.resolved_text_style(&self.viewport);
         if node.is_text_bearing() || resolved_text_style != TextStyle::default() {
             ops.push(MutationOp::SetTextStyle {
@@ -714,6 +778,7 @@ impl Runtime {
                 id,
                 hidden: resolved_visibility.hidden,
                 opacity: resolved_visibility.opacity,
+                transition: node.transition,
             });
         }
 
@@ -724,6 +789,7 @@ impl Runtime {
                 y: frame.y,
                 width: frame.width,
                 height: frame.height,
+                transition: node.transition,
             });
         }
 
@@ -747,6 +813,10 @@ impl Runtime {
             id,
             MountedSnapshot {
                 text: node.text,
+                image: node.image,
+                a11y_label: node.a11y_label,
+                a11y_role: node.a11y_role,
+                lazy_template,
                 text_style: resolved_text_style,
                 background: node.background,
                 visibility: resolved_visibility,
@@ -798,6 +868,44 @@ impl Runtime {
             snapshot.text = node.text.clone();
         }
 
+        if node.image != snapshot.image {
+            if let Some((ref source, content_mode)) = node.image {
+                ops.push(MutationOp::SetImage {
+                    id,
+                    source: source.clone(),
+                    content_mode,
+                });
+            }
+            snapshot.image = node.image.clone();
+        }
+
+        if node.a11y_label != snapshot.a11y_label || node.a11y_role != snapshot.a11y_role {
+            ops.push(MutationOp::SetAccessibility {
+                id,
+                label: node.a11y_label.clone(),
+                role: node.a11y_role,
+            });
+            snapshot.a11y_label = node.a11y_label.clone();
+            snapshot.a11y_role = node.a11y_role;
+        }
+
+        let lazy_template = if node.kind == WidgetKind::LazyList {
+            node.lazy_item_count
+                .map(|count| (node.lazy_template_id.unwrap_or(0), count))
+        } else {
+            None
+        };
+        if lazy_template != snapshot.lazy_template {
+            if let Some((template_id, item_count)) = lazy_template {
+                ops.push(MutationOp::BindListTemplate {
+                    id,
+                    template_id,
+                    item_count,
+                });
+            }
+            snapshot.lazy_template = lazy_template;
+        }
+
         let resolved_text_style = node.resolved_text_style(&self.viewport);
         if resolved_text_style != snapshot.text_style {
             ops.push(MutationOp::SetTextStyle {
@@ -826,6 +934,7 @@ impl Runtime {
                 id,
                 hidden: resolved_visibility.hidden,
                 opacity: resolved_visibility.opacity,
+                transition: node.transition,
             });
             snapshot.visibility = resolved_visibility;
         }
@@ -838,6 +947,7 @@ impl Runtime {
                     y: frame.y,
                     width: frame.width,
                     height: frame.height,
+                    transition: node.transition,
                 });
             }
             snapshot.frame = node.frame;
@@ -1093,14 +1203,38 @@ impl<'a> UiContext<'a> {
         item_count: usize,
         item_builder: impl Fn(&mut UiContext<'_>, usize) -> NodeId + 'static,
     ) -> NodeBuilder<'_> {
+        self.lazy_list_templated(0, item_count, item_builder)
+    }
+
+    /// Creates a virtualized [`WidgetKind::LazyList`] with an explicit native reuse pool `template_id`.
+    pub fn lazy_list_templated(
+        &mut self,
+        template_id: u32,
+        item_count: usize,
+        item_builder: impl Fn(&mut UiContext<'_>, usize) -> NodeId + 'static,
+    ) -> NodeBuilder<'_> {
         let id = self.runtime.alloc_node(WidgetKind::LazyList, self.current_parent);
         if let Some(node) = self.runtime.nodes.get_mut(id) {
             node.lazy_item_count = Some(item_count);
+            node.lazy_template_id = Some(template_id);
             node.layout.scroll_axis = ScrollAxis::Vertical;
         }
         self.runtime
             .lazy_item_builders
             .insert(id, Box::new(item_builder));
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Creates a native [`WidgetKind::Image`] leaf node (`UIImageView` / `ImageView`).
+    pub fn image(&mut self, source: ImageSource) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::Image, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.image = Some((source, ContentMode::Cover));
+            node.a11y_role = A11yRole::Image;
+        }
         NodeBuilder {
             runtime: self.runtime,
             id,
@@ -1508,6 +1642,48 @@ impl<'a> NodeBuilder<'a> {
     pub fn opacity(self, opacity: f32) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.visibility.opacity = opacity;
+        }
+        self
+    }
+
+    /// Sets [`ContentMode`] (`Cover`, `Contain`, `Fill`) on a [`WidgetKind::Image`] node.
+    pub fn content_mode(self, mode: ContentMode) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            if let Some((_, ref mut current)) = node.image {
+                *current = mode;
+            }
+        }
+        self
+    }
+
+    /// Attaches a declarative 120fps OS-thread [`TransitionSpec`] to frame and visibility updates.
+    pub fn transition(self, spec: TransitionSpec) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.transition = Some(spec);
+        }
+        self
+    }
+
+    /// Sets the spoken accessibility label (`accessibilityLabel` on iOS, `contentDescription` on Android).
+    pub fn a11y_label(self, label: impl Into<String>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.a11y_label = Some(label.into());
+        }
+        self
+    }
+
+    /// Sets the semantic accessibility role (`UIAccessibilityTraits` / Android accessibility role).
+    pub fn a11y_role(self, role: A11yRole) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.a11y_role = role;
+        }
+        self
+    }
+
+    /// Overrides the native item reuse pool `template_id` on a [`WidgetKind::LazyList`] node.
+    pub fn template_id(self, template_id: u32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.lazy_template_id = Some(template_id);
         }
         self
     }

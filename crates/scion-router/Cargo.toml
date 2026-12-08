@@ -1,0 +1,8 @@
+[package]
+name = "scion-router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scion-core.workspace = true

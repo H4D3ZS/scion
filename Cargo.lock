@@ -2859,6 +2859,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-router"
+version = "0.1.0"
+dependencies = [
+ "scion-core",
+]
+
+[[package]]
 name = "scion-ui"
 version = "0.1.0"
 dependencies = [
@@ -2867,6 +2874,7 @@ dependencies = [
  "scion-ios",
  "scion-layout",
  "scion-platform",
+ "scion-router",
 ]
 
 [[package]]

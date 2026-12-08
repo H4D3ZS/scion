@@ -4,7 +4,8 @@ use scion_android::{
     pack_raw, rgba_to_android_argb, unpack_batch,
 };
 use scion_core::{
-    Dimension, EventKind, EventPayload, Insets, MutationOp, NodeId, Runtime, Viewport, WidgetKind,
+    A11yRole, ContentMode, Dimension, EventKind, EventPayload, ImageSource, Insets, MutationOp,
+    NodeId, Runtime, TransitionSpec, Viewport, WidgetKind,
 };
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 
@@ -41,6 +42,15 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             y: 0.0,
             width: 412.0,
             height: 915.0,
+            transition: None,
+        },
+        MutationOp::SetFrame {
+            id: child,
+            x: 16.0,
+            y: 24.0,
+            width: 200.0,
+            height: 48.0,
+            transition: Some(TransitionSpec::spring(300, 0.8, 0.35)),
         },
         MutationOp::SetContentSize {
             id: parent,
@@ -73,7 +83,51 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             id: child,
             hidden: true,
             opacity: 0.5,
+            transition: Some(TransitionSpec::ease(180)),
         },
+        MutationOp::SetImage {
+            id: child,
+            source: ImageSource::Bytes(vec![0x89, 0x50, 0x4E, 0x47]),
+            content_mode: ContentMode::Cover,
+        },
+        MutationOp::SetImage {
+            id: child,
+            source: ImageSource::Asset("logo.png".to_string()),
+            content_mode: ContentMode::Contain,
+        },
+        MutationOp::SetImage {
+            id: child,
+            source: ImageSource::Url("https://example.com/a.jpg".to_string()),
+            content_mode: ContentMode::Fill,
+        },
+        MutationOp::SetAccessibility {
+            id: child,
+            label: Some("Profile picture".to_string()),
+            role: A11yRole::Image,
+        },
+        MutationOp::BindListTemplate {
+            id: parent,
+            template_id: 7,
+            item_count: 250,
+        },
+        MutationOp::UpdateListItem {
+            id: parent,
+            template_id: 7,
+            slot_index: 3,
+            item_index: 42,
+        },
+        MutationOp::PushRoute {
+            route_id: "/details/42".to_string(),
+            title: Some("Item 42".to_string()),
+            animated: true,
+        },
+        MutationOp::PresentSheet {
+            sheet_id: "filters".to_string(),
+            detents: vec![0.5, 0.9],
+            animated: true,
+        },
+        MutationOp::DismissSheet { animated: true },
+        MutationOp::PopRoute { animated: true },
         MutationOp::BindEvent {
             id: child,
             event: EventKind::Tap,
@@ -90,8 +144,14 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
 
     let batch = pack_raw(&all_ops);
     // Identical "Hello Android" string must be interned only once.
-    assert_eq!(batch.strings.len(), 1);
-    assert_eq!(batch.strings[0], "Hello Android");
+    assert_eq!(
+        batch
+            .strings
+            .iter()
+            .filter(|s| s.as_str() == "Hello Android")
+            .count(),
+        1
+    );
 
     let decoded = unpack_batch(&batch).expect("valid batch decode");
     assert_eq!(decoded, all_ops);

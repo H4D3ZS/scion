@@ -145,10 +145,35 @@ impl<E: 'static> Clone for EffectDispatcher<E> {
 }
 
 impl<E: 'static> EffectDispatcher<E> {
+    /// Creates an [`EffectDispatcher<E>`] backed by an arbitrary callback function.
+    ///
+    /// Useful for host mocks, tests, and platform bridges such as `PushToken` or `DeepLinks`.
+    #[inline]
+    pub fn from_fn(f: impl Fn(E) + 'static) -> Self {
+        Self {
+            dispatch_fn: Rc::new(f),
+        }
+    }
+
     /// Dispatches `event` back into the originating [`Store`].
     #[inline]
     pub fn dispatch(&self, event: E) {
         (self.dispatch_fn)(event);
+    }
+}
+
+/// Builds an [`EffectDispatcher`] bound to `store_id` on `registry`.
+pub(crate) fn make_store_dispatcher<B: Bloc>(
+    registry: &Rc<RefCell<StoreRegistry>>,
+    store_id: StoreId,
+) -> EffectDispatcher<B::Event> {
+    let weak_reg = Rc::downgrade(registry);
+    EffectDispatcher {
+        dispatch_fn: Rc::new(move |ev: B::Event| {
+            if let Some(reg) = weak_reg.upgrade() {
+                dispatch_on_registry::<B>(&reg, store_id, ev);
+            }
+        }),
     }
 }
 

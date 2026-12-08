@@ -13,6 +13,7 @@ use scion_cli::doctor::run_doctor;
 use scion_cli::mcp::McpServer;
 use scion_cli::paths::shared_target_dir;
 use scion_cli::scaffold::scaffold_project;
+use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
 use scion_cli::verify::run_verify_hello_lippie;
 
@@ -37,6 +38,7 @@ fn main() -> ExitCode {
         "mcp" => cmd_mcp(),
         "verify" => cmd_verify(&args[1..]),
         "ship" => cmd_ship(&args[1..]),
+        "sdk" => cmd_sdk(&args[1..]),
         "gc" => cmd_gc(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand '{other}'\n");
@@ -66,6 +68,8 @@ COMMANDS:
     verify [path]                       Autonomous multi-viewport + parity layout audit (JSON)
     ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload]
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
+    sdk <status|verify|pin> [--dir <path>] [--json]
+                                        Inspect, pin, and verify scion.lock runner SHA-256 checksums
     gc [--max-age-days <N>] [--dry-run] Prune stale target cache & unavailable simulators
 "#,
         env!("CARGO_PKG_VERSION")
@@ -389,6 +393,100 @@ fn cmd_ship(args: &[String]) -> ExitCode {
                 "{}",
                 serde_json::json!({ "ok": false, "error": err })
             );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_sdk(args: &[String]) -> ExitCode {
+    let Some(action) = args.first().map(String::as_str) else {
+        eprintln!("usage: scion sdk <status|verify|pin> [--dir <path>] [--json]");
+        return ExitCode::FAILURE;
+    };
+    let rest = &args[1..];
+    let project_root = flag_value(rest, "--dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let as_json = has_flag(rest, "--json");
+
+    match action {
+        "status" => match inspect_sdk_status(&project_root) {
+            Ok(report) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "Scion SDK status (lockfile={}, ok={})",
+                        report.lockfile_path, report.ok
+                    );
+                    for a in &report.artifacts {
+                        println!(
+                            "  [{}] {:12} {} (actual={})",
+                            if a.matches { "OK" } else { "DIFF" },
+                            a.name,
+                            a.path,
+                            a.actual_sha256.as_deref().unwrap_or("<missing>")
+                        );
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        "verify" => match verify_sdk_lockfile(&project_root) {
+            Ok(report) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "scion sdk verify: PASS ({} pinned runner artifacts verified)",
+                        report.artifacts.len()
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                if as_json {
+                    eprintln!("{}", serde_json::json!({ "ok": false, "error": err }));
+                } else {
+                    eprintln!("scion sdk verify: FAIL — {err}");
+                }
+                ExitCode::FAILURE
+            }
+        },
+        "pin" => match write_sdk_lockfile(&project_root) {
+            Ok(lock) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&lock).unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "Pinned scion.lock (ios_shell={}, android_aar={}, android_dex={})",
+                        &lock.ios_shell_sha256[..12],
+                        &lock.android_aar_sha256[..12],
+                        &lock.android_dex_sha256[..12],
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        other => {
+            eprintln!("unknown sdk subcommand '{other}' (expected status|verify|pin)");
             ExitCode::FAILURE
         }
     }
