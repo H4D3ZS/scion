@@ -14,6 +14,7 @@ use scion_cli::mcp::McpServer;
 use scion_cli::paths::shared_target_dir;
 use scion_cli::scaffold::scaffold_project;
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
+use scion_cli::skills::{SkillTarget, install_skills};
 use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
 use scion_cli::verify::run_verify_hello_lippie;
 
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
         "verify" => cmd_verify(&args[1..]),
         "ship" => cmd_ship(&args[1..]),
         "sdk" => cmd_sdk(&args[1..]),
+        "skills" => cmd_skills(&args[1..]),
         "gc" => cmd_gc(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand '{other}'\n");
@@ -72,7 +74,8 @@ USAGE:
 COMMANDS:
     web build|dev PACKAGE [DIR]         Package or serve a browser preview
     ota keygen|build|verify              Sign and validate interpreted updates
-    new <name> [--dir <path>]           Scaffold a minimal Safe Rust app + .mcp.json
+    new <name> [--dir <path>] [--with-skills]
+                                        Scaffold a minimal Safe Rust app + .mcp.json
     doctor [--json]                     Verify iOS/Android toolchains and print fix commands
     check [path] [--static-only] [--json]
                                         Run fast static guardrail diagnostics and cargo check
@@ -86,6 +89,8 @@ COMMANDS:
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
     sdk <status|verify|pin> [--dir <path>] [--json]
                                         Inspect, pin, and verify scion.lock runner SHA-256 checksums
+    skills install [path] [--target claude|codex|agents|all]
+                                        Install the React Native & Flutter migration SKILL.md files
     gc [--max-age-days <N>] [--dry-run] Prune stale target cache & unavailable simulators
 "#,
         env!("CARGO_PKG_VERSION")
@@ -117,10 +122,75 @@ fn cmd_new(args: &[String]) -> ExitCode {
             for f in &res.files {
                 println!("  + {f}");
             }
+            if has_flag(args, "--with-skills") {
+                match install_skills(&res.root, &[SkillTarget::Claude]) {
+                    Ok(installed) => {
+                        for s in &installed {
+                            println!(
+                                "  + {}",
+                                s.path
+                                    .strip_prefix(&res.root)
+                                    .unwrap_or(&s.path)
+                                    .display()
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             ExitCode::SUCCESS
         }
         Err(err) => {
             eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_skills(args: &[String]) -> ExitCode {
+    let Some(action) = args.first().map(String::as_str) else {
+        eprintln!("usage: scion skills install [path] [--target claude|codex|agents|all]");
+        return ExitCode::FAILURE;
+    };
+    let rest = &args[1..];
+    match action {
+        "install" => {
+            let project_root = rest
+                .iter()
+                .find(|a| !a.starts_with('-'))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let target_raw = flag_value(rest, "--target").unwrap_or_else(|| "all".to_string());
+            let targets = match SkillTarget::parse(&target_raw) {
+                Ok(t) => t,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match install_skills(&project_root, &targets) {
+                Ok(installed) => {
+                    println!(
+                        "Installed {} migration skill file(s) under {}",
+                        installed.len(),
+                        project_root.display()
+                    );
+                    for s in &installed {
+                        println!("  + {}", s.path.display());
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        other => {
+            eprintln!("unknown skills subcommand '{other}' (expected install)");
             ExitCode::FAILURE
         }
     }

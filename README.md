@@ -46,6 +46,28 @@ RUSTFLAGS="-D warnings" cargo build --target aarch64-apple-ios-sim -p hello-lipp
 RUSTFLAGS="-D warnings" bash scripts/package-android-apk.sh hello-lippie hello_lippie target/android/hello-lippie.apk
 ```
 
+## Migration Skills
+
+Project Scion ships two official AI-agent migration skills (the open `SKILL.md`
+standard) inside the `scion` binary, with full inventory → mapping-table →
+phased-porting workflows gated on `scion verify` + `scion mcp` parity:
+
+| Skill | Migrates |
+| --- | --- |
+| `migrate-from-react-native` | React Native / Expo apps (`View`/`Text`/`FlatList` → Scion nodes, `useState` → `Signal<T>`, Zustand/Redux → `Store<B>`, Expo Router → `Router<R>`, Expo modules → `scion-platform`, EAS Update → `scion-ota`). |
+| `migrate-from-flutter` | Flutter apps (`Column`/`Row`/`Stack` → `VStack`/`HStack`/`ZStack`, Bloc/Cubit → `Store<B>`, `ThemeData` → `ThemeStyle::Unified`, GoRouter → `Router<R>`, Shorebird → `scion-ota`). |
+
+```bash
+# Install both skills into the current project (.claude/, .codex/, .agents/)
+scion skills install
+
+# Or target one toolchain, or a specific project directory
+scion skills install ./my-app --target claude
+
+# Scaffold a new app with the skills pre-installed under .claude/skills/
+scion new my-app --with-skills
+```
+
 ## Development & AI-Assisted Workflow
 
 This project is built using an **AI-assisted development workflow**. We leverage AI tooling to accelerate implementation speed, boilerplate reduction, and test coverage, while **every architectural decision, code change, runtime verification, and commit undergoes manual human review before it is approved**.

@@ -1,6 +1,6 @@
 //! `scion-cli` — Project Scion developer toolchain (`scion new`, `scion doctor`,
 //! `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`,
-//! `scion verify`, `scion ship`, `scion sdk`, and `scion gc`).
+//! `scion verify`, `scion ship`, `scion sdk`, `scion skills`, and `scion gc`).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -16,6 +16,7 @@ pub mod paths;
 pub mod plugin;
 pub mod scaffold;
 pub mod sdk;
+pub mod skills;
 pub mod ship;
 pub mod verify;
 pub mod web;
