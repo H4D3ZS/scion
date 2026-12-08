@@ -203,9 +203,11 @@ fn inspect_rust_file(
         return;
     };
 
-    // Flag raw `unsafe {` blocks in user app crates (quarantined FFI crates live under `crates/scion-{ios,android}`).
+    // Flag raw `unsafe {` blocks in user app crates. Quarantined FFI lives under the platform
+    // crates and `scion-ai`'s `src/ffi/` (native llama.cpp / Apple Foundation Models bindings).
     let is_ffi_crate = rel.starts_with("crates/scion-ios/")
         || rel.starts_with("crates/scion-android/")
+        || rel.starts_with("crates/scion-ai/src/ffi/")
         || rel == "crates/scion-wasm-abi/src/guest.rs";
 
     if !is_ffi_crate && contains_unsafe_block(&content) {

@@ -30,11 +30,11 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
-        "web" | "ota" => {
-            let result = if args[0] == "web" {
-                scion_cli::web::run(&args[1..])
-            } else {
-                scion_cli::ota::run(&args[1..])
+        "web" | "ota" | "ai" => {
+            let result = match args[0].as_str() {
+                "web" => scion_cli::web::run(&args[1..]),
+                "ota" => scion_cli::ota::run(&args[1..]),
+                _ => scion_cli::ai::run(&args[1..]),
             };
             match result {
                 Ok(()) => ExitCode::SUCCESS,

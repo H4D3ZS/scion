@@ -118,6 +118,15 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
         "SCION_MCP_TOKEN",
         "anti-downgrade",
         "Zip-Slip",
+        // Native AI runtime.
+        "LlmEngine",
+        "AiEffect::stream_chat",
+        "thinking_budget",
+        "HybridRouterEngine",
+        "ModelManager",
+        "DeviceMemoryGuard",
+        "scion ai init",
+        "HostEffectKind::AiChatStream",
     ] {
         assert!(
             docs.contains(required),

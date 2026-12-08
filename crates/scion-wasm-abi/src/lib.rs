@@ -17,9 +17,10 @@ pub mod fingerprint;
 pub mod guest;
 
 pub use codec::{
-    AbiError, GuestEvent, HostEffectRequest, decode_event_payload, decode_guest_event,
-    decode_host_effect, decode_mutation_ops, decode_viewport, encode_event_payload,
-    encode_guest_event, encode_host_effect, encode_mutation_ops, encode_viewport,
+    AbiError, CHANNEL_AI, GuestEvent, HostEffectKind, HostEffectRequest, decode_event_payload,
+    decode_guest_event, decode_host_effect, decode_mutation_ops, decode_viewport,
+    encode_event_payload, encode_guest_event, encode_host_effect, encode_mutation_ops,
+    encode_viewport,
 };
 pub use fingerprint::native_abi_fingerprint;
 pub use guest::GuestRuntime;

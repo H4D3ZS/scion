@@ -78,6 +78,59 @@ pub struct HostEffectRequest {
     pub payload: Vec<u8>,
 }
 
+/// Capability channel for native AI host effects (`host_emit_effect`), keeping heavy native model
+/// weights and Metal/Vulkan inference in the AOT host binary while `scion-ota` `.wasm` patches hot-
+/// update prompts, `thinking_budget`, tool schemas, and agent state machines over-the-air.
+pub const CHANNEL_AI: &str = "ai";
+
+/// Typed native AI host effect emitted by a `.wasm` guest over [`HostEffectRequest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HostEffectKind {
+    /// Streaming chat completion (`channel = "ai"`, `action = "chat_stream"`); payload is a
+    /// JSON-encoded `ChatRequest`.
+    AiChatStream,
+    /// Embedding request (`channel = "ai"`, `action = "embed"`); payload is a JSON string array.
+    AiEmbed,
+}
+
+impl HostEffectKind {
+    /// The capability channel for this effect.
+    pub const fn channel(self) -> &'static str {
+        CHANNEL_AI
+    }
+
+    /// The action name within the channel.
+    pub const fn action(self) -> &'static str {
+        match self {
+            HostEffectKind::AiChatStream => "chat_stream",
+            HostEffectKind::AiEmbed => "embed",
+        }
+    }
+
+    /// Recovers the typed AI effect kind from a decoded [`HostEffectRequest`], if it is one.
+    pub fn from_request(req: &HostEffectRequest) -> Option<Self> {
+        if req.channel != CHANNEL_AI {
+            return None;
+        }
+        match req.action.as_str() {
+            "chat_stream" => Some(HostEffectKind::AiChatStream),
+            "embed" => Some(HostEffectKind::AiEmbed),
+            _ => None,
+        }
+    }
+}
+
+impl HostEffectRequest {
+    /// Builds a typed AI host effect request carrying `payload`.
+    pub fn ai(kind: HostEffectKind, payload: Vec<u8>) -> Self {
+        Self {
+            channel: kind.channel().to_string(),
+            action: kind.action().to_string(),
+            payload,
+        }
+    }
+}
+
 struct Writer {
     buf: Vec<u8>,
 }
