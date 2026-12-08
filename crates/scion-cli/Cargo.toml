@@ -22,3 +22,5 @@ apple-codesign.workspace = true
 scion-web.workspace = true
 scion-ota.workspace = true
 scion-wasm-abi.workspace = true
+qrcode = { version = "0.14", default-features = false }
+getrandom.workspace = true

@@ -9,6 +9,7 @@ pub mod ai;
 pub mod backend;
 pub mod check;
 pub mod dev;
+pub mod go;
 pub mod device;
 pub mod docs;
 pub mod identity;

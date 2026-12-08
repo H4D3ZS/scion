@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod http;
 pub mod storage;
 
 use std::fmt;
@@ -502,5 +503,109 @@ impl<E: 'static> DeepLinks<E> for MockDeepLinks<E> {
 
     fn initial_url(&self) -> Option<&str> {
         self.initial_url.as_deref()
+    }
+}
+
+/// Cross-platform camera QR / barcode scanner backed by iOS `AVCaptureMetadataOutput` and
+/// Android ML Kit / `BarcodeScanner`.
+pub trait QrScanner {
+    /// Presents the native scanner and returns the first decoded payload string.
+    fn scan(&mut self) -> Result<String, PlatformError>;
+}
+
+/// Deterministic host mock for [`QrScanner`].
+#[derive(Clone, Debug)]
+pub struct MockQrScanner {
+    response: Result<String, PlatformError>,
+}
+
+impl MockQrScanner {
+    /// Creates a mock returning `payload` on every scan.
+    pub fn returning(payload: impl Into<String>) -> Self {
+        Self {
+            response: Ok(payload.into()),
+        }
+    }
+
+    /// Creates a mock returning `error` on every scan.
+    pub fn failing(error: PlatformError) -> Self {
+        Self {
+            response: Err(error),
+        }
+    }
+}
+
+impl QrScanner for MockQrScanner {
+    fn scan(&mut self) -> Result<String, PlatformError> {
+        self.response.clone()
+    }
+}
+
+/// Cross-platform system photo picker backed by iOS `PHPickerViewController` and the Android
+/// Photo Picker (`ACTION_PICK_IMAGES`).
+pub trait PhotoPicker {
+    /// Presents the native picker and returns the selected image's encoded bytes.
+    fn pick_image(&mut self) -> Result<Vec<u8>, PlatformError>;
+}
+
+/// Deterministic host mock for [`PhotoPicker`].
+#[derive(Clone, Debug)]
+pub struct MockPhotoPicker {
+    response: Result<Vec<u8>, PlatformError>,
+}
+
+impl MockPhotoPicker {
+    /// Creates a mock returning `bytes` on every pick.
+    pub fn returning(bytes: Vec<u8>) -> Self {
+        Self {
+            response: Ok(bytes),
+        }
+    }
+
+    /// Creates a mock returning `error` on every pick (e.g. a cancelled picker).
+    pub fn failing(error: PlatformError) -> Self {
+        Self {
+            response: Err(error),
+        }
+    }
+}
+
+impl PhotoPicker for MockPhotoPicker {
+    fn pick_image(&mut self) -> Result<Vec<u8>, PlatformError> {
+        self.response.clone()
+    }
+}
+
+/// Cross-platform native share sheet backed by iOS `UIActivityViewController` and Android
+/// `ACTION_SEND` chooser.
+pub trait ShareSheet {
+    /// Presents the native share sheet for `text` and optional `url`.
+    fn share(&mut self, text: &str, url: Option<&str>) -> Result<(), PlatformError>;
+}
+
+/// Deterministic host mock for [`ShareSheet`], recording the last shared payload.
+#[derive(Clone, Debug, Default)]
+pub struct MockShareSheet {
+    last_shared: Option<(String, Option<String>)>,
+}
+
+impl MockShareSheet {
+    /// Creates an empty mock.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the most recent `(text, url)` passed to [`ShareSheet::share`].
+    pub fn last_shared(&self) -> Option<(&str, Option<&str>)> {
+        self.last_shared
+            .as_ref()
+            .map(|(text, url)| (text.as_str(), url.as_deref()))
+    }
+}
+
+impl ShareSheet for MockShareSheet {
+    fn share(&mut self, text: &str, url: Option<&str>) -> Result<(), PlatformError> {
+        self.last_shared = Some((text.to_string(), url.map(str::to_string)));
+        Ok(())
     }
 }
