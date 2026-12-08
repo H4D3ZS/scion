@@ -1,0 +1,1268 @@
+//! Flat `SlotMap<NodeId, UiNode>` runtime, concrete `NodeBuilder<'_>`, event dispatch,
+//! native view escape hatch hooks, and minimal-delta `MutationOp` emission.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+
+use slotmap::SlotMap;
+
+use crate::clock::VirtualClock;
+use crate::id::{HandlerId, NodeId, SignalId, TimerId};
+use crate::mutation::{EventKind, EventPayload, MutationOp, WidgetKind};
+use crate::node::{
+    Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
+    LayoutStyle, NodePatch, ScrollAxis, Size, TextStyle, UiNode, VisibilityStyle,
+};
+use crate::signal::{Signal, SignalStore, SignalStoreExt, enter_store, install_default_store};
+use crate::viewport::{Insets, Viewport};
+
+type ReactiveUpdater = Box<dyn Fn(&mut NodePatch<'_>)>;
+type EventCallback = Box<dyn Fn(EventPayload)>;
+type NativeViewHook = Box<dyn Fn(&mut dyn Any)>;
+type TimerCallback = Box<dyn FnMut()>;
+type LazyItemBuilder = Box<dyn Fn(&mut UiContext<'_>, usize) -> NodeId>;
+
+/// Snapshot of the last state flushed to the native platform view for a mounted [`NodeId`].
+#[derive(Clone, Debug, PartialEq)]
+struct MountedSnapshot {
+    text: Option<String>,
+    text_style: TextStyle,
+    background: BackgroundStyle,
+    visibility: VisibilityStyle,
+    frame: Option<Frame>,
+    content_size: Option<Size>,
+    event_handlers: BTreeMap<EventKind, HandlerId>,
+}
+
+/// Core Project Scion UI runtime owning the flat `SlotMap<NodeId, UiNode>` arena,
+/// reactive [`Signal`] store, [`Viewport`] state, seekable [`VirtualClock`], and
+/// frame-diffing [`MutationOp`] emitter.
+pub struct Runtime {
+    nodes: SlotMap<NodeId, UiNode>,
+    root: Option<NodeId>,
+    signals: Rc<RefCell<SignalStore>>,
+    viewport: Viewport,
+    clock: VirtualClock,
+    reactive_updaters: HashMap<NodeId, ReactiveUpdater>,
+    event_handlers: HashMap<HandlerId, EventCallback>,
+    native_view_hooks: HashMap<NodeId, Vec<NativeViewHook>>,
+    lazy_item_builders: HashMap<NodeId, LazyItemBuilder>,
+    timer_callbacks: HashMap<TimerId, TimerCallback>,
+    mounted: HashMap<NodeId, MountedSnapshot>,
+    pending_structural_ops: Vec<MutationOp>,
+    next_handler_id: HandlerId,
+    layout_dirty: bool,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Runtime {
+    /// Creates a new [`Runtime`] with default [`Viewport`] and [`VirtualClock`] at `0ms`,
+    /// binding its signal store as the active thread-local context.
+    pub fn new() -> Self {
+        Self::with_viewport(Viewport::default())
+    }
+
+    /// Creates a new [`Runtime`] configured with a specific initial [`Viewport`].
+    pub fn with_viewport(viewport: Viewport) -> Self {
+        let signals = Rc::new(RefCell::new(SignalStore::default()));
+        install_default_store(&signals);
+        Self {
+            nodes: SlotMap::with_key(),
+            root: None,
+            signals,
+            viewport,
+            clock: VirtualClock::new(),
+            reactive_updaters: HashMap::new(),
+            event_handlers: HashMap::new(),
+            native_view_hooks: HashMap::new(),
+            lazy_item_builders: HashMap::new(),
+            timer_callbacks: HashMap::new(),
+            mounted: HashMap::new(),
+            pending_structural_ops: Vec::new(),
+            next_handler_id: 0,
+            layout_dirty: true,
+        }
+    }
+
+    /// Runs `f` with this runtime's signal store bound as the active thread-local context,
+    /// restoring any previously active runtime on exit.
+    pub fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = enter_store(&self.signals);
+        f()
+    }
+
+    /// Allocates a new `Copy` [`Signal<T>`] stored inside this runtime.
+    pub fn create_signal<T: 'static>(&self, initial: T) -> Signal<T> {
+        self.signals.create(initial)
+    }
+
+    /// Disposes a [`Signal<T>`], clearing all subscriptions pointing to it.
+    pub fn dispose_signal<T: 'static>(&self, signal: Signal<T>) -> bool {
+        self.signals.dispose(signal)
+    }
+
+    /// Reads a [`Signal<T>`] directly from this runtime (with dependency tracking if inside
+    /// a reactive closure).
+    pub fn get_signal<T: Clone + 'static>(&self, signal: Signal<T>) -> T {
+        self.signals.get(signal)
+    }
+
+    /// Replaces a [`Signal<T>`]'s value directly on this runtime, marking only subscribed
+    /// [`NodeId`]s dirty.
+    pub fn set_signal<T: 'static>(&self, signal: Signal<T>, value: T) {
+        self.signals.set(signal, value);
+    }
+
+    /// Mutates a [`Signal<T>`] in place directly on this runtime, marking only subscribed
+    /// [`NodeId`]s dirty.
+    pub fn update_signal<T: 'static>(&self, signal: Signal<T>, f: impl FnOnce(&mut T)) {
+        let _guard = enter_store(&self.signals);
+        self.signals.update(signal, f);
+    }
+
+    /// Returns the number of live signals allocated in this runtime.
+    #[inline]
+    pub fn signal_count(&self) -> usize {
+        self.signals.borrow().signal_count()
+    }
+
+    /// Returns the list of [`NodeId`]s currently subscribed to `signal_id`.
+    pub fn signal_subscribers(&self, signal_id: SignalId) -> Vec<NodeId> {
+        self.signals.borrow().subscribers_of(signal_id)
+    }
+
+    /// Returns a deterministic snapshot of all [`NodeId`]s currently marked dirty.
+    pub fn dirty_nodes(&self) -> BTreeSet<NodeId> {
+        self.signals.borrow().dirty_nodes().clone()
+    }
+
+    /// Returns `true` if `node_id` is currently marked dirty.
+    pub fn is_node_dirty(&self, node_id: NodeId) -> bool {
+        self.signals.borrow().dirty_nodes().contains(&node_id)
+    }
+
+    /// Returns the current [`Viewport`] state.
+    #[inline]
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// Updates the [`Viewport`] state (e.g., on OS rotation, keyboard frame change,
+    /// Dynamic Type change, or dark mode switch) and marks layout dirty if changed.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.layout_dirty = true;
+        }
+    }
+
+    /// Returns a shared reference to the seekable [`VirtualClock`].
+    #[inline]
+    pub fn clock(&self) -> &VirtualClock {
+        &self.clock
+    }
+
+    /// Returns a mutable reference to the seekable [`VirtualClock`].
+    #[inline]
+    pub fn clock_mut(&mut self) -> &mut VirtualClock {
+        &mut self.clock
+    }
+
+    /// Schedules a one-shot callback on the [`VirtualClock`] that runs after `delay_ms`.
+    pub fn schedule_after(&mut self, delay_ms: u64, callback: impl FnMut() + 'static) -> TimerId {
+        let id = self.clock.schedule_after(delay_ms);
+        self.timer_callbacks.insert(id, Box::new(callback));
+        id
+    }
+
+    /// Schedules a repeating interval callback on the [`VirtualClock`].
+    pub fn schedule_interval(
+        &mut self,
+        interval_ms: u64,
+        callback: impl FnMut() + 'static,
+    ) -> TimerId {
+        let id = self.clock.schedule_interval(interval_ms);
+        self.timer_callbacks.insert(id, Box::new(callback));
+        id
+    }
+
+    /// Schedules (or resets) a debounced callback keyed by `key`.
+    pub fn schedule_debounce(
+        &mut self,
+        key: impl Into<String>,
+        delay_ms: u64,
+        callback: impl FnMut() + 'static,
+    ) -> TimerId {
+        let id = self.clock.schedule_debounce(key, delay_ms);
+        self.timer_callbacks.insert(id, Box::new(callback));
+        id
+    }
+
+    /// Cancels a scheduled timer and drops its associated callback.
+    pub fn cancel_timer(&mut self, id: TimerId) -> bool {
+        self.timer_callbacks.remove(&id);
+        self.clock.cancel_timer(id)
+    }
+
+    /// Fast-forwards the [`VirtualClock`] by `ms` milliseconds in 0ms wall-clock time,
+    /// executing all fired timer callbacks inside this runtime's reactive context and
+    /// returning the fired [`TimerId`]s in deterministic order.
+    pub fn advance_clock(&mut self, ms: u64) -> Vec<TimerId> {
+        let fired = self.clock.advance_clock(ms);
+        let _guard = enter_store(&self.signals);
+        for &id in &fired {
+            if let Some(mut cb) = self.timer_callbacks.remove(&id) {
+                cb();
+                // Keep callback registered if the timer is a repeating interval still pending.
+                if self.clock.next_deadline_ms().is_some()
+                    && self.is_timer_still_pending(id)
+                {
+                    self.timer_callbacks.insert(id, cb);
+                }
+            }
+        }
+        fired
+    }
+
+    fn is_timer_still_pending(&self, id: TimerId) -> bool {
+        // Re-check via a non-destructive clone probe is unnecessary if we track repeating IDs;
+        // instead, check whether cancelling a clone succeeds.
+        let mut probe = self.clock.clone();
+        probe.cancel_timer(id)
+    }
+
+    /// Returns the root [`NodeId`], if one has been created.
+    #[inline]
+    pub fn root(&self) -> Option<NodeId> {
+        self.root
+    }
+
+    /// Sets the root [`NodeId`].
+    pub fn set_root(&mut self, root: NodeId) {
+        if self.nodes.contains_key(root) {
+            self.root = Some(root);
+            self.layout_dirty = true;
+        }
+    }
+
+    /// Returns the total number of live [`UiNode`]s in the flat `SlotMap` arena.
+    #[inline]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Looks up a live [`UiNode`] by its generational [`NodeId`].
+    ///
+    /// Stale keys from previously destroyed nodes safely return `None`.
+    #[inline]
+    pub fn get_node(&self, id: NodeId) -> Option<&UiNode> {
+        self.nodes.get(id)
+    }
+
+    /// Returns an iterator over all `(NodeId, &UiNode)` entries in the arena.
+    #[inline]
+    pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &UiNode)> {
+        self.nodes.iter()
+    }
+
+    /// Returns `true` if layout needs to be recomputed by `scion-layout`.
+    #[inline]
+    pub fn is_layout_dirty(&self) -> bool {
+        self.layout_dirty
+    }
+
+    /// Clears the layout dirty flag after `scion-layout` completes a pass.
+    #[inline]
+    pub fn clear_layout_dirty(&mut self) {
+        self.layout_dirty = false;
+    }
+
+    /// Builds UI nodes inside a scoped [`UiContext`] with this runtime active on the thread.
+    pub fn build<R>(&mut self, f: impl FnOnce(&mut UiContext<'_>) -> R) -> R {
+        let _guard = enter_store(&self.signals);
+        let mut cx = UiContext {
+            runtime: self,
+            current_parent: None,
+        };
+        f(&mut cx)
+    }
+
+    /// Materializes a virtualized [`WidgetKind::LazyList`] item at `index` using its registered
+    /// builder callback, returning `None` if `list_id` is not a valid `LazyList` or `index` is out of bounds.
+    pub fn build_lazy_item(&mut self, list_id: NodeId, index: usize) -> Option<NodeId> {
+        let item_count = self.nodes.get(list_id)?.lazy_item_count?;
+        if index >= item_count {
+            return None;
+        }
+        let builder = self.lazy_item_builders.remove(&list_id)?;
+        let _guard = enter_store(&self.signals);
+        let child_id = {
+            let mut cx = UiContext {
+                runtime: self,
+                current_parent: Some(list_id),
+            };
+            builder(&mut cx, index)
+        };
+        self.lazy_item_builders.insert(list_id, builder);
+        Some(child_id)
+    }
+
+    /// Applies a DPI-snapped [`Frame`] computed by `scion-layout` to `id` and marks `id` dirty
+    /// for frame-diff emission if the frame changed.
+    pub fn set_frame(&mut self, id: NodeId, frame: Frame) -> bool {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return false;
+        };
+        if node.frame != Some(frame) {
+            node.frame = Some(frame);
+            self.signals.borrow_mut().mark_node_dirty(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Applies a scrollable content [`Size`] computed by `scion-layout` to `id` and marks `id`
+    /// dirty for frame-diff emission if changed.
+    pub fn set_content_size(&mut self, id: NodeId, size: Size) -> bool {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return false;
+        };
+        if node.content_size != Some(size) {
+            node.content_size = Some(size);
+            self.signals.borrow_mut().mark_node_dirty(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Synchronizes a DPI-snapped [`Frame`] computed and already emitted by `scion-layout`
+    /// into the arena (and mounted snapshot if already mounted) without scheduling a duplicate
+    /// `MutationOp::SetFrame` on the next [`Self::flush_mutations`] pass.
+    pub fn sync_layout_frame(&mut self, id: NodeId, frame: Frame) -> bool {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return false;
+        };
+        let changed = node.frame != Some(frame);
+        node.frame = Some(frame);
+        if let Some(snapshot) = self.mounted.get_mut(&id) {
+            snapshot.frame = Some(frame);
+        }
+        changed
+    }
+
+    /// Synchronizes a scrollable content [`Size`] computed and already emitted by `scion-layout`
+    /// into the arena (and mounted snapshot if already mounted) without scheduling a duplicate
+    /// `MutationOp::SetContentSize` on the next [`Self::flush_mutations`] pass.
+    pub fn sync_layout_content_size(&mut self, id: NodeId, size: Size) -> bool {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return false;
+        };
+        let changed = node.content_size != Some(size);
+        node.content_size = Some(size);
+        if let Some(snapshot) = self.mounted.get_mut(&id) {
+            snapshot.content_size = Some(size);
+        }
+        changed
+    }
+
+    /// Removes `id` and its entire subtree from the flat arena, cleans up all signal
+    /// subscriptions, event handlers, and native hooks, and queues `DetachChild` / `DestroyView` ops.
+    pub fn remove_node(&mut self, id: NodeId) -> bool {
+        let Some(node) = self.nodes.get(id) else {
+            return false;
+        };
+        let parent = node.parent;
+        let was_mounted = self.mounted.contains_key(&id);
+
+        if let Some(parent_id) = parent {
+            if let Some(parent_node) = self.nodes.get_mut(parent_id) {
+                parent_node.children.retain(|&c| c != id);
+            }
+            if was_mounted && self.mounted.contains_key(&parent_id) {
+                self.pending_structural_ops.push(MutationOp::DetachChild {
+                    parent: parent_id,
+                    child: id,
+                });
+            }
+        }
+
+        if self.root == Some(id) {
+            self.root = None;
+        }
+
+        self.remove_subtree_recursive(id);
+        self.layout_dirty = true;
+        true
+    }
+
+    fn remove_subtree_recursive(&mut self, id: NodeId) {
+        let children = self
+            .nodes
+            .get(id)
+            .map(|n| n.children.clone())
+            .unwrap_or_default();
+
+        for child in children {
+            self.remove_subtree_recursive(child);
+        }
+
+        if let Some(removed) = self.nodes.remove(id) {
+            for handler_id in removed.event_handlers.values() {
+                self.event_handlers.remove(handler_id);
+            }
+        }
+
+        self.signals.borrow_mut().remove_node(id);
+        self.reactive_updaters.remove(&id);
+        self.native_view_hooks.remove(&id);
+        self.lazy_item_builders.remove(&id);
+
+        if self.mounted.remove(&id).is_some() {
+            self.pending_structural_ops
+                .push(MutationOp::DestroyView { id });
+        }
+    }
+
+    /// Dispatches a native OS event (e.g., iOS `UIButton` tap or Android `EditText` change)
+    /// into its registered Rust callback inside this runtime's reactive context.
+    ///
+    /// Returns `true` if `handler_id` was found and invoked.
+    pub fn dispatch_event(&mut self, handler_id: HandlerId, payload: EventPayload) -> bool {
+        let Some(callback) = self.event_handlers.remove(&handler_id) else {
+            return false;
+        };
+        let _guard = enter_store(&self.signals);
+        callback(payload);
+        self.event_handlers.insert(handler_id, callback);
+        true
+    }
+
+    /// Invokes all `.with_native_view(|view| ...)` post-mount escape hatch callbacks registered
+    /// on `id`, passing the platform's opaque view handle (`&mut UIView` on iOS, `&mut JObject`
+    /// on Android). Returns the number of hooks invoked.
+    pub fn invoke_native_view_hooks(&self, id: NodeId, native_view: &mut dyn Any) -> usize {
+        let Some(hooks) = self.native_view_hooks.get(&id) else {
+            return 0;
+        };
+        let _guard = enter_store(&self.signals);
+        for hook in hooks {
+            hook(native_view);
+        }
+        hooks.len()
+    }
+
+    /// Returns `true` if `id` has any `.with_native_view(...)` post-mount hooks registered.
+    pub fn has_native_view_hooks(&self, id: NodeId) -> bool {
+        self.native_view_hooks
+            .get(&id)
+            .is_some_and(|hooks| !hooks.is_empty())
+    }
+
+    /// Evaluates dirty reactive nodes and produces the minimal flat `Vec<MutationOp>` delta
+    /// required to synchronize native OS views with Rust state.
+    pub fn flush_mutations(&mut self) -> Vec<MutationOp> {
+        let _guard = enter_store(&self.signals);
+        let mut ops = std::mem::take(&mut self.pending_structural_ops);
+
+        // 1. Mount any newly created nodes in top-down tree order (parents before children).
+        let mount_order = self.collect_unmounted_in_tree_order();
+        for id in mount_order {
+            self.emit_mount_ops(id, &mut ops);
+        }
+
+        // 2. Re-evaluate only dirty nodes and emit minimal property deltas.
+        // Loop with a small safety cap in case a reactive updater writes a derived signal.
+        for _ in 0..64 {
+            let dirty = self.signals.borrow_mut().take_dirty_nodes();
+            if dirty.is_empty() {
+                break;
+            }
+            for id in dirty {
+                if !self.nodes.contains_key(id) {
+                    continue;
+                }
+                self.re_evaluate_reactive_node(id);
+                self.emit_diff_ops(id, &mut ops);
+            }
+        }
+
+        ops
+    }
+
+    fn collect_unmounted_in_tree_order(&self) -> Vec<NodeId> {
+        let mut visited = BTreeSet::new();
+        let mut order = Vec::new();
+
+        if let Some(root) = self.root {
+            self.visit_unmounted_subtree(root, &mut visited, &mut order);
+        }
+
+        // Also mount any detached roots created outside `self.root` in deterministic NodeId order.
+        let remaining_roots: Vec<NodeId> = self
+            .nodes
+            .iter()
+            .filter(|(id, node)| node.parent.is_none() && !visited.contains(id))
+            .map(|(id, _)| id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        for id in remaining_roots {
+            self.visit_unmounted_subtree(id, &mut visited, &mut order);
+        }
+
+        order
+    }
+
+    fn visit_unmounted_subtree(
+        &self,
+        id: NodeId,
+        visited: &mut BTreeSet<NodeId>,
+        order: &mut Vec<NodeId>,
+    ) {
+        if !visited.insert(id) {
+            return;
+        }
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        if !self.mounted.contains_key(&id) {
+            order.push(id);
+        }
+        for &child in &node.children {
+            self.visit_unmounted_subtree(child, visited, order);
+        }
+    }
+
+    fn emit_mount_ops(&mut self, id: NodeId, ops: &mut Vec<MutationOp>) {
+        let Some(node) = self.nodes.get(id).cloned() else {
+            return;
+        };
+
+        ops.push(MutationOp::CreateView {
+            id,
+            kind: node.kind,
+        });
+
+        if let Some(parent_id) = node.parent {
+            if let Some(parent_node) = self.nodes.get(parent_id) {
+                let index = parent_node
+                    .children
+                    .iter()
+                    .position(|&c| c == id)
+                    .unwrap_or(0);
+                ops.push(MutationOp::AttachChild {
+                    parent: parent_id,
+                    child: id,
+                    index,
+                });
+            }
+        }
+
+        if let Some(ref text) = node.text {
+            ops.push(MutationOp::SetText {
+                id,
+                text: text.clone(),
+            });
+        }
+
+        if node.is_text_bearing() || node.text_style != TextStyle::default() {
+            ops.push(MutationOp::SetTextStyle {
+                id,
+                font_size: node.text_style.font_size,
+                weight: node.text_style.weight,
+                color_rgba: node.text_style.color_rgba,
+            });
+        }
+
+        if node.background != BackgroundStyle::default() {
+            ops.push(MutationOp::SetBackground {
+                id,
+                color_rgba: node.background.color_rgba,
+                corner_radius: node.background.corner_radius,
+                border_width: node.background.border_width,
+                border_rgba: node.background.border_rgba,
+            });
+        }
+
+        if node.visibility != VisibilityStyle::default() {
+            ops.push(MutationOp::SetVisibility {
+                id,
+                hidden: node.visibility.hidden,
+                opacity: node.visibility.opacity,
+            });
+        }
+
+        if let Some(frame) = node.frame {
+            ops.push(MutationOp::SetFrame {
+                id,
+                x: frame.x,
+                y: frame.y,
+                width: frame.width,
+                height: frame.height,
+            });
+        }
+
+        if let Some(size) = node.content_size {
+            ops.push(MutationOp::SetContentSize {
+                id,
+                width: size.width,
+                height: size.height,
+            });
+        }
+
+        for (&event, &handler_id) in &node.event_handlers {
+            ops.push(MutationOp::BindEvent {
+                id,
+                event,
+                handler_id,
+            });
+        }
+
+        self.mounted.insert(
+            id,
+            MountedSnapshot {
+                text: node.text,
+                text_style: node.text_style,
+                background: node.background,
+                visibility: node.visibility,
+                frame: node.frame,
+                content_size: node.content_size,
+                event_handlers: node.event_handlers,
+            },
+        );
+    }
+
+    fn re_evaluate_reactive_node(&mut self, id: NodeId) {
+        let Some(updater) = self.reactive_updaters.remove(&id) else {
+            return;
+        };
+
+        self.signals.borrow_mut().clear_node_subscriptions(id);
+        let layout_changed = {
+            let _tracking = self.signals.push_tracking(id);
+            if let Some(node) = self.nodes.get_mut(id) {
+                let mut patch = NodePatch::new(node);
+                updater(&mut patch);
+                patch.layout_changed()
+            } else {
+                false
+            }
+        };
+
+        if layout_changed {
+            self.layout_dirty = true;
+        }
+        self.reactive_updaters.insert(id, updater);
+    }
+
+    fn emit_diff_ops(&mut self, id: NodeId, ops: &mut Vec<MutationOp>) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        let Some(snapshot) = self.mounted.get_mut(&id) else {
+            return;
+        };
+
+        if node.text != snapshot.text {
+            if let Some(ref text) = node.text {
+                ops.push(MutationOp::SetText {
+                    id,
+                    text: text.clone(),
+                });
+            }
+            snapshot.text = node.text.clone();
+        }
+
+        if node.text_style != snapshot.text_style {
+            ops.push(MutationOp::SetTextStyle {
+                id,
+                font_size: node.text_style.font_size,
+                weight: node.text_style.weight,
+                color_rgba: node.text_style.color_rgba,
+            });
+            snapshot.text_style = node.text_style;
+        }
+
+        if node.background != snapshot.background {
+            ops.push(MutationOp::SetBackground {
+                id,
+                color_rgba: node.background.color_rgba,
+                corner_radius: node.background.corner_radius,
+                border_width: node.background.border_width,
+                border_rgba: node.background.border_rgba,
+            });
+            snapshot.background = node.background;
+        }
+
+        if node.visibility != snapshot.visibility {
+            ops.push(MutationOp::SetVisibility {
+                id,
+                hidden: node.visibility.hidden,
+                opacity: node.visibility.opacity,
+            });
+            snapshot.visibility = node.visibility;
+        }
+
+        if node.frame != snapshot.frame {
+            if let Some(frame) = node.frame {
+                ops.push(MutationOp::SetFrame {
+                    id,
+                    x: frame.x,
+                    y: frame.y,
+                    width: frame.width,
+                    height: frame.height,
+                });
+            }
+            snapshot.frame = node.frame;
+        }
+
+        if node.content_size != snapshot.content_size {
+            if let Some(size) = node.content_size {
+                ops.push(MutationOp::SetContentSize {
+                    id,
+                    width: size.width,
+                    height: size.height,
+                });
+            }
+            snapshot.content_size = node.content_size;
+        }
+
+        for (&event, &handler_id) in &node.event_handlers {
+            if snapshot.event_handlers.get(&event) != Some(&handler_id) {
+                ops.push(MutationOp::BindEvent {
+                    id,
+                    event,
+                    handler_id,
+                });
+                snapshot.event_handlers.insert(event, handler_id);
+            }
+        }
+    }
+
+    fn alloc_node(&mut self, kind: WidgetKind, parent: Option<NodeId>) -> NodeId {
+        let id = self
+            .nodes
+            .insert_with_key(|id| UiNode::new(id, kind, parent));
+        if let Some(parent_id) = parent {
+            if let Some(parent_node) = self.nodes.get_mut(parent_id) {
+                parent_node.children.push(id);
+            }
+        } else if self.root.is_none() {
+            self.root = Some(id);
+        }
+        self.layout_dirty = true;
+        id
+    }
+
+    fn alloc_handler_id(&mut self) -> HandlerId {
+        self.next_handler_id += 1;
+        self.next_handler_id
+    }
+}
+
+/// Scoped UI builder context used inside [`Runtime::build`] and container closures.
+///
+/// All builder methods return a concrete [`NodeBuilder<'_>`] — zero nested generic widget types.
+pub struct UiContext<'a> {
+    runtime: &'a mut Runtime,
+    current_parent: Option<NodeId>,
+}
+
+impl<'a> UiContext<'a> {
+    /// Returns the current [`Viewport`] state for responsive UI decisions.
+    #[inline]
+    pub fn viewport(&self) -> Viewport {
+        self.runtime.viewport()
+    }
+
+    /// Allocates a new `Copy` [`Signal<T>`] within the runtime.
+    pub fn create_signal<T: 'static>(&self, initial: T) -> Signal<T> {
+        self.runtime.create_signal(initial)
+    }
+
+    /// Creates a [`WidgetKind::Screen`] root container with automatic safe-area injection.
+    pub fn screen(&mut self, children: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'_> {
+        self.container(WidgetKind::Screen, ContainerKind::VStack, children)
+    }
+
+    /// Creates a vertical flex stack (`WidgetKind::View` + `ContainerKind::VStack`).
+    pub fn vstack(&mut self, children: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'_> {
+        self.container(WidgetKind::View, ContainerKind::VStack, children)
+    }
+
+    /// Creates a horizontal flex stack (`WidgetKind::View` + `ContainerKind::HStack`).
+    pub fn hstack(&mut self, children: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'_> {
+        self.container(WidgetKind::View, ContainerKind::HStack, children)
+    }
+
+    /// Creates an overlapping stack (`WidgetKind::View` + `ContainerKind::ZStack`).
+    pub fn zstack(&mut self, children: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'_> {
+        self.container(WidgetKind::View, ContainerKind::ZStack, children)
+    }
+
+    /// Creates a responsive CSS Grid container (`repeat(auto-fit, minmax(min_item_width, 1fr))`).
+    pub fn auto_grid(
+        &mut self,
+        min_item_width: f32,
+        children: impl FnOnce(&mut UiContext<'_>),
+    ) -> NodeBuilder<'_> {
+        self.container(
+            WidgetKind::View,
+            ContainerKind::AutoGrid { min_item_width },
+            children,
+        )
+    }
+
+    /// Creates a generic box container (`WidgetKind::View` + `ContainerKind::Box`).
+    pub fn view(&mut self, children: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'_> {
+        self.container(WidgetKind::View, ContainerKind::Box, children)
+    }
+
+    /// Creates a native [`WidgetKind::ScrollView`] with the given [`ScrollAxis`].
+    pub fn scroll_view(
+        &mut self,
+        axis: ScrollAxis,
+        children: impl FnOnce(&mut UiContext<'_>),
+    ) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::ScrollView, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.layout.container = ContainerKind::VStack;
+            node.layout.scroll_axis = axis;
+        }
+        self.with_parent(id, children);
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Creates a static native [`WidgetKind::Text`] leaf node.
+    pub fn text(&mut self, text: impl Into<String>) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::Text, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.text = Some(text.into());
+        }
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Creates a reactive native [`WidgetKind::Text`] leaf node whose text automatically
+    /// recomputes whenever any [`Signal`] read inside `text_fn` changes.
+    pub fn reactive_text(&mut self, text_fn: impl Fn() -> String + 'static) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::Text, self.current_parent);
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+        .reactive(move |patch| {
+            patch.set_text(text_fn());
+        })
+    }
+
+    /// Creates a native tappable [`WidgetKind::Button`] control.
+    pub fn button(&mut self, label: impl Into<String>) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::Button, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.text = Some(label.into());
+        }
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Creates a native [`WidgetKind::TextInput`] with two-way reactive [`Signal<String>`] binding.
+    ///
+    /// Reading `binding` keeps the native input text synchronized when Rust updates the signal,
+    /// and native `TextChanged` events write back into `binding`.
+    pub fn text_input(&mut self, binding: Signal<String>) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::TextInput, self.current_parent);
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+        .reactive(move |patch| {
+            patch.set_text(binding.get());
+        })
+        .on_text_changed(move |next| {
+            binding.set_if_changed(next);
+        })
+    }
+
+    /// Creates a virtualized [`WidgetKind::LazyList`] backed by an item count and item builder.
+    pub fn lazy_list(
+        &mut self,
+        item_count: usize,
+        item_builder: impl Fn(&mut UiContext<'_>, usize) -> NodeId + 'static,
+    ) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::LazyList, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.lazy_item_count = Some(item_count);
+            node.layout.scroll_axis = ScrollAxis::Vertical;
+        }
+        self.runtime
+            .lazy_item_builders
+            .insert(id, Box::new(item_builder));
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Creates an explicit [`WidgetKind::MetalSurface`] GPU leaf node (`CAMetalLayer` / `SurfaceView`)
+    /// strictly isolated for `wgpu` rendering.
+    pub fn metal_surface(&mut self) -> NodeBuilder<'_> {
+        let id = self
+            .runtime
+            .alloc_node(WidgetKind::MetalSurface, self.current_parent);
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    fn container(
+        &mut self,
+        kind: WidgetKind,
+        container: ContainerKind,
+        children: impl FnOnce(&mut UiContext<'_>),
+    ) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(kind, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.layout.container = container;
+        }
+        self.with_parent(id, children);
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    fn with_parent(&mut self, parent_id: NodeId, f: impl FnOnce(&mut UiContext<'_>)) {
+        let prev = self.current_parent;
+        self.current_parent = Some(parent_id);
+        f(self);
+        self.current_parent = prev;
+    }
+}
+
+/// Concrete, zero-generic fluent builder for configuring a single [`UiNode`] in the arena.
+pub struct NodeBuilder<'a> {
+    runtime: &'a mut Runtime,
+    id: NodeId,
+}
+
+impl<'a> NodeBuilder<'a> {
+    /// Returns the generational [`NodeId`] of the node being configured.
+    #[inline]
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    /// Assigns a semantic inspection tag for `scion mcp` and `scion verify`.
+    pub fn tag(self, tag: impl Into<String>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.tag = Some(tag.into());
+        }
+        self
+    }
+
+    /// Sets inner padding insets in logical points.
+    pub fn padding(self, padding: Insets) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.padding = padding;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets uniform inner padding on all four sides in logical points.
+    pub fn padding_all(self, value: f32) -> Self {
+        self.padding(Insets::all(value))
+    }
+
+    /// Sets gap spacing between children in logical points.
+    pub fn gap(self, gap: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.gap = gap;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets explicit width constraint.
+    pub fn width(self, width: Dimension) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.width = width;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets explicit height constraint.
+    pub fn height(self, height: Dimension) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.height = height;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets minimum width constraint.
+    pub fn min_width(self, min_width: Dimension) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.min_width = min_width;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets minimum height constraint.
+    pub fn min_height(self, min_height: Dimension) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.min_height = min_height;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets maximum width constraint.
+    pub fn max_width(self, max_width: Dimension) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.max_width = max_width;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets maximum height constraint.
+    pub fn max_height(self, max_height: Dimension) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.max_height = max_height;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets flex grow factor.
+    pub fn flex_grow(self, flex_grow: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.flex_grow = flex_grow;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets flex shrink factor.
+    pub fn flex_shrink(self, flex_shrink: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.flex_shrink = flex_shrink;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Enables or disables flex line wrapping (`FlexWrap::Wrap`).
+    pub fn flex_wrap(self, wrap: bool) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.flex_wrap = wrap;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets cross-axis alignment.
+    pub fn align_items(self, align: Align) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.align_items = align;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets per-child cross-axis alignment override (`align-self`).
+    pub fn align_self(self, align: Align) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.align_self = Some(align);
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets main-axis justification.
+    pub fn justify_content(self, justify: Justify) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.justify_content = justify;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Replaces the entire [`LayoutStyle`] for this node.
+    pub fn layout(self, layout: LayoutStyle) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout = layout;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Disables automatic safe-area inset injection on a [`WidgetKind::Screen`] node.
+    pub fn ignore_safe_area(self) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.ignore_safe_area = true;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Configures IME keyboard avoidance behavior on a [`WidgetKind::Screen`] node.
+    pub fn avoid_keyboard(self, behavior: KeyboardBehavior) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.avoid_keyboard = behavior;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets placeholder text on a [`WidgetKind::TextInput`] node.
+    pub fn placeholder(self, placeholder: impl Into<String>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.placeholder = Some(placeholder.into());
+        }
+        self
+    }
+
+    /// Sets base font size in logical points.
+    pub fn font_size(self, font_size: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.text_style.font_size = font_size;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets numeric font weight (e.g., `400`, `600`, `700`).
+    pub fn font_weight(self, weight: u16) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.text_style.weight = weight;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets text foreground color (`0xRRGGBBAA`).
+    pub fn text_color(self, color_rgba: u32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.text_style.color_rgba = color_rgba;
+        }
+        self
+    }
+
+    /// Sets background fill color (`0xRRGGBBAA`).
+    pub fn background(self, color_rgba: u32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.background.color_rgba = color_rgba;
+        }
+        self
+    }
+
+    /// Sets corner radius in logical points.
+    pub fn corner_radius(self, corner_radius: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.background.corner_radius = corner_radius;
+        }
+        self
+    }
+
+    /// Sets border stroke width and color (`0xRRGGBBAA`).
+    pub fn border(self, border_width: f32, border_rgba: u32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.background.border_width = border_width;
+            node.background.border_rgba = border_rgba;
+        }
+        self
+    }
+
+    /// Sets hidden visibility state.
+    pub fn hidden(self, hidden: bool) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.visibility.hidden = hidden;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets alpha opacity in `0.0..=1.0`.
+    pub fn opacity(self, opacity: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.visibility.opacity = opacity;
+        }
+        self
+    }
+
+    /// Binds a tap (`TouchUpInside` / `OnClick`) callback to this node.
+    pub fn on_tap(self, callback: impl Fn() + 'static) -> Self {
+        self.on_event(EventKind::Tap, move |_| callback())
+    }
+
+    /// Binds a text-changed callback (`EditingChanged` / `TextWatcher`) to this node.
+    pub fn on_text_changed(self, callback: impl Fn(String) + 'static) -> Self {
+        self.on_event(EventKind::TextChanged, move |payload| {
+            if let EventPayload::Text(text) = payload {
+                callback(text);
+            }
+        })
+    }
+
+    /// Binds a typed native event callback for `event` and records its [`HandlerId`].
+    pub fn on_event(self, event: EventKind, callback: impl Fn(EventPayload) + 'static) -> Self {
+        let handler_id = self.runtime.alloc_handler_id();
+        self.runtime
+            .event_handlers
+            .insert(handler_id, Box::new(callback));
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            if let Some(previous) = node.event_handlers.insert(event, handler_id) {
+                self.runtime.event_handlers.remove(&previous);
+            }
+        }
+        self
+    }
+
+    /// Registers a reactive patch closure for this node and evaluates it immediately once
+    /// to establish fine-grained [`Signal`] dependencies.
+    ///
+    /// Whenever any [`Signal`] read during `updater` is mutated, **only** this [`NodeId`]
+    /// (and other subscribers of that signal) will be marked dirty and re-evaluated on the
+    /// next [`Runtime::flush_mutations`] pass.
+    pub fn reactive(self, updater: impl Fn(&mut NodePatch<'_>) + 'static) -> Self {
+        let boxed: ReactiveUpdater = Box::new(updater);
+        self.runtime.reactive_updaters.insert(self.id, boxed);
+        self.runtime.re_evaluate_reactive_node(self.id);
+        self
+    }
+
+    /// Raw OS View Escape Hatch: registers a post-mount callback receiving the underlying
+    /// platform view handle (`&mut UIView` on iOS, `&mut JObject` on Android) so developers
+    /// can embed MapKit, camera previews, or custom SDKs without waiting for wrapper crates.
+    pub fn with_native_view(self, hook: impl Fn(&mut dyn Any) + 'static) -> Self {
+        self.runtime
+            .native_view_hooks
+            .entry(self.id)
+            .or_default()
+            .push(Box::new(hook));
+        self
+    }
+}

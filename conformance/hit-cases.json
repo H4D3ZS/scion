@@ -1,0 +1,14 @@
+[
+  {"name": "rect: inside the view", "w": 100, "h": 48, "slop": 0, "shape": "rect", "x": 50, "y": 24, "inside": true},
+  {"name": "rect: just outside the view, no slop, already 48 tall", "w": 100, "h": 48, "slop": 0, "shape": "rect", "x": 50, "y": -1, "inside": false},
+  {"name": "rect: hit_slop 10 reaches 10 out", "w": 100, "h": 48, "slop": 10, "shape": "rect", "x": -10, "y": 58, "inside": true},
+  {"name": "rect: hit_slop 10 stops after 10", "w": 100, "h": 48, "slop": 10, "shape": "rect", "x": -10.5, "y": 24, "inside": false},
+  {"name": "rect: small view grows to 48 (20 wide → 14 each side)", "w": 20, "h": 20, "slop": 0, "shape": "rect", "x": -14, "y": -14, "inside": true},
+  {"name": "rect: small view does not grow beyond 48", "w": 20, "h": 20, "slop": 0, "shape": "rect", "x": -14.5, "y": 10, "inside": false},
+  {"name": "circle 32 + slop 8: 6 outside the visible edge", "w": 32, "h": 32, "slop": 8, "shape": "circle", "x": 38, "y": 16, "inside": true},
+  {"name": "circle 32 + slop 8: corner of the box is outside", "w": 32, "h": 32, "slop": 8, "shape": "circle", "x": -5, "y": -5, "inside": false},
+  {"name": "capsule 120x40: inside the round end", "w": 120, "h": 40, "slop": 0, "shape": "capsule", "x": 2, "y": 20, "inside": true},
+  {"name": "capsule 120x40: outside the round end's corner", "w": 120, "h": 40, "slop": 0, "shape": "capsule", "x": 0, "y": -3, "inside": false},
+  {"name": "rounded 12: straight edge inside", "w": 100, "h": 60, "slop": 0, "shape": "roundedRect", "radius": 12, "x": 50, "y": 0, "inside": true},
+  {"name": "rounded 12: corner cut off", "w": 100, "h": 60, "slop": 0, "shape": "roundedRect", "radius": 12, "x": 1, "y": 1, "inside": false}
+]

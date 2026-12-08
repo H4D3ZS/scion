@@ -1,0 +1,95 @@
+//! Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`).
+//!
+//! User applications depend only on `scion-ui`, staying 100% Safe Rust with zero
+//! procedural macros and zero nested generic widget types.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use scion_core::Runtime;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use scion_core::{Insets, Viewport};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use scion_layout::{LayoutEngine, MockTextMeasurer};
+
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+pub use scion_android as __android;
+
+/// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
+pub mod prelude {
+    pub use crate::run_app;
+    pub use scion_core::*;
+    pub use scion_layout::{LayoutEngine, MockTextMeasurer, TextMeasurer};
+}
+
+/// Registers the Android `cdylib` entry point (`JNI_OnLoad`) for a Project Scion app
+/// without introducing any proc-macros, Gradle files, or Java/Kotlin boilerplate into user code.
+///
+/// Expands to a no-op on non-Android targets.
+#[macro_export]
+macro_rules! android_entry {
+    ($builder:expr) => {
+        #[cfg(target_os = "android")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "system" fn JNI_OnLoad(
+            vm: *mut ::std::ffi::c_void,
+            reserved: *mut ::std::ffi::c_void,
+        ) -> i32 {
+            $crate::__android::on_load_register_app(vm.cast(), reserved, |rt| {
+                let _ = ($builder)(rt);
+            })
+        }
+    };
+}
+
+/// Launches a Project Scion application on the active target platform.
+///
+/// - On iOS (`target_os = "ios"`), enters `UIApplication::main` via `scion-ios` and mounts
+///   authentic UIKit views directly on the main thread.
+/// - On Android (`target_os = "android"`), registers the builder with `scion-android`'s JNI bridge.
+/// - On desktop hosts, executes a headless layout & mutation verification pass so `cargo run`
+///   works anywhere.
+pub fn run_app(builder: impl Fn(&mut Runtime) + Send + Sync + 'static) {
+    #[cfg(target_os = "ios")]
+    {
+        scion_ios::run_ios_app(builder);
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        scion_android::register_android_app(builder);
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let mut rt = Runtime::with_viewport(Viewport {
+            width: 375.0,
+            height: 812.0,
+            scale_factor: 3.0,
+            font_scale: 1.0,
+            dark_mode: false,
+            safe_insets: Insets {
+                top: 47.0,
+                bottom: 34.0,
+                left: 0.0,
+                right: 0.0,
+            },
+            keyboard_height: 0.0,
+        });
+        builder(&mut rt);
+
+        let mount_ops = rt.flush_mutations();
+        let mut layout = LayoutEngine::new();
+        let mut measurer = MockTextMeasurer::new();
+        let phone_ops = layout.compute(&mut rt, &mut measurer);
+
+        println!(
+            "Scion headless preview: mounted {} nodes ({} mount ops, {} phone layout ops at 375x812)",
+            rt.node_count(),
+            mount_ops.len(),
+            phone_ops.len()
+        );
+    }
+}

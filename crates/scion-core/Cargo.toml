@@ -1,0 +1,13 @@
+[package]
+name = "scion-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+slotmap.workspace = true
+serde = { workspace = true, optional = true }

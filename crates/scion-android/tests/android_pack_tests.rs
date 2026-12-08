@@ -1,0 +1,238 @@
+use scion_android::{
+    AndroidFramePacker, EventQueue, PackError, PackedBatch, android_argb_to_rgba,
+    flush_frame_batch, handler_id_from_i32_pair, handler_id_to_i32_pair, normalize_viewport,
+    pack_raw, rgba_to_android_argb, unpack_batch,
+};
+use scion_core::{
+    Dimension, EventKind, EventPayload, Insets, MutationOp, NodeId, Runtime, Viewport, WidgetKind,
+};
+use scion_layout::{LayoutEngine, MockTextMeasurer};
+
+#[test]
+fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
+    let mut rt = Runtime::new();
+    let mut parent = NodeId::default();
+    let mut child = NodeId::default();
+    rt.build(|cx| {
+        parent = cx
+            .screen(|cx| {
+                child = cx.text("Hello Android").id();
+            })
+            .id();
+    });
+
+    let all_ops = vec![
+        MutationOp::CreateView {
+            id: parent,
+            kind: WidgetKind::Screen,
+        },
+        MutationOp::CreateView {
+            id: child,
+            kind: WidgetKind::Text,
+        },
+        MutationOp::AttachChild {
+            parent,
+            child,
+            index: 0,
+        },
+        MutationOp::SetFrame {
+            id: parent,
+            x: 0.0,
+            y: 0.0,
+            width: 412.0,
+            height: 915.0,
+        },
+        MutationOp::SetContentSize {
+            id: parent,
+            width: 412.0,
+            height: 1600.0,
+        },
+        MutationOp::SetText {
+            id: child,
+            text: "Hello Android".to_string(),
+        },
+        // Duplicate string to verify string-table deduplication!
+        MutationOp::SetText {
+            id: child,
+            text: "Hello Android".to_string(),
+        },
+        MutationOp::SetTextStyle {
+            id: child,
+            font_size: 18.5,
+            weight: 700,
+            color_rgba: 0x1122_33FF,
+        },
+        MutationOp::SetBackground {
+            id: child,
+            color_rgba: 0x2563_EBFF,
+            corner_radius: 12.0,
+            border_width: 1.5,
+            border_rgba: 0xE5E7_EB80,
+        },
+        MutationOp::SetVisibility {
+            id: child,
+            hidden: true,
+            opacity: 0.5,
+        },
+        MutationOp::BindEvent {
+            id: child,
+            event: EventKind::Tap,
+            handler_id: 0x1234_5678_9ABC_DEF0,
+        },
+        MutationOp::BindEvent {
+            id: child,
+            event: EventKind::TextChanged,
+            handler_id: 42,
+        },
+        MutationOp::DetachChild { parent, child },
+        MutationOp::DestroyView { id: child },
+    ];
+
+    let batch = pack_raw(&all_ops);
+    // Identical "Hello Android" string must be interned only once.
+    assert_eq!(batch.strings.len(), 1);
+    assert_eq!(batch.strings[0], "Hello Android");
+
+    let decoded = unpack_batch(&batch).expect("valid batch decode");
+    assert_eq!(decoded, all_ops);
+}
+
+#[test]
+fn rgba_argb_and_handler_id_conversions_are_lossless() {
+    let rgba = 0x2563_EB80u32;
+    let argb = rgba_to_android_argb(rgba);
+    assert_eq!(argb as u32, 0x8025_63EB);
+    assert_eq!(android_argb_to_rgba(argb), rgba);
+
+    let full_handler = 0xDEAD_BEEF_CAFE_BABEu64;
+    let (hi, lo) = handler_id_to_i32_pair(full_handler);
+    assert_eq!(handler_id_from_i32_pair(hi, lo), full_handler);
+}
+
+#[test]
+fn android_frame_packer_converts_screen_space_frames_to_parent_relative() {
+    let mut rt = Runtime::with_viewport(Viewport {
+        width: 412.0,
+        height: 915.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets {
+            top: 24.0,
+            bottom: 48.0,
+            left: 0.0,
+            right: 0.0,
+        },
+        keyboard_height: 0.0,
+    });
+    let mut layout = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+    let mut events = EventQueue::new();
+    let mut packer = AndroidFramePacker::new();
+
+    let count = rt.create_signal(0i32);
+    let mut container_id = NodeId::default();
+    let mut label_id = NodeId::default();
+    let mut button_id = NodeId::default();
+
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            container_id = cx
+                .vstack(|cx| {
+                    label_id = cx
+                        .reactive_text(move || format!("Taps: {}", count.get()))
+                        .id();
+                    button_id = cx
+                        .button("Tap")
+                        .height(Dimension::Px(48.0))
+                        .on_tap(move || count.update(|c| *c += 1))
+                        .id();
+                })
+                .padding_all(16.0)
+                .gap(8.0)
+                .id();
+        });
+    });
+
+    let batch = flush_frame_batch(&mut rt, &mut layout, &mut measurer, &mut events, &mut packer);
+    assert!(!batch.is_empty());
+    let decoded = unpack_batch(&batch).expect("valid batch");
+
+    // Screen has safe_insets.top = 24, so container is at y = 24.
+    // Container has padding = 16, so label's absolute y = 40 -> parent-relative y = 16!
+    let container_frame = decoded.iter().find_map(|op| match *op {
+        MutationOp::SetFrame { id, x, y, .. } if id == container_id => Some((x, y)),
+        _ => None,
+    });
+    let label_frame = decoded.iter().find_map(|op| match *op {
+        MutationOp::SetFrame { id, x, y, .. } if id == label_id => Some((x, y)),
+        _ => None,
+    });
+    assert_eq!(container_frame, Some((0.0, 24.0)));
+    assert_eq!(label_frame, Some((16.0, 16.0)));
+
+    // Simulate click event and verify minimal diff batch.
+    let tap_handler = decoded
+        .iter()
+        .find_map(|op| match *op {
+            MutationOp::BindEvent {
+                id,
+                event: EventKind::Tap,
+                handler_id,
+            } if id == button_id => Some(handler_id),
+            _ => None,
+        })
+        .expect("tap handler bound");
+
+    events.push(tap_handler, EventPayload::Click);
+    let diff_batch =
+        flush_frame_batch(&mut rt, &mut layout, &mut measurer, &mut events, &mut packer);
+    let diff_ops = unpack_batch(&diff_batch).expect("valid diff batch");
+    assert!(diff_ops.contains(&MutationOp::SetText {
+        id: label_id,
+        text: "Taps: 1".to_string(),
+    }));
+}
+
+#[test]
+fn unpack_rejects_truncated_and_invalid_batches() {
+    let bad_opcode = PackedBatch {
+        opcodes: vec![999],
+        floats: vec![],
+        strings: vec![],
+    };
+    assert_eq!(unpack_batch(&bad_opcode), Err(PackError::UnknownOpcode(999)));
+
+    let truncated = PackedBatch {
+        opcodes: vec![1, 0], // CreateView expects 3 more i32s
+        floats: vec![],
+        strings: vec![],
+    };
+    assert_eq!(
+        unpack_batch(&truncated),
+        Err(PackError::UnexpectedEndOfOpcodes)
+    );
+
+    let vp = normalize_viewport(
+        f32::NAN,
+        0.0,
+        -1.0,
+        0.0,
+        true,
+        Insets {
+            top: -2.0,
+            bottom: 48.0,
+            left: 0.0,
+            right: 0.0,
+        },
+        -10.0,
+    );
+    assert_eq!(vp.width, 412.0);
+    assert_eq!(vp.height, 915.0);
+    assert_eq!(vp.scale_factor, 2.625);
+    assert_eq!(vp.font_scale, 1.0);
+    assert!(vp.dark_mode);
+    assert_eq!(vp.safe_insets.top, 0.0);
+    assert_eq!(vp.safe_insets.bottom, 48.0);
+    assert_eq!(vp.keyboard_height, 0.0);
+}

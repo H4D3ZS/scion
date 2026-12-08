@@ -1,0 +1,8 @@
+[package]
+name = "scion-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scion-core.workspace = true

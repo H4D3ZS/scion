@@ -1,0 +1,518 @@
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use scion_core::{
+    ContainerKind, EventKind, EventPayload, Frame, Insets, KeyboardBehavior, MutationOp, NodeId,
+    Runtime, ScrollAxis, Signal, Size, SizeClass, Viewport, WidgetKind, node_id_from_i32_pair,
+    node_id_from_u64, node_id_to_i32_pair, node_id_to_u64,
+};
+
+#[test]
+fn mutating_signal_i32_marks_only_subscribed_nodes_dirty() {
+    let mut rt = Runtime::new();
+    let count: Signal<i32> = rt.create_signal(0);
+    let other: Signal<i32> = rt.create_signal(100);
+
+    let mut screen_id = NodeId::default();
+    let mut static_title_id = NodeId::default();
+    let mut count_label_id = NodeId::default();
+    let mut other_label_id = NodeId::default();
+    let mut button_id = NodeId::default();
+
+    rt.build(|cx| {
+        screen_id = cx
+            .screen(|cx| {
+                static_title_id = cx.text("Hello Lippie").font_size(24.0).id();
+                count_label_id = cx
+                    .reactive_text(move || format!("Count: {}", count.get()))
+                    .font_size(18.0)
+                    .id();
+                other_label_id = cx
+                    .reactive_text(move || format!("Other: {}", other.get()))
+                    .id();
+                button_id = cx
+                    .button("Increment")
+                    .on_tap(move || count.update(|v| *v += 1))
+                    .id();
+            })
+            .avoid_keyboard(KeyboardBehavior::PadBottom)
+            .id();
+    });
+
+    // Initial mount flushes full creation tree.
+    let initial_ops = rt.flush_mutations();
+    assert!(initial_ops.contains(&MutationOp::CreateView {
+        id: screen_id,
+        kind: WidgetKind::Screen,
+    }));
+    assert!(initial_ops.contains(&MutationOp::SetText {
+        id: count_label_id,
+        text: "Count: 0".to_string(),
+    }));
+    assert!(rt.dirty_nodes().is_empty());
+
+    // Mutate `count` — ONLY `count_label_id` must be marked dirty!
+    count.set(42);
+
+    let dirty = rt.dirty_nodes();
+    let expected: BTreeSet<NodeId> = [count_label_id].into_iter().collect();
+    assert_eq!(dirty, expected);
+    assert!(!rt.is_node_dirty(screen_id));
+    assert!(!rt.is_node_dirty(static_title_id));
+    assert!(!rt.is_node_dirty(other_label_id));
+    assert!(!rt.is_node_dirty(button_id));
+
+    // Flushing emits ONLY the single SetText delta for `count_label_id`.
+    let diff_ops = rt.flush_mutations();
+    assert_eq!(
+        diff_ops,
+        vec![MutationOp::SetText {
+            id: count_label_id,
+            text: "Count: 42".to_string(),
+        }]
+    );
+    assert!(rt.dirty_nodes().is_empty());
+
+    // Second flush with no mutations emits zero ops.
+    assert!(rt.flush_mutations().is_empty());
+}
+
+#[test]
+fn button_tap_event_updates_copy_signal_and_emits_minimal_diff() {
+    let mut rt = Runtime::new();
+    let count = rt.create_signal(10i32);
+    let mut label_id = NodeId::default();
+    let mut button_id = NodeId::default();
+
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            label_id = cx
+                .reactive_text(move || format!("Total = {}", count.get()))
+                .id();
+            button_id = cx
+                .button("+1")
+                .on_tap(move || count.update(|n| *n += 1))
+                .id();
+        });
+    });
+
+    let mount_ops = rt.flush_mutations();
+    let handler_id = mount_ops
+        .iter()
+        .find_map(|op| match op {
+            MutationOp::BindEvent {
+                id,
+                event: EventKind::Tap,
+                handler_id,
+            } if *id == button_id => Some(*handler_id),
+            _ => None,
+        })
+        .expect("button should emit BindEvent(Tap)");
+
+    assert!(rt.dispatch_event(handler_id, EventPayload::Empty));
+    assert_eq!(rt.dirty_nodes(), [label_id].into_iter().collect());
+
+    let diff = rt.flush_mutations();
+    assert_eq!(
+        diff,
+        vec![MutationOp::SetText {
+            id: label_id,
+            text: "Total = 11".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn dynamic_conditional_signal_subscriptions_retrack_cleanly() {
+    let mut rt = Runtime::new();
+    let use_a = rt.create_signal(true);
+    let a = rt.create_signal(1i32);
+    let b = rt.create_signal(2i32);
+
+    let mut label_id = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            label_id = cx
+                .reactive_text(move || {
+                    if use_a.get() {
+                        format!("A:{}", a.get())
+                    } else {
+                        format!("B:{}", b.get())
+                    }
+                })
+                .id();
+        });
+    });
+    let _ = rt.flush_mutations();
+
+    // Initially subscribed to `use_a` and `a`, NOT `b`.
+    b.set(20);
+    assert!(rt.dirty_nodes().is_empty());
+
+    a.set(10);
+    assert_eq!(rt.dirty_nodes(), [label_id].into_iter().collect());
+    assert_eq!(
+        rt.flush_mutations(),
+        vec![MutationOp::SetText {
+            id: label_id,
+            text: "A:10".to_string(),
+        }]
+    );
+
+    // Flip `use_a` to false; after flush, `label_id` unsubscribes from `a` and subscribes to `b`.
+    use_a.set(false);
+    assert_eq!(
+        rt.flush_mutations(),
+        vec![MutationOp::SetText {
+            id: label_id,
+            text: "B:20".to_string(),
+        }]
+    );
+
+    // Mutating `a` must no longer dirty `label_id`.
+    a.set(999);
+    assert!(rt.dirty_nodes().is_empty());
+
+    // Mutating `b` now dirties `label_id`.
+    b.set(25);
+    assert_eq!(rt.dirty_nodes(), [label_id].into_iter().collect());
+    assert_eq!(
+        rt.flush_mutations(),
+        vec![MutationOp::SetText {
+            id: label_id,
+            text: "B:25".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn signal_string_is_copy_and_powers_two_way_text_input() {
+    fn assert_copy<T: Copy>() {}
+    assert_copy::<Signal<String>>();
+
+    let mut rt = Runtime::new();
+    let name = rt.create_signal(String::from("Alice"));
+    let mut input_id = NodeId::default();
+    let mut mirror_id = NodeId::default();
+
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            input_id = cx.text_input(name).placeholder("Enter name").id();
+            mirror_id = cx
+                .reactive_text(move || format!("Hello, {}!", name.get()))
+                .id();
+        });
+    });
+
+    let ops = rt.flush_mutations();
+    let text_handler = ops
+        .iter()
+        .find_map(|op| match op {
+            MutationOp::BindEvent {
+                id,
+                event: EventKind::TextChanged,
+                handler_id,
+            } if *id == input_id => Some(*handler_id),
+            _ => None,
+        })
+        .expect("TextInput should bind TextChanged");
+
+    // Simulate OS editing event flowing from UITextField / EditText into Rust.
+    assert!(rt.dispatch_event(text_handler, EventPayload::Text("Lippie".to_string())));
+    assert_eq!(rt.get_signal(name), "Lippie");
+
+    let diff = rt.flush_mutations();
+    assert!(diff.contains(&MutationOp::SetText {
+        id: input_id,
+        text: "Lippie".to_string(),
+    }));
+    assert!(diff.contains(&MutationOp::SetText {
+        id: mirror_id,
+        text: "Hello, Lippie!".to_string(),
+    }));
+
+    // Identical event payload does not re-dirty via `set_if_changed`.
+    assert!(rt.dispatch_event(text_handler, EventPayload::Text("Lippie".to_string())));
+    assert!(rt.dirty_nodes().is_empty());
+}
+
+#[test]
+fn virtual_clock_advances_deterministically_with_timers_intervals_and_debounce() {
+    let mut rt = Runtime::new();
+    let ticks = rt.create_signal(0i32);
+    let debounced = rt.create_signal(0i32);
+    let mut tick_label = NodeId::default();
+
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            tick_label = cx
+                .reactive_text(move || format!("Ticks: {}", ticks.get()))
+                .id();
+        });
+    });
+    let _ = rt.flush_mutations();
+
+    let one_shot = rt.schedule_after(150, move || ticks.update(|t| *t += 10));
+    let interval = rt.schedule_interval(100, move || ticks.update(|t| *t += 1));
+    let _d1 = rt.schedule_debounce("search", 200, move || debounced.set(1));
+
+    // Advance 100ms: interval fires once (t=100), one_shot still pending (t=150).
+    let fired_100 = rt.advance_clock(100);
+    assert_eq!(fired_100, vec![interval]);
+    assert_eq!(rt.clock().now_ms(), 100);
+    assert_eq!(rt.get_signal(ticks), 1);
+
+    // Reset debounce at t=100 -> new deadline t=300; prior debounce timer cancelled.
+    let d2 = rt.schedule_debounce("search", 200, move || debounced.set(2));
+
+    // Advance 150ms (to t=250): one_shot fires at t=150, interval fires at t=200.
+    let fired_250 = rt.advance_clock(150);
+    assert_eq!(fired_250, vec![one_shot, interval]);
+    assert_eq!(rt.clock().now_ms(), 250);
+    assert_eq!(rt.get_signal(ticks), 12);
+    assert_eq!(rt.get_signal(debounced), 0);
+
+    // Advance 50ms (to t=300): interval fires at t=300 and debounce d2 fires at t=300.
+    let fired_300 = rt.advance_clock(50);
+    assert_eq!(fired_300, vec![interval, d2]);
+    assert_eq!(rt.get_signal(ticks), 13);
+    assert_eq!(rt.get_signal(debounced), 2);
+
+    // Cancel repeating interval and advance 500ms: nothing fires.
+    assert!(rt.cancel_timer(interval));
+    assert!(rt.advance_clock(500).is_empty());
+    assert_eq!(rt.clock().now_ms(), 800);
+
+    // Verify reactive label reflects the accumulated ticks cleanly.
+    let diff = rt.flush_mutations();
+    assert_eq!(
+        diff,
+        vec![MutationOp::SetText {
+            id: tick_label,
+            text: "Ticks: 13".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn removing_subtree_emits_detach_and_destroy_and_cleans_up_subscriptions() {
+    let mut rt = Runtime::new();
+    let sig = rt.create_signal(1i32);
+    let mut screen_id = NodeId::default();
+    let mut card_id = NodeId::default();
+    let mut child_text_id = NodeId::default();
+
+    rt.build(|cx| {
+        screen_id = cx
+            .screen(|cx| {
+                card_id = cx
+                    .vstack(|cx| {
+                        child_text_id = cx
+                            .reactive_text(move || format!("Val {}", sig.get()))
+                            .id();
+                    })
+                    .id();
+            })
+            .id();
+    });
+    let _ = rt.flush_mutations();
+    assert_eq!(rt.signal_subscribers(sig.id()), vec![child_text_id]);
+
+    assert!(rt.remove_node(card_id));
+    assert!(rt.get_node(card_id).is_none());
+    assert!(rt.get_node(child_text_id).is_none());
+    assert!(rt.signal_subscribers(sig.id()).is_empty());
+
+    let ops = rt.flush_mutations();
+    assert_eq!(
+        ops,
+        vec![
+            MutationOp::DetachChild {
+                parent: screen_id,
+                child: card_id,
+            },
+            MutationOp::DestroyView { id: child_text_id },
+            MutationOp::DestroyView { id: card_id },
+        ]
+    );
+
+    // Mutating `sig` after subtree removal leaves dirty set completely empty.
+    sig.set(2);
+    assert!(rt.dirty_nodes().is_empty());
+    assert!(rt.flush_mutations().is_empty());
+}
+
+#[test]
+fn viewport_size_class_snapping_and_keyboard_insets() {
+    assert_eq!(SizeClass::from_width(375.0), SizeClass::Compact);
+    assert_eq!(SizeClass::from_width(599.9), SizeClass::Compact);
+    assert_eq!(SizeClass::from_width(600.0), SizeClass::Medium);
+    assert_eq!(SizeClass::from_width(834.0), SizeClass::Medium);
+    assert_eq!(SizeClass::from_width(840.0), SizeClass::Expanded);
+
+    let vp_2x = Viewport {
+        width: 375.0,
+        height: 812.0,
+        scale_factor: 2.0,
+        font_scale: 1.5,
+        dark_mode: true,
+        safe_insets: Insets {
+            top: 44.0,
+            bottom: 34.0,
+            left: 0.0,
+            right: 0.0,
+        },
+        keyboard_height: 302.0,
+    };
+    assert_eq!(vp_2x.size_class(), SizeClass::Compact);
+    assert_eq!(vp_2x.snap(10.3), 10.5);
+    assert_eq!(vp_2x.effective_bottom_inset(false), 34.0);
+    assert_eq!(vp_2x.effective_bottom_inset(true), 302.0);
+
+    let vp_3x = Viewport {
+        scale_factor: 3.0,
+        ..vp_2x
+    };
+    assert!((vp_3x.snap(10.17) - (31.0 / 3.0)).abs() < 1e-5);
+}
+
+#[test]
+fn native_view_escape_hatch_lazy_list_metal_surface_and_ffi_id_roundtrip() {
+    let mut rt = Runtime::new();
+    let invoked = Rc::new(Cell::new(0u32));
+    let invoked_clone = Rc::clone(&invoked);
+
+    let mut grid_id = NodeId::default();
+    let mut list_id = NodeId::default();
+    let mut metal_id = NodeId::default();
+
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            grid_id = cx
+                .auto_grid(160.0, |cx| {
+                    cx.scroll_view(ScrollAxis::Vertical, |cx| {
+                        cx.text("Card 1");
+                    });
+                })
+                .gap(12.0)
+                .id();
+
+            list_id = cx
+                .lazy_list(5, |cx, idx| cx.text(format!("Row {idx}")).id())
+                .id();
+
+            metal_id = cx
+                .metal_surface()
+                .with_native_view(move |any_view| {
+                    if let Some(tag) = any_view.downcast_mut::<String>() {
+                        tag.push_str(":configured");
+                        invoked_clone.set(invoked_clone.get() + 1);
+                    }
+                })
+                .id();
+        });
+    });
+
+    assert_eq!(
+        rt.get_node(grid_id).unwrap().layout.container,
+        ContainerKind::AutoGrid {
+            min_item_width: 160.0
+        }
+    );
+    assert_eq!(rt.get_node(metal_id).unwrap().kind, WidgetKind::MetalSurface);
+    assert!(rt.has_native_view_hooks(metal_id));
+
+    let mut mock_native_view = String::from("CAMetalLayer");
+    assert_eq!(rt.invoke_native_view_hooks(metal_id, &mut mock_native_view), 1);
+    assert_eq!(mock_native_view, "CAMetalLayer:configured");
+    assert_eq!(invoked.get(), 1);
+
+    // Virtualized LazyList item materialization on demand.
+    let row_2 = rt
+        .build_lazy_item(list_id, 2)
+        .expect("index 2 should build");
+    assert_eq!(rt.get_node(row_2).unwrap().text.as_deref(), Some("Row 2"));
+    assert!(rt.build_lazy_item(list_id, 5).is_none());
+
+    // Frame and content size diffing.
+    let _ = rt.flush_mutations();
+    let frame = Frame {
+        x: 0.0,
+        y: 47.0,
+        width: 375.0,
+        height: 200.0,
+    };
+    let size = Size {
+        width: 375.0,
+        height: 1200.0,
+    };
+    assert!(rt.set_frame(list_id, frame));
+    assert!(!rt.set_frame(list_id, frame)); // unchanged -> no re-dirty
+    assert!(rt.set_content_size(list_id, size));
+    let ops = rt.flush_mutations();
+    assert_eq!(
+        ops,
+        vec![
+            MutationOp::SetFrame {
+                id: list_id,
+                x: 0.0,
+                y: 47.0,
+                width: 375.0,
+                height: 200.0,
+            },
+            MutationOp::SetContentSize {
+                id: list_id,
+                width: 375.0,
+                height: 1200.0,
+            },
+        ]
+    );
+
+    // Generational NodeId FFI conversions (iOS u64 + Android packed i32 pair).
+    assert_eq!(node_id_from_u64(node_id_to_u64(metal_id)), metal_id);
+    let (hi, lo) = node_id_to_i32_pair(metal_id);
+    assert_eq!(node_id_from_i32_pair(hi, lo), metal_id);
+}
+
+#[test]
+fn multiple_runtimes_on_same_thread_stay_isolated() {
+    let mut rt_a = Runtime::new();
+    let sig_a = rt_a.create_signal(1i32);
+    let mut node_a = NodeId::default();
+    rt_a.build(|cx| {
+        node_a = cx.reactive_text(move || format!("A={}", sig_a.get())).id();
+    });
+    let _ = rt_a.flush_mutations();
+
+    let mut rt_b = Runtime::new();
+    let sig_b = rt_b.create_signal(2i32);
+    let mut node_b = NodeId::default();
+    rt_b.build(|cx| {
+        node_b = cx.reactive_text(move || format!("B={}", sig_b.get())).id();
+    });
+    let _ = rt_b.flush_mutations();
+
+    // Update rt_a explicitly via `enter` while rt_b was created more recently.
+    rt_a.enter(|| sig_a.set(10));
+    assert_eq!(rt_a.dirty_nodes(), [node_a].into_iter().collect());
+    assert!(rt_b.dirty_nodes().is_empty());
+
+    rt_b.set_signal(sig_b, 20);
+    assert_eq!(rt_b.dirty_nodes(), [node_b].into_iter().collect());
+
+    assert_eq!(
+        rt_a.flush_mutations(),
+        vec![MutationOp::SetText {
+            id: node_a,
+            text: "A=10".to_string(),
+        }]
+    );
+    assert_eq!(
+        rt_b.flush_mutations(),
+        vec![MutationOp::SetText {
+            id: node_b,
+            text: "B=20".to_string(),
+        }]
+    );
+}

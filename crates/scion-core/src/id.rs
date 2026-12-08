@@ -1,0 +1,63 @@
+//! Generational 64-bit identifiers for UI nodes, reactive signals, timers, and event handlers.
+
+use slotmap::{Key, KeyData};
+
+slotmap::new_key_type! {
+    /// 64-bit generational identifier for a [`crate::UiNode`] in the flat arena.
+    ///
+    /// Generational indices prevent use-after-free bugs across FFI boundaries
+    /// (iOS `objc2` view registries, Android packed-array JNI, and `scion mcp`).
+    pub struct NodeId;
+
+    /// 64-bit generational identifier for a reactive signal stored in the runtime.
+    pub struct SignalId;
+}
+
+/// Unique identifier for a scheduled timer on [`crate::VirtualClock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TimerId(pub u64);
+
+/// Unique identifier for a registered native event callback.
+pub type HandlerId = u64;
+
+/// Converts a [`NodeId`] into a raw 64-bit FFI representation.
+#[inline]
+pub fn node_id_to_u64(id: NodeId) -> u64 {
+    id.data().as_ffi()
+}
+
+/// Reconstructs a [`NodeId`] from its raw 64-bit FFI representation.
+#[inline]
+pub fn node_id_from_u64(raw: u64) -> NodeId {
+    NodeId::from(KeyData::from_ffi(raw))
+}
+
+/// Splits a [`NodeId`] into `(high, low)` 32-bit signed integers for Android's
+/// packed-array JNI opcode buffer.
+#[inline]
+pub fn node_id_to_i32_pair(id: NodeId) -> (i32, i32) {
+    let raw = node_id_to_u64(id);
+    let high = (raw >> 32) as u32 as i32;
+    let low = (raw & 0xFFFF_FFFF) as u32 as i32;
+    (high, low)
+}
+
+/// Reconstructs a [`NodeId`] from `(high, low)` 32-bit signed integers received over JNI.
+#[inline]
+pub fn node_id_from_i32_pair(high: i32, low: i32) -> NodeId {
+    let raw = ((high as u32 as u64) << 32) | (low as u32 as u64);
+    node_id_from_u64(raw)
+}
+
+/// Converts a [`SignalId`] into a raw 64-bit FFI representation.
+#[inline]
+pub fn signal_id_to_u64(id: SignalId) -> u64 {
+    id.data().as_ffi()
+}
+
+/// Reconstructs a [`SignalId`] from its raw 64-bit FFI representation.
+#[inline]
+pub fn signal_id_from_u64(raw: u64) -> SignalId {
+    SignalId::from(KeyData::from_ffi(raw))
+}

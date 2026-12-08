@@ -1,0 +1,24 @@
+//! `scion-layout` — Responsive `taffy 0.16.1` layout engine for Project Scion.
+//!
+//! Synchronizes 1:1 with `scion-core`'s flat `SlotMap<NodeId, UiNode>` arena, injects
+//! safe-area and IME keyboard insets on `Screen` nodes, compiles `AutoGrid` to CSS Grid
+//! `repeat(auto-fit, minmax(min_item_width, 1fr))`, measures native text leaves with
+//! Dynamic Type `font_scale`, snaps coordinates to physical DPI pixels, and provides
+//! deterministic hit-testing and scroll-snap parity math.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod engine;
+mod hit;
+mod measure;
+mod snap;
+mod style;
+
+pub use crate::engine::LayoutEngine;
+pub use crate::hit::{HitShape, MIN_TOUCH_TARGET, hit_test_frame, hit_test_shape};
+pub use crate::measure::{MockTextMeasurer, TextMeasurer};
+pub use crate::snap::{
+    ScrollSnapAlign, ScrollSnapTarget, compute_scroll_snap, snap_frame, snap_pixel, snap_size,
+};
+pub use taffy::prelude::{AvailableSpace, RepetitionCount as GridTrackRepetition, Size as TaffySize};

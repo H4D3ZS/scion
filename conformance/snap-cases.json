@@ -1,0 +1,14 @@
+[
+ {"name": "interval-nearest-down", "interval": 100, "align": "start", "viewport": 300, "max": 700, "current": 0, "projected": 130, "direction": 1, "expect": 100},
+ {"name": "interval-nearest-up", "interval": 100, "align": "start", "viewport": 300, "max": 700, "current": 0, "projected": 160, "direction": 1, "expect": 200},
+ {"name": "interval-center", "interval": 120, "align": "center", "viewport": 300, "max": 700, "current": 0, "projected": 200, "direction": 1, "expect": 150},
+ {"name": "interval-end", "interval": 120, "align": "end", "viewport": 300, "max": 700, "current": 0, "projected": 200, "direction": 1, "expect": 180},
+ {"name": "interval-past-end-clamps", "interval": 100, "align": "start", "viewport": 300, "max": 650, "current": 400, "projected": 900, "direction": 1, "expect": 650},
+ {"name": "next-only-forward", "interval": 100, "align": "start", "viewport": 300, "max": 700, "current": 100, "projected": 900, "direction": 1, "nextOnly": true, "expect": 200},
+ {"name": "next-only-back", "interval": 100, "align": "start", "viewport": 300, "max": 700, "current": 100, "projected": -300, "direction": -1, "nextOnly": true, "expect": 0},
+ {"name": "next-only-slow-release-nearest", "interval": 100, "align": "start", "viewport": 300, "max": 700, "current": 140, "projected": 140, "direction": 0, "nextOnly": true, "expect": 100},
+ {"name": "offsets-nearest", "offsets": [250, 400], "viewport": 300, "max": 700, "current": 0, "projected": 200, "direction": 1, "expect": 250},
+ {"name": "offsets-free-before-first", "offsets": [250, 400], "snapToStart": false, "viewport": 300, "max": 700, "current": 300, "projected": 100, "direction": -1, "expect": 100},
+ {"name": "offsets-free-after-last", "offsets": [250, 400], "snapToEnd": false, "viewport": 300, "max": 700, "current": 300, "projected": 600, "direction": 1, "expect": 600},
+ {"name": "offsets-start-snaps-to-zero", "offsets": [250, 400], "viewport": 300, "max": 700, "current": 300, "projected": 90, "direction": -1, "expect": 0}
+]

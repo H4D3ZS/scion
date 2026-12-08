@@ -1,0 +1,447 @@
+use scion_core::{
+    Align, Dimension, Frame, Insets, KeyboardBehavior, MutationOp, NodeId, Runtime, ScrollAxis,
+    Size, SizeClass, Viewport,
+};
+use scion_layout::{LayoutEngine, MockTextMeasurer};
+
+#[test]
+fn taffy_tree_stays_in_one_to_one_sync_across_create_update_and_remove() {
+    let mut rt = Runtime::new();
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut card_id = NodeId::default();
+    let mut text_id = NodeId::default();
+
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            card_id = cx
+                .vstack(|cx| {
+                    text_id = cx.text("Synced node").id();
+                })
+                .id();
+        });
+    });
+
+    let ops = engine.compute(&mut rt, &mut measurer);
+    assert_eq!(engine.taffy_node_count(), rt.node_count());
+    assert_eq!(engine.taffy_node_count(), 3);
+    assert!(engine.taffy_node_for(card_id).is_some());
+    assert!(engine.taffy_node_for(text_id).is_some());
+    assert_eq!(ops.len(), 3);
+
+    // Second compute with no changes emits zero MutationOps.
+    assert!(engine.compute(&mut rt, &mut measurer).is_empty());
+
+    // Remove the subtree and re-compute: TaffyTree shrinks 1:1 with SlotMap.
+    assert!(rt.remove_node(card_id));
+    let _ = engine.compute(&mut rt, &mut measurer);
+    assert_eq!(engine.taffy_node_count(), rt.node_count());
+    assert_eq!(engine.taffy_node_count(), 1);
+    assert!(engine.taffy_node_for(card_id).is_none());
+    assert!(engine.taffy_node_for(text_id).is_none());
+    assert!(engine.frame(card_id).is_none());
+}
+
+#[test]
+fn auto_grid_reflows_columns_from_375pt_phone_to_834pt_tablet() {
+    let phone_vp = Viewport {
+        width: 375.0,
+        height: 812.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+    assert_eq!(phone_vp.size_class(), SizeClass::Compact);
+
+    let mut rt = Runtime::with_viewport(phone_vp);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut cards = Vec::new();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.auto_grid(180.0, |cx| {
+                for i in 0..4 {
+                    let card = cx
+                        .view(|cx| {
+                            cx.text(format!("Card {i}"));
+                        })
+                        .height(Dimension::Px(100.0))
+                        .id();
+                    cards.push(card);
+                }
+            })
+            .gap(12.0)
+            .width(Dimension::Percent(100.0));
+        })
+        .padding_all(16.0);
+    });
+
+    // Phone (375pt): inner width = 343pt -> 1 column (since 2 * 180 + 12 = 372 > 343).
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let phone_frames: Vec<Frame> = cards.iter().map(|&id| engine.frame(id).unwrap()).collect();
+
+    for (idx, frame) in phone_frames.iter().enumerate() {
+        assert_eq!(frame.x, 16.0, "phone card {idx} should be in column 0");
+        assert_eq!(frame.width, 343.0, "phone card {idx} should span full column");
+        assert_eq!(frame.height, 100.0);
+    }
+    assert_eq!(phone_frames[0].y, 16.0);
+    assert_eq!(phone_frames[1].y, 128.0); // 16 + 100 + 12
+    assert_eq!(phone_frames[2].y, 240.0);
+    assert_eq!(phone_frames[3].y, 352.0);
+
+    // Tablet (834pt): inner width = 802pt -> 4 columns (4 * 180 + 3 * 12 = 756 <= 802).
+    let tablet_vp = Viewport {
+        width: 834.0,
+        height: 1194.0,
+        ..phone_vp
+    };
+    rt.set_viewport(tablet_vp);
+    let tablet_ops = engine.compute(&mut rt, &mut measurer);
+    assert!(!tablet_ops.is_empty());
+
+    let tablet_frames: Vec<Frame> = cards.iter().map(|&id| engine.frame(id).unwrap()).collect();
+    // All 4 cards should now sit on row 0 side-by-side!
+    for (idx, frame) in tablet_frames.iter().enumerate() {
+        assert_eq!(frame.y, 16.0, "tablet card {idx} should be on row 0");
+        assert!(
+            frame.width >= 180.0 && frame.width <= 200.0,
+            "tablet card {idx} width {} should be ~191.5pt",
+            frame.width
+        );
+    }
+    assert!(tablet_frames[0].x < tablet_frames[1].x);
+    assert!(tablet_frames[1].x < tablet_frames[2].x);
+    assert!(tablet_frames[2].x < tablet_frames[3].x);
+}
+
+#[test]
+fn screen_injects_safe_area_and_ime_keyboard_pad_bottom() {
+    let vp = Viewport {
+        width: 390.0,
+        height: 844.0,
+        scale_factor: 3.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets {
+            top: 47.0,
+            bottom: 34.0,
+            left: 10.0,
+            right: 10.0,
+        },
+        keyboard_height: 0.0,
+    };
+
+    let mut rt = Runtime::with_viewport(vp);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut body_id = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            body_id = cx.view(|_| {}).flex_grow(1.0).id();
+        })
+        .avoid_keyboard(KeyboardBehavior::PadBottom);
+    });
+
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let f_closed = engine.frame(body_id).unwrap();
+    assert_eq!(f_closed.x, 10.0);
+    assert_eq!(f_closed.y, 47.0);
+    assert_eq!(f_closed.width, 370.0); // 390 - 10 - 10
+    assert_eq!(f_closed.height, 763.0); // 844 - 47 - 34
+
+    // Raise IME keyboard (302pt > 34pt safe_insets.bottom): bottom padding becomes 302pt.
+    rt.set_viewport(Viewport {
+        keyboard_height: 302.0,
+        ..vp
+    });
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let f_open = engine.frame(body_id).unwrap();
+    assert_eq!(f_open.y, 47.0);
+    assert_eq!(f_open.height, 495.0); // 844 - 47 - 302
+
+    // Verify `.ignore_safe_area()` disables safe_insets injection.
+    let mut rt_raw = Runtime::with_viewport(vp);
+    let mut engine_raw = LayoutEngine::new();
+    let mut full_id = NodeId::default();
+    rt_raw.build(|cx| {
+        cx.screen(|cx| {
+            full_id = cx.view(|_| {}).flex_grow(1.0).id();
+        })
+        .ignore_safe_area();
+    });
+    let _ = engine_raw.compute(&mut rt_raw, &mut measurer);
+    let f_full = engine_raw.frame(full_id).unwrap();
+    assert_eq!(
+        f_full,
+        Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 390.0,
+            height: 844.0,
+        }
+    );
+}
+
+#[test]
+fn font_scale_1_5_expands_text_and_buttons_without_overlap_or_clipping() {
+    let base_vp = Viewport {
+        width: 375.0,
+        height: 812.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+
+    let mut rt = Runtime::with_viewport(base_vp);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut heading_id = NodeId::default();
+    let mut body_id = NodeId::default();
+    let mut button_id = NodeId::default();
+
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            heading_id = cx.text("Project Scion Native UI").font_size(24.0).id();
+            body_id = cx
+                .text("Dynamic Type automatically expands native text without clipping or sibling overlap.")
+                .font_size(16.0)
+                .id();
+            button_id = cx.button("Continue").font_size(16.0).id();
+        })
+        .gap(8.0)
+        .padding_all(16.0);
+    });
+
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let h1_1x = engine.frame(heading_id).unwrap();
+    let body_1x = engine.frame(body_id).unwrap();
+    let btn_1x = engine.frame(button_id).unwrap();
+
+    // Increase OS Dynamic Type scale to 1.5x.
+    rt.set_viewport(Viewport {
+        font_scale: 1.5,
+        ..base_vp
+    });
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let h1_15x = engine.frame(heading_id).unwrap();
+    let body_15x = engine.frame(body_id).unwrap();
+    let btn_15x = engine.frame(button_id).unwrap();
+
+    // Heights must expand cleanly at 1.5x (never clipped to 1.0x height).
+    assert!(h1_15x.height >= h1_1x.height * 1.49);
+    assert!(body_15x.height >= body_1x.height * 1.49);
+    assert!(btn_15x.height >= btn_1x.height * 1.49);
+
+    // Zero vertical overlap between consecutive siblings.
+    assert!(body_15x.y >= h1_15x.y + h1_15x.height + 7.5);
+    assert!(btn_15x.y >= body_15x.y + body_15x.height + 7.5);
+
+    // Every leaf stays within horizontal screen bounds.
+    assert!(h1_15x.x + h1_15x.width <= base_vp.width);
+    assert!(body_15x.x + body_15x.width <= base_vp.width);
+    assert!(btn_15x.x + btn_15x.width <= base_vp.width);
+}
+
+#[test]
+fn pixel_snapping_is_exact_at_2x_and_3x_scale_factors() {
+    for scale in [2.0f32, 3.0f32] {
+        let vp = Viewport {
+            width: 100.0,
+            height: 100.0,
+            scale_factor: scale,
+            font_scale: 1.0,
+            dark_mode: false,
+            safe_insets: Insets::ZERO,
+            keyboard_height: 0.0,
+        };
+        let mut rt = Runtime::with_viewport(vp);
+        let mut engine = LayoutEngine::new();
+        let mut measurer = MockTextMeasurer::new();
+
+        let mut cols = Vec::new();
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.hstack(|cx| {
+                    for _ in 0..3 {
+                        let id = cx
+                            .view(|_| {})
+                            .flex_grow(1.0)
+                            .height(Dimension::Px(40.0))
+                            .id();
+                        cols.push(id);
+                    }
+                })
+                .width(Dimension::Percent(100.0));
+            });
+        });
+
+        let ops = engine.compute(&mut rt, &mut measurer);
+        for op in &ops {
+            if let MutationOp::SetFrame {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } = *op
+            {
+                for v in [x, y, width, height] {
+                    let scaled = v * scale;
+                    assert!(
+                        (scaled - scaled.round()).abs() < 1e-4,
+                        "value {v} is not aligned to {scale}x physical pixels"
+                    );
+                }
+            }
+        }
+
+        let f0 = engine.frame(cols[0]).unwrap();
+        let f1 = engine.frame(cols[1]).unwrap();
+        if (scale - 2.0).abs() < f32::EPSILON {
+            // 100 / 3 = 33.3333 -> snapped at 2.0x = 33.5
+            assert_eq!(f0.width, 33.5);
+            assert_eq!(f1.x, 33.5);
+        } else {
+            // 100 / 3 = 33.3333 -> snapped at 3.0x = 100/3 (exact 100 physical pixels!)
+            assert!((f0.width - (100.0 / 3.0)).abs() < 1e-5);
+            assert!((f1.x - (100.0 / 3.0)).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn scroll_view_emits_content_size_and_no_duplicate_frame_ops_with_runtime() {
+    let vp = Viewport {
+        width: 375.0,
+        height: 400.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+    let mut rt = Runtime::with_viewport(vp);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut scroll_id = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            scroll_id = cx
+                .scroll_view(ScrollAxis::Vertical, |cx| {
+                    for _ in 0..5 {
+                        cx.view(|_| {})
+                            .width(Dimension::Percent(100.0))
+                            .height(Dimension::Px(80.0));
+                    }
+                })
+                .gap(10.0)
+                .width(Dimension::Percent(100.0))
+                .height(Dimension::Px(200.0))
+                .id();
+        });
+    });
+
+    // Mount initial views first, then run layout.
+    let _mount_ops = rt.flush_mutations();
+    let layout_ops = engine.compute(&mut rt, &mut measurer);
+
+    // 5 * 80 + 4 * 10 = 440pt tall scrollable content inside a 200pt viewport.
+    assert!(layout_ops.contains(&MutationOp::SetContentSize {
+        id: scroll_id,
+        width: 375.0,
+        height: 440.0,
+    }));
+    assert_eq!(
+        engine.content_size(scroll_id),
+        Some(Size {
+            width: 375.0,
+            height: 440.0,
+        })
+    );
+    assert_eq!(
+        rt.get_node(scroll_id).unwrap().content_size,
+        Some(Size {
+            width: 375.0,
+            height: 440.0,
+        })
+    );
+
+    // Runtime must NOT re-emit duplicate SetFrame/SetContentSize ops on the next flush.
+    assert!(rt.flush_mutations().is_empty());
+    assert!(engine.compute(&mut rt, &mut measurer).is_empty());
+}
+
+#[test]
+fn zstack_overlap_and_deterministic_hit_testing() {
+    let vp = Viewport {
+        width: 300.0,
+        height: 300.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+    let mut rt = Runtime::with_viewport(vp);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut screen_id = NodeId::default();
+    let mut back_id = NodeId::default();
+    let mut front_id = NodeId::default();
+    let mut hidden_id = NodeId::default();
+
+    rt.build(|cx| {
+        screen_id = cx
+            .screen(|cx| {
+                cx.zstack(|cx| {
+                    back_id = cx
+                        .view(|_| {})
+                        .width(Dimension::Px(200.0))
+                        .height(Dimension::Px(200.0))
+                        .id();
+                    front_id = cx
+                        .button("Tap me")
+                        .width(Dimension::Px(100.0))
+                        .height(Dimension::Px(50.0))
+                        .id();
+                    hidden_id = cx
+                        .view(|_| {})
+                        .width(Dimension::Px(200.0))
+                        .height(Dimension::Px(200.0))
+                        .hidden(true)
+                        .id();
+                })
+                .align_items(Align::Start);
+            })
+            .id();
+    });
+
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let back_f = engine.frame(back_id).unwrap();
+    let front_f = engine.frame(front_id).unwrap();
+    assert_eq!(back_f.x, 0.0);
+    assert_eq!(back_f.y, 0.0);
+    assert_eq!(front_f.x, 0.0);
+    assert_eq!(front_f.y, 0.0);
+
+    // Point (50, 25) hits frontmost visible node (`front_id`), skipping `hidden_id`.
+    assert_eq!(engine.hit_test(&rt, 50.0, 25.0), Some(front_id));
+    // Point (150, 150) misses `front_id`, hits `back_id`.
+    assert_eq!(engine.hit_test(&rt, 150.0, 150.0), Some(back_id));
+    // Point (250, 250) misses the ZStack, hits the Screen background.
+    assert_eq!(engine.hit_test(&rt, 250.0, 250.0), Some(screen_id));
+    // Point outside viewport returns None.
+    assert_eq!(engine.hit_test(&rt, 350.0, 10.0), None);
+    assert_ne!(engine.hit_test(&rt, 10.0, 10.0), Some(hidden_id));
+}

@@ -1,0 +1,20 @@
+[package]
+name = "scion-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "scion"
+path = "src/main.rs"
+
+[features]
+default = []
+ship = ["dep:apple-codesign"]
+
+[dependencies]
+scion-core = { workspace = true, features = ["serde"] }
+scion-layout.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+apple-codesign = { workspace = true, optional = true }

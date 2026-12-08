@@ -1,0 +1,361 @@
+//! Pure-Rust UIKit application & `UIScene` bootstrap (`run_ios_app`), `ScionAppDelegate`,
+//! `ScionSceneDelegate`, and `ScionRootViewController`.
+
+use std::cell::RefCell;
+#[cfg(debug_assertions)]
+use std::time::Instant;
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString};
+use objc2_ui_kit::{
+    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor, UIScene,
+    UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
+    UITraitCollection, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+};
+use scion_core::{EventPayload, HandlerId, Runtime};
+use scion_layout::LayoutEngine;
+
+use crate::common::EventQueue;
+use crate::measure::IosTextMeasurer;
+use crate::mounter::IosMounter;
+use crate::observers::{ScionNotificationObserver, read_viewport_from_window};
+
+#[cfg(debug_assertions)]
+fn log_to_ios_console(message: &str) {
+    unsafe extern "C" {
+        fn NSLog(format: &NSString, ...);
+    }
+    let fmt = NSString::from_str("%@");
+    let body = NSString::from_str(message);
+    // SAFETY: `NSLog` accepts valid `NSString` pointers matching `%@`.
+    unsafe {
+        NSLog(&fmt, &*body);
+    }
+}
+
+type AppBuilder = Box<dyn FnOnce(&mut Runtime)>;
+
+struct IosAppState {
+    runtime: Runtime,
+    layout: LayoutEngine,
+    measurer: IosTextMeasurer,
+    mounter: IosMounter,
+    events: EventQueue,
+    window: Retained<UIWindow>,
+    root_vc: Retained<ScionRootViewController>,
+    _observer: Retained<ScionNotificationObserver>,
+    keyboard_height: f32,
+}
+
+impl IosAppState {
+    fn flush_all(&mut self, log_tap_timing: bool) {
+        #[cfg(debug_assertions)]
+        let t_start = Instant::now();
+
+        self.events.flush_into(&mut self.runtime);
+        let mut ops = self.runtime.flush_mutations();
+
+        #[cfg(debug_assertions)]
+        let t_after_dispatch = Instant::now();
+
+        if self.runtime.is_layout_dirty() || !ops.is_empty() {
+            let layout_ops = self.layout.compute(&mut self.runtime, &mut self.measurer);
+            ops.extend(layout_ops);
+        }
+
+        #[cfg(debug_assertions)]
+        let t_after_layout = Instant::now();
+
+        if !ops.is_empty() {
+            self.mounter.apply_ops(&ops, &self.runtime);
+        }
+
+        #[cfg(debug_assertions)]
+        if log_tap_timing {
+            let t_end = Instant::now();
+            let dispatch_us = t_after_dispatch.duration_since(t_start).as_micros();
+            let layout_us = t_after_layout.duration_since(t_after_dispatch).as_micros();
+            let mount_us = t_end.duration_since(t_after_layout).as_micros();
+            let total_us = t_end.duration_since(t_start).as_micros();
+            let msg = format!(
+                "[scion-ios] tap->paint: dispatch={dispatch_us}µs layout={layout_us}µs mount={mount_us}µs total={total_us}µs"
+            );
+            eprintln!("{msg}");
+            log_to_ios_console(&msg);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = log_tap_timing;
+    }
+
+    fn sync_viewport_and_flush(&mut self, mtm: MainThreadMarker) {
+        let Some(root_view) = self.root_vc.view() else {
+            return;
+        };
+        let next = read_viewport_from_window(
+            &self.window,
+            &root_view,
+            self.keyboard_height,
+            mtm,
+        );
+        if next != self.runtime.viewport() {
+            self.runtime.set_viewport(next);
+            self.flush_all(false);
+        }
+    }
+}
+
+thread_local! {
+    static PENDING_BUILDER: RefCell<Option<AppBuilder>> = const { RefCell::new(None) };
+    static SCENE_WINDOW: RefCell<Option<Retained<UIWindow>>> = const { RefCell::new(None) };
+    static APP_STATE: RefCell<Option<IosAppState>> = const { RefCell::new(None) };
+}
+
+/// Queues a native UIKit control event and triggers an immediate synchronous 0-tick
+/// reactive + layout + UIKit flush on the main thread.
+pub(crate) fn enqueue_event_and_flush(handler_id: HandlerId, payload: EventPayload) {
+    APP_STATE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(state) = guard.as_mut() {
+                state.events.push(handler_id, payload);
+                state.flush_all(true);
+            }
+        }
+    });
+}
+
+/// Updates live `Viewport.keyboard_height` from `UIKeyboardWillChangeFrameNotification` and flushes.
+pub(crate) fn handle_keyboard_height_change(keyboard_height: f32) {
+    APP_STATE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(state) = guard.as_mut() {
+                state.keyboard_height = keyboard_height;
+                let mut vp = state.runtime.viewport();
+                vp.keyboard_height = keyboard_height;
+                state.runtime.set_viewport(vp);
+                state.flush_all(false);
+            }
+        }
+    });
+}
+
+/// Updates live `Viewport.font_scale` from `UIContentSizeCategoryDidChangeNotification` and flushes.
+pub(crate) fn handle_content_size_change(font_scale: f32) {
+    APP_STATE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(state) = guard.as_mut() {
+                let mut vp = state.runtime.viewport();
+                vp.font_scale = font_scale;
+                state.runtime.set_viewport(vp);
+                state.flush_all(false);
+            }
+        }
+    });
+}
+
+fn handle_view_controller_viewport_change(mtm: MainThreadMarker) {
+    APP_STATE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(state) = guard.as_mut() {
+                state.sync_viewport_and_flush(mtm);
+            }
+        }
+    });
+}
+
+define_class!(
+    /// Root `UIViewController` hosting Project Scion's native view tree and forwarding
+    /// layout, safe-area inset, and appearance trait changes into [`scion_core::Viewport`].
+    #[unsafe(super(UIViewController))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionRootViewController"]
+    pub struct ScionRootViewController;
+
+    impl ScionRootViewController {
+        #[unsafe(method(viewDidLayoutSubviews))]
+        fn view_did_layout_subviews(&self) {
+            // SAFETY: Calling superclass `viewDidLayoutSubviews` on the main thread.
+            unsafe {
+                let _: () = msg_send![super(self), viewDidLayoutSubviews];
+            }
+            handle_view_controller_viewport_change(MainThreadMarker::from(self));
+        }
+
+        #[unsafe(method(viewSafeAreaInsetsDidChange))]
+        fn view_safe_area_insets_did_change(&self) {
+            // SAFETY: Calling superclass `viewSafeAreaInsetsDidChange` on the main thread.
+            unsafe {
+                let _: () = msg_send![super(self), viewSafeAreaInsetsDidChange];
+            }
+            handle_view_controller_viewport_change(MainThreadMarker::from(self));
+        }
+
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn trait_collection_did_change(&self, previous: Option<&UITraitCollection>) {
+            // SAFETY: Calling superclass `traitCollectionDidChange:` on the main thread.
+            unsafe {
+                let _: () = msg_send![super(self), traitCollectionDidChange: previous];
+            }
+            handle_view_controller_viewport_change(MainThreadMarker::from(self));
+        }
+    }
+);
+
+impl ScionRootViewController {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: `UIViewController::init` is valid with `()` ivars on the main thread.
+        unsafe { msg_send![mtm.alloc::<Self>(), init] }
+    }
+}
+
+define_class!(
+    /// Pure-Rust `UIWindowSceneDelegate` supporting modern iOS `UIScene` lifecycle adoption
+    /// (required on iOS 26/27+ SDKs) with zero Swift or Objective-C source files.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionSceneDelegate"]
+    pub struct ScionSceneDelegate;
+
+    unsafe impl NSObjectProtocol for ScionSceneDelegate {}
+
+    unsafe impl UISceneDelegate for ScionSceneDelegate {
+        #[unsafe(method(scene:willConnectToSession:options:))]
+        fn scene_will_connect_to_session_options(
+            &self,
+            scene: &UIScene,
+            _session: &UISceneSession,
+            _connection_options: &UISceneConnectionOptions,
+        ) {
+            let mtm = MainThreadMarker::from(self);
+            if let Some(window_scene) = scene.downcast_ref::<UIWindowScene>() {
+                let window = bootstrap_window_for_scene(window_scene, mtm);
+                SCENE_WINDOW.with(|cell| {
+                    *cell.borrow_mut() = Some(window);
+                });
+            }
+        }
+    }
+
+    unsafe impl UIWindowSceneDelegate for ScionSceneDelegate {
+        #[unsafe(method_id(window))]
+        fn window(&self) -> Option<Retained<UIWindow>> {
+            SCENE_WINDOW.with(|cell| cell.borrow().clone())
+        }
+
+        #[unsafe(method(setWindow:))]
+        fn set_window(&self, window: Option<&UIWindow>) {
+            SCENE_WINDOW.with(|cell| {
+                *cell.borrow_mut() = window.map(Message::retain);
+            });
+        }
+    }
+);
+
+define_class!(
+    /// Pure-Rust `UIApplicationDelegate` providing the default [`ScionSceneDelegate`]
+    /// configuration for connecting `UIWindowScene` sessions.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionAppDelegate"]
+    pub struct ScionAppDelegate;
+
+    unsafe impl NSObjectProtocol for ScionAppDelegate {}
+
+    unsafe impl UIApplicationDelegate for ScionAppDelegate {
+        #[unsafe(method(application:didFinishLaunchingWithOptions:))]
+        fn application_did_finish_launching_with_options(
+            &self,
+            _application: &UIApplication,
+            _launch_options: Option<&NSDictionary<UIApplicationLaunchOptionsKey, AnyObject>>,
+        ) -> bool {
+            true
+        }
+
+        #[unsafe(method_id(application:configurationForConnectingSceneSession:options:))]
+        fn application_configuration_for_connecting_scene_session_options(
+            &self,
+            _application: &UIApplication,
+            connecting_scene_session: &UISceneSession,
+            _options: &UISceneConnectionOptions,
+        ) -> Retained<UISceneConfiguration> {
+            let mtm = MainThreadMarker::from(self);
+            let name = NSString::from_str("Default Configuration");
+            let role = connecting_scene_session.role();
+            let config = UISceneConfiguration::configurationWithName_sessionRole(
+                Some(&name),
+                &role,
+                mtm,
+            );
+            // SAFETY: `ScionSceneDelegate` implements `UIWindowSceneDelegate`.
+            unsafe {
+                config.setDelegateClass(Some(ScionSceneDelegate::class()));
+            }
+            config
+        }
+    }
+);
+
+fn bootstrap_window_for_scene(
+    window_scene: &UIWindowScene,
+    mtm: MainThreadMarker,
+) -> Retained<UIWindow> {
+    let window = UIWindow::initWithWindowScene(mtm.alloc(), window_scene);
+    let root_vc = ScionRootViewController::new(mtm);
+
+    let root_view: Retained<UIView> = root_vc
+        .view()
+        .unwrap_or_else(|| UIView::initWithFrame(mtm.alloc(), window.bounds()));
+    root_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    window.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    window.setRootViewController(Some(root_vc.as_ref()));
+    window.makeKeyAndVisible();
+
+    let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
+    let mut runtime = Runtime::with_viewport(viewport);
+
+    if let Some(builder) = PENDING_BUILDER.with(|cell| cell.borrow_mut().take()) {
+        builder(&mut runtime);
+    }
+
+    let layout = LayoutEngine::new();
+    let measurer = IosTextMeasurer::new(mtm);
+    let mounter = IosMounter::new(root_view, mtm);
+    let observer = ScionNotificationObserver::register(mtm);
+
+    let mut state = IosAppState {
+        runtime,
+        layout,
+        measurer,
+        mounter,
+        events: EventQueue::new(),
+        window: window.clone(),
+        root_vc,
+        _observer: observer,
+        keyboard_height: 0.0,
+    };
+    state.flush_all(false);
+
+    APP_STATE.with(|cell| {
+        *cell.borrow_mut() = Some(state);
+    });
+
+    window
+}
+
+/// Starts a pure-Rust UIKit application via `UIApplication::main` (`UIApplicationMain`),
+/// bootstrapping the key `UIWindow` through [`ScionSceneDelegate`], [`ScionRootViewController`],
+/// live observers, and the reactive `scion-core` + `scion-layout` render loop.
+///
+/// This function never returns on iOS.
+pub fn run_ios_app(builder: impl FnOnce(&mut Runtime) + 'static) -> ! {
+    let mtm = MainThreadMarker::new().expect("run_ios_app must be called on the iOS main thread");
+    // Ensure both delegate classes are registered with the Objective-C runtime before launch.
+    let _ = ScionSceneDelegate::class();
+    PENDING_BUILDER.with(|cell| {
+        *cell.borrow_mut() = Some(Box::new(builder));
+    });
+
+    let delegate_name = NSString::from_class(ScionAppDelegate::class());
+    UIApplication::main(None, Some(&delegate_name), mtm);
+}
