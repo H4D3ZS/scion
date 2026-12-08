@@ -144,6 +144,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion verify [path]` — Universal Device Matrix audit (`320×568` Mini/Split View, `360×800`, `375×667`, `393×852` + IME `336pt`, `430×932`, `852×393` landscape with `59pt` side cutouts, `673×841` foldable, `834×1194`, `1024×1366` tablets; light/dark; `1.0x`/`1.5x`/`2.0x` font scale; overflow, `44×44pt` touch targets, truncation, sibling overlap) + 42 parity conformance cases
 - `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud]` — pre-flight release gate, pure-Rust `apple-codesign` `.ipa` (auto-injecting `PrivacyInfo.xcprivacy`), zero-Gradle `.apk` & `.aab` with Android 16 KB ELF `PT_LOAD` page-alignment verification
 - `scion sdk <status|verify|pin>` — inspect, pin, and validate `scion.lock` SHA-256 digests for `ios-shell.app` and `ScionActivity.aar`
+- `scion skills install [path] [--target claude|codex|agents|all]` — install the official migration skills (see below) as `SKILL.md` files into `.claude/`, `.codex/`, and/or `.agents/`
 - `scion gc [--max-age-days 7] [--dry-run]` — prune `~/.scion/cache/target` & unavailable simulators
 - `scion mcp` — JSON-RPC 2.0 stdio MCP server exposing:
   - `inspect_tree`: returns every node's `node_id`, `kind`, `tag`, `text`, `hidden`, snapped `frame`, `content_size`
@@ -154,6 +155,12 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
   - `tap_node`: dispatch `EventKind::Tap` by `node_id`, `tag`, or `(x, y)` hit-test
   - `type_text`: dispatch `EventKind::TextChanged` by `node_id` or `tag`
   - `run_verify`: run the full autonomous layout + parity audit and return JSON
+
+## Migration Skills (open `SKILL.md` standard)
+- Two official agent workflows ship inside the `scion` binary and install with `scion skills install [path] [--target claude|codex|agents|all]` (default `all`) into `<target>/skills/<name>/SKILL.md`:
+  - `migrate-from-react-native`: port a React Native / Expo app — native SDK inventory, a strict RN→Scion mapping (`View`/`Text`/`Pressable`/`FlatList` -> Scion nodes & pooled `LazyList`, `useState` -> `Signal<T>`, Zustand/Redux -> `Store<B>` + `Effect`, Expo Router -> `Router<R>`, Expo modules -> `scion-platform` / `scion-plugin.toml`, EAS Update -> `scion-ota`), phased route-by-route porting, and the mandatory `scion verify` + `scion mcp` parity gates.
+  - `migrate-from-flutter`: port a Flutter app — `pubspec.yaml` plugin inventory, a strict Flutter→Scion mapping (`Column`/`Row`/`Stack`/`Expanded` -> `VStack`/`HStack`/`ZStack`/`.flex_grow`, Bloc/Cubit -> `Store<B>` + `store.select(..)`, `ThemeData` -> `ThemeStyle::Unified` + bundled fonts, GoRouter -> `Router<R>`, Shorebird -> `scion-ota`), phased porting, and the same `scion verify` + `scion mcp` gates.
+- `scion new <name> --with-skills` scaffolds a project with both skills pre-installed under `.claude/skills/`.
 "#
     .to_string()
 }
