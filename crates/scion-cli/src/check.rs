@@ -93,7 +93,7 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 diagnostics.push(CheckDiagnostic {
                     severity: Severity::Error,
-                    code: "SCION010".to_string(),
+                    code: "SCION013".to_string(),
                     file: "Cargo.toml".to_string(),
                     message: format!("cargo check failed:\n{}", stderr.trim()),
                 });
@@ -101,7 +101,7 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
             Err(err) => {
                 diagnostics.push(CheckDiagnostic {
                     severity: Severity::Error,
-                    code: "SCION011".to_string(),
+                    code: "SCION014".to_string(),
                     file: "Cargo.toml".to_string(),
                     message: format!("failed to invoke cargo check: {err}"),
                 });
@@ -221,6 +221,16 @@ fn inspect_rust_file(
 
     // Flag secrets stored in plaintext `storage::kv()` instead of the encrypted `SecureStorage`.
     flag_insecure_secret_storage(&content, rel, diagnostics);
+
+    // Anti-slop & Clean Architecture / DDD lints (scoped to user app code; the framework's own
+    // `crates/scion-*`, `examples/`, and `templates/` trees are exempt so `scion check` stays
+    // green on this repo).
+    if !is_framework_tree(rel) {
+        flag_raw_hex_colors(&content, rel, diagnostics); // SCION009
+        flag_domain_floats(&content, rel, diagnostics); // SCION010
+        flag_query_and_lazylist(&content, rel, diagnostics); // SCION011
+        flag_domain_purity(&content, rel, diagnostics); // SCION012
+    }
 
     // Validate explicit `assets/...` string literals resolve on disk.
     for token in content.split('"') {
@@ -409,4 +419,323 @@ fn contains_unsafe_block(src: &str) -> bool {
         }
     }
     false
+}
+
+// ---- Anti-slop & Clean Architecture / DDD lints (SCION009-012) ----
+
+/// Monetary / domain float field names that must be modeled as `i64` minor units, never floats.
+const MONEY_FIELD_NAMES: &[&str] = &[
+    "price", "amount", "total", "subtotal", "tax", "discount", "balance",
+];
+
+/// Framework-owned trees exempt from the user-facing anti-slop / DDD lints.
+fn is_framework_tree(rel: &str) -> bool {
+    rel.starts_with("crates/scion-") || rel.starts_with("examples/") || rel.starts_with("templates/")
+}
+
+/// A UI screen/component module (user app convention): a `screens`/`components` directory segment
+/// or a `crates/ui-*` layer crate.
+fn is_ui_module(rel: &str) -> bool {
+    rel.contains("/screens/")
+        || rel.contains("/components/")
+        || rel.starts_with("crates/ui-")
+        || rel.contains("/ui-screens/")
+        || rel.contains("/ui-components/")
+}
+
+/// A theme/token definition module, where semantic color tokens legitimately hold raw values.
+fn is_theme_module(rel: &str) -> bool {
+    rel.contains("theme") || rel.contains("tokens") || rel.contains("palette")
+}
+
+/// A DDD domain crate (`crates/domain-*` or a `/domain/` layer), which must stay pure.
+fn is_domain_crate(rel: &str) -> bool {
+    rel.starts_with("crates/domain-") || rel.starts_with("crates/domain/") || rel.contains("/domain/")
+}
+
+fn is_hex_digit(b: u8) -> bool {
+    b.is_ascii_hexdigit()
+}
+
+/// SCION009 — flags raw hex color literals (`0xRRGGBB[AA]` or `"#rrggbb[aa]"`) inside UI
+/// screen/component modules, outside theme/token definitions. Colors must come from
+/// `ThemeStyle` semantic tokens.
+fn flag_raw_hex_colors(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiagnostic>) {
+    if !is_ui_module(rel) || is_theme_module(rel) {
+        return;
+    }
+    let bytes = content.as_bytes();
+
+    // `0x` hex color literals (exactly 6 or 8 hex digits — byte masks like 0xFF are not colors).
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'0' && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X') {
+            let mut j = i + 2;
+            while j < bytes.len() && (is_hex_digit(bytes[j]) || bytes[j] == b'_') {
+                j += 1;
+            }
+            let digits: String = content[i + 2..j].chars().filter(|c| *c != '_').collect();
+            if digits.len() == 6 || digits.len() == 8 {
+                diagnostics.push(CheckDiagnostic {
+                    severity: Severity::Error,
+                    code: "SCION009".to_string(),
+                    file: rel.to_string(),
+                    message: format!(
+                        "raw hex color literal `0x{digits}` in a UI module; use a semantic `ThemeStyle` token instead"
+                    ),
+                });
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+
+    // `"#rrggbb"` / `"#rrggbbaa"` string literals.
+    let mut search = 0usize;
+    while let Some(rel_idx) = content[search..].find("\"#") {
+        let start = search + rel_idx + 2;
+        let mut j = start;
+        while j < bytes.len() && is_hex_digit(bytes[j]) {
+            j += 1;
+        }
+        let len = j - start;
+        if (len == 6 || len == 8) && content[j..].starts_with('"') {
+            diagnostics.push(CheckDiagnostic {
+                severity: Severity::Error,
+                code: "SCION009".to_string(),
+                file: rel.to_string(),
+                message: format!(
+                    "raw hex color string `\"#{}\"` in a UI module; use a semantic `ThemeStyle` token instead",
+                    &content[start..j]
+                ),
+            });
+        }
+        search = start;
+    }
+}
+
+/// Returns `true` if `content` uses `f32`/`f64` as a standalone type token.
+fn has_float_type_token(content: &str) -> bool {
+    for needle in ["f32", "f64"] {
+        let mut search = 0usize;
+        while let Some(rel_idx) = content[search..].find(needle) {
+            let idx = search + rel_idx;
+            let before_ok = idx == 0
+                || !matches!(content.as_bytes()[idx - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
+            let after_idx = idx + needle.len();
+            let after_ok = after_idx >= content.len()
+                || !matches!(content.as_bytes()[after_idx], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
+            if before_ok && after_ok {
+                return true;
+            }
+            search = idx + needle.len();
+        }
+    }
+    false
+}
+
+/// SCION010 — flags floating-point money/domain modeling: any `f32`/`f64` in a domain crate, or a
+/// struct field named `price`/`amount`/`total`/… declared as `f32`/`f64` anywhere. Money must be
+/// `i64` minor units with checked arithmetic.
+fn flag_domain_floats(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiagnostic>) {
+    if is_domain_crate(rel) && has_float_type_token(content) {
+        diagnostics.push(CheckDiagnostic {
+            severity: Severity::Error,
+            code: "SCION010".to_string(),
+            file: rel.to_string(),
+            message:
+                "floating-point type in a domain crate; model money as `i64` minor units with checked arithmetic"
+                    .to_string(),
+        });
+    }
+
+    for &name in MONEY_FIELD_NAMES {
+        let mut search = 0usize;
+        while let Some(rel_idx) = content[search..].find(name) {
+            let idx = search + rel_idx;
+            search = idx + name.len();
+            // Require a whole-word field name immediately followed by `: f32|f64`.
+            let before_ok = idx == 0
+                || !matches!(content.as_bytes()[idx - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
+            if !before_ok {
+                continue;
+            }
+            let rest = content[idx + name.len()..].trim_start();
+            let Some(after_colon) = rest.strip_prefix(':') else {
+                continue;
+            };
+            let ty = after_colon.trim_start();
+            if ty.starts_with("f32") || ty.starts_with("f64") {
+                diagnostics.push(CheckDiagnostic {
+                    severity: Severity::Error,
+                    code: "SCION010".to_string(),
+                    file: rel.to_string(),
+                    message: format!(
+                        "monetary field `{name}` typed as float; use `Money` / `i64` minor units with checked arithmetic"
+                    ),
+                });
+            }
+        }
+    }
+}
+
+/// SCION011 — in UI modules, flags a `.lazy_list(` invocation with no explicit `template_id`
+/// (unpooled list), and a `Query<T>` view that fails to handle both `QueryState::Loading` and
+/// `QueryState::Error`.
+fn flag_query_and_lazylist(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiagnostic>) {
+    if !is_ui_module(rel) {
+        return;
+    }
+
+    if content.contains(".lazy_list(")
+        && !content.contains("lazy_list_templated")
+        && !content.contains(".template_id(")
+    {
+        diagnostics.push(CheckDiagnostic {
+            severity: Severity::Error,
+            code: "SCION011".to_string(),
+            file: rel.to_string(),
+            message:
+                "`.lazy_list(...)` without an explicit `.template_id(...)`; pooled lists must declare a template"
+                    .to_string(),
+        });
+    }
+
+    if content.contains("QueryState")
+        && (!content.contains("QueryState::Loading") || !content.contains("QueryState::Error"))
+    {
+        diagnostics.push(CheckDiagnostic {
+            severity: Severity::Error,
+            code: "SCION011".to_string(),
+            file: rel.to_string(),
+            message:
+                "`Query<T>` view must handle all four states (missing `QueryState::Loading` and/or `QueryState::Error`)"
+                    .to_string(),
+        });
+    }
+}
+
+/// Framework crate identifiers a pure domain crate must never depend on.
+const DOMAIN_FORBIDDEN_CRATES: &[&str] = &[
+    "scion_core",
+    "scion_ui",
+    "scion_platform",
+    "scion_ios",
+    "scion_android",
+    "scion_web",
+    "scion_ai",
+];
+
+/// SCION012 — flags a `crates/domain-*` file importing any Scion framework / IO crate, violating
+/// the Clean Architecture inward-only dependency rule.
+fn flag_domain_purity(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiagnostic>) {
+    if !is_domain_crate(rel) {
+        return;
+    }
+    for &krate in DOMAIN_FORBIDDEN_CRATES {
+        if content.contains(krate) {
+            diagnostics.push(CheckDiagnostic {
+                severity: Severity::Error,
+                code: "SCION012".to_string(),
+                file: rel.to_string(),
+                message: format!(
+                    "domain crate depends on `{krate}`; domain layer must be pure (inward-only dependencies)"
+                ),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod lint_tests {
+    use super::*;
+
+    fn codes(diags: &[CheckDiagnostic]) -> Vec<&str> {
+        diags.iter().map(|d| d.code.as_str()).collect()
+    }
+
+    #[test]
+    fn scion009_flags_raw_hex_in_ui_but_not_theme_or_tokens() {
+        let mut d = Vec::new();
+        flag_raw_hex_colors(".background(0xFF3366FF)", "crates/ui-screens/src/catalog.rs", &mut d);
+        assert!(codes(&d).contains(&"SCION009"));
+
+        let mut d2 = Vec::new();
+        flag_raw_hex_colors("let accent = \"#FF3366\";", "apps/shop-mobile/src/screens/cart.rs", &mut d2);
+        assert!(codes(&d2).contains(&"SCION009"));
+
+        // Theme token definitions are exempt.
+        let mut d3 = Vec::new();
+        flag_raw_hex_colors("let accent = 0xFF3366FF;", "crates/ui-theme/src/tokens.rs", &mut d3);
+        assert!(d3.is_empty());
+
+        // 2-digit byte masks are not colors.
+        let mut d4 = Vec::new();
+        flag_raw_hex_colors("let mask = 0xFF;", "crates/ui-screens/src/x.rs", &mut d4);
+        assert!(d4.is_empty());
+
+        // Token-based UI is clean.
+        let mut d5 = Vec::new();
+        flag_raw_hex_colors(".background(theme.accent)", "crates/ui-screens/src/catalog.rs", &mut d5);
+        assert!(d5.is_empty());
+    }
+
+    #[test]
+    fn scion010_flags_domain_floats_and_money_fields() {
+        let mut d = Vec::new();
+        flag_domain_floats("pub struct Money { minor: f64 }", "crates/domain-catalog/src/money.rs", &mut d);
+        assert!(codes(&d).contains(&"SCION010"));
+
+        // money-named float field anywhere (not just domain).
+        let mut d2 = Vec::new();
+        flag_domain_floats("struct Line { price: f32 }", "crates/app-shop/src/cart.rs", &mut d2);
+        assert!(codes(&d2).contains(&"SCION010"));
+
+        // i64 money in a domain crate is clean.
+        let mut d3 = Vec::new();
+        flag_domain_floats("pub struct Money { minor_units: i64 }", "crates/domain-cart/src/lib.rs", &mut d3);
+        assert!(d3.is_empty());
+    }
+
+    #[test]
+    fn scion011_flags_unpooled_lazylist_and_incomplete_query() {
+        let mut d = Vec::new();
+        flag_query_and_lazylist("cx.lazy_list(n, |cx, i| row(cx, i))", "crates/ui-screens/src/feed.rs", &mut d);
+        assert!(codes(&d).contains(&"SCION011"));
+
+        let mut d2 = Vec::new();
+        flag_query_and_lazylist(
+            "match q { QueryState::Loading => a, QueryState::Ready(v) => b }",
+            "crates/ui-screens/src/feed.rs",
+            &mut d2,
+        );
+        assert!(codes(&d2).contains(&"SCION011")); // missing Error arm
+
+        // Pooled list + full 4-state handling is clean.
+        let mut d3 = Vec::new();
+        flag_query_and_lazylist(
+            "cx.lazy_list(n, b).template_id(1); match q { QueryState::Loading=>a, QueryState::Error(_)=>b, QueryState::Ready(v)=>c, QueryState::Idle=>d }",
+            "crates/ui-screens/src/feed.rs",
+            &mut d3,
+        );
+        assert!(d3.is_empty());
+    }
+
+    #[test]
+    fn scion012_flags_framework_imports_in_domain() {
+        let mut d = Vec::new();
+        flag_domain_purity("use scion_core::Signal;", "crates/domain-cart/src/lib.rs", &mut d);
+        assert!(codes(&d).contains(&"SCION012"));
+
+        // pure domain is clean.
+        let mut d2 = Vec::new();
+        flag_domain_purity("use std::collections::HashMap;", "crates/domain-cart/src/lib.rs", &mut d2);
+        assert!(d2.is_empty());
+
+        // app layer may import scion_core (not a domain crate).
+        let mut d3 = Vec::new();
+        flag_domain_purity("use scion_core::Store;", "crates/app-shop/src/lib.rs", &mut d3);
+        assert!(d3.is_empty());
+    }
 }
