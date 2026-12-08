@@ -106,11 +106,10 @@ impl VirtualClock {
     pub fn cancel_timer(&mut self, id: TimerId) -> bool {
         if let Some(pos) = self.timers.iter().position(|t| t.id == id) {
             let removed = self.timers.swap_remove(pos);
-            if let Some(key) = removed.debounce_key {
-                if self.debounce_keys.get(&key) == Some(&id) {
+            if let Some(key) = removed.debounce_key
+                && self.debounce_keys.get(&key) == Some(&id) {
                     self.debounce_keys.remove(&key);
                 }
-            }
             true
         } else {
             false
@@ -149,11 +148,10 @@ impl VirtualClock {
                 self.timers[idx].deadline_ms = due_at.saturating_add(interval);
             } else {
                 let removed = self.timers.swap_remove(idx);
-                if let Some(key) = removed.debounce_key {
-                    if self.debounce_keys.get(&key) == Some(&timer_id) {
+                if let Some(key) = removed.debounce_key
+                    && self.debounce_keys.get(&key) == Some(&timer_id) {
                         self.debounce_keys.remove(&key);
                     }
-                }
             }
         }
 
@@ -181,11 +179,10 @@ impl VirtualClock {
             Some((timer_id, true))
         } else {
             let removed = self.timers.swap_remove(idx);
-            if let Some(key) = removed.debounce_key {
-                if self.debounce_keys.get(&key) == Some(&timer_id) {
+            if let Some(key) = removed.debounce_key
+                && self.debounce_keys.get(&key) == Some(&timer_id) {
                     self.debounce_keys.remove(&key);
                 }
-            }
             Some((timer_id, false))
         }
     }

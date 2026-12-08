@@ -67,8 +67,8 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
             file: "Cargo.toml".to_string(),
             message: "Cargo.toml not found in project root".to_string(),
         });
-    } else if let Ok(toml) = fs::read_to_string(&manifest) {
-        if !toml.contains("scion-ui") && !toml.contains("[workspace]") {
+    } else if let Ok(toml) = fs::read_to_string(&manifest)
+        && !toml.contains("scion-ui") && !toml.contains("[workspace]") {
             diagnostics.push(CheckDiagnostic {
                 severity: Severity::Warning,
                 code: "SCION002".to_string(),
@@ -76,7 +76,6 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
                 message: "Cargo.toml does not reference `scion-ui`".to_string(),
             });
         }
-    }
 
     scan_directory(project_root, project_root, &mut rust_files_scanned, &mut diagnostics);
 
@@ -206,7 +205,8 @@ fn inspect_rust_file(
 
     // Flag raw `unsafe {` blocks in user app crates (quarantined FFI crates live under `crates/scion-{ios,android}`).
     let is_ffi_crate = rel.starts_with("crates/scion-ios/")
-        || rel.starts_with("crates/scion-android/");
+        || rel.starts_with("crates/scion-android/")
+        || rel == "crates/scion-wasm-abi/src/guest.rs";
 
     if !is_ffi_crate && contains_unsafe_block(&content) {
         diagnostics.push(CheckDiagnostic {
@@ -312,8 +312,8 @@ fn contains_unsafe_block(src: &str) -> bool {
     }
 
     // Match keyword `unsafe` followed by whitespace and `{`.
-    let mut chars = stripped.char_indices().peekable();
-    while let Some((idx, ch)) = chars.next() {
+    let chars = stripped.char_indices().peekable();
+    for (idx, ch) in chars {
         if ch == 'u' && stripped[idx..].starts_with("unsafe") {
             let prev_is_ident = idx > 0
                 && stripped.as_bytes()[idx - 1].is_ascii_alphanumeric()

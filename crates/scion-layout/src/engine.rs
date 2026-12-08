@@ -429,8 +429,8 @@ impl LayoutEngine {
             .max(layout.scrollable_overflow_rect.bottom());
 
         for &child_id in children {
-            if let Some(&child_tid) = self.scion_to_taffy.get(&child_id) {
-                if let Ok(child_layout) = self.taffy.layout(child_tid) {
+            if let Some(&child_tid) = self.scion_to_taffy.get(&child_id)
+                && let Ok(child_layout) = self.taffy.layout(child_tid) {
                     let child_right =
                         child_layout.location.x + child_layout.size.width + layout.padding.right;
                     let child_bottom =
@@ -438,7 +438,6 @@ impl LayoutEngine {
                     width = width.max(child_right);
                     height = height.max(child_bottom);
                 }
-            }
         }
 
         Size { width, height }

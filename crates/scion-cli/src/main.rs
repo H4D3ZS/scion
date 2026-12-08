@@ -29,6 +29,20 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
+        "web" | "ota" => {
+            let result = if args[0] == "web" {
+                scion_cli::web::run(&args[1..])
+            } else {
+                scion_cli::ota::run(&args[1..])
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "new" => cmd_new(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),
         "check" => cmd_check(&args[1..]),
@@ -56,6 +70,8 @@ USAGE:
     scion <COMMAND> [OPTIONS]
 
 COMMANDS:
+    web build|dev PACKAGE [DIR]         Package or serve a browser preview
+    ota keygen|build|verify              Sign and validate interpreted updates
     new <name> [--dir <path>]           Scaffold a minimal Safe Rust app + .mcp.json
     doctor [--json]                     Verify iOS/Android toolchains and print fix commands
     check [path] [--static-only] [--json]
@@ -382,6 +398,15 @@ fn cmd_ship(args: &[String]) -> ExitCode {
 
     match run_ship(&opts) {
         Ok(report) => {
+            if report.ok && !opts.dry_run
+                && let Err(err) = std::fs::write(
+                    opts.project_root.join("scion-abi.lock"),
+                    scion_wasm_abi::native_abi_fingerprint(),
+                ) {
+                    eprintln!("{err}");
+                    return ExitCode::FAILURE;
+                }
+
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).unwrap_or_default()

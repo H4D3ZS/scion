@@ -101,27 +101,8 @@ pub struct VerifyReport {
     pub parity: ParityReport,
 }
 
-/// Runs the complete `scion verify` audit against `examples/hello-lippie` (the workspace reference app).
-pub fn run_verify_hello_lippie() -> VerifyReport {
-    run_verify_with_builder("hello-lippie", |rt| {
-        let _ = hello_lippie::build_hello_lippie(rt);
-    })
-}
-
-/// Runs the complete `scion verify` Universal Device Matrix audit against any `scion-core`
-/// application builder:
-/// - Universal Device Matrix (`320×568` Mini/Split View, `360×800` narrow Android, `375×667` SE,
-///   `393×852` Pro + IME `336pt`, `430×932` Pro Max, `852×393` landscape with `59pt` side cutouts,
-///   `673×841` unfolded foldable, `834×1194` & `1024×1366` tablets) across light/dark themes and
-///   accessibility font scales (`1.0x`, `1.5x`, `2.0x`)
-/// - Explicit checks for zero-area leaves, horizontal overflow past `usable_width`, interactive
-///   touch targets smaller than `44×44pt`, Dynamic Type text truncation, interactive overlap,
-///   and non-`ZStack` sibling overlap
-/// - All 42 preserved parity conformance assertions (`flex-cases.json`, `hit-cases.json`, `snap-cases.json`)
-pub fn run_verify_with_builder(
-    app_name: &str,
-    builder: impl Fn(&mut Runtime),
-) -> VerifyReport {
+/// Returns named viewport scenarios shared by native and interpreted verification.
+pub fn device_matrix() -> Vec<(String, Viewport)> {
     struct MatrixEntry {
         label: &'static str,
         width: f32,
@@ -355,10 +336,7 @@ pub fn run_verify_with_builder(
         },
     ];
 
-    let mut scenarios = Vec::with_capacity(matrix.len());
-    let mut violations = Vec::new();
-
-    for entry in matrix {
+    matrix.into_iter().map(|entry| {
         let theme = if entry.dark_mode { "dark" } else { "light" };
         let scenario_name = format!("{}-{theme}-{:.1}x", entry.label, entry.font_scale);
         let vp = Viewport {
@@ -371,6 +349,36 @@ pub fn run_verify_with_builder(
             keyboard_height: entry.keyboard_height,
         };
 
+        (scenario_name, vp)
+    }).collect()
+}
+
+/// Runs the complete `scion verify` audit against `examples/hello-lippie` (the workspace reference app).
+pub fn run_verify_hello_lippie() -> VerifyReport {
+    run_verify_with_builder("hello-lippie", |rt| {
+        let _ = hello_lippie::build_hello_lippie(rt);
+    })
+}
+
+/// Runs the complete `scion verify` Universal Device Matrix audit against any `scion-core`
+/// application builder:
+/// - Universal Device Matrix (`320×568` Mini/Split View, `360×800` narrow Android, `375×667` SE,
+///   `393×852` Pro + IME `336pt`, `430×932` Pro Max, `852×393` landscape with `59pt` side cutouts,
+///   `673×841` unfolded foldable, `834×1194` & `1024×1366` tablets) across light/dark themes and
+///   accessibility font scales (`1.0x`, `1.5x`, `2.0x`)
+/// - Explicit checks for zero-area leaves, horizontal overflow past `usable_width`, interactive
+///   touch targets smaller than `44×44pt`, Dynamic Type text truncation, interactive overlap,
+///   and non-`ZStack` sibling overlap
+/// - All 42 preserved parity conformance assertions (`flex-cases.json`, `hit-cases.json`, `snap-cases.json`)
+pub fn run_verify_with_builder(
+    app_name: &str,
+    builder: impl Fn(&mut Runtime),
+) -> VerifyReport {
+    let matrix = device_matrix();
+    let mut scenarios = Vec::with_capacity(matrix.len());
+    let mut violations = Vec::new();
+
+    for (scenario_name, vp) in matrix {
         let mut rt = Runtime::with_viewport(vp);
         builder(&mut rt);
         let _ = rt.flush_mutations();
@@ -389,13 +397,13 @@ pub fn run_verify_with_builder(
             size_class: vp.size_class(),
             size_tier: vp.size_tier(),
             orientation: vp.orientation(),
-            width: entry.width,
-            height: entry.height,
+            width: vp.width,
+            height: vp.height,
             usable_width: vp.usable_width(),
-            scale_factor: entry.scale_factor,
-            theme: theme.to_string(),
-            font_scale: entry.font_scale,
-            keyboard_height: entry.keyboard_height,
+            scale_factor: vp.scale_factor,
+            theme: if vp.dark_mode { "dark" } else { "light" }.to_string(),
+            font_scale: vp.font_scale,
+            keyboard_height: vp.keyboard_height,
             node_count: rt.node_count(),
             passed: violation_count == 0,
             violation_count,
@@ -546,9 +554,9 @@ fn audit_runtime_tree(
         }
 
         // 4. Dynamic Type text truncation check (using resolved fluid/responsive font size).
-        if matches!(node.kind, WidgetKind::Text | WidgetKind::Button) {
-            if let Some(ref text) = node.text {
-                if !text.is_empty() && frame.width > 0.0 {
+        if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
+            && let Some(ref text) = node.text
+                && !text.is_empty() && frame.width > 0.0 {
                     let scaled_font = node.resolved_font_size(&vp) * vp.font_scale;
                     let snap_eps = 0.5 / vp.scale_factor.max(1.0);
                     let (_, needed_h) = measurer.measure(
@@ -570,8 +578,6 @@ fn audit_runtime_tree(
                         });
                     }
                 }
-            }
-        }
 
         // 5. Pairwise sibling overlap check inside non-ZStack containers.
         if !matches!(node.resolved_layout(&vp).container, ContainerKind::ZStack)

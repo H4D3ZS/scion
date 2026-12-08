@@ -17,3 +17,5 @@ pub mod scaffold;
 pub mod sdk;
 pub mod ship;
 pub mod verify;
+pub mod web;
+pub mod ota;

@@ -114,6 +114,9 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - Fast-forward deterministic time in 0ms wall time via `rt.advance_clock(ms)` or MCP `advance_clock`.
 
 ## CLI & MCP Tools (`scion`)
+- `scion web build|dev PACKAGE [DIR]` packages a Wasm screen as a standalone browser preview.
+- `scion ota keygen` creates the signing and public key files. Keep the private key outside source control. Embed the public key in the native release.
+- `scion ota build PACKAGE VERSION DIR` signs a screen hotfix using SCION_SIGNING_KEY_FILE against the last shipped scion-abi.lock. Use SCION_PUBLIC_KEY_FILE with `scion ota verify DIR`. Ship native capabilities, permissions, and ABI changes through store review. Interpretation and signing alone do not establish store approval.
 - `scion new <name>` — scaffold minimal Safe Rust app + `.mcp.json`
 - `scion doctor [--json]` — verify iOS/Android toolchains + exact fix commands
 - `scion check [path] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics

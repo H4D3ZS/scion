@@ -119,11 +119,10 @@ impl FrameResolver {
     /// Records `child` as a subview of `parent` and returns `child`'s updated parent-relative
     /// frame if `child` already has a screen-space frame.
     pub fn attach(&mut self, parent: NodeId, child: NodeId) -> Option<Frame> {
-        if let Some(old_parent) = self.parent_of.insert(child, parent) {
-            if let Some(list) = self.children_of.get_mut(&old_parent) {
+        if let Some(old_parent) = self.parent_of.insert(child, parent)
+            && let Some(list) = self.children_of.get_mut(&old_parent) {
                 list.retain(|&c| c != child);
             }
-        }
         let list = self.children_of.entry(parent).or_default();
         if !list.contains(&child) {
             list.push(child);
@@ -143,11 +142,10 @@ impl FrameResolver {
 
     /// Removes all tracking state for a destroyed node.
     pub fn remove(&mut self, id: NodeId) {
-        if let Some(parent) = self.parent_of.remove(&id) {
-            if let Some(list) = self.children_of.get_mut(&parent) {
+        if let Some(parent) = self.parent_of.remove(&id)
+            && let Some(list) = self.children_of.get_mut(&parent) {
                 list.retain(|&c| c != id);
             }
-        }
         if let Some(children) = self.children_of.remove(&id) {
             for child in children {
                 self.parent_of.remove(&child);

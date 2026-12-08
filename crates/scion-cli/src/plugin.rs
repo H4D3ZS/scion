@@ -78,7 +78,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in padded.chunks_exact(64) {
+    for chunk in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -455,8 +455,8 @@ pub fn discover_plugins(project_root: &Path) -> Result<Vec<PluginManifest>, Stri
         paths.push(root_manifest);
     }
     let plugins_dir = project_root.join("plugins");
-    if plugins_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&plugins_dir) {
+    if plugins_dir.is_dir()
+        && let Ok(entries) = fs::read_dir(&plugins_dir) {
             let mut sub: Vec<PathBuf> = entries
                 .flatten()
                 .map(|e| e.path().join("scion-plugin.toml"))
@@ -465,7 +465,6 @@ pub fn discover_plugins(project_root: &Path) -> Result<Vec<PluginManifest>, Stri
             sub.sort();
             paths.extend(sub);
         }
-    }
 
     let mut manifests = Vec::with_capacity(paths.len());
     for path in paths {
@@ -569,24 +568,22 @@ pub fn merge_android_manifest(base_manifest: &str, plugins: &[PluginManifest]) -
     }
 
     let mut out = base_manifest.to_string();
-    if !perm_block.is_empty() {
-        if let Some(pos) = out.find("<application") {
+    if !perm_block.is_empty()
+        && let Some(pos) = out.find("<application") {
             let mut next = String::with_capacity(out.len() + perm_block.len());
             next.push_str(&out[..pos]);
             next.push_str(&perm_block);
             next.push_str(&out[pos..]);
             out = next;
         }
-    }
-    if !activity_block.is_empty() {
-        if let Some(pos) = out.rfind("</application>") {
+    if !activity_block.is_empty()
+        && let Some(pos) = out.rfind("</application>") {
             let mut next = String::with_capacity(out.len() + activity_block.len());
             next.push_str(&out[..pos]);
             next.push_str(&activity_block);
             next.push_str(&out[pos..]);
             out = next;
         }
-    }
     out
 }
 

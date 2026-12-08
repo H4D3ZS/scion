@@ -1,0 +1,25 @@
+[package]
+name = "scion-wasm-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Enables `extern "C"` Wasm guest exports (`scion_abi_version`, `scion_alloc`, `scion_free`,
+# `scion_init`, `scion_dispatch_event`, `scion_advance_clock`, `scion_on_viewport`) and
+# sandboxed `scion_host` imports on `wasm32-unknown-unknown`.
+guest-exports = ["dep:serde_json", "scion-core/serde"]
+
+[dependencies]
+scion-core.workspace = true
+scion-layout.workspace = true
+sha2.workspace = true
+serde = { workspace = true, optional = true }
+
+# `serde_json` is only referenced by the `guest-exports` `extern "C"` block, which is
+# itself gated on `target_arch = "wasm32"`. Scoping the dependency to wasm32 keeps it out
+# of host builds (where workspace feature-unification would otherwise enable `guest-exports`
+# and leave `serde_json` compiled-but-unused, tripping `cargo::unused_dependencies`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+serde_json = { workspace = true, optional = true }

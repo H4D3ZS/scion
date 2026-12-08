@@ -413,8 +413,8 @@ impl Runtime {
 
     /// Emits a [`MutationOp::UpdateListItem`] recycling hint for a pooled `LazyList` slot.
     pub fn update_list_item(&mut self, list_id: NodeId, slot_index: usize, item_index: usize) {
-        if let Some(node) = self.nodes.get(list_id) {
-            if node.kind == WidgetKind::LazyList {
+        if let Some(node) = self.nodes.get(list_id)
+            && node.kind == WidgetKind::LazyList {
                 let template_id = node.lazy_template_id.unwrap_or(0);
                 self.pending_structural_ops.push(MutationOp::UpdateListItem {
                     id: list_id,
@@ -423,7 +423,6 @@ impl Runtime {
                     item_index,
                 });
             }
-        }
     }
 
     /// Builds UI nodes inside a scoped [`UiContext`] with this runtime active on the thread.
@@ -700,8 +699,8 @@ impl Runtime {
             kind: node.kind,
         });
 
-        if let Some(parent_id) = node.parent {
-            if let Some(parent_node) = self.nodes.get(parent_id) {
+        if let Some(parent_id) = node.parent
+            && let Some(parent_node) = self.nodes.get(parent_id) {
                 let index = parent_node
                     .children
                     .iter()
@@ -713,7 +712,6 @@ impl Runtime {
                     index,
                 });
             }
-        }
 
         if let Some(ref text) = node.text {
             ops.push(MutationOp::SetText {
@@ -1648,11 +1646,10 @@ impl<'a> NodeBuilder<'a> {
 
     /// Sets [`ContentMode`] (`Cover`, `Contain`, `Fill`) on a [`WidgetKind::Image`] node.
     pub fn content_mode(self, mode: ContentMode) -> Self {
-        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            if let Some((_, ref mut current)) = node.image {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id)
+            && let Some((_, ref mut current)) = node.image {
                 *current = mode;
             }
-        }
         self
     }
 
@@ -1708,11 +1705,10 @@ impl<'a> NodeBuilder<'a> {
         self.runtime
             .event_handlers
             .insert(handler_id, Box::new(callback));
-        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            if let Some(previous) = node.event_handlers.insert(event, handler_id) {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id)
+            && let Some(previous) = node.event_handlers.insert(event, handler_id) {
                 self.runtime.event_handlers.remove(&previous);
             }
-        }
         self
     }
 

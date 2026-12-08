@@ -37,6 +37,8 @@ pub fn register_android_app(builder: impl Fn(&mut Runtime) + Send + Sync + 'stat
 }
 
 struct AndroidAppState {
+    #[cfg(feature = "ota")]
+    guest: Option<scion_ota::OtaSession>,
     runtime: Runtime,
     layout: LayoutEngine,
     packer: AndroidFramePacker,
@@ -96,6 +98,18 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
             return Ok(());
         };
         let mounter_local = env.new_local_ref(state.mounter.as_obj())?;
+        #[cfg(feature = "ota")]
+        if let Some(guest) = state.guest.as_mut() {
+            let mut ops = guest
+                .on_viewport(&state.runtime.viewport())
+                .unwrap_or_default();
+            for event in state.events.drain_all() {
+                if let Ok(diff) = guest.dispatch_event(event.handler_id, event.payload) {
+                    ops.extend(diff);
+                }
+            }
+            return mount_guest_frame(env, &mounter_local, &mut state.packer, &ops);
+        }
         let batch = {
             let mut measurer = AndroidTextMeasurer::new(env, &mounter_local);
             flush_frame_batch(
@@ -148,15 +162,32 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
         );
 
         let mut runtime = Runtime::with_viewport(viewport);
-        if let Some(builder) = APP_BUILDER.get() {
-            builder(&mut runtime);
+        let packer = AndroidFramePacker::new();
+        #[cfg(feature = "ota")]
+        let mut packer = packer;
+        #[cfg(feature = "ota")]
+        let guest = {
+            let measurer = GuestMeasurer(env.get_java_vm()?, env.new_global_ref(&mounter)?);
+            scion_ota::boot_configured(viewport, Box::new(measurer), |ops| {
+                mount_guest_frame(env, &mounter, &mut packer, ops).map_err(|e| e.to_string())
+            })
+        };
+        #[cfg(not(feature = "ota"))]
+        let use_native = true;
+        #[cfg(feature = "ota")]
+        let use_native = guest.is_none();
+        if use_native {
+            if let Some(builder) = APP_BUILDER.get() {
+                builder(&mut runtime);
+            }
         }
-
         APP_STATE.with(|cell| {
             *cell.borrow_mut() = Some(AndroidAppState {
+                #[cfg(feature = "ota")]
+                guest,
                 runtime,
                 layout: LayoutEngine::new(),
-                packer: AndroidFramePacker::new(),
+                packer,
                 events: EventQueue::new(),
                 mounter: mounter_global,
             });
@@ -270,4 +301,37 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFlushFrame<'cal
 ) {
     let outcome = unowned_env.with_env(flush_active_state);
     outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Applies one interpreted frame through the activity's batched JNI mounter.
+/// Keep the packer for the lifetime of the guest view hierarchy.
+pub fn mount_guest_frame<'local>(
+    env: &mut Env<'local>,
+    mounter: &JObject<'local>,
+    packer: &mut AndroidFramePacker,
+    frame: &[scion_core::MutationOp],
+) -> jni::errors::Result<()> {
+    push_batch_to_java(env, mounter, &packer.pack_frame(frame))
+}
+
+#[cfg(feature = "ota")]
+struct GuestMeasurer(jni::JavaVM, Global<JObject<'static>>);
+
+#[cfg(feature = "ota")]
+impl scion_layout::TextMeasurer for GuestMeasurer {
+    fn measure(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        self.0
+            .attach_current_thread(|env| -> jni::errors::Result<_> {
+                let local = env.new_local_ref(self.1.as_obj())?;
+                Ok(AndroidTextMeasurer::new(env, &local)
+                    .measure(text, font_size, weight, max_width))
+            })
+            .unwrap_or((0.0, font_size))
+    }
 }

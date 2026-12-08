@@ -239,7 +239,7 @@ pub const fn rgba_to_android_argb(rgba: u32) -> i32 {
 #[inline]
 pub const fn android_argb_to_rgba(argb: i32) -> u32 {
     let raw = argb as u32;
-    (raw << 8) | (raw >> 24)
+    raw.rotate_left(8)
 }
 
 /// Packs a slice of [`MutationOp`]s verbatim into a [`PackedBatch`] without transforming
@@ -850,11 +850,10 @@ impl FrameResolver {
 
     /// Records `child` under `parent` and returns `child`'s parent-relative frame if already known.
     pub fn attach(&mut self, parent: NodeId, child: NodeId) -> Option<Frame> {
-        if let Some(old_parent) = self.parent_of.insert(child, parent) {
-            if let Some(list) = self.children_of.get_mut(&old_parent) {
+        if let Some(old_parent) = self.parent_of.insert(child, parent)
+            && let Some(list) = self.children_of.get_mut(&old_parent) {
                 list.retain(|&c| c != child);
             }
-        }
         let list = self.children_of.entry(parent).or_default();
         if !list.contains(&child) {
             list.push(child);
@@ -874,11 +873,10 @@ impl FrameResolver {
 
     /// Removes all hierarchy and frame tracking for a destroyed node.
     pub fn remove(&mut self, id: NodeId) {
-        if let Some(parent) = self.parent_of.remove(&id) {
-            if let Some(list) = self.children_of.get_mut(&parent) {
+        if let Some(parent) = self.parent_of.remove(&id)
+            && let Some(list) = self.children_of.get_mut(&parent) {
                 list.retain(|&c| c != id);
             }
-        }
         if let Some(children) = self.children_of.remove(&id) {
             for child in children {
                 self.parent_of.remove(&child);
@@ -1084,6 +1082,9 @@ impl EventQueue {
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
     }
+
+    /// Drains events in dispatch order for an interpreted frame.
+    pub fn drain_all(&mut self) -> impl Iterator<Item=PendingEvent> + '_ { self.events.drain(..) }
 
     /// Dispatches all queued events into `runtime`, returning the count handled.
     pub fn flush_into(&mut self, runtime: &mut Runtime) -> usize {

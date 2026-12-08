@@ -95,9 +95,9 @@ fn list_android_devices() -> Vec<DeviceInfo> {
 
     // 1. Online devices from `adb devices -l`
     let adb = sdk.join("platform-tools").join("adb");
-    if adb.is_file() {
-        if let Ok(out) = Command::new(&adb).args(["devices", "-l"]).output() {
-            if out.status.success() {
+    if adb.is_file()
+        && let Ok(out) = Command::new(&adb).args(["devices", "-l"]).output()
+            && out.status.success() {
                 for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
                     let parts: Vec<&str> = line.split_whitespace().collect();
                     if parts.len() >= 2 && parts[1] == "device" {
@@ -117,14 +117,12 @@ fn list_android_devices() -> Vec<DeviceInfo> {
                     }
                 }
             }
-        }
-    }
 
     // 2. Installed AVDs from `emulator -list-avds` (native binary — zero Java dependency!)
     let emulator = sdk.join("emulator").join("emulator");
-    if emulator.is_file() {
-        if let Ok(out) = Command::new(&emulator).arg("-list-avds").output() {
-            if out.status.success() {
+    if emulator.is_file()
+        && let Ok(out) = Command::new(&emulator).arg("-list-avds").output()
+            && out.status.success() {
                 for avd in String::from_utf8_lossy(&out.stdout)
                     .lines()
                     .map(str::trim)
@@ -139,8 +137,6 @@ fn list_android_devices() -> Vec<DeviceInfo> {
                     });
                 }
             }
-        }
-    }
 
     result
 }

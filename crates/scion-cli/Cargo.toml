@@ -19,3 +19,6 @@ scion-layout.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 apple-codesign.workspace = true
+scion-web.workspace = true
+scion-ota.workspace = true
+scion-wasm-abi.workspace = true

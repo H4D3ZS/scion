@@ -323,12 +323,10 @@ fn visit_rs_mtimes(dir: &Path, newest: &mut SystemTime) {
         }
         if path.is_dir() {
             visit_rs_mtimes(&path, newest);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
-                if modified > *newest {
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
+                && modified > *newest {
                     *newest = modified;
                 }
-            }
-        }
     }
 }

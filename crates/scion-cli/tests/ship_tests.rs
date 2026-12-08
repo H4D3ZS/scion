@@ -424,14 +424,14 @@ aar_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         build_version: "1".to_string(),
         min_ios_version: "15.0".to_string(),
     };
-    let merged_plist = merge_ios_plist(&generate_ios_release_plist(&ios_spec), &[manifest.clone()]);
+    let merged_plist = merge_ios_plist(&generate_ios_release_plist(&ios_spec), std::slice::from_ref(&manifest));
     assert!(merged_plist.contains("<key>NSCameraUsageDescription</key>"));
     assert!(merged_plist.contains("<string>Take profile photos</string>"));
     assert!(merged_plist.contains("<key>NSFaceIDUsageDescription</key>"));
-    let merged_twice = merge_ios_plist(&merged_plist, &[manifest.clone()]);
+    let merged_twice = merge_ios_plist(&merged_plist, std::slice::from_ref(&manifest));
     assert_eq!(merged_plist, merged_twice);
 
-    let ent = merge_ios_entitlements(&[manifest.clone()]).expect("entitlements plist");
+    let ent = merge_ios_entitlements(std::slice::from_ref(&manifest)).expect("entitlements plist");
     assert!(ent.contains("<key>aps-environment</key>"));
     assert!(ent.contains("<string>production</string>"));
 
@@ -445,7 +445,7 @@ aar_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     };
     let merged_xml = merge_android_manifest(
         &generate_android_release_manifest(&android_spec),
-        &[manifest.clone()],
+        std::slice::from_ref(&manifest),
     );
     assert!(merged_xml.contains(r#"<uses-permission android:name="android.permission.CAMERA" />"#));
     assert!(merged_xml.contains(

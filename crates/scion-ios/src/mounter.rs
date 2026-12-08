@@ -118,6 +118,11 @@ pub struct IosMounter {
 }
 
 impl IosMounter {
+    /// Mounts an interpreted frame using its viewport and an isolated runtime with no native hooks.
+    pub fn apply_guest_frame(&mut self, ops: &[MutationOp], viewport: scion_core::Viewport) {
+        self.apply_ops(ops, &Runtime::with_viewport(viewport));
+    }
+
     /// Creates an [`IosMounter`] targeting `root_container` (typically `ScionRootViewController.view`).
     pub fn new(root_container: Retained<UIView>, mtm: MainThreadMarker) -> Self {
         Self {
