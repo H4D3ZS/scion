@@ -1,0 +1,17 @@
+[package]
+name = "scion-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scion-core.workspace = true
+scion-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "0.31", features = ["bundled"], optional = true }
+
+[features]
+default = []
+# Offline SQLite event queue (`OfflineQueue`) used by the telemetry plugins.
+sqlite = ["dep:rusqlite", "scion-platform/sqlite"]

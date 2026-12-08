@@ -2930,6 +2930,7 @@ dependencies = [
  "scion-core",
  "scion-layout",
  "scion-ota",
+ "scion-plugin",
  "scion-wasm-abi",
  "scion-web",
  "serde",
@@ -2993,6 +2994,17 @@ version = "0.1.0"
 dependencies = [
  "rusqlite",
  "scion-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "scion-core",
+ "scion-platform",
  "serde",
  "serde_json",
 ]

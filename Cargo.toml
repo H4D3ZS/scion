@@ -6,6 +6,7 @@ members = [
     "crates/scion-ios",
     "crates/scion-android",
     "crates/scion-platform",
+    "crates/scion-plugin",
     "crates/scion-router",
     "crates/scion-wasm-abi",
     "crates/scion-ota",
@@ -44,6 +45,7 @@ scion-layout = { path = "crates/scion-layout" }
 scion-ios = { path = "crates/scion-ios" }
 scion-android = { path = "crates/scion-android" }
 scion-platform = { path = "crates/scion-platform" }
+scion-plugin = { path = "crates/scion-plugin" }
 scion-router = { path = "crates/scion-router" }
 scion-wasm-abi = { path = "crates/scion-wasm-abi" }
 scion-ota = { path = "crates/scion-ota" }

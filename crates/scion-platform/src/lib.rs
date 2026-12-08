@@ -11,6 +11,7 @@
 pub mod http;
 pub mod storage;
 
+use std::collections::HashMap;
 use std::fmt;
 
 use scion_core::{EffectDispatcher, Viewport};
@@ -95,6 +96,43 @@ pub trait SecureStorage {
 
     /// Removes `key` from secure storage.
     fn delete(&mut self, key: &str) -> Result<(), Self::Error>;
+}
+
+/// Deterministic in-memory host mock for [`SecureStorage`].
+#[derive(Clone, Default)]
+pub struct MockSecureStorage {
+    items: HashMap<String, Vec<u8>>,
+}
+
+impl MockSecureStorage {
+    /// Creates an empty mock keystore.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Seeds `key` with `value`, returning `self` for chaining.
+    pub fn with_item(mut self, key: impl Into<String>, value: impl Into<Vec<u8>>) -> Self {
+        self.items.insert(key.into(), value.into());
+        self
+    }
+}
+
+impl SecureStorage for MockSecureStorage {
+    type Error = PlatformError;
+
+    fn set(&mut self, key: &str, value: &[u8]) -> Result<(), Self::Error> {
+        self.items.insert(key.to_string(), value.to_vec());
+        Ok(())
+    }
+
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Self::Error> {
+        Ok(self.items.get(key).cloned())
+    }
+
+    fn delete(&mut self, key: &str) -> Result<(), Self::Error> {
+        self.items.remove(key);
+        Ok(())
+    }
 }
 
 /// Cross-platform system clipboard interface.

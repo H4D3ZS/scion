@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::cache::prune_target_dir;
 use crate::paths::{android_cc_env, cached_ios_shell_app, find_android_sdk, latest_subdir};
-use crate::plugin::{discover_plugins, merge_ios_plist};
+use crate::plugin::{discover_app_plugins, merge_ios_plist};
 use crate::ship::append_android_16kb_rustflags;
 
 /// Summary returned by [`run_gc`].
@@ -173,7 +173,7 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
                         "<string>com.scion.app</string>",
                         &format!("<string>com.scion.{}</string>", opts.package),
                     );
-                let plugins = discover_plugins(&opts.project_root)?;
+                let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
                 let merged = merge_ios_plist(&patched, &plugins);
                 fs::write(app_bundle.join("Info.plist"), merged)
                     .map_err(|e| format!("failed to write Info.plist: {e}"))?;

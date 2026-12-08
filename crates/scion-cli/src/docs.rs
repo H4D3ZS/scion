@@ -19,6 +19,7 @@ pub const TOPICS: &[&str] = &[
     "ui-craft",
     "ddd",
     "ship",
+    "plugins",
 ];
 
 /// Generates the root `llms.txt` index: the architecture invariants, the build/verify commands,
@@ -62,6 +63,7 @@ fn topic_one_liner(topic: &str) -> &'static str {
         "ui-craft" => "anti-slop native screens: tokens, spacing, 4-state screens, 120-200 FPS motion (SCION009/011)",
         "ddd" => "Clean Architecture / DDD: pure domain, i64 money, newtypes, closed enums (SCION010/012)",
         "ship" => "pre-release audit: check/verify/identity, Redacted+SecureStorage, OTA, privacy, alignment",
+        "plugins" => "150-plugin catalog: `scion plugin search/info/add`, Tier A/B/C rules",
         _ => "",
     }
 }
@@ -81,6 +83,7 @@ pub fn generate_topic_reference(topic: &str) -> Option<String> {
         "ui-craft" => UI_CRAFT_TOPIC,
         "ddd" => DDD_TOPIC,
         "ship" => SHIP_TOPIC,
+        "plugins" => return Some(format!("{PLUGINS_TOPIC}{}", plugin_index())),
         _ => return None,
     };
     Some(body.to_string())
@@ -363,6 +366,61 @@ scion ship --platform ios --dry-run   # inspect generated Info.plist + signing
 Read the `scion-ship-audit` skill and work its checklist top to bottom before a release.
 "#;
 
+const PLUGINS_TOPIC: &str = r#"# Project Scion — Topic: plugins
+
+## API
+- `scion plugin search [query] [--category <cat>] [--tier a|b|c] [--json]` searches slugs, names, categories and keywords.
+- `scion plugin info <slug>` prints the Info.plist keys, entitlements, Android permissions, `SecureStorage` secrets and a Rust quickstart.
+- `scion plugin add <slug>... [--dir <app>] [--force]` installs plugins. It uses a crate in `plugins/` if there is one, else generates `.scion/plugins/scion-plugin-<slug>`; then it adds the path dependency to `Cargo.toml`, registers `[plugins.<slug>]` in `scion.toml` and lists the slug under `[ota.allowed_plugins]`.
+- Tier A (pure Rust over `scion_platform::http::Api`, 0 KB): `<Name>Client::from_secure_storage(http, &keychain)?`, one method per operation, `.with_base_url(..)` for per-tenant services. Telemetry plugins add `<op>_or_queue(&queue, ..)` and `flush(&queue, n)` over an offline SQLite queue, which needs `SCION_APP_DATA_DIR` set to writable app storage on a device.
+- Tier B (operating-system framework, 0 KB) and Tier C (third-party native artifact): `<Name>Plugin::linked()?`, one method per operation over `PluginClient::call` / `PluginClient::stream`, plus `configure(&Credentials)` when the plugin has secrets.
+- Every plugin returns `PluginError` and ships a deterministic `MockPlugin::new().with_response(..).build()`.
+
+## Rules (scion check / ship)
+- Run every plugin method on a background task (`Effect::task`): they block.
+- Secrets live in `SecureStorage` under the names `scion plugin info` lists, and in `Redacted<String>` in memory. Never ship a service's secret key; Tier A plugins use publishable keys or your backend's tokens.
+- Tier B and C return `PluginError::NotLinked` until the platform host registers an adapter with `scion_plugin::link(slug, client)`. Tier B crates include Swift and Kotlin stubs under `adapters/` as `.tmpl` files, because SCION005 bans native sources in app repos.
+- Tier C SDKs are pinned in the plugin's `scion-plugin.toml` by https URL and SHA-256.
+- `scion.toml` wins: edit `[plugins.<slug>.ios.info_plist]`, `.ios.entitlements` or `.android` there to reword a usage description or drop a permission. Replace every `REPLACE_WITH_*` and `example.com` value before shipping.
+
+## Parity
+- React Native: `npx expo install` + config plugins -> `scion plugin add`; `expo-*` modules -> Tier B; vendor SDK wrappers -> Tier C.
+- Flutter: `flutter pub add` + manual Info.plist / AndroidManifest edits -> `scion plugin add`; MethodChannel / EventChannel -> `PluginClient::call` / `stream`.
+
+## Migration
+```sh
+scion plugin search "face id"
+scion plugin add paymongo biometrics mapbox
+```
+```rust
+let (client, http) = scion_plugin_paymongo::MockPlugin::new()
+    .with_response("/payment_methods", 200, &json!({ "data": { "id": "pm_1" } }))
+    .build();
+client.create_payment_method(&json!({ "data": {} }))?;
+assert_eq!(http.recorded_requests().len(), 1);
+```
+"#;
+
+/// Renders the catalog as one line per category, with each slug's tier.
+fn plugin_index() -> String {
+    let Ok(catalog) = scion_plugin::PluginCatalog::builtin() else {
+        return String::new();
+    };
+    let mut out = format!(
+        "\n## Index ({} plugins, tier in parentheses)\n",
+        catalog.entries().len()
+    );
+    for category in scion_plugin::Category::ALL {
+        let slugs: Vec<String> = catalog
+            .by_category(category)
+            .iter()
+            .map(|entry| format!("{}({})", entry.slug, entry.tier))
+            .collect();
+        out.push_str(&format!("- {category}: {}\n", slugs.join(" ")));
+    }
+    out
+}
+
 /// Generates Project Scion's machine-readable `llms.txt` reference covering every
 /// `scion-ui` widget, `NodeBuilder` layout/style prop, `Copy` `Signal<T>` API,
 /// `VirtualClock` rule, and `scion mcp` JSON-RPC tool.
@@ -445,7 +503,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 
 ## Tier-A `scion-platform` Native APIs & Zero-Gradle Plugins (`scion-plugin.toml`)
 - `scion-platform` traits + deterministic host mocks (`Mock*`): `SecureStorage`, `Clipboard`, `Haptics`, `WebAuth` (`ASWebAuthenticationSession` / Chrome Custom Tabs), `Location` (`CoreLocation` / `LocationManager`), `CameraCapture` (`AVFoundation` / `Camera2`), `Biometrics` (`LocalAuthentication` / `BiometricPrompt`), `PushToken` (APNs/FCM -> `EffectDispatcher`), `DeepLinks` (Universal/App Links -> `EffectDispatcher`).
-- Declarative `scion-plugin.toml` manifests (in project root or `plugins/*/scion-plugin.toml`) declare `[ios.info_plist]`, `[ios.entitlements]`, `xcframework_url`+`xcframework_sha256`, and `[android]` `permissions`, `activities`, `aar_url`+`aar_sha256`, cached in `~/.scion/cache/plugins/` and merged into `Info.plist` / `AndroidManifest.xml` in pure Rust during `scion dev` and `scion ship`.
+- Declarative `scion-plugin.toml` manifests (in project root, `plugins/*/scion-plugin.toml` or `.scion/plugins/*/scion-plugin.toml`) declare `[ios.info_plist]`, `[ios.entitlements]`, `xcframework_url`+`xcframework_sha256`, and `[android]` `permissions`, `activities`, `aar_url`+`aar_sha256`, cached in `~/.scion/cache/plugins/` and merged into `Info.plist` / `AndroidManifest.xml` in pure Rust during `scion dev` and `scion ship`.
 
 ## Responsive Design System (`Viewport`, `FluidValue`, `ThemeStyle`)
 - `Orientation::Portrait` (`height >= width`) | `Orientation::Landscape` (`width > height`)
@@ -502,7 +560,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 
 ## OS-Native HTTP (`scion_platform::http`) & Device Capabilities
 - `http::Api` trait (`fn send(&self, HttpRequest) -> Result<HttpResponse, PlatformError>`) is backed by `NSURLSession` (iOS) and `HttpURLConnection` (Android) — zero `rustls`/TLS binary bloat; the OS provides transport + trust evaluation. `send` is blocking: native adapters run it inside an `Effect::task` so decoded responses flow back into `Store<B>` via the `MainThreadWaker`. `MockHttp::new().with_response(url, status, body)/.with_failure(url, err)` scripts deterministic responses and records requests for host tests / `scion verify`.
-- `HttpRequest::get(url)/.post(url, body)/.header(k, v)` builders; `HttpMethod::{Get,Post,Put,Patch,Delete}`; `HttpResponse { status, headers, body }.is_success()`.
+- `HttpRequest::get(url)/.post(url, body)/.header(k, v)` builders; `HttpMethod::{Get,Post,Put,Patch,Delete,Head}`; `HttpResponse { status, headers, body }.is_success()`.
 - Tier-A device capabilities (traits + deterministic `Mock*`): `QrScanner::scan()` (iOS `AVCaptureMetadataOutput` / Android ML Kit), `PhotoPicker::pick_image()` (iOS `PHPickerViewController` / Android Photo Picker), `ShareSheet::share(text, url)` (iOS `UIActivityViewController` / Android `ACTION_SEND`).
 
 ## Scion Go — Live Device Preview (`scion go`)
@@ -556,7 +614,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion new <name>` — scaffold minimal Safe Rust app + `.mcp.json`
 - `scion doctor [--json]` — verify iOS/Android toolchains + exact fix commands
 - `scion check [path] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics. Rules: SCION001-008 (safe-Rust/no-Gradle-Xcode/assets/secrets) plus anti-slop & DDD lints SCION009 (no raw hex colors in UI modules), SCION010 (no float money / domain floats — use `i64` minor units), SCION011 (4-state `Query<T>` + pooled `LazyList` with `template_id`), SCION012 (pure `domain-*` crates: no `scion_*`/IO imports)
-- `scion docs --llms [--index | --topic <layout|state|navigation|data|ai|security|ota|shipping>]` — emit this reference, the root topic index, or one topic-scoped `API`/`Rules`/`Parity`/`Migration` guide
+- `scion docs --llms [--index | --topic <layout|state|navigation|data|ai|security|ota|shipping|ui-craft|ddd|ship|plugins>]` — emit this reference, the root topic index, or one topic-scoped `API`/`Rules`/`Parity`/`Migration` guide
 - `scion identity [--tolerance 0.5] [--width 360.0] [--json]` — audit cross-platform frame identity (single geometry authority) and `44×44` touch targets at a normalized width
 - `scion dev ... [--screen <route>]` / `scion verify [--screen <route>]` — deep-launch directly into a single screen, bypassing login/onboarding
 - `scion mcp` — stdio JSON-RPC agent server exposing `inspect_tree`, `get_signals`, `get_stores`, `get_viewport`, `set_viewport`, `advance_clock`, `tap_node`, `type_text`, `focus_node`, `submit_input`, `long_press_node`, `swipe_node(direction)`, `trigger_refresh`, and `run_verify` for driving multi-field forms, overlays, and pull-to-refresh flows deterministically
@@ -565,6 +623,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion verify [path]` — Universal Device Matrix audit (`320×568` Mini/Split View, `360×800`, `375×667`, `393×852` + IME `336pt`, `430×932`, `852×393` landscape with `59pt` side cutouts, `673×841` foldable, `834×1194`, `1024×1366` tablets; light/dark; `1.0x`/`1.5x`/`2.0x` font scale; overflow, `44×44pt` touch targets, truncation, sibling overlap) + 42 parity conformance cases
 - `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud]` — pre-flight release gate, pure-Rust `apple-codesign` `.ipa` (auto-injecting `PrivacyInfo.xcprivacy`), zero-Gradle `.apk` & `.aab` with Android 16 KB ELF `PT_LOAD` page-alignment verification
 - `scion sdk <status|verify|pin>` — inspect, pin, and validate `scion.lock` SHA-256 digests for `ios-shell.app` and `ScionActivity.aar`
+- `scion plugin <search|info|add>` — search and install the 150-plugin catalog (see `scion docs --llms --topic plugins`)
 - `scion skills install [path] [--target claude|codex|agents|all]` — install the official migration skills (see below) as `SKILL.md` files into `.claude/`, `.codex/`, and/or `.agents/`
 - `scion cache status [--json]` — disk usage of `~/.scion/cache/{target,wasm-target,plugins}`, `~/.scion/sdk`, and stale local `target/` folders
 - `scion cache prune [--days 7] [--max-gb 8] [--all] [--dry-run] [--json]` — LRU-evict build artifacts, always keeping the most recent build (unless `--all`) and skipping directories a build is using

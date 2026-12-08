@@ -34,13 +34,14 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
-        "web" | "ota" | "ai" | "go" | "cache" | "clean" => {
+        "web" | "ota" | "ai" | "go" | "cache" | "clean" | "plugin" => {
             let result = match args[0].as_str() {
                 "web" => scion_cli::web::run(&args[1..]),
                 "ota" => scion_cli::ota::run(&args[1..]),
                 "ai" => scion_cli::ai::run(&args[1..]),
                 "cache" => scion_cli::cache::run(&args[1..]),
                 "clean" => scion_cli::cache::run_clean(&args[1..]),
+                "plugin" => scion_cli::plugin::run(&args[1..]).map_err(Into::into),
                 _ => scion_cli::go::run(&args[1..]),
             };
             match result {
@@ -92,7 +93,8 @@ COMMANDS:
                                         Run fast static guardrail diagnostics and cargo check
     docs --llms [--index | --topic <name>]
                                         Emit llms.txt reference, root index, or a topic-scoped
-                                        (layout|state|navigation|data|ai|security|ota|shipping) guide
+                                        (layout|state|navigation|data|ai|security|ota|shipping|plugins)
+                                        guide
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
     dev --platform <ios|android> [--package <name>] [--screen <route>] [--once]
                                         Incremental build/package loop using the shared cache
@@ -107,6 +109,11 @@ COMMANDS:
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
     sdk <status|verify|pin> [--dir <path>] [--json]
                                         Inspect, pin, and verify scion.lock runner SHA-256 checksums
+    plugin search [query] [--category <cat>] [--tier a|b|c] [--json]
+                                        Search the 150-plugin catalog
+    plugin info <slug>                  Show a plugin's permissions, secrets and Rust quickstart
+    plugin add <slug>... [--dir <app>] [--force]
+                                        Install plugins into Cargo.toml and scion.toml
     skills list | install [path] [--target claude|codex|agents|all] [--skill <name>|all]
                                         List or install the 6 bundled skills + references + AGENTS.md
     cache status [--json]               Show disk usage of the shared caches and local target/ dirs
