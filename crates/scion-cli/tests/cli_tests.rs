@@ -1,0 +1,248 @@
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use scion_cli::check::run_check;
+use scion_cli::dev::run_gc;
+use scion_cli::docs::generate_llms_txt;
+use scion_cli::mcp::McpServer;
+use scion_cli::scaffold::scaffold_project;
+use scion_cli::verify::run_verify_hello_lippie;
+use serde_json::{Value, json};
+
+fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("scion_cli_{prefix}_{nanos}"));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check() {
+    let tmp = unique_temp_dir("new");
+    let res = scaffold_project(&tmp, "demo-app").expect("scaffold project");
+    assert_eq!(res.files.len(), 4);
+    assert!(res.root.join("Cargo.toml").is_file());
+    assert!(res.root.join("src/lib.rs").is_file());
+    assert!(res.root.join("src/main.rs").is_file());
+    assert!(res.root.join(".mcp.json").is_file());
+
+    // `.mcp.json` must be valid JSON wired to `scion mcp`.
+    let mcp_raw = fs::read_to_string(res.root.join(".mcp.json")).unwrap();
+    let mcp_json: Value = serde_json::from_str(&mcp_raw).expect("valid .mcp.json");
+    assert_eq!(mcp_json["mcpServers"]["scion"]["command"], "scion");
+    assert_eq!(mcp_json["mcpServers"]["scion"]["args"][0], "mcp");
+
+    // Static check passes cleanly on freshly scaffolded repo.
+    let clean = run_check(&res.root, false);
+    assert!(clean.passed, "expected clean check: {:?}", clean.diagnostics);
+    assert_eq!(clean.rust_files_scanned, 2);
+
+    // Adding a forbidden .swift file or unsafe block triggers static guardrail errors!
+    fs::write(res.root.join("Bad.swift"), "import SwiftUI").unwrap();
+    fs::write(
+        res.root.join("src/bad_unsafe.rs"),
+        "pub fn bad() { unsafe {} }\n",
+    )
+    .unwrap();
+    let dirty = run_check(&res.root, false);
+    assert!(!dirty.passed);
+    assert!(dirty.diagnostics.iter().any(|d| d.code == "SCION005"));
+    assert!(dirty.diagnostics.iter().any(|d| d.code == "SCION006"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
+    let docs = generate_llms_txt();
+    for required in [
+        "scion_ui::prelude",
+        "AutoGrid",
+        "ScrollView",
+        "TextInput",
+        "LazyList",
+        "MetalSurface",
+        "Signal<T>",
+        "VirtualClock",
+        "advance_clock",
+        "inspect_tree",
+        "tap_node",
+        "type_text",
+        "run_verify",
+        "with_native_view",
+    ] {
+        assert!(
+            docs.contains(required),
+            "llms.txt missing required section/token '{required}'"
+        );
+    }
+}
+
+#[test]
+fn scion_verify_passes_all_12_viewport_scenarios_and_42_parity_cases() {
+    let report = run_verify_hello_lippie();
+    assert!(
+        report.passed,
+        "verify failed with violations: {:?}, parity failures: {:?}",
+        report.violations, report.parity.failures
+    );
+    assert_eq!(report.total_scenarios, 12);
+    assert_eq!(report.total_violations, 0);
+    assert_eq!(report.parity.flex_passed, 18);
+    assert_eq!(report.parity.hit_passed, 12);
+    assert_eq!(report.parity.snap_passed, 12);
+}
+
+#[test]
+fn scion_mcp_json_rpc_drives_inspect_tap_type_viewport_clock_and_verify() {
+    let mut server = McpServer::new_hello_lippie();
+
+    // 1. initialize
+    let init = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }))
+        .expect("init response");
+    assert_eq!(init["result"]["serverInfo"]["name"], "scion-mcp");
+
+    // 2. tools/list
+    let tools = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .expect("tools/list response");
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for expected in [
+        "inspect_tree",
+        "get_signals",
+        "get_viewport",
+        "set_viewport",
+        "advance_clock",
+        "tap_node",
+        "type_text",
+        "run_verify",
+    ] {
+        assert!(tool_names.contains(&expected), "missing MCP tool {expected}");
+    }
+
+    // 3. inspect_tree -> locate increment_button node_id and initial counter text
+    let inspect = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "inspect_tree", "arguments": {} }
+        }))
+        .expect("inspect_tree response");
+    let nodes = inspect["result"]["structuredContent"]["nodes"]
+        .as_array()
+        .unwrap();
+    let inc_id = nodes
+        .iter()
+        .find(|n| n["tag"] == "increment_button")
+        .and_then(|n| n["node_id"].as_u64())
+        .expect("increment_button node_id");
+    let counter_before = nodes
+        .iter()
+        .find(|n| n["tag"] == "counter_label")
+        .and_then(|n| n["text"].as_str())
+        .expect("counter_label text");
+    assert_eq!(counter_before, "Welcome, Lippie! Taps: 0");
+
+    // 4. tap_node on increment_button -> live counter updates to Taps: 1
+    let tap = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "tap_node",
+                "arguments": { "node_id": inc_id }
+            }
+        }))
+        .expect("tap_node response");
+    assert_eq!(tap["result"]["structuredContent"]["dispatched"], true);
+    let after_nodes = tap["result"]["structuredContent"]["tree"]["nodes"]
+        .as_array()
+        .unwrap();
+    let counter_after = after_nodes
+        .iter()
+        .find(|n| n["tag"] == "counter_label")
+        .and_then(|n| n["text"].as_str())
+        .unwrap();
+    assert_eq!(counter_after, "Welcome, Lippie! Taps: 1");
+
+    // 5. type_text on name_input -> updates greeting live
+    let typed = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "type_text",
+                "arguments": { "tag": "name_input", "text": "Scion" }
+            }
+        }))
+        .expect("type_text response");
+    let typed_nodes = typed["result"]["structuredContent"]["tree"]["nodes"]
+        .as_array()
+        .unwrap();
+    let greeting = typed_nodes
+        .iter()
+        .find(|n| n["tag"] == "counter_label")
+        .and_then(|n| n["text"].as_str())
+        .unwrap();
+    assert_eq!(greeting, "Welcome, Scion! Taps: 1");
+
+    // 6. advance_clock(250) -> deterministic virtual time advances in 0ms
+    let clock = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": { "name": "advance_clock", "arguments": { "ms": 250 } }
+        }))
+        .expect("advance_clock response");
+    assert_eq!(clock["result"]["structuredContent"]["now_ms"], 250);
+
+    // 7. set_viewport to 834x1194 dark mode -> recomputes AutoGrid to multi-column
+    let resized = server
+        .handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "set_viewport",
+                "arguments": { "width": 834.0, "height": 1194.0, "dark_mode": true }
+            }
+        }))
+        .expect("set_viewport response");
+    assert_eq!(
+        resized["result"]["structuredContent"]["viewport"]["dark_mode"],
+        true
+    );
+}
+
+#[test]
+fn scion_gc_dry_run_reports_cleanly() {
+    let tmp = unique_temp_dir("gc");
+    fs::write(tmp.join("fresh.bin"), vec![0u8; 128]).unwrap();
+    let report = run_gc(&tmp, 7, true);
+    assert!(report.dry_run);
+    assert_eq!(report.removed_entries, 0);
+    let _ = fs::remove_dir_all(&tmp);
+}

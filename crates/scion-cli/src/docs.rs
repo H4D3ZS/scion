@@ -1,0 +1,101 @@
+//! `scion docs --llms` — Compact, machine-readable `llms.txt` API & widget reference
+//! for AI coding agents (Codex, Claude Code, ACP clients).
+
+/// Generates Project Scion's machine-readable `llms.txt` reference covering every
+/// `scion-ui` widget, `NodeBuilder` layout/style prop, `Copy` `Signal<T>` API,
+/// `VirtualClock` rule, and `scion mcp` JSON-RPC tool.
+pub fn generate_llms_txt() -> String {
+    r#"# Project Scion — Machine-Readable API Reference (llms.txt)
+
+## Architecture Invariants (Non-Negotiable)
+- 100% standard Safe Rust user code (`use scion_ui::prelude::*;`). Full Rust syntax (`format!`, closures, iterators, traits, arbitrary Cargo crates).
+- ZERO Swift/Kotlin transpilation, ZERO `.swift`/`.kt`/`.xcodeproj`/`build.gradle` files in user repos, ZERO proc-macros (`syn`/`quote`) in user code, ZERO nested generic widget types.
+- Flat `SlotMap<NodeId, UiNode>` arena in `scion-core`; concrete `NodeBuilder<'_>` returned by every builder method.
+- Single geometry authority: `scion-layout` (`taffy 0.16.1`) with physical DPI pixel snapping (`(v * scale_factor).round() / scale_factor`).
+- Direct runtime OS views: UIKit (`objc2-ui-kit`) on iOS; single-call 3-buffer packed-array JNI (`FrameLayout`/`TextView`/`Button`/`EditText`/`ScrollView`/`SurfaceView`) on Android.
+
+## Entry Points
+```rust
+use scion_ui::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    let count = rt.create_signal(0i32);
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.reactive_text(move || format!("Count: {}", count.get()));
+            cx.button("Increment").on_tap(move || count.update(|n| *n += 1));
+        });
+    });
+}
+
+scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on iOS/desktop)
+// In src/main.rs: fn main() { scion_ui::run_app(build_app); }
+```
+
+## Widgets (`UiContext<'_>` -> `NodeBuilder<'_>`)
+| Method | `WidgetKind` | Native iOS View | Native Android View |
+| --- | --- | --- | --- |
+| `cx.screen(\|cx\| ...)` | `Screen` | `UIView` | `FrameLayout` |
+| `cx.vstack(\|cx\| ...)` | `View` (`VStack`) | `UIView` | `FrameLayout` |
+| `cx.hstack(\|cx\| ...)` | `View` (`HStack`) | `UIView` | `FrameLayout` |
+| `cx.zstack(\|cx\| ...)` | `View` (`ZStack`) | `UIView` | `FrameLayout` |
+| `cx.auto_grid(min_item_width, \|cx\| ...)` | `View` (`AutoGrid`) | `UIView` | `FrameLayout` |
+| `cx.view(\|cx\| ...)` | `View` (`Box`) | `UIView` | `FrameLayout` |
+| `cx.scroll_view(axis, \|cx\| ...)` | `ScrollView` | `UIScrollView` | `ScrollView` |
+| `cx.text(str)` | `Text` | `UILabel` | `TextView` |
+| `cx.reactive_text(\|\| String)` | `Text` | `UILabel` | `TextView` |
+| `cx.button(label)` | `Button` | `UIButton` | `Button` |
+| `cx.text_input(Signal<String>)` | `TextInput` | `UITextField` | `EditText` |
+| `cx.lazy_list(count, \|cx, i\| NodeId)` | `LazyList` | `UIScrollView` | `ScrollView` |
+| `cx.metal_surface()` | `MetalSurface` | `ScionMetalView` (`CAMetalLayer`) | `SurfaceView` |
+
+## `NodeBuilder<'_>` Modifiers (Layout, Style, Events, Escape Hatch)
+- Identity: `.id() -> NodeId`, `.tag(&str)`
+- Layout: `.padding(Insets)`, `.padding_all(f32)`, `.gap(f32)`, `.width(Dimension)`, `.height(Dimension)`, `.min_width(Dimension)`, `.min_height(Dimension)`, `.max_width(Dimension)`, `.max_height(Dimension)`, `.flex_grow(f32)`, `.flex_shrink(f32)`, `.flex_wrap(bool)`, `.align_items(Align)`, `.align_self(Align)`, `.justify_content(Justify)`, `.layout(LayoutStyle)`
+- Screen Insets: `.ignore_safe_area()`, `.avoid_keyboard(KeyboardBehavior::PadBottom | KeyboardBehavior::None)`
+- Typography: `.font_size(f32)`, `.font_weight(u16)`, `.text_color(u32 /* 0xRRGGBBAA */)`, `.placeholder(&str)`
+- Surface: `.background(u32 /* 0xRRGGBBAA */)`, `.corner_radius(f32)`, `.border(f32, u32)`, `.hidden(bool)`, `.opacity(f32)`
+- Events: `.on_tap(\|\| ...)`, `.on_text_changed(\|String\| ...)`, `.on_event(EventKind, \|EventPayload\| ...)`
+- Reactivity: `.reactive(\|patch: &mut NodePatch<'_>\| ...)`
+- Raw OS View Escape Hatch: `.with_native_view(\|view: &mut dyn Any\| ...)` (`Retained<UIView>` on iOS)
+
+## Copy Reactive Signals (`Signal<T>`)
+- `Signal<T>` is `Copy` even when `T: !Copy` (e.g., `Signal<String>`).
+- Allocate: `let s = rt.create_signal(initial);` or `cx.create_signal(initial)`
+- Read (tracks active reactive `NodeId`): `s.get()`, `s.with(\|v\| ...)`
+- Read untracked: `s.get_untracked()`, `s.with_untracked(\|v\| ...)`
+- Write (marks ONLY subscribed `NodeId`s dirty): `s.set(val)`, `s.set_if_changed(val)`, `s.update(\|v\| ...)`
+
+## Responsive `Viewport` & `Dimension` / `Align` / `Justify`
+- `SizeClass::Compact` (`< 600pt`), `SizeClass::Medium` (`600..840pt`), `SizeClass::Expanded` (`>= 840pt`)
+- `Viewport { width, height, scale_factor, font_scale, dark_mode, safe_insets: Insets, keyboard_height }`
+- `Dimension::Auto | Dimension::Px(f32) | Dimension::Percent(f32)`
+- `Align::Stretch | Start | Center | End`
+- `Justify::Start | Center | End | SpaceBetween | SpaceAround | SpaceEvenly`
+- `ScrollAxis::Vertical | Horizontal | Both`
+
+## Deterministic `VirtualClock`
+- Never call `std::thread::sleep` in tests or UI logic.
+- Schedule timers via `rt.schedule_after(ms, cb)`, `rt.schedule_interval(ms, cb)`, `rt.schedule_debounce(key, ms, cb)`.
+- Fast-forward deterministic time in 0ms wall time via `rt.advance_clock(ms)` or MCP `advance_clock`.
+
+## CLI & MCP Tools (`scion`)
+- `scion new <name>` — scaffold minimal Safe Rust app + `.mcp.json`
+- `scion doctor [--json]` — verify iOS/Android toolchains + exact fix commands
+- `scion check [path] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics
+- `scion docs --llms` — emit this machine-readable reference
+- `scion device <list|boot|screenshot|tap>` — unified iOS (`simctl`) + Android (`emulator`/`adb`) JSON device control
+- `scion dev --platform <ios|android> [--once]` — shared-cache incremental build, package & hot-reload
+- `scion verify [path]` — autonomous multi-viewport (375pt / 680pt / 834pt, light/dark, 1.0x/1.5x font scale) + 42 parity conformance JSON audit
+- `scion gc [--max-age-days 7] [--dry-run]` — prune `~/.scion/cache/target` & unavailable simulators
+- `scion mcp` — JSON-RPC 2.0 stdio MCP server exposing:
+  - `inspect_tree`: returns every node's `node_id`, `kind`, `tag`, `text`, `hidden`, snapped `frame`, `content_size`
+  - `get_signals`: returns live signal count, dirty nodes, clock timestamp, and reactive text values
+  - `get_viewport` / `set_viewport`: read or resize viewport, dark mode, font scale, and keyboard height
+  - `advance_clock`: fast-forward `VirtualClock` by `ms` milliseconds in 0ms
+  - `tap_node`: dispatch `EventKind::Tap` by `node_id`, `tag`, or `(x, y)` hit-test
+  - `type_text`: dispatch `EventKind::TextChanged` by `node_id` or `tag`
+  - `run_verify`: run the full autonomous layout + parity audit and return JSON
+"#
+    .to_string()
+}

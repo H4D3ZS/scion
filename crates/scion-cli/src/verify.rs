@@ -1,0 +1,733 @@
+//! `scion verify` — Autonomous multi-viewport, light/dark, Dynamic Type (`font_scale = 1.5`),
+//! overlap/truncation, and iOS/Android parity conformance audit engine.
+
+use std::collections::HashMap;
+
+use scion_core::{
+    Align, Dimension, Frame, Insets, Justify, NodeId, Runtime, SizeClass, Viewport, WidgetKind,
+    node_id_to_u64,
+};
+use scion_layout::{
+    AvailableSpace, HitShape, LayoutEngine, MockTextMeasurer, ScrollSnapAlign, ScrollSnapTarget,
+    TaffySize, TextMeasurer, compute_scroll_snap, hit_test_shape,
+};
+use serde::{Deserialize, Serialize};
+
+/// Individual layout/visual defect detected during `scion verify`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AuditViolation {
+    /// Scenario name (e.g., `compact-375x812-light-1.5x`).
+    pub scenario: String,
+    /// Defect category (`zero_area`, `clipped_bounds`, `interactive_overlap`, `text_truncation`).
+    pub kind: String,
+    /// Offending node's generational `u64` ID.
+    pub node_id: u64,
+    /// Optional semantic tag of the node.
+    pub tag: Option<String>,
+    /// Detailed explanation.
+    pub message: String,
+}
+
+/// Summary of one viewport/theme/font-scale audit scenario.
+#[derive(Clone, Debug, Serialize)]
+pub struct ScenarioReport {
+    /// Human-readable scenario identifier.
+    pub name: String,
+    /// Responsive size class (`Compact`, `Medium`, `Expanded`).
+    pub size_class: SizeClass,
+    /// Viewport width in logical points.
+    pub width: f32,
+    /// Viewport height in logical points.
+    pub height: f32,
+    /// Display scale factor (`2.0` or `3.0`).
+    pub scale_factor: f32,
+    /// Theme (`"light"` or `"dark"`).
+    pub theme: String,
+    /// Dynamic Type font scale multiplier (`1.0` or `1.5`).
+    pub font_scale: f32,
+    /// Total live UI nodes audited.
+    pub node_count: usize,
+    /// Whether this scenario had zero violations.
+    pub passed: bool,
+    /// Number of violations in this scenario.
+    pub violation_count: usize,
+}
+
+/// Summary of the preserved iOS/Android parity conformance suites (`flex`, `hit`, `snap`).
+#[derive(Clone, Debug, Serialize)]
+pub struct ParityReport {
+    /// `true` when every flex, hit, and snap parity assertion passed.
+    pub passed: bool,
+    /// Passed flex layout cases.
+    pub flex_passed: usize,
+    /// Total flex layout cases.
+    pub flex_total: usize,
+    /// Passed hit-testing cases.
+    pub hit_passed: usize,
+    /// Total hit-testing cases.
+    pub hit_total: usize,
+    /// Passed scroll-snap cases.
+    pub snap_passed: usize,
+    /// Total scroll-snap cases.
+    pub snap_total: usize,
+    /// Detailed failure messages (empty on pass).
+    pub failures: Vec<String>,
+}
+
+/// Complete structured JSON report emitted by `scion verify`.
+#[derive(Clone, Debug, Serialize)]
+pub struct VerifyReport {
+    /// Overall pass/fail status (`true` iff zero violations and all parity cases pass).
+    pub passed: bool,
+    /// Audited application name.
+    pub app: String,
+    /// Total viewport/theme/font-scale scenarios executed.
+    pub total_scenarios: usize,
+    /// Total violations across all scenarios.
+    pub total_violations: usize,
+    /// Per-scenario pass/fail breakdown.
+    pub scenarios: Vec<ScenarioReport>,
+    /// All detected layout/clipping/overlap/truncation violations.
+    pub violations: Vec<AuditViolation>,
+    /// Preserved cross-platform parity conformance results.
+    pub parity: ParityReport,
+}
+
+/// Runs the complete `scion verify` audit against `examples/hello-lippie` (the workspace reference app).
+pub fn run_verify_hello_lippie() -> VerifyReport {
+    run_verify_with_builder("hello-lippie", |rt| {
+        let _ = hello_lippie::build_hello_lippie(rt);
+    })
+}
+
+/// Runs the complete `scion verify` audit against any `scion-core` application builder:
+/// - 12 viewport/theme/font-scale scenarios (`375x812`, `680x1024`, `834x1194` x `light`/`dark` x `1.0x`/`1.5x`)
+/// - Zero-area, horizontal clipping, interactive overlap, and Dynamic Type truncation checks
+/// - All 42 preserved parity conformance assertions (`flex-cases.json`, `hit-cases.json`, `snap-cases.json`)
+pub fn run_verify_with_builder(
+    app_name: &str,
+    builder: impl Fn(&mut Runtime),
+) -> VerifyReport {
+    let presets = [
+        (
+            "compact-375x812",
+            375.0f32,
+            812.0f32,
+            3.0f32,
+            Insets {
+                top: 47.0,
+                bottom: 34.0,
+                left: 0.0,
+                right: 0.0,
+            },
+        ),
+        (
+            "medium-680x1024",
+            680.0f32,
+            1024.0f32,
+            2.0f32,
+            Insets {
+                top: 24.0,
+                bottom: 20.0,
+                left: 0.0,
+                right: 0.0,
+            },
+        ),
+        (
+            "expanded-834x1194",
+            834.0f32,
+            1194.0f32,
+            2.0f32,
+            Insets {
+                top: 24.0,
+                bottom: 20.0,
+                left: 0.0,
+                right: 0.0,
+            },
+        ),
+    ];
+
+    let mut scenarios = Vec::new();
+    let mut violations = Vec::new();
+
+    for (label, width, height, scale_factor, safe_insets) in presets {
+        for dark_mode in [false, true] {
+            for font_scale in [1.0f32, 1.5f32] {
+                let theme = if dark_mode { "dark" } else { "light" };
+                let scenario_name = format!("{label}-{theme}-{font_scale:.1}x");
+                let vp = Viewport {
+                    width,
+                    height,
+                    scale_factor,
+                    font_scale,
+                    dark_mode,
+                    safe_insets,
+                    keyboard_height: 0.0,
+                };
+
+                let mut rt = Runtime::with_viewport(vp);
+                builder(&mut rt);
+                let _ = rt.flush_mutations();
+
+                let mut layout = LayoutEngine::new();
+                let mut measurer = MockTextMeasurer::new();
+                let _ = layout.compute(&mut rt, &mut measurer);
+
+                let scenario_violations =
+                    audit_runtime_tree(&scenario_name, &rt, &layout, &mut measurer);
+                let violation_count = scenario_violations.len();
+                violations.extend(scenario_violations);
+
+                scenarios.push(ScenarioReport {
+                    name: scenario_name,
+                    size_class: vp.size_class(),
+                    width,
+                    height,
+                    scale_factor,
+                    theme: theme.to_string(),
+                    font_scale,
+                    node_count: rt.node_count(),
+                    passed: violation_count == 0,
+                    violation_count,
+                });
+            }
+        }
+    }
+
+    let parity = run_parity_conformance();
+    let total_violations = violations.len();
+    let passed = total_violations == 0 && parity.passed;
+
+    VerifyReport {
+        passed,
+        app: app_name.to_string(),
+        total_scenarios: scenarios.len(),
+        total_violations,
+        scenarios,
+        violations,
+        parity,
+    }
+}
+
+fn audit_runtime_tree(
+    scenario: &str,
+    rt: &Runtime,
+    layout: &LayoutEngine,
+    measurer: &mut MockTextMeasurer,
+) -> Vec<AuditViolation> {
+    let vp = rt.viewport();
+    let mut out = Vec::new();
+    let mut interactive_frames: Vec<(NodeId, Option<String>, Frame)> = Vec::new();
+
+    for (id, node) in rt.nodes() {
+        if node.visibility.hidden {
+            continue;
+        }
+        let Some(frame) = layout.frame(id) else {
+            continue;
+        };
+
+        // 1. Zero-area check for visible leaf widgets.
+        if matches!(
+            node.kind,
+            WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput
+        ) && (frame.width <= 0.0 || frame.height <= 0.0)
+        {
+            out.push(AuditViolation {
+                scenario: scenario.to_string(),
+                kind: "zero_area".to_string(),
+                node_id: node_id_to_u64(id),
+                tag: node.tag.clone(),
+                message: format!(
+                    "{:?} has non-positive frame ({}x{})",
+                    node.kind, frame.width, frame.height
+                ),
+            });
+        }
+
+        // 2. Horizontal bounds clipping check against root viewport.
+        if frame.x < -0.5 || frame.x + frame.width > vp.width + 0.5 {
+            out.push(AuditViolation {
+                scenario: scenario.to_string(),
+                kind: "clipped_bounds".to_string(),
+                node_id: node_id_to_u64(id),
+                tag: node.tag.clone(),
+                message: format!(
+                    "{:?} horizontal range [{}..{}] exceeds viewport width {}",
+                    node.kind,
+                    frame.x,
+                    frame.x + frame.width,
+                    vp.width
+                ),
+            });
+        }
+
+        // 3. Dynamic Type text truncation check.
+        if matches!(node.kind, WidgetKind::Text | WidgetKind::Button) {
+            if let Some(ref text) = node.text {
+                if !text.is_empty() && frame.width > 0.0 {
+                    let scaled_font = node.text_style.font_size * vp.font_scale;
+                    let (_, needed_h) = measurer.measure(
+                        text,
+                        scaled_font,
+                        node.text_style.weight,
+                        Some(frame.width),
+                    );
+                    if frame.height + 0.5 < needed_h {
+                        out.push(AuditViolation {
+                            scenario: scenario.to_string(),
+                            kind: "text_truncation".to_string(),
+                            node_id: node_id_to_u64(id),
+                            tag: node.tag.clone(),
+                            message: format!(
+                                "{:?} text '{}' needs height {:.1}pt at font_scale={:.1}x, frame is {:.1}pt",
+                                node.kind, text, needed_h, vp.font_scale, frame.height
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Collect interactive nodes for pairwise overlap checking.
+        if matches!(node.kind, WidgetKind::Button | WidgetKind::TextInput) {
+            interactive_frames.push((id, node.tag.clone(), frame));
+        }
+    }
+
+    // 4. Pairwise interactive overlap check.
+    for i in 0..interactive_frames.len() {
+        for j in (i + 1)..interactive_frames.len() {
+            let (id_a, ref tag_a, fa) = interactive_frames[i];
+            let (id_b, ref tag_b, fb) = interactive_frames[j];
+            if frames_overlap(fa, fb) {
+                out.push(AuditViolation {
+                    scenario: scenario.to_string(),
+                    kind: "interactive_overlap".to_string(),
+                    node_id: node_id_to_u64(id_a),
+                    tag: tag_a.clone(),
+                    message: format!(
+                        "interactive node {:?} overlaps {:?} ({:?} vs {:?})",
+                        tag_a.as_deref().unwrap_or("unnamed"),
+                        tag_b.as_deref().unwrap_or("unnamed"),
+                        fa,
+                        fb
+                    ),
+                });
+                let _ = id_b;
+            }
+        }
+    }
+
+    out
+}
+
+fn frames_overlap(a: Frame, b: Frame) -> bool {
+    const EPS: f32 = 0.5;
+    a.x + a.width > b.x + EPS
+        && b.x + b.width > a.x + EPS
+        && a.y + a.height > b.y + EPS
+        && b.y + b.height > a.y + EPS
+}
+
+// --- Preserved iOS/Android Parity Conformance Suites (42 cases) ---
+
+#[derive(Deserialize)]
+struct HitCase {
+    name: String,
+    w: f32,
+    h: f32,
+    slop: f32,
+    shape: String,
+    radius: Option<f32>,
+    x: f32,
+    y: f32,
+    inside: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapCase {
+    name: String,
+    interval: Option<f32>,
+    align: Option<String>,
+    offsets: Option<Vec<f32>>,
+    viewport: f32,
+    max: f32,
+    current: f32,
+    projected: f32,
+    direction: i32,
+    next_only: Option<bool>,
+    snap_to_start: Option<bool>,
+    snap_to_end: Option<bool>,
+    expect: f32,
+}
+
+#[derive(Deserialize)]
+struct FlexStyle {
+    direction: String,
+    gap: Option<f32>,
+    justify: Option<String>,
+    align: Option<String>,
+    wrap: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlexChild {
+    w: Option<f32>,
+    h: Option<f32>,
+    grow: Option<f32>,
+    fixed: Option<bool>,
+    align_self: Option<String>,
+    text: Option<usize>,
+    #[serde(rename = "charW")]
+    char_w: Option<f32>,
+    #[serde(rename = "lineH")]
+    line_h: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct FlexExpect {
+    size: [f32; 2],
+    frames: Vec<[f32; 4]>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlexCase {
+    name: String,
+    style: FlexStyle,
+    width: Option<f32>,
+    height: Option<f32>,
+    exact_width: Option<f32>,
+    exact_height: Option<f32>,
+    children: Vec<FlexChild>,
+    expect: FlexExpect,
+}
+
+enum FixtureMeasureSpec {
+    Box { w: f32, h: f32 },
+    Text { chars: usize, char_w: f32, line_h: f32 },
+}
+
+struct FixtureMeasurer {
+    specs: HashMap<String, FixtureMeasureSpec>,
+}
+
+impl TextMeasurer for FixtureMeasurer {
+    fn measure(
+        &mut self,
+        text: &str,
+        _font_size: f32,
+        _weight: u16,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        match self.specs.get(text) {
+            Some(FixtureMeasureSpec::Box { w, h }) => (*w, *h),
+            Some(FixtureMeasureSpec::Text {
+                chars,
+                char_w,
+                line_h,
+            }) => {
+                let natural_w = *chars as f32 * *char_w;
+                match max_width {
+                    Some(limit) if limit.is_finite() && *char_w > 0.0 && natural_w > limit => {
+                        let per_line = (limit / *char_w).floor().max(1.0) as usize;
+                        let lines = chars.div_ceil(per_line);
+                        (limit.min(per_line as f32 * *char_w), lines as f32 * *line_h)
+                    }
+                    _ => (natural_w, *line_h),
+                }
+            }
+            None => (0.0, 0.0),
+        }
+    }
+}
+
+/// Runs all 42 preserved cross-platform parity assertions (`flex-cases.json`,
+/// `hit-cases.json`, and `snap-cases.json`).
+pub fn run_parity_conformance() -> ParityReport {
+    let mut failures = Vec::new();
+
+    // 1. hit-cases.json (12 cases)
+    let hit_cases: Vec<HitCase> =
+        serde_json::from_str(include_str!("../../../conformance/hit-cases.json"))
+            .unwrap_or_default();
+    let hit_total = hit_cases.len();
+    let mut hit_passed = 0usize;
+    for case in hit_cases {
+        let shape = match case.shape.as_str() {
+            "rect" => HitShape::Rect,
+            "circle" => HitShape::Circle,
+            "capsule" => HitShape::Capsule,
+            "roundedRect" => HitShape::RoundedRect {
+                radius: case.radius.unwrap_or(0.0),
+            },
+            other => {
+                failures.push(format!("hit/{}: unknown shape {other}", case.name));
+                continue;
+            }
+        };
+        let got = hit_test_shape(case.w, case.h, case.slop, shape, case.x, case.y);
+        if got == case.inside {
+            hit_passed += 1;
+        } else {
+            failures.push(format!(
+                "hit/{}: expected {}, got {}",
+                case.name, case.inside, got
+            ));
+        }
+    }
+
+    // 2. snap-cases.json (12 cases)
+    let snap_cases: Vec<SnapCase> =
+        serde_json::from_str(include_str!("../../../conformance/snap-cases.json"))
+            .unwrap_or_default();
+    let snap_total = snap_cases.len();
+    let mut snap_passed = 0usize;
+    for case in snap_cases {
+        let target = if let Some(interval) = case.interval {
+            let align = match case.align.as_deref().unwrap_or("start") {
+                "center" => ScrollSnapAlign::Center,
+                "end" => ScrollSnapAlign::End,
+                _ => ScrollSnapAlign::Start,
+            };
+            ScrollSnapTarget::Interval {
+                interval,
+                align,
+                next_only: case.next_only.unwrap_or(false),
+            }
+        } else {
+            ScrollSnapTarget::Offsets {
+                offsets: case.offsets.unwrap_or_default(),
+                snap_to_start: case.snap_to_start.unwrap_or(true),
+                snap_to_end: case.snap_to_end.unwrap_or(true),
+            }
+        };
+        let got = compute_scroll_snap(
+            &target,
+            case.viewport,
+            case.max,
+            case.current,
+            case.projected,
+            case.direction,
+        );
+        if (got - case.expect).abs() < 1e-3 {
+            snap_passed += 1;
+        } else {
+            failures.push(format!(
+                "snap/{}: expected {}, got {}",
+                case.name, case.expect, got
+            ));
+        }
+    }
+
+    // 3. flex-cases.json (18 cases)
+    let flex_cases: Vec<FlexCase> =
+        serde_json::from_str(include_str!("../../../conformance/flex-cases.json"))
+            .unwrap_or_default();
+    let flex_total = flex_cases.len();
+    let mut flex_passed = 0usize;
+    for case in flex_cases {
+        if verify_flex_case(&case, &mut failures) {
+            flex_passed += 1;
+        }
+    }
+
+    let passed = failures.is_empty()
+        && flex_passed == flex_total
+        && hit_passed == hit_total
+        && snap_passed == snap_total;
+
+    ParityReport {
+        passed,
+        flex_passed,
+        flex_total,
+        hit_passed,
+        hit_total,
+        snap_passed,
+        snap_total,
+        failures,
+    }
+}
+
+fn parse_align(raw: Option<&str>, is_row: bool) -> Align {
+    let default = if is_row { "start" } else { "stretch" };
+    match raw.unwrap_or(default) {
+        "start" => Align::Start,
+        "center" => Align::Center,
+        "end" => Align::End,
+        _ => Align::Stretch,
+    }
+}
+
+fn parse_justify(raw: Option<&str>) -> Justify {
+    match raw.unwrap_or("start") {
+        "center" => Justify::Center,
+        "end" => Justify::End,
+        "space-between" => Justify::SpaceBetween,
+        "space-around" => Justify::SpaceAround,
+        "space-evenly" => Justify::SpaceEvenly,
+        _ => Justify::Start,
+    }
+}
+
+fn verify_flex_case(case: &FlexCase, failures: &mut Vec<String>) -> bool {
+    let vp = Viewport {
+        width: case.exact_width.or(case.width).unwrap_or(1000.0),
+        height: case.exact_height.or(case.height).unwrap_or(1000.0),
+        scale_factor: 1.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+    let mut rt = Runtime::with_viewport(vp);
+    let mut engine = LayoutEngine::new();
+    let mut specs = HashMap::new();
+
+    let is_row = case.style.direction == "row";
+    let any_grow = case.children.iter().any(|c| c.grow.unwrap_or(0.0) > 0.0);
+    let align = parse_align(case.style.align.as_deref(), is_row);
+    let justify = parse_justify(case.style.justify.as_deref());
+    let gap = case.style.gap.unwrap_or(0.0);
+    let wrap = case.style.wrap.unwrap_or(false);
+
+    let mut root_id = NodeId::default();
+    let mut child_ids = Vec::with_capacity(case.children.len());
+
+    rt.build(|cx| {
+        let build_children = |cx: &mut scion_core::UiContext<'_>| {
+            for (idx, ch) in case.children.iter().enumerate() {
+                let key = format!("child_{idx}");
+                let fixed = ch.fixed.unwrap_or(false);
+                let grow = ch.grow.unwrap_or(0.0);
+
+                if let Some(chars) = ch.text {
+                    specs.insert(
+                        key.clone(),
+                        FixtureMeasureSpec::Text {
+                            chars,
+                            char_w: ch.char_w.unwrap_or(10.0),
+                            line_h: ch.line_h.unwrap_or(12.0),
+                        },
+                    );
+                    let mut b = cx.text(key).flex_grow(grow);
+                    if let Some(ref s) = ch.align_self {
+                        b = b.align_self(parse_align(Some(s.as_str()), is_row));
+                    }
+                    child_ids.push(b.id());
+                } else {
+                    let w = ch.w.unwrap_or(0.0);
+                    let h = ch.h.unwrap_or(0.0);
+                    if fixed {
+                        let mut b = cx
+                            .view(|_| {})
+                            .width(Dimension::Px(w))
+                            .height(Dimension::Px(h))
+                            .flex_grow(grow);
+                        if let Some(ref s) = ch.align_self {
+                            b = b.align_self(parse_align(Some(s.as_str()), is_row));
+                        }
+                        child_ids.push(b.id());
+                    } else {
+                        specs.insert(key.clone(), FixtureMeasureSpec::Box { w, h });
+                        let mut b = cx.text(key).flex_grow(grow);
+                        if let Some(ref s) = ch.align_self {
+                            b = b.align_self(parse_align(Some(s.as_str()), is_row));
+                        }
+                        child_ids.push(b.id());
+                    }
+                }
+            }
+        };
+
+        let mut root = if is_row {
+            cx.hstack(build_children)
+        } else {
+            cx.vstack(build_children)
+        };
+        root = root
+            .gap(gap)
+            .align_items(align)
+            .justify_content(justify)
+            .flex_wrap(wrap);
+
+        if let Some(ew) = case.exact_width {
+            root = root.width(Dimension::Px(ew));
+        } else if let Some(mw) = case.width {
+            if is_row && any_grow {
+                root = root.width(Dimension::Px(mw));
+            } else {
+                root = root.max_width(Dimension::Px(mw));
+            }
+        }
+        if let Some(eh) = case.exact_height {
+            root = root.height(Dimension::Px(eh));
+        } else if let Some(mh) = case.height {
+            if !is_row && any_grow {
+                root = root.height(Dimension::Px(mh));
+            } else {
+                root = root.max_height(Dimension::Px(mh));
+            }
+        }
+        root_id = root.id();
+    });
+
+    let available = TaffySize {
+        width: match case.exact_width.or(case.width) {
+            Some(w) => AvailableSpace::Definite(w),
+            None => AvailableSpace::MaxContent,
+        },
+        height: match case.exact_height.or(case.height) {
+            Some(h) => AvailableSpace::Definite(h),
+            None => AvailableSpace::MaxContent,
+        },
+    };
+
+    let mut measurer = FixtureMeasurer { specs };
+    let _ = engine.compute_with_available_space(&mut rt, &mut measurer, available);
+
+    let Some(root_frame) = engine.frame(root_id) else {
+        failures.push(format!("flex/{}: missing root frame", case.name));
+        return false;
+    };
+    let content_width = if wrap && case.exact_width.is_none() {
+        child_ids
+            .iter()
+            .filter_map(|&cid| engine.frame(cid))
+            .map(|f| f.x + f.width)
+            .fold(0.0f32, f32::max)
+    } else {
+        root_frame.width
+    };
+    if (content_width - case.expect.size[0]).abs() >= 0.5
+        || (root_frame.height - case.expect.size[1]).abs() >= 0.5
+    {
+        failures.push(format!(
+            "flex/{}: size expected {:?}, got [{}, {}]",
+            case.name, case.expect.size, content_width, root_frame.height
+        ));
+        return false;
+    }
+
+    for (idx, (&cid, expect_f)) in child_ids.iter().zip(&case.expect.frames).enumerate() {
+        let Some(f) = engine.frame(cid) else {
+            failures.push(format!("flex/{}: missing child[{idx}] frame", case.name));
+            return false;
+        };
+        let got = [f.x, f.y, f.width, f.height];
+        for axis in 0..4 {
+            if (got[axis] - expect_f[axis]).abs() >= 0.5 {
+                failures.push(format!(
+                    "flex/{}: child[{idx}] expected {:?}, got {:?}",
+                    case.name, expect_f, got
+                ));
+                return false;
+            }
+        }
+    }
+
+    true
+}

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "scion_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "scion"
 path = "src/main.rs"
@@ -13,6 +17,7 @@ default = []
 ship = ["dep:apple-codesign"]
 
 [dependencies]
+hello-lippie = { path = "../../examples/hello-lippie" }
 scion-core = { workspace = true, features = ["serde"] }
 scion-layout.workspace = true
 serde.workspace = true

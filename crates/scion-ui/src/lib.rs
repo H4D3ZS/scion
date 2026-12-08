@@ -21,6 +21,7 @@ pub mod prelude {
     pub use crate::run_app;
     pub use scion_core::*;
     pub use scion_layout::{LayoutEngine, MockTextMeasurer, TextMeasurer};
+    pub use scion_platform::{Clipboard, HapticStyle, Haptics, LifecycleEvent, SecureStorage};
 }
 
 /// Registers the Android `cdylib` entry point (`JNI_OnLoad`) for a Project Scion app
