@@ -1,0 +1,3994 @@
+# Project Scion curated plugin catalog: 150 entries, embedded in `scion-plugin` at compile time.
+#
+# Tiers
+#   A  pure Rust over `scion_platform::http::Api`
+#   B  operating-system framework behind the `scion_plugin::PluginClient` seam
+#   C  third-party native artifact (`.xcframework` / `.aar`), pinned by https URL + SHA-256
+#
+# Only the TOML subset read by `crates/scion-plugin/src/catalog.rs` is supported: `[[plugin]]`
+# tables holding basic strings, single-line string arrays and '''literal''' strings.
+#
+#   ios_plist_keys / ios_entitlements   "KEY=text", "KEY=true" or "KEY=[item,item]"
+#   operations (tier A)                 "name METHOD /path/{param}[ form|text|raw][ full|queued]"
+#   operations (tier B, C)              "name call" or "name stream"
+#   auth (tier A)                       "header NAME template", "query NAME template",
+#                                       "body NAME template" or "basic template", where
+#                                       {SECRET} reads one of `env_secrets` from SecureStorage
+#
+# A trailing `?` on an `env_secrets` entry makes it optional. An empty `base_url` means the service
+# is per-tenant or your own backend, so the app must call `with_base_url`. Modifiers: `full` returns
+# the whole HTTP response, and `queued` adds an offline-queued variant. `android_components` is an
+# optional list of XML fragments for the manifest's <application> element.
+
+[[plugin]]
+slug = "revenuecat"
+name = "RevenueCat"
+category = "payments"
+tier = "B"
+summary = "RevenueCat subscription offerings, entitlements and purchase restore over native billing"
+platforms = ["ios", "android"]
+ios_frameworks = ["StoreKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
+android_maven_deps = ["com.android.billingclient:billing:8.3.0"]
+env_secrets = ["REVENUECAT_PUBLIC_SDK_KEY"]
+operations = ["offerings call", "purchase call", "restore_purchases call", "customer_info call", "watch_customer_info stream"]
+quickstart_snippet = '''
+use scion_plugin_revenuecat::{Credentials, PluginError, RevenuecatPlugin, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = RevenuecatPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.offerings(&json!({ "package_id": "$rc_monthly" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "stripe"
+name = "Stripe"
+category = "payments"
+tier = "C"
+summary = "Stripe PaymentSheet, Apple Pay and Google Pay checkout"
+platforms = ["ios", "android"]
+ios_frameworks = ["StripePaymentSheet", "PassKit"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to scan codes and documents that you point it at."]
+ios_entitlements = ["com.apple.developer.in-app-payments=[merchant.com.example.app]"]
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.stripe:stripe-android:21.2.1"]
+env_secrets = ["STRIPE_PUBLISHABLE_KEY"]
+operations = ["present_payment_sheet call", "confirm_payment call", "create_payment_method call"]
+quickstart_snippet = '''
+use scion_plugin_stripe::{Credentials, PluginError, SecureStorage, StripePlugin, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = StripePlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.present_payment_sheet(&json!({ "client_secret": "pi_123_secret_456" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "storekit2"
+name = "StoreKit 2"
+category = "payments"
+tier = "B"
+summary = "StoreKit 2 products, purchases and transaction updates on iOS"
+platforms = ["ios"]
+ios_frameworks = ["StoreKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["products call", "purchase call", "current_entitlements call", "restore_purchases call", "watch_transactions stream"]
+quickstart_snippet = '''
+use scion_plugin_storekit2::{PluginError, Storekit2Plugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = Storekit2Plugin::linked()?;
+    let result = plugin.products(&json!({ "product_ids": ["pro_monthly"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "play-billing"
+name = "Google Play Billing"
+category = "payments"
+tier = "B"
+summary = "Google Play Billing products, subscriptions and purchase acknowledgement"
+platforms = ["android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
+android_maven_deps = ["com.android.billingclient:billing:8.3.0"]
+env_secrets = []
+operations = ["query_products call", "launch_purchase call", "acknowledge_purchase call", "query_purchases call", "watch_purchases stream"]
+quickstart_snippet = '''
+use scion_plugin_play_billing::{PlayBillingPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = PlayBillingPlugin::linked()?;
+    let result = plugin.query_products(&json!({ "product_ids": ["pro_monthly"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "adapty"
+name = "Adapty"
+category = "payments"
+tier = "B"
+summary = "Adapty paywalls, subscription profiles and A/B tested offers over native billing"
+platforms = ["ios", "android"]
+ios_frameworks = ["StoreKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
+android_maven_deps = ["com.android.billingclient:billing:8.3.0"]
+env_secrets = ["ADAPTY_PUBLIC_SDK_KEY"]
+operations = ["get_paywall call", "make_purchase call", "restore_purchases call", "get_profile call"]
+quickstart_snippet = '''
+use scion_plugin_adapty::{AdaptyPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = AdaptyPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.get_paywall(&json!({ "placement_id": "onboarding" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "superwall"
+name = "Superwall"
+category = "payments"
+tier = "C"
+summary = "Superwall remotely configured paywalls and placement triggers"
+platforms = ["ios", "android"]
+ios_frameworks = ["SuperwallKit", "StoreKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
+android_maven_deps = ["com.superwall.sdk:superwall-android:2.0.0"]
+env_secrets = ["SUPERWALL_PUBLIC_API_KEY"]
+operations = ["register_placement call", "identify call", "reset call", "subscription_status call", "watch_paywall_events stream"]
+quickstart_snippet = '''
+use scion_plugin_superwall::{Credentials, PluginError, SecureStorage, SuperwallPlugin, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = SuperwallPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.register_placement(&json!({ "placement": "campaign_trigger" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "qonversion"
+name = "Qonversion"
+category = "payments"
+tier = "B"
+summary = "Qonversion subscription products, entitlements and experiments over native billing"
+platforms = ["ios", "android"]
+ios_frameworks = ["StoreKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
+android_maven_deps = ["com.android.billingclient:billing:8.3.0"]
+env_secrets = ["QONVERSION_PROJECT_KEY"]
+operations = ["offerings call", "purchase call", "check_entitlements call", "restore_purchases call"]
+quickstart_snippet = '''
+use scion_plugin_qonversion::{Credentials, PluginError, QonversionPlugin, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = QonversionPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.offerings(&json!({ "offering_id": "main" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "paypal-braintree"
+name = "PayPal / Braintree"
+category = "payments"
+tier = "C"
+summary = "PayPal and Braintree native checkout and vaulting"
+platforms = ["ios", "android"]
+ios_frameworks = ["BraintreePayPal", "BraintreeCard", "BraintreeDataCollector"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.braintreepayments.api:paypal:5.2.0", "com.braintreepayments.api:card:5.2.0"]
+env_secrets = ["BRAINTREE_CLIENT_TOKEN"]
+operations = ["start_paypal_checkout call", "tokenize_card call", "collect_device_data call"]
+quickstart_snippet = '''
+use scion_plugin_paypal_braintree::{Credentials, PaypalBraintreePlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = PaypalBraintreePlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start_paypal_checkout(&json!({ "amount": "19.99", "currency": "USD" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "adyen"
+name = "Adyen"
+category = "payments"
+tier = "C"
+summary = "Adyen Drop-in and Components with 3-D Secure 2"
+platforms = ["ios", "android"]
+ios_frameworks = ["Adyen", "AdyenDropIn", "PassKit"]
+ios_plist_keys = []
+ios_entitlements = ["com.apple.developer.in-app-payments=[merchant.com.example.app]"]
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.adyen.checkout:drop-in:5.8.0"]
+env_secrets = ["ADYEN_CLIENT_KEY"]
+operations = ["start_drop_in call", "submit_details call"]
+quickstart_snippet = '''
+use scion_plugin_adyen::{AdyenPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = AdyenPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start_drop_in(&json!({ "session_id": "CS123", "session_data": "..." }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "square-inapp"
+name = "Square In-App Payments"
+category = "payments"
+tier = "C"
+summary = "Square In-App Payments card entry and digital wallets"
+platforms = ["ios", "android"]
+ios_frameworks = ["SquareInAppPaymentsSDK", "PassKit"]
+ios_plist_keys = []
+ios_entitlements = ["com.apple.developer.in-app-payments=[merchant.com.example.app]"]
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.squareup.sdk.in-app-payments:card-entry:1.6.7"]
+env_secrets = ["SQUARE_APPLICATION_ID"]
+operations = ["start_card_entry call", "request_apple_pay call", "request_google_pay call"]
+quickstart_snippet = '''
+use scion_plugin_square_inapp::{Credentials, PluginError, SecureStorage, SquareInappPlugin, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = SquareInappPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start_card_entry(&json!({ "collect_postal_code": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "razorpay"
+name = "Razorpay"
+category = "payments"
+tier = "C"
+summary = "Razorpay UPI, card and netbanking checkout for India"
+platforms = ["ios", "android"]
+ios_frameworks = ["Razorpay"]
+ios_plist_keys = ["LSApplicationQueriesSchemes=[tez,phonepe,paytmmp]"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.razorpay:checkout:1.6.41"]
+env_secrets = ["RAZORPAY_KEY_ID"]
+operations = ["open_checkout call"]
+quickstart_snippet = '''
+use scion_plugin_razorpay::{Credentials, PluginError, RazorpayPlugin, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = RazorpayPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.open_checkout(&json!({ "order_id": "order_123", "amount": 50000, "currency": "INR" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "paymongo"
+name = "PayMongo"
+category = "payments"
+tier = "A"
+summary = "PayMongo card, GCash and Maya payments for the Philippines using the publishable key"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["PAYMONGO_PUBLIC_KEY"]
+base_url = "https://api.paymongo.com/v1"
+auth = ["basic {PAYMONGO_PUBLIC_KEY}:"]
+operations = ["create_payment_method POST /payment_methods", "attach_payment_intent POST /payment_intents/{intent_id}/attach", "retrieve_payment_intent GET /payment_intents/{intent_id}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_paymongo::{Api, PaymongoClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = PaymongoClient::from_secure_storage(http, keychain)?;
+    let response = client.create_payment_method(&json!({ "data": { "attributes": { "type": "gcash" } } }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "xendit"
+name = "Xendit"
+category = "payments"
+tier = "A"
+summary = "Xendit card tokenization and 3-D Secure for Southeast Asia using the public key"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["XENDIT_PUBLIC_KEY"]
+base_url = "https://api.xendit.co"
+auth = ["basic {XENDIT_PUBLIC_KEY}:"]
+operations = ["create_card_token POST /v2/credit_card_tokens", "create_authentication POST /credit_card_tokens/{token_id}/authentications"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_xendit::{Api, PluginError, SecureStorage, XenditClient, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = XenditClient::from_secure_storage(http, keychain)?;
+    let response = client.create_card_token(&json!({ "is_single_use": true, "currency": "PHP", "amount": 15000 }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "lemon-squeezy"
+name = "Lemon Squeezy"
+category = "payments"
+tier = "A"
+summary = "Lemon Squeezy license activation, validation and deactivation"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["LEMON_SQUEEZY_LICENSE_KEY"]
+base_url = "https://api.lemonsqueezy.com/v1"
+auth = ["body license_key {LEMON_SQUEEZY_LICENSE_KEY}"]
+operations = ["activate_license POST /licenses/activate form", "validate_license POST /licenses/validate form", "deactivate_license POST /licenses/deactivate form"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_lemon_squeezy::{Api, LemonSqueezyClient, PluginError, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = LemonSqueezyClient::from_secure_storage(http, keychain)?;
+    let response = client.activate_license(&[("instance_name", "My Phone")])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "plaid"
+name = "Plaid"
+category = "payments"
+tier = "C"
+summary = "Plaid Link bank account connection"
+platforms = ["ios", "android"]
+ios_frameworks = ["LinkKit"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to confirm your identity with a live picture."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.plaid.link:sdk-core:4.6.1"]
+env_secrets = ["PLAID_LINK_TOKEN"]
+operations = ["open_link call"]
+quickstart_snippet = '''
+use scion_plugin_plaid::{Credentials, PlaidPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = PlaidPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.open_link(&json!({ "link_token": "link-sandbox-123" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "paystack"
+name = "Paystack"
+category = "payments"
+tier = "A"
+summary = "Paystack checkout for Africa through your backend, so the Paystack secret key never ships in the app"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["PAYSTACK_SESSION_TOKEN"]
+base_url = ""
+auth = ["header Authorization Bearer {PAYSTACK_SESSION_TOKEN}"]
+operations = ["initialize_transaction POST /transaction/initialize", "verify_transaction GET /transaction/verify/{reference}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_paystack::{Api, PaystackClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = PaystackClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.initialize_transaction(&json!({ "email": "buyer@example.com", "amount": 500000 }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "apple-auth"
+name = "Sign in with Apple"
+category = "auth"
+tier = "B"
+summary = "Sign in with Apple through AuthenticationServices, and the web flow on Android"
+platforms = ["ios", "android"]
+ios_frameworks = ["AuthenticationServices"]
+ios_plist_keys = []
+ios_entitlements = ["com.apple.developer.applesignin=[Default]"]
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["androidx.browser:browser:1.8.0"]
+env_secrets = []
+operations = ["sign_in call", "credential_state call", "watch_revocation stream"]
+quickstart_snippet = '''
+use scion_plugin_apple_auth::{AppleAuthPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = AppleAuthPlugin::linked()?;
+    let result = plugin.sign_in(&json!({ "scopes": ["full_name", "email"], "nonce": "random-nonce" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "google-auth"
+name = "Google Sign-In"
+category = "auth"
+tier = "B"
+summary = "Google Sign-In through the iOS web authentication session and Android Credential Manager"
+platforms = ["ios", "android"]
+ios_frameworks = ["AuthenticationServices"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["androidx.credentials:credentials:1.3.0", "androidx.credentials:credentials-play-services-auth:1.3.0", "com.google.android.libraries.identity.googleid:googleid:1.1.1"]
+env_secrets = ["GOOGLE_OAUTH_CLIENT_ID"]
+operations = ["sign_in call", "sign_out call"]
+quickstart_snippet = '''
+use scion_plugin_google_auth::{Credentials, GoogleAuthPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = GoogleAuthPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.sign_in(&json!({ "server_client_id": "123.apps.googleusercontent.com", "nonce": "random-nonce" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "passkeys"
+name = "Passkeys"
+category = "auth"
+tier = "B"
+summary = "WebAuthn passkey registration and assertion"
+platforms = ["ios", "android"]
+ios_frameworks = ["AuthenticationServices"]
+ios_plist_keys = []
+ios_entitlements = ["com.apple.developer.associated-domains=[webcredentials:example.com]"]
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["androidx.credentials:credentials:1.3.0", "androidx.credentials:credentials-play-services-auth:1.3.0"]
+env_secrets = []
+operations = ["register call", "authenticate call"]
+quickstart_snippet = '''
+use scion_plugin_passkeys::{PasskeysPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = PasskeysPlugin::linked()?;
+    let result = plugin.register(&json!({ "challenge": "base64url-challenge", "rp_id": "example.com" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "clerk"
+name = "Clerk"
+category = "auth"
+tier = "A"
+summary = "Clerk hosted user management over the native Frontend API: sign-in, sign-up and session tokens"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["CLERK_CLIENT_TOKEN?"]
+base_url = ""
+auth = ["header Authorization {CLERK_CLIENT_TOKEN}", "query _is_native 1"]
+operations = ["create_sign_in POST /v1/client/sign_ins form full", "attempt_first_factor POST /v1/client/sign_ins/{sign_in_id}/attempt_first_factor form full", "create_sign_up POST /v1/client/sign_ups form full", "create_session_token POST /v1/client/sessions/{session_id}/tokens form", "get_client GET /v1/client"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_clerk::{Api, ClerkClient, PluginError, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = ClerkClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.create_sign_in(&[("identifier", "user@example.com")])?;
+    println!("{}", response.status);
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "auth0"
+name = "Auth0"
+category = "auth"
+tier = "B"
+summary = "Auth0 Universal Login with PKCE in the system browser"
+platforms = ["ios", "android"]
+ios_frameworks = ["AuthenticationServices"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["androidx.browser:browser:1.8.0"]
+env_secrets = ["AUTH0_CLIENT_ID"]
+operations = ["login call", "logout call", "renew call"]
+quickstart_snippet = '''
+use scion_plugin_auth0::{Auth0Plugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = Auth0Plugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.login(&json!({ "domain": "tenant.us.auth0.com", "scope": "openid profile offline_access" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "firebase-auth"
+name = "Firebase Authentication"
+category = "auth"
+tier = "C"
+summary = "Firebase Authentication email, phone and federated sign-in"
+platforms = ["ios", "android"]
+ios_frameworks = ["FirebaseAuth", "FirebaseCore"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.google.firebase:firebase-auth:23.1.0"]
+env_secrets = ["FIREBASE_API_KEY"]
+operations = ["sign_in_with_email call", "sign_in_with_credential call", "verify_phone_number call", "sign_out call", "watch_auth_state stream"]
+quickstart_snippet = '''
+use scion_plugin_firebase_auth::{Credentials, FirebaseAuthPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = FirebaseAuthPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.sign_in_with_email(&json!({ "email": "user@example.com", "password": "correct horse" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "supabase-auth"
+name = "Supabase Auth"
+category = "auth"
+tier = "A"
+summary = "Supabase Auth email, password, refresh-token and magic-link sessions"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["SUPABASE_ANON_KEY", "SUPABASE_ACCESS_TOKEN?"]
+base_url = ""
+auth = ["header apikey {SUPABASE_ANON_KEY}", "header Authorization Bearer {SUPABASE_ACCESS_TOKEN}"]
+operations = ["sign_in_with_password POST /auth/v1/token?grant_type=password", "sign_up POST /auth/v1/signup", "refresh_session POST /auth/v1/token?grant_type=refresh_token", "send_magic_link POST /auth/v1/magiclink", "get_user GET /auth/v1/user", "sign_out POST /auth/v1/logout"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_supabase_auth::{Api, PluginError, SecureStorage, SupabaseAuthClient, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = SupabaseAuthClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.sign_in_with_password(&json!({ "email": "user@example.com", "password": "correct horse" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "cognito"
+name = "Amazon Cognito"
+category = "auth"
+tier = "A"
+summary = "Amazon Cognito user-pool OAuth 2.0 token, user-info and revocation endpoints (public app client)"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["COGNITO_APP_CLIENT_ID", "COGNITO_ACCESS_TOKEN?"]
+base_url = ""
+auth = ["body client_id {COGNITO_APP_CLIENT_ID}", "header Authorization Bearer {COGNITO_ACCESS_TOKEN}"]
+operations = ["exchange_token POST /oauth2/token form", "revoke_token POST /oauth2/revoke form", "user_info GET /oauth2/userInfo"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_cognito::{Api, CognitoClient, PluginError, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = CognitoClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.exchange_token(&[("grant_type", "authorization_code"), ("code", "AUTH_CODE"), ("redirect_uri", "myapp://callback")])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "oidc-appauth"
+name = "OpenID Connect (AppAuth)"
+category = "auth"
+tier = "B"
+summary = "OpenID Connect authorization-code flow with PKCE in the system browser"
+platforms = ["ios", "android"]
+ios_frameworks = ["AuthenticationServices"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["androidx.browser:browser:1.8.0"]
+env_secrets = ["OIDC_CLIENT_ID"]
+operations = ["authorize call", "refresh call", "end_session call"]
+quickstart_snippet = '''
+use scion_plugin_oidc_appauth::{Credentials, OidcAppauthPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = OidcAppauthPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.authorize(&json!({ "issuer": "https://accounts.example.com", "redirect_uri": "myapp://callback" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "stytch"
+name = "Stytch"
+category = "auth"
+tier = "A"
+summary = "Stytch passwordless OTP, magic links and sessions through your backend, so the project secret never ships in the app"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["STYTCH_SESSION_TOKEN?"]
+base_url = ""
+auth = ["header Authorization Bearer {STYTCH_SESSION_TOKEN}"]
+operations = ["send_email_otp POST /otps/email/login_or_create", "authenticate_otp POST /otps/authenticate", "send_magic_link POST /magic_links/email/login_or_create", "authenticate_session POST /sessions/authenticate"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_stytch::{Api, PluginError, SecureStorage, StytchClient, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = StytchClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.send_email_otp(&json!({ "email": "user@example.com" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "facebook-login"
+name = "Facebook Login"
+category = "auth"
+tier = "C"
+summary = "Facebook Login and limited login tokens"
+platforms = ["ios", "android"]
+ios_frameworks = ["FBSDKLoginKit", "FBSDKCoreKit"]
+ios_plist_keys = ["FacebookAppID=REPLACE_WITH_FACEBOOK_APP_ID", "FacebookClientToken=REPLACE_WITH_FACEBOOK_CLIENT_TOKEN", "LSApplicationQueriesSchemes=[fbapi,fb-messenger-share-api]", "NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.facebook.android:facebook-login:17.0.2"]
+env_secrets = ["FACEBOOK_CLIENT_TOKEN"]
+operations = ["log_in call", "log_out call", "current_access_token call"]
+quickstart_snippet = '''
+use scion_plugin_facebook_login::{Credentials, FacebookLoginPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = FacebookLoginPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.log_in(&json!({ "permissions": ["public_profile", "email"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "oauth-social"
+name = "Social OAuth"
+category = "auth"
+tier = "B"
+summary = "GitHub, X, Discord, LinkedIn and other OAuth 2.0 providers in the system browser"
+platforms = ["ios", "android"]
+ios_frameworks = ["AuthenticationServices"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["androidx.browser:browser:1.8.0"]
+env_secrets = ["OAUTH_CLIENT_ID"]
+operations = ["authorize call", "revoke call"]
+quickstart_snippet = '''
+use scion_plugin_oauth_social::{Credentials, OauthSocialPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = OauthSocialPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.authorize(&json!({ "authorize_url": "https://github.com/login/oauth/authorize", "callback_scheme": "myapp" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "twilio-verify"
+name = "Twilio Verify"
+category = "auth"
+tier = "A"
+summary = "Twilio Verify SMS and WhatsApp one-time codes through your backend, so the auth token never ships in the app"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["TWILIO_VERIFY_SESSION_TOKEN?"]
+base_url = ""
+auth = ["header Authorization Bearer {TWILIO_VERIFY_SESSION_TOKEN}"]
+operations = ["start_verification POST /verifications", "check_verification POST /verification_checks"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_twilio_verify::{Api, PluginError, SecureStorage, TwilioVerifyClient, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = TwilioVerifyClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.start_verification(&json!({ "to": "+15555550100", "channel": "sms" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "kyc-persona"
+name = "Persona KYC"
+category = "auth"
+tier = "C"
+summary = "Persona identity verification with document and selfie capture"
+platforms = ["ios", "android"]
+ios_frameworks = ["Persona2"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to confirm your identity with a live picture.", "NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to.", "NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "NSPhotoLibraryUsageDescription=Photos that you pick are used to verify your identity documents."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.RECORD_AUDIO"]
+android_maven_deps = ["com.withpersona.sdk2:inquiry:2.22.0"]
+env_secrets = ["PERSONA_TEMPLATE_ID"]
+operations = ["start_inquiry call"]
+quickstart_snippet = '''
+use scion_plugin_kyc_persona::{Credentials, KycPersonaPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = KycPersonaPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start_inquiry(&json!({ "template_id": "itmpl_123" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "supabase"
+name = "Supabase"
+category = "backend"
+tier = "A"
+summary = "Supabase Postgres REST tables, RPC functions and edge functions under row-level security"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["SUPABASE_ANON_KEY", "SUPABASE_ACCESS_TOKEN?"]
+base_url = ""
+auth = ["header apikey {SUPABASE_ANON_KEY}", "header Authorization Bearer {SUPABASE_ACCESS_TOKEN}"]
+operations = ["select_rows GET /rest/v1/{table}", "insert_row POST /rest/v1/{table}", "update_rows PATCH /rest/v1/{table}", "delete_rows DELETE /rest/v1/{table}", "rpc POST /rest/v1/rpc/{function}", "invoke_function POST /functions/v1/{function}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_supabase::{Api, PluginError, SecureStorage, SupabaseClient};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = SupabaseClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.select_rows("todos", &[("select", "*"), ("limit", "20")])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "firestore"
+name = "Cloud Firestore"
+category = "backend"
+tier = "C"
+summary = "Cloud Firestore realtime documents with offline persistence"
+platforms = ["ios", "android"]
+ios_frameworks = ["FirebaseFirestore", "FirebaseCore"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = ["com.google.firebase:firebase-firestore:25.1.1"]
+env_secrets = ["FIREBASE_API_KEY"]
+operations = ["get_document call", "set_document call", "query call", "delete_document call", "watch_query stream"]
+quickstart_snippet = '''
+use scion_plugin_firestore::{Credentials, FirestorePlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = FirestorePlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.get_document(&json!({ "path": "users/user_1" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "firebase-rtdb"
+name = "Firebase Realtime Database"
+category = "backend"
+tier = "C"
+summary = "Firebase Realtime Database synchronized JSON tree"
+platforms = ["ios", "android"]
+ios_frameworks = ["FirebaseDatabase", "FirebaseCore"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = ["com.google.firebase:firebase-database:21.0.0"]
+env_secrets = ["FIREBASE_API_KEY"]
+operations = ["get_value call", "set_value call", "update_children call", "watch_value stream"]
+quickstart_snippet = '''
+use scion_plugin_firebase_rtdb::{Credentials, FirebaseRtdbPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = FirebaseRtdbPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.get_value(&json!({ "path": "rooms/room_1" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "appwrite"
+name = "Appwrite"
+category = "backend"
+tier = "A"
+summary = "Appwrite accounts, sessions and database documents"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["APPWRITE_PROJECT_ID", "APPWRITE_FALLBACK_COOKIES?"]
+base_url = "https://cloud.appwrite.io/v1"
+auth = ["header X-Appwrite-Project {APPWRITE_PROJECT_ID}", "header X-Fallback-Cookies {APPWRITE_FALLBACK_COOKIES}"]
+operations = ["create_email_session POST /account/sessions/email full", "get_account GET /account", "list_documents GET /databases/{database_id}/collections/{collection_id}/documents", "create_document POST /databases/{database_id}/collections/{collection_id}/documents", "delete_document DELETE /databases/{database_id}/collections/{collection_id}/documents/{document_id}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_appwrite::{Api, AppwriteClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = AppwriteClient::from_secure_storage(http, keychain)?;
+    let response = client.create_email_session(&json!({ "email": "user@example.com", "password": "correct horse" }))?;
+    println!("{}", response.status);
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "pocketbase"
+name = "PocketBase"
+category = "backend"
+tier = "A"
+summary = "PocketBase single-binary backend records and password authentication"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["POCKETBASE_AUTH_TOKEN?"]
+base_url = ""
+auth = ["header Authorization {POCKETBASE_AUTH_TOKEN}"]
+operations = ["list_records GET /api/collections/{collection}/records", "get_record GET /api/collections/{collection}/records/{record_id}", "create_record POST /api/collections/{collection}/records", "update_record PATCH /api/collections/{collection}/records/{record_id}", "delete_record DELETE /api/collections/{collection}/records/{record_id}", "auth_with_password POST /api/collections/{collection}/auth-with-password"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_pocketbase::{Api, PluginError, PocketbaseClient, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = PocketbaseClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.list_records("posts", &[("page", "1"), ("perPage", "30")])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "convex"
+name = "Convex"
+category = "backend"
+tier = "A"
+summary = "Convex reactive backend queries, mutations and actions over the HTTP API"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["CONVEX_AUTH_TOKEN?"]
+base_url = ""
+auth = ["header Authorization Bearer {CONVEX_AUTH_TOKEN}"]
+operations = ["run_query POST /api/query", "run_mutation POST /api/mutation", "run_action POST /api/action"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_convex::{Api, ConvexClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = ConvexClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.run_query(&json!({ "path": "messages:list", "args": {}, "format": "json" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "powersync"
+name = "PowerSync"
+category = "backend"
+tier = "C"
+summary = "PowerSync offline-first Postgres and MongoDB to SQLite sync"
+platforms = ["ios", "android"]
+ios_frameworks = ["PowerSync"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = ["com.powersync:core-android:1.0.0"]
+env_secrets = ["POWERSYNC_TOKEN"]
+operations = ["connect call", "execute_sql call", "query call", "disconnect call", "watch_query stream"]
+quickstart_snippet = '''
+use scion_plugin_powersync::{Credentials, PluginError, PowersyncPlugin, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = PowersyncPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.connect(&json!({ "endpoint": "https://instance.powersync.journeyapps.com" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "electricsql"
+name = "ElectricSQL"
+category = "backend"
+tier = "A"
+summary = "ElectricSQL Postgres shape sync over HTTP through your authorizing proxy"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["ELECTRIC_AUTH_TOKEN?"]
+base_url = ""
+auth = ["header Authorization Bearer {ELECTRIC_AUTH_TOKEN}"]
+operations = ["fetch_shape GET /v1/shape raw"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_electricsql::{Api, ElectricsqlClient, PluginError, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = ElectricsqlClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.fetch_shape(&[("table", "todos"), ("offset", "-1")], &[], Vec::new())?;
+    println!("{}", response.status);
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "sqlite-local"
+name = "Local SQLite"
+category = "backend"
+tier = "B"
+summary = "Local SQLite database using the operating system's own library"
+platforms = ["ios", "android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["execute call", "query call", "transaction call"]
+quickstart_snippet = '''
+use scion_plugin_sqlite_local::{PluginError, SqliteLocalPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = SqliteLocalPlugin::linked()?;
+    let result = plugin.execute(&json!({ "sql": "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT)" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "sqlcipher"
+name = "SQLCipher"
+category = "backend"
+tier = "C"
+summary = "SQLCipher AES-256 encrypted SQLite database"
+platforms = ["ios", "android"]
+ios_frameworks = ["SQLCipher"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["net.zetetic:sqlcipher-android:4.6.1"]
+env_secrets = ["SQLCIPHER_PASSPHRASE"]
+operations = ["open call", "execute call", "query call", "rekey call"]
+quickstart_snippet = '''
+use scion_plugin_sqlcipher::{Credentials, PluginError, SecureStorage, SqlcipherPlugin, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = SqlcipherPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.open(&json!({ "name": "vault.db" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "aws-amplify"
+name = "AWS Amplify"
+category = "backend"
+tier = "C"
+summary = "AWS Amplify auth, storage and API categories"
+platforms = ["ios", "android"]
+ios_frameworks = ["Amplify", "AWSCognitoAuthPlugin", "AWSS3StoragePlugin"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = ["com.amplifyframework:core:2.24.0", "com.amplifyframework:aws-auth-cognito:2.24.0"]
+env_secrets = []
+operations = ["sign_in call", "fetch_session call", "upload_file call", "graphql call", "watch_hub stream"]
+quickstart_snippet = '''
+use scion_plugin_aws_amplify::{AwsAmplifyPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = AwsAmplifyPlugin::linked()?;
+    let result = plugin.sign_in(&json!({ "username": "user@example.com", "password": "correct horse" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "graphql-client"
+name = "GraphQL Client"
+category = "backend"
+tier = "A"
+summary = "Generic GraphQL query and mutation client for any JSON-over-HTTP endpoint"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["GRAPHQL_AUTH_TOKEN?"]
+base_url = ""
+auth = ["header Authorization Bearer {GRAPHQL_AUTH_TOKEN}"]
+operations = ["execute POST /graphql"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_graphql_client::{Api, GraphqlClientClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = GraphqlClientClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.execute(&json!({ "query": "{ viewer { id name } }" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "socketio"
+name = "Socket.IO"
+category = "backend"
+tier = "A"
+summary = "Socket.IO v4 rooms and events over the Engine.IO long-polling transport"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["SOCKETIO_AUTH_TOKEN?"]
+base_url = ""
+auth = ["header Authorization Bearer {SOCKETIO_AUTH_TOKEN}"]
+operations = ["open_session GET /socket.io/?EIO=4&transport=polling text", "poll GET /socket.io/?EIO=4&transport=polling&sid={session_id} text", "send_packet POST /socket.io/?EIO=4&transport=polling&sid={session_id} text"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_socketio::{Api, PluginError, SecureStorage, SocketioClient};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = SocketioClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.open_session(&[])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "pusher-ably"
+name = "Pusher / Ably"
+category = "backend"
+tier = "A"
+summary = "Ably pub/sub channel publish, history and presence with backend-issued tokens (Pusher migration path)"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["ABLY_TOKEN"]
+base_url = "https://rest.ably.io"
+auth = ["header Authorization Bearer {ABLY_TOKEN}"]
+operations = ["publish POST /channels/{channel}/messages", "history GET /channels/{channel}/messages", "presence GET /channels/{channel}/presence"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_pusher_ably::{Api, PluginError, PusherAblyClient, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = PusherAblyClient::from_secure_storage(http, keychain)?;
+    let response = client.publish("room-1", &json!({ "name": "greeting", "data": "hello" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "apns"
+name = "Apple Push Notifications"
+category = "messaging"
+tier = "B"
+summary = "Apple Push Notification service registration and delivery on iOS"
+platforms = ["ios"]
+ios_frameworks = ["UserNotifications", "UIKit"]
+ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_entitlements = ["aps-environment=production"]
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["request_permission call", "register call", "unregister call", "watch_notifications stream"]
+quickstart_snippet = '''
+use scion_plugin_apns::{ApnsPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = ApnsPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "alert": true, "badge": true, "sound": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "fcm"
+name = "Firebase Cloud Messaging"
+category = "messaging"
+tier = "C"
+summary = "Firebase Cloud Messaging tokens, topics and messages"
+platforms = ["ios", "android"]
+ios_frameworks = ["FirebaseMessaging", "FirebaseCore", "UserNotifications"]
+ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_entitlements = ["aps-environment=production"]
+android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
+android_maven_deps = ["com.google.firebase:firebase-messaging:24.1.0"]
+env_secrets = ["FIREBASE_API_KEY"]
+operations = ["request_permission call", "get_token call", "subscribe_to_topic call", "watch_messages stream"]
+quickstart_snippet = '''
+use scion_plugin_fcm::{Credentials, FcmPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = FcmPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.request_permission(&json!({ "provisional": false }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "onesignal"
+name = "OneSignal"
+category = "messaging"
+tier = "B"
+summary = "OneSignal push subscription, user tags and notification events over native push"
+platforms = ["ios", "android"]
+ios_frameworks = ["UserNotifications", "UIKit"]
+ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_entitlements = ["aps-environment=production"]
+android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
+android_maven_deps = []
+env_secrets = ["ONESIGNAL_APP_ID"]
+operations = ["request_permission call", "login call", "add_tags call", "watch_notifications stream"]
+quickstart_snippet = '''
+use scion_plugin_onesignal::{Credentials, OnesignalPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = OnesignalPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.request_permission(&json!({ "fallback_to_settings": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "expo-push"
+name = "Expo Push"
+category = "messaging"
+tier = "A"
+summary = "Expo push notification tickets and receipts through your backend, so the Expo access token never ships in the app"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["EXPO_PUSH_SESSION_TOKEN"]
+base_url = ""
+auth = ["header Authorization Bearer {EXPO_PUSH_SESSION_TOKEN}"]
+operations = ["send_push POST /push/send", "get_receipts POST /push/receipts"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_expo_push::{Api, ExpoPushClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = ExpoPushClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.send_push(&json!({ "to": "ExponentPushToken[xxxx]", "title": "Hello", "body": "From Scion" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "braze"
+name = "Braze"
+category = "messaging"
+tier = "C"
+summary = "Braze customer engagement push, in-app messages and content cards"
+platforms = ["ios", "android"]
+ios_frameworks = ["BrazeKit", "BrazeUI"]
+ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_entitlements = ["aps-environment=production"]
+android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
+android_maven_deps = ["com.braze:android-sdk-ui:33.1.0"]
+env_secrets = ["BRAZE_API_KEY"]
+operations = ["change_user call", "log_custom_event call", "request_content_cards call", "watch_in_app_messages stream"]
+quickstart_snippet = '''
+use scion_plugin_braze::{BrazePlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = BrazePlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.change_user(&json!({ "user_id": "user_1" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "customerio"
+name = "Customer.io"
+category = "messaging"
+tier = "A"
+summary = "Customer.io journeys identify, track and screen events over the CDP pipeline API"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["CUSTOMERIO_CDP_API_KEY"]
+base_url = "https://cdp.customer.io/v1"
+auth = ["basic {CUSTOMERIO_CDP_API_KEY}:"]
+operations = ["track POST /track", "identify POST /identify", "screen POST /screen"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_customerio::{Api, CustomerioClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = CustomerioClient::from_secure_storage(http, keychain)?;
+    let response = client.track(&json!({ "userId": "user_1", "event": "Checkout Started" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "clevertap"
+name = "CleverTap"
+category = "messaging"
+tier = "C"
+summary = "CleverTap engagement profiles, events and push campaigns"
+platforms = ["ios", "android"]
+ios_frameworks = ["CleverTapSDK"]
+ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
+ios_entitlements = ["aps-environment=production"]
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS"]
+android_maven_deps = ["com.clevertap.android:clevertap-android-sdk:7.0.3"]
+env_secrets = ["CLEVERTAP_ACCOUNT_TOKEN"]
+operations = ["on_user_login call", "push_event call", "push_profile call", "watch_in_app_messages stream"]
+quickstart_snippet = '''
+use scion_plugin_clevertap::{ClevertapPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = ClevertapPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.on_user_login(&json!({ "Identity": "user_1" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "knock-novu"
+name = "Knock / Novu"
+category = "messaging"
+tier = "A"
+summary = "Knock in-app notification feeds, read state and push channel registration (Novu migration path)"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["KNOCK_PUBLIC_API_KEY", "KNOCK_USER_TOKEN?"]
+base_url = "https://api.knock.app/v1"
+auth = ["header Authorization Bearer {KNOCK_PUBLIC_API_KEY}", "header X-Knock-User-Token {KNOCK_USER_TOKEN}"]
+operations = ["get_feed GET /users/{user_id}/feeds/{feed_id}", "mark_messages_read POST /messages/batch/read", "set_channel_data PUT /users/{user_id}/channel_data/{channel_id}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_knock_novu::{Api, KnockNovuClient, PluginError, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = KnockNovuClient::from_secure_storage(http, keychain)?;
+    let response = client.get_feed("user_1", "feed_1", &[("page_size", "20")])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "local-notifications"
+name = "Local Notifications"
+category = "messaging"
+tier = "B"
+summary = "Scheduled local notifications and reminders"
+platforms = ["ios", "android"]
+ios_frameworks = ["UserNotifications"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.POST_NOTIFICATIONS", "android.permission.SCHEDULE_EXACT_ALARM", "android.permission.RECEIVE_BOOT_COMPLETED"]
+android_maven_deps = ["androidx.core:core:1.15.0"]
+env_secrets = []
+operations = ["request_permission call", "schedule call", "cancel call", "pending call", "watch_responses stream"]
+quickstart_snippet = '''
+use scion_plugin_local_notifications::{LocalNotificationsPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = LocalNotificationsPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "alert": true, "sound": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "live-activities"
+name = "Live Activities"
+category = "messaging"
+tier = "B"
+summary = "Lock Screen and Dynamic Island Live Activities through ActivityKit"
+platforms = ["ios"]
+ios_frameworks = ["ActivityKit", "WidgetKit"]
+ios_plist_keys = ["NSSupportsLiveActivities=true"]
+ios_entitlements = ["aps-environment=production"]
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["start_activity call", "update_activity call", "end_activity call", "watch_push_tokens stream"]
+quickstart_snippet = '''
+use scion_plugin_live_activities::{LiveActivitiesPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = LiveActivitiesPlugin::linked()?;
+    let result = plugin.start_activity(&json!({ "attributes": { "order_id": "42" }, "state": { "eta_minutes": 12 } }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "sentry"
+name = "Sentry"
+category = "analytics"
+tier = "A"
+summary = "Sentry error and crash reporting over the envelope API with an offline SQLite queue"
+platforms = ["ios", "android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = []
+env_secrets = ["SENTRY_PUBLIC_KEY"]
+base_url = ""
+auth = ["header X-Sentry-Auth Sentry sentry_version=7, sentry_client=scion/0.1, sentry_key={SENTRY_PUBLIC_KEY}"]
+operations = ["send_envelope POST /api/{project_id}/envelope/ text queued"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_sentry::{Api, PluginError, SecureStorage, SentryClient};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = SentryClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.send_envelope("42", "{}\n{\"type\":\"event\"}\n{\"message\":\"boom\"}\n")?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "crashlytics"
+name = "Firebase Crashlytics"
+category = "analytics"
+tier = "C"
+summary = "Firebase Crashlytics native crash reporting"
+platforms = ["ios", "android"]
+ios_frameworks = ["FirebaseCrashlytics", "FirebaseCore"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.google.firebase:firebase-crashlytics:19.3.0", "com.google.firebase:firebase-crashlytics-ndk:19.3.0"]
+env_secrets = ["FIREBASE_API_KEY"]
+operations = ["record_error call", "log call", "set_user_id call", "set_custom_key call"]
+quickstart_snippet = '''
+use scion_plugin_crashlytics::{CrashlyticsPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = CrashlyticsPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.record_error(&json!({ "message": "checkout failed" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "bugsnag"
+name = "Bugsnag"
+category = "analytics"
+tier = "C"
+summary = "Bugsnag stability monitoring and native crash reporting"
+platforms = ["ios", "android"]
+ios_frameworks = ["Bugsnag"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = ["com.bugsnag:bugsnag-android:6.10.0"]
+env_secrets = ["BUGSNAG_API_KEY"]
+operations = ["notify call", "leave_breadcrumb call", "set_user call", "start_session call"]
+quickstart_snippet = '''
+use scion_plugin_bugsnag::{BugsnagPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = BugsnagPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.notify(&json!({ "message": "checkout failed" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "datadog-rum"
+name = "Datadog RUM"
+category = "analytics"
+tier = "C"
+summary = "Datadog real user monitoring, traces and logs"
+platforms = ["ios", "android"]
+ios_frameworks = ["DatadogCore", "DatadogRUM", "DatadogLogs"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = ["com.datadoghq:dd-sdk-android-rum:2.17.0"]
+env_secrets = ["DATADOG_CLIENT_TOKEN"]
+operations = ["start_view call", "add_action call", "add_error call", "log call"]
+quickstart_snippet = '''
+use scion_plugin_datadog_rum::{Credentials, DatadogRumPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = DatadogRumPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start_view(&json!({ "key": "checkout", "name": "Checkout" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "newrelic-mobile"
+name = "New Relic Mobile"
+category = "analytics"
+tier = "C"
+summary = "New Relic mobile application performance monitoring"
+platforms = ["ios", "android"]
+ios_frameworks = ["NewRelic"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = ["com.newrelic.agent.android:android-agent:7.6.2"]
+env_secrets = ["NEW_RELIC_APP_TOKEN"]
+operations = ["record_custom_event call", "record_error call", "start_interaction call", "set_attribute call"]
+quickstart_snippet = '''
+use scion_plugin_newrelic_mobile::{Credentials, NewrelicMobilePlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = NewrelicMobilePlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.record_custom_event(&json!({ "event_type": "Checkout", "attributes": { "step": 1 } }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "posthog"
+name = "PostHog"
+category = "analytics"
+tier = "A"
+summary = "PostHog product analytics and feature flags with an offline SQLite queue"
+platforms = ["ios", "android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = []
+env_secrets = ["POSTHOG_PROJECT_API_KEY"]
+base_url = "https://us.i.posthog.com"
+auth = ["body api_key {POSTHOG_PROJECT_API_KEY}"]
+operations = ["capture POST /i/v0/e/ queued", "capture_batch POST /batch/ queued", "evaluate_flags POST /flags?v=2"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_posthog::{Api, PluginError, PosthogClient, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = PosthogClient::from_secure_storage(http, keychain)?;
+    let response = client.capture(&json!({ "event": "app_opened", "distinct_id": "user_1" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "mixpanel"
+name = "Mixpanel"
+category = "analytics"
+tier = "A"
+summary = "Mixpanel event import and user profiles with an offline SQLite queue"
+platforms = ["ios", "android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = []
+env_secrets = ["MIXPANEL_PROJECT_TOKEN"]
+base_url = "https://api.mixpanel.com"
+auth = ["basic {MIXPANEL_PROJECT_TOKEN}:"]
+operations = ["import_events POST /import?strict=1 queued", "update_profiles POST /engage queued"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_mixpanel::{Api, MixpanelClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = MixpanelClient::from_secure_storage(http, keychain)?;
+    let response = client.import_events(&json!([{ "event": "app_opened", "properties": { "distinct_id": "user_1", "time": 1735689600, "$insert_id": "evt-1" } }]))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "amplitude"
+name = "Amplitude"
+category = "analytics"
+tier = "A"
+summary = "Amplitude product analytics HTTP V2 ingestion with an offline SQLite queue"
+platforms = ["ios", "android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = []
+env_secrets = ["AMPLITUDE_API_KEY"]
+base_url = "https://api2.amplitude.com"
+auth = ["body api_key {AMPLITUDE_API_KEY}"]
+operations = ["track POST /2/httpapi queued", "track_batch POST /batch queued"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_amplitude::{AmplitudeClient, Api, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = AmplitudeClient::from_secure_storage(http, keychain)?;
+    let response = client.track(&json!({ "events": [{ "user_id": "user_0001", "event_type": "app_opened" }] }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "segment"
+name = "Segment"
+category = "analytics"
+tier = "A"
+summary = "Segment customer data pipeline track, identify, screen and batch calls with an offline SQLite queue"
+platforms = ["ios", "android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = []
+env_secrets = ["SEGMENT_WRITE_KEY"]
+base_url = "https://api.segment.io/v1"
+auth = ["basic {SEGMENT_WRITE_KEY}:"]
+operations = ["track POST /track queued", "identify POST /identify queued", "screen POST /screen queued", "batch POST /batch queued"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_segment::{Api, PluginError, SecureStorage, SegmentClient, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = SegmentClient::from_secure_storage(http, keychain)?;
+    let response = client.track(&json!({ "userId": "user_1", "event": "Checkout Started" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "rudderstack"
+name = "RudderStack"
+category = "analytics"
+tier = "A"
+summary = "RudderStack warehouse-first event pipeline with an offline SQLite queue"
+platforms = ["ios", "android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = []
+env_secrets = ["RUDDERSTACK_WRITE_KEY"]
+base_url = ""
+auth = ["basic {RUDDERSTACK_WRITE_KEY}:"]
+operations = ["track POST /v1/track queued", "identify POST /v1/identify queued", "screen POST /v1/screen queued", "batch POST /v1/batch queued"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_rudderstack::{Api, PluginError, RudderstackClient, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = RudderstackClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.track(&json!({ "userId": "user_1", "event": "Checkout Started" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "firebase-analytics"
+name = "Firebase Analytics"
+category = "analytics"
+tier = "C"
+summary = "Firebase and Google Analytics event logging"
+platforms = ["ios", "android"]
+ios_frameworks = ["FirebaseAnalytics", "FirebaseCore"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = ["com.google.firebase:firebase-analytics:22.1.2"]
+env_secrets = ["FIREBASE_API_KEY"]
+operations = ["log_event call", "set_user_property call", "set_user_id call"]
+quickstart_snippet = '''
+use scion_plugin_firebase_analytics::{Credentials, FirebaseAnalyticsPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = FirebaseAnalyticsPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.log_event(&json!({ "name": "purchase", "params": { "value": 9.99 } }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "statsig"
+name = "Statsig"
+category = "analytics"
+tier = "A"
+summary = "Statsig feature gates, dynamic configs and experiment exposure logging"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["STATSIG_CLIENT_KEY"]
+base_url = "https://api.statsig.com/v1"
+auth = ["header statsig-api-key {STATSIG_CLIENT_KEY}"]
+operations = ["check_gate POST /check_gate", "get_config POST /get_config", "log_event POST /log_event"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_statsig::{Api, PluginError, SecureStorage, StatsigClient, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = StatsigClient::from_secure_storage(http, keychain)?;
+    let response = client.check_gate(&json!({ "gateName": "new_checkout", "user": { "userID": "user_1" } }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "launchdarkly"
+name = "LaunchDarkly"
+category = "analytics"
+tier = "A"
+summary = "LaunchDarkly feature-flag evaluation with the mobile key"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["LAUNCHDARKLY_MOBILE_KEY"]
+base_url = "https://clientsdk.launchdarkly.com"
+auth = ["header Authorization {LAUNCHDARKLY_MOBILE_KEY}"]
+operations = ["evaluate_flags GET /msdk/evalx/contexts/{context_base64}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_launchdarkly::{Api, LaunchdarklyClient, PluginError, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = LaunchdarklyClient::from_secure_storage(http, keychain)?;
+    let response = client.evaluate_flags("eyJraW5kIjoidXNlciIsImtleSI6InVzZXJfMSJ9", &[])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "growthbook"
+name = "GrowthBook"
+category = "analytics"
+tier = "A"
+summary = "GrowthBook feature flags and A/B experiment definitions from the CDN"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["GROWTHBOOK_CLIENT_KEY"]
+base_url = "https://cdn.growthbook.io"
+auth = []
+operations = ["get_features GET /api/features/{GROWTHBOOK_CLIENT_KEY}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_growthbook::{Api, GrowthbookClient, PluginError, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = GrowthbookClient::from_secure_storage(http, keychain)?;
+    let response = client.get_features(&[])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "remote-config"
+name = "Firebase Remote Config"
+category = "analytics"
+tier = "A"
+summary = "Firebase Remote Config template fetch over REST, with no Firebase SDK"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["FIREBASE_API_KEY"]
+base_url = "https://firebaseremoteconfig.googleapis.com/v1"
+auth = ["header X-Goog-Api-Key {FIREBASE_API_KEY}"]
+operations = ["fetch_config POST /projects/{project_id}/namespaces/firebase:fetch"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_remote_config::{Api, PluginError, RemoteConfigClient, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = RemoteConfigClient::from_secure_storage(http, keychain)?;
+    let response = client.fetch_config("my-project", &json!({ "appId": "1:123:ios:abc", "appInstanceId": "install-1" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "opentelemetry"
+name = "OpenTelemetry"
+category = "analytics"
+tier = "A"
+summary = "OpenTelemetry traces, metrics and logs over OTLP/HTTP JSON with an offline SQLite queue"
+platforms = ["ios", "android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
+android_maven_deps = []
+env_secrets = ["OTEL_EXPORTER_OTLP_TOKEN?"]
+base_url = ""
+auth = ["header Authorization Bearer {OTEL_EXPORTER_OTLP_TOKEN}"]
+operations = ["export_traces POST /v1/traces queued", "export_metrics POST /v1/metrics queued", "export_logs POST /v1/logs queued"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_opentelemetry::{Api, OpentelemetryClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = OpentelemetryClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.export_traces(&json!({ "resourceSpans": [] }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "apple-mapkit"
+name = "Apple MapKit"
+category = "maps"
+tier = "B"
+summary = "Native MKMapView maps, annotations and local search on iOS"
+platforms = ["ios"]
+ios_frameworks = ["MapKit", "CoreLocation"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["set_region call", "add_annotations call", "search call", "watch_region stream"]
+quickstart_snippet = '''
+use scion_plugin_apple_mapkit::{AppleMapkitPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = AppleMapkitPlugin::linked()?;
+    let result = plugin.set_region(&json!({ "latitude": 14.5995, "longitude": 120.9842, "span": 0.05 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "google-maps"
+name = "Google Maps"
+category = "maps"
+tier = "C"
+summary = "Google Maps SDK map views, markers and camera control"
+platforms = ["ios", "android"]
+ios_frameworks = ["GoogleMaps", "CoreLocation"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"]
+android_maven_deps = ["com.google.android.gms:play-services-maps:19.0.0"]
+env_secrets = ["GOOGLE_MAPS_API_KEY"]
+operations = ["set_camera call", "add_markers call", "add_polyline call", "watch_map_events stream"]
+quickstart_snippet = '''
+use scion_plugin_google_maps::{Credentials, GoogleMapsPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = GoogleMapsPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.set_camera(&json!({ "latitude": 14.5995, "longitude": 120.9842, "zoom": 12 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "mapbox"
+name = "Mapbox"
+category = "maps"
+tier = "C"
+summary = "Mapbox vector maps, styles and camera animations"
+platforms = ["ios", "android"]
+ios_frameworks = ["MapboxMaps", "CoreLocation"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "MBXAccessToken=REPLACE_WITH_MAPBOX_PUBLIC_TOKEN"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"]
+android_maven_deps = ["com.mapbox.maps:android:11.8.0"]
+env_secrets = ["MAPBOX_PUBLIC_TOKEN"]
+operations = ["set_camera call", "set_style call", "add_annotations call", "watch_map_events stream"]
+quickstart_snippet = '''
+use scion_plugin_mapbox::{Credentials, MapboxPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = MapboxPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.set_camera(&json!({ "latitude": 14.5995, "longitude": 120.9842, "zoom": 12 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "maplibre"
+name = "MapLibre"
+category = "maps"
+tier = "C"
+summary = "MapLibre Native open-source vector maps"
+platforms = ["ios", "android"]
+ios_frameworks = ["MapLibre", "CoreLocation"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"]
+android_maven_deps = ["org.maplibre.gl:android-sdk:11.6.1"]
+env_secrets = []
+operations = ["set_camera call", "set_style call", "add_annotations call", "watch_map_events stream"]
+quickstart_snippet = '''
+use scion_plugin_maplibre::{MaplibrePlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = MaplibrePlugin::linked()?;
+    let result = plugin.set_camera(&json!({ "latitude": 14.5995, "longitude": 120.9842, "zoom": 12 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "geolocation"
+name = "Geolocation"
+category = "maps"
+tier = "B"
+summary = "Device location fixes and continuous position updates"
+platforms = ["ios", "android"]
+ios_frameworks = ["CoreLocation"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
+ios_entitlements = []
+android_permissions = ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"]
+android_maven_deps = []
+env_secrets = []
+operations = ["request_permission call", "current_position call", "watch_position stream"]
+quickstart_snippet = '''
+use scion_plugin_geolocation::{GeolocationPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = GeolocationPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "accuracy": "when_in_use" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "geofencing"
+name = "Geofencing"
+category = "maps"
+tier = "B"
+summary = "Region enter and exit monitoring, including in the background"
+platforms = ["ios", "android"]
+ios_frameworks = ["CoreLocation"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "NSLocationAlwaysAndWhenInUseUsageDescription=Your location is used in the background to alert you when you arrive at or leave a place."]
+ios_entitlements = []
+android_permissions = ["android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_BACKGROUND_LOCATION"]
+android_maven_deps = ["com.google.android.gms:play-services-location:21.3.0"]
+env_secrets = []
+operations = ["request_permission call", "add_region call", "remove_region call", "watch_transitions stream"]
+quickstart_snippet = '''
+use scion_plugin_geofencing::{GeofencingPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = GeofencingPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "accuracy": "always" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "places-autocomplete"
+name = "Places Autocomplete"
+category = "maps"
+tier = "A"
+summary = "Google Places autocomplete and place details over the Places API (New)"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["GOOGLE_PLACES_API_KEY"]
+base_url = "https://places.googleapis.com/v1"
+auth = ["header X-Goog-Api-Key {GOOGLE_PLACES_API_KEY}"]
+operations = ["autocomplete POST /places:autocomplete", "place_details GET /places/{place_id}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_places_autocomplete::{Api, PlacesAutocompleteClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = PlacesAutocompleteClient::from_secure_storage(http, keychain)?;
+    let response = client.autocomplete(&json!({ "input": "coffee near" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "radar"
+name = "Radar"
+category = "maps"
+tier = "C"
+summary = "Radar geofencing, trip tracking and geocoding"
+platforms = ["ios", "android"]
+ios_frameworks = ["RadarSDK", "CoreLocation"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "NSLocationAlwaysAndWhenInUseUsageDescription=Your location is used in the background to alert you when you arrive at or leave a place."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_BACKGROUND_LOCATION"]
+android_maven_deps = ["io.radar:sdk:3.20.0"]
+env_secrets = ["RADAR_PUBLISHABLE_KEY"]
+operations = ["track_once call", "start_trip call", "autocomplete call", "watch_events stream"]
+quickstart_snippet = '''
+use scion_plugin_radar::{Credentials, PluginError, RadarPlugin, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = RadarPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.track_once(&json!({ "accuracy": "medium" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "hypertrack"
+name = "HyperTrack"
+category = "maps"
+tier = "C"
+summary = "HyperTrack live worker tracking and delivery ETAs"
+platforms = ["ios", "android"]
+ios_frameworks = ["HyperTrack", "CoreLocation", "CoreMotion"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "NSLocationAlwaysAndWhenInUseUsageDescription=Your location is used in the background to alert you when you arrive at or leave a place.", "NSMotionUsageDescription=Motion data is used to detect steps, direction and activity.", "UIBackgroundModes=[location]", "HyperTrackPublishableKey=REPLACE_WITH_HYPERTRACK_PUBLISHABLE_KEY"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_BACKGROUND_LOCATION", "android.permission.ACTIVITY_RECOGNITION", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_LOCATION"]
+android_maven_deps = ["com.hypertrack:sdk-android:7.11.0"]
+env_secrets = ["HYPERTRACK_PUBLISHABLE_KEY"]
+operations = ["start_tracking call", "stop_tracking call", "add_geotag call", "watch_location stream"]
+quickstart_snippet = '''
+use scion_plugin_hypertrack::{Credentials, HypertrackPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = HypertrackPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start_tracking(&json!({ "reason": "shift_started" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "turn-by-turn"
+name = "Turn-by-Turn Navigation"
+category = "maps"
+tier = "C"
+summary = "Mapbox Navigation turn-by-turn voice guidance"
+platforms = ["ios", "android"]
+ios_frameworks = ["MapboxNavigationCore", "MapboxNavigationUIKit", "CoreLocation"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "NSLocationAlwaysAndWhenInUseUsageDescription=Your location is used in the background to alert you when you arrive at or leave a place.", "UIBackgroundModes=[location,audio]", "MBXAccessToken=REPLACE_WITH_MAPBOX_PUBLIC_TOKEN"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_LOCATION", "android.permission.POST_NOTIFICATIONS"]
+android_maven_deps = ["com.mapbox.navigationcore:android:3.5.0"]
+env_secrets = ["MAPBOX_PUBLIC_TOKEN"]
+operations = ["request_route call", "start_navigation call", "stop_navigation call", "watch_progress stream"]
+quickstart_snippet = '''
+use scion_plugin_turn_by_turn::{Credentials, PluginError, SecureStorage, TurnByTurnPlugin, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = TurnByTurnPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.request_route(&json!({ "origin": [120.98, 14.59], "destination": [121.05, 14.55] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "what3words"
+name = "what3words"
+category = "maps"
+tier = "A"
+summary = "what3words address conversion and autosuggest"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["WHAT3WORDS_API_KEY"]
+base_url = "https://api.what3words.com/v3"
+auth = ["header X-Api-Key {WHAT3WORDS_API_KEY}"]
+operations = ["convert_to_coordinates GET /convert-to-coordinates", "convert_to_3wa GET /convert-to-3wa", "autosuggest GET /autosuggest"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_what3words::{Api, PluginError, SecureStorage, What3wordsClient};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = What3wordsClient::from_secure_storage(http, keychain)?;
+    let response = client.convert_to_coordinates(&[("words", "filled.count.soap")])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "compass-motion"
+name = "Compass & Motion"
+category = "maps"
+tier = "B"
+summary = "Compass heading, accelerometer, gyroscope and step counting"
+platforms = ["ios", "android"]
+ios_frameworks = ["CoreMotion", "CoreLocation"]
+ios_plist_keys = ["NSMotionUsageDescription=Motion data is used to detect steps, direction and activity.", "NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
+ios_entitlements = []
+android_permissions = ["android.permission.ACTIVITY_RECOGNITION"]
+android_maven_deps = []
+env_secrets = []
+operations = ["step_count call", "watch_heading stream", "watch_motion stream"]
+quickstart_snippet = '''
+use scion_plugin_compass_motion::{CompassMotionPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = CompassMotionPlugin::linked()?;
+    let result = plugin.step_count(&json!({ "since_hours": 24 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "camera"
+name = "Camera"
+category = "media"
+tier = "B"
+summary = "Photo and video capture with the native camera"
+platforms = ["ios", "android"]
+ios_frameworks = ["AVFoundation", "UIKit"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to capture photos and video that you choose to take or share.", "NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to."]
+ios_entitlements = []
+android_permissions = ["android.permission.CAMERA", "android.permission.RECORD_AUDIO"]
+android_maven_deps = ["androidx.camera:camera-camera2:1.4.1", "androidx.camera:camera-lifecycle:1.4.1"]
+env_secrets = []
+operations = ["request_permission call", "capture_photo call", "record_video call", "watch_preview stream"]
+quickstart_snippet = '''
+use scion_plugin_camera::{CameraPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = CameraPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "audio": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "qr-scanner"
+name = "QR & Barcode Scanner"
+category = "media"
+tier = "B"
+summary = "QR code and barcode scanning"
+platforms = ["ios", "android"]
+ios_frameworks = ["AVFoundation", "Vision"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to scan codes and documents that you point it at."]
+ios_entitlements = []
+android_permissions = ["android.permission.CAMERA"]
+android_maven_deps = ["com.google.android.gms:play-services-code-scanner:16.1.0"]
+env_secrets = []
+operations = ["scan_once call", "watch_codes stream"]
+quickstart_snippet = '''
+use scion_plugin_qr_scanner::{PluginError, QrScannerPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = QrScannerPlugin::linked()?;
+    let result = plugin.scan_once(&json!({ "formats": ["qr", "ean13"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "photo-picker"
+name = "Photo Picker"
+category = "media"
+tier = "B"
+summary = "System photo and video picker that needs no library permission"
+platforms = ["ios", "android"]
+ios_frameworks = ["PhotosUI"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["androidx.activity:activity:1.9.3"]
+env_secrets = []
+operations = ["pick_images call", "pick_videos call"]
+quickstart_snippet = '''
+use scion_plugin_photo_picker::{PhotoPickerPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = PhotoPickerPlugin::linked()?;
+    let result = plugin.pick_images(&json!({ "limit": 5 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "image-editor"
+name = "Image Editor"
+category = "media"
+tier = "B"
+summary = "On-device image crop, rotate, resize and filter"
+platforms = ["ios", "android"]
+ios_frameworks = ["CoreImage", "ImageIO", "Photos"]
+ios_plist_keys = ["NSPhotoLibraryAddUsageDescription=Edited images that you save are added to your photo library."]
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["crop call", "resize call", "rotate call", "apply_filter call", "save_to_library call"]
+quickstart_snippet = '''
+use scion_plugin_image_editor::{ImageEditorPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = ImageEditorPlugin::linked()?;
+    let result = plugin.crop(&json!({ "uri": "file:///photo.jpg", "x": 0, "y": 0, "width": 512, "height": 512 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "video-player"
+name = "Video Player"
+category = "media"
+tier = "B"
+summary = "Hardware-accelerated video playback with Picture in Picture"
+platforms = ["ios", "android"]
+ios_frameworks = ["AVKit", "AVFoundation"]
+ios_plist_keys = ["UIBackgroundModes=[audio]"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["androidx.media3:media3-exoplayer:1.5.0", "androidx.media3:media3-exoplayer-hls:1.5.0"]
+env_secrets = []
+operations = ["load call", "play call", "pause call", "seek call", "watch_status stream"]
+quickstart_snippet = '''
+use scion_plugin_video_player::{PluginError, VideoPlayerPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = VideoPlayerPlugin::linked()?;
+    let result = plugin.load(&json!({ "url": "https://example.com/video.m3u8" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "mux-video"
+name = "Mux Video"
+category = "media"
+tier = "A"
+summary = "Mux direct video uploads, assets and signed playback tokens issued by your backend"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["MUX_SESSION_TOKEN"]
+base_url = ""
+auth = ["header Authorization Bearer {MUX_SESSION_TOKEN}"]
+operations = ["create_direct_upload POST /uploads", "get_asset GET /assets/{asset_id}", "create_playback_token POST /playback-tokens"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_mux_video::{Api, MuxVideoClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = MuxVideoClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.create_direct_upload(&json!({ "cors_origin": "*" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "cloudflare-stream"
+name = "Cloudflare Stream"
+category = "media"
+tier = "A"
+summary = "Cloudflare Stream direct creator uploads and video status through your backend"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["CLOUDFLARE_STREAM_SESSION_TOKEN"]
+base_url = ""
+auth = ["header Authorization Bearer {CLOUDFLARE_STREAM_SESSION_TOKEN}"]
+operations = ["create_direct_upload POST /stream/direct_upload", "get_video GET /stream/{video_id}"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_cloudflare_stream::{Api, CloudflareStreamClient, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = CloudflareStreamClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.create_direct_upload(&json!({ "maxDurationSeconds": 60 }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "audio-io"
+name = "Audio I/O"
+category = "media"
+tier = "B"
+summary = "Microphone recording and low-latency audio playback"
+platforms = ["ios", "android"]
+ios_frameworks = ["AVFAudio", "AVFoundation"]
+ios_plist_keys = ["NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to."]
+ios_entitlements = []
+android_permissions = ["android.permission.RECORD_AUDIO"]
+android_maven_deps = []
+env_secrets = []
+operations = ["request_permission call", "start_recording call", "stop_recording call", "play call", "watch_levels stream"]
+quickstart_snippet = '''
+use scion_plugin_audio_io::{AudioIoPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = AudioIoPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "sample_rate": 44100 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "background-audio"
+name = "Background Audio"
+category = "media"
+tier = "B"
+summary = "Background music playback with lock-screen controls"
+platforms = ["ios", "android"]
+ios_frameworks = ["MediaPlayer", "AVFAudio"]
+ios_plist_keys = ["UIBackgroundModes=[audio]"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK", "android.permission.WAKE_LOCK"]
+android_maven_deps = ["androidx.media3:media3-exoplayer:1.5.0", "androidx.media3:media3-session:1.5.0"]
+env_secrets = []
+operations = ["load_queue call", "play call", "pause call", "set_metadata call", "watch_commands stream"]
+quickstart_snippet = '''
+use scion_plugin_background_audio::{BackgroundAudioPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = BackgroundAudioPlugin::linked()?;
+    let result = plugin.load_queue(&json!({ "tracks": [{ "url": "https://example.com/song.mp3", "title": "Song" }] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "lottie"
+name = "Lottie"
+category = "media"
+tier = "C"
+summary = "Lottie vector animation playback"
+platforms = ["ios", "android"]
+ios_frameworks = ["Lottie"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["com.airbnb.android:lottie:6.6.0"]
+env_secrets = []
+operations = ["load call", "play call", "pause call", "set_progress call"]
+quickstart_snippet = '''
+use scion_plugin_lottie::{LottiePlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = LottiePlugin::linked()?;
+    let result = plugin.load(&json!({ "asset": "confetti.json", "loop": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "rive"
+name = "Rive"
+category = "media"
+tier = "C"
+summary = "Rive interactive state-machine animations"
+platforms = ["ios", "android"]
+ios_frameworks = ["RiveRuntime"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["app.rive:rive-android:9.11.0"]
+env_secrets = []
+operations = ["load call", "fire_trigger call", "set_input call", "watch_events stream"]
+quickstart_snippet = '''
+use scion_plugin_rive::{PluginError, RivePlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = RivePlugin::linked()?;
+    let result = plugin.load(&json!({ "asset": "button.riv", "state_machine": "State Machine 1" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "pdf-kit"
+name = "PDF Kit"
+category = "media"
+tier = "B"
+summary = "PDF rendering, page thumbnails and text extraction"
+platforms = ["ios", "android"]
+ios_frameworks = ["PDFKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["open call", "render_page call", "extract_text call"]
+quickstart_snippet = '''
+use scion_plugin_pdf_kit::{PdfKitPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = PdfKitPlugin::linked()?;
+    let result = plugin.open(&json!({ "uri": "file:///document.pdf" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "doc-scanner"
+name = "Document Scanner"
+category = "media"
+tier = "B"
+summary = "Edge-detecting document scanner with perspective correction"
+platforms = ["ios", "android"]
+ios_frameworks = ["VisionKit"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to scan codes and documents that you point it at."]
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1"]
+env_secrets = []
+operations = ["scan_document call"]
+quickstart_snippet = '''
+use scion_plugin_doc_scanner::{DocScannerPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = DocScannerPlugin::linked()?;
+    let result = plugin.scan_document(&json!({ "page_limit": 10 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "screen-capture"
+name = "Screen Capture"
+category = "media"
+tier = "B"
+summary = "Screenshots, screen recording and capture detection"
+platforms = ["ios", "android"]
+ios_frameworks = ["ReplayKit", "UIKit"]
+ios_plist_keys = ["NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to."]
+ios_entitlements = []
+android_permissions = ["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION", "android.permission.RECORD_AUDIO", "android.permission.DETECT_SCREEN_CAPTURE"]
+android_maven_deps = []
+env_secrets = []
+operations = ["capture_screenshot call", "start_recording call", "stop_recording call", "watch_capture_state stream"]
+quickstart_snippet = '''
+use scion_plugin_screen_capture::{PluginError, ScreenCapturePlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = ScreenCapturePlugin::linked()?;
+    let result = plugin.capture_screenshot(&json!({ "format": "png" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "ar-view"
+name = "AR View"
+category = "media"
+tier = "B"
+summary = "Augmented-reality world tracking and object placement"
+platforms = ["ios", "android"]
+ios_frameworks = ["ARKit", "RealityKit"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to place virtual objects in your surroundings."]
+ios_entitlements = []
+android_permissions = ["android.permission.CAMERA"]
+android_maven_deps = ["com.google.ar:core:1.47.0"]
+env_secrets = []
+operations = ["start_session call", "place_anchor call", "remove_anchor call", "watch_planes stream"]
+quickstart_snippet = '''
+use scion_plugin_ar_view::{ArViewPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = ArViewPlugin::linked()?;
+    let result = plugin.start_session(&json!({ "plane_detection": "horizontal" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "cloudinary"
+name = "Cloudinary"
+category = "media"
+tier = "A"
+summary = "Cloudinary unsigned image and video uploads with an upload preset"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["CLOUDINARY_UPLOAD_PRESET"]
+base_url = "https://api.cloudinary.com/v1_1"
+auth = ["body upload_preset {CLOUDINARY_UPLOAD_PRESET}"]
+operations = ["upload_image POST /{cloud_name}/image/upload form", "upload_video POST /{cloud_name}/video/upload form"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_cloudinary::{Api, CloudinaryClient, PluginError, SecureStorage};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = CloudinaryClient::from_secure_storage(http, keychain)?;
+    let response = client.upload_image("demo", &[("file", "https://example.com/photo.jpg")])?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "tus-upload"
+name = "tus Resumable Upload"
+category = "media"
+tier = "A"
+summary = "Resumable large-file uploads over the tus 1.0 protocol"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["TUS_AUTH_TOKEN?"]
+base_url = ""
+auth = ["header Authorization Bearer {TUS_AUTH_TOKEN}", "header Tus-Resumable 1.0.0"]
+operations = ["create_upload POST /files raw", "upload_chunk PATCH /files/{upload_id} raw", "query_offset HEAD /files/{upload_id} raw"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_tus_upload::{Api, PluginError, SecureStorage, TusUploadClient};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = TusUploadClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.create_upload(&[], &[("Upload-Length", "1048576")], Vec::new())?;
+    println!("{}", response.status);
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "ffmpeg-lite"
+name = "FFmpeg Lite"
+category = "media"
+tier = "C"
+summary = "FFmpeg transcoding, trimming and muxing"
+platforms = ["ios", "android"]
+ios_frameworks = ["ffmpegkit", "AVFoundation", "VideoToolbox"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["execute call", "probe call", "cancel call", "watch_progress stream"]
+quickstart_snippet = '''
+use scion_plugin_ffmpeg_lite::{FfmpegLitePlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = FfmpegLitePlugin::linked()?;
+    let result = plugin.execute(&json!({ "arguments": ["-i", "in.mov", "-c:v", "h264", "out.mp4"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "llama-cpp"
+name = "llama.cpp"
+category = "ai"
+tier = "C"
+summary = "On-device GGUF language models with llama.cpp"
+platforms = ["ios", "android"]
+ios_frameworks = ["llama", "Metal", "Accelerate"]
+ios_plist_keys = []
+ios_entitlements = ["com.apple.developer.kernel.increased-memory-limit=true"]
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["load_model call", "generate stream", "embed call", "unload call"]
+quickstart_snippet = '''
+use scion_plugin_llama_cpp::{LlamaCppPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = LlamaCppPlugin::linked()?;
+    let result = plugin.load_model(&json!({ "path": "model.gguf", "context_tokens": 4096 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "apple-fm"
+name = "Apple Foundation Models"
+category = "ai"
+tier = "B"
+summary = "Apple Intelligence on-device foundation models"
+platforms = ["ios"]
+ios_frameworks = ["FoundationModels"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["availability call", "respond call", "stream_response stream"]
+quickstart_snippet = '''
+use scion_plugin_apple_fm::{AppleFmPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = AppleFmPlugin::linked()?;
+    let result = plugin.availability(&json!({ "locale": "en" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "coreml"
+name = "Core ML"
+category = "ai"
+tier = "B"
+summary = "Core ML model loading and Neural Engine inference"
+platforms = ["ios"]
+ios_frameworks = ["CoreML", "Vision"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["load_model call", "predict call", "unload call"]
+quickstart_snippet = '''
+use scion_plugin_coreml::{CoremlPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = CoremlPlugin::linked()?;
+    let result = plugin.load_model(&json!({ "model": "Classifier.mlmodelc" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "litert"
+name = "LiteRT"
+category = "ai"
+tier = "C"
+summary = "LiteRT (TensorFlow Lite) on-device inference"
+platforms = ["ios", "android"]
+ios_frameworks = ["TensorFlowLiteC"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["com.google.ai.edge.litert:litert:1.0.1"]
+env_secrets = []
+operations = ["load_model call", "invoke call", "unload call"]
+quickstart_snippet = '''
+use scion_plugin_litert::{LitertPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = LitertPlugin::linked()?;
+    let result = plugin.load_model(&json!({ "model": "model.tflite", "delegate": "gpu" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "onnx-runtime"
+name = "ONNX Runtime"
+category = "ai"
+tier = "C"
+summary = "ONNX Runtime cross-platform model inference"
+platforms = ["ios", "android"]
+ios_frameworks = ["onnxruntime"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["com.microsoft.onnxruntime:onnxruntime-android:1.20.0"]
+env_secrets = []
+operations = ["load_model call", "run call", "unload call"]
+quickstart_snippet = '''
+use scion_plugin_onnx_runtime::{OnnxRuntimePlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = OnnxRuntimePlugin::linked()?;
+    let result = plugin.load_model(&json!({ "model": "model.onnx", "provider": "coreml" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "mediapipe"
+name = "MediaPipe"
+category = "ai"
+tier = "C"
+summary = "MediaPipe hand, face and pose landmark tracking"
+platforms = ["ios", "android"]
+ios_frameworks = ["MediaPipeTasksVision"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to analyze what you point it at, on this device."]
+ios_entitlements = []
+android_permissions = ["android.permission.CAMERA"]
+android_maven_deps = ["com.google.mediapipe:tasks-vision:0.10.18"]
+env_secrets = []
+operations = ["load_task call", "detect_image call", "watch_landmarks stream"]
+quickstart_snippet = '''
+use scion_plugin_mediapipe::{MediapipePlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = MediapipePlugin::linked()?;
+    let result = plugin.load_task(&json!({ "task": "hand_landmarker" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "vision-ocr"
+name = "Vision OCR"
+category = "ai"
+tier = "B"
+summary = "On-device text recognition with Apple Vision"
+platforms = ["ios"]
+ios_frameworks = ["Vision", "VisionKit"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to analyze what you point it at, on this device."]
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["recognize_text call", "supported_languages call", "watch_live_text stream"]
+quickstart_snippet = '''
+use scion_plugin_vision_ocr::{PluginError, VisionOcrPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = VisionOcrPlugin::linked()?;
+    let result = plugin.recognize_text(&json!({ "uri": "file:///receipt.jpg", "languages": ["en-US"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "mlkit-ocr"
+name = "ML Kit OCR"
+category = "ai"
+tier = "C"
+summary = "ML Kit on-device text recognition"
+platforms = ["ios", "android"]
+ios_frameworks = ["MLKitTextRecognition", "MLKitVision"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to analyze what you point it at, on this device."]
+ios_entitlements = []
+android_permissions = ["android.permission.CAMERA"]
+android_maven_deps = ["com.google.mlkit:text-recognition:16.0.1"]
+env_secrets = []
+operations = ["recognize_text call", "watch_live_text stream"]
+quickstart_snippet = '''
+use scion_plugin_mlkit_ocr::{MlkitOcrPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = MlkitOcrPlugin::linked()?;
+    let result = plugin.recognize_text(&json!({ "uri": "file:///receipt.jpg" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "speech-to-text"
+name = "Speech to Text"
+category = "ai"
+tier = "B"
+summary = "Live speech recognition with the system recognizer"
+platforms = ["ios", "android"]
+ios_frameworks = ["Speech", "AVFAudio"]
+ios_plist_keys = ["NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to.", "NSSpeechRecognitionUsageDescription=Speech recognition is used to turn your voice into text."]
+ios_entitlements = []
+android_permissions = ["android.permission.RECORD_AUDIO", "android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = []
+operations = ["request_permission call", "transcribe_file call", "watch_transcript stream"]
+quickstart_snippet = '''
+use scion_plugin_speech_to_text::{PluginError, SpeechToTextPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = SpeechToTextPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "locale": "en-US" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "text-to-speech"
+name = "Text to Speech"
+category = "ai"
+tier = "B"
+summary = "Speech synthesis with the system voices"
+platforms = ["ios", "android"]
+ios_frameworks = ["AVFAudio"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["speak call", "stop call", "voices call", "watch_utterances stream"]
+quickstart_snippet = '''
+use scion_plugin_text_to_speech::{PluginError, TextToSpeechPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = TextToSpeechPlugin::linked()?;
+    let result = plugin.speak(&json!({ "text": "Hello from Scion", "voice": "en-US" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "whisper-cpp"
+name = "whisper.cpp"
+category = "ai"
+tier = "C"
+summary = "Offline Whisper speech transcription with whisper.cpp"
+platforms = ["ios", "android"]
+ios_frameworks = ["whisper", "Metal", "Accelerate"]
+ios_plist_keys = ["NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to."]
+ios_entitlements = []
+android_permissions = ["android.permission.RECORD_AUDIO"]
+android_maven_deps = []
+env_secrets = []
+operations = ["load_model call", "transcribe_file call", "watch_transcript stream", "unload call"]
+quickstart_snippet = '''
+use scion_plugin_whisper_cpp::{PluginError, WhisperCppPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = WhisperCppPlugin::linked()?;
+    let result = plugin.load_model(&json!({ "model": "ggml-base.en.bin" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "face-liveness"
+name = "Face Liveness"
+category = "ai"
+tier = "B"
+summary = "On-device face detection and liveness challenges"
+platforms = ["ios", "android"]
+ios_frameworks = ["Vision", "AVFoundation"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to confirm your identity with a live picture."]
+ios_entitlements = []
+android_permissions = ["android.permission.CAMERA"]
+android_maven_deps = ["com.google.mlkit:face-detection:16.1.7"]
+env_secrets = []
+operations = ["check_availability call", "run_challenge call", "watch_faces stream"]
+quickstart_snippet = '''
+use scion_plugin_face_liveness::{FaceLivenessPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = FaceLivenessPlugin::linked()?;
+    let result = plugin.check_availability(&json!({ "require_blink": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "device-translate"
+name = "On-Device Translation"
+category = "ai"
+tier = "B"
+summary = "On-device text translation"
+platforms = ["ios", "android"]
+ios_frameworks = ["Translation"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.google.mlkit:translate:17.0.3"]
+env_secrets = []
+operations = ["translate call", "supported_languages call", "prepare_language call"]
+quickstart_snippet = '''
+use scion_plugin_device_translate::{DeviceTranslatePlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = DeviceTranslatePlugin::linked()?;
+    let result = plugin.translate(&json!({ "text": "Hello", "source": "en", "target": "fil" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "sqlite-vec"
+name = "sqlite-vec"
+category = "ai"
+tier = "C"
+summary = "sqlite-vec embedded vector search for on-device retrieval"
+platforms = ["ios", "android"]
+ios_frameworks = ["SQLiteVec"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["create_index call", "upsert call", "search call", "delete call"]
+quickstart_snippet = '''
+use scion_plugin_sqlite_vec::{PluginError, SqliteVecPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = SqliteVecPlugin::linked()?;
+    let result = plugin.create_index(&json!({ "name": "docs", "dimensions": 384 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "livekit"
+name = "LiveKit"
+category = "rtc"
+tier = "C"
+summary = "LiveKit WebRTC audio, video and data rooms"
+platforms = ["ios", "android"]
+ios_frameworks = ["LiveKit", "AVFoundation"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio]"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.BLUETOOTH_CONNECT"]
+android_maven_deps = ["io.livekit:livekit-android:2.11.0"]
+env_secrets = ["LIVEKIT_ACCESS_TOKEN"]
+operations = ["connect call", "set_camera_enabled call", "set_microphone_enabled call", "disconnect call", "watch_room stream"]
+quickstart_snippet = '''
+use scion_plugin_livekit::{Credentials, LivekitPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = LivekitPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.connect(&json!({ "url": "wss://project.livekit.cloud" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "daily-webrtc"
+name = "Daily"
+category = "rtc"
+tier = "C"
+summary = "Daily WebRTC video calls"
+platforms = ["ios", "android"]
+ios_frameworks = ["Daily", "AVFoundation"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio,voip]"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS"]
+android_maven_deps = ["co.daily:client:0.26.0"]
+env_secrets = ["DAILY_MEETING_TOKEN"]
+operations = ["join call", "leave call", "set_inputs_enabled call", "watch_participants stream"]
+quickstart_snippet = '''
+use scion_plugin_daily_webrtc::{Credentials, DailyWebrtcPlugin, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = DailyWebrtcPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.join(&json!({ "url": "https://team.daily.co/room" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "agora"
+name = "Agora"
+category = "rtc"
+tier = "C"
+summary = "Agora real-time voice, video and live streaming"
+platforms = ["ios", "android"]
+ios_frameworks = ["AgoraRtcKit", "AVFoundation"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio]"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.BLUETOOTH_CONNECT"]
+android_maven_deps = ["io.agora.rtc:full-sdk:4.5.0"]
+env_secrets = ["AGORA_APP_ID", "AGORA_TOKEN?"]
+operations = ["join_channel call", "leave_channel call", "mute_local_audio call", "watch_events stream"]
+quickstart_snippet = '''
+use scion_plugin_agora::{AgoraPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = AgoraPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.join_channel(&json!({ "channel": "room_1", "uid": 0 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "twilio-rtc"
+name = "Twilio Video & Voice"
+category = "rtc"
+tier = "C"
+summary = "Twilio Programmable Video and Voice"
+platforms = ["ios", "android"]
+ios_frameworks = ["TwilioVideo", "TwilioVoice", "AVFoundation"]
+ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio,voip]"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.BLUETOOTH_CONNECT"]
+android_maven_deps = ["com.twilio:video-android:7.8.0", "com.twilio:voice-android:6.7.1"]
+env_secrets = ["TWILIO_ACCESS_TOKEN"]
+operations = ["connect_room call", "start_call call", "disconnect call", "watch_events stream"]
+quickstart_snippet = '''
+use scion_plugin_twilio_rtc::{Credentials, PluginError, SecureStorage, TwilioRtcPlugin, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = TwilioRtcPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.connect_room(&json!({ "room": "daily-standup" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "stream-chat"
+name = "Stream Chat"
+category = "rtc"
+tier = "A"
+summary = "Stream Chat channels, messages and read state with user tokens"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["STREAM_API_KEY", "STREAM_USER_TOKEN"]
+base_url = "https://chat.stream-io-api.com"
+auth = ["query api_key {STREAM_API_KEY}", "header Authorization {STREAM_USER_TOKEN}", "header Stream-Auth-Type jwt"]
+operations = ["send_message POST /channels/{channel_type}/{channel_id}/message", "query_channel POST /channels/{channel_type}/{channel_id}/query", "query_channels POST /channels", "mark_read POST /channels/{channel_type}/{channel_id}/read"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_stream_chat::{Api, PluginError, SecureStorage, StreamChatClient, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = StreamChatClient::from_secure_storage(http, keychain)?;
+    let response = client.send_message("messaging", "general", &json!({ "message": { "text": "hello" } }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "sendbird"
+name = "Sendbird"
+category = "rtc"
+tier = "A"
+summary = "Sendbird group channels and messages through your backend, so the API token never ships in the app"
+platforms = ["ios", "android", "web"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = []
+env_secrets = ["SENDBIRD_SESSION_TOKEN"]
+base_url = ""
+auth = ["header Authorization Bearer {SENDBIRD_SESSION_TOKEN}"]
+operations = ["send_message POST /group_channels/{channel_url}/messages", "list_messages GET /group_channels/{channel_url}/messages", "list_channels GET /users/{user_id}/my_group_channels"]
+quickstart_snippet = '''
+use std::sync::Arc;
+
+use scion_plugin_sendbird::{Api, PluginError, SecureStorage, SendbirdClient, json};
+
+pub fn quickstart<S: SecureStorage>(http: Arc<dyn Api>, keychain: &S) -> Result<(), PluginError> {
+    let client = SendbirdClient::from_secure_storage(http, keychain)?
+        .with_base_url("https://api.example.com");
+    let response = client.send_message("channel_1", &json!({ "message_type": "MESG", "user_id": "user_1", "message": "hello" }))?;
+    println!("{response}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "callkit"
+name = "CallKit"
+category = "rtc"
+tier = "B"
+summary = "Native incoming and outgoing call UI through CallKit"
+platforms = ["ios"]
+ios_frameworks = ["CallKit", "AVFAudio"]
+ios_plist_keys = ["NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[voip,audio]"]
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["report_incoming_call call", "start_call call", "end_call call", "watch_actions stream"]
+quickstart_snippet = '''
+use scion_plugin_callkit::{CallkitPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = CallkitPlugin::linked()?;
+    let result = plugin.report_incoming_call(&json!({ "handle": "+15555550100", "has_video": false }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "pushkit-voip"
+name = "PushKit VoIP"
+category = "rtc"
+tier = "B"
+summary = "PushKit VoIP push token registration and wake-ups"
+platforms = ["ios"]
+ios_frameworks = ["PushKit", "CallKit"]
+ios_plist_keys = ["UIBackgroundModes=[voip]"]
+ios_entitlements = ["aps-environment=production"]
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["register call", "unregister call", "watch_pushes stream"]
+quickstart_snippet = '''
+use scion_plugin_pushkit_voip::{PluginError, PushkitVoipPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = PushkitVoipPlugin::linked()?;
+    let result = plugin.register(&json!({ "types": ["voip"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "universal-links"
+name = "Universal Links"
+category = "growth"
+tier = "B"
+summary = "Universal Links, App Links and custom URL schemes"
+platforms = ["ios", "android"]
+ios_frameworks = ["UIKit"]
+ios_plist_keys = []
+ios_entitlements = ["com.apple.developer.associated-domains=[applinks:example.com]"]
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["initial_link call", "open_url call", "watch_links stream"]
+quickstart_snippet = '''
+use scion_plugin_universal_links::{PluginError, UniversalLinksPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = UniversalLinksPlugin::linked()?;
+    let result = plugin.initial_link(&json!({ "resolve": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "branch"
+name = "Branch"
+category = "growth"
+tier = "C"
+summary = "Branch deep links, deferred deep links and referral attribution"
+platforms = ["ios", "android"]
+ios_frameworks = ["BranchSDK", "AdSupport", "AppTrackingTransparency"]
+ios_plist_keys = ["NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = ["com.apple.developer.associated-domains=[applinks:example.app.link]"]
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "com.google.android.gms.permission.AD_ID"]
+android_maven_deps = ["io.branch.sdk.android:library:5.15.0"]
+env_secrets = ["BRANCH_KEY"]
+operations = ["create_link call", "track_event call", "set_identity call", "watch_sessions stream"]
+quickstart_snippet = '''
+use scion_plugin_branch::{BranchPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = BranchPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.create_link(&json!({ "canonical_identifier": "item/42", "title": "Item 42" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "appsflyer"
+name = "AppsFlyer"
+category = "growth"
+tier = "C"
+summary = "AppsFlyer install attribution and in-app event measurement"
+platforms = ["ios", "android"]
+ios_frameworks = ["AppsFlyerLib", "AdSupport", "AppTrackingTransparency"]
+ios_plist_keys = ["NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "com.google.android.gms.permission.AD_ID"]
+android_maven_deps = ["com.appsflyer:af-android-sdk:6.15.2"]
+env_secrets = ["APPSFLYER_DEV_KEY"]
+operations = ["start call", "log_event call", "set_customer_user_id call", "watch_conversions stream"]
+quickstart_snippet = '''
+use scion_plugin_appsflyer::{AppsflyerPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = AppsflyerPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start(&json!({ "wait_for_att_seconds": 60 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "adjust"
+name = "Adjust"
+category = "growth"
+tier = "C"
+summary = "Adjust mobile attribution and event tracking"
+platforms = ["ios", "android"]
+ios_frameworks = ["AdjustSdk", "AdSupport", "AppTrackingTransparency"]
+ios_plist_keys = ["NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "com.google.android.gms.permission.AD_ID"]
+android_maven_deps = ["com.adjust.sdk:adjust-android:5.0.1"]
+env_secrets = ["ADJUST_APP_TOKEN"]
+operations = ["start call", "track_event call", "set_enabled call", "watch_attribution stream"]
+quickstart_snippet = '''
+use scion_plugin_adjust::{AdjustPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = AdjustPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start(&json!({ "environment": "sandbox" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "singular"
+name = "Singular"
+category = "growth"
+tier = "C"
+summary = "Singular marketing attribution and revenue tracking"
+platforms = ["ios", "android"]
+ios_frameworks = ["Singular", "AdSupport", "AppTrackingTransparency"]
+ios_plist_keys = ["NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "com.google.android.gms.permission.AD_ID"]
+android_maven_deps = ["com.singular.sdk:singular_sdk:12.6.1"]
+env_secrets = ["SINGULAR_API_KEY", "SINGULAR_SECRET"]
+operations = ["start call", "event call", "revenue call", "set_custom_user_id call"]
+quickstart_snippet = '''
+use scion_plugin_singular::{Credentials, PluginError, SecureStorage, SingularPlugin, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = SingularPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.start(&json!({ "wait_for_att_seconds": 60 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "rating-prompt"
+name = "Rating Prompt"
+category = "growth"
+tier = "B"
+summary = "Native App Store and Play Store review prompt"
+platforms = ["ios", "android"]
+ios_frameworks = ["StoreKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = ["com.google.android.play:review:2.0.2"]
+env_secrets = []
+operations = ["request_review call", "open_store_page call"]
+quickstart_snippet = '''
+use scion_plugin_rating_prompt::{PluginError, RatingPromptPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = RatingPromptPlugin::linked()?;
+    let result = plugin.request_review(&json!({ "after_launches": 5 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "app-update"
+name = "App Update"
+category = "growth"
+tier = "B"
+summary = "Store version check and in-app update prompt"
+platforms = ["ios", "android"]
+ios_frameworks = ["StoreKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.google.android.play:app-update:2.1.0"]
+env_secrets = []
+operations = ["check_for_update call", "start_update call", "watch_install_state stream"]
+quickstart_snippet = '''
+use scion_plugin_app_update::{AppUpdatePlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = AppUpdatePlugin::linked()?;
+    let result = plugin.check_for_update(&json!({ "mode": "flexible" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "share-sheet"
+name = "Share Sheet"
+category = "growth"
+tier = "B"
+summary = "Native share sheet for text, links and files"
+platforms = ["ios", "android"]
+ios_frameworks = ["UIKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["share call"]
+quickstart_snippet = '''
+use scion_plugin_share_sheet::{PluginError, ShareSheetPlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = ShareSheetPlugin::linked()?;
+    let result = plugin.share(&json!({ "text": "Look at this", "url": "https://example.com" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "biometrics"
+name = "Biometrics"
+category = "hardware"
+tier = "B"
+summary = "Face ID, Touch ID and Android BiometricPrompt authentication"
+platforms = ["ios", "android"]
+ios_frameworks = ["LocalAuthentication"]
+ios_plist_keys = ["NSFaceIDUsageDescription=Face ID is used to unlock your protected data."]
+ios_entitlements = []
+android_permissions = ["android.permission.USE_BIOMETRIC", "android.permission.USE_FINGERPRINT"]
+android_maven_deps = ["androidx.biometric:biometric:1.1.0"]
+env_secrets = []
+operations = ["availability call", "authenticate call"]
+quickstart_snippet = '''
+use scion_plugin_biometrics::{BiometricsPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = BiometricsPlugin::linked()?;
+    let result = plugin.availability(&json!({ "allow_device_passcode": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "secure-storage"
+name = "Secure Storage"
+category = "hardware"
+tier = "B"
+summary = "Keychain and Android Keystore encrypted key-value storage"
+platforms = ["ios", "android"]
+ios_frameworks = ["Security", "LocalAuthentication"]
+ios_plist_keys = ["NSFaceIDUsageDescription=Face ID is used to unlock your protected data."]
+ios_entitlements = []
+android_permissions = ["android.permission.USE_BIOMETRIC", "android.permission.USE_FINGERPRINT"]
+android_maven_deps = []
+env_secrets = []
+operations = ["set_item call", "get_item call", "delete_item call"]
+quickstart_snippet = '''
+use scion_plugin_secure_storage::{PluginError, SecureStoragePlugin, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = SecureStoragePlugin::linked()?;
+    let result = plugin.set_item(&json!({ "account": "session", "value": "opaque", "require_biometrics": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "ble"
+name = "Bluetooth LE"
+category = "hardware"
+tier = "B"
+summary = "Bluetooth Low Energy scanning, connections and characteristics"
+platforms = ["ios", "android"]
+ios_frameworks = ["CoreBluetooth"]
+ios_plist_keys = ["NSBluetoothAlwaysUsageDescription=Bluetooth is used to find and connect to your nearby devices."]
+ios_entitlements = []
+android_permissions = ["android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH", "android.permission.BLUETOOTH_ADMIN", "android.permission.ACCESS_FINE_LOCATION"]
+android_maven_deps = []
+env_secrets = []
+operations = ["request_permission call", "connect call", "disconnect call", "read_characteristic call", "write_characteristic call", "scan stream", "watch_characteristic stream"]
+quickstart_snippet = '''
+use scion_plugin_ble::{BlePlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = BlePlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "background": false }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "nfc"
+name = "NFC"
+category = "hardware"
+tier = "B"
+summary = "NFC tag reading and NDEF writing"
+platforms = ["ios", "android"]
+ios_frameworks = ["CoreNFC"]
+ios_plist_keys = ["NFCReaderUsageDescription=NFC is used to read tags that you hold near your phone."]
+ios_entitlements = ["com.apple.developer.nfc.readersession.formats=[TAG]"]
+android_permissions = ["android.permission.NFC"]
+android_maven_deps = []
+env_secrets = []
+operations = ["availability call", "read_tag call", "write_ndef call", "watch_tags stream"]
+quickstart_snippet = '''
+use scion_plugin_nfc::{NfcPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = NfcPlugin::linked()?;
+    let result = plugin.availability(&json!({ "technologies": ["ndef"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "healthkit"
+name = "HealthKit"
+category = "hardware"
+tier = "B"
+summary = "Apple HealthKit activity, vitals and workout data"
+platforms = ["ios"]
+ios_frameworks = ["HealthKit"]
+ios_plist_keys = ["NSHealthShareUsageDescription=Your health data is read to show your activity and progress.", "NSHealthUpdateUsageDescription=Workouts and measurements that you log are saved to Health."]
+ios_entitlements = ["com.apple.developer.healthkit=true"]
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["request_permission call", "query_samples call", "save_sample call", "watch_updates stream"]
+quickstart_snippet = '''
+use scion_plugin_healthkit::{HealthkitPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = HealthkitPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "read": ["stepCount", "heartRate"], "write": [] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "health-connect"
+name = "Health Connect"
+category = "hardware"
+tier = "C"
+summary = "Android Health Connect activity and vitals records"
+platforms = ["android"]
+ios_frameworks = []
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.health.READ_STEPS", "android.permission.health.READ_HEART_RATE", "android.permission.health.WRITE_STEPS"]
+android_maven_deps = ["androidx.health.connect:connect-client:1.1.0-alpha11"]
+env_secrets = []
+operations = ["request_permission call", "read_records call", "insert_records call"]
+quickstart_snippet = '''
+use scion_plugin_health_connect::{HealthConnectPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = HealthConnectPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "read": ["Steps", "HeartRate"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "contacts"
+name = "Contacts"
+category = "hardware"
+tier = "B"
+summary = "Address book reading, search and contact picker"
+platforms = ["ios", "android"]
+ios_frameworks = ["Contacts", "ContactsUI"]
+ios_plist_keys = ["NSContactsUsageDescription=Your contacts are used to find and invite people you know."]
+ios_entitlements = []
+android_permissions = ["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"]
+android_maven_deps = []
+env_secrets = []
+operations = ["request_permission call", "list_contacts call", "search call", "pick_contact call", "create_contact call"]
+quickstart_snippet = '''
+use scion_plugin_contacts::{ContactsPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = ContactsPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "fields": ["name", "phone"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "calendar"
+name = "Calendar"
+category = "hardware"
+tier = "B"
+summary = "Calendar events and reminders"
+platforms = ["ios", "android"]
+ios_frameworks = ["EventKit", "EventKitUI"]
+ios_plist_keys = ["NSCalendarsFullAccessUsageDescription=Your calendar is used to show and add events that you choose.", "NSCalendarsUsageDescription=Your calendar is used to show and add events that you choose.", "NSRemindersFullAccessUsageDescription=Your reminders are used to show and add tasks that you choose.", "NSRemindersUsageDescription=Your reminders are used to show and add tasks that you choose."]
+ios_entitlements = []
+android_permissions = ["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"]
+android_maven_deps = []
+env_secrets = []
+operations = ["request_permission call", "list_events call", "create_event call", "delete_event call"]
+quickstart_snippet = '''
+use scion_plugin_calendar::{CalendarPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = CalendarPlugin::linked()?;
+    let result = plugin.request_permission(&json!({ "reminders": false }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "file-picker"
+name = "File Picker"
+category = "hardware"
+tier = "B"
+summary = "System document picker for opening and saving files"
+platforms = ["ios", "android"]
+ios_frameworks = ["UIKit", "UniformTypeIdentifiers"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["pick_files call", "pick_directory call", "save_file call"]
+quickstart_snippet = '''
+use scion_plugin_file_picker::{FilePickerPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = FilePickerPlugin::linked()?;
+    let result = plugin.pick_files(&json!({ "types": ["public.pdf"], "multiple": false }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "haptics"
+name = "Haptics"
+category = "hardware"
+tier = "B"
+summary = "Impact, selection and custom haptic patterns"
+platforms = ["ios", "android"]
+ios_frameworks = ["UIKit", "CoreHaptics"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.VIBRATE"]
+android_maven_deps = []
+env_secrets = []
+operations = ["impact call", "selection call", "notification call", "play_pattern call"]
+quickstart_snippet = '''
+use scion_plugin_haptics::{HapticsPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = HapticsPlugin::linked()?;
+    let result = plugin.impact(&json!({ "style": "medium" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "network-info"
+name = "Network Info"
+category = "hardware"
+tier = "B"
+summary = "Connectivity type, reachability and Wi-Fi details"
+platforms = ["ios", "android"]
+ios_frameworks = ["Network", "SystemConfiguration"]
+ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
+ios_entitlements = ["com.apple.developer.networking.wifi-info=true"]
+android_permissions = ["android.permission.ACCESS_NETWORK_STATE", "android.permission.ACCESS_WIFI_STATE", "android.permission.ACCESS_FINE_LOCATION"]
+android_maven_deps = []
+env_secrets = []
+operations = ["current_status call", "wifi_info call", "watch_status stream"]
+quickstart_snippet = '''
+use scion_plugin_network_info::{NetworkInfoPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = NetworkInfoPlugin::linked()?;
+    let result = plugin.current_status(&json!({ "detailed": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "device-power"
+name = "Device & Power"
+category = "hardware"
+tier = "B"
+summary = "Battery level, charging, thermal state and low-power mode"
+platforms = ["ios", "android"]
+ios_frameworks = ["UIKit"]
+ios_plist_keys = []
+ios_entitlements = []
+android_permissions = ["android.permission.WAKE_LOCK"]
+android_maven_deps = []
+env_secrets = []
+operations = ["battery_state call", "keep_awake call", "watch_power_state stream"]
+quickstart_snippet = '''
+use scion_plugin_device_power::{DevicePowerPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = DevicePowerPlugin::linked()?;
+    let result = plugin.battery_state(&json!({ "include_thermal": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "background-tasks"
+name = "Background Tasks"
+category = "hardware"
+tier = "B"
+summary = "Deferred background refresh and processing tasks"
+platforms = ["ios", "android"]
+ios_frameworks = ["BackgroundTasks"]
+ios_plist_keys = ["UIBackgroundModes=[fetch,processing]", "BGTaskSchedulerPermittedIdentifiers=[com.example.app.refresh]"]
+ios_entitlements = []
+android_permissions = ["android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.WAKE_LOCK"]
+android_maven_deps = ["androidx.work:work-runtime:2.10.0"]
+env_secrets = []
+operations = ["schedule call", "cancel call", "watch_launches stream"]
+quickstart_snippet = '''
+use scion_plugin_background_tasks::{BackgroundTasksPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = BackgroundTasksPlugin::linked()?;
+    let result = plugin.schedule(&json!({ "identifier": "com.example.app.refresh", "earliest_begin_seconds": 900 }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "home-widgets"
+name = "Home Screen Widgets"
+category = "hardware"
+tier = "B"
+summary = "Home Screen widget timelines and shared data"
+platforms = ["ios", "android"]
+ios_frameworks = ["WidgetKit"]
+ios_plist_keys = []
+ios_entitlements = ["com.apple.security.application-groups=[group.com.example.app]"]
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["set_data call", "reload_timelines call", "installed_widgets call"]
+quickstart_snippet = '''
+use scion_plugin_home_widgets::{HomeWidgetsPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = HomeWidgetsPlugin::linked()?;
+    let result = plugin.set_data(&json!({ "kind": "Summary", "data": { "count": 3 } }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "admob"
+name = "Google AdMob"
+category = "compliance"
+tier = "C"
+summary = "Google AdMob banner, interstitial and rewarded ads"
+platforms = ["ios", "android"]
+ios_frameworks = ["GoogleMobileAds", "AppTrackingTransparency"]
+ios_plist_keys = ["GADApplicationIdentifier=REPLACE_WITH_ADMOB_IOS_APP_ID", "NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "com.google.android.gms.permission.AD_ID"]
+android_maven_deps = ["com.google.android.gms:play-services-ads:23.6.0"]
+android_components = ["<meta-data android:name=\"com.google.android.gms.ads.APPLICATION_ID\" android:value=\"REPLACE_WITH_ADMOB_ANDROID_APP_ID\" />"]
+env_secrets = []
+operations = ["initialize call", "load_interstitial call", "show_interstitial call", "load_rewarded call", "show_rewarded call", "watch_ad_events stream"]
+quickstart_snippet = '''
+use scion_plugin_admob::{AdmobPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = AdmobPlugin::linked()?;
+    let result = plugin.initialize(&json!({ "test_device_ids": [] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "applovin-max"
+name = "AppLovin MAX"
+category = "compliance"
+tier = "C"
+summary = "AppLovin MAX ad mediation"
+platforms = ["ios", "android"]
+ios_frameworks = ["AppLovinSDK", "AppTrackingTransparency"]
+ios_plist_keys = ["NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "com.google.android.gms.permission.AD_ID"]
+android_maven_deps = ["com.applovin:applovin-sdk:13.0.1"]
+env_secrets = ["APPLOVIN_SDK_KEY"]
+operations = ["initialize call", "load_interstitial call", "show_interstitial call", "load_rewarded call", "show_rewarded call", "watch_ad_events stream"]
+quickstart_snippet = '''
+use scion_plugin_applovin_max::{ApplovinMaxPlugin, Credentials, PluginError, SecureStorage, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = ApplovinMaxPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.initialize(&json!({ "consent": true }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "unity-levelplay"
+name = "Unity LevelPlay"
+category = "compliance"
+tier = "C"
+summary = "Unity LevelPlay (ironSource) ad mediation"
+platforms = ["ios", "android"]
+ios_frameworks = ["IronSource", "AppTrackingTransparency"]
+ios_plist_keys = ["NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "com.google.android.gms.permission.AD_ID"]
+android_maven_deps = ["com.unity3d.ads-mediation:mediation-sdk:8.5.0"]
+env_secrets = ["LEVELPLAY_APP_KEY"]
+operations = ["initialize call", "load_interstitial call", "show_interstitial call", "load_rewarded call", "show_rewarded call", "watch_ad_events stream"]
+quickstart_snippet = '''
+use scion_plugin_unity_levelplay::{Credentials, PluginError, SecureStorage, UnityLevelplayPlugin, json};
+
+pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+    let plugin = UnityLevelplayPlugin::linked()?;
+    plugin.configure(&Credentials::load(keychain)?)?;
+    let result = plugin.initialize(&json!({ "ad_units": ["REWARDED"] }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "app-tracking"
+name = "App Tracking Transparency"
+category = "compliance"
+tier = "B"
+summary = "App Tracking Transparency prompt and status"
+platforms = ["ios"]
+ios_frameworks = ["AppTrackingTransparency", "AdSupport"]
+ios_plist_keys = ["NSUserTrackingUsageDescription=Your device identifier is used to measure and personalize the ads you see."]
+ios_entitlements = []
+android_permissions = []
+android_maven_deps = []
+env_secrets = []
+operations = ["status call", "request_authorization call"]
+quickstart_snippet = '''
+use scion_plugin_app_tracking::{AppTrackingPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = AppTrackingPlugin::linked()?;
+    let result = plugin.status(&json!({ "include_idfa": false }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "gdpr-consent"
+name = "GDPR Consent"
+category = "compliance"
+tier = "C"
+summary = "Google User Messaging Platform consent forms for GDPR and US state laws"
+platforms = ["ios", "android"]
+ios_frameworks = ["UserMessagingPlatform"]
+ios_plist_keys = ["GADApplicationIdentifier=REPLACE_WITH_ADMOB_IOS_APP_ID"]
+ios_entitlements = []
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.google.android.ump:user-messaging-platform:3.1.0"]
+android_components = ["<meta-data android:name=\"com.google.android.gms.ads.APPLICATION_ID\" android:value=\"REPLACE_WITH_ADMOB_ANDROID_APP_ID\" />"]
+env_secrets = []
+operations = ["request_consent_info call", "show_form_if_required call", "privacy_options call", "reset call"]
+quickstart_snippet = '''
+use scion_plugin_gdpr_consent::{GdprConsentPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = GdprConsentPlugin::linked()?;
+    let result = plugin.request_consent_info(&json!({ "under_age_of_consent": false }))?;
+    println!("{result}");
+    Ok(())
+}
+'''
+
+[[plugin]]
+slug = "device-attestation"
+name = "Device Attestation"
+category = "compliance"
+tier = "B"
+summary = "App Attest and Play Integrity device attestation"
+platforms = ["ios", "android"]
+ios_frameworks = ["DeviceCheck"]
+ios_plist_keys = []
+ios_entitlements = ["com.apple.developer.devicecheck.appattest-environment=production"]
+android_permissions = ["android.permission.INTERNET"]
+android_maven_deps = ["com.google.android.play:integrity:1.4.0"]
+env_secrets = []
+operations = ["is_supported call", "generate_key call", "attest call", "generate_assertion call"]
+quickstart_snippet = '''
+use scion_plugin_device_attestation::{DeviceAttestationPlugin, PluginError, json};
+
+pub fn quickstart() -> Result<(), PluginError> {
+    let plugin = DeviceAttestationPlugin::linked()?;
+    let result = plugin.is_supported(&json!({ "environment": "production" }))?;
+    println!("{result}");
+    Ok(())
+}
+'''

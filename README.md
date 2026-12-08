@@ -29,8 +29,9 @@ scion-core & scion-layout
 | `crates/scion-ios` | Pure-Rust UIKit runtime (`UIApplication::main`, `ScionSceneDelegate`, `IosMounter`, `UILabel::sizeThatFits` text measurement, live safe-area/dark-mode/Dynamic Type/keyboard observers). |
 | `crates/scion-android` | Packed-array JNI wire protocol (`int[]`, `float[]`, `String[]`), `jni 0.22.4` bridge, `StaticLayout` text measurement, and precompiled zero-Gradle runner (`templates/android-runner/`). |
 | `crates/scion-platform` | Cross-platform secure storage, clipboard, haptics, and lifecycle traits. |
+| `crates/scion-plugin` | 150-plugin catalog (`plugins/catalog.toml`), plugin crate generator, and the `PluginClient` / REST runtime generated plugins use. |
 | `crates/scion-ui` | Public user-facing facade (`use scion_ui::prelude::*;`). |
-| `crates/scion-cli` | Toolchain (`scion new`, `scion check`, `scion docs --llms`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion gc`). |
+| `crates/scion-cli` | Toolchain (`scion new`, `scion check`, `scion docs --llms`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion plugin`, `scion gc`). |
 | `examples/hello-lippie` | Reference counter, two-way `TextInput`, and responsive `AutoGrid` app (100% Safe Rust). |
 
 ## Quick Verification

@@ -20,7 +20,7 @@ use crate::paths::{
     find_tool_in_path,
 };
 use crate::plugin::{
-    discover_plugins, merge_android_manifest, merge_ios_entitlements, merge_ios_plist,
+    discover_app_plugins, merge_android_manifest, merge_ios_entitlements, merge_ios_plist,
 };
 use crate::verify::{VerifyReport, run_verify_hello_lippie};
 
@@ -1400,7 +1400,7 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
         .map_err(|e| format!("failed to copy iOS binary into bundle: {e}"))?;
     set_executable_permissions(&staged_bin)?;
 
-    let plugins = discover_plugins(&opts.project_root)?;
+    let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     let links = crate::links::load_scion_links(&opts.project_root);
     let merged_plist = merge_ios_plist(&generate_ios_release_plist(&spec), &plugins);
     let merged_plist = crate::links::inject_ios_url_types(&merged_plist, &links);
@@ -1744,7 +1744,7 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
     // 2. Resolve or create signing keystore.
     let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
     let staging = TempDirGuard::new("android_ship")?;
-    let plugins = discover_plugins(&opts.project_root)?;
+    let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     let links = crate::links::load_scion_links(&opts.project_root);
     let release_manifest = staging.path().join("AndroidManifest.xml");
     let merged_manifest = merge_android_manifest(&generate_android_release_manifest(&manifest_spec), &plugins);
