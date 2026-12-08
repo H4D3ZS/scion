@@ -4,7 +4,10 @@ use std::process::Command;
 
 use serde::Serialize;
 
-use crate::paths::{find_android_sdk, find_javac, latest_subdir, shared_target_dir};
+use crate::paths::{
+    find_android_sdk, find_bundletool, find_javac, find_tool_in_path, latest_subdir,
+    shared_target_dir,
+};
 
 /// Individual toolchain probe result reported by `scion doctor`.
 #[derive(Clone, Debug, Serialize)]
@@ -13,6 +16,8 @@ pub struct DoctorCheck {
     pub name: String,
     /// Whether this check passed.
     pub ok: bool,
+    /// Whether this check is optional for local dev (e.g. `bundletool`, `tart`).
+    pub optional: bool,
     /// Resolved path or diagnostic detail.
     pub detail: String,
     /// Exact copy-paste remediation command if `!ok`.
@@ -22,7 +27,7 @@ pub struct DoctorCheck {
 /// Complete machine-readable `scion doctor` report.
 #[derive(Clone, Debug, Serialize)]
 pub struct DoctorReport {
-    /// `true` if all required checks succeeded.
+    /// `true` if all required (non-optional) checks succeeded.
     pub all_ok: bool,
     /// Centralized Cargo artifact cache path.
     pub shared_target_dir: String,
@@ -30,7 +35,7 @@ pub struct DoctorReport {
     pub checks: Vec<DoctorCheck>,
 }
 
-/// Runs all host, iOS, and Android toolchain probes.
+/// Runs all host, iOS, Android, and release-shipping toolchain probes.
 pub fn run_doctor() -> DoctorReport {
     let mut checks = Vec::new();
 
@@ -43,11 +48,22 @@ pub fn run_doctor() -> DoctorReport {
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
 
-    for target in ["aarch64-apple-ios-sim", "aarch64-linux-android"] {
-        let present = installed_targets.lines().any(|l| l.trim() == target);
+    let required_targets: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "aarch64-apple-ios-sim",
+            "aarch64-apple-ios",
+            "aarch64-linux-android",
+        ]
+    } else {
+        &["aarch64-linux-android"]
+    };
+
+    for target in required_targets {
+        let present = installed_targets.lines().any(|l| l.trim() == *target);
         checks.push(DoctorCheck {
             name: format!("rustup:{target}"),
             ok: present,
+            optional: false,
             detail: if present {
                 "installed".to_string()
             } else {
@@ -70,6 +86,7 @@ pub fn run_doctor() -> DoctorReport {
         checks.push(DoctorCheck {
             name: "ios:xcrun-simctl".to_string(),
             ok: simctl_ok,
+            optional: false,
             detail: if simctl_ok {
                 "available".to_string()
             } else {
@@ -89,6 +106,7 @@ pub fn run_doctor() -> DoctorReport {
     checks.push(DoctorCheck {
         name: "java:javac".to_string(),
         ok: javac.is_some(),
+        optional: false,
         detail: javac
             .as_ref()
             .map(|p| {
@@ -102,7 +120,10 @@ pub fn run_doctor() -> DoctorReport {
         fix: if javac.is_some() {
             None
         } else {
-            Some("brew install openjdk@17 && export JAVA_HOME=$(/usr/libexec/java_home -v 17)".to_string())
+            Some(
+                "brew install openjdk@17 && export JAVA_HOME=$(/usr/libexec/java_home -v 17)"
+                    .to_string(),
+            )
         },
     });
 
@@ -111,6 +132,7 @@ pub fn run_doctor() -> DoctorReport {
     checks.push(DoctorCheck {
         name: "android:sdk".to_string(),
         ok: sdk.is_some(),
+        optional: false,
         detail: sdk
             .as_ref()
             .map(|p| p.display().to_string())
@@ -130,6 +152,7 @@ pub fn run_doctor() -> DoctorReport {
             checks.push(DoctorCheck {
                 name: format!("android:{tool}"),
                 ok: exists,
+                optional: false,
                 detail: tool_path
                     .filter(|p| p.is_file())
                     .map(|p| p.display().to_string())
@@ -146,6 +169,7 @@ pub fn run_doctor() -> DoctorReport {
         checks.push(DoctorCheck {
             name: "android:adb".to_string(),
             ok: adb.is_file(),
+            optional: false,
             detail: if adb.is_file() {
                 adb.display().to_string()
             } else {
@@ -162,6 +186,7 @@ pub fn run_doctor() -> DoctorReport {
         checks.push(DoctorCheck {
             name: "android:emulator".to_string(),
             ok: emulator.is_file(),
+            optional: false,
             detail: if emulator.is_file() {
                 emulator.display().to_string()
             } else {
@@ -178,6 +203,7 @@ pub fn run_doctor() -> DoctorReport {
         checks.push(DoctorCheck {
             name: "android:ndk".to_string(),
             ok: ndk.is_some(),
+            optional: false,
             detail: ndk
                 .as_ref()
                 .map(|p| p.display().to_string())
@@ -190,7 +216,56 @@ pub fn run_doctor() -> DoctorReport {
         });
     }
 
-    let all_ok = checks.iter().all(|c| c.ok);
+    // 5. Optional release / cloud shipping tools (`scion ship`)
+    let cargo_audit = find_tool_in_path("cargo-audit");
+    checks.push(DoctorCheck {
+        name: "release:cargo-audit".to_string(),
+        ok: cargo_audit.is_some(),
+        optional: true,
+        detail: cargo_audit
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "cargo-audit not installed (optional unless --strict)".to_string()),
+        fix: if cargo_audit.is_some() {
+            None
+        } else {
+            Some("cargo install cargo-audit".to_string())
+        },
+    });
+
+    let bundletool = find_bundletool();
+    checks.push(DoctorCheck {
+        name: "release:bundletool".to_string(),
+        ok: bundletool.is_some(),
+        optional: true,
+        detail: bundletool
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "bundletool not installed (needed for --format aab)".to_string()),
+        fix: if bundletool.is_some() {
+            None
+        } else {
+            Some("brew install bundletool".to_string())
+        },
+    });
+
+    let tart = find_tool_in_path("tart");
+    checks.push(DoctorCheck {
+        name: "release:tart".to_string(),
+        ok: tart.is_some(),
+        optional: true,
+        detail: tart
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "tart not installed (optional: needed for --cloud macOS VM)".to_string()),
+        fix: if tart.is_some() {
+            None
+        } else {
+            Some("brew install cirruslabs/cli/tart".to_string())
+        },
+    });
+
+    let all_ok = checks.iter().filter(|c| !c.optional).all(|c| c.ok);
     DoctorReport {
         all_ok,
         shared_target_dir: shared_target_dir().display().to_string(),

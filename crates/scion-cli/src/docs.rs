@@ -87,6 +87,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion device <list|boot|screenshot|tap>` — unified iOS (`simctl`) + Android (`emulator`/`adb`) JSON device control
 - `scion dev --platform <ios|android> [--once]` — shared-cache incremental build, package & hot-reload
 - `scion verify [path]` — autonomous multi-viewport (375pt / 680pt / 834pt, light/dark, 1.0x/1.5x font scale) + 42 parity conformance JSON audit
+- `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud]` — pre-flight release gate, pure-Rust `apple-codesign` `.ipa` / zero-Gradle `.apk` & `.aab` shipping
 - `scion gc [--max-age-days 7] [--dry-run]` — prune `~/.scion/cache/target` & unavailable simulators
 - `scion mcp` — JSON-RPC 2.0 stdio MCP server exposing:
   - `inspect_tree`: returns every node's `node_id`, `kind`, `tag`, `text`, `hidden`, snapped `frame`, `content_size`

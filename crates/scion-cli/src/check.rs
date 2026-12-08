@@ -208,7 +208,7 @@ fn inspect_rust_file(
     let is_ffi_crate = rel.starts_with("crates/scion-ios/")
         || rel.starts_with("crates/scion-android/");
 
-    if !is_ffi_crate && content.contains("unsafe {") {
+    if !is_ffi_crate && contains_unsafe_block(&content) {
         diagnostics.push(CheckDiagnostic {
             severity: Severity::Error,
             code: "SCION006".to_string(),
@@ -231,4 +231,102 @@ fn inspect_rust_file(
             }
         }
     }
+}
+
+/// Scans Rust source code for `unsafe {` blocks while ignoring line/block comments and
+/// string literals (preventing false positives on docs or test fixtures).
+fn contains_unsafe_block(src: &str) -> bool {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut stripped = String::with_capacity(len);
+
+    while i < len {
+        // Line comment `// ...`
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            stripped.push(' ');
+            continue;
+        }
+        // Block comment `/* ... */`
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            stripped.push(' ');
+            continue;
+        }
+        // Raw string literal `r#"..."#`
+        if bytes[i] == b'r' {
+            let mut j = i + 1;
+            let mut hashes = 0usize;
+            while j < len && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < len && bytes[j] == b'"' {
+                i = j + 1;
+                while i < len {
+                    if bytes[i] == b'"' {
+                        let mut k = i + 1;
+                        let mut matched = 0usize;
+                        while matched < hashes && k < len && bytes[k] == b'#' {
+                            matched += 1;
+                            k += 1;
+                        }
+                        if matched == hashes {
+                            i = k;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                stripped.push(' ');
+                continue;
+            }
+        }
+        // Standard string literal `"..."`
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            stripped.push(' ');
+            continue;
+        }
+        stripped.push(bytes[i] as char);
+        i += 1;
+    }
+
+    // Match keyword `unsafe` followed by whitespace and `{`.
+    let mut chars = stripped.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch == 'u' && stripped[idx..].starts_with("unsafe") {
+            let prev_is_ident = idx > 0
+                && stripped.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                || (idx > 0 && stripped.as_bytes()[idx - 1] == b'_');
+            let after = &stripped[idx + 6..];
+            let next_is_ident = after
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if !prev_is_ident && !next_is_ident && after.trim_start().starts_with('{') {
+                return true;
+            }
+        }
+    }
+    false
 }

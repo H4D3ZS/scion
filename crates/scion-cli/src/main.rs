@@ -13,6 +13,7 @@ use scion_cli::doctor::run_doctor;
 use scion_cli::mcp::McpServer;
 use scion_cli::paths::shared_target_dir;
 use scion_cli::scaffold::scaffold_project;
+use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
 use scion_cli::verify::run_verify_hello_lippie;
 
 fn main() -> ExitCode {
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
         "dev" => cmd_dev(&args[1..]),
         "mcp" => cmd_mcp(),
         "verify" => cmd_verify(&args[1..]),
+        "ship" => cmd_ship(&args[1..]),
         "gc" => cmd_gc(&args[1..]),
         other => {
             eprintln!("error: unknown subcommand '{other}'\n");
@@ -62,6 +64,8 @@ COMMANDS:
                                         Incremental build/package loop using ~/.scion/cache/target
     mcp                                 Start JSON-RPC 2.0 stdio MCP server for coding agents
     verify [path]                       Autonomous multi-viewport + parity layout audit (JSON)
+    ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload]
+                                        Pre-flight audit, release build, pure-Rust iOS/Android signing
     gc [--max-age-days <N>] [--dry-run] Prune stale target cache & unavailable simulators
 "#,
         env!("CARGO_PKG_VERSION")
@@ -112,7 +116,13 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
     } else {
         println!("Scion Doctor (CARGO_TARGET_DIR={})", report.shared_target_dir);
         for check in &report.checks {
-            let icon = if check.ok { "OK" } else { "MISSING" };
+            let icon = if check.ok {
+                "OK"
+            } else if check.optional {
+                "OPT"
+            } else {
+                "MISSING"
+            };
             println!("  [{icon:7}] {:28} {}", check.name, check.detail);
             if let Some(ref fix) = check.fix {
                 println!("            fix: {fix}");
@@ -299,6 +309,88 @@ fn cmd_verify(_args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn cmd_ship(args: &[String]) -> ExitCode {
+    let platform_raw = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
+    let platform = match ShipPlatform::parse(&platform_raw) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let package = flag_value(args, "--package").unwrap_or_else(|| "hello-lippie".to_string());
+    let project_root = flag_value(args, "--dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let mut opts = ShipOptions::new(platform, package, project_root);
+    if let Some(out) = flag_value(args, "--out-dir") {
+        opts.out_dir = PathBuf::from(out);
+    }
+    if let Some(ver) = flag_value(args, "--version") {
+        opts.version = ver;
+    }
+    if let Some(bn) = flag_value(args, "--build-number").and_then(|v| v.parse::<u32>().ok()) {
+        opts.build_number = bn;
+    }
+    opts.bundle_id = flag_value(args, "--bundle-id");
+    opts.dry_run = has_flag(args, "--dry-run");
+    opts.strict = has_flag(args, "--strict");
+    opts.ad_hoc = has_flag(args, "--ad-hoc");
+    opts.static_check_only = has_flag(args, "--static-only");
+    opts.cloud = has_flag(args, "--cloud");
+    if let Some(img) = flag_value(args, "--tart-image") {
+        opts.tart_image = img;
+    }
+    opts.p12_path = flag_value(args, "--p12").map(PathBuf::from);
+    opts.p12_password = flag_value(args, "--p12-password");
+    opts.cert_path = flag_value(args, "--cert").map(PathBuf::from);
+    opts.key_path = flag_value(args, "--key").map(PathBuf::from);
+    opts.provisioning_profile = flag_value(args, "--provisioning-profile").map(PathBuf::from);
+    opts.export_archive = has_flag(args, "--export-archive");
+    opts.upload = has_flag(args, "--upload");
+
+    if let Some(fmt_raw) = flag_value(args, "--format") {
+        match AndroidFormat::parse(&fmt_raw) {
+            Ok(fmt) => opts.android_format = fmt,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if let Some(abi_raw) = flag_value(args, "--abi") {
+        opts.android_abis = abi_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    opts.keystore_path = flag_value(args, "--keystore").map(PathBuf::from);
+    opts.keystore_alias = flag_value(args, "--ks-alias");
+    opts.keystore_pass = flag_value(args, "--ks-pass");
+    opts.key_pass = flag_value(args, "--key-pass");
+
+    match run_ship(&opts) {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({ "ok": false, "error": err })
+            );
+            ExitCode::FAILURE
+        }
     }
 }
 

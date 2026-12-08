@@ -12,14 +12,10 @@ path = "src/lib.rs"
 name = "scion"
 path = "src/main.rs"
 
-[features]
-default = []
-ship = ["dep:apple-codesign"]
-
 [dependencies]
 hello-lippie = { path = "../../examples/hello-lippie" }
 scion-core = { workspace = true, features = ["serde"] }
 scion-layout.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-apple-codesign = { workspace = true, optional = true }
+apple-codesign.workspace = true
