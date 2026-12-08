@@ -53,13 +53,16 @@ pub struct Effect<E: 'static> {
     kind: EffectKind<E>,
 }
 
+/// Boxed one-shot custom effect closure (aliased to satisfy `clippy::type_complexity`).
+type CustomEffect<E> = Box<dyn FnOnce(&mut EffectContext<E>)>;
+
 enum EffectKind<E: 'static> {
     None,
     Emit(E),
     Batch(Vec<Effect<E>>),
     Delay { ms: u64, event: E },
     Debounce { key: String, ms: u64, event: E },
-    Custom(Box<dyn FnOnce(&mut EffectContext<E>)>),
+    Custom(CustomEffect<E>),
 }
 
 impl<E: 'static> Default for Effect<E> {

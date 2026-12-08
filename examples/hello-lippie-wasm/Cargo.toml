@@ -1,0 +1,13 @@
+[package]
+name = "hello-lippie-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hello-lippie = { path = "../hello-lippie" }
+scion-core.workspace = true
+scion-wasm-abi = { workspace = true, features = ["guest-exports"] }

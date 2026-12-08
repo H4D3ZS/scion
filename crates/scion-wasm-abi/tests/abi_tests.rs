@@ -1,0 +1,260 @@
+use scion_core::{
+    A11yRole, ContentMode, EventKind, EventPayload, ImageSource, Insets, MutationOp, Runtime,
+    TransitionSpec, Viewport, WidgetKind,
+};
+use scion_layout::MockTextMeasurer;
+use scion_wasm_abi::{
+    ABI_VERSION, AbiError, GuestEvent, GuestRuntime, HostEffectRequest, decode_event_payload,
+    decode_guest_event, decode_host_effect, decode_mutation_ops, decode_viewport,
+    encode_event_payload, encode_guest_event, encode_host_effect, encode_mutation_ops,
+    encode_viewport, native_abi_fingerprint, pack_ptr_len, pack_size_f32, unpack_ptr_len,
+    unpack_size_f32,
+};
+
+#[test]
+fn roundtrip_viewport_and_packing_helpers() {
+    let vp = Viewport {
+        width: 393.0,
+        height: 852.0,
+        scale_factor: 3.0,
+        font_scale: 1.5,
+        dark_mode: true,
+        safe_insets: Insets {
+            top: 59.0,
+            bottom: 34.0,
+            left: 12.0,
+            right: 12.0,
+        },
+        keyboard_height: 336.0,
+    };
+    let encoded = encode_viewport(&vp);
+    let decoded = decode_viewport(&encoded).expect("decode viewport");
+    assert_eq!(decoded, vp);
+
+    assert_eq!(unpack_ptr_len(pack_ptr_len(0x1234_5678, 99)), (0x1234_5678, 99));
+    assert_eq!(unpack_size_f32(pack_size_f32(142.5, 48.25)), (142.5, 48.25));
+    assert_eq!(ABI_VERSION, 1);
+
+    // Deterministic 64-char SHA-256 fingerprint.
+    let fp1 = native_abi_fingerprint();
+    let fp2 = native_abi_fingerprint();
+    assert_eq!(fp1.len(), 64);
+    assert_eq!(fp1, fp2);
+}
+
+#[test]
+fn roundtrip_event_payloads_guest_events_and_host_effects() {
+    for payload in [
+        EventPayload::Empty,
+        EventPayload::Click,
+        EventPayload::Text("hello scion 🌍".to_string()),
+        EventPayload::Focus(true),
+        EventPayload::Focus(false),
+        EventPayload::Scroll { x: 12.5, y: 420.0 },
+    ] {
+        let raw = encode_event_payload(&payload);
+        assert_eq!(decode_event_payload(&raw).unwrap(), payload);
+
+        let ev = GuestEvent {
+            handler_id: 987_654_321,
+            payload: payload.clone(),
+        };
+        let raw_ev = encode_guest_event(&ev);
+        assert_eq!(decode_guest_event(&raw_ev).unwrap(), ev);
+    }
+
+    let effect = HostEffectRequest {
+        channel: "haptics".to_string(),
+        action: "impact".to_string(),
+        payload: br#"{"style":"medium"}"#.to_vec(),
+    };
+    let raw_fx = encode_host_effect(&effect);
+    assert_eq!(decode_host_effect(&raw_fx).unwrap(), effect);
+}
+
+#[test]
+fn roundtrip_every_mutation_op_variant_losslessly() {
+    let mut rt = Runtime::new();
+    let mut screen_id = scion_core::NodeId::default();
+    let mut btn_id = scion_core::NodeId::default();
+    let mut img_id = scion_core::NodeId::default();
+    rt.build(|cx| {
+        screen_id = cx
+            .screen(|cx| {
+                btn_id = cx.button("Go").id();
+                img_id = cx.image(ImageSource::Asset("logo.png".into())).id();
+            })
+            .id();
+    });
+
+    let spring = TransitionSpec::spring(300, 0.8, 0.35);
+    let ease = TransitionSpec::ease(200);
+
+    let ops = vec![
+        MutationOp::CreateView {
+            id: screen_id,
+            kind: WidgetKind::Screen,
+        },
+        MutationOp::CreateView {
+            id: btn_id,
+            kind: WidgetKind::Button,
+        },
+        MutationOp::CreateView {
+            id: img_id,
+            kind: WidgetKind::Image,
+        },
+        MutationOp::AttachChild {
+            parent: screen_id,
+            child: btn_id,
+            index: 0,
+        },
+        MutationOp::DetachChild {
+            parent: screen_id,
+            child: btn_id,
+        },
+        MutationOp::SetFrame {
+            id: btn_id,
+            x: 16.0,
+            y: 64.5,
+            width: 343.0,
+            height: 48.0,
+            transition: Some(spring),
+        },
+        MutationOp::SetContentSize {
+            id: screen_id,
+            width: 375.0,
+            height: 1200.0,
+        },
+        MutationOp::SetText {
+            id: btn_id,
+            text: "Increment (+1)".to_string(),
+        },
+        MutationOp::SetTextStyle {
+            id: btn_id,
+            font_size: 17.5,
+            weight: 600,
+            color_rgba: 0xFFFF_FFFF,
+        },
+        MutationOp::SetBackground {
+            id: btn_id,
+            color_rgba: 0x2563_EBFF,
+            corner_radius: 12.0,
+            border_width: 1.5,
+            border_rgba: 0x1D4E_D8FF,
+        },
+        MutationOp::SetVisibility {
+            id: btn_id,
+            hidden: false,
+            opacity: 0.9,
+            transition: Some(ease),
+        },
+        MutationOp::BindEvent {
+            id: btn_id,
+            event: EventKind::Tap,
+            handler_id: 42,
+        },
+        MutationOp::SetImage {
+            id: img_id,
+            source: ImageSource::Bytes(vec![0x89, 0x50, 0x4E, 0x47]),
+            content_mode: ContentMode::Cover,
+        },
+        MutationOp::SetImage {
+            id: img_id,
+            source: ImageSource::Asset("hero.png".to_string()),
+            content_mode: ContentMode::Contain,
+        },
+        MutationOp::SetImage {
+            id: img_id,
+            source: ImageSource::Url("https://cdn.scion.dev/hero.webp".to_string()),
+            content_mode: ContentMode::Fill,
+        },
+        MutationOp::SetAccessibility {
+            id: btn_id,
+            label: Some("Increment counter".to_string()),
+            role: A11yRole::Button,
+        },
+        MutationOp::BindListTemplate {
+            id: screen_id,
+            template_id: 7,
+            item_count: 500,
+        },
+        MutationOp::UpdateListItem {
+            id: screen_id,
+            template_id: 7,
+            slot_index: 3,
+            item_index: 120,
+        },
+        MutationOp::PushRoute {
+            route_id: "settings".to_string(),
+            title: Some("Settings".to_string()),
+            animated: true,
+        },
+        MutationOp::PresentSheet {
+            sheet_id: "filters".to_string(),
+            detents: vec![0.5, 1.0],
+            animated: true,
+        },
+        MutationOp::DismissSheet { animated: true },
+        MutationOp::PopRoute { animated: true },
+        MutationOp::DestroyView { id: img_id },
+    ];
+
+    let encoded = encode_mutation_ops(&ops);
+    let decoded = decode_mutation_ops(&encoded).expect("decode all mutation ops");
+    assert_eq!(decoded, ops);
+
+    // Reject corrupted magic and truncated payloads.
+    assert_eq!(decode_mutation_ops(b"BAD!"), Err(AbiError::InvalidMagic));
+    assert_eq!(
+        decode_mutation_ops(&encoded[..encoded.len() - 2]),
+        Err(AbiError::UnexpectedEof)
+    );
+}
+
+#[test]
+fn guest_runtime_drives_full_frame_event_and_clock_cycle() {
+    let vp = Viewport::default();
+    let vp_bytes = encode_viewport(&vp);
+    let mut measurer = MockTextMeasurer::new();
+
+    let (mut guest, init_bytes) = GuestRuntime::init(
+        &vp_bytes,
+        |rt| {
+            let count = rt.create_signal(0i32);
+            rt.build(|cx| {
+                cx.screen(|cx| {
+                    cx.reactive_text(move || format!("Taps: {}", count.get()));
+                    cx.button("Tap").on_tap(move || count.update(|n| *n += 1));
+                });
+            });
+        },
+        &mut measurer,
+    )
+    .expect("guest init");
+
+    let init_ops = decode_mutation_ops(&init_bytes).expect("decode init ops");
+    let tap_handler = init_ops
+        .iter()
+        .find_map(|op| match op {
+            MutationOp::BindEvent {
+                event: EventKind::Tap,
+                handler_id,
+                ..
+            } => Some(*handler_id),
+            _ => None,
+        })
+        .expect("tap handler bound");
+
+    let tap_bytes = encode_guest_event(&GuestEvent {
+        handler_id: tap_handler,
+        payload: EventPayload::Click,
+    });
+    let diff_bytes = guest
+        .dispatch_event(&tap_bytes, &mut measurer)
+        .expect("dispatch tap");
+    let diff_ops = decode_mutation_ops(&diff_bytes).expect("decode tap diff");
+    assert!(diff_ops.iter().any(|op| matches!(
+        op,
+        MutationOp::SetText { text, .. } if text == "Taps: 1"
+    )));
+}

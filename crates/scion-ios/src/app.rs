@@ -40,6 +40,8 @@ fn log_to_ios_console(message: &str) {
 type AppBuilder = Box<dyn FnOnce(&mut Runtime)>;
 
 struct IosAppState {
+    #[cfg(feature = "ota")]
+    guest: Option<scion_ota::OtaSession>,
     runtime: Runtime,
     layout: LayoutEngine,
     measurer: IosTextMeasurer,
@@ -56,6 +58,19 @@ impl IosAppState {
         #[cfg(debug_assertions)]
         let t_start = Instant::now();
 
+        #[cfg(feature = "ota")]
+        if let Some(guest) = self.guest.as_mut() {
+            let vp = self.runtime.viewport();
+            if let Ok(ops) = guest.on_viewport(&vp) {
+                self.mounter.apply_guest_frame(&ops, vp);
+            }
+            for event in self.events.drain_all() {
+                if let Ok(ops) = guest.dispatch_event(event.handler_id, event.payload) {
+                    self.mounter.apply_guest_frame(&ops, vp);
+                }
+            }
+            return;
+        }
         self.events.flush_into(&mut self.runtime);
         let mut ops = self.runtime.flush_mutations();
 
@@ -99,12 +114,8 @@ impl IosAppState {
         let Some(root_view) = self.root_vc.view() else {
             return;
         };
-        let mut next = read_viewport_from_window(
-            &self.window,
-            &root_view,
-            self.keyboard_height,
-            mtm,
-        );
+        let mut next =
+            read_viewport_from_window(&self.window, &root_view, self.keyboard_height, mtm);
         if let Some((w, h)) = override_size {
             if w > 0.0 && h > 0.0 {
                 next.width = w;
@@ -318,11 +329,8 @@ define_class!(
             let mtm = MainThreadMarker::from(self);
             let name = NSString::from_str("Default Configuration");
             let role = connecting_scene_session.role();
-            let config = UISceneConfiguration::configurationWithName_sessionRole(
-                Some(&name),
-                &role,
-                mtm,
-            );
+            let config =
+                UISceneConfiguration::configurationWithName_sessionRole(Some(&name), &role, mtm);
             // SAFETY: `ScionSceneDelegate` implements `UIWindowSceneDelegate`.
             unsafe {
                 config.setDelegateClass(Some(ScionSceneDelegate::class()));
@@ -352,17 +360,29 @@ fn bootstrap_window_for_scene(
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
     let mut runtime = Runtime::with_viewport(viewport);
 
-    if let Some(builder) = PENDING_BUILDER.with(|cell| cell.borrow_mut().take()) {
-        builder(&mut runtime);
-    }
-
     let layout = LayoutEngine::new();
     let measurer = IosTextMeasurer::new(mtm);
     let mut mounter = IosMounter::new(root_view, mtm);
     mounter.set_navigation_controller(nav_vc);
     let observer = ScionNotificationObserver::register(mtm);
 
+    #[cfg(feature = "ota")]
+    let guest = scion_ota::boot_configured(viewport, Box::new(IosTextMeasurer::new(mtm)), |ops| {
+        mounter.apply_guest_frame(ops, viewport);
+        Ok(())
+    });
+    #[cfg(not(feature = "ota"))]
+    let use_native = true;
+    #[cfg(feature = "ota")]
+    let use_native = guest.is_none();
+    if use_native {
+        if let Some(builder) = PENDING_BUILDER.with(|cell| cell.borrow_mut().take()) {
+            builder(&mut runtime);
+        }
+    }
     let mut state = IosAppState {
+        #[cfg(feature = "ota")]
+        guest,
         runtime,
         layout,
         measurer,

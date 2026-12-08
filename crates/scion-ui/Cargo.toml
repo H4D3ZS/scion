@@ -4,11 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Opt-in interpreted hotfix engine and native frame adapters.
+ota = ["dep:scion-ota","scion-ios/ota","scion-android/ota"]
+
 [dependencies]
 scion-core.workspace = true
 scion-layout.workspace = true
 scion-platform.workspace = true
 scion-router.workspace = true
+scion-ota = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 scion-ios.workspace = true

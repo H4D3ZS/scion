@@ -736,11 +736,10 @@ impl UiNode {
     pub fn resolved_visibility(&self, viewport: &Viewport) -> VisibilityStyle {
         let mut vis = self.visibility;
         for rule in &self.responsive_rules {
-            if rule.condition.matches(viewport) {
-                if let Some(hidden) = rule.style.hidden {
+            if rule.condition.matches(viewport)
+                && let Some(hidden) = rule.style.hidden {
                     vis.hidden = hidden;
                 }
-            }
         }
         vis
     }

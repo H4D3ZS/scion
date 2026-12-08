@@ -288,11 +288,10 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
             .slots
             .get_mut(signal.id)
             .expect("attempted to write a disposed or unknown Signal");
-        if let Some(current) = slot.value.as_ref().and_then(|v| v.downcast_ref::<T>()) {
-            if *current == value {
+        if let Some(current) = slot.value.as_ref().and_then(|v| v.downcast_ref::<T>())
+            && *current == value {
                 return false;
             }
-        }
         slot.value = Some(Box::new(value));
         store.mark_subscribers_dirty(signal.id);
         true

@@ -1093,9 +1093,14 @@ pub fn sign_ios_app_bundle(
             } else {
                 key_bytes
             };
-            let private_key = InMemoryPrivateKey::from_pkcs8_der(&key_der)
-                .or_else(|_| InMemoryPrivateKey::from_pkcs1_der(&key_der))
-                .map_err(|e| format!("apple-codesign failed to parse private key: {e}"))?;
+            // Match rather than `or_else` so apple-codesign's large error type is never
+            // propagated through a `Result` (`clippy::result_large_err`); the PKCS#8 error is
+            // discarded on fallback and the PKCS#1 error is mapped straight to `String`.
+            let private_key = match InMemoryPrivateKey::from_pkcs8_der(&key_der) {
+                Ok(key) => key,
+                Err(_) => InMemoryPrivateKey::from_pkcs1_der(&key_der)
+                    .map_err(|e| format!("apple-codesign failed to parse private key: {e}"))?,
+            };
 
             let mut settings = SigningSettings::default();
             settings.set_signing_key(&private_key, leaf_cert);
@@ -2071,8 +2076,8 @@ fn resolve_or_create_android_keystore(
 }
 
 fn apply_jdk_env(cmd: &mut Command) {
-    if let Some(javac) = find_jdk_tool("javac") {
-        if let Some(bin_dir) = javac.parent() {
+    if let Some(javac) = find_jdk_tool("javac")
+        && let Some(bin_dir) = javac.parent() {
             if let Some(java_home) = bin_dir.parent() {
                 cmd.env("JAVA_HOME", java_home);
             }
@@ -2083,7 +2088,6 @@ fn apply_jdk_env(cmd: &mut Command) {
                 cmd.env("PATH", joined);
             }
         }
-    }
 }
 
 #[cfg(unix)]

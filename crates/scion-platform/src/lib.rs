@@ -384,11 +384,14 @@ pub trait PushToken<E: 'static> {
     fn current_token(&self) -> Option<&str>;
 }
 
+/// Boxed string-callback listeners (aliased to satisfy `clippy::type_complexity`).
+type StrListeners = Vec<Box<dyn Fn(&str)>>;
+
 /// Deterministic host mock for [`PushToken`] delivering simulated APNs/FCM tokens directly
 /// into `scion_core::EffectDispatcher`.
 pub struct MockPushToken<E: 'static> {
     token: Option<String>,
-    listeners: Vec<Box<dyn Fn(&str)>>,
+    listeners: StrListeners,
     _marker: std::marker::PhantomData<E>,
 }
 
@@ -454,7 +457,7 @@ pub trait DeepLinks<E: 'static> {
 /// [`EffectDispatcher`].
 pub struct MockDeepLinks<E: 'static> {
     initial_url: Option<String>,
-    listeners: Vec<Box<dyn Fn(&str)>>,
+    listeners: StrListeners,
     _marker: std::marker::PhantomData<E>,
 }
 

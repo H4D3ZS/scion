@@ -1,0 +1,295 @@
+//! Sandboxed `wasmi` pure-interpreter host session executing `wasm32-unknown-unknown` Scion
+//! guest modules with zero JIT and strictly quarantined host imports.
+
+use scion_core::{EventPayload, HandlerId, MutationOp, Viewport};
+use scion_layout::TextMeasurer;
+use scion_wasm_abi::{
+    ABI_VERSION, EXPORT_ABI_VERSION, EXPORT_ADVANCE_CLOCK, EXPORT_ALLOC, EXPORT_DISPATCH_EVENT,
+    EXPORT_FREE, EXPORT_INIT, EXPORT_ON_VIEWPORT, GuestEvent, HOST_MODULE, HostEffectRequest,
+    IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, decode_host_effect, decode_mutation_ops,
+    encode_guest_event, encode_viewport, pack_size_f32, unpack_ptr_len,
+};
+use wasmi::{Caller, Engine, Linker, Memory, Module, Store, TypedFunc};
+
+use crate::OtaError;
+
+struct HostState {
+    limits: wasmi::StoreLimits,
+    measurer: Box<dyn TextMeasurer>,
+    effects: Vec<HostEffectRequest>,
+    logs: Vec<(u32, String)>,
+}
+
+/// Live interpreted `wasmi` session running a verified Scion `.wasm` OTA patch.
+pub struct OtaSession {
+    store: Store<HostState>,
+    memory: Memory,
+    alloc_fn: TypedFunc<u32, u32>,
+    free_fn: TypedFunc<(u32, u32), ()>,
+    init_fn: TypedFunc<(u32, u32), u64>,
+    dispatch_fn: TypedFunc<(u32, u32), u64>,
+    advance_clock_fn: TypedFunc<u64, u64>,
+    on_viewport_fn: TypedFunc<(u32, u32), u64>,
+}
+
+impl OtaSession {
+    /// Instantiates `wasm_bytes` inside `wasmi` (pure bytecode interpreter, zero JIT) with
+    /// strictly sandboxed `scion_host` imports (`host_measure_text`, `host_emit_effect`, `host_log`).
+    pub fn instantiate(
+        wasm_bytes: &[u8],
+        measurer: Box<dyn TextMeasurer>,
+    ) -> Result<Self, OtaError> {
+        let mut config = wasmi::Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let module = Module::new(&engine, wasm_bytes)
+            .map_err(|e| OtaError::WasmTrap(format!("module validation failed: {e}")))?;
+
+        let mut linker = Linker::<HostState>::new(&engine);
+
+        // 1. `host_measure_text(text_ptr, text_len, font_size, weight, max_width) -> u64`
+        linker
+            .func_wrap(
+                HOST_MODULE,
+                IMPORT_MEASURE_TEXT,
+                |mut caller: Caller<'_, HostState>,
+                 text_ptr: u32,
+                 text_len: u32,
+                 font_size: f32,
+                 weight: u32,
+                 max_width: f32|
+                 -> u64 {
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return pack_size_f32(0.0, 0.0);
+                    };
+                    if text_len > 1 << 20 {
+                        return pack_size_f32(0.0, 0.0);
+                    }
+                    let mut buf = vec![0u8; text_len as usize];
+                    if mem.read(&caller, text_ptr as usize, &mut buf).is_err() {
+                        return pack_size_f32(0.0, 0.0);
+                    }
+                    let text = String::from_utf8_lossy(&buf);
+                    let max_w = if max_width < 0.0 {
+                        None
+                    } else {
+                        Some(max_width)
+                    };
+                    let (w, h) = caller.data_mut().measurer.measure(
+                        &text,
+                        font_size,
+                        weight.min(u16::MAX as u32) as u16,
+                        max_w,
+                    );
+                    pack_size_f32(w, h)
+                },
+            )
+            .map_err(|e| OtaError::WasmTrap(format!("failed binding host_measure_text: {e}")))?;
+
+        // 2. `host_emit_effect(ptr, len) -> i32`
+        linker
+            .func_wrap(
+                HOST_MODULE,
+                IMPORT_EMIT_EFFECT,
+                |mut caller: Caller<'_, HostState>, ptr: u32, len: u32| -> i32 {
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
+                    else {
+                        return -1;
+                    };
+                    if len > 1 << 20 || caller.data().effects.len() >= 256 {
+                        return -2;
+                    }
+                    let mut buf = vec![0u8; len as usize];
+                    if mem.read(&caller, ptr as usize, &mut buf).is_err() {
+                        return -2;
+                    }
+                    match decode_host_effect(&buf) {
+                        Ok(req) => {
+                            caller.data_mut().effects.push(req);
+                            0
+                        }
+                        Err(_) => -3,
+                    }
+                },
+            )
+            .map_err(|e| OtaError::WasmTrap(format!("failed binding host_emit_effect: {e}")))?;
+
+        // 3. `host_log(level, msg_ptr, msg_len)`
+        linker
+            .func_wrap(
+                HOST_MODULE,
+                IMPORT_LOG,
+                |mut caller: Caller<'_, HostState>, level: u32, msg_ptr: u32, msg_len: u32| {
+                    if let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) {
+                        if msg_len > 4096 || caller.data().logs.len() >= 256 {
+                            return;
+                        }
+                        let mut buf = vec![0u8; msg_len as usize];
+                        if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok() {
+                            let msg = String::from_utf8_lossy(&buf).into_owned();
+                            caller.data_mut().logs.push((level, msg));
+                        }
+                    }
+                },
+            )
+            .map_err(|e| OtaError::WasmTrap(format!("failed binding host_log: {e}")))?;
+
+        let mut store = Store::new(
+            &engine,
+            HostState {
+                limits: wasmi::StoreLimitsBuilder::new()
+                    .memories(1)
+                    .memory_size(64 << 20)
+                    .table_elements(65536)
+                    .build(),
+                measurer,
+                effects: Vec::new(),
+                logs: Vec::new(),
+            },
+        );
+
+        store.limiter(|state| &mut state.limits);
+        refill_fuel(&mut store)?;
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .map_err(|e| OtaError::WasmTrap(format!("instantiation failed: {e}")))?;
+
+        let memory = instance
+            .get_memory(&store, "memory")
+            .ok_or_else(|| OtaError::WasmTrap("guest module missing exported `memory`".into()))?;
+
+        let abi_ver_fn: TypedFunc<(), u32> = instance
+            .get_typed_func(&store, EXPORT_ABI_VERSION)
+            .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ABI_VERSION}: {e}")))?;
+        let guest_abi = abi_ver_fn
+            .call(&mut store, ())
+            .map_err(|e| OtaError::WasmTrap(format!("{EXPORT_ABI_VERSION} trapped: {e}")))?;
+        if guest_abi != ABI_VERSION {
+            return Err(OtaError::AbiVersionMismatch {
+                expected: ABI_VERSION,
+                actual: guest_abi,
+            });
+        }
+
+        let alloc_fn = instance
+            .get_typed_func(&store, EXPORT_ALLOC)
+            .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ALLOC}: {e}")))?;
+        let free_fn = instance
+            .get_typed_func(&store, EXPORT_FREE)
+            .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_FREE}: {e}")))?;
+        let init_fn = instance
+            .get_typed_func(&store, EXPORT_INIT)
+            .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_INIT}: {e}")))?;
+        let dispatch_fn = instance
+            .get_typed_func(&store, EXPORT_DISPATCH_EVENT)
+            .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_DISPATCH_EVENT}: {e}")))?;
+        let advance_clock_fn = instance
+            .get_typed_func(&store, EXPORT_ADVANCE_CLOCK)
+            .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ADVANCE_CLOCK}: {e}")))?;
+        let on_viewport_fn = instance
+            .get_typed_func(&store, EXPORT_ON_VIEWPORT)
+            .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ON_VIEWPORT}: {e}")))?;
+
+        Ok(Self {
+            store,
+            memory,
+            alloc_fn,
+            free_fn,
+            init_fn,
+            dispatch_fn,
+            advance_clock_fn,
+            on_viewport_fn,
+        })
+    }
+
+    /// Calls `scion_init` with `viewport` and returns the initial `Vec<MutationOp>` frame batch.
+    pub fn init(&mut self, viewport: &Viewport) -> Result<Vec<MutationOp>, OtaError> {
+        let bytes = encode_viewport(viewport);
+        self.call_bytes_to_ops(self.init_fn, &bytes)
+    }
+
+    /// Calls `scion_dispatch_event` and returns the minimal diff `Vec<MutationOp>` batch.
+    pub fn dispatch_event(
+        &mut self,
+        handler_id: HandlerId,
+        payload: EventPayload,
+    ) -> Result<Vec<MutationOp>, OtaError> {
+        let bytes = encode_guest_event(&GuestEvent {
+            handler_id,
+            payload,
+        });
+        self.call_bytes_to_ops(self.dispatch_fn, &bytes)
+    }
+
+    /// Calls `scion_advance_clock(ms)` and returns any resulting `Vec<MutationOp>` diff batch.
+    pub fn advance_clock(&mut self, ms: u64) -> Result<Vec<MutationOp>, OtaError> {
+        refill_fuel(&mut self.store)?;
+        let packed = self
+            .advance_clock_fn
+            .call(&mut self.store, ms)
+            .map_err(|e| OtaError::WasmTrap(format!("scion_advance_clock trapped: {e}")))?;
+        self.read_and_free_ops(packed)
+    }
+
+    /// Calls `scion_on_viewport` with an updated `viewport` and returns layout/style diffs.
+    pub fn on_viewport(&mut self, viewport: &Viewport) -> Result<Vec<MutationOp>, OtaError> {
+        let bytes = encode_viewport(viewport);
+        self.call_bytes_to_ops(self.on_viewport_fn, &bytes)
+    }
+
+    /// Drains all sandboxed [`HostEffectRequest`]s emitted by the guest since the last call.
+    pub fn take_effects(&mut self) -> Vec<HostEffectRequest> {
+        std::mem::take(&mut self.store.data_mut().effects)
+    }
+
+    /// Returns all `(level, message)` logs emitted by the guest via `host_log`.
+    pub fn logs(&self) -> &[(u32, String)] {
+        &self.store.data().logs
+    }
+
+    fn call_bytes_to_ops(
+        &mut self,
+        func: TypedFunc<(u32, u32), u64>,
+        input: &[u8],
+    ) -> Result<Vec<MutationOp>, OtaError> {
+        refill_fuel(&mut self.store)?;
+        let len = u32::try_from(input.len())
+            .map_err(|_| OtaError::CodecError("oversized input".into()))?;
+        let ptr = self
+            .alloc_fn
+            .call(&mut self.store, len)
+            .map_err(|e| OtaError::WasmTrap(format!("scion_alloc trapped: {e}")))?;
+        self.memory
+            .write(&mut self.store, ptr as usize, input)
+            .map_err(|e| OtaError::WasmTrap(format!("linear memory write failed: {e}")))?;
+
+        let packed_res = func.call(&mut self.store, (ptr, len));
+        let _ = self.free_fn.call(&mut self.store, (ptr, len));
+        let packed =
+            packed_res.map_err(|e| OtaError::WasmTrap(format!("guest call trapped: {e}")))?;
+        self.read_and_free_ops(packed)
+    }
+
+    fn read_and_free_ops(&mut self, packed: u64) -> Result<Vec<MutationOp>, OtaError> {
+        let (out_ptr, out_len) = unpack_ptr_len(packed);
+        if out_len == 0 {
+            return Ok(Vec::new());
+        }
+        if out_len > 64 << 20 {
+            return Err(OtaError::CodecError("oversized mutation batch".into()));
+        }
+        let mut out_bytes = vec![0u8; out_len as usize];
+        self.memory
+            .read(&self.store, out_ptr as usize, &mut out_bytes)
+            .map_err(|e| OtaError::WasmTrap(format!("linear memory read failed: {e}")))?;
+        let _ = self.free_fn.call(&mut self.store, (out_ptr, out_len));
+        decode_mutation_ops(&out_bytes).map_err(|e| OtaError::CodecError(e.to_string()))
+    }
+}
+
+fn refill_fuel(store: &mut Store<HostState>) -> Result<(), OtaError> {
+    store
+        .set_fuel(100_000_000)
+        .map_err(|e| OtaError::WasmTrap(e.to_string()))
+}
