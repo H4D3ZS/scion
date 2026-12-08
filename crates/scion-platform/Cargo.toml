@@ -6,3 +6,11 @@ license.workspace = true
 
 [dependencies]
 scion-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "0.31", features = ["bundled"], optional = true }
+
+[features]
+default = []
+# Enables the versioned WAL SQLite helper `storage::open_db` (bundled `rusqlite`).
+sqlite = ["dep:rusqlite"]

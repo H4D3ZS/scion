@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod storage;
+
 use std::fmt;
 
 use scion_core::{EffectDispatcher, Viewport};

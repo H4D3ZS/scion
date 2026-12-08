@@ -6,9 +6,9 @@
 use std::fmt;
 
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, HandlerId, ImageSource, Insets,
-    MutationOp, NodeId, ReturnKeyType, SwipeDirection, TransitionSpec, Viewport, WidgetKind,
-    node_id_from_u64, node_id_to_u64,
+    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, HandlerId, HapticStyle, ImageSource,
+    Insets, MutationOp, NodeId, PanEvent, ProgressValue, ReturnKeyType, SwipeDirection,
+    TransitionSpec, Viewport, WidgetKind, node_id_from_u64, node_id_to_u64,
 };
 
 const MAGIC_OPS: [u8; 4] = *b"SCOP";
@@ -287,6 +287,8 @@ fn widget_kind_to_u8(kind: WidgetKind) -> u8 {
         WidgetKind::LazyList => 6,
         WidgetKind::MetalSurface => 7,
         WidgetKind::Image => 8,
+        WidgetKind::ProgressBar => 9,
+        WidgetKind::Shimmer => 10,
     }
 }
 
@@ -301,6 +303,8 @@ fn widget_kind_from_u8(tag: u8) -> Result<WidgetKind, AbiError> {
         6 => Ok(WidgetKind::LazyList),
         7 => Ok(WidgetKind::MetalSurface),
         8 => Ok(WidgetKind::Image),
+        9 => Ok(WidgetKind::ProgressBar),
+        10 => Ok(WidgetKind::Shimmer),
         _ => Err(AbiError::InvalidTag {
             kind: "WidgetKind",
             tag,
@@ -318,6 +322,7 @@ fn event_kind_to_u8(kind: EventKind) -> u8 {
         EventKind::LongPress => 5,
         EventKind::Swipe => 6,
         EventKind::Refresh => 7,
+        EventKind::Pan => 8,
     }
 }
 
@@ -331,6 +336,7 @@ fn event_kind_from_u8(tag: u8) -> Result<EventKind, AbiError> {
         5 => Ok(EventKind::LongPress),
         6 => Ok(EventKind::Swipe),
         7 => Ok(EventKind::Refresh),
+        8 => Ok(EventKind::Pan),
         _ => Err(AbiError::InvalidTag {
             kind: "EventKind",
             tag,
@@ -377,6 +383,70 @@ fn font_weight_from_u8(tag: u8) -> Result<FontWeight, AbiError> {
         3 => Ok(FontWeight::Bold),
         _ => Err(AbiError::InvalidTag {
             kind: "FontWeight",
+            tag,
+        }),
+    }
+}
+
+fn haptic_style_to_u8(style: HapticStyle) -> u8 {
+    match style {
+        HapticStyle::Light => 0,
+        HapticStyle::Medium => 1,
+        HapticStyle::Heavy => 2,
+        HapticStyle::Selection => 3,
+        HapticStyle::Success => 4,
+        HapticStyle::Warning => 5,
+    }
+}
+
+fn haptic_style_from_u8(tag: u8) -> Result<HapticStyle, AbiError> {
+    match tag {
+        0 => Ok(HapticStyle::Light),
+        1 => Ok(HapticStyle::Medium),
+        2 => Ok(HapticStyle::Heavy),
+        3 => Ok(HapticStyle::Selection),
+        4 => Ok(HapticStyle::Success),
+        5 => Ok(HapticStyle::Warning),
+        _ => Err(AbiError::InvalidTag {
+            kind: "HapticStyle",
+            tag,
+        }),
+    }
+}
+
+fn write_pan_event(w: &mut Writer, pan: &PanEvent) {
+    match pan {
+        PanEvent::Began => w.u8(0),
+        PanEvent::Changed { dx, dy, vx, vy } => {
+            w.u8(1);
+            w.f32(*dx);
+            w.f32(*dy);
+            w.f32(*vx);
+            w.f32(*vy);
+        }
+        PanEvent::Ended { vx, vy } => {
+            w.u8(2);
+            w.f32(*vx);
+            w.f32(*vy);
+        }
+    }
+}
+
+fn read_pan_event(r: &mut Reader<'_>) -> Result<PanEvent, AbiError> {
+    match r.u8()? {
+        0 => Ok(PanEvent::Began),
+        1 => Ok(PanEvent::Changed {
+            dx: r.f32()?,
+            dy: r.f32()?,
+            vx: r.f32()?,
+            vy: r.f32()?,
+        }),
+        2 => Ok(PanEvent::Ended {
+            vx: r.f32()?,
+            vy: r.f32()?,
+        }),
+        tag => Err(AbiError::InvalidTag {
+            kind: "PanEvent",
             tag,
         }),
     }
@@ -525,6 +595,10 @@ fn write_event_payload(w: &mut Writer, payload: &EventPayload) {
             w.u8(5);
             w.u8(swipe_direction_to_u8(*direction));
         }
+        EventPayload::Pan(pan) => {
+            w.u8(6);
+            write_pan_event(w, pan);
+        }
     }
 }
 
@@ -539,6 +613,7 @@ fn read_event_payload(r: &mut Reader<'_>) -> Result<EventPayload, AbiError> {
             y: r.f32()?,
         }),
         5 => Ok(EventPayload::Swipe(swipe_direction_from_u8(r.u8()?)?)),
+        6 => Ok(EventPayload::Pan(read_pan_event(r)?)),
         tag => Err(AbiError::InvalidTag {
             kind: "EventPayload",
             tag,
@@ -859,6 +934,39 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                 w.u8(26);
                 w.node_id(*id);
             }
+            MutationOp::SetTransform {
+                id,
+                translate_x,
+                translate_y,
+                scale_x,
+                scale_y,
+                rotation_rad,
+                opacity,
+            } => {
+                w.u8(27);
+                w.node_id(*id);
+                w.f32(*translate_x);
+                w.f32(*translate_y);
+                w.f32(*scale_x);
+                w.f32(*scale_y);
+                w.f32(*rotation_rad);
+                w.f32(*opacity);
+            }
+            MutationOp::SetProgress { id, value } => {
+                w.u8(28);
+                w.node_id(*id);
+                match value {
+                    ProgressValue::Determinate(fraction) => {
+                        w.u8(0);
+                        w.f32(*fraction);
+                    }
+                    ProgressValue::Indeterminate => w.u8(1),
+                }
+            }
+            MutationOp::PerformHaptic { style } => {
+                w.u8(29);
+                w.u8(haptic_style_to_u8(*style));
+            }
         }
     }
     w.finish()
@@ -1019,6 +1127,32 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
                 dismiss_on_backdrop: r.bool()?,
             },
             26 => MutationOp::DismissOverlay { id: r.node_id()? },
+            27 => MutationOp::SetTransform {
+                id: r.node_id()?,
+                translate_x: r.f32()?,
+                translate_y: r.f32()?,
+                scale_x: r.f32()?,
+                scale_y: r.f32()?,
+                rotation_rad: r.f32()?,
+                opacity: r.f32()?,
+            },
+            28 => {
+                let id = r.node_id()?;
+                let value = match r.u8()? {
+                    0 => ProgressValue::Determinate(r.f32()?),
+                    1 => ProgressValue::Indeterminate,
+                    tag => {
+                        return Err(AbiError::InvalidTag {
+                            kind: "ProgressValue",
+                            tag,
+                        });
+                    }
+                };
+                MutationOp::SetProgress { id, value }
+            }
+            29 => MutationOp::PerformHaptic {
+                style: haptic_style_from_u8(r.u8()?)?,
+            },
             tag => {
                 return Err(AbiError::InvalidTag {
                     kind: "MutationOp",

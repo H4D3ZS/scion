@@ -163,6 +163,9 @@ fn cmd_check(args: &[String]) -> ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let static_only = has_flag(args, "--static-only");
+    if let Some(backend) = resolve_dev_backend(args) {
+        eprintln!("scion check: codegen backend -> {}", backend.label());
+    }
     let report = run_check(&project_root, !static_only);
 
     if has_flag(args, "--json") {
@@ -286,6 +289,17 @@ fn cmd_device(args: &[String]) -> ExitCode {
     }
 }
 
+/// Resolves the `--backend` flag (default `auto`) to a concrete host codegen driver, probing
+/// `PATH` for `flint` / `rustc_codegen_cranelift`. Returns `None` only when an explicit value is
+/// unrecognized (so the caller can keep its default behavior).
+fn resolve_dev_backend(args: &[String]) -> Option<scion_cli::backend::ResolvedBackend> {
+    let requested = match flag_value(args, "--backend") {
+        Some(v) => scion_cli::backend::parse_backend(&v)?,
+        None => scion_cli::backend::DevBackend::Auto,
+    };
+    Some(scion_cli::backend::resolve_backend_on_path(requested))
+}
+
 fn cmd_dev(args: &[String]) -> ExitCode {
     let platform = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
     let package = flag_value(args, "--package").unwrap_or_else(|| "hello-lippie".to_string());
@@ -293,6 +307,9 @@ fn cmd_dev(args: &[String]) -> ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let once = has_flag(args, "--once");
+    if let Some(backend) = resolve_dev_backend(args) {
+        eprintln!("scion dev: codegen backend -> {}", backend.label());
+    }
 
     match run_dev(&DevOptions {
         platform,

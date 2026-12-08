@@ -25,6 +25,11 @@ pub enum WidgetKind {
     MetalSurface,
     /// Native image display view (`UIImageView` on iOS / `ImageView` on Android).
     Image,
+    /// Native progress indicator (`UIProgressView` / Android `ProgressBar` / HTML `<progress>`).
+    ProgressBar,
+    /// GPU shimmer skeleton placeholder (`CAGradientLayer` / hardware gradient / CSS keyframes)
+    /// with zero per-frame Rust CPU work.
+    Shimmer,
 }
 
 /// Image payload source for [`WidgetKind::Image`] mounted directly onto native image views.
@@ -160,6 +165,116 @@ pub enum SwipeDirection {
     Down,
 }
 
+/// Progress value for a [`WidgetKind::ProgressBar`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ProgressValue {
+    /// Fractional progress in `0.0..=1.0`.
+    Determinate(f32),
+    /// Indeterminate (spinning) progress.
+    Indeterminate,
+}
+
+impl Default for ProgressValue {
+    fn default() -> Self {
+        ProgressValue::Indeterminate
+    }
+}
+
+/// Native haptic feedback style mapped to iOS `UIImpactFeedbackGenerator` /
+/// `UINotificationFeedbackGenerator` / `UISelectionFeedbackGenerator` and Android
+/// `HapticFeedbackConstants`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum HapticStyle {
+    /// Light impact.
+    Light,
+    /// Medium impact.
+    Medium,
+    /// Heavy impact.
+    Heavy,
+    /// Selection-changed tick.
+    Selection,
+    /// Success notification.
+    Success,
+    /// Warning notification.
+    Warning,
+}
+
+/// Physical spring parameters for interruptible, velocity-retaining animations
+/// (`CASpringAnimation` on iOS, `DynamicAnimation.SpringAnimation` on Android).
+///
+/// When a running spring is retargeted or grabbed mid-flight, its instantaneous velocity is
+/// preserved via [`initial_velocity`](SpringSpec::initial_velocity) instead of snapping to zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SpringSpec {
+    /// Oscillator mass (default `1.0`).
+    pub mass: f32,
+    /// Spring stiffness / tension.
+    pub stiffness: f32,
+    /// Damping coefficient.
+    pub damping: f32,
+    /// Instantaneous velocity carried into the animation (points/second), preserved on retarget.
+    pub initial_velocity: f32,
+}
+
+impl SpringSpec {
+    /// A snappy default spring (`mass 1`, `stiffness 180`, `damping 20`, zero initial velocity).
+    pub const fn snappy() -> Self {
+        Self {
+            mass: 1.0,
+            stiffness: 180.0,
+            damping: 20.0,
+            initial_velocity: 0.0,
+        }
+    }
+
+    /// Returns a copy retargeted to carry `velocity` (points/second) into the next animation,
+    /// so an interrupted/grabbed spring continues from its current speed rather than resetting.
+    pub const fn with_velocity(mut self, velocity: f32) -> Self {
+        self.initial_velocity = velocity;
+        self
+    }
+
+    /// Undamped angular frequency `sqrt(stiffness / mass)` (radians/second).
+    pub fn angular_frequency(&self) -> f32 {
+        (self.stiffness / self.mass.max(f32::EPSILON)).sqrt()
+    }
+
+    /// Damping ratio `damping / (2 * sqrt(stiffness * mass))` (`< 1` underdamped, `1` critical).
+    pub fn damping_ratio(&self) -> f32 {
+        let denom = 2.0 * (self.stiffness * self.mass).max(f32::EPSILON).sqrt();
+        self.damping / denom
+    }
+}
+
+/// Interactive pan gesture phase delivered via [`EventPayload::Pan`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PanEvent {
+    /// The pan began at touch-down past the slop threshold.
+    Began,
+    /// The pan moved; `dx`/`dy` are cumulative translation and `vx`/`vy` the current velocity.
+    Changed {
+        /// Cumulative horizontal translation in logical points.
+        dx: f32,
+        /// Cumulative vertical translation in logical points.
+        dy: f32,
+        /// Current horizontal velocity in points/second.
+        vx: f32,
+        /// Current vertical velocity in points/second.
+        vy: f32,
+    },
+    /// The pan ended; `vx`/`vy` are the release velocity for momentum / spring hand-off.
+    Ended {
+        /// Release horizontal velocity in points/second.
+        vx: f32,
+        /// Release vertical velocity in points/second.
+        vy: f32,
+    },
+}
+
 /// Declarative OS-thread animation specification attached to [`MutationOp::SetFrame`] or
 /// [`MutationOp::SetVisibility`] for 120fps native transitions.
 ///
@@ -247,6 +362,8 @@ pub enum EventKind {
     Swipe,
     /// Pull-to-refresh triggered on a scroll container (`UIRefreshControl` / swipe-refresh).
     Refresh,
+    /// Interactive pan gesture (`UIPanGestureRecognizer` / touch tracking) delivering velocity.
+    Pan,
 }
 
 /// Event data delivered by the platform mounter when an OS control fires.
@@ -270,6 +387,8 @@ pub enum EventPayload {
     },
     /// Direction of a recognized swipe gesture.
     Swipe(SwipeDirection),
+    /// Interactive pan gesture phase with cumulative translation and velocity.
+    Pan(PanEvent),
 }
 
 /// Flat frame-diff instruction emitted by `scion-core`, `scion-layout`, and `scion-router`
@@ -499,5 +618,36 @@ pub enum MutationOp {
     DismissOverlay {
         /// Overlay container node to remove.
         id: NodeId,
+    },
+    /// GPU fast-path compositor update applied directly to the backing layer
+    /// (`CALayer` `CATransform3D` + `opacity` on iOS, hardware `RenderNode` properties on Android)
+    /// with **no** `taffy` layout pass, `layoutSubviews`, or `requestLayout()`.
+    SetTransform {
+        /// Target node.
+        id: NodeId,
+        /// Horizontal translation in logical points.
+        translate_x: f32,
+        /// Vertical translation in logical points.
+        translate_y: f32,
+        /// Horizontal scale factor (`1.0` = identity).
+        scale_x: f32,
+        /// Vertical scale factor (`1.0` = identity).
+        scale_y: f32,
+        /// Rotation in radians.
+        rotation_rad: f32,
+        /// Alpha opacity in `0.0..=1.0`.
+        opacity: f32,
+    },
+    /// Updates a [`WidgetKind::ProgressBar`]'s value.
+    SetProgress {
+        /// Target progress node.
+        id: NodeId,
+        /// Determinate fraction or indeterminate.
+        value: ProgressValue,
+    },
+    /// Triggers native haptic feedback.
+    PerformHaptic {
+        /// Feedback style.
+        style: HapticStyle,
     },
 }

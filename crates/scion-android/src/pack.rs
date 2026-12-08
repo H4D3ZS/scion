@@ -7,9 +7,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, ImageSource,
-    Insets, MutationOp, NodeId, ReturnKeyType, Runtime, TransitionSpec, Viewport, WidgetKind,
-    node_id_from_i32_pair, node_id_to_i32_pair,
+    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
+    ImageSource, Insets, MutationOp, NodeId, ProgressValue, ReturnKeyType, Runtime, TransitionSpec,
+    Viewport, WidgetKind, node_id_from_i32_pair, node_id_to_i32_pair,
 };
 use scion_layout::{LayoutEngine, TextMeasurer};
 
@@ -65,6 +65,12 @@ pub const OP_SET_REFRESHING: i32 = 24;
 pub const OP_PRESENT_OVERLAY: i32 = 25;
 /// Opcode tag for [`MutationOp::DismissOverlay`].
 pub const OP_DISMISS_OVERLAY: i32 = 26;
+/// Opcode tag for [`MutationOp::SetTransform`].
+pub const OP_SET_TRANSFORM: i32 = 27;
+/// Opcode tag for [`MutationOp::SetProgress`].
+pub const OP_SET_PROGRESS: i32 = 28;
+/// Opcode tag for [`MutationOp::PerformHaptic`].
+pub const OP_PERFORM_HAPTIC: i32 = 29;
 
 /// Three flat primitive buffers representing an entire frame's [`MutationOp`] delta,
 /// flushed across the Android JNI boundary in a single `applyBatch(int[], float[], String[])` call.
@@ -121,6 +127,10 @@ pub enum PackError {
     UnknownReturnKeyType(i32),
     /// Blob table index out of bounds.
     InvalidBlobIndex(i32),
+    /// Unknown [`HapticStyle`] discriminant encountered.
+    UnknownHapticStyle(i32),
+    /// Unknown [`ProgressValue`] discriminant encountered.
+    UnknownProgressValue(i32),
 }
 
 /// Encodes a [`WidgetKind`] into its compact wire `i32` code.
@@ -136,6 +146,8 @@ pub const fn widget_kind_to_code(kind: WidgetKind) -> i32 {
         WidgetKind::LazyList => 6,
         WidgetKind::MetalSurface => 7,
         WidgetKind::Image => 8,
+        WidgetKind::ProgressBar => 9,
+        WidgetKind::Shimmer => 10,
     }
 }
 
@@ -152,6 +164,8 @@ pub const fn code_to_widget_kind(code: i32) -> Result<WidgetKind, PackError> {
         6 => Ok(WidgetKind::LazyList),
         7 => Ok(WidgetKind::MetalSurface),
         8 => Ok(WidgetKind::Image),
+        9 => Ok(WidgetKind::ProgressBar),
+        10 => Ok(WidgetKind::Shimmer),
         other => Err(PackError::UnknownWidgetKind(other)),
     }
 }
@@ -168,6 +182,7 @@ pub const fn event_kind_to_code(event: EventKind) -> i32 {
         EventKind::LongPress => 5,
         EventKind::Swipe => 6,
         EventKind::Refresh => 7,
+        EventKind::Pan => 8,
     }
 }
 
@@ -183,6 +198,7 @@ pub const fn code_to_event_kind(code: i32) -> Result<EventKind, PackError> {
         5 => Ok(EventKind::LongPress),
         6 => Ok(EventKind::Swipe),
         7 => Ok(EventKind::Refresh),
+        8 => Ok(EventKind::Pan),
         other => Err(PackError::UnknownEventKind(other)),
     }
 }
@@ -338,6 +354,33 @@ pub const fn code_to_font_weight(code: i32) -> Result<FontWeight, PackError> {
         2 => Ok(FontWeight::SemiBold),
         3 => Ok(FontWeight::Bold),
         other => Err(PackError::UnknownFontWeight(other)),
+    }
+}
+
+/// Encodes a [`HapticStyle`] into its compact wire `i32` code.
+#[inline]
+pub const fn haptic_style_to_code(style: HapticStyle) -> i32 {
+    match style {
+        HapticStyle::Light => 0,
+        HapticStyle::Medium => 1,
+        HapticStyle::Heavy => 2,
+        HapticStyle::Selection => 3,
+        HapticStyle::Success => 4,
+        HapticStyle::Warning => 5,
+    }
+}
+
+/// Decodes a wire `i32` code back into a [`HapticStyle`].
+#[inline]
+pub const fn code_to_haptic_style(code: i32) -> Result<HapticStyle, PackError> {
+    match code {
+        0 => Ok(HapticStyle::Light),
+        1 => Ok(HapticStyle::Medium),
+        2 => Ok(HapticStyle::Heavy),
+        3 => Ok(HapticStyle::Selection),
+        4 => Ok(HapticStyle::Success),
+        5 => Ok(HapticStyle::Warning),
+        other => Err(PackError::UnknownHapticStyle(other)),
     }
 }
 
@@ -699,6 +742,43 @@ fn encode_op(
                 .opcodes
                 .extend_from_slice(&[OP_DISMISS_OVERLAY, hi, lo]);
         }
+        MutationOp::SetTransform {
+            id,
+            translate_x,
+            translate_y,
+            scale_x,
+            scale_y,
+            rotation_rad,
+            opacity,
+        } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[OP_SET_TRANSFORM, hi, lo]);
+            batch.floats.extend_from_slice(&[
+                *translate_x,
+                *translate_y,
+                *scale_x,
+                *scale_y,
+                *rotation_rad,
+                *opacity,
+            ]);
+        }
+        MutationOp::SetProgress { id, value } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            match value {
+                ProgressValue::Determinate(fraction) => {
+                    batch.opcodes.extend_from_slice(&[OP_SET_PROGRESS, hi, lo, 0]);
+                    batch.floats.push(*fraction);
+                }
+                ProgressValue::Indeterminate => {
+                    batch.opcodes.extend_from_slice(&[OP_SET_PROGRESS, hi, lo, 1]);
+                }
+            }
+        }
+        MutationOp::PerformHaptic { style } => {
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_PERFORM_HAPTIC, haptic_style_to_code(*style)]);
+        }
     }
 }
 
@@ -997,6 +1077,37 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_DISMISS_OVERLAY => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 ops.push(MutationOp::DismissOverlay { id });
+            }
+            OP_SET_TRANSFORM => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let translate_x = next_f32(&mut fi)?;
+                let translate_y = next_f32(&mut fi)?;
+                let scale_x = next_f32(&mut fi)?;
+                let scale_y = next_f32(&mut fi)?;
+                let rotation_rad = next_f32(&mut fi)?;
+                let opacity = next_f32(&mut fi)?;
+                ops.push(MutationOp::SetTransform {
+                    id,
+                    translate_x,
+                    translate_y,
+                    scale_x,
+                    scale_y,
+                    rotation_rad,
+                    opacity,
+                });
+            }
+            OP_SET_PROGRESS => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let value = match next_i32(&mut oi)? {
+                    0 => ProgressValue::Determinate(next_f32(&mut fi)?),
+                    1 => ProgressValue::Indeterminate,
+                    other => return Err(PackError::UnknownProgressValue(other)),
+                };
+                ops.push(MutationOp::SetProgress { id, value });
+            }
+            OP_PERFORM_HAPTIC => {
+                let style = code_to_haptic_style(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::PerformHaptic { style });
             }
             other => return Err(PackError::UnknownOpcode(other)),
         }
