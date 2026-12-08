@@ -1,5 +1,282 @@
 //! `scion docs --llms` — Compact, machine-readable `llms.txt` API & widget reference
 //! for AI coding agents (Codex, Claude Code, ACP clients).
+//!
+//! `scion docs --llms` emits the full reference; `--llms --index` emits the root `llms.txt`
+//! topic index; `--llms --topic <name>` emits one topic-scoped reference formatted strictly as
+//! `API` / `Rules` (mapped to `scion check`) / `Parity` (React Native & Flutter equivalents) /
+//! `Migration`.
+
+/// The topic-scoped agent references available via `scion docs --llms --topic <name>`.
+pub const TOPICS: &[&str] = &[
+    "layout",
+    "state",
+    "navigation",
+    "data",
+    "ai",
+    "security",
+    "ota",
+    "shipping",
+];
+
+/// Generates the root `llms.txt` index: the architecture invariants, the build/verify commands,
+/// and the list of topic-scoped references an agent can drill into with `--topic <name>`.
+pub fn generate_llms_index() -> String {
+    let mut s = String::new();
+    s.push_str(
+        r#"# Project Scion — llms.txt (root index)
+
+Project Scion builds 100% Safe Rust apps that drive authentic native OS views (UIKit / Android
+Views) at runtime through one geometry authority (`scion-layout` / `taffy`). No Swift/Kotlin
+transpilation, no DSL, no proc-macros in user code, no nested generic widget types.
+
+## Build & Verify (agents run these)
+- `scion check` — static guardrails (SCION001-008) + `cargo check`
+- `scion verify` — multi-viewport + parity + <2.0ms P99 frame-budget audit (JSON)
+- `scion identity --tolerance 0.5` — cross-platform frame-identity + 44x44 touch-target audit
+- `scion docs --llms --topic <name>` — drill into one topic below
+
+## Topics (`scion docs --llms --topic <name>`)
+"#,
+    );
+    for t in TOPICS {
+        s.push_str(&format!("- `{t}` — {}\n", topic_one_liner(t)));
+    }
+    s.push_str("\nFull reference: `scion docs --llms`.\n");
+    s
+}
+
+fn topic_one_liner(topic: &str) -> &'static str {
+    match topic {
+        "layout" => "responsive taffy layout, safe-area/IME, auto-grid, DPI snapping, fluid type",
+        "state" => "Copy Signal<T> vs Bloc Store<B>, Selector<T>, Effect, then_if",
+        "navigation" => "Router<R> stacks/tabs/sheets, auth .gate, typed DeepLinkTable, deep links",
+        "data" => "declarative async Query<T> with 4 states + stale-while-revalidate",
+        "ai" => "zero-bridge LlmEngine, AiEffect::stream_chat, HybridRouterEngine, thinking_budget",
+        "security" => "Redacted<T>, SecureStorage, OTA anti-downgrade, OtaLimits sandbox (SCION008)",
+        "ota" => "signed wasmi interpreted hotfixes, ABI fingerprint, anti-downgrade",
+        "shipping" => "pure-Rust iOS/Android signing, PrivacyInfo.xcprivacy, 16KB ELF alignment",
+        _ => "",
+    }
+}
+
+/// Generates one topic-scoped agent reference (`API` / `Rules` / `Parity` / `Migration`), or
+/// `None` if `topic` is not one of [`TOPICS`].
+pub fn generate_topic_reference(topic: &str) -> Option<String> {
+    let body = match topic {
+        "layout" => LAYOUT_TOPIC,
+        "state" => STATE_TOPIC,
+        "navigation" => NAVIGATION_TOPIC,
+        "data" => DATA_TOPIC,
+        "ai" => AI_TOPIC,
+        "security" => SECURITY_TOPIC,
+        "ota" => OTA_TOPIC,
+        "shipping" => SHIPPING_TOPIC,
+        _ => return None,
+    };
+    Some(body.to_string())
+}
+
+const LAYOUT_TOPIC: &str = r#"# Project Scion — Topic: layout
+
+## API
+- Containers: `cx.vstack`, `cx.hstack`, `cx.zstack`, `cx.auto_grid(min_item_width, ..)`, `cx.adaptive_stack(breakpoint, ..)`, `cx.readable_container(max_w, ..)`, `cx.scroll_view(axis, ..)`.
+- Layout modifiers: `.padding`, `.gap`, `.width/.height(impl Into<Dimension>)`, `.flex_grow/.flex_shrink`, `.align_items/.align_self(Align)`, `.justify_content(Justify)`, `.aspect_ratio`.
+- Responsive: `FluidValue { min, vw_percent, max }.resolve(&viewport)`, `.fluid_font/.fluid_padding/.fluid_gap`, `.on_compact/.on_medium/.on_expanded`, `SizeClass`/`SizeTier`/`Orientation`.
+- Insets: `.ignore_safe_area()`, `.avoid_keyboard(KeyboardBehavior::PadBottom)`.
+
+## Rules (scion check / verify / identity)
+- Single geometry authority: taffy computes `(x,y,w,h)`; never Auto Layout / ConstraintLayout.
+- DPI pixel snapping before `SetFrame`: `(v * scale_factor).round() / scale_factor`.
+- `scion verify` fails on horizontal overflow past `usable_width`, zero-area leaves, sibling overlap, Dynamic Type truncation.
+- `scion identity --tolerance 0.5` fails on cross-platform frame drift, spacing drift, near-miss misalignment, and interactive controls below 44x44.
+
+## Parity
+- React Native: `View`+Flexbox -> `cx.vstack/.hstack` + taffy; `Dimensions`/`useWindowDimensions` -> `Viewport`; `SafeAreaView` -> automatic `Screen` safe-area injection.
+- Flutter: `Column`/`Row`/`Expanded` -> `vstack`/`hstack`/`.flex_grow`; `MediaQuery` -> `Viewport`; `LayoutBuilder` -> `.on_compact/.on_expanded`.
+
+## Migration
+```rust
+cx.auto_grid(160.0, |cx| {            // RN FlatList numColumns / Flutter GridView
+    for p in products { product_card(cx, p); }
+});
+cx.vstack(|cx| { /* ... */ }).padding_all(16.0).gap(8.0); // 4/8pt scale
+```
+"#;
+
+const STATE_TOPIC: &str = r#"# Project Scion — Topic: state
+
+## API
+- Local ephemeral UI state: `Signal<T>` (Copy even when `T: !Copy`). `rt.create_signal(v)`, `s.get()/.with()`, `s.set()/.update()/.set_if_changed()`.
+- Shared business logic: `Store<B>` (`Bloc`): `fn reduce(&mut State, Event) -> Effect<Event>`. `cx.create_store::<B>(init)`, `cx.use_store::<B>()`.
+- Dispatch: `store.dispatch(ev)`, read via `store.with_state(|s| ..)`.
+- Fine-grained slices: `let c = store.select(|s| s.count);` -> Copy `Selector<T>` (PartialEq-diffed).
+- Post-mutation hook: `store.then_if(ev, |s| s.is_ready, move || ..)` runs the callback only if the predicate holds after the reducer ran (clean navigation after a successful mutation).
+- Effects: `Effect::none/emit/batch/delay(ms,ev)/debounce(key,ms,ev)/custom/task`.
+
+## Rules (scion check)
+- Writing a signal marks only subscribed `NodeId`s dirty; mutating unrelated `Store` fields marks zero unsubscribed nodes.
+- Never `std::thread::sleep`; schedule via `VirtualClock` (`rt.advance_clock`).
+- Secrets in state must be `Redacted<T>` (SCION008) so `scion mcp` snapshots mask them.
+
+## Parity
+- React Native: `useState` -> `Signal<T>`; Redux/Zustand -> `Store<B>` + `Effect`; `useSelector` -> `store.select`.
+- Flutter: `setState` -> `Signal<T>`; Bloc/Cubit -> `Store<B>`; `context.select` -> `store.select`.
+
+## Migration
+```rust
+// Redux thunk dispatch-then-navigate -> then_if
+store.then_if(Auth::SignIn(creds), |s| s.is_authenticated, move || router.replace(Home));
+```
+"#;
+
+const NAVIGATION_TOPIC: &str = r#"# Project Scion — Topic: navigation
+
+## API
+- `Router<R>` (Copy handle over `Store<RouterBloc<R>>`): `Router::new(&rt, Home)` / `with_tabs(&rt, vec![..])`.
+- Navigate: `.push/.pop/.pop_to_root/.replace/.switch_tab/.present_sheet/.dismiss_sheet`.
+- Selectors: `.select_current/.select_tab/.select_sheet_id`.
+- Auth gate: `router.gate(predicate_fn, fallback_route)` switches to `fallback` while `predicate_fn()==false` and restores the saved primary stack when it returns `true`; re-check with `router.refresh_gate()` after sign-in/out; `router.is_gated()`.
+- Typed deep links: `DeepLinkTable::new().link0("cart", || Cart).link1("products/{id}", |id: u64| Product(id)).link2(..)`; resolve `table.resolve_url("lippie://products/42")`. Capture types via `FromSegment`: `String`, `i64`, `u64`, `bool`.
+- Native flush: `router.flush_to_runtime(&mut rt)` emits `PushRoute/PopRoute/PresentSheet/DismissSheet`.
+
+## Rules (scion check / ship)
+- Route transitions emit native `MutationOp`s -> `UINavigationController` / Android back stack; no custom pixel canvas.
+- `scion ship` auto-emits `CFBundleURLTypes` (Info.plist) and `<intent-filter>` entries from `[links]` in `scion.toml`.
+
+## Parity
+- React Native: React Navigation / Expo Router stacks & tabs -> `Router::with_tabs`; auth redirect -> `.gate`; linking config -> `DeepLinkTable`.
+- Flutter: Navigator 2.0 / GoRouter -> `Router<R>`; `redirect:` -> `.gate`; route params -> typed `.link1/.link2`.
+
+## Migration
+```rust
+let table = DeepLinkTable::new()
+    .link1("products/{id}", |id: u64| ShopRoute::Product(id)); // GoRouter '/products/:id'
+router.gate(is_signed_in, ShopRoute::Login);                   // GoRouter redirect
+```
+"#;
+
+const DATA_TOPIC: &str = r#"# Project Scion — Topic: data
+
+## API
+- `Query::<T>::new(&rt)` holds a reactive `Signal<QueryState<T>>`.
+- `QueryState<T>::{Idle, Loading, Ready(T), Stale(T), Error(String)}` with `.value()`, `.is_fetching()`.
+- `q.begin_load()/.refetch()` keep a prior `Ready(v)` as `Stale(v)` (stale-while-revalidate); `q.resolve(v)` -> Ready; `q.fail(msg)` keeps cache as Stale else Error; `q.invalidate()`.
+- Drive completions from an `Effect::task` feeding `handle.dispatch(..)` back onto the UI thread via `MainThreadWaker`.
+
+## Rules (scion check)
+- Async screens render all four states: Loading (Shimmer), Empty, Error (non-destructive retry preserving stale items), Populated (pooled `LazyList` with explicit `template_id`).
+- Never block the UI thread; background work goes through `Effect::task` (executor-agnostic).
+
+## Parity
+- React Native: TanStack Query / SWR -> `Query<T>`; `isLoading/isError/data` -> `QueryState`.
+- Flutter: `FutureBuilder`/`AsyncValue` (Riverpod) -> `Query<T>` + `QueryState`.
+
+## Migration
+```rust
+match q.state() {
+    QueryState::Loading => cx.shimmer(),
+    QueryState::Error(_) => retry_banner(cx),
+    QueryState::Ready(items) | QueryState::Stale(items) => list(cx, items),
+    QueryState::Idle => { q.begin_load(); }
+}
+```
+"#;
+
+const AI_TOPIC: &str = r#"# Project Scion — Topic: ai
+
+## API
+- `LlmEngine: Send + Sync`: `stream_chat(req, cancel, on_chunk)`, `embed(&[&str])`, `capabilities()`.
+- `ChatRequest.thinking_budget: Option<u32>` caps reasoning tokens; `StreamChunk::{ThinkingDelta, Token, ToolCall, Done}`.
+- `AiEffect::stream_chat(engine, req, cancel, map_chunk) -> Effect<E>` pushes decoded deltas into `Store<B>::reduce` via `MainThreadWaker`; `CancelToken::cancel()` aborts.
+- `HybridRouterEngine::new(chain).with_heavy_reasoning_escalation(true)` (AppleFoundationModels -> LocalLlama -> RemoteOpenAi). `MockLlmEngine` for tests.
+- `ModelManager` (atomic GGUF download + SHA-256 verify), `DeviceMemoryGuard` (QuantTier + safe n_ctx).
+
+## Rules (scion check)
+- Native weights live in the AOT binary; `.wasm` OTA patches only hot-update prompts/tool schemas via `HostEffectKind::AiChatStream` (never raw FFI).
+- Privileged `ToolCall`s gate behind explicit user confirmation UI.
+- Unsafe AI FFI is quarantined to `scion-ai/src/ffi/` (SCION006 allowlist).
+
+## Parity
+- React Native: on-device LLM native modules -> `LlmEngine` trait; streaming callbacks -> `AiEffect::stream_chat`.
+- Flutter: `flutter_gemma`/MethodChannel inference -> `LlmEngine` + `HybridRouterEngine`.
+
+## Migration
+```rust
+let eff = AiEffect::stream_chat(engine, req.with_thinking_budget(2048), cancel,
+    |chunk| ChatEvent::Delta(chunk));
+```
+"#;
+
+const SECURITY_TOPIC: &str = r#"# Project Scion — Topic: security
+
+## API
+- `Redacted<T>` (`scion_core`): masks `Debug`/`Display` as `[REDACTED]`; real value via `.expose()/.into_inner()`.
+- `scion_platform::SecureStorage` (iOS Keychain / Android KeyStore / EncryptedSharedPreferences).
+- `scion_ota::OtaLimits` (fuel_per_dispatch, memory_pages, max_ops_per_frame) via `OtaManager::with_limits`.
+
+## Rules (scion check)
+- SCION008: sensitive key names (`token`, `secret`, `password`, `api_key`, `private_key`, `refresh_token`) written via plaintext `storage::kv()` are an error — use `SecureStorage`.
+- OTA patches verified by Ed25519 + SHA-256 + ABI fingerprint AND a monotonic anti-downgrade check (version must strictly exceed `max(base, last_installed)`).
+- `scion web build --release` ships zero `window.scionAgent` bridge; non-loopback `scion mcp` requires `SCION_MCP_TOKEN` bearer auth.
+
+## Parity
+- React Native: `react-native-keychain` -> `SecureStorage`; CodePush signing -> OTA Ed25519 + anti-downgrade.
+- Flutter: `flutter_secure_storage` -> `SecureStorage`; Shorebird patch signing -> `scion-ota`.
+
+## Migration
+```rust
+secure.set("refresh_token", &Redacted::new(token))?; // never storage::kv() (SCION008)
+```
+"#;
+
+const OTA_TOPIC: &str = r#"# Project Scion — Topic: ota
+
+## API
+- `scion ota keygen` (Ed25519 keypair), `scion ota build PACKAGE VERSION DIR` (signs a `.wasm` screen hotfix against `scion-abi.lock`), `scion ota verify DIR`.
+- Runtime: `OtaManager` loads a signed patch into the `wasmi` pure interpreter behind three host imports (`host_measure_text`, `host_emit_effect`, `host_log`).
+
+## Rules (scion check / ship)
+- A `.wasm` hotfix is UNTRUSTED: zero JIT, no raw `objc2`/`JNIEnv`/`.with_native_view`.
+- Accepted only after Ed25519 + SHA-256 + ABI-fingerprint verification AND monotonic anti-downgrade.
+- `OtaLimits` caps CPU fuel, linear memory, and ops/frame; on exhaustion the host falls back to native AOT (never freeze/OOM).
+- Native capability/permission/ABI changes ship through store review, not OTA.
+
+## Parity
+- React Native: CodePush / EAS Update JS bundles -> signed interpreted `.wasm` patches.
+- Flutter: Shorebird code push -> `scion-ota` (sandboxed interpreter instead of native patching).
+
+## Migration
+```sh
+scion ota keygen
+scion ota build my-app 2 ./dist   # version MUST exceed last installed (anti-downgrade)
+```
+"#;
+
+const SHIPPING_TOPIC: &str = r#"# Project Scion — Topic: shipping
+
+## API
+- `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud] [--upload]`.
+- Pure-Rust iOS `.ipa` signing via `apple-codesign`; zero-Gradle `.apk`/`.aab` via aapt2 + apksigner.
+- `scion sdk <status|verify|pin>` validates `scion.lock` SHA-256 digests.
+
+## Rules (scion check / ship)
+- Pre-flight runs `cargo audit` + `scion check`; iOS auto-injects `PrivacyInfo.xcprivacy`.
+- Android verifies 16 KB ELF `PT_LOAD` page alignment.
+- `[links]` in `scion.toml` auto-emit `CFBundleURLTypes` (Info.plist) + `<intent-filter>` (AndroidManifest.xml).
+- Supply chain: artifact URLs must be https with a lowercase SHA-256; archive extraction rejects Zip-Slip.
+
+## Parity
+- React Native: Fastlane / EAS Build -> `scion ship` (no Xcode/Gradle); `Info.plist`/`AndroidManifest` edits -> `scion.toml` + plugins.
+- Flutter: `flutter build ipa/appbundle` + codesign -> `scion ship` pure-Rust signing.
+
+## Migration
+```toml
+# scion.toml
+[links]
+scheme = "lippie"
+hosts = ["app.lippie.com"]   # -> CFBundleURLTypes + <intent-filter> on ship
+```
+"#;
 
 /// Generates Project Scion's machine-readable `llms.txt` reference covering every
 /// `scion-ui` widget, `NodeBuilder` layout/style prop, `Copy` `Signal<T>` API,
@@ -78,6 +355,8 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - Navigate cleanly: `router.push(route)`, `router.pop()`, `router.replace(route)`, `router.switch_tab(idx)`, `router.present_sheet("filters", vec![0.5, 1.0])`, `router.dismiss_sheet()`, `router.handle_deep_link("app://profile/1")`.
 - Fine-grained selectors: `router.select_current()`, `router.select_tab()`, `router.select_sheet_id()`.
 - Flush native transitions (`PushRoute`, `PopRoute`, `PresentSheet`, `DismissSheet`) via `router.flush_to_runtime(&mut rt)` -> `UINavigationController` / `UISheetPresentationController` on iOS and `OnBackInvokedCallback` + sheet overlay on Android.
+- Auth gate: `router.gate(predicate_fn, fallback_route)` switches the active view to `fallback_route` while `predicate_fn() == false` (saving the primary stack) and restores it when `true`; re-check after sign-in/out with `router.refresh_gate()`, query with `router.is_gated()`.
+- Typed deep-link patterns (no macros): `DeepLinkTable::new().link0("cart", || Cart).link1("products/{id}", |id: u64| Product(id)).link2("orders/{id}/items/{sku}", |id: u64, sku: String| ...)`; resolve with `table.resolve_url("lippie://products/42")`. Capture types via `FromSegment`: `String`, `i64`, `u64`, `bool`. `scion ship` auto-emits `CFBundleURLTypes` / `<intent-filter>` from `[links]` in `scion.toml`.
 
 ## Tier-A `scion-platform` Native APIs & Zero-Gradle Plugins (`scion-plugin.toml`)
 - `scion-platform` traits + deterministic host mocks (`Mock*`): `SecureStorage`, `Clipboard`, `Haptics`, `WebAuth` (`ASWebAuthenticationSession` / Chrome Custom Tabs), `Location` (`CoreLocation` / `LocationManager`), `CameraCapture` (`AVFoundation` / `Camera2`), `Biometrics` (`LocalAuthentication` / `BiometricPrompt`), `PushToken` (APNs/FCM -> `EffectDispatcher`), `DeepLinks` (Universal/App Links -> `EffectDispatcher`).
@@ -102,6 +381,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
   - Implement `Bloc`: `fn reduce(state: &mut Self::State, event: Self::Event) -> Effect<Self::Event>`
   - Register once: `let store = cx.create_store::<MyBloc>(initial);` (or `create_debug_store` for `Debug` snapshots in `scion mcp`); look up anywhere with zero provider nesting via `let store = cx.use_store::<MyBloc>();`.
   - Dispatch from any callback with zero `Rc::clone`: `move \|\| store.dispatch(MyEvent::Submit)` (read full state via `store.with_state(\|s\| ...)`).
+  - Post-mutation hook: `store.then_if(event, \|s\| s.is_ready, move \|\| router.replace(Home))` dispatches `event` then runs the callback only if the predicate holds against the resulting state (clean navigation after a successful mutation).
   - Fine-grained slices: `let count = store.select(\|s\| s.count);` returns a `Copy` `Selector<T>` (`PartialEq` diffed — mutating unrelated state fields marks ZERO unsubscribed `NodeId`s dirty).
   - Declarative `Effect<E>`: `Effect::none()`, `Effect::emit(ev)`, `Effect::batch(vec![...])`, `Effect::delay(ms, ev)` (`VirtualClock`), `Effect::debounce(key, ms, ev)` (`VirtualClock`), `Effect::custom(\|ctx\| ...)` (escape hatch calling `ctx.dispatch(ev)` or `ctx.dispatcher()`), `Effect::task(\|handle: TaskHandle<E>\| ...)` (executor-agnostic background work; `E: Send`).
   - Middleware: `cx.add_store_observer(observer)` implementing `StoreObserver` (`on_event`, `on_transition`).
@@ -176,7 +456,9 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion new <name>` — scaffold minimal Safe Rust app + `.mcp.json`
 - `scion doctor [--json]` — verify iOS/Android toolchains + exact fix commands
 - `scion check [path] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics
-- `scion docs --llms` — emit this machine-readable reference
+- `scion docs --llms [--index | --topic <layout|state|navigation|data|ai|security|ota|shipping>]` — emit this reference, the root topic index, or one topic-scoped `API`/`Rules`/`Parity`/`Migration` guide
+- `scion identity [--tolerance 0.5] [--width 360.0] [--json]` — audit cross-platform frame identity (single geometry authority) and `44×44` touch targets at a normalized width
+- `scion dev ... [--screen <route>]` / `scion verify [--screen <route>]` — deep-launch directly into a single screen, bypassing login/onboarding
 - `scion mcp` — stdio JSON-RPC agent server exposing `inspect_tree`, `get_signals`, `get_stores`, `get_viewport`, `set_viewport`, `advance_clock`, `tap_node`, `type_text`, `focus_node`, `submit_input`, `long_press_node`, `swipe_node(direction)`, `trigger_refresh`, and `run_verify` for driving multi-field forms, overlays, and pull-to-refresh flows deterministically
 - `scion device <list|boot|screenshot|tap>` — unified iOS (`simctl`) + Android (`emulator`/`adb`) JSON device control
 - `scion dev --platform <ios|android> [--once]` — shared-cache incremental build, package & hot-reload

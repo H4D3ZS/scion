@@ -444,6 +444,24 @@ impl<B: Bloc> Store<B> {
         with_active_store_registry(|registry| with_state_on_registry::<B, R>(registry, self.id, f))
     }
 
+    /// Dispatches `event`, then runs `callback` only if `predicate` holds against the resulting
+    /// state — a clean post-mutation hook for navigation and side effects (e.g.
+    /// `store.then_if(Auth::SignIn(creds), |s| s.is_authenticated, move || router.replace(Home))`
+    /// navigates only once the reducer actually authenticated).
+    ///
+    /// The mutation always runs; `callback` is skipped when `predicate` is `false`.
+    pub fn then_if(
+        self,
+        event: B::Event,
+        predicate: impl FnOnce(&B::State) -> bool,
+        callback: impl FnOnce(),
+    ) {
+        self.dispatch(event);
+        if self.with_state(predicate) {
+            callback();
+        }
+    }
+
     /// Clones and returns the current full `B::State`.
     pub fn state(self) -> B::State
     where

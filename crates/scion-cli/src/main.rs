@@ -8,7 +8,9 @@ use std::process::ExitCode;
 use scion_cli::check::run_check;
 use scion_cli::dev::{DevOptions, run_dev, run_gc};
 use scion_cli::device::{boot_device, list_devices, screenshot_device, tap_device};
-use scion_cli::docs::generate_llms_txt;
+use scion_cli::docs::{
+    TOPICS, generate_llms_index, generate_llms_txt, generate_topic_reference,
+};
 use scion_cli::doctor::run_doctor;
 use scion_cli::mcp::McpServer;
 use scion_cli::paths::shared_target_dir;
@@ -16,7 +18,7 @@ use scion_cli::scaffold::scaffold_project;
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::skills::{SkillTarget, install_skills};
 use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
-use scion_cli::verify::run_verify_hello_lippie;
+use scion_cli::verify::{run_verify_hello_lippie, run_verify_hello_lippie_on_screen};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,6 +54,7 @@ fn main() -> ExitCode {
         "dev" => cmd_dev(&args[1..]),
         "mcp" => cmd_mcp(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
+        "identity" => cmd_identity(&args[1..]),
         "ship" => cmd_ship(&args[1..]),
         "sdk" => cmd_sdk(&args[1..]),
         "skills" => cmd_skills(&args[1..]),
@@ -79,14 +82,19 @@ COMMANDS:
     doctor [--json]                     Verify iOS/Android toolchains and print fix commands
     check [path] [--static-only] [--json]
                                         Run fast static guardrail diagnostics and cargo check
-    docs --llms                         Emit machine-readable llms.txt widget & API reference
+    docs --llms [--index | --topic <name>]
+                                        Emit llms.txt reference, root index, or a topic-scoped
+                                        (layout|state|navigation|data|ai|security|ota|shipping) guide
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
-    dev --platform <ios|android> [--package <name>] [--once]
+    dev --platform <ios|android> [--package <name>] [--screen <route>] [--once]
                                         Incremental build/package loop using ~/.scion/cache/target
+                                        (--screen deep-launches a single screen)
     mcp [--host <addr>] [--port <n>]    Start the JSON-RPC 2.0 MCP server (stdio by default;
                                         HTTP when --host is set; non-loopback hosts require a
                                         printed SCION_MCP_TOKEN bearer token)
-    verify [path]                       Autonomous multi-viewport + parity layout audit (JSON)
+    verify [--screen <route>]           Autonomous multi-viewport + parity layout audit (JSON)
+    identity [--tolerance 0.5] [--width 360.0] [--json]
+                                        Cross-platform frame-identity & 44x44 touch-target audit
     ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload]
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
     sdk <status|verify|pin> [--dir <path>] [--json]
@@ -265,12 +273,30 @@ fn cmd_check(args: &[String]) -> ExitCode {
 }
 
 fn cmd_docs(args: &[String]) -> ExitCode {
-    if has_flag(args, "--llms") || args.is_empty() {
-        print!("{}", generate_llms_txt());
+    if !(has_flag(args, "--llms") || args.is_empty()) {
+        eprintln!("usage: scion docs --llms [--index | --topic <name>]");
+        return ExitCode::FAILURE;
+    }
+    if let Some(topic) = flag_value(args, "--topic") {
+        match generate_topic_reference(&topic) {
+            Some(body) => {
+                print!("{body}");
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!(
+                    "error: unknown topic '{topic}' (expected one of: {})",
+                    TOPICS.join(", ")
+                );
+                ExitCode::FAILURE
+            }
+        }
+    } else if has_flag(args, "--index") {
+        print!("{}", generate_llms_index());
         ExitCode::SUCCESS
     } else {
-        eprintln!("usage: scion docs --llms");
-        ExitCode::FAILURE
+        print!("{}", generate_llms_txt());
+        ExitCode::SUCCESS
     }
 }
 
@@ -379,6 +405,10 @@ fn cmd_dev(args: &[String]) -> ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let once = has_flag(args, "--once");
+    let initial_screen = scion_cli::verify::resolve_initial_screen(flag_value(args, "--screen").as_deref());
+    if let Some(screen) = initial_screen.as_deref() {
+        eprintln!("scion dev: deep-launching screen -> {screen}");
+    }
     if let Some(backend) = resolve_dev_backend(args) {
         eprintln!("scion dev: codegen backend -> {}", backend.label());
     }
@@ -388,6 +418,7 @@ fn cmd_dev(args: &[String]) -> ExitCode {
         package,
         project_root,
         once,
+        initial_screen,
     }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -449,8 +480,11 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_verify(_args: &[String]) -> ExitCode {
-    let report = run_verify_hello_lippie();
+fn cmd_verify(args: &[String]) -> ExitCode {
+    let report = match flag_value(args, "--screen") {
+        Some(screen) => run_verify_hello_lippie_on_screen(Some(&screen)),
+        None => run_verify_hello_lippie(),
+    };
     println!(
         "{}",
         serde_json::to_string_pretty(&report).unwrap_or_default()
@@ -459,6 +493,16 @@ fn cmd_verify(_args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn cmd_identity(args: &[String]) -> ExitCode {
+    match scion_cli::identity::run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
     }
 }
 

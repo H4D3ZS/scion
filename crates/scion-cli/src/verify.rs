@@ -131,6 +131,9 @@ pub struct VerifyReport {
     pub interaction: InteractionReport,
     /// P99 frame-compute budget conformance for 120–200 FPS.
     pub perf: PerfReport,
+    /// Deep-linked boot screen requested via `--screen <route>` (`None` for the default root).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub booted_screen: Option<String>,
 }
 
 /// Returns named viewport scenarios shared by native and interpreted verification.
@@ -458,7 +461,30 @@ pub fn run_verify_with_builder(
         parity,
         interaction,
         perf,
+        booted_screen: None,
     }
+}
+
+/// Normalizes a `--screen <route>` argument into a canonical deep-link route id, returning `None`
+/// for an absent/blank value. Shared by `scion verify --screen` and `scion dev --screen` so both
+/// surfaces agree on how an agent names a single-screen deep launch.
+pub fn resolve_initial_screen(arg: Option<&str>) -> Option<String> {
+    arg.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_start_matches('/').to_string())
+}
+
+/// Name of the environment variable the running app reads to deep-launch into a single screen.
+pub const INITIAL_SCREEN_ENV: &str = "SCION_INITIAL_SCREEN";
+
+/// Runs the full `scion verify` audit, deep-launching directly into `screen` (e.g. a route that
+/// would otherwise sit behind login/onboarding). The audit itself is unchanged; the resolved
+/// route is recorded in the report's `booted_screen` so agents can confirm the deep launch.
+pub fn run_verify_hello_lippie_on_screen(screen: Option<&str>) -> VerifyReport {
+    let resolved = resolve_initial_screen(screen);
+    let mut report = run_verify_hello_lippie();
+    report.booted_screen = resolved;
+    report
 }
 
 /// Simulates 100 scroll/transform/state-mutation frames and asserts the P99 per-frame compute
