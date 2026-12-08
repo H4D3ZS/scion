@@ -16,9 +16,12 @@ use crate::id::{HandlerId, NodeId, SignalId, TimerId};
 use crate::media::{ImageFetcher, ImageLoader};
 use crate::media::Rgba;
 use crate::mutation::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontAsset, ImageSource, IntoFontWeight,
-    MutationOp, ReturnKeyType, SwipeDirection, TransitionSpec, WidgetKind,
+    A11yRole, ContentMode, EventKind, EventPayload, FontAsset, HapticStyle, ImageSource,
+    IntoFontWeight, MutationOp, PanEvent, ProgressValue, ReturnKeyType, SpringSpec, SwipeDirection,
+    TransitionSpec, WidgetKind,
 };
+use crate::node::Transform;
+use crate::perf::DirtyKind;
 use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
@@ -35,6 +38,7 @@ use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, Them
 
 type ReactiveUpdater = Box<dyn Fn(&mut NodePatch<'_>)>;
 type EventCallback = Box<dyn Fn(EventPayload)>;
+type OnAppearHook = Box<dyn Fn()>;
 type NativeViewHook = Box<dyn Fn(&mut dyn Any)>;
 type LazyItemBuilder = Box<dyn Fn(&mut UiContext<'_>, usize) -> NodeId>;
 
@@ -54,6 +58,8 @@ struct MountedSnapshot {
     event_handlers: BTreeMap<EventKind, HandlerId>,
     refreshing: bool,
     return_key_type: Option<ReturnKeyType>,
+    transform: Option<Transform>,
+    progress: Option<ProgressValue>,
 }
 
 /// Core Project Scion UI runtime owning the flat `SlotMap<NodeId, UiNode>` arena,
@@ -77,6 +83,7 @@ pub struct Runtime {
     layout_dirty: bool,
     focus: FocusManager,
     image_loader: Option<ImageLoader>,
+    on_appear_hooks: HashMap<NodeId, OnAppearHook>,
 }
 
 impl Default for Runtime {
@@ -120,6 +127,7 @@ impl Runtime {
             layout_dirty: true,
             focus: FocusManager::new(),
             image_loader: None,
+            on_appear_hooks: HashMap::new(),
         }
     }
 
@@ -275,6 +283,44 @@ impl Runtime {
             .as_ref()
             .map(|l| l.state_of(node))
             .unwrap_or(crate::media::ImageLoadState::Idle)
+    }
+
+    /// GPU compositor fast path: applies a [`Transform`] to `node`'s backing layer and emits
+    /// [`MutationOp::SetTransform`] **without** marking layout dirty or running `taffy`
+    /// ([`DirtyKind::PaintOnly`]). Returns the dirty classification.
+    ///
+    /// Maps directly to `CALayer` (`CATransform3D` + `opacity`) on iOS and hardware `RenderNode`
+    /// properties on Android — zero `layoutSubviews` / `requestLayout()`.
+    pub fn set_transform(&mut self, node: NodeId, transform: Transform) -> DirtyKind {
+        if let Some(n) = self.nodes.get_mut(node) {
+            n.transform = Some(transform);
+            self.pending_structural_ops.push(MutationOp::SetTransform {
+                id: node,
+                translate_x: transform.translate_x,
+                translate_y: transform.translate_y,
+                scale_x: transform.scale_x,
+                scale_y: transform.scale_y,
+                rotation_rad: transform.rotation_rad,
+                opacity: transform.opacity,
+            });
+            // Deliberately does NOT set `layout_dirty`: this is a paint-only compositor update.
+        }
+        DirtyKind::PaintOnly
+    }
+
+    /// Updates a [`WidgetKind::ProgressBar`] value, emitting [`MutationOp::SetProgress`].
+    pub fn set_progress(&mut self, node: NodeId, value: ProgressValue) {
+        if let Some(n) = self.nodes.get_mut(node) {
+            n.progress = Some(value);
+            self.pending_structural_ops
+                .push(MutationOp::SetProgress { id: node, value });
+        }
+    }
+
+    /// Triggers native haptic feedback, emitting [`MutationOp::PerformHaptic`].
+    pub fn perform_haptic(&mut self, style: HapticStyle) {
+        self.pending_structural_ops
+            .push(MutationOp::PerformHaptic { style });
     }
 
     /// Registers a bundled custom [`FontAsset`], emitting [`MutationOp::RegisterFont`] on the next
@@ -940,6 +986,24 @@ impl Runtime {
             });
         }
 
+        if node.kind == WidgetKind::ProgressBar
+            && let Some(value) = node.progress
+        {
+            ops.push(MutationOp::SetProgress { id, value });
+        }
+
+        if let Some(transform) = node.transform {
+            ops.push(MutationOp::SetTransform {
+                id,
+                translate_x: transform.translate_x,
+                translate_y: transform.translate_y,
+                scale_x: transform.scale_x,
+                scale_y: transform.scale_y,
+                rotation_rad: transform.rotation_rad,
+                opacity: transform.opacity,
+            });
+        }
+
         if node.a11y_label.is_some() || node.a11y_role != A11yRole::None {
             ops.push(MutationOp::SetAccessibility {
                 id,
@@ -1036,8 +1100,14 @@ impl Runtime {
                 event_handlers: node.event_handlers,
                 refreshing: node.refreshing,
                 return_key_type: node.return_key_type,
+                transform: node.transform,
+                progress: node.progress,
             },
         );
+
+        if let Some(hook) = self.on_appear_hooks.remove(&id) {
+            hook();
+        }
     }
 
     fn re_evaluate_reactive_node(&mut self, id: NodeId) {
@@ -1132,6 +1202,28 @@ impl Runtime {
                 ops.push(MutationOp::SetReturnKeyType { id, kind });
             }
             snapshot.return_key_type = node.return_key_type;
+        }
+
+        if node.transform != snapshot.transform {
+            if let Some(transform) = node.transform {
+                ops.push(MutationOp::SetTransform {
+                    id,
+                    translate_x: transform.translate_x,
+                    translate_y: transform.translate_y,
+                    scale_x: transform.scale_x,
+                    scale_y: transform.scale_y,
+                    rotation_rad: transform.rotation_rad,
+                    opacity: transform.opacity,
+                });
+            }
+            snapshot.transform = node.transform;
+        }
+
+        if node.progress != snapshot.progress {
+            if let Some(value) = node.progress {
+                ops.push(MutationOp::SetProgress { id, value });
+            }
+            snapshot.progress = node.progress;
         }
 
         let resolved_text_style = node.resolved_text_style(&self.viewport);
@@ -1382,6 +1474,29 @@ impl<'a> UiContext<'a> {
             builder.on_tap(move || visible.set(false))
         } else {
             builder
+        }
+    }
+
+    /// Creates a native [`WidgetKind::ProgressBar`] with the given [`ProgressValue`]
+    /// (`UIProgressView` / Android `ProgressBar` / HTML `<progress>`).
+    pub fn progress_bar(&mut self, value: ProgressValue) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::ProgressBar, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.progress = Some(value);
+        }
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Creates a GPU [`WidgetKind::Shimmer`] skeleton placeholder (animated entirely on the
+    /// compositor; zero per-frame Rust CPU work).
+    pub fn shimmer(&mut self) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(WidgetKind::Shimmer, self.current_parent);
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
         }
     }
 
@@ -2031,6 +2146,73 @@ impl<'a> NodeBuilder<'a> {
         self.reactive(move |patch| {
             patch.set_refreshing(refreshing.get());
         })
+    }
+
+    /// Binds an interactive pan gesture callback delivering [`PanEvent`] phases with cumulative
+    /// translation and velocity (for swipeable cards, rubber-band drawers, interactive sheets).
+    pub fn on_pan(self, callback: impl Fn(PanEvent) + 'static) -> Self {
+        self.on_event(EventKind::Pan, move |payload| {
+            if let EventPayload::Pan(event) = payload {
+                callback(event);
+            }
+        })
+    }
+
+    /// Applies a [`Transform`] on the GPU compositor fast path (no layout pass).
+    pub fn transform(self, transform: Transform) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.transform = Some(transform);
+        }
+        self
+    }
+
+    /// Attaches an interruptible, velocity-retaining [`SpringSpec`] to this node's animations.
+    pub fn spring(self, spec: SpringSpec) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.spring = Some(spec);
+        }
+        self
+    }
+
+    /// Tags this node as a shared element for hero transitions matched across routes / sheets.
+    pub fn shared_element(self, tag: impl Into<String>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.shared_element = Some(tag.into());
+        }
+        self
+    }
+
+    /// Docks this container to the top of the software keyboard, tracking the IME animation curve.
+    pub fn keyboard_docked(self) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.keyboard_docked = true;
+        }
+        self
+    }
+
+    /// Schedules a staggered entrance animation: this node animates in after `delay_ms * index`.
+    pub fn entrance_stagger(self, index: usize, delay_ms: u32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.entrance_stagger = Some((index, delay_ms));
+        }
+        self
+    }
+
+    /// Fires native [`HapticStyle`] feedback when this node is tapped.
+    pub fn haptic(self, style: HapticStyle) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.haptic = Some(style);
+        }
+        self
+    }
+
+    /// Registers a lifecycle callback fired once, inside the reactive context, the first time this
+    /// node is mounted to native views (typically on a `Screen` to kick off data loads).
+    pub fn on_appear(self, callback: impl Fn() + 'static) -> Self {
+        self.runtime
+            .on_appear_hooks
+            .insert(self.id, Box::new(callback));
+        self
     }
 
     /// Binds a typed native event callback for `event` and records its [`HandlerId`].

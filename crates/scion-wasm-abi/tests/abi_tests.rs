@@ -55,6 +55,17 @@ fn roundtrip_event_payloads_guest_events_and_host_effects() {
         EventPayload::Swipe(scion_core::SwipeDirection::Right),
         EventPayload::Swipe(scion_core::SwipeDirection::Up),
         EventPayload::Swipe(scion_core::SwipeDirection::Down),
+        EventPayload::Pan(scion_core::PanEvent::Began),
+        EventPayload::Pan(scion_core::PanEvent::Changed {
+            dx: 12.0,
+            dy: -3.5,
+            vx: 420.0,
+            vy: -90.0,
+        }),
+        EventPayload::Pan(scion_core::PanEvent::Ended {
+            vx: 1200.0,
+            vy: 0.0,
+        }),
     ] {
         let raw = encode_event_payload(&payload);
         assert_eq!(decode_event_payload(&raw).unwrap(), payload);
@@ -247,6 +258,39 @@ fn roundtrip_every_mutation_op_variant_losslessly() {
             handler_id: 9,
         },
         MutationOp::DismissOverlay { id: screen_id },
+        MutationOp::SetTransform {
+            id: btn_id,
+            translate_x: 12.0,
+            translate_y: -8.5,
+            scale_x: 1.25,
+            scale_y: 0.75,
+            rotation_rad: 0.33,
+            opacity: 0.6,
+        },
+        MutationOp::SetProgress {
+            id: img_id,
+            value: scion_core::ProgressValue::Determinate(0.42),
+        },
+        MutationOp::SetProgress {
+            id: img_id,
+            value: scion_core::ProgressValue::Indeterminate,
+        },
+        MutationOp::PerformHaptic {
+            style: scion_core::HapticStyle::Success,
+        },
+        MutationOp::CreateView {
+            id: img_id,
+            kind: WidgetKind::ProgressBar,
+        },
+        MutationOp::CreateView {
+            id: img_id,
+            kind: WidgetKind::Shimmer,
+        },
+        MutationOp::BindEvent {
+            id: btn_id,
+            event: EventKind::Pan,
+            handler_id: 11,
+        },
         MutationOp::DestroyView { id: img_id },
     ];
 

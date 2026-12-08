@@ -19,3 +19,5 @@ objc2-foundation.workspace = true
 objc2-ui-kit.workspace = true
 objc2-core-foundation = "0.3"
 objc2-quartz-core = "0.3"
+objc2-core-graphics = "0.3.2"
+objc2-core-text = { version = "0.3.2", features = ["objc2-core-graphics"] }

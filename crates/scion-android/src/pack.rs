@@ -7,9 +7,10 @@
 use std::collections::{HashMap, VecDeque};
 
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, ImageSource,
-    Insets, MutationOp, NodeId, ReturnKeyType, Runtime, TransitionSpec, Viewport, WidgetKind,
-    node_id_from_i32_pair, node_id_to_i32_pair,
+    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
+    ImageSource, Insets, MutationOp, NodeId, PanEvent, ProgressValue, ReturnKeyType, Runtime,
+    SwipeDirection, TransitionSpec, Viewport, WidgetKind, node_id_from_i32_pair,
+    node_id_to_i32_pair,
 };
 use scion_layout::{LayoutEngine, TextMeasurer};
 
@@ -65,6 +66,12 @@ pub const OP_SET_REFRESHING: i32 = 24;
 pub const OP_PRESENT_OVERLAY: i32 = 25;
 /// Opcode tag for [`MutationOp::DismissOverlay`].
 pub const OP_DISMISS_OVERLAY: i32 = 26;
+/// Opcode tag for [`MutationOp::SetTransform`].
+pub const OP_SET_TRANSFORM: i32 = 27;
+/// Opcode tag for [`MutationOp::SetProgress`].
+pub const OP_SET_PROGRESS: i32 = 28;
+/// Opcode tag for [`MutationOp::PerformHaptic`].
+pub const OP_PERFORM_HAPTIC: i32 = 29;
 
 /// Three flat primitive buffers representing an entire frame's [`MutationOp`] delta,
 /// flushed across the Android JNI boundary in a single `applyBatch(int[], float[], String[])` call.
@@ -121,6 +128,10 @@ pub enum PackError {
     UnknownReturnKeyType(i32),
     /// Blob table index out of bounds.
     InvalidBlobIndex(i32),
+    /// Unknown [`HapticStyle`] discriminant encountered.
+    UnknownHapticStyle(i32),
+    /// Unknown [`ProgressValue`] discriminant encountered.
+    UnknownProgressValue(i32),
 }
 
 /// Encodes a [`WidgetKind`] into its compact wire `i32` code.
@@ -136,6 +147,8 @@ pub const fn widget_kind_to_code(kind: WidgetKind) -> i32 {
         WidgetKind::LazyList => 6,
         WidgetKind::MetalSurface => 7,
         WidgetKind::Image => 8,
+        WidgetKind::ProgressBar => 9,
+        WidgetKind::Shimmer => 10,
     }
 }
 
@@ -152,6 +165,8 @@ pub const fn code_to_widget_kind(code: i32) -> Result<WidgetKind, PackError> {
         6 => Ok(WidgetKind::LazyList),
         7 => Ok(WidgetKind::MetalSurface),
         8 => Ok(WidgetKind::Image),
+        9 => Ok(WidgetKind::ProgressBar),
+        10 => Ok(WidgetKind::Shimmer),
         other => Err(PackError::UnknownWidgetKind(other)),
     }
 }
@@ -168,6 +183,7 @@ pub const fn event_kind_to_code(event: EventKind) -> i32 {
         EventKind::LongPress => 5,
         EventKind::Swipe => 6,
         EventKind::Refresh => 7,
+        EventKind::Pan => 8,
     }
 }
 
@@ -183,6 +199,7 @@ pub const fn code_to_event_kind(code: i32) -> Result<EventKind, PackError> {
         5 => Ok(EventKind::LongPress),
         6 => Ok(EventKind::Swipe),
         7 => Ok(EventKind::Refresh),
+        8 => Ok(EventKind::Pan),
         other => Err(PackError::UnknownEventKind(other)),
     }
 }
@@ -341,6 +358,33 @@ pub const fn code_to_font_weight(code: i32) -> Result<FontWeight, PackError> {
     }
 }
 
+/// Encodes a [`HapticStyle`] into its compact wire `i32` code.
+#[inline]
+pub const fn haptic_style_to_code(style: HapticStyle) -> i32 {
+    match style {
+        HapticStyle::Light => 0,
+        HapticStyle::Medium => 1,
+        HapticStyle::Heavy => 2,
+        HapticStyle::Selection => 3,
+        HapticStyle::Success => 4,
+        HapticStyle::Warning => 5,
+    }
+}
+
+/// Decodes a wire `i32` code back into a [`HapticStyle`].
+#[inline]
+pub const fn code_to_haptic_style(code: i32) -> Result<HapticStyle, PackError> {
+    match code {
+        0 => Ok(HapticStyle::Light),
+        1 => Ok(HapticStyle::Medium),
+        2 => Ok(HapticStyle::Heavy),
+        3 => Ok(HapticStyle::Selection),
+        4 => Ok(HapticStyle::Success),
+        5 => Ok(HapticStyle::Warning),
+        other => Err(PackError::UnknownHapticStyle(other)),
+    }
+}
+
 /// Encodes a [`ReturnKeyType`] into its compact wire `i32` code.
 #[inline]
 pub const fn return_key_type_to_code(kind: ReturnKeyType) -> i32 {
@@ -361,6 +405,58 @@ pub const fn code_to_return_key_type(code: i32) -> Result<ReturnKeyType, PackErr
         2 => Ok(ReturnKeyType::Search),
         3 => Ok(ReturnKeyType::Send),
         other => Err(PackError::UnknownReturnKeyType(other)),
+    }
+}
+
+/// Swipe wire code for [`SwipeDirection::Left`] delivered by the Android gesture detector.
+pub const SWIPE_LEFT: i32 = 0;
+/// Swipe wire code for [`SwipeDirection::Right`].
+pub const SWIPE_RIGHT: i32 = 1;
+/// Swipe wire code for [`SwipeDirection::Up`].
+pub const SWIPE_UP: i32 = 2;
+/// Swipe wire code for [`SwipeDirection::Down`].
+pub const SWIPE_DOWN: i32 = 3;
+
+/// Encodes a [`SwipeDirection`] into its compact wire `i32` code.
+#[inline]
+pub const fn swipe_direction_to_code(dir: SwipeDirection) -> i32 {
+    match dir {
+        SwipeDirection::Left => SWIPE_LEFT,
+        SwipeDirection::Right => SWIPE_RIGHT,
+        SwipeDirection::Up => SWIPE_UP,
+        SwipeDirection::Down => SWIPE_DOWN,
+    }
+}
+
+/// Decodes a swipe wire `i32` code from the Android gesture detector into a [`SwipeDirection`],
+/// saturating any out-of-range code to [`SwipeDirection::Left`] (gesture codes originate in our
+/// own trusted Kotlin runner, so a malformed value is clamped rather than surfaced as an error).
+#[inline]
+pub const fn swipe_direction_from_code(code: i32) -> SwipeDirection {
+    match code {
+        SWIPE_RIGHT => SwipeDirection::Right,
+        SWIPE_UP => SwipeDirection::Up,
+        SWIPE_DOWN => SwipeDirection::Down,
+        _ => SwipeDirection::Left,
+    }
+}
+
+/// Pan wire phase for [`PanEvent::Began`] delivered by the Android touch tracker.
+pub const PAN_BEGAN: i32 = 0;
+/// Pan wire phase for [`PanEvent::Changed`].
+pub const PAN_CHANGED: i32 = 1;
+/// Pan wire phase for [`PanEvent::Ended`].
+pub const PAN_ENDED: i32 = 2;
+
+/// Reconstructs a [`PanEvent`] from the Android touch tracker's wire form: a phase code plus the
+/// cumulative translation (`dx`, `dy`) and current/release velocity (`vx`, `vy`) in logical points.
+/// `Began`/`Ended` ignore the translation operands; an unknown phase is treated as `Changed`.
+#[inline]
+pub const fn pan_event_from_wire(phase: i32, dx: f32, dy: f32, vx: f32, vy: f32) -> PanEvent {
+    match phase {
+        PAN_BEGAN => PanEvent::Began,
+        PAN_ENDED => PanEvent::Ended { vx, vy },
+        _ => PanEvent::Changed { dx, dy, vx, vy },
     }
 }
 
@@ -699,6 +795,43 @@ fn encode_op(
                 .opcodes
                 .extend_from_slice(&[OP_DISMISS_OVERLAY, hi, lo]);
         }
+        MutationOp::SetTransform {
+            id,
+            translate_x,
+            translate_y,
+            scale_x,
+            scale_y,
+            rotation_rad,
+            opacity,
+        } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[OP_SET_TRANSFORM, hi, lo]);
+            batch.floats.extend_from_slice(&[
+                *translate_x,
+                *translate_y,
+                *scale_x,
+                *scale_y,
+                *rotation_rad,
+                *opacity,
+            ]);
+        }
+        MutationOp::SetProgress { id, value } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            match value {
+                ProgressValue::Determinate(fraction) => {
+                    batch.opcodes.extend_from_slice(&[OP_SET_PROGRESS, hi, lo, 0]);
+                    batch.floats.push(*fraction);
+                }
+                ProgressValue::Indeterminate => {
+                    batch.opcodes.extend_from_slice(&[OP_SET_PROGRESS, hi, lo, 1]);
+                }
+            }
+        }
+        MutationOp::PerformHaptic { style } => {
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_PERFORM_HAPTIC, haptic_style_to_code(*style)]);
+        }
     }
 }
 
@@ -997,6 +1130,37 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_DISMISS_OVERLAY => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 ops.push(MutationOp::DismissOverlay { id });
+            }
+            OP_SET_TRANSFORM => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let translate_x = next_f32(&mut fi)?;
+                let translate_y = next_f32(&mut fi)?;
+                let scale_x = next_f32(&mut fi)?;
+                let scale_y = next_f32(&mut fi)?;
+                let rotation_rad = next_f32(&mut fi)?;
+                let opacity = next_f32(&mut fi)?;
+                ops.push(MutationOp::SetTransform {
+                    id,
+                    translate_x,
+                    translate_y,
+                    scale_x,
+                    scale_y,
+                    rotation_rad,
+                    opacity,
+                });
+            }
+            OP_SET_PROGRESS => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let value = match next_i32(&mut oi)? {
+                    0 => ProgressValue::Determinate(next_f32(&mut fi)?),
+                    1 => ProgressValue::Indeterminate,
+                    other => return Err(PackError::UnknownProgressValue(other)),
+                };
+                ops.push(MutationOp::SetProgress { id, value });
+            }
+            OP_PERFORM_HAPTIC => {
+                let style = code_to_haptic_style(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::PerformHaptic { style });
             }
             other => return Err(PackError::UnknownOpcode(other)),
         }
@@ -1336,4 +1500,84 @@ pub fn flush_frame_batch(
         ops.extend(layout_ops);
     }
     packer.pack_frame(&ops)
+}
+
+/// Monotonic, persistent string-interning table for the Android JNI flusher (zero-GC string path).
+///
+/// `scion-core` emits a fresh per-frame [`PackedBatch::strings`] table whose entries are referenced
+/// by *local* slot index from the opcode stream. Re-marshaling the full UTF-8 text of every string
+/// every frame — list labels, route titles, and large base64 image payloads — allocates a Java
+/// `String` per slot per frame and thrashes the ART garbage collector.
+///
+/// [`StringInterner`] assigns each distinct string a stable monotonic id the first time it is seen.
+/// [`StringInterner::encode_table`] turns a per-frame local table into a parallel `string_ids`
+/// stream using a sign-bit sentinel, so the Kotlin side can cache each string by id:
+///
+/// - a **non-negative** entry `id` means "this slot carries a *new* string — cache it under `id`";
+///   the matching `string_values` slot carries the UTF-8 text.
+/// - a **negative** entry `-(id + 1)` means "this slot already crossed the boundary — reuse the
+///   value cached under `id`"; the matching `string_values` slot is left empty and ignored.
+///
+/// The Android `ScionViewMounter` keeps the mirror `id -> String` cache (plus an `id -> Bitmap`
+/// cache for decoded images keyed by the same id), so a given string — including a base64 image
+/// payload — crosses the JNI boundary at most once per activity launch and each image decodes once.
+///
+/// Ids occupy 31 bits (the sign bit is the sentinel), ceiling unique strings per launch at ~2.1
+/// billion — far beyond any real session. [`StringInterner::reset`] clears the table when a new
+/// `ScionActivity` / `ScionViewMounter` pair is created so both sides start empty together.
+#[derive(Clone, Debug, Default)]
+pub struct StringInterner {
+    ids: HashMap<String, u32>,
+    next: u32,
+}
+
+impl StringInterner {
+    /// Creates an empty [`StringInterner`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clears every interned id, resetting the monotonic counter to zero. Called on `nativeInit`
+    /// so the Rust table and the freshly-created Kotlin cache start in lock-step.
+    pub fn reset(&mut self) {
+        self.ids.clear();
+        self.next = 0;
+    }
+
+    /// Returns the number of distinct strings currently interned.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Returns `true` when no strings have been interned yet.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// Returns `(id, is_new)` for `text`, assigning a fresh monotonic id on first sight.
+    pub fn intern(&mut self, text: &str) -> (u32, bool) {
+        if let Some(&id) = self.ids.get(text) {
+            return (id, false);
+        }
+        let id = self.next;
+        self.next = self.next.wrapping_add(1);
+        self.ids.insert(text.to_owned(), id);
+        (id, true)
+    }
+
+    /// Encodes a per-frame local string table into a parallel `string_ids` stream (see the type
+    /// docs for the sentinel contract). Result index `i` corresponds to local slot `i` of
+    /// `strings`; a non-negative entry marks a slot whose value must be marshaled this frame.
+    pub fn encode_table(&mut self, strings: &[String]) -> Vec<i32> {
+        strings
+            .iter()
+            .map(|s| {
+                let (id, is_new) = self.intern(s);
+                let signed = id as i32;
+                if is_new { signed } else { -signed - 1 }
+            })
+            .collect()
+    }
 }

@@ -6,8 +6,46 @@ use std::collections::BTreeMap;
 use crate::id::{HandlerId, NodeId};
 use crate::media::Rgba;
 use crate::mutation::{
-    A11yRole, ContentMode, EventKind, ImageSource, ReturnKeyType, TransitionSpec, WidgetKind,
+    A11yRole, ContentMode, EventKind, HapticStyle, ImageSource, ProgressValue, ReturnKeyType,
+    SpringSpec, TransitionSpec, WidgetKind,
 };
+
+/// GPU compositor transform (translation, scale, rotation, opacity) applied to a node's backing
+/// layer on the `DirtyKind::PaintOnly` fast path without re-running layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Transform {
+    /// Horizontal translation in logical points.
+    pub translate_x: f32,
+    /// Vertical translation in logical points.
+    pub translate_y: f32,
+    /// Horizontal scale factor.
+    pub scale_x: f32,
+    /// Vertical scale factor.
+    pub scale_y: f32,
+    /// Rotation in radians.
+    pub rotation_rad: f32,
+    /// Alpha opacity in `0.0..=1.0`.
+    pub opacity: f32,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform {
+    /// The identity transform (no translation, unit scale, no rotation, fully opaque).
+    pub const IDENTITY: Self = Self {
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        rotation_rad: 0.0,
+        opacity: 1.0,
+    };
+}
 use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, Viewport};
 
 /// Concrete layout container strategy mapped 1:1 to `taffy::Style` in `scion-layout`.
@@ -611,6 +649,20 @@ pub struct UiNode {
     pub is_overlay: bool,
     /// Whether tapping the overlay backdrop dismisses it (only meaningful when `is_overlay`).
     pub overlay_dismiss_on_backdrop: bool,
+    /// GPU compositor transform applied without a layout pass (the `DirtyKind::PaintOnly` fast path).
+    pub transform: Option<Transform>,
+    /// Shared-element hero-transition tag matched across routes / overlay sheets.
+    pub shared_element: Option<String>,
+    /// Whether this container docks to the top of the software keyboard, tracking the IME curve.
+    pub keyboard_docked: bool,
+    /// Staggered entrance animation `(index, delay_ms)` for list-item cascades.
+    pub entrance_stagger: Option<(usize, u32)>,
+    /// Current value for a `WidgetKind::ProgressBar`.
+    pub progress: Option<ProgressValue>,
+    /// Interruptible velocity-retaining spring applied to this node's animations.
+    pub spring: Option<SpringSpec>,
+    /// Haptic feedback style triggered natively when this node is tapped.
+    pub haptic: Option<HapticStyle>,
     /// Optional declarative 120fps animation transition for frame and visibility updates.
     pub transition: Option<TransitionSpec>,
     /// Explicit accessibility label (`VoiceOver` / `TalkBack`).
@@ -663,6 +715,13 @@ impl UiNode {
             refreshing: false,
             is_overlay: false,
             overlay_dismiss_on_backdrop: false,
+            transform: None,
+            shared_element: None,
+            keyboard_docked: false,
+            entrance_stagger: None,
+            progress: None,
+            spring: None,
+            haptic: None,
             transition: None,
             a11y_label: None,
             a11y_role: A11yRole::None,

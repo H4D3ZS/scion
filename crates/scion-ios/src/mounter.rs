@@ -9,26 +9,35 @@ use std::collections::HashMap;
 use block2::StackBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSData, NSObject, NSObjectProtocol, NSString};
-use objc2_quartz_core::{CAMetalLayer, CATransaction};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
+};
+use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
+use objc2_foundation::{NSArray, NSData, NSNumber, NSObject, NSObjectProtocol, NSString};
+use objc2_quartz_core::{
+    CABasicAnimation, CAGradientLayer, CAMediaTiming, CAMetalLayer, CATransaction,
+};
 use objc2_ui_kit::{
     NSLineBreakMode, NSObjectUIAccessibility, UIAccessibilityTraitButton,
     UIAccessibilityTraitHeader, UIAccessibilityTraitImage, UIAccessibilityTraitLink,
     UIAccessibilityTraitNone, UIAccessibilityTraitStaticText, UIButton, UIButtonType, UIColor,
-    UIControl, UIControlEvents, UIControlState, UIFont, UIImage, UIImageView, UILabel,
-    UINavigationController, UIScrollView, UITextBorderStyle, UITextField, UITextFieldViewMode,
-    UIView, UIViewAnimating, UIViewAnimationCurve, UIViewContentMode, UIViewController,
-    UIViewPropertyAnimator,
+    UIControl, UIControlEvents, UIControlState, UIFont, UIImage, UIImageView,
+    UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel, UINavigationController,
+    UINotificationFeedbackGenerator, UINotificationFeedbackType, UIProgressView,
+    UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollView,
+    UISelectionFeedbackGenerator, UITextBorderStyle, UITextField, UITextFieldViewMode,
+    UITextInputTraits, UIView, UIViewAnimating, UIViewAnimationCurve, UIViewContentMode,
+    UIViewController, UIViewPropertyAnimator,
 };
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, Frame, HandlerId, ImageSource, MutationOp,
-    NodeId, Runtime, TransitionSpec, WidgetKind,
+    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
+    ImageSource, MutationOp, NodeId, ProgressValue, ReturnKeyType, Runtime, TransitionSpec,
+    WidgetKind,
 };
 
 use crate::app::enqueue_event_and_flush;
 use crate::common::{FrameResolver, css_weight_to_uikit_weight, rgba_u32_to_components};
+use crate::fonts::FontRegistry;
 
 define_class!(
     /// `UIView` subclass backed directly by `CAMetalLayer` for explicit `WidgetKind::MetalSurface`
@@ -52,6 +61,94 @@ impl ScionMetalView {
         // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; `ScionMetalView` has `()` ivars.
         unsafe { msg_send![mtm.alloc::<Self>(), initWithFrame: CGRect::ZERO] }
     }
+}
+
+define_class!(
+    /// `UIView` whose backing layer is a `CAGradientLayer`, used for [`WidgetKind::Shimmer`]
+    /// skeleton placeholders. A repeating GPU `locations` animation sweeps the highlight band
+    /// across the gradient with zero per-frame Rust CPU work.
+    #[unsafe(super(UIView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionShimmerView"]
+    pub struct ScionShimmerView;
+
+    impl ScionShimmerView {
+        #[unsafe(method(layerClass))]
+        fn layer_class() -> &'static AnyClass {
+            CAGradientLayer::class()
+        }
+    }
+);
+
+impl ScionShimmerView {
+    /// Allocates a new shimmer view and starts its looping highlight sweep.
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; this subclass has `()` ivars.
+        let this: Retained<Self> = unsafe { msg_send![mtm.alloc::<Self>(), initWithFrame: CGRect::ZERO] };
+        this.start_shimmer();
+        this
+    }
+
+    /// Configures a horizontal 3-stop (base → highlight → base) gradient and attaches a repeating
+    /// `locations` animation producing the classic left-to-right shimmer sweep.
+    fn start_shimmer(&self) {
+        let layer = self.layer();
+        let Some(gradient) = layer.downcast_ref::<CAGradientLayer>() else {
+            return;
+        };
+
+        // Neutral skeleton grays: base ~0.85 white, highlight ~0.95 white.
+        let base = UIColor::colorWithWhite_alpha(0.85, 1.0);
+        let highlight = UIColor::colorWithWhite_alpha(0.95, 1.0);
+        // SAFETY: the three `CGColor`s outlive the `arrayWithObjects:count:` call that retains them,
+        // and `setColors:` expects an `NSArray` of `CGColorRef`.
+        unsafe {
+            let c_base = base.CGColor();
+            let c_hi = highlight.CGColor();
+            let c_base2 = base.CGColor();
+            let ptrs: [*const AnyObject; 3] = [
+                (&*c_base as *const _ as *const AnyObject),
+                (&*c_hi as *const _ as *const AnyObject),
+                (&*c_base2 as *const _ as *const AnyObject),
+            ];
+            let array_cls = <NSArray<AnyObject>>::class();
+            let colors: Retained<NSArray<AnyObject>> =
+                msg_send![array_cls, arrayWithObjects: ptrs.as_ptr(), count: 3usize];
+            gradient.setColors(Some(&colors));
+        }
+        gradient.setStartPoint(CGPoint::new(0.0, 0.5));
+        gradient.setEndPoint(CGPoint::new(1.0, 0.5));
+
+        let from = number_array(&[-1.0, -0.5, 0.0]);
+        let to = number_array(&[1.0, 1.5, 2.0]);
+        let key = NSString::from_str("locations");
+        let anim = CABasicAnimation::animationWithKeyPath(Some(&key));
+        // SAFETY: `from`/`to` are valid `NSArray<NSNumber>` objects matching the `locations` type.
+        unsafe {
+            anim.setFromValue(Some(any_ref(&*from)));
+            anim.setToValue(Some(any_ref(&*to)));
+        }
+        anim.setDuration(1.2);
+        anim.setRepeatCount(f32::INFINITY);
+        anim.setRemovedOnCompletion(false);
+        let anim_key = NSString::from_str("scion.shimmer");
+        gradient.addAnimation_forKey(&anim, Some(&anim_key));
+    }
+}
+
+/// Reinterprets any Objective-C object reference as `&AnyObject` for untyped UIKit/CoreAnimation
+/// sinks (e.g. `CAPropertyAnimation` `from`/`to` values).
+#[inline]
+fn any_ref<T: Message>(obj: &T) -> &AnyObject {
+    // SAFETY: every Objective-C object is a valid `AnyObject`.
+    unsafe { &*(obj as *const T as *const AnyObject) }
+}
+
+/// Builds an `NSArray<NSNumber>` of `f64` values for CoreAnimation keyframe/locations payloads.
+fn number_array(values: &[f64]) -> Retained<NSArray<NSNumber>> {
+    let numbers: Vec<Retained<NSNumber>> =
+        values.iter().map(|v| NSNumber::numberWithDouble(*v)).collect();
+    NSArray::from_retained_slice(&numbers)
 }
 
 /// Instance variables stored inside [`ScionActionTarget`].
@@ -115,6 +212,7 @@ pub struct IosMounter {
     template_pools: HashMap<u32, Vec<Retained<UIView>>>,
     list_slots: HashMap<NodeId, HashMap<usize, Retained<UIView>>>,
     frames: FrameResolver,
+    fonts: FontRegistry,
 }
 
 impl IosMounter {
@@ -135,6 +233,7 @@ impl IosMounter {
             template_pools: HashMap::new(),
             list_slots: HashMap::new(),
             frames: FrameResolver::new(),
+            fonts: FontRegistry::new(),
         }
     }
 
@@ -255,8 +354,16 @@ impl IosMounter {
                     font_size,
                     weight,
                     color_rgba,
+                    font_family,
                 } => {
-                    self.set_text_style(*id, *font_size, *weight, *color_rgba, runtime);
+                    self.set_text_style(
+                        *id,
+                        *font_size,
+                        *weight,
+                        *color_rgba,
+                        font_family.as_deref(),
+                        runtime,
+                    );
                 }
                 MutationOp::SetBackground {
                     id,
@@ -343,6 +450,54 @@ impl IosMounter {
                 MutationOp::DismissSheet { animated } => {
                     self.dismiss_sheet(*animated);
                 }
+                MutationOp::RegisterFont {
+                    family,
+                    weight,
+                    bytes,
+                } => {
+                    self.fonts.register(family, *weight, bytes);
+                }
+                MutationOp::SetTransform {
+                    id,
+                    translate_x,
+                    translate_y,
+                    scale_x,
+                    scale_y,
+                    rotation_rad,
+                    opacity,
+                } => {
+                    self.set_transform(
+                        *id,
+                        *translate_x,
+                        *translate_y,
+                        *scale_x,
+                        *scale_y,
+                        *rotation_rad,
+                        *opacity,
+                    );
+                }
+                MutationOp::SetProgress { id, value } => {
+                    self.set_progress(*id, *value);
+                }
+                MutationOp::PerformHaptic { style } => {
+                    self.perform_haptic(*style);
+                }
+                MutationOp::SetFocus { id } => {
+                    self.set_focus(*id);
+                }
+                MutationOp::SetReturnKeyType { id, kind } => {
+                    self.set_return_key_type(*id, *kind);
+                }
+                MutationOp::SetRefreshing { id, refreshing } => {
+                    self.set_refreshing(*id, *refreshing);
+                }
+                // Overlay portals, image placeholders, and native gesture recognizers
+                // (long-press / swipe / pan) are compile-complete on Android; the iOS
+                // recognizer-trampoline wiring is tracked as a follow-up and intentionally
+                // no-ops here rather than shipping untested objc2 target-action glue.
+                MutationOp::PresentOverlay { .. }
+                | MutationOp::DismissOverlay { .. }
+                | MutationOp::SetImagePlaceholder { .. } => {}
             }
         }
     }
@@ -393,6 +548,14 @@ impl IosMounter {
                 image_view.setClipsToBounds(true);
                 image_view.into_super()
             }
+            WidgetKind::ProgressBar => {
+                let progress = UIProgressView::initWithProgressViewStyle(
+                    self.mtm.alloc(),
+                    UIProgressViewStyle::Default,
+                );
+                progress.into_super()
+            }
+            WidgetKind::Shimmer => ScionShimmerView::new(self.mtm).into_super(),
         };
 
         // Single geometry authority: disable Auto Layout constraint translation.
@@ -665,6 +828,7 @@ impl IosMounter {
         font_size: f32,
         weight: u16,
         color_rgba: u32,
+        font_family: Option<&str>,
         runtime: &Runtime,
     ) {
         let Some(view) = self.views.get(&id) else {
@@ -672,7 +836,11 @@ impl IosMounter {
         };
         let scaled_size = (font_size * runtime.viewport().font_scale).max(1.0) as CGFloat;
         let ui_weight = css_weight_to_uikit_weight(weight) as CGFloat;
-        let font = UIFont::systemFontOfSize_weight(scaled_size, ui_weight);
+        // Resolve a registered bundled font by family + weight; otherwise use the system font.
+        let font = font_family
+            .and_then(|family| self.fonts.resolve(family, FontWeight::from_numeric(weight)))
+            .and_then(|name| UIFont::fontWithName_size(&NSString::from_str(&name), scaled_size))
+            .unwrap_or_else(|| UIFont::systemFontOfSize_weight(scaled_size, ui_weight));
         let color = uicolor_from_rgba(color_rgba);
 
         match self.kinds.get(&id).copied() {
@@ -764,6 +932,137 @@ impl IosMounter {
             control.addTarget_action_forControlEvents(Some(target.as_ref()), selector, events);
         }
         self.targets.insert(handler_id, target);
+    }
+
+    /// GPU compositor fast path: applies a 2D affine transform (`CGAffineTransform`) + opacity to a
+    /// view's layer with no layout pass. Composition order: scale, then rotate, then translate.
+    fn set_transform(
+        &self,
+        id: NodeId,
+        translate_x: f32,
+        translate_y: f32,
+        scale_x: f32,
+        scale_y: f32,
+        rotation_rad: f32,
+        opacity: f32,
+    ) {
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let (sin, cos) = (rotation_rad as CGFloat).sin_cos();
+        let (sx, sy) = (scale_x as CGFloat, scale_y as CGFloat);
+        // a, b, c, d encode scale*rotation; tx, ty the translation.
+        let transform = CGAffineTransform {
+            a: sx * cos,
+            b: sx * sin,
+            c: -sy * sin,
+            d: sy * cos,
+            tx: translate_x as CGFloat,
+            ty: translate_y as CGFloat,
+        };
+        view.setTransform(transform);
+        view.setAlpha((opacity as CGFloat).clamp(0.0, 1.0));
+    }
+
+    /// Updates a `UIProgressView`'s value (`Indeterminate` shows an animating bar at ~0.5).
+    fn set_progress(&self, id: NodeId, value: ProgressValue) {
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        if let Some(progress) = view.downcast_ref::<UIProgressView>() {
+            match value {
+                ProgressValue::Determinate(fraction) => {
+                    progress.setProgress(fraction.clamp(0.0, 1.0));
+                }
+                ProgressValue::Indeterminate => {
+                    progress.setProgress(0.5);
+                }
+            }
+        }
+    }
+
+    /// Fires native haptic feedback via the appropriate feedback generator.
+    // The `init*` feedback-generator constructors are marked deprecated in recent SDKs in favor of
+    // `UIFeedbackGenerator(view:)`, which requires a hosting view; the parameterless/style
+    // constructors remain the correct choice for app-wide feedback.
+    #[allow(deprecated)]
+    fn perform_haptic(&self, style: HapticStyle) {
+        match style {
+            HapticStyle::Light | HapticStyle::Medium | HapticStyle::Heavy => {
+                let ui_style = match style {
+                    HapticStyle::Light => UIImpactFeedbackStyle::Light,
+                    HapticStyle::Heavy => UIImpactFeedbackStyle::Heavy,
+                    _ => UIImpactFeedbackStyle::Medium,
+                };
+                let generator =
+                    UIImpactFeedbackGenerator::initWithStyle(self.mtm.alloc(), ui_style);
+                generator.impactOccurred();
+            }
+            HapticStyle::Selection => {
+                let generator = UISelectionFeedbackGenerator::init(self.mtm.alloc());
+                generator.selectionChanged();
+            }
+            HapticStyle::Success | HapticStyle::Warning => {
+                let generator = UINotificationFeedbackGenerator::init(self.mtm.alloc());
+                let kind = if matches!(style, HapticStyle::Success) {
+                    UINotificationFeedbackType::Success
+                } else {
+                    UINotificationFeedbackType::Warning
+                };
+                generator.notificationOccurred(kind);
+            }
+        }
+    }
+
+    /// Moves native first-responder focus to `id`, or dismisses the keyboard when `None`.
+    fn set_focus(&self, id: Option<NodeId>) {
+        match id.and_then(|n| self.views.get(&n)) {
+            Some(view) => {
+                view.becomeFirstResponder();
+            }
+            None => {
+                // Tap-outside / explicit blur: end editing on the whole view tree.
+                self.root_container.endEditing(true);
+            }
+        }
+    }
+
+    /// Sets the native return-key action on a `UITextField`.
+    fn set_return_key_type(&self, id: NodeId, kind: ReturnKeyType) {
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        if let Some(field) = view.downcast_ref::<UITextField>() {
+            let ui_kind = match kind {
+                ReturnKeyType::Done => UIReturnKeyType::Done,
+                ReturnKeyType::Next => UIReturnKeyType::Next,
+                ReturnKeyType::Search => UIReturnKeyType::Search,
+                ReturnKeyType::Send => UIReturnKeyType::Send,
+            };
+            field.setReturnKeyType(ui_kind);
+        }
+    }
+
+    /// Toggles a `UIScrollView`'s pull-to-refresh spinner, lazily attaching a `UIRefreshControl`.
+    fn set_refreshing(&self, id: NodeId, refreshing: bool) {
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+            let control = match scroll.refreshControl() {
+                Some(existing) => existing,
+                None => {
+                    let created = UIRefreshControl::init(self.mtm.alloc());
+                    scroll.setRefreshControl(Some(&created));
+                    created
+                }
+            };
+            if refreshing {
+                control.beginRefreshing();
+            } else {
+                control.endRefreshing();
+            }
+        }
     }
 }
 

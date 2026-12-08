@@ -178,6 +178,39 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             dismiss_on_backdrop: true,
         },
         MutationOp::DismissOverlay { id: parent },
+        MutationOp::SetTransform {
+            id: child,
+            translate_x: 6.0,
+            translate_y: -2.5,
+            scale_x: 1.5,
+            scale_y: 0.5,
+            rotation_rad: 1.57,
+            opacity: 0.8,
+        },
+        MutationOp::SetProgress {
+            id: child,
+            value: scion_core::ProgressValue::Determinate(0.9),
+        },
+        MutationOp::SetProgress {
+            id: child,
+            value: scion_core::ProgressValue::Indeterminate,
+        },
+        MutationOp::PerformHaptic {
+            style: scion_core::HapticStyle::Selection,
+        },
+        MutationOp::CreateView {
+            id: child,
+            kind: WidgetKind::ProgressBar,
+        },
+        MutationOp::CreateView {
+            id: child,
+            kind: WidgetKind::Shimmer,
+        },
+        MutationOp::BindEvent {
+            id: child,
+            event: EventKind::Pan,
+            handler_id: 99,
+        },
         MutationOp::DetachChild { parent, child },
         MutationOp::DestroyView { id: child },
     ];

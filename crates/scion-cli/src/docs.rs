@@ -116,6 +116,28 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `rt.focus(node)`, `rt.blur()`, `rt.focus_next() -> Option<NodeId>`, `rt.focused_node() -> Option<NodeId>` emit `MutationOp::SetFocus(Option<NodeId>)` mapped to `becomeFirstResponder`/`resignFirstResponder` (iOS), `requestFocus` + `InputMethodManager` (Android), and `.focus()`/`.blur()` (Web). Mounted `TextInput`s auto-register into the focus traversal order.
 - Keyboard-overlap avoidance math: `keyboard_avoidance_offset(field_bottom, viewport_height, keyboard_height, margin) -> f32` returns how far a `ScrollView` must scroll up so a focused field's bottom edge plus `KEYBOARD_AVOIDANCE_MARGIN` clears the keyboard top; returns `0.0` when the keyboard is hidden or the field is already clear.
 
+## 120–200 FPS Engine, GPU Animations & Everyday Primitives
+- GPU paint-only fast path: `rt.set_transform(node, Transform { translate_x, translate_y, scale_x, scale_y, rotation_rad, opacity })` emits `MutationOp::SetTransform` WITHOUT a `taffy` layout pass (`DirtyKind::PaintOnly`) -> `CALayer` `CATransform3D`/`opacity` on iOS, hardware `RenderNode` on Android. Also `.transform(Transform)` builder.
+- Interruptible velocity-retaining springs: `SpringSpec { mass, stiffness, damping, initial_velocity }` (`.snappy()`, `.with_velocity(v)`, `.angular_frequency()`, `.damping_ratio()`); `.spring(SpringSpec)` on a node. A grabbed/retargeted spring keeps its instantaneous velocity.
+- Interactive pan gestures: `.on_pan(|ev: PanEvent| ...)` with `PanEvent::{Began, Changed { dx, dy, vx, vy }, Ended { vx, vy }}`. Deterministic axis lock via `lock_pan_axis(dx, dy, slop) -> PanAxis::{Horizontal, Vertical, Undecided}` so horizontal carousels nested in vertical lists never drop touches.
+- Shared-element hero transitions: `.shared_element("tag")` on matching nodes; `shared_element_delta(src_frame, src_radius, dst_frame, dst_radius) -> SharedElementDelta { translate_x, translate_y, scale_x, scale_y, corner_radius_delta }`.
+- Keyboard-docked bars: `.keyboard_docked()` + `keyboard_docked_offset(keyboard_height, safe_bottom_inset) -> f32` tracking the IME curve at 120 Hz (no `KeyboardAvoidingView` hacks).
+- GPU shimmer skeletons: `cx.shimmer()` (`WidgetKind::Shimmer`, zero per-frame CPU); staggered entrances `.entrance_stagger(index, delay_ms)`; synchronized haptics `.haptic(HapticStyle::{Light, Medium, Heavy, Selection, Success, Warning})` and `rt.perform_haptic(style)` -> `MutationOp::PerformHaptic`.
+- Progress: `cx.progress_bar(ProgressValue::Determinate(f32) | Indeterminate)` (`WidgetKind::ProgressBar`); `rt.set_progress(node, value)` -> `MutationOp::SetProgress`.
+- Screen lifecycle: `.on_appear(|| ...)` fires once on first mount (kick off data loads).
+- Localization: `tr!("key")` -> `tr_lookup` against the active `LocaleStore`; `register_translations(locale, pairs)`, `set_locale(locale)`, `current_locale()`.
+
+## Declarative Async Data (`Query<T>`)
+- `let q = Query::<T>::new(&rt);` holds a reactive `Signal<QueryState<T>>`. `QueryState<T>::{Idle, Loading, Ready(T), Stale(T), Error(String)}` (`.value()`, `.is_fetching()`).
+- `q.state()` (reactive read) / `q.state_untracked()`; `q.begin_load()` / `q.refetch()` keep a prior `Ready(v)` as `Stale(v)` (stale-while-revalidate); `q.resolve(value)` -> `Ready`; `q.fail(msg)` keeps cached data as `Stale` else `Error`; `q.invalidate()` revalidates. Drive completions from an `Effect::task`.
+
+## Persistent Storage (`scion_platform::storage`)
+- Typed key-value: `storage::kv()` (app data dir; `storage::kv_at(dir)` for scoped/test stores) with `set<T: Serialize>(key, &T)`, `get<T: DeserializeOwned>(key) -> Option<T>`, `remove(key)`, `contains(key)`.
+- Versioned SQLite (feature `sqlite`): `storage::open_db(name, &[migration_sql])` opens a WAL `rusqlite::Connection`, applying migrations tracked by `PRAGMA user_version`.
+
+## Pluggable Fast Dev Backend
+- `scion dev` / `scion check` accept `--backend auto|flint|cranelift|llvm`. `auto` detects `flint` (LLVM-free C backend) or `rustc_codegen_cranelift` on `PATH` for sub-second host builds, else falls back to `cargo` (LLVM). `scion ship` / `scion ota build` stay strictly on LLVM (`opt-level="z"`, LTO, 16 KB Android page alignment).
+
 ## Overlay Portals (`cx.overlay`)
 - `cx.overlay(visible: Signal<bool>, dismiss_on_backdrop: bool, \|cx\| ...)` renders a top-level portal above the active `Router` stack (Toasts, Alert Dialogs, Popovers) with no z-index fighting, emitting `MutationOp::PresentOverlay` / `DismissOverlay`. Visibility is reactive on `visible`; tapping the backdrop sets `visible = false` when `dismiss_on_backdrop` is set.
 

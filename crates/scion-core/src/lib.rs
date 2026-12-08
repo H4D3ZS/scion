@@ -11,9 +11,12 @@
 mod clock;
 mod focus;
 mod id;
+mod locale;
 mod media;
 mod mutation;
 mod node;
+mod perf;
+mod query;
 mod runtime;
 mod signal;
 mod store;
@@ -21,6 +24,14 @@ mod viewport;
 
 pub use crate::clock::VirtualClock;
 pub use crate::focus::{FocusManager, KEYBOARD_AVOIDANCE_MARGIN, keyboard_avoidance_offset};
+pub use crate::locale::{
+    LocaleStore, current_locale, register_translations, set_locale, tr_lookup, with_active_locale,
+};
+pub use crate::perf::{
+    DirtyKind, FRAME_BUDGET_P99_MS, PanAxis, SharedElementDelta, keyboard_docked_offset,
+    lock_pan_axis, shared_element_delta,
+};
+pub use crate::query::{Query, QueryState};
 pub use crate::media::{
     DEFAULT_IMAGE_CACHE_BYTES, ImageCache, ImageCompletionSink, ImageDelivery, ImageFetcher,
     ImageLoadState, ImageLoader, MockImageFetcher, Rgba,
@@ -31,13 +42,14 @@ pub use crate::id::{
     store_id_to_u64,
 };
 pub use crate::mutation::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontAsset, FontWeight, ImageSource,
-    IntoFontWeight, MutationOp, ReturnKeyType, SwipeDirection, TransitionSpec, WidgetKind,
+    A11yRole, ContentMode, EventKind, EventPayload, FontAsset, FontWeight, HapticStyle,
+    ImageSource, IntoFontWeight, MutationOp, PanEvent, ProgressValue, ReturnKeyType, SpringSpec,
+    SwipeDirection, TransitionSpec, WidgetKind,
 };
 pub use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
-    TextStyle, UiNode, VisibilityStyle,
+    TextStyle, Transform, UiNode, VisibilityStyle,
 };
 pub use crate::runtime::{NodeBuilder, Runtime, UiContext};
 pub use crate::signal::Signal;

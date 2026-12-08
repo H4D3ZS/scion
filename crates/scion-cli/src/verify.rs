@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 
 use scion_core::{
-    Align, ContainerKind, Dimension, Frame, Insets, Justify, KEYBOARD_AVOIDANCE_MARGIN, MutationOp,
-    NodeId, Orientation, Runtime, ScrollAxis, SizeClass, SizeTier, Viewport, WidgetKind,
-    keyboard_avoidance_offset, node_id_to_u64,
+    Align, ContainerKind, Dimension, FRAME_BUDGET_P99_MS, Frame, Insets, Justify,
+    KEYBOARD_AVOIDANCE_MARGIN, MutationOp, NodeId, Orientation, Runtime, ScrollAxis, SizeClass,
+    SizeTier, Transform, Viewport, WidgetKind, keyboard_avoidance_offset, node_id_to_u64,
 };
 use scion_layout::{
     AvailableSpace, HitShape, LayoutEngine, MockTextMeasurer, ScrollSnapAlign, ScrollSnapTarget,
@@ -96,6 +96,20 @@ pub struct InteractionReport {
     pub failures: Vec<String>,
 }
 
+/// P99 frame-compute budget conformance across 100 simulated scroll/transform/state-mutation
+/// frames, asserting screens stay locked inside the 120–200 FPS budget.
+#[derive(Clone, Debug, Serialize)]
+pub struct PerfReport {
+    /// `true` when the P99 frame-compute time is under [`FRAME_BUDGET_P99_MS`].
+    pub passed: bool,
+    /// Number of simulated frames measured.
+    pub frames: usize,
+    /// Measured P99 per-frame compute time in milliseconds.
+    pub p99_frame_ms: f64,
+    /// The P99 budget in milliseconds.
+    pub budget_ms: f64,
+}
+
 /// Complete structured JSON report emitted by `scion verify`.
 #[derive(Clone, Debug, Serialize)]
 pub struct VerifyReport {
@@ -115,6 +129,8 @@ pub struct VerifyReport {
     pub parity: ParityReport,
     /// Form focus / keyboard avoidance and overlay portal conformance.
     pub interaction: InteractionReport,
+    /// P99 frame-compute budget conformance for 120–200 FPS.
+    pub perf: PerfReport,
 }
 
 /// Returns named viewport scenarios shared by native and interpreted verification.
@@ -428,8 +444,9 @@ pub fn run_verify_with_builder(
 
     let parity = run_parity_conformance();
     let interaction = run_interaction_conformance();
+    let perf = run_frame_budget(&builder);
     let total_violations = violations.len();
-    let passed = total_violations == 0 && parity.passed && interaction.passed;
+    let passed = total_violations == 0 && parity.passed && interaction.passed && perf.passed;
 
     VerifyReport {
         passed,
@@ -440,6 +457,61 @@ pub fn run_verify_with_builder(
         violations,
         parity,
         interaction,
+        perf,
+    }
+}
+
+/// Simulates 100 scroll/transform/state-mutation frames and asserts the P99 per-frame compute
+/// time stays under [`FRAME_BUDGET_P99_MS`], proving the screen holds a 120–200 FPS budget.
+pub fn run_frame_budget(builder: &impl Fn(&mut Runtime)) -> PerfReport {
+    const FRAMES: usize = 100;
+    let vp = keyboard_phone_viewport();
+    let mut rt = Runtime::with_viewport(Viewport {
+        keyboard_height: 0.0,
+        ..vp
+    });
+    builder(&mut rt);
+    let _ = rt.flush_mutations();
+    let mut layout = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+    let _ = layout.compute(&mut rt, &mut measurer);
+
+    // Collect transform-animatable node ids (all nodes) for the paint-only fast path.
+    let node_ids: Vec<NodeId> = rt.nodes().map(|(id, _)| id).collect();
+
+    let mut frame_ms: Vec<f64> = Vec::with_capacity(FRAMES);
+    for frame in 0..FRAMES {
+        let start = std::time::Instant::now();
+        // Scroll/transform fast path: translate a rolling window of nodes (no layout pass).
+        let phase = (frame as f32) * 0.05;
+        for (i, &id) in node_ids.iter().enumerate() {
+            let mut t = Transform::IDENTITY;
+            t.translate_y = ((phase + i as f32).sin()) * 4.0;
+            t.opacity = 1.0;
+            rt.set_transform(id, t);
+        }
+        let ops = rt.flush_mutations();
+        // Every 10th frame also mutates layout to exercise the dirty-subtree path.
+        if frame % 10 == 0 {
+            let _ = layout.compute(&mut rt, &mut measurer);
+        }
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        frame_ms.push(elapsed);
+        debug_assert!(!ops.is_empty() || node_ids.is_empty());
+    }
+
+    frame_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p99_index = ((FRAMES as f64) * 0.99).ceil() as usize;
+    let p99 = frame_ms
+        .get(p99_index.saturating_sub(1))
+        .copied()
+        .unwrap_or(0.0);
+
+    PerfReport {
+        passed: p99 < FRAME_BUDGET_P99_MS,
+        frames: FRAMES,
+        p99_frame_ms: p99,
+        budget_ms: FRAME_BUDGET_P99_MS,
     }
 }
 

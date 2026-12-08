@@ -1,0 +1,165 @@
+//! Batteries-included persistent storage: a typed key-value store (`storage::kv()`) and an
+//! optional versioned WAL SQLite helper (`storage::open_db`, behind the `sqlite` feature).
+//!
+//! The key-value store serializes values as JSON into a single atomically-rewritten map file under
+//! the app data directory (backed by `SecureStorage` on device). It is 100% Safe Rust and
+//! host-testable via [`kv_at`].
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// Errors returned by the storage helpers.
+#[derive(Debug)]
+pub enum StorageError {
+    /// Filesystem I/O error.
+    Io(std::io::Error),
+    /// JSON (de)serialization error.
+    Serde(serde_json::Error),
+    /// SQLite error (only with the `sqlite` feature).
+    #[cfg(feature = "sqlite")]
+    Sqlite(rusqlite::Error),
+}
+
+impl std::fmt::Display for StorageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StorageError::Io(e) => write!(f, "storage io error: {e}"),
+            StorageError::Serde(e) => write!(f, "storage serde error: {e}"),
+            #[cfg(feature = "sqlite")]
+            StorageError::Sqlite(e) => write!(f, "storage sqlite error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+impl From<std::io::Error> for StorageError {
+    fn from(e: std::io::Error) -> Self {
+        StorageError::Io(e)
+    }
+}
+
+impl From<serde_json::Error> for StorageError {
+    fn from(e: serde_json::Error) -> Self {
+        StorageError::Serde(e)
+    }
+}
+
+/// Returns the default app data directory (`$SCION_APP_DATA_DIR`, else `~/.scion/app-data`).
+fn default_app_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("SCION_APP_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".scion").join("app-data")
+}
+
+/// Typed key-value store serializing values as JSON into a single atomically-rewritten map file.
+pub struct KvStore {
+    root: PathBuf,
+}
+
+impl KvStore {
+    fn map_path(&self) -> PathBuf {
+        self.root.join("scion-kv.json")
+    }
+
+    fn load(&self) -> Result<HashMap<String, serde_json::Value>, StorageError> {
+        let path = self.map_path();
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+            Err(e) => Err(StorageError::Io(e)),
+        }
+    }
+
+    fn save(&self, map: &HashMap<String, serde_json::Value>) -> Result<(), StorageError> {
+        std::fs::create_dir_all(&self.root)?;
+        let bytes = serde_json::to_vec(map)?;
+        // Atomic replace via a sibling `.part` file.
+        let tmp = self.root.join("scion-kv.json.part");
+        std::fs::write(&tmp, &bytes)?;
+        std::fs::rename(&tmp, self.map_path())?;
+        Ok(())
+    }
+
+    /// Stores `value` under `key`, serialized as JSON.
+    pub fn set<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StorageError> {
+        let mut map = self.load()?;
+        map.insert(key.to_string(), serde_json::to_value(value)?);
+        self.save(&map)
+    }
+
+    /// Reads and deserializes the value stored under `key`, if present.
+    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StorageError> {
+        let map = self.load()?;
+        match map.get(key) {
+            Some(value) => Ok(Some(serde_json::from_value(value.clone())?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Removes `key` if present.
+    pub fn remove(&self, key: &str) -> Result<(), StorageError> {
+        let mut map = self.load()?;
+        if map.remove(key).is_some() {
+            self.save(&map)?;
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when `key` is present.
+    pub fn contains(&self, key: &str) -> bool {
+        self.load().map(|m| m.contains_key(key)).unwrap_or(false)
+    }
+}
+
+/// Returns the app-wide typed key-value store rooted at the default app data directory.
+pub fn kv() -> KvStore {
+    KvStore {
+        root: default_app_data_dir(),
+    }
+}
+
+/// Returns a key-value store rooted at an explicit directory (for tests and scoped stores).
+pub fn kv_at(root: impl Into<PathBuf>) -> KvStore {
+    KvStore { root: root.into() }
+}
+
+/// Opens (creating if needed) a versioned WAL SQLite database `name` under the app data directory,
+/// applying any `migrations` not yet applied (tracked via `PRAGMA user_version`).
+///
+/// Each entry in `migrations` is a SQL batch; migration `i` runs exactly once, bumping
+/// `user_version` to `i + 1`.
+#[cfg(feature = "sqlite")]
+pub fn open_db(name: &str, migrations: &[&str]) -> Result<rusqlite::Connection, StorageError> {
+    let dir = default_app_data_dir();
+    std::fs::create_dir_all(&dir)?;
+    let conn = rusqlite::Connection::open(dir.join(format!("{name}.db")))
+        .map_err(StorageError::Sqlite)?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(StorageError::Sqlite)?;
+    let current: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(StorageError::Sqlite)?;
+    for (index, migration) in migrations.iter().enumerate() {
+        if (index as i64) < current {
+            continue;
+        }
+        conn.execute_batch(migration).map_err(StorageError::Sqlite)?;
+        conn.pragma_update(None, "user_version", (index as i64) + 1)
+            .map_err(StorageError::Sqlite)?;
+    }
+    Ok(conn)
+}
+
+/// Resolves a path under the default app data directory (exposed for diagnostics/tests).
+pub fn app_data_path(relative: impl AsRef<Path>) -> PathBuf {
+    default_app_data_dir().join(relative)
+}
