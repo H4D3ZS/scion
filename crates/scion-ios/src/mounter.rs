@@ -13,7 +13,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use objc2_quartz_core::{CAMetalLayer, CATransaction};
 use objc2_ui_kit::{
     NSLineBreakMode, UIButton, UIButtonType, UIColor, UIControl, UIControlEvents, UIControlState,
-    UIFont, UILabel, UIScrollView, UITextBorderStyle, UITextField, UIView,
+    UIFont, UILabel, UIScrollView, UITextBorderStyle, UITextField, UITextFieldViewMode, UIView,
 };
 use scion_core::{EventKind, EventPayload, Frame, HandlerId, MutationOp, NodeId, Runtime, WidgetKind};
 
@@ -249,6 +249,12 @@ impl IosMounter {
             WidgetKind::TextInput => {
                 let field = UITextField::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
                 field.setBorderStyle(UITextBorderStyle::RoundedRect);
+                let left_pad = UIView::initWithFrame(
+                    self.mtm.alloc(),
+                    CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(10.0, 1.0)),
+                );
+                field.setLeftView(Some(&left_pad));
+                field.setLeftViewMode(UITextFieldViewMode::Always);
                 if let Some(placeholder) =
                     runtime.get_node(id).and_then(|n| n.placeholder.as_deref())
                 {
