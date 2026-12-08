@@ -4,7 +4,10 @@
 use std::collections::BTreeMap;
 
 use crate::id::{HandlerId, NodeId};
-use crate::mutation::{A11yRole, ContentMode, EventKind, ImageSource, TransitionSpec, WidgetKind};
+use crate::media::Rgba;
+use crate::mutation::{
+    A11yRole, ContentMode, EventKind, ImageSource, ReturnKeyType, TransitionSpec, WidgetKind,
+};
 use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, Viewport};
 
 /// Concrete layout container strategy mapped 1:1 to `taffy::Style` in `scion-layout`.
@@ -421,7 +424,7 @@ pub struct Size {
 }
 
 /// Typography properties emitted via [`crate::MutationOp::SetTextStyle`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextStyle {
     /// Base font size in logical points (scaled by `Viewport::font_scale` during measurement).
@@ -430,6 +433,8 @@ pub struct TextStyle {
     pub weight: u16,
     /// Packed `0xRRGGBBAA` color.
     pub color_rgba: u32,
+    /// Registered custom font family name (`None` resolves to the native system font).
+    pub font_family: Option<String>,
 }
 
 impl Default for TextStyle {
@@ -438,6 +443,7 @@ impl Default for TextStyle {
             font_size: 16.0,
             weight: 400,
             color_rgba: 0x1111_11FF,
+            font_family: None,
         }
     }
 }
@@ -593,6 +599,18 @@ pub struct UiNode {
     pub placeholder: Option<String>,
     /// Native image source and content scaling mode for `WidgetKind::Image`.
     pub image: Option<(ImageSource, ContentMode)>,
+    /// Placeholder fill shown on a `WidgetKind::Image` while a remote URL loads or after failure.
+    pub placeholder_color: Option<Rgba>,
+    /// Bundled fallback asset name shown on a `WidgetKind::Image` when a remote URL fails to load.
+    pub fallback_asset: Option<String>,
+    /// Native keyboard return-key action for a `WidgetKind::TextInput`.
+    pub return_key_type: Option<ReturnKeyType>,
+    /// Active pull-to-refresh spinner state for a `ScrollView` / `LazyList`.
+    pub refreshing: bool,
+    /// Whether this node is a top-level overlay container rendered above the router stack.
+    pub is_overlay: bool,
+    /// Whether tapping the overlay backdrop dismisses it (only meaningful when `is_overlay`).
+    pub overlay_dismiss_on_backdrop: bool,
     /// Optional declarative 120fps animation transition for frame and visibility updates.
     pub transition: Option<TransitionSpec>,
     /// Explicit accessibility label (`VoiceOver` / `TalkBack`).
@@ -639,6 +657,12 @@ impl UiNode {
             text: None,
             placeholder: None,
             image: None,
+            placeholder_color: None,
+            fallback_asset: None,
+            return_key_type: None,
+            refreshing: false,
+            is_overlay: false,
+            overlay_dismiss_on_backdrop: false,
             transition: None,
             a11y_label: None,
             a11y_role: A11yRole::None,
@@ -728,7 +752,7 @@ impl UiNode {
     pub fn resolved_text_style(&self, viewport: &Viewport) -> TextStyle {
         TextStyle {
             font_size: self.resolved_font_size(viewport),
-            ..self.text_style
+            ..self.text_style.clone()
         }
     }
 
@@ -856,11 +880,17 @@ impl<'a> NodePatch<'a> {
         if self.node.text_style != style {
             if (self.node.text_style.font_size - style.font_size).abs() > f32::EPSILON
                 || self.node.text_style.weight != style.weight
+                || self.node.text_style.font_family != style.font_family
             {
                 self.layout_changed = true;
             }
             self.node.text_style = style;
         }
+    }
+
+    /// Sets the pull-to-refresh spinner state on a `ScrollView` / `LazyList`.
+    pub fn set_refreshing(&mut self, refreshing: bool) {
+        self.node.refreshing = refreshing;
     }
 
     /// Sets font size in logical points.

@@ -52,6 +52,114 @@ pub enum ContentMode {
     Fill,
 }
 
+/// Logical font weight for bundled font registration and text styling, mapped to native
+/// `UIFont.Weight` / Android `Typeface` styles / CSS `font-weight` for pixel-identical rendering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FontWeight {
+    /// Regular / normal weight (numeric `400`).
+    #[default]
+    Regular,
+    /// Medium weight (numeric `500`).
+    Medium,
+    /// Semi-bold weight (numeric `600`).
+    SemiBold,
+    /// Bold weight (numeric `700`).
+    Bold,
+}
+
+impl FontWeight {
+    /// Returns the CSS-style numeric weight (`400`, `500`, `600`, or `700`).
+    #[inline]
+    pub const fn to_numeric(self) -> u16 {
+        match self {
+            FontWeight::Regular => 400,
+            FontWeight::Medium => 500,
+            FontWeight::SemiBold => 600,
+            FontWeight::Bold => 700,
+        }
+    }
+
+    /// Maps a numeric CSS weight to the nearest [`FontWeight`] bucket.
+    #[inline]
+    pub const fn from_numeric(weight: u16) -> Self {
+        if weight >= 700 {
+            FontWeight::Bold
+        } else if weight >= 600 {
+            FontWeight::SemiBold
+        } else if weight >= 500 {
+            FontWeight::Medium
+        } else {
+            FontWeight::Regular
+        }
+    }
+}
+
+/// Converts a value into a numeric CSS font weight, letting `.font_weight(...)` accept both a
+/// raw `u16` (`.font_weight(700)`) and the [`FontWeight`] enum (`.font_weight(FontWeight::Bold)`).
+pub trait IntoFontWeight {
+    /// Returns the numeric CSS weight (`100..=900`).
+    fn into_weight(self) -> u16;
+}
+
+impl IntoFontWeight for u16 {
+    #[inline]
+    fn into_weight(self) -> u16 {
+        self
+    }
+}
+
+impl IntoFontWeight for FontWeight {
+    #[inline]
+    fn into_weight(self) -> u16 {
+        self.to_numeric()
+    }
+}
+
+/// Bundled custom font registered via [`crate::Runtime::register_font`] and emitted as
+/// [`MutationOp::RegisterFont`] so iOS (CoreText), Android (`Typeface`), and Web (`@font-face`)
+/// all resolve `.font_family(...)` to identical glyph metrics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FontAsset {
+    /// Font family name referenced by `.font_family(...)`.
+    pub family: String,
+    /// Weight variant this font data provides.
+    pub weight: FontWeight,
+    /// Raw TTF/OTF font file bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// Native keyboard return-key action for a [`WidgetKind::TextInput`], mapped to iOS
+/// `UIReturnKeyType` and Android `imeOptions`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ReturnKeyType {
+    /// Finish editing (`Done` / `IME_ACTION_DONE`).
+    #[default]
+    Done,
+    /// Advance focus to the next field (`Next` / `IME_ACTION_NEXT`).
+    Next,
+    /// Execute a search (`Search` / `IME_ACTION_SEARCH`).
+    Search,
+    /// Send / submit (`Send` / `IME_ACTION_SEND`).
+    Send,
+}
+
+/// Direction of a recognized swipe gesture delivered via [`EventPayload::Swipe`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum SwipeDirection {
+    /// Swipe from right to left.
+    Left,
+    /// Swipe from left to right.
+    Right,
+    /// Swipe from bottom to top.
+    Up,
+    /// Swipe from top to bottom.
+    Down,
+}
+
 /// Declarative OS-thread animation specification attached to [`MutationOp::SetFrame`] or
 /// [`MutationOp::SetVisibility`] for 120fps native transitions.
 ///
@@ -133,6 +241,12 @@ pub enum EventKind {
     Scroll,
     /// Keyboard return / submit action.
     Submit,
+    /// Long-press gesture recognized (`UILongPressGestureRecognizer` / `OnLongClickListener`).
+    LongPress,
+    /// Directional swipe gesture recognized (`UISwipeGestureRecognizer` / touch detector).
+    Swipe,
+    /// Pull-to-refresh triggered on a scroll container (`UIRefreshControl` / swipe-refresh).
+    Refresh,
 }
 
 /// Event data delivered by the platform mounter when an OS control fires.
@@ -154,6 +268,8 @@ pub enum EventPayload {
         /// Vertical scroll offset in logical points.
         y: f32,
     },
+    /// Direction of a recognized swipe gesture.
+    Swipe(SwipeDirection),
 }
 
 /// Flat frame-diff instruction emitted by `scion-core`, `scion-layout`, and `scion-router`
@@ -230,6 +346,8 @@ pub enum MutationOp {
         weight: u16,
         /// Packed `0xRRGGBBAA` color.
         color_rgba: u32,
+        /// Registered custom font family name (`None` resolves to the native system font).
+        font_family: Option<String>,
     },
     /// Updates background fill, corner radius, and border stroke for a native view.
     SetBackground {
@@ -329,5 +447,57 @@ pub enum MutationOp {
     DismissSheet {
         /// Whether to animate dismissal.
         animated: bool,
+    },
+    /// Registers bundled custom font bytes so `.font_family(...)` resolves identically across
+    /// iOS (CoreText `CTFontManagerRegisterGraphicsFont`), Android (`Typeface`), and Web (`@font-face`).
+    RegisterFont {
+        /// Font family name referenced by [`SetTextStyle::font_family`](MutationOp::SetTextStyle).
+        family: String,
+        /// Weight variant provided by `bytes`.
+        weight: FontWeight,
+        /// Raw TTF/OTF font file bytes.
+        bytes: Vec<u8>,
+    },
+    /// Sets a solid placeholder fill shown on a [`WidgetKind::Image`] while a remote URL loads
+    /// or after it fails (before any fallback asset resolves).
+    SetImagePlaceholder {
+        /// Target image node.
+        id: NodeId,
+        /// Packed `0xRRGGBBAA` placeholder fill color.
+        color_rgba: u32,
+    },
+    /// Moves native first-responder / input focus to `id`, or clears focus when `None`
+    /// (`becomeFirstResponder`/`resignFirstResponder`, `requestFocus`+`InputMethodManager`, `.focus()`/`.blur()`).
+    SetFocus {
+        /// Node to focus, or `None` to blur the currently focused node.
+        id: Option<NodeId>,
+    },
+    /// Sets the native keyboard return-key action for a [`WidgetKind::TextInput`].
+    SetReturnKeyType {
+        /// Target text input node.
+        id: NodeId,
+        /// Return-key action (`Done`, `Next`, `Search`, `Send`).
+        kind: ReturnKeyType,
+    },
+    /// Sets the pull-to-refresh spinner state on a `ScrollView` or `LazyList`
+    /// (`UIRefreshControl.beginRefreshing/endRefreshing` / swipe-refresh indicator).
+    SetRefreshing {
+        /// Target scroll container node.
+        id: NodeId,
+        /// Whether the refresh spinner is active.
+        refreshing: bool,
+    },
+    /// Presents `id` as a top-level overlay above the active router stack (Toasts, Alerts, Popovers)
+    /// without z-index fighting.
+    PresentOverlay {
+        /// Overlay container node rendered above all base routes.
+        id: NodeId,
+        /// Whether tapping the backdrop dismisses the overlay.
+        dismiss_on_backdrop: bool,
+    },
+    /// Removes the top-level overlay container `id`.
+    DismissOverlay {
+        /// Overlay container node to remove.
+        id: NodeId,
     },
 }

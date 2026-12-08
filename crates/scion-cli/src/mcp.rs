@@ -4,7 +4,8 @@
 use std::io::{BufRead, Write};
 
 use scion_core::{
-    EventKind, EventPayload, Insets, NodeId, Runtime, Viewport, node_id_from_u64, node_id_to_u64,
+    EventKind, EventPayload, Insets, NodeId, Runtime, SwipeDirection, Viewport, node_id_from_u64,
+    node_id_to_u64,
 };
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 use serde_json::{Value, json};
@@ -190,6 +191,11 @@ impl McpServer {
             "advance_clock" => self.tool_advance_clock(args),
             "tap_node" => self.tool_tap_node(args),
             "type_text" => self.tool_type_text(args),
+            "focus_node" => self.tool_focus_node(args),
+            "submit_input" => self.tool_submit_input(args),
+            "long_press_node" => self.tool_long_press_node(args),
+            "swipe_node" => self.tool_swipe_node(args),
+            "trigger_refresh" => self.tool_trigger_refresh(args),
             "run_verify" => {
                 let report = run_verify_hello_lippie();
                 serde_json::to_value(report).map_err(|e| e.to_string())
@@ -445,6 +451,105 @@ impl McpServer {
             "tree": self.tool_inspect_tree()
         }))
     }
+
+    fn dispatch_bound_event(
+        &mut self,
+        id: NodeId,
+        event: EventKind,
+        payload: EventPayload,
+        missing: &str,
+    ) -> Result<bool, String> {
+        let handler_id = self
+            .runtime
+            .get_node(id)
+            .and_then(|n| n.event_handlers.get(&event).copied())
+            .ok_or_else(|| format!("node {} has no {missing} handler bound", node_id_to_u64(id)))?;
+        Ok(self.runtime.dispatch_event(handler_id, payload))
+    }
+
+    fn tool_focus_node(&mut self, args: &Value) -> Result<Value, String> {
+        let id = self.resolve_target_node(args)?;
+        self.runtime.focus(id);
+        // Deliver the native focus-changed edge to any bound handler as well.
+        let dispatched = self
+            .runtime
+            .get_node(id)
+            .and_then(|n| n.event_handlers.get(&EventKind::FocusChanged).copied())
+            .map(|h| self.runtime.dispatch_event(h, EventPayload::Focus(true)))
+            .unwrap_or(false);
+        let mutation_count = self.flush_runtime_and_layout();
+        Ok(json!({
+            "node_id": node_id_to_u64(id),
+            "focused_node": self.runtime.focused_node().map(node_id_to_u64),
+            "handler_dispatched": dispatched,
+            "mutation_count": mutation_count,
+            "tree": self.tool_inspect_tree()
+        }))
+    }
+
+    fn tool_submit_input(&mut self, args: &Value) -> Result<Value, String> {
+        let id = self.resolve_target_node(args)?;
+        let dispatched =
+            self.dispatch_bound_event(id, EventKind::Submit, EventPayload::Empty, "Submit")?;
+        let mutation_count = self.flush_runtime_and_layout();
+        Ok(json!({
+            "node_id": node_id_to_u64(id),
+            "dispatched": dispatched,
+            "mutation_count": mutation_count,
+            "tree": self.tool_inspect_tree()
+        }))
+    }
+
+    fn tool_long_press_node(&mut self, args: &Value) -> Result<Value, String> {
+        let id = self.resolve_target_node(args)?;
+        let dispatched =
+            self.dispatch_bound_event(id, EventKind::LongPress, EventPayload::Empty, "LongPress")?;
+        let mutation_count = self.flush_runtime_and_layout();
+        Ok(json!({
+            "node_id": node_id_to_u64(id),
+            "dispatched": dispatched,
+            "mutation_count": mutation_count,
+            "tree": self.tool_inspect_tree()
+        }))
+    }
+
+    fn tool_swipe_node(&mut self, args: &Value) -> Result<Value, String> {
+        let id = self.resolve_target_node(args)?;
+        let direction = match args.get("direction").and_then(Value::as_str) {
+            Some("left") => SwipeDirection::Left,
+            Some("right") => SwipeDirection::Right,
+            Some("up") => SwipeDirection::Up,
+            Some("down") => SwipeDirection::Down,
+            _ => return Err("swipe_node requires `direction` of left|right|up|down".to_string()),
+        };
+        let dispatched = self.dispatch_bound_event(
+            id,
+            EventKind::Swipe,
+            EventPayload::Swipe(direction),
+            "Swipe",
+        )?;
+        let mutation_count = self.flush_runtime_and_layout();
+        Ok(json!({
+            "node_id": node_id_to_u64(id),
+            "direction": format!("{direction:?}").to_lowercase(),
+            "dispatched": dispatched,
+            "mutation_count": mutation_count,
+            "tree": self.tool_inspect_tree()
+        }))
+    }
+
+    fn tool_trigger_refresh(&mut self, args: &Value) -> Result<Value, String> {
+        let id = self.resolve_target_node(args)?;
+        let dispatched =
+            self.dispatch_bound_event(id, EventKind::Refresh, EventPayload::Empty, "Refresh")?;
+        let mutation_count = self.flush_runtime_and_layout();
+        Ok(json!({
+            "node_id": node_id_to_u64(id),
+            "dispatched": dispatched,
+            "mutation_count": mutation_count,
+            "tree": self.tool_inspect_tree()
+        }))
+    }
 }
 
 fn tool_definitions() -> Value {
@@ -519,6 +624,63 @@ fn tool_definitions() -> Value {
                     "text": { "type": "string" }
                 },
                 "required": ["text"]
+            }
+        },
+        {
+            "name": "focus_node",
+            "description": "Move native input focus to a TextInput node by `node_id` or `tag`, emitting SetFocus and delivering any FocusChanged handler, then flush diffs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node_id": { "type": "integer" },
+                    "tag": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "submit_input",
+            "description": "Dispatch a keyboard Submit / return-key event to a TextInput node by `node_id` or `tag` and flush diffs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node_id": { "type": "integer" },
+                    "tag": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "long_press_node",
+            "description": "Dispatch a LongPress gesture to a node by `node_id` or `tag` and flush diffs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node_id": { "type": "integer" },
+                    "tag": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "swipe_node",
+            "description": "Dispatch a directional Swipe gesture (`direction`: left|right|up|down) to a node by `node_id` or `tag` and flush diffs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node_id": { "type": "integer" },
+                    "tag": { "type": "string" },
+                    "direction": { "type": "string", "enum": ["left", "right", "up", "down"] }
+                },
+                "required": ["direction"]
+            }
+        },
+        {
+            "name": "trigger_refresh",
+            "description": "Trigger pull-to-refresh on a ScrollView / LazyList node by `node_id` or `tag` and flush diffs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node_id": { "type": "integer" },
+                    "tag": { "type": "string" }
+                }
             }
         },
         {

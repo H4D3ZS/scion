@@ -7,9 +7,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, Frame, HandlerId, ImageSource, Insets,
-    MutationOp, NodeId, Runtime, TransitionSpec, Viewport, WidgetKind, node_id_from_i32_pair,
-    node_id_to_i32_pair,
+    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, ImageSource,
+    Insets, MutationOp, NodeId, ReturnKeyType, Runtime, TransitionSpec, Viewport, WidgetKind,
+    node_id_from_i32_pair, node_id_to_i32_pair,
 };
 use scion_layout::{LayoutEngine, TextMeasurer};
 
@@ -51,6 +51,20 @@ pub const OP_POP_ROUTE: i32 = 17;
 pub const OP_PRESENT_SHEET: i32 = 18;
 /// Opcode tag for [`MutationOp::DismissSheet`].
 pub const OP_DISMISS_SHEET: i32 = 19;
+/// Opcode tag for [`MutationOp::RegisterFont`].
+pub const OP_REGISTER_FONT: i32 = 20;
+/// Opcode tag for [`MutationOp::SetImagePlaceholder`].
+pub const OP_SET_IMAGE_PLACEHOLDER: i32 = 21;
+/// Opcode tag for [`MutationOp::SetFocus`].
+pub const OP_SET_FOCUS: i32 = 22;
+/// Opcode tag for [`MutationOp::SetReturnKeyType`].
+pub const OP_SET_RETURN_KEY_TYPE: i32 = 23;
+/// Opcode tag for [`MutationOp::SetRefreshing`].
+pub const OP_SET_REFRESHING: i32 = 24;
+/// Opcode tag for [`MutationOp::PresentOverlay`].
+pub const OP_PRESENT_OVERLAY: i32 = 25;
+/// Opcode tag for [`MutationOp::DismissOverlay`].
+pub const OP_DISMISS_OVERLAY: i32 = 26;
 
 /// Three flat primitive buffers representing an entire frame's [`MutationOp`] delta,
 /// flushed across the Android JNI boundary in a single `applyBatch(int[], float[], String[])` call.
@@ -65,6 +79,9 @@ pub struct PackedBatch {
     pub floats: Vec<f32>,
     /// Deduplicated UTF-8 string table referenced by index in [`Self::opcodes`].
     pub strings: Vec<String>,
+    /// Binary blob table (e.g., `RegisterFont` TTF/OTF bytes) referenced by index in
+    /// [`Self::opcodes`]; flushed to Android as a `byte[][]` alongside the primitive buffers.
+    pub blobs: Vec<Vec<u8>>,
 }
 
 impl PackedBatch {
@@ -98,6 +115,12 @@ pub enum PackError {
     InvalidStringIndex(i32),
     /// Invalid base64 payload in an encoded [`ImageSource::Bytes`].
     InvalidBase64Payload,
+    /// Unknown [`FontWeight`] discriminant encountered.
+    UnknownFontWeight(i32),
+    /// Unknown [`ReturnKeyType`] discriminant encountered.
+    UnknownReturnKeyType(i32),
+    /// Blob table index out of bounds.
+    InvalidBlobIndex(i32),
 }
 
 /// Encodes a [`WidgetKind`] into its compact wire `i32` code.
@@ -142,6 +165,9 @@ pub const fn event_kind_to_code(event: EventKind) -> i32 {
         EventKind::FocusChanged => 2,
         EventKind::Scroll => 3,
         EventKind::Submit => 4,
+        EventKind::LongPress => 5,
+        EventKind::Swipe => 6,
+        EventKind::Refresh => 7,
     }
 }
 
@@ -154,6 +180,9 @@ pub const fn code_to_event_kind(code: i32) -> Result<EventKind, PackError> {
         2 => Ok(EventKind::FocusChanged),
         3 => Ok(EventKind::Scroll),
         4 => Ok(EventKind::Submit),
+        5 => Ok(EventKind::LongPress),
+        6 => Ok(EventKind::Swipe),
+        7 => Ok(EventKind::Refresh),
         other => Err(PackError::UnknownEventKind(other)),
     }
 }
@@ -270,6 +299,71 @@ fn intern_string(
     idx
 }
 
+/// Interns an optional string, returning `-1` for `None` or the string-table index otherwise.
+fn intern_opt_string(
+    text: Option<&str>,
+    batch: &mut PackedBatch,
+    table: &mut HashMap<String, i32>,
+) -> i32 {
+    match text {
+        Some(t) => intern_string(t, batch, table),
+        None => -1,
+    }
+}
+
+/// Appends a binary blob to the batch's blob table and returns its index.
+fn intern_blob(bytes: &[u8], batch: &mut PackedBatch) -> i32 {
+    let idx = batch.blobs.len() as i32;
+    batch.blobs.push(bytes.to_vec());
+    idx
+}
+
+/// Encodes a [`FontWeight`] into its compact wire `i32` code.
+#[inline]
+pub const fn font_weight_to_code(weight: FontWeight) -> i32 {
+    match weight {
+        FontWeight::Regular => 0,
+        FontWeight::Medium => 1,
+        FontWeight::SemiBold => 2,
+        FontWeight::Bold => 3,
+    }
+}
+
+/// Decodes a wire `i32` code back into a [`FontWeight`].
+#[inline]
+pub const fn code_to_font_weight(code: i32) -> Result<FontWeight, PackError> {
+    match code {
+        0 => Ok(FontWeight::Regular),
+        1 => Ok(FontWeight::Medium),
+        2 => Ok(FontWeight::SemiBold),
+        3 => Ok(FontWeight::Bold),
+        other => Err(PackError::UnknownFontWeight(other)),
+    }
+}
+
+/// Encodes a [`ReturnKeyType`] into its compact wire `i32` code.
+#[inline]
+pub const fn return_key_type_to_code(kind: ReturnKeyType) -> i32 {
+    match kind {
+        ReturnKeyType::Done => 0,
+        ReturnKeyType::Next => 1,
+        ReturnKeyType::Search => 2,
+        ReturnKeyType::Send => 3,
+    }
+}
+
+/// Decodes a wire `i32` code back into a [`ReturnKeyType`].
+#[inline]
+pub const fn code_to_return_key_type(code: i32) -> Result<ReturnKeyType, PackError> {
+    match code {
+        0 => Ok(ReturnKeyType::Done),
+        1 => Ok(ReturnKeyType::Next),
+        2 => Ok(ReturnKeyType::Search),
+        3 => Ok(ReturnKeyType::Send),
+        other => Err(PackError::UnknownReturnKeyType(other)),
+    }
+}
+
 fn encode_transition(transition: Option<TransitionSpec>, batch: &mut PackedBatch) {
     match transition {
         None => {
@@ -367,14 +461,17 @@ fn encode_op(
             font_size,
             weight,
             color_rgba,
+            font_family,
         } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
+            let family_idx = intern_opt_string(font_family.as_deref(), batch, string_table);
             batch.opcodes.extend_from_slice(&[
                 OP_SET_TEXT_STYLE,
                 hi,
                 lo,
                 *weight as i32,
                 *color_rgba as i32,
+                family_idx,
             ]);
             batch.floats.push(*font_size);
         }
@@ -537,6 +634,71 @@ fn encode_op(
                 .opcodes
                 .extend_from_slice(&[OP_DISMISS_SHEET, if *animated { 1 } else { 0 }]);
         }
+        MutationOp::RegisterFont {
+            family,
+            weight,
+            bytes,
+        } => {
+            let family_idx = intern_string(family.as_str(), batch, string_table);
+            let blob_idx = intern_blob(bytes, batch);
+            batch.opcodes.extend_from_slice(&[
+                OP_REGISTER_FONT,
+                family_idx,
+                font_weight_to_code(*weight),
+                blob_idx,
+            ]);
+        }
+        MutationOp::SetImagePlaceholder { id, color_rgba } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_SET_IMAGE_PLACEHOLDER, hi, lo, *color_rgba as i32]);
+        }
+        MutationOp::SetFocus { id } => match id {
+            Some(node) => {
+                let (hi, lo) = node_id_to_i32_pair(*node);
+                batch.opcodes.extend_from_slice(&[OP_SET_FOCUS, 1, hi, lo]);
+            }
+            None => {
+                batch.opcodes.extend_from_slice(&[OP_SET_FOCUS, 0, 0, 0]);
+            }
+        },
+        MutationOp::SetReturnKeyType { id, kind } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[
+                OP_SET_RETURN_KEY_TYPE,
+                hi,
+                lo,
+                return_key_type_to_code(*kind),
+            ]);
+        }
+        MutationOp::SetRefreshing { id, refreshing } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[
+                OP_SET_REFRESHING,
+                hi,
+                lo,
+                if *refreshing { 1 } else { 0 },
+            ]);
+        }
+        MutationOp::PresentOverlay {
+            id,
+            dismiss_on_backdrop,
+        } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[
+                OP_PRESENT_OVERLAY,
+                hi,
+                lo,
+                if *dismiss_on_backdrop { 1 } else { 0 },
+            ]);
+        }
+        MutationOp::DismissOverlay { id } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_DISMISS_OVERLAY, hi, lo]);
+        }
     }
 }
 
@@ -643,12 +805,19 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let weight = next_i32(&mut oi)? as u16;
                 let color_rgba = next_i32(&mut oi)? as u32;
+                let family_idx = next_i32(&mut oi)?;
+                let font_family = if family_idx < 0 {
+                    None
+                } else {
+                    Some(read_string(family_idx)?)
+                };
                 let font_size = next_f32(&mut fi)?;
                 ops.push(MutationOp::SetTextStyle {
                     id,
                     font_size,
                     weight,
                     color_rgba,
+                    font_family,
                 });
             }
             OP_SET_BACKGROUND => {
@@ -775,6 +944,59 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_DISMISS_SHEET => {
                 let animated = next_i32(&mut oi)? != 0;
                 ops.push(MutationOp::DismissSheet { animated });
+            }
+            OP_REGISTER_FONT => {
+                let family = read_string(next_i32(&mut oi)?)?;
+                let weight = code_to_font_weight(next_i32(&mut oi)?)?;
+                let blob_idx = next_i32(&mut oi)?;
+                let bytes = usize::try_from(blob_idx)
+                    .ok()
+                    .and_then(|i| batch.blobs.get(i))
+                    .cloned()
+                    .ok_or(PackError::InvalidBlobIndex(blob_idx))?;
+                ops.push(MutationOp::RegisterFont {
+                    family,
+                    weight,
+                    bytes,
+                });
+            }
+            OP_SET_IMAGE_PLACEHOLDER => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let color_rgba = next_i32(&mut oi)? as u32;
+                ops.push(MutationOp::SetImagePlaceholder { id, color_rgba });
+            }
+            OP_SET_FOCUS => {
+                let present = next_i32(&mut oi)? != 0;
+                let hi = next_i32(&mut oi)?;
+                let lo = next_i32(&mut oi)?;
+                let id = if present {
+                    Some(node_id_from_i32_pair(hi, lo))
+                } else {
+                    None
+                };
+                ops.push(MutationOp::SetFocus { id });
+            }
+            OP_SET_RETURN_KEY_TYPE => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let kind = code_to_return_key_type(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::SetReturnKeyType { id, kind });
+            }
+            OP_SET_REFRESHING => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let refreshing = next_i32(&mut oi)? != 0;
+                ops.push(MutationOp::SetRefreshing { id, refreshing });
+            }
+            OP_PRESENT_OVERLAY => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let dismiss_on_backdrop = next_i32(&mut oi)? != 0;
+                ops.push(MutationOp::PresentOverlay {
+                    id,
+                    dismiss_on_backdrop,
+                });
+            }
+            OP_DISMISS_OVERLAY => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                ops.push(MutationOp::DismissOverlay { id });
             }
             other => return Err(PackError::UnknownOpcode(other)),
         }

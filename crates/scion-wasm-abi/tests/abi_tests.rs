@@ -51,6 +51,10 @@ fn roundtrip_event_payloads_guest_events_and_host_effects() {
         EventPayload::Focus(true),
         EventPayload::Focus(false),
         EventPayload::Scroll { x: 12.5, y: 420.0 },
+        EventPayload::Swipe(scion_core::SwipeDirection::Left),
+        EventPayload::Swipe(scion_core::SwipeDirection::Right),
+        EventPayload::Swipe(scion_core::SwipeDirection::Up),
+        EventPayload::Swipe(scion_core::SwipeDirection::Down),
     ] {
         let raw = encode_event_payload(&payload);
         assert_eq!(decode_event_payload(&raw).unwrap(), payload);
@@ -134,6 +138,14 @@ fn roundtrip_every_mutation_op_variant_losslessly() {
             font_size: 17.5,
             weight: 600,
             color_rgba: 0xFFFF_FFFF,
+            font_family: Some("Inter".to_string()),
+        },
+        MutationOp::SetTextStyle {
+            id: btn_id,
+            font_size: 14.0,
+            weight: 400,
+            color_rgba: 0x1111_11FF,
+            font_family: None,
         },
         MutationOp::SetBackground {
             id: btn_id,
@@ -196,6 +208,45 @@ fn roundtrip_every_mutation_op_variant_losslessly() {
         },
         MutationOp::DismissSheet { animated: true },
         MutationOp::PopRoute { animated: true },
+        MutationOp::RegisterFont {
+            family: "Inter".to_string(),
+            weight: scion_core::FontWeight::SemiBold,
+            bytes: vec![0x00, 0x01, 0x00, 0x00, 0x4F, 0x54, 0x54, 0x4F],
+        },
+        MutationOp::SetImagePlaceholder {
+            id: img_id,
+            color_rgba: 0xE5E7_EBFF,
+        },
+        MutationOp::SetFocus { id: Some(btn_id) },
+        MutationOp::SetFocus { id: None },
+        MutationOp::SetReturnKeyType {
+            id: btn_id,
+            kind: scion_core::ReturnKeyType::Search,
+        },
+        MutationOp::SetRefreshing {
+            id: screen_id,
+            refreshing: true,
+        },
+        MutationOp::PresentOverlay {
+            id: screen_id,
+            dismiss_on_backdrop: true,
+        },
+        MutationOp::BindEvent {
+            id: btn_id,
+            event: EventKind::LongPress,
+            handler_id: 7,
+        },
+        MutationOp::BindEvent {
+            id: btn_id,
+            event: EventKind::Swipe,
+            handler_id: 8,
+        },
+        MutationOp::BindEvent {
+            id: screen_id,
+            event: EventKind::Refresh,
+            handler_id: 9,
+        },
+        MutationOp::DismissOverlay { id: screen_id },
         MutationOp::DestroyView { id: img_id },
     ];
 
