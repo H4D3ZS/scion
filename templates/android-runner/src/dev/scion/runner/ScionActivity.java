@@ -77,7 +77,14 @@ public class ScionActivity extends Activity {
             DisplayMetrics dm = getResources().getDisplayMetrics();
             mounter.updateMetrics(dm.density, newConfig.fontScale);
         }
-        notifyViewportOrInit();
+        if (rootView != null) {
+            WindowInsets rootInsets = rootView.getRootWindowInsets();
+            if (rootInsets != null) {
+                updateInsetsFromWindow(rootInsets);
+            }
+            notifyViewportOrInit();
+            rootView.requestApplyInsets();
+        }
     }
 
     private static boolean isDarkMode(Configuration cfg) {

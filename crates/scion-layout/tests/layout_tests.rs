@@ -445,3 +445,169 @@ fn zstack_overlap_and_deterministic_hit_testing() {
     assert_eq!(engine.hit_test(&rt, 350.0, 10.0), None);
     assert_ne!(engine.hit_test(&rt, 10.0, 10.0), Some(hidden_id));
 }
+
+#[test]
+fn adaptive_stack_flips_across_320_375_834_and_readable_container_centers() {
+    let base = Viewport {
+        width: 320.0,
+        height: 568.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+
+    let mut rt = Runtime::with_viewport(base);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut container_id = NodeId::default();
+    let mut btn_a = NodeId::default();
+    let mut btn_b = NodeId::default();
+    let mut aspect_box = NodeId::default();
+
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            container_id = cx
+                .readable_container(600.0, |cx| {
+                    cx.adaptive_stack(360.0, |cx| {
+                        btn_a = cx
+                            .button("Primary Action")
+                            .min_height(48.0)
+                            .flex_grow(1.0)
+                            .id();
+                        btn_b = cx.button("Cancel").min_height(48.0).min_width(96.0).id();
+                    })
+                    .gap(12.0)
+                    .width_pct(100.0);
+
+                    aspect_box = cx.view(|_| {}).width(200.0).aspect_ratio(16.0 / 9.0).id();
+                })
+                .padding_all(16.0)
+                .gap(12.0)
+                .id();
+        });
+    });
+
+    // 320pt (< 360pt): adaptive_stack stacks vertically.
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let a_320 = engine.frame(btn_a).unwrap();
+    let b_320 = engine.frame(btn_b).unwrap();
+    assert_eq!(a_320.x, b_320.x);
+    assert!(b_320.y >= a_320.y + a_320.height + 11.5);
+    let box_f = engine.frame(aspect_box).unwrap();
+    assert_eq!(box_f.width, 200.0);
+    assert!((box_f.height - 112.5).abs() <= 0.5);
+
+    // 375pt (>= 360pt): adaptive_stack switches to horizontal row.
+    rt.set_viewport(Viewport {
+        width: 375.0,
+        height: 812.0,
+        ..base
+    });
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let a_375 = engine.frame(btn_a).unwrap();
+    let b_375 = engine.frame(btn_b).unwrap();
+    assert_eq!(a_375.y, b_375.y);
+    assert!(b_375.x >= a_375.x + a_375.width + 11.5);
+
+    // 834pt tablet: readable_container caps width at 600pt and centers at x = (834 - 600)/2 = 117pt.
+    rt.set_viewport(Viewport {
+        width: 834.0,
+        height: 1194.0,
+        ..base
+    });
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let c_834 = engine.frame(container_id).unwrap();
+    assert_eq!(c_834.width, 600.0);
+    assert_eq!(c_834.x, 117.0);
+    let a_834 = engine.frame(btn_a).unwrap();
+    let b_834 = engine.frame(btn_b).unwrap();
+    assert_eq!(a_834.y, b_834.y);
+    assert!(b_834.x > a_834.x);
+}
+
+#[test]
+fn landscape_side_notch_insets_and_hstack_min_width_zero_prevent_overflow() {
+    // 1. Landscape 852x393 with 59pt Dynamic Island / cutout insets on both left & right.
+    let landscape = Viewport {
+        width: 852.0,
+        height: 393.0,
+        scale_factor: 3.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets {
+            top: 0.0,
+            bottom: 21.0,
+            left: 59.0,
+            right: 59.0,
+        },
+        keyboard_height: 0.0,
+    };
+    let mut rt = Runtime::with_viewport(landscape);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut content_id = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            content_id = cx.view(|_| {}).width_pct(100.0).height(100.0).id();
+        });
+    });
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let cf = engine.frame(content_id).unwrap();
+    assert_eq!(cf.x, 59.0);
+    assert_eq!(cf.width, 734.0); // 852 - 59 - 59
+    assert!(cf.x + cf.width <= 852.0 - 59.0 + 0.01);
+
+    // 2. Narrow 320pt HStack with long Text + sibling Button: min_width=0 prevents overflow!
+    let narrow = Viewport {
+        width: 320.0,
+        height: 568.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+    let mut rt_narrow = Runtime::with_viewport(narrow);
+    let mut engine_narrow = LayoutEngine::new();
+    let mut text_id = NodeId::default();
+    let mut button_id = NodeId::default();
+    rt_narrow.build(|cx| {
+        cx.screen(|cx| {
+            cx.hstack(|cx| {
+                text_id = cx
+                    .text("This very long notification banner title must wrap instead of pushing the action button off-screen")
+                    .font_size(16.0)
+                    .flex_grow(1.0)
+                    .id();
+                button_id = cx
+                    .button("Open")
+                    .min_width(72.0)
+                    .min_height(44.0)
+                    .flex_shrink(0.0)
+                    .id();
+            })
+            .gap(12.0)
+            .width_pct(100.0);
+        })
+        .padding_all(16.0);
+    });
+    let _ = engine_narrow.compute(&mut rt_narrow, &mut measurer);
+    let tf = engine_narrow.frame(text_id).unwrap();
+    let bf = engine_narrow.frame(button_id).unwrap();
+    assert!(
+        bf.x + bf.width <= 320.0 - 16.0 + 0.5,
+        "button overflowed narrow 320pt HStack: {bf:?}"
+    );
+    assert!(
+        tf.x + tf.width <= bf.x + 0.5,
+        "text overlapped sibling button: text={tf:?} button={bf:?}"
+    );
+    assert!(
+        tf.height > 20.0,
+        "text should wrap onto multiple lines inside constrained HStack: {tf:?}"
+    );
+}

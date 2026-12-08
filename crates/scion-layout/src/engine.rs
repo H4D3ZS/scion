@@ -124,7 +124,7 @@ impl LayoutEngine {
                 node,
                 &viewport,
                 parent_node.map(|p| p.kind),
-                parent_node.map(|p| p.layout.container),
+                parent_node.map(|p| p.resolved_layout(&viewport).container),
             );
 
             if let Some(&taffy_id) = self.scion_to_taffy.get(&scion_id) {
@@ -222,7 +222,7 @@ impl LayoutEngine {
                 let measured = match node.kind {
                     WidgetKind::Text | WidgetKind::Button => {
                         let text = node.text.as_deref().unwrap_or("");
-                        let scaled_font = node.text_style.font_size * viewport.font_scale;
+                        let scaled_font = node.resolved_font_size(&viewport) * viewport.font_scale;
                         measurer.measure(text, scaled_font, node.text_style.weight, max_width)
                     }
                     WidgetKind::TextInput => {
@@ -232,7 +232,7 @@ impl LayoutEngine {
                             .filter(|s| !s.is_empty())
                             .or(node.placeholder.as_deref())
                             .unwrap_or(" ");
-                        let scaled_font = node.text_style.font_size * viewport.font_scale;
+                        let scaled_font = node.resolved_font_size(&viewport) * viewport.font_scale;
                         measurer.measure(sample, scaled_font, node.text_style.weight, max_width)
                     }
                     _ => (0.0, 0.0),
@@ -287,7 +287,7 @@ impl LayoutEngine {
         y: f32,
     ) -> Option<NodeId> {
         let node = runtime.get_node(id)?;
-        if node.visibility.hidden {
+        if node.resolved_visibility(&runtime.viewport()).hidden {
             return None;
         }
 

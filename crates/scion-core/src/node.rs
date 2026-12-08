@@ -1,10 +1,11 @@
-//! Flat arena node definitions, visual styles, layout descriptors, and reactive node patches.
+//! Flat arena node definitions, visual styles, layout descriptors, responsive rules,
+//! and reactive node patches.
 
 use std::collections::BTreeMap;
 
 use crate::id::{HandlerId, NodeId};
 use crate::mutation::{EventKind, WidgetKind};
-use crate::viewport::Insets;
+use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, Viewport};
 
 /// Concrete layout container strategy mapped 1:1 to `taffy::Style` in `scion-layout`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -24,6 +25,12 @@ pub enum ContainerKind {
         /// Minimum track width in logical points before reflowing column count.
         min_item_width: f32,
     },
+    /// Automatically switches between `VStack` (`usable_width < breakpoint_width`) and
+    /// `HStack` (`usable_width >= breakpoint_width`) on every viewport resize or rotation.
+    AdaptiveStack {
+        /// Usable width threshold in logical points where the stack switches to horizontal.
+        breakpoint_width: f32,
+    },
 }
 
 /// Dimension value for width/height/min/max constraints.
@@ -37,6 +44,13 @@ pub enum Dimension {
     Px(f32),
     /// Percentage of the parent's available dimension (`0.0..=100.0`).
     Percent(f32),
+}
+
+impl From<f32> for Dimension {
+    #[inline]
+    fn from(px: f32) -> Self {
+        Self::Px(px)
+    }
 }
 
 /// Cross-axis alignment inside flex/grid containers.
@@ -95,6 +109,291 @@ pub enum ScrollAxis {
     Horizontal,
     /// Bidirectional scrolling.
     Both,
+}
+
+/// Predicate keying a [`ResponsiveRule`] override against the live [`Viewport`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ResponsiveCondition {
+    /// Matches when `viewport.size_class() == class`.
+    SizeClass(SizeClass),
+    /// Matches when `viewport.size_tier() == tier`.
+    SizeTier(SizeTier),
+    /// Matches when `viewport.orientation() == orientation`.
+    Orientation(Orientation),
+}
+
+impl ResponsiveCondition {
+    /// Evaluates whether this condition is active for `viewport`.
+    #[inline]
+    pub fn matches(&self, viewport: &Viewport) -> bool {
+        match *self {
+            Self::SizeClass(class) => viewport.size_class() == class,
+            Self::SizeTier(tier) => viewport.size_tier() == tier,
+            Self::Orientation(orientation) => viewport.orientation() == orientation,
+        }
+    }
+}
+
+/// Optional layout, typography, and visibility overrides applied when a [`ResponsiveRule`] matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ResponsiveStyle {
+    /// Override container arrangement strategy.
+    pub container: Option<ContainerKind>,
+    /// Override inner padding.
+    pub padding: Option<Insets>,
+    /// Override gap between children.
+    pub gap: Option<f32>,
+    /// Override width dimension.
+    pub width: Option<Dimension>,
+    /// Override height dimension.
+    pub height: Option<Dimension>,
+    /// Override percentage width (`0.0..=100.0`).
+    pub width_pct: Option<f32>,
+    /// Override percentage height (`0.0..=100.0`).
+    pub height_pct: Option<f32>,
+    /// Override minimum width.
+    pub min_width: Option<Dimension>,
+    /// Override maximum width.
+    pub max_width: Option<Dimension>,
+    /// Override minimum height.
+    pub min_height: Option<Dimension>,
+    /// Override maximum height.
+    pub max_height: Option<Dimension>,
+    /// Override aspect ratio (`width / height`).
+    pub aspect_ratio: Option<f32>,
+    /// Override flex grow factor.
+    pub flex_grow: Option<f32>,
+    /// Override flex shrink factor.
+    pub flex_shrink: Option<f32>,
+    /// Override flex line wrapping.
+    pub flex_wrap: Option<bool>,
+    /// Override cross-axis alignment.
+    pub align_items: Option<Align>,
+    /// Override per-child cross-axis alignment.
+    pub align_self: Option<Align>,
+    /// Override main-axis justification.
+    pub justify_content: Option<Justify>,
+    /// Override base font size in logical points.
+    pub font_size: Option<f32>,
+    /// Override fluid font size.
+    pub fluid_font_size: Option<FluidValue>,
+    /// Override fluid padding.
+    pub fluid_padding: Option<FluidValue>,
+    /// Override fluid gap.
+    pub fluid_gap: Option<FluidValue>,
+    /// Override hidden visibility flag.
+    pub hidden: Option<bool>,
+}
+
+impl ResponsiveStyle {
+    /// Creates an empty [`ResponsiveStyle`] with no overrides.
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            container: None,
+            padding: None,
+            gap: None,
+            width: None,
+            height: None,
+            width_pct: None,
+            height_pct: None,
+            min_width: None,
+            max_width: None,
+            min_height: None,
+            max_height: None,
+            aspect_ratio: None,
+            flex_grow: None,
+            flex_shrink: None,
+            flex_wrap: None,
+            align_items: None,
+            align_self: None,
+            justify_content: None,
+            font_size: None,
+            fluid_font_size: None,
+            fluid_padding: None,
+            fluid_gap: None,
+            hidden: None,
+        }
+    }
+
+    /// Overrides container kind (e.g., `ContainerKind::HStack` on landscape).
+    #[inline]
+    pub fn container(mut self, container: ContainerKind) -> Self {
+        self.container = Some(container);
+        self
+    }
+
+    /// Overrides inner padding insets.
+    #[inline]
+    pub fn padding(mut self, padding: Insets) -> Self {
+        self.padding = Some(padding);
+        self
+    }
+
+    /// Overrides uniform inner padding on all four edges.
+    #[inline]
+    pub fn padding_all(self, value: f32) -> Self {
+        self.padding(Insets::all(value))
+    }
+
+    /// Overrides child gap spacing.
+    #[inline]
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
+    /// Overrides explicit width.
+    #[inline]
+    pub fn width(mut self, width: impl Into<Dimension>) -> Self {
+        self.width = Some(width.into());
+        self
+    }
+
+    /// Overrides explicit height.
+    #[inline]
+    pub fn height(mut self, height: impl Into<Dimension>) -> Self {
+        self.height = Some(height.into());
+        self
+    }
+
+    /// Overrides width as a percentage of parent width (`0.0..=100.0`).
+    #[inline]
+    pub fn width_pct(mut self, pct: f32) -> Self {
+        self.width_pct = Some(pct);
+        self
+    }
+
+    /// Overrides height as a percentage of parent height (`0.0..=100.0`).
+    #[inline]
+    pub fn height_pct(mut self, pct: f32) -> Self {
+        self.height_pct = Some(pct);
+        self
+    }
+
+    /// Overrides minimum width.
+    #[inline]
+    pub fn min_width(mut self, min_width: impl Into<Dimension>) -> Self {
+        self.min_width = Some(min_width.into());
+        self
+    }
+
+    /// Overrides maximum width.
+    #[inline]
+    pub fn max_width(mut self, max_width: impl Into<Dimension>) -> Self {
+        self.max_width = Some(max_width.into());
+        self
+    }
+
+    /// Overrides minimum height.
+    #[inline]
+    pub fn min_height(mut self, min_height: impl Into<Dimension>) -> Self {
+        self.min_height = Some(min_height.into());
+        self
+    }
+
+    /// Overrides maximum height.
+    #[inline]
+    pub fn max_height(mut self, max_height: impl Into<Dimension>) -> Self {
+        self.max_height = Some(max_height.into());
+        self
+    }
+
+    /// Overrides aspect ratio (`width / height`).
+    #[inline]
+    pub fn aspect_ratio(mut self, ratio: f32) -> Self {
+        self.aspect_ratio = Some(ratio);
+        self
+    }
+
+    /// Overrides flex grow factor.
+    #[inline]
+    pub fn flex_grow(mut self, grow: f32) -> Self {
+        self.flex_grow = Some(grow);
+        self
+    }
+
+    /// Overrides flex shrink factor.
+    #[inline]
+    pub fn flex_shrink(mut self, shrink: f32) -> Self {
+        self.flex_shrink = Some(shrink);
+        self
+    }
+
+    /// Overrides flex line wrapping.
+    #[inline]
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.flex_wrap = Some(wrap);
+        self
+    }
+
+    /// Overrides cross-axis alignment.
+    #[inline]
+    pub fn align_items(mut self, align: Align) -> Self {
+        self.align_items = Some(align);
+        self
+    }
+
+    /// Overrides self cross-axis alignment.
+    #[inline]
+    pub fn align_self(mut self, align: Align) -> Self {
+        self.align_self = Some(align);
+        self
+    }
+
+    /// Overrides main-axis justification.
+    #[inline]
+    pub fn justify_content(mut self, justify: Justify) -> Self {
+        self.justify_content = Some(justify);
+        self
+    }
+
+    /// Overrides base font size in logical points.
+    #[inline]
+    pub fn font_size(mut self, font_size: f32) -> Self {
+        self.font_size = Some(font_size);
+        self
+    }
+
+    /// Overrides fluid font size.
+    #[inline]
+    pub fn fluid_font(mut self, min: f32, vw_percent: f32, max: f32) -> Self {
+        self.fluid_font_size = Some(FluidValue::new(min, vw_percent, max));
+        self
+    }
+
+    /// Overrides fluid uniform padding.
+    #[inline]
+    pub fn fluid_padding(mut self, min: f32, vw_percent: f32, max: f32) -> Self {
+        self.fluid_padding = Some(FluidValue::new(min, vw_percent, max));
+        self
+    }
+
+    /// Overrides fluid child gap.
+    #[inline]
+    pub fn fluid_gap(mut self, min: f32, vw_percent: f32, max: f32) -> Self {
+        self.fluid_gap = Some(FluidValue::new(min, vw_percent, max));
+        self
+    }
+
+    /// Overrides hidden visibility state.
+    #[inline]
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = Some(hidden);
+        self
+    }
+}
+
+/// Conditional responsive override evaluated automatically whenever [`Viewport`] changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ResponsiveRule {
+    /// Condition under which `style` applies.
+    pub condition: ResponsiveCondition,
+    /// Style overrides merged on top of the node's base style.
+    pub style: ResponsiveStyle,
 }
 
 /// Computed logical-point rectangle snapped to physical pixels by `scion-layout`.
@@ -191,7 +490,7 @@ impl Default for VisibilityStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LayoutStyle {
-    /// Container arrangement strategy (`Box`, `VStack`, `HStack`, `ZStack`, `AutoGrid`).
+    /// Container arrangement strategy (`Box`, `VStack`, `HStack`, `ZStack`, `AutoGrid`, `AdaptiveStack`).
     pub container: ContainerKind,
     /// Inner padding in logical points.
     pub padding: Insets,
@@ -201,6 +500,10 @@ pub struct LayoutStyle {
     pub width: Dimension,
     /// Explicit or automatic height.
     pub height: Dimension,
+    /// Optional responsive width percentage (`0.0..=100.0`), taking precedence over `width` when set.
+    pub width_pct: Option<f32>,
+    /// Optional responsive height percentage (`0.0..=100.0`), taking precedence over `height` when set.
+    pub height_pct: Option<f32>,
     /// Minimum width constraint.
     pub min_width: Dimension,
     /// Minimum height constraint.
@@ -209,6 +512,14 @@ pub struct LayoutStyle {
     pub max_width: Dimension,
     /// Maximum height constraint.
     pub max_height: Dimension,
+    /// Optional fixed aspect ratio (`width / height`).
+    pub aspect_ratio: Option<f32>,
+    /// Optional fluid font size resolved smoothly against `Viewport::width`.
+    pub fluid_font_size: Option<FluidValue>,
+    /// Optional fluid uniform padding resolved smoothly against `Viewport::width`.
+    pub fluid_padding: Option<FluidValue>,
+    /// Optional fluid child gap resolved smoothly against `Viewport::width`.
+    pub fluid_gap: Option<FluidValue>,
     /// Flex grow factor.
     pub flex_grow: f32,
     /// Flex shrink factor (default `1.0`).
@@ -237,10 +548,16 @@ impl Default for LayoutStyle {
             gap: 0.0,
             width: Dimension::Auto,
             height: Dimension::Auto,
+            width_pct: None,
+            height_pct: None,
             min_width: Dimension::Auto,
             min_height: Dimension::Auto,
             max_width: Dimension::Auto,
             max_height: Dimension::Auto,
+            aspect_ratio: None,
+            fluid_font_size: None,
+            fluid_padding: None,
+            fluid_gap: None,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_wrap: false,
@@ -282,6 +599,8 @@ pub struct UiNode {
     pub visibility: VisibilityStyle,
     /// Layout constraints consumed by `scion-layout`.
     pub layout: LayoutStyle,
+    /// Responsive overrides keyed by [`SizeClass`], [`SizeTier`], or [`Orientation`].
+    pub responsive_rules: Vec<ResponsiveRule>,
     /// Latest DPI-snapped frame computed by `scion-layout`.
     pub frame: Option<Frame>,
     /// Latest scrollable content size computed by `scion-layout`.
@@ -313,6 +632,7 @@ impl UiNode {
             background: BackgroundStyle::default(),
             visibility: VisibilityStyle::default(),
             layout,
+            responsive_rules: Vec::new(),
             frame: None,
             content_size: None,
             lazy_item_count: None,
@@ -327,6 +647,157 @@ impl UiNode {
             self.kind,
             WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput
         )
+    }
+
+    /// Returns `true` if this node depends dynamically on [`Viewport`] changes
+    /// (fluid values, `AdaptiveStack`, or `responsive_rules`).
+    #[inline]
+    pub fn is_viewport_responsive(&self) -> bool {
+        !self.responsive_rules.is_empty()
+            || self.layout.fluid_font_size.is_some()
+            || self.layout.fluid_padding.is_some()
+            || self.layout.fluid_gap.is_some()
+            || matches!(self.layout.container, ContainerKind::AdaptiveStack { .. })
+    }
+
+    /// Resolves this node's effective [`LayoutStyle`] for `viewport`, applying matching
+    /// [`ResponsiveRule`]s in registration order and resolving `FluidValue` padding/gap
+    /// and `width_pct`/`height_pct`.
+    pub fn resolved_layout(&self, viewport: &Viewport) -> LayoutStyle {
+        let mut resolved = self.layout;
+        for rule in &self.responsive_rules {
+            if rule.condition.matches(viewport) {
+                apply_responsive_layout(&mut resolved, &rule.style);
+            }
+        }
+        if let Some(pct) = resolved.width_pct {
+            resolved.width = Dimension::Percent(pct);
+        }
+        if let Some(pct) = resolved.height_pct {
+            resolved.height = Dimension::Percent(pct);
+        }
+        if let Some(fluid_pad) = resolved.fluid_padding {
+            resolved.padding = Insets::all(fluid_pad.resolve(viewport));
+        }
+        if let Some(fluid_gap) = resolved.fluid_gap {
+            resolved.gap = fluid_gap.resolve(viewport);
+        }
+        resolved
+    }
+
+    /// Resolves this node's effective base font size (before multiplying by `viewport.font_scale`),
+    /// honoring matching [`ResponsiveRule`]s and `fluid_font_size`.
+    pub fn resolved_font_size(&self, viewport: &Viewport) -> f32 {
+        let mut font_size = self.text_style.font_size;
+        let mut fluid = self.layout.fluid_font_size;
+        for rule in &self.responsive_rules {
+            if rule.condition.matches(viewport) {
+                if let Some(f) = rule.style.font_size {
+                    font_size = f;
+                    fluid = None;
+                }
+                if let Some(fl) = rule.style.fluid_font_size {
+                    fluid = Some(fl);
+                }
+            }
+        }
+        if let Some(fl) = fluid {
+            fl.resolve(viewport)
+        } else {
+            font_size
+        }
+    }
+
+    /// Resolves this node's effective [`TextStyle`] for `viewport`.
+    #[inline]
+    pub fn resolved_text_style(&self, viewport: &Viewport) -> TextStyle {
+        TextStyle {
+            font_size: self.resolved_font_size(viewport),
+            ..self.text_style
+        }
+    }
+
+    /// Resolves this node's effective [`VisibilityStyle`] for `viewport`.
+    pub fn resolved_visibility(&self, viewport: &Viewport) -> VisibilityStyle {
+        let mut vis = self.visibility;
+        for rule in &self.responsive_rules {
+            if rule.condition.matches(viewport) {
+                if let Some(hidden) = rule.style.hidden {
+                    vis.hidden = hidden;
+                }
+            }
+        }
+        vis
+    }
+}
+
+fn apply_responsive_layout(target: &mut LayoutStyle, style: &ResponsiveStyle) {
+    if let Some(container) = style.container {
+        target.container = container;
+    }
+    if let Some(padding) = style.padding {
+        target.padding = padding;
+        target.fluid_padding = None;
+    }
+    if let Some(gap) = style.gap {
+        target.gap = gap;
+        target.fluid_gap = None;
+    }
+    if let Some(width) = style.width {
+        target.width = width;
+        target.width_pct = None;
+    }
+    if let Some(height) = style.height {
+        target.height = height;
+        target.height_pct = None;
+    }
+    if let Some(width_pct) = style.width_pct {
+        target.width_pct = Some(width_pct);
+    }
+    if let Some(height_pct) = style.height_pct {
+        target.height_pct = Some(height_pct);
+    }
+    if let Some(min_width) = style.min_width {
+        target.min_width = min_width;
+    }
+    if let Some(max_width) = style.max_width {
+        target.max_width = max_width;
+    }
+    if let Some(min_height) = style.min_height {
+        target.min_height = min_height;
+    }
+    if let Some(max_height) = style.max_height {
+        target.max_height = max_height;
+    }
+    if let Some(aspect_ratio) = style.aspect_ratio {
+        target.aspect_ratio = Some(aspect_ratio);
+    }
+    if let Some(flex_grow) = style.flex_grow {
+        target.flex_grow = flex_grow;
+    }
+    if let Some(flex_shrink) = style.flex_shrink {
+        target.flex_shrink = flex_shrink;
+    }
+    if let Some(flex_wrap) = style.flex_wrap {
+        target.flex_wrap = flex_wrap;
+    }
+    if let Some(align_items) = style.align_items {
+        target.align_items = align_items;
+    }
+    if let Some(align_self) = style.align_self {
+        target.align_self = Some(align_self);
+    }
+    if let Some(justify_content) = style.justify_content {
+        target.justify_content = justify_content;
+    }
+    if let Some(fluid_font_size) = style.fluid_font_size {
+        target.fluid_font_size = Some(fluid_font_size);
+    }
+    if let Some(fluid_padding) = style.fluid_padding {
+        target.fluid_padding = Some(fluid_padding);
+    }
+    if let Some(fluid_gap) = style.fluid_gap {
+        target.fluid_gap = Some(fluid_gap);
     }
 }
 
@@ -382,6 +853,96 @@ impl<'a> NodePatch<'a> {
     pub fn set_font_size(&mut self, font_size: f32) {
         if (self.node.text_style.font_size - font_size).abs() > f32::EPSILON {
             self.node.text_style.font_size = font_size;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets fluid font size resolved smoothly against viewport width.
+    pub fn set_fluid_font_size(&mut self, fluid: Option<FluidValue>) {
+        if self.node.layout.fluid_font_size != fluid {
+            self.node.layout.fluid_font_size = fluid;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets fluid uniform padding resolved smoothly against viewport width.
+    pub fn set_fluid_padding(&mut self, fluid: Option<FluidValue>) {
+        if self.node.layout.fluid_padding != fluid {
+            self.node.layout.fluid_padding = fluid;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets fluid gap resolved smoothly against viewport width.
+    pub fn set_fluid_gap(&mut self, fluid: Option<FluidValue>) {
+        if self.node.layout.fluid_gap != fluid {
+            self.node.layout.fluid_gap = fluid;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets percentage width (`0.0..=100.0`).
+    pub fn set_width_pct(&mut self, width_pct: Option<f32>) {
+        if self.node.layout.width_pct != width_pct {
+            self.node.layout.width_pct = width_pct;
+            if let Some(p) = width_pct {
+                self.node.layout.width = Dimension::Percent(p);
+            }
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets percentage height (`0.0..=100.0`).
+    pub fn set_height_pct(&mut self, height_pct: Option<f32>) {
+        if self.node.layout.height_pct != height_pct {
+            self.node.layout.height_pct = height_pct;
+            if let Some(p) = height_pct {
+                self.node.layout.height = Dimension::Percent(p);
+            }
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets minimum width constraint.
+    pub fn set_min_width(&mut self, min_width: impl Into<Dimension>) {
+        let next = min_width.into();
+        if self.node.layout.min_width != next {
+            self.node.layout.min_width = next;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets maximum width constraint.
+    pub fn set_max_width(&mut self, max_width: impl Into<Dimension>) {
+        let next = max_width.into();
+        if self.node.layout.max_width != next {
+            self.node.layout.max_width = next;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets minimum height constraint.
+    pub fn set_min_height(&mut self, min_height: impl Into<Dimension>) {
+        let next = min_height.into();
+        if self.node.layout.min_height != next {
+            self.node.layout.min_height = next;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets maximum height constraint.
+    pub fn set_max_height(&mut self, max_height: impl Into<Dimension>) {
+        let next = max_height.into();
+        if self.node.layout.max_height != next {
+            self.node.layout.max_height = next;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets aspect ratio (`width / height`).
+    pub fn set_aspect_ratio(&mut self, ratio: Option<f32>) {
+        if self.node.layout.aspect_ratio != ratio {
+            self.node.layout.aspect_ratio = ratio;
             self.layout_changed = true;
         }
     }

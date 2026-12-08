@@ -692,7 +692,7 @@ pub fn generate_android_release_manifest(spec: &AndroidReleaseSpec) -> String {
         <activity
             android:name="dev.scion.runner.ScionActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|fontScale|keyboard|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|fontScale|density|keyboard|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
             <meta-data
                 android:name="scion.native_lib"

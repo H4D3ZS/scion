@@ -1,4 +1,5 @@
-//! Responsive viewport state, safe-area insets, and size-class classification.
+//! Responsive viewport state, orientation, size tiers, fluid scaling values,
+//! theme style selection, and safe-area insets.
 
 /// Safe-area or padding insets in logical points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -8,9 +9,9 @@ pub struct Insets {
     pub top: f32,
     /// Bottom inset in logical points (e.g., home indicator / navigation bar).
     pub bottom: f32,
-    /// Left inset in logical points.
+    /// Left inset in logical points (e.g., landscape Dynamic Island / camera cutout).
     pub left: f32,
-    /// Right inset in logical points.
+    /// Right inset in logical points (e.g., landscape notch / gesture area).
     pub right: f32,
 }
 
@@ -46,6 +47,16 @@ impl Insets {
     }
 }
 
+/// Device screen orientation derived from logical viewport dimensions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Orientation {
+    /// Portrait orientation (`height >= width`).
+    Portrait,
+    /// Landscape orientation (`width > height`).
+    Landscape,
+}
+
 /// Responsive width classification used to adapt layouts across phones, foldables, and tablets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -72,6 +83,83 @@ impl SizeClass {
     }
 }
 
+/// Fine-grained responsive width tier distinguishing ultra-narrow screens (`< 360pt`)
+/// from standard phones, foldables, and tablets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum SizeTier {
+    /// Ultra-narrow viewports (`width < 360pt`, e.g., mini phones and iPad 1/3 Split View).
+    CompactNarrow,
+    /// Standard phones (`360pt <= width < 600pt`).
+    Compact,
+    /// Unfolded foldables and medium Split View (`600pt <= width < 840pt`).
+    Medium,
+    /// Tablets and wide windows (`width >= 840pt`).
+    Expanded,
+}
+
+impl SizeTier {
+    /// Classifies a logical viewport width in points into a [`SizeTier`].
+    #[inline]
+    pub fn from_width(width: f32) -> Self {
+        if width < 360.0 {
+            Self::CompactNarrow
+        } else if width < 600.0 {
+            Self::Compact
+        } else if width < 840.0 {
+            Self::Medium
+        } else {
+            Self::Expanded
+        }
+    }
+}
+
+/// Smooth viewport-relative clamped value (`clamp(min, width * vw_percent / 100.0, max)`)
+/// for responsive typography, padding, gaps, and radii without brittle breakpoint jumps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FluidValue {
+    /// Minimum resolved value in logical points.
+    pub min: f32,
+    /// Viewport-width percentage (`0.0..=100.0`, evaluated as `viewport.width * vw_percent / 100.0`).
+    pub vw_percent: f32,
+    /// Maximum resolved value in logical points.
+    pub max: f32,
+}
+
+impl FluidValue {
+    /// Constructs a new [`FluidValue`] clamping `width * vw_percent / 100.0` into `[min, max]`.
+    #[inline]
+    pub const fn new(min: f32, vw_percent: f32, max: f32) -> Self {
+        Self {
+            min,
+            vw_percent,
+            max,
+        }
+    }
+
+    /// Resolves this fluid value against `viewport.width` using `clamp(min, width * vw_percent / 100.0, max)`.
+    #[inline]
+    pub fn resolve(&self, viewport: &Viewport) -> f32 {
+        let lo = self.min.min(self.max);
+        let hi = self.min.max(self.max);
+        (viewport.width * self.vw_percent / 100.0).clamp(lo, hi)
+    }
+}
+
+/// Cross-OS visual styling mode configured on [`crate::Runtime`].
+///
+/// Defaults to [`ThemeStyle::Unified`] for consistent cross-platform visual parity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ThemeStyle {
+    /// Unified cross-OS visual parity across iOS and Android (default).
+    #[default]
+    Unified,
+    /// Platform-native visual styling conventions per OS.
+    PlatformNative,
+}
+
 /// Live OS viewport geometry, scaling, theme, safe-area insets, and IME keyboard state.
 ///
 /// Updated automatically by OS inset, theme, and rotation listeners before any layout pass runs.
@@ -88,7 +176,7 @@ pub struct Viewport {
     pub font_scale: f32,
     /// Whether the OS is currently in dark appearance mode.
     pub dark_mode: bool,
-    /// System safe-area insets (status bar, notch, home indicator).
+    /// System safe-area insets (status bar, notch, home indicator, landscape cutouts).
     pub safe_insets: Insets,
     /// Current on-screen IME keyboard height in logical points (`0.0` when hidden).
     pub keyboard_height: f32,
@@ -114,10 +202,41 @@ impl Default for Viewport {
 }
 
 impl Viewport {
+    /// Returns [`Orientation::Portrait`] when `height >= width`, or [`Orientation::Landscape`]
+    /// when `width > height`.
+    #[inline]
+    pub fn orientation(&self) -> Orientation {
+        if self.width > self.height {
+            Orientation::Landscape
+        } else {
+            Orientation::Portrait
+        }
+    }
+
     /// Returns the responsive [`SizeClass`] for this viewport's logical width.
     #[inline]
     pub fn size_class(&self) -> SizeClass {
         SizeClass::from_width(self.width)
+    }
+
+    /// Returns the fine-grained [`SizeTier`] (`CompactNarrow`, `Compact`, `Medium`, `Expanded`).
+    #[inline]
+    pub fn size_tier(&self) -> SizeTier {
+        SizeTier::from_width(self.width)
+    }
+
+    /// Returns the usable logical width after subtracting horizontal safe-area insets
+    /// (`width - safe_insets.left - safe_insets.right`, clamped to `>= 0.0`).
+    #[inline]
+    pub fn usable_width(&self) -> f32 {
+        (self.width - self.safe_insets.left - self.safe_insets.right).max(0.0)
+    }
+
+    /// Returns the usable logical height after subtracting top safe inset and the effective
+    /// bottom inset (`safe_insets.bottom.max(keyboard_height)`), clamped to `>= 0.0`.
+    #[inline]
+    pub fn usable_height(&self) -> f32 {
+        (self.height - self.safe_insets.top - self.effective_bottom_inset(true)).max(0.0)
     }
 
     /// Snaps a logical coordinate or dimension to the nearest physical pixel boundary.

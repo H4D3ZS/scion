@@ -38,6 +38,8 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 | `cx.screen(\|cx\| ...)` | `Screen` | `UIView` | `FrameLayout` |
 | `cx.vstack(\|cx\| ...)` | `View` (`VStack`) | `UIView` | `FrameLayout` |
 | `cx.hstack(\|cx\| ...)` | `View` (`HStack`) | `UIView` | `FrameLayout` |
+| `cx.adaptive_stack(breakpoint_w, \|cx\| ...)` | `View` (`AdaptiveStack`) | `UIView` | `FrameLayout` |
+| `cx.readable_container(max_w, \|cx\| ...)` | `View` (`VStack`, centered `max_w`) | `UIView` | `FrameLayout` |
 | `cx.zstack(\|cx\| ...)` | `View` (`ZStack`) | `UIView` | `FrameLayout` |
 | `cx.auto_grid(min_item_width, \|cx\| ...)` | `View` (`AutoGrid`) | `UIView` | `FrameLayout` |
 | `cx.view(\|cx\| ...)` | `View` (`Box`) | `UIView` | `FrameLayout` |
@@ -49,15 +51,25 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 | `cx.lazy_list(count, \|cx, i\| NodeId)` | `LazyList` | `UIScrollView` | `ScrollView` |
 | `cx.metal_surface()` | `MetalSurface` | `ScionMetalView` (`CAMetalLayer`) | `SurfaceView` |
 
-## `NodeBuilder<'_>` Modifiers (Layout, Style, Events, Escape Hatch)
+## `NodeBuilder<'_>` Modifiers (Layout, Responsive, Style, Events, Escape Hatch)
 - Identity: `.id() -> NodeId`, `.tag(&str)`
-- Layout: `.padding(Insets)`, `.padding_all(f32)`, `.gap(f32)`, `.width(Dimension)`, `.height(Dimension)`, `.min_width(Dimension)`, `.min_height(Dimension)`, `.max_width(Dimension)`, `.max_height(Dimension)`, `.flex_grow(f32)`, `.flex_shrink(f32)`, `.flex_wrap(bool)`, `.align_items(Align)`, `.align_self(Align)`, `.justify_content(Justify)`, `.layout(LayoutStyle)`
-- Screen Insets: `.ignore_safe_area()`, `.avoid_keyboard(KeyboardBehavior::PadBottom | KeyboardBehavior::None)`
+- Layout: `.padding(Insets)`, `.padding_all(f32)`, `.gap(f32)`, `.width(impl Into<Dimension>)`, `.height(impl Into<Dimension>)`, `.width_pct(f32)`, `.height_pct(f32)`, `.min_width(impl Into<Dimension>)`, `.min_height(impl Into<Dimension>)`, `.max_width(impl Into<Dimension>)`, `.max_height(impl Into<Dimension>)`, `.aspect_ratio(f32)`, `.flex_grow(f32)`, `.flex_shrink(f32)`, `.flex_wrap(bool)`, `.wrap()`, `.align_items(Align)`, `.align_self(Align)`, `.justify_content(Justify)`, `.layout(LayoutStyle)`
+- Responsive & Fluid: `.fluid_font(min, vw_pct, max)`, `.fluid_padding(min, vw_pct, max)`, `.fluid_gap(min, vw_pct, max)`, `.on_compact_narrow(\|s\| ...)`, `.on_compact(\|s\| ...)`, `.on_medium(\|s\| ...)`, `.on_expanded(\|s\| ...)`, `.on_landscape(\|s\| ...)`, `.on_portrait(\|s\| ...)`, `.responsive_rule(ResponsiveCondition, \|s\| ...)`
+- Screen Insets: `.ignore_safe_area()`, `.avoid_keyboard(KeyboardBehavior::PadBottom | KeyboardBehavior::None)` (automatically applies top, bottom, and horizontal left/right landscape cutout insets)
 - Typography: `.font_size(f32)`, `.font_weight(u16)`, `.text_color(u32 /* 0xRRGGBBAA */)`, `.placeholder(&str)`
 - Surface: `.background(u32 /* 0xRRGGBBAA */)`, `.corner_radius(f32)`, `.border(f32, u32)`, `.hidden(bool)`, `.opacity(f32)`
 - Events: `.on_tap(\|\| ...)`, `.on_text_changed(\|String\| ...)`, `.on_event(EventKind, \|EventPayload\| ...)`
 - Reactivity: `.reactive(\|patch: &mut NodePatch<'_>\| ...)`
 - Raw OS View Escape Hatch: `.with_native_view(\|view: &mut dyn Any\| ...)` (`Retained<UIView>` on iOS)
+
+## Responsive Design System (`Viewport`, `FluidValue`, `ThemeStyle`)
+- `Orientation::Portrait` (`height >= width`) | `Orientation::Landscape` (`width > height`)
+- `SizeTier::CompactNarrow` (`< 360pt`) | `Compact` (`360..600pt`) | `Medium` (`600..840pt`) | `Expanded` (`>= 840pt`)
+- `SizeClass::Compact` (`< 600pt`) | `Medium` (`600..840pt`) | `Expanded` (`>= 840pt`)
+- `Viewport::usable_width()` (`width - safe_insets.left - safe_insets.right`) & `Viewport::usable_height()` (accounts for `safe_insets` + `keyboard_height`)
+- `FluidValue { min, vw_percent, max }.resolve(&viewport)` -> smooth `clamp(min, width * vw_percent / 100.0, max)`
+- `ThemeStyle::Unified` (default cross-OS visual parity) | `ThemeStyle::PlatformNative` on `Runtime` / `UiContext`
+- Overflow-safe `HStack`: `Text`, `TextInput`, and flex-growing children default to `min_width = 0.0` + `flex_shrink = 1.0` so narrow `320pt`–`360pt` screens wrap cleanly without pushing siblings off-screen.
 
 ## Copy Reactive Signals (`Signal<T>`)
 - `Signal<T>` is `Copy` even when `T: !Copy` (e.g., `Signal<String>`).
@@ -66,10 +78,8 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - Read untracked: `s.get_untracked()`, `s.with_untracked(\|v\| ...)`
 - Write (marks ONLY subscribed `NodeId`s dirty): `s.set(val)`, `s.set_if_changed(val)`, `s.update(\|v\| ...)`
 
-## Responsive `Viewport` & `Dimension` / `Align` / `Justify`
-- `SizeClass::Compact` (`< 600pt`), `SizeClass::Medium` (`600..840pt`), `SizeClass::Expanded` (`>= 840pt`)
-- `Viewport { width, height, scale_factor, font_scale, dark_mode, safe_insets: Insets, keyboard_height }`
-- `Dimension::Auto | Dimension::Px(f32) | Dimension::Percent(f32)`
+## Dimension, Alignment & Scroll Axes
+- `Dimension::Auto | Dimension::Px(f32) | Dimension::Percent(f32)` (`f32` converts into `Dimension::Px`)
 - `Align::Stretch | Start | Center | End`
 - `Justify::Start | Center | End | SpaceBetween | SpaceAround | SpaceEvenly`
 - `ScrollAxis::Vertical | Horizontal | Both`
@@ -86,7 +96,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion docs --llms` — emit this machine-readable reference
 - `scion device <list|boot|screenshot|tap>` — unified iOS (`simctl`) + Android (`emulator`/`adb`) JSON device control
 - `scion dev --platform <ios|android> [--once]` — shared-cache incremental build, package & hot-reload
-- `scion verify [path]` — autonomous multi-viewport (375pt / 680pt / 834pt, light/dark, 1.0x/1.5x font scale) + 42 parity conformance JSON audit
+- `scion verify [path]` — Universal Device Matrix audit (`320×568` Mini/Split View, `360×800`, `375×667`, `393×852` + IME `336pt`, `430×932`, `852×393` landscape with `59pt` side cutouts, `673×841` foldable, `834×1194`, `1024×1366` tablets; light/dark; `1.0x`/`1.5x`/`2.0x` font scale; overflow, `44×44pt` touch targets, truncation, sibling overlap) + 42 parity conformance cases
 - `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud]` — pre-flight release gate, pure-Rust `apple-codesign` `.ipa` / zero-Gradle `.apk` & `.aab` shipping
 - `scion gc [--max-age-days 7] [--dry-run]` — prune `~/.scion/cache/target` & unavailable simulators
 - `scion mcp` — JSON-RPC 2.0 stdio MCP server exposing:

@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use scion_core::{
-    Align, Dimension, Frame, Insets, Justify, NodeId, Runtime, SizeClass, Viewport, WidgetKind,
-    node_id_to_u64,
+    Align, ContainerKind, Dimension, Frame, Insets, Justify, NodeId, Orientation, Runtime,
+    SizeClass, SizeTier, Viewport, WidgetKind, node_id_to_u64,
 };
 use scion_layout::{
     AvailableSpace, HitShape, LayoutEngine, MockTextMeasurer, ScrollSnapAlign, ScrollSnapTarget,
@@ -35,16 +35,24 @@ pub struct ScenarioReport {
     pub name: String,
     /// Responsive size class (`Compact`, `Medium`, `Expanded`).
     pub size_class: SizeClass,
+    /// Fine-grained responsive size tier (`CompactNarrow`, `Compact`, `Medium`, `Expanded`).
+    pub size_tier: SizeTier,
+    /// Screen orientation (`Portrait` or `Landscape`).
+    pub orientation: Orientation,
     /// Viewport width in logical points.
     pub width: f32,
     /// Viewport height in logical points.
     pub height: f32,
-    /// Display scale factor (`2.0` or `3.0`).
+    /// Usable width after subtracting horizontal safe insets.
+    pub usable_width: f32,
+    /// Display scale factor (`2.0`, `2.5`, or `3.0`).
     pub scale_factor: f32,
     /// Theme (`"light"` or `"dark"`).
     pub theme: String,
-    /// Dynamic Type font scale multiplier (`1.0` or `1.5`).
+    /// Dynamic Type font scale multiplier (`1.0`, `1.5`, or `2.0`).
     pub font_scale: f32,
+    /// IME keyboard height in logical points (`0.0` when hidden).
+    pub keyboard_height: f32,
     /// Total live UI nodes audited.
     pub node_count: usize,
     /// Whether this scenario had zero violations.
@@ -100,98 +108,298 @@ pub fn run_verify_hello_lippie() -> VerifyReport {
     })
 }
 
-/// Runs the complete `scion verify` audit against any `scion-core` application builder:
-/// - 12 viewport/theme/font-scale scenarios (`375x812`, `680x1024`, `834x1194` x `light`/`dark` x `1.0x`/`1.5x`)
-/// - Zero-area, horizontal clipping, interactive overlap, and Dynamic Type truncation checks
+/// Runs the complete `scion verify` Universal Device Matrix audit against any `scion-core`
+/// application builder:
+/// - Universal Device Matrix (`320×568` Mini/Split View, `360×800` narrow Android, `375×667` SE,
+///   `393×852` Pro + IME `336pt`, `430×932` Pro Max, `852×393` landscape with `59pt` side cutouts,
+///   `673×841` unfolded foldable, `834×1194` & `1024×1366` tablets) across light/dark themes and
+///   accessibility font scales (`1.0x`, `1.5x`, `2.0x`)
+/// - Explicit checks for zero-area leaves, horizontal overflow past `usable_width`, interactive
+///   touch targets smaller than `44×44pt`, Dynamic Type text truncation, interactive overlap,
+///   and non-`ZStack` sibling overlap
 /// - All 42 preserved parity conformance assertions (`flex-cases.json`, `hit-cases.json`, `snap-cases.json`)
 pub fn run_verify_with_builder(
     app_name: &str,
     builder: impl Fn(&mut Runtime),
 ) -> VerifyReport {
-    let presets = [
-        (
-            "compact-375x812",
-            375.0f32,
-            812.0f32,
-            3.0f32,
-            Insets {
-                top: 47.0,
-                bottom: 34.0,
-                left: 0.0,
-                right: 0.0,
-            },
-        ),
-        (
-            "medium-680x1024",
-            680.0f32,
-            1024.0f32,
-            2.0f32,
-            Insets {
-                top: 24.0,
-                bottom: 20.0,
-                left: 0.0,
-                right: 0.0,
-            },
-        ),
-        (
-            "expanded-834x1194",
-            834.0f32,
-            1194.0f32,
-            2.0f32,
-            Insets {
-                top: 24.0,
-                bottom: 20.0,
-                left: 0.0,
-                right: 0.0,
-            },
-        ),
+    struct MatrixEntry {
+        label: &'static str,
+        width: f32,
+        height: f32,
+        scale_factor: f32,
+        safe_insets: Insets,
+        dark_mode: bool,
+        font_scale: f32,
+        keyboard_height: f32,
+    }
+
+    let matrix = [
+        // 1. 320×568 — Mini / iPad 1/3 Split View (CompactNarrow)
+        MatrixEntry {
+            label: "mini-320x568",
+            width: 320.0,
+            height: 568.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 20.0, bottom: 0.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "mini-320x568",
+            width: 320.0,
+            height: 568.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 20.0, bottom: 0.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "mini-320x568",
+            width: 320.0,
+            height: 568.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 20.0, bottom: 0.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 2.0,
+            keyboard_height: 0.0,
+        },
+        // 2. 360×800 — Narrow Android (Compact)
+        MatrixEntry {
+            label: "android-360x800",
+            width: 360.0,
+            height: 800.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 28.0, bottom: 24.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "android-360x800",
+            width: 360.0,
+            height: 800.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 28.0, bottom: 24.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+        },
+        // 3. 375×667 — iPhone SE (Compact)
+        MatrixEntry {
+            label: "se-375x667",
+            width: 375.0,
+            height: 667.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 20.0, bottom: 0.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "se-375x667",
+            width: 375.0,
+            height: 667.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 20.0, bottom: 0.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+        },
+        // 4. 393×852 — iPhone Pro (Compact: light, dark, 1.5x, 2.0x, IME keyboard 336pt)
+        MatrixEntry {
+            label: "pro-393x852",
+            width: 393.0,
+            height: 852.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "pro-393x852",
+            width: 393.0,
+            height: 852.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "pro-393x852",
+            width: 393.0,
+            height: 852.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 2.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "pro-393x852-ime",
+            width: 393.0,
+            height: 852.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 336.0,
+        },
+        // 5. 430×932 — Pro Max (Compact)
+        MatrixEntry {
+            label: "promax-430x932",
+            width: 430.0,
+            height: 932.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "promax-430x932",
+            width: 430.0,
+            height: 932.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+        },
+        // 6. 852×393 — Landscape phone with horizontal Dynamic Island / cutout insets (59pt L/R)
+        MatrixEntry {
+            label: "landscape-852x393",
+            width: 852.0,
+            height: 393.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 0.0, bottom: 21.0, left: 59.0, right: 59.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "landscape-852x393",
+            width: 852.0,
+            height: 393.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 0.0, bottom: 21.0, left: 59.0, right: 59.0 },
+            dark_mode: true,
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+        },
+        // 7. 673×841 — Unfolded Foldable (Medium)
+        MatrixEntry {
+            label: "foldable-673x841",
+            width: 673.0,
+            height: 841.0,
+            scale_factor: 2.5,
+            safe_insets: Insets { top: 24.0, bottom: 20.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "foldable-673x841",
+            width: 673.0,
+            height: 841.0,
+            scale_factor: 2.5,
+            safe_insets: Insets { top: 24.0, bottom: 20.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+        },
+        // 8. 834×1194 — Tablet 11" (Medium/Expanded boundary)
+        MatrixEntry {
+            label: "tablet-834x1194",
+            width: 834.0,
+            height: 1194.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 24.0, bottom: 20.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "tablet-834x1194",
+            width: 834.0,
+            height: 1194.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 24.0, bottom: 20.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+        },
+        // 9. 1024×1366 — Tablet 12.9" (Expanded)
+        MatrixEntry {
+            label: "tablet-1024x1366",
+            width: 1024.0,
+            height: 1366.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 24.0, bottom: 20.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        MatrixEntry {
+            label: "tablet-1024x1366",
+            width: 1024.0,
+            height: 1366.0,
+            scale_factor: 2.0,
+            safe_insets: Insets { top: 24.0, bottom: 20.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
+            font_scale: 2.0,
+            keyboard_height: 0.0,
+        },
     ];
 
-    let mut scenarios = Vec::new();
+    let mut scenarios = Vec::with_capacity(matrix.len());
     let mut violations = Vec::new();
 
-    for (label, width, height, scale_factor, safe_insets) in presets {
-        for dark_mode in [false, true] {
-            for font_scale in [1.0f32, 1.5f32] {
-                let theme = if dark_mode { "dark" } else { "light" };
-                let scenario_name = format!("{label}-{theme}-{font_scale:.1}x");
-                let vp = Viewport {
-                    width,
-                    height,
-                    scale_factor,
-                    font_scale,
-                    dark_mode,
-                    safe_insets,
-                    keyboard_height: 0.0,
-                };
+    for entry in matrix {
+        let theme = if entry.dark_mode { "dark" } else { "light" };
+        let scenario_name = format!("{}-{theme}-{:.1}x", entry.label, entry.font_scale);
+        let vp = Viewport {
+            width: entry.width,
+            height: entry.height,
+            scale_factor: entry.scale_factor,
+            font_scale: entry.font_scale,
+            dark_mode: entry.dark_mode,
+            safe_insets: entry.safe_insets,
+            keyboard_height: entry.keyboard_height,
+        };
 
-                let mut rt = Runtime::with_viewport(vp);
-                builder(&mut rt);
-                let _ = rt.flush_mutations();
+        let mut rt = Runtime::with_viewport(vp);
+        builder(&mut rt);
+        let _ = rt.flush_mutations();
 
-                let mut layout = LayoutEngine::new();
-                let mut measurer = MockTextMeasurer::new();
-                let _ = layout.compute(&mut rt, &mut measurer);
+        let mut layout = LayoutEngine::new();
+        let mut measurer = MockTextMeasurer::new();
+        let _ = layout.compute(&mut rt, &mut measurer);
 
-                let scenario_violations =
-                    audit_runtime_tree(&scenario_name, &rt, &layout, &mut measurer);
-                let violation_count = scenario_violations.len();
-                violations.extend(scenario_violations);
+        let scenario_violations =
+            audit_runtime_tree(&scenario_name, &rt, &layout, &mut measurer);
+        let violation_count = scenario_violations.len();
+        violations.extend(scenario_violations);
 
-                scenarios.push(ScenarioReport {
-                    name: scenario_name,
-                    size_class: vp.size_class(),
-                    width,
-                    height,
-                    scale_factor,
-                    theme: theme.to_string(),
-                    font_scale,
-                    node_count: rt.node_count(),
-                    passed: violation_count == 0,
-                    violation_count,
-                });
-            }
-        }
+        scenarios.push(ScenarioReport {
+            name: scenario_name,
+            size_class: vp.size_class(),
+            size_tier: vp.size_tier(),
+            orientation: vp.orientation(),
+            width: entry.width,
+            height: entry.height,
+            usable_width: vp.usable_width(),
+            scale_factor: entry.scale_factor,
+            theme: theme.to_string(),
+            font_scale: entry.font_scale,
+            keyboard_height: entry.keyboard_height,
+            node_count: rt.node_count(),
+            passed: violation_count == 0,
+            violation_count,
+        });
     }
 
     let parity = run_parity_conformance();
@@ -219,8 +427,24 @@ fn audit_runtime_tree(
     let mut out = Vec::new();
     let mut interactive_frames: Vec<(NodeId, Option<String>, Frame)> = Vec::new();
 
+    let root_ignores_safe_area = rt
+        .root()
+        .and_then(|rid| rt.get_node(rid))
+        .is_some_and(|n| n.layout.ignore_safe_area);
+    let safe_left = if root_ignores_safe_area {
+        0.0
+    } else {
+        vp.safe_insets.left
+    };
+    let safe_right = if root_ignores_safe_area {
+        vp.width
+    } else {
+        vp.width - vp.safe_insets.right
+    };
+    let usable_width = (safe_right - safe_left).max(0.0);
+
     for (id, node) in rt.nodes() {
-        if node.visibility.hidden {
+        if node.resolved_visibility(&vp).hidden {
             continue;
         }
         let Some(frame) = layout.frame(id) else {
@@ -245,33 +469,71 @@ fn audit_runtime_tree(
             });
         }
 
-        // 2. Horizontal bounds clipping check against root viewport.
-        if frame.x < -0.5 || frame.x + frame.width > vp.width + 0.5 {
+        // 2. Horizontal overflow check against viewport & usable_width safe bounds.
+        if node.kind == WidgetKind::Screen {
+            if frame.x < -0.5 || frame.x + frame.width > vp.width + 0.5 {
+                out.push(AuditViolation {
+                    scenario: scenario.to_string(),
+                    kind: "horizontal_overflow".to_string(),
+                    node_id: node_id_to_u64(id),
+                    tag: node.tag.clone(),
+                    message: format!(
+                        "Screen horizontal range [{}..{}] exceeds viewport width {}",
+                        frame.x,
+                        frame.x + frame.width,
+                        vp.width
+                    ),
+                });
+            }
+        } else if frame.x < safe_left - 0.5
+            || frame.x + frame.width > safe_right + 0.5
+            || frame.width > usable_width + 0.5
+        {
             out.push(AuditViolation {
                 scenario: scenario.to_string(),
-                kind: "clipped_bounds".to_string(),
+                kind: "horizontal_overflow".to_string(),
                 node_id: node_id_to_u64(id),
                 tag: node.tag.clone(),
                 message: format!(
-                    "{:?} horizontal range [{}..{}] exceeds viewport width {}",
+                    "{:?} horizontal range [{}..{}] (width {}) exceeds usable safe range [{}..{}] (usable_width={})",
                     node.kind,
                     frame.x,
                     frame.x + frame.width,
-                    vp.width
+                    frame.width,
+                    safe_left,
+                    safe_right,
+                    usable_width
                 ),
             });
         }
 
-        // 3. Dynamic Type text truncation check.
+        // 3. Minimum 44x44pt interactive touch target check.
+        if matches!(node.kind, WidgetKind::Button | WidgetKind::TextInput)
+            && (frame.width + 0.5 < 44.0 || frame.height + 0.5 < 44.0)
+        {
+            out.push(AuditViolation {
+                scenario: scenario.to_string(),
+                kind: "touch_target_too_small".to_string(),
+                node_id: node_id_to_u64(id),
+                tag: node.tag.clone(),
+                message: format!(
+                    "{:?} touch target {:.1}x{:.1}pt is smaller than accessible 44x44pt minimum",
+                    node.kind, frame.width, frame.height
+                ),
+            });
+        }
+
+        // 4. Dynamic Type text truncation check (using resolved fluid/responsive font size).
         if matches!(node.kind, WidgetKind::Text | WidgetKind::Button) {
             if let Some(ref text) = node.text {
                 if !text.is_empty() && frame.width > 0.0 {
-                    let scaled_font = node.text_style.font_size * vp.font_scale;
+                    let scaled_font = node.resolved_font_size(&vp) * vp.font_scale;
+                    let snap_eps = 0.5 / vp.scale_factor.max(1.0);
                     let (_, needed_h) = measurer.measure(
                         text,
                         scaled_font,
                         node.text_style.weight,
-                        Some(frame.width),
+                        Some(frame.width + snap_eps),
                     );
                     if frame.height + 0.5 < needed_h {
                         out.push(AuditViolation {
@@ -289,13 +551,52 @@ fn audit_runtime_tree(
             }
         }
 
-        // Collect interactive nodes for pairwise overlap checking.
+        // 5. Pairwise sibling overlap check inside non-ZStack containers.
+        if !matches!(node.resolved_layout(&vp).container, ContainerKind::ZStack)
+            && node.children.len() > 1
+        {
+            let visible_children: Vec<(NodeId, Option<String>, Frame)> = node
+                .children
+                .iter()
+                .filter_map(|&cid| {
+                    let child = rt.get_node(cid)?;
+                    if child.resolved_visibility(&vp).hidden {
+                        return None;
+                    }
+                    let cf = layout.frame(cid)?;
+                    Some((cid, child.tag.clone(), cf))
+                })
+                .collect();
+            for i in 0..visible_children.len() {
+                for j in (i + 1)..visible_children.len() {
+                    let (id_a, ref tag_a, fa) = visible_children[i];
+                    let (_, ref tag_b, fb) = visible_children[j];
+                    if frames_overlap(fa, fb) {
+                        out.push(AuditViolation {
+                            scenario: scenario.to_string(),
+                            kind: "sibling_overlap".to_string(),
+                            node_id: node_id_to_u64(id_a),
+                            tag: tag_a.clone(),
+                            message: format!(
+                                "sibling {:?} overlaps {:?} ({:?} vs {:?})",
+                                tag_a.as_deref().unwrap_or("unnamed"),
+                                tag_b.as_deref().unwrap_or("unnamed"),
+                                fa,
+                                fb
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Collect interactive nodes for global pairwise overlap checking.
         if matches!(node.kind, WidgetKind::Button | WidgetKind::TextInput) {
             interactive_frames.push((id, node.tag.clone(), frame));
         }
     }
 
-    // 4. Pairwise interactive overlap check.
+    // 6. Pairwise interactive overlap check.
     for i in 0..interactive_frames.len() {
         for j in (i + 1)..interactive_frames.len() {
             let (id_a, ref tag_a, fa) = interactive_frames[i];

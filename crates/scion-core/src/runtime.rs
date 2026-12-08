@@ -13,10 +13,11 @@ use crate::id::{HandlerId, NodeId, SignalId, TimerId};
 use crate::mutation::{EventKind, EventPayload, MutationOp, WidgetKind};
 use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
-    LayoutStyle, NodePatch, ScrollAxis, Size, TextStyle, UiNode, VisibilityStyle,
+    LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
+    TextStyle, UiNode, VisibilityStyle,
 };
 use crate::signal::{Signal, SignalStore, SignalStoreExt, enter_store, install_default_store};
-use crate::viewport::{Insets, Viewport};
+use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
 
 type ReactiveUpdater = Box<dyn Fn(&mut NodePatch<'_>)>;
 type EventCallback = Box<dyn Fn(EventPayload)>;
@@ -44,6 +45,7 @@ pub struct Runtime {
     root: Option<NodeId>,
     signals: Rc<RefCell<SignalStore>>,
     viewport: Viewport,
+    theme_style: ThemeStyle,
     clock: VirtualClock,
     reactive_updaters: HashMap<NodeId, ReactiveUpdater>,
     event_handlers: HashMap<HandlerId, EventCallback>,
@@ -78,6 +80,7 @@ impl Runtime {
             root: None,
             signals,
             viewport,
+            theme_style: ThemeStyle::Unified,
             clock: VirtualClock::new(),
             reactive_updaters: HashMap::new(),
             event_handlers: HashMap::new(),
@@ -155,10 +158,31 @@ impl Runtime {
     }
 
     /// Updates the [`Viewport`] state (e.g., on OS rotation, keyboard frame change,
-    /// Dynamic Type change, or dark mode switch) and marks layout dirty if changed.
+    /// Dynamic Type change, or dark mode switch), marks layout dirty, and marks all
+    /// viewport-responsive nodes (`FluidValue`, `AdaptiveStack`, `ResponsiveRule`) dirty.
     pub fn set_viewport(&mut self, viewport: Viewport) {
         if self.viewport != viewport {
             self.viewport = viewport;
+            self.layout_dirty = true;
+            let mut store = self.signals.borrow_mut();
+            for (id, node) in self.nodes.iter() {
+                if node.is_viewport_responsive() {
+                    store.mark_node_dirty(id);
+                }
+            }
+        }
+    }
+
+    /// Returns the active [`ThemeStyle`] (`Unified` by default, or `PlatformNative`).
+    #[inline]
+    pub fn theme_style(&self) -> ThemeStyle {
+        self.theme_style
+    }
+
+    /// Updates the cross-OS [`ThemeStyle`] (`Unified` vs `PlatformNative`) and marks layout dirty.
+    pub fn set_theme_style(&mut self, theme_style: ThemeStyle) {
+        if self.theme_style != theme_style {
+            self.theme_style = theme_style;
             self.layout_dirty = true;
         }
     }
@@ -575,12 +599,13 @@ impl Runtime {
             });
         }
 
-        if node.is_text_bearing() || node.text_style != TextStyle::default() {
+        let resolved_text_style = node.resolved_text_style(&self.viewport);
+        if node.is_text_bearing() || resolved_text_style != TextStyle::default() {
             ops.push(MutationOp::SetTextStyle {
                 id,
-                font_size: node.text_style.font_size,
-                weight: node.text_style.weight,
-                color_rgba: node.text_style.color_rgba,
+                font_size: resolved_text_style.font_size,
+                weight: resolved_text_style.weight,
+                color_rgba: resolved_text_style.color_rgba,
             });
         }
 
@@ -594,11 +619,12 @@ impl Runtime {
             });
         }
 
-        if node.visibility != VisibilityStyle::default() {
+        let resolved_visibility = node.resolved_visibility(&self.viewport);
+        if resolved_visibility != VisibilityStyle::default() {
             ops.push(MutationOp::SetVisibility {
                 id,
-                hidden: node.visibility.hidden,
-                opacity: node.visibility.opacity,
+                hidden: resolved_visibility.hidden,
+                opacity: resolved_visibility.opacity,
             });
         }
 
@@ -632,9 +658,9 @@ impl Runtime {
             id,
             MountedSnapshot {
                 text: node.text,
-                text_style: node.text_style,
+                text_style: resolved_text_style,
                 background: node.background,
-                visibility: node.visibility,
+                visibility: resolved_visibility,
                 frame: node.frame,
                 content_size: node.content_size,
                 event_handlers: node.event_handlers,
@@ -683,14 +709,15 @@ impl Runtime {
             snapshot.text = node.text.clone();
         }
 
-        if node.text_style != snapshot.text_style {
+        let resolved_text_style = node.resolved_text_style(&self.viewport);
+        if resolved_text_style != snapshot.text_style {
             ops.push(MutationOp::SetTextStyle {
                 id,
-                font_size: node.text_style.font_size,
-                weight: node.text_style.weight,
-                color_rgba: node.text_style.color_rgba,
+                font_size: resolved_text_style.font_size,
+                weight: resolved_text_style.weight,
+                color_rgba: resolved_text_style.color_rgba,
             });
-            snapshot.text_style = node.text_style;
+            snapshot.text_style = resolved_text_style;
         }
 
         if node.background != snapshot.background {
@@ -704,13 +731,14 @@ impl Runtime {
             snapshot.background = node.background;
         }
 
-        if node.visibility != snapshot.visibility {
+        let resolved_visibility = node.resolved_visibility(&self.viewport);
+        if resolved_visibility != snapshot.visibility {
             ops.push(MutationOp::SetVisibility {
                 id,
-                hidden: node.visibility.hidden,
-                opacity: node.visibility.opacity,
+                hidden: resolved_visibility.hidden,
+                opacity: resolved_visibility.opacity,
             });
-            snapshot.visibility = node.visibility;
+            snapshot.visibility = resolved_visibility;
         }
 
         if node.frame != snapshot.frame {
@@ -785,6 +813,17 @@ impl<'a> UiContext<'a> {
         self.runtime.viewport()
     }
 
+    /// Returns the active [`ThemeStyle`] (`Unified` or `PlatformNative`).
+    #[inline]
+    pub fn theme_style(&self) -> ThemeStyle {
+        self.runtime.theme_style()
+    }
+
+    /// Sets the active [`ThemeStyle`] (`Unified` or `PlatformNative`).
+    pub fn set_theme_style(&mut self, style: ThemeStyle) {
+        self.runtime.set_theme_style(style);
+    }
+
     /// Allocates a new `Copy` [`Signal<T>`] within the runtime.
     pub fn create_signal<T: 'static>(&self, initial: T) -> Signal<T> {
         self.runtime.create_signal(initial)
@@ -803,6 +842,34 @@ impl<'a> UiContext<'a> {
     /// Creates a horizontal flex stack (`WidgetKind::View` + `ContainerKind::HStack`).
     pub fn hstack(&mut self, children: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'_> {
         self.container(WidgetKind::View, ContainerKind::HStack, children)
+    }
+
+    /// Creates an adaptive stack that automatically switches between `VStack`
+    /// (`viewport.usable_width() < breakpoint_width`) and `HStack`
+    /// (`viewport.usable_width() >= breakpoint_width`) on every resize or rotation.
+    pub fn adaptive_stack(
+        &mut self,
+        breakpoint_width: f32,
+        children: impl FnOnce(&mut UiContext<'_>),
+    ) -> NodeBuilder<'_> {
+        self.container(
+            WidgetKind::View,
+            ContainerKind::AdaptiveStack { breakpoint_width },
+            children,
+        )
+    }
+
+    /// Creates a centered, readable content column (`width_pct(100.0)` + `max_width(max_width)`
+    /// + horizontal centering) so forms and cards never stretch awkwardly on foldables or tablets.
+    pub fn readable_container(
+        &mut self,
+        max_width: f32,
+        children: impl FnOnce(&mut UiContext<'_>),
+    ) -> NodeBuilder<'_> {
+        self.vstack(children)
+            .width_pct(100.0)
+            .max_width(max_width)
+            .align_self(Align::Center)
     }
 
     /// Creates an overlapping stack (`WidgetKind::View` + `ContainerKind::ZStack`).
@@ -1003,54 +1070,85 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Sets explicit width constraint.
-    pub fn width(self, width: Dimension) -> Self {
+    pub fn width(self, width: impl Into<Dimension>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.layout.width = width;
+            node.layout.width = width.into();
+            node.layout.width_pct = None;
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets width as a percentage of parent width (`0.0..=100.0`).
+    pub fn width_pct(self, pct: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.width_pct = Some(pct);
+            node.layout.width = Dimension::Percent(pct);
             self.runtime.layout_dirty = true;
         }
         self
     }
 
     /// Sets explicit height constraint.
-    pub fn height(self, height: Dimension) -> Self {
+    pub fn height(self, height: impl Into<Dimension>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.layout.height = height;
+            node.layout.height = height.into();
+            node.layout.height_pct = None;
             self.runtime.layout_dirty = true;
         }
         self
     }
 
-    /// Sets minimum width constraint.
-    pub fn min_width(self, min_width: Dimension) -> Self {
+    /// Sets height as a percentage of parent height (`0.0..=100.0`).
+    pub fn height_pct(self, pct: f32) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.layout.min_width = min_width;
+            node.layout.height_pct = Some(pct);
+            node.layout.height = Dimension::Percent(pct);
             self.runtime.layout_dirty = true;
         }
         self
     }
 
-    /// Sets minimum height constraint.
-    pub fn min_height(self, min_height: Dimension) -> Self {
+    /// Sets minimum width constraint (accepts `f32` points or [`Dimension`]).
+    pub fn min_width(self, min_width: impl Into<Dimension>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.layout.min_height = min_height;
+            node.layout.min_width = min_width.into();
             self.runtime.layout_dirty = true;
         }
         self
     }
 
-    /// Sets maximum width constraint.
-    pub fn max_width(self, max_width: Dimension) -> Self {
+    /// Sets minimum height constraint (accepts `f32` points or [`Dimension`]).
+    pub fn min_height(self, min_height: impl Into<Dimension>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.layout.max_width = max_width;
+            node.layout.min_height = min_height.into();
             self.runtime.layout_dirty = true;
         }
         self
     }
 
-    /// Sets maximum height constraint.
-    pub fn max_height(self, max_height: Dimension) -> Self {
+    /// Sets maximum width constraint (accepts `f32` points or [`Dimension`]).
+    pub fn max_width(self, max_width: impl Into<Dimension>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.layout.max_height = max_height;
+            node.layout.max_width = max_width.into();
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets maximum height constraint (accepts `f32` points or [`Dimension`]).
+    pub fn max_height(self, max_height: impl Into<Dimension>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.max_height = max_height.into();
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets a fixed aspect ratio (`width / height`, e.g., `16.0 / 9.0` or `1.0`).
+    pub fn aspect_ratio(self, ratio: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.aspect_ratio = Some(ratio);
             self.runtime.layout_dirty = true;
         }
         self
@@ -1081,6 +1179,88 @@ impl<'a> NodeBuilder<'a> {
             self.runtime.layout_dirty = true;
         }
         self
+    }
+
+    /// Shorthand for `.flex_wrap(true)` enabling multi-line flex wrapping.
+    pub fn wrap(self) -> Self {
+        self.flex_wrap(true)
+    }
+
+    /// Sets a fluid clamped font size (`clamp(min, viewport.width * vw_pct / 100.0, max)`).
+    pub fn fluid_font(self, min: f32, vw_pct: f32, max: f32) -> Self {
+        let vp = self.runtime.viewport;
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            let fluid = FluidValue::new(min, vw_pct, max);
+            node.layout.fluid_font_size = Some(fluid);
+            node.text_style.font_size = fluid.resolve(&vp);
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets a fluid clamped uniform padding (`clamp(min, viewport.width * vw_pct / 100.0, max)`).
+    pub fn fluid_padding(self, min: f32, vw_pct: f32, max: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.fluid_padding = Some(FluidValue::new(min, vw_pct, max));
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Sets a fluid clamped child gap (`clamp(min, viewport.width * vw_pct / 100.0, max)`).
+    pub fn fluid_gap(self, min: f32, vw_pct: f32, max: f32) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.layout.fluid_gap = Some(FluidValue::new(min, vw_pct, max));
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Registers a conditional [`ResponsiveRule`] evaluated automatically on every [`Viewport`] change.
+    pub fn responsive_rule(
+        self,
+        condition: ResponsiveCondition,
+        configure: impl FnOnce(ResponsiveStyle) -> ResponsiveStyle,
+    ) -> Self {
+        let style = configure(ResponsiveStyle::new());
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.responsive_rules.push(ResponsiveRule { condition, style });
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Applies style overrides when `viewport.size_tier() == SizeTier::CompactNarrow` (`< 360pt`).
+    pub fn on_compact_narrow(
+        self,
+        configure: impl FnOnce(ResponsiveStyle) -> ResponsiveStyle,
+    ) -> Self {
+        self.responsive_rule(ResponsiveCondition::SizeTier(SizeTier::CompactNarrow), configure)
+    }
+
+    /// Applies style overrides when `viewport.size_class() == SizeClass::Compact` (`< 600pt`).
+    pub fn on_compact(self, configure: impl FnOnce(ResponsiveStyle) -> ResponsiveStyle) -> Self {
+        self.responsive_rule(ResponsiveCondition::SizeClass(SizeClass::Compact), configure)
+    }
+
+    /// Applies style overrides when `viewport.size_class() == SizeClass::Medium` (`600..840pt`).
+    pub fn on_medium(self, configure: impl FnOnce(ResponsiveStyle) -> ResponsiveStyle) -> Self {
+        self.responsive_rule(ResponsiveCondition::SizeClass(SizeClass::Medium), configure)
+    }
+
+    /// Applies style overrides when `viewport.size_class() == SizeClass::Expanded` (`>= 840pt`).
+    pub fn on_expanded(self, configure: impl FnOnce(ResponsiveStyle) -> ResponsiveStyle) -> Self {
+        self.responsive_rule(ResponsiveCondition::SizeClass(SizeClass::Expanded), configure)
+    }
+
+    /// Applies style overrides when `viewport.orientation() == Orientation::Landscape`.
+    pub fn on_landscape(self, configure: impl FnOnce(ResponsiveStyle) -> ResponsiveStyle) -> Self {
+        self.responsive_rule(ResponsiveCondition::Orientation(Orientation::Landscape), configure)
+    }
+
+    /// Applies style overrides when `viewport.orientation() == Orientation::Portrait`.
+    pub fn on_portrait(self, configure: impl FnOnce(ResponsiveStyle) -> ResponsiveStyle) -> Self {
+        self.responsive_rule(ResponsiveCondition::Orientation(Orientation::Portrait), configure)
     }
 
     /// Sets cross-axis alignment.

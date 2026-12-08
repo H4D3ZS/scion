@@ -4,8 +4,9 @@
 //! Demonstrates:
 //! - Reactive counter driven by a `Copy` `Signal<i32>` and native button taps
 //! - Native two-way `TextInput` bound to `Signal<String>`
-//! - Responsive `AutoGrid` cards reflowing automatically from 1 column (`375pt`)
-//!   to multi-column (`834pt+`)
+//! - Zero-boilerplate responsive layout (`readable_container`, `fluid_font`, `adaptive_stack`,
+//!   and `AutoGrid`) adapting smoothly from `320pt` Split View through `852×393` landscape
+//!   and `1024×1366` tablets
 
 #![deny(unsafe_code)]
 
@@ -19,6 +20,10 @@ pub struct HelloLippieHandles {
     pub increment_button: NodeId,
     /// Reset button.
     pub reset_button: NodeId,
+    /// Adaptive button container (`VStack` < 360pt, `HStack` >= 360pt).
+    pub action_row: NodeId,
+    /// Centered readable content wrapper (`max_width = 720pt`).
+    pub readable_body: NodeId,
     /// Two-way text input node.
     pub name_input: NodeId,
     /// Responsive AutoGrid card nodes.
@@ -33,6 +38,8 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
     let mut counter_label = NodeId::default();
     let mut increment_button = NodeId::default();
     let mut reset_button = NodeId::default();
+    let mut action_row = NodeId::default();
+    let mut readable_body = NodeId::default();
     let mut name_input = NodeId::default();
     let mut cards = Vec::new();
 
@@ -54,103 +61,111 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
     rt.build(|cx| {
         cx.screen(|cx| {
             cx.scroll_view(ScrollAxis::Vertical, |cx| {
-                cx.vstack(|cx| {
-                    cx.text("Hello Lippie")
-                        .tag("title")
-                        .font_size(30.0)
-                        .font_weight(700)
-                        .text_color(TEXT_PRIMARY);
+                readable_body = cx
+                    .readable_container(720.0, |cx| {
+                        cx.text("Hello Lippie")
+                            .tag("title")
+                            .fluid_font(22.0, 5.5, 32.0)
+                            .font_weight(700)
+                            .text_color(TEXT_PRIMARY);
 
-                    counter_label = cx
-                        .reactive_text(move || {
-                            let who = name.get();
-                            let display = if who.trim().is_empty() {
-                                "Lippie".to_string()
-                            } else {
-                                who
-                            };
-                            format!("Welcome, {display}! Taps: {}", count.get())
-                        })
-                        .tag("counter_label")
-                        .font_size(18.0)
-                        .font_weight(500)
-                        .text_color(TEXT_MUTED)
-                        .id();
-
-                    name_input = cx
-                        .text_input(name)
-                        .tag("name_input")
-                        .placeholder("Enter your name...")
-                        .font_size(16.0)
-                        .text_color(TEXT_PRIMARY)
-                        .background(SURFACE_CARD)
-                        .corner_radius(10.0)
-                        .border(1.0, BORDER_SOFT)
-                        .height(Dimension::Px(46.0))
-                        .id();
-
-                    cx.hstack(|cx| {
-                        increment_button = cx
-                            .button("Increment (+1)")
-                            .tag("increment_button")
-                            .font_size(17.0)
-                            .font_weight(600)
-                            .text_color(0xFFFF_FFFF)
-                            .background(ACCENT_BLUE)
-                            .corner_radius(12.0)
-                            .height(Dimension::Px(50.0))
-                            .flex_grow(1.0)
-                            .on_tap(move || count.update(|c| *c += 1))
+                        counter_label = cx
+                            .reactive_text(move || {
+                                let who = name.get();
+                                let display = if who.trim().is_empty() {
+                                    "Lippie".to_string()
+                                } else {
+                                    who
+                                };
+                                format!("Welcome, {display}! Taps: {}", count.get())
+                            })
+                            .tag("counter_label")
+                            .fluid_font(15.0, 3.8, 19.0)
+                            .font_weight(500)
+                            .text_color(TEXT_MUTED)
                             .id();
 
-                        reset_button = cx
-                            .button("Reset")
-                            .tag("reset_button")
-                            .font_size(16.0)
-                            .font_weight(600)
+                        name_input = cx
+                            .text_input(name)
+                            .tag("name_input")
+                            .placeholder("Enter your name...")
+                            .fluid_font(14.0, 3.6, 17.0)
                             .text_color(TEXT_PRIMARY)
-                            .background(RESET_BG)
-                            .corner_radius(12.0)
-                            .height(Dimension::Px(50.0))
-                            .width(Dimension::Px(96.0))
-                            .on_tap(move || count.set(0))
+                            .background(SURFACE_CARD)
+                            .corner_radius(10.0)
+                            .border(1.0, BORDER_SOFT)
+                            .min_height(46.0)
                             .id();
-                    })
-                    .gap(12.0);
 
-                    cx.auto_grid(180.0, |cx| {
-                        for (idx, (heading, body)) in card_specs.iter().enumerate() {
-                            let card_id = cx
-                                .vstack(|cx| {
-                                    cx.text(*heading)
-                                        .font_size(17.0)
-                                        .font_weight(700)
-                                        .text_color(TEXT_PRIMARY);
-                                    cx.text(*body)
-                                        .font_size(14.0)
-                                        .font_weight(400)
-                                        .text_color(TEXT_MUTED);
-                                })
-                                .tag(format!("card_{idx}"))
-                                .padding_all(14.0)
-                                .gap(6.0)
-                                .min_height(Dimension::Px(104.0))
-                                .background(SURFACE_CARD)
-                                .corner_radius(14.0)
-                                .border(1.0, BORDER_SOFT)
-                                .id();
-                            cards.push(card_id);
-                        }
+                        action_row = cx
+                            .adaptive_stack(360.0, |cx| {
+                                increment_button = cx
+                                    .button("Increment (+1)")
+                                    .tag("increment_button")
+                                    .fluid_font(15.0, 3.8, 18.0)
+                                    .font_weight(600)
+                                    .text_color(0xFFFF_FFFF)
+                                    .background(ACCENT_BLUE)
+                                    .corner_radius(12.0)
+                                    .min_height(48.0)
+                                    .flex_grow(1.0)
+                                    .on_tap(move || count.update(|c| *c += 1))
+                                    .id();
+
+                                reset_button = cx
+                                    .button("Reset")
+                                    .tag("reset_button")
+                                    .fluid_font(15.0, 3.6, 17.0)
+                                    .font_weight(600)
+                                    .text_color(TEXT_PRIMARY)
+                                    .background(RESET_BG)
+                                    .corner_radius(12.0)
+                                    .min_height(48.0)
+                                    .min_width(96.0)
+                                    .flex_shrink(0.0)
+                                    .on_compact_narrow(|s| s.width_pct(100.0))
+                                    .on_tap(move || count.set(0))
+                                    .id();
+                            })
+                            .tag("action_row")
+                            .fluid_gap(10.0, 2.5, 14.0)
+                            .width_pct(100.0)
+                            .id();
+
+                        cx.auto_grid(180.0, |cx| {
+                            for (idx, (heading, body)) in card_specs.iter().enumerate() {
+                                let card_id = cx
+                                    .vstack(|cx| {
+                                        cx.text(*heading)
+                                            .fluid_font(15.0, 3.6, 18.0)
+                                            .font_weight(700)
+                                            .text_color(TEXT_PRIMARY);
+                                        cx.text(*body)
+                                            .fluid_font(13.0, 3.2, 15.0)
+                                            .font_weight(400)
+                                            .text_color(TEXT_MUTED);
+                                    })
+                                    .tag(format!("card_{idx}"))
+                                    .fluid_padding(12.0, 3.0, 16.0)
+                                    .gap(6.0)
+                                    .min_height(104.0)
+                                    .background(SURFACE_CARD)
+                                    .corner_radius(14.0)
+                                    .border(1.0, BORDER_SOFT)
+                                    .id();
+                                cards.push(card_id);
+                            }
+                        })
+                        .tag("feature_grid")
+                        .fluid_gap(10.0, 2.5, 14.0)
+                        .width_pct(100.0);
                     })
-                    .tag("feature_grid")
-                    .gap(12.0)
-                    .width(Dimension::Percent(100.0));
-                })
-                .padding_all(20.0)
-                .gap(16.0)
-                .width(Dimension::Percent(100.0));
+                    .tag("readable_body")
+                    .fluid_padding(12.0, 4.0, 24.0)
+                    .fluid_gap(12.0, 3.2, 18.0)
+                    .id();
             })
-            .width(Dimension::Percent(100.0))
+            .width_pct(100.0)
             .flex_grow(1.0);
         })
         .background(BG_SCREEN)
@@ -161,6 +176,8 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
         counter_label,
         increment_button,
         reset_button,
+        action_row,
+        readable_body,
         name_input,
         cards,
     }
@@ -196,7 +213,12 @@ mod tests {
         let mut measurer = MockTextMeasurer::new();
         let _ = layout.compute(&mut rt, &mut measurer);
 
-        // Phone (375pt): 4 cards stack in 1 column.
+        // Phone (375pt >= 360pt): buttons sit side-by-side and 4 cards stack in 1 column.
+        let inc_375 = layout.frame(handles.increment_button).unwrap();
+        let rst_375 = layout.frame(handles.reset_button).unwrap();
+        assert_eq!(inc_375.y, rst_375.y);
+        assert!(rst_375.x > inc_375.x);
+
         let c0_phone = layout.frame(handles.cards[0]).unwrap();
         let c1_phone = layout.frame(handles.cards[1]).unwrap();
         assert_eq!(c0_phone.x, c1_phone.x);
@@ -242,13 +264,30 @@ mod tests {
             text: "Welcome, Scion! Taps: 2".to_string(),
         }));
 
-        // Tablet (834pt): AutoGrid reflows into multiple columns on row 0.
+        // Narrow 320pt (CompactNarrow < 360pt): adaptive_stack flips buttons vertically.
         rt.set_viewport(Viewport {
-            width: 834.0,
-            height: 1194.0,
+            width: 320.0,
+            height: 568.0,
             ..phone
         });
         let _ = layout.compute(&mut rt, &mut measurer);
+        let inc_320 = layout.frame(handles.increment_button).unwrap();
+        let rst_320 = layout.frame(handles.reset_button).unwrap();
+        assert_eq!(inc_320.x, rst_320.x);
+        assert!(rst_320.y > inc_320.y);
+
+        // Tablet (1024pt): readable_container caps width at 720pt and centers horizontally;
+        // AutoGrid reflows into multiple columns on row 0.
+        rt.set_viewport(Viewport {
+            width: 1024.0,
+            height: 1366.0,
+            ..phone
+        });
+        let _ = layout.compute(&mut rt, &mut measurer);
+        let body_tab = layout.frame(handles.readable_body).unwrap();
+        assert!(body_tab.width <= 720.5);
+        assert!(body_tab.x > 100.0);
+
         let c0_tab = layout.frame(handles.cards[0]).unwrap();
         let c1_tab = layout.frame(handles.cards[1]).unwrap();
         assert_eq!(c0_tab.y, c1_tab.y);

@@ -1,8 +1,8 @@
 //! Mapping from `scion-core` [`UiNode`] / [`LayoutStyle`] / [`Viewport`] to `taffy::Style`.
 
 use scion_core::{
-    Align, ContainerKind, Dimension, Justify, KeyboardBehavior, ScrollAxis, UiNode, Viewport,
-    WidgetKind,
+    Align, ContainerKind, Dimension, Justify, KeyboardBehavior, LayoutStyle, ScrollAxis, UiNode,
+    Viewport, WidgetKind,
 };
 use taffy::prelude::{
     AlignItems, AlignSelf, Display, FlexDirection, FlexWrap, JustifyContent, LengthPercentageAuto,
@@ -13,19 +13,26 @@ use taffy::{Overflow, Point};
 
 /// Translates a `scion-core` [`UiNode`] and live [`Viewport`] into a `taffy::Style`.
 ///
-/// - `Screen` nodes inject `viewport.safe_insets` into `Style.padding` unless `.ignore_safe_area()`
-///   is set, and apply `viewport.safe_insets.bottom.max(viewport.keyboard_height)` when
+/// - Applies [`UiNode::resolved_layout`] (evaluating `ResponsiveRule`s, `FluidValue` padding/gap,
+///   and `width_pct`/`height_pct`) before constructing `taffy::Style`.
+/// - `Screen` nodes inject all four `viewport.safe_insets` edges (`top`, `bottom`, `left`, `right`)
+///   into `Style.padding` unless `.ignore_safe_area()` is set, and apply
+///   `viewport.safe_insets.bottom.max(viewport.keyboard_height)` when
 ///   [`KeyboardBehavior::PadBottom`] is enabled.
+/// - `AdaptiveStack { breakpoint_width }` automatically flips between `FlexDirection::Column`
+///   (`viewport.usable_width() < breakpoint_width`) and `FlexDirection::Row` (`>= breakpoint_width`).
 /// - `AutoGrid` compiles directly to CSS Grid
 ///   `repeat(RepetitionCount::AutoFit, vec![minmax(length(min_item_width), fr(1.0))])`.
-/// - `ZStack` uses single-cell CSS Grid stacking so overlapping children preserve intrinsic sizing.
+/// - `Text`, `TextInput`, and flex-growing children inside horizontal rows default to
+///   `min_width = 0.0` and `flex_shrink = 1.0` so narrow viewports (`320pt`–`360pt`) wrap/shrink
+///   cleanly without pushing sibling controls off-screen.
 pub(crate) fn to_taffy_style(
     node: &UiNode,
     viewport: &Viewport,
     parent_kind: Option<WidgetKind>,
     parent_container: Option<ContainerKind>,
 ) -> Style {
-    let layout = &node.layout;
+    let layout = node.resolved_layout(viewport);
     let mut style = Style {
         size: Size {
             width: map_dimension(layout.width),
@@ -39,6 +46,7 @@ pub(crate) fn to_taffy_style(
             width: map_length_percentage_auto(layout.max_width),
             height: map_length_percentage_auto(layout.max_height),
         },
+        aspect_ratio: layout.aspect_ratio,
         flex_grow: layout.flex_grow,
         flex_shrink: layout.flex_shrink,
         flex_wrap: if layout.flex_wrap {
@@ -53,7 +61,7 @@ pub(crate) fn to_taffy_style(
             width: length(layout.gap),
             height: length(layout.gap),
         },
-        padding: compute_padding(node, viewport),
+        padding: compute_padding(node.kind, &layout, viewport),
         ..Style::default()
     };
 
@@ -65,6 +73,14 @@ pub(crate) fn to_taffy_style(
         ContainerKind::HStack => {
             style.display = Display::Flex;
             style.flex_direction = FlexDirection::Row;
+        }
+        ContainerKind::AdaptiveStack { breakpoint_width } => {
+            style.display = Display::Flex;
+            if viewport.usable_width() < breakpoint_width {
+                style.flex_direction = FlexDirection::Column;
+            } else {
+                style.flex_direction = FlexDirection::Row;
+            }
         }
         ContainerKind::ZStack => {
             style.display = Display::Grid;
@@ -109,6 +125,24 @@ pub(crate) fn to_taffy_style(
         style.grid_row = line(1);
     }
 
+    // Overflow-safe horizontal flex rule: default `min_width = 0.0` (and `flex_shrink = 1.0`)
+    // on Text, TextInput, and flex-growing children inside horizontal rows so narrow viewports
+    // (`320pt`–`360pt`) wrap/shrink cleanly instead of pushing sibling controls off-screen.
+    let parent_is_row = match parent_container {
+        Some(ContainerKind::HStack) => true,
+        Some(ContainerKind::AdaptiveStack { breakpoint_width }) => {
+            viewport.usable_width() >= breakpoint_width
+        }
+        _ => false,
+    };
+    if parent_is_row
+        && (matches!(node.kind, WidgetKind::Text | WidgetKind::TextInput)
+            || layout.flex_grow > 0.0)
+        && layout.min_width == Dimension::Auto
+    {
+        style.min_size.width = length(0.0);
+    }
+
     // Children of a ScrollView or LazyList should keep their natural size along the scroll axis
     // instead of collapsing via CSS default `flex-shrink: 1`.
     if matches!(
@@ -121,9 +155,13 @@ pub(crate) fn to_taffy_style(
     style
 }
 
-fn compute_padding(node: &UiNode, viewport: &Viewport) -> Rect<taffy::LengthPercentage> {
-    let base = node.layout.padding;
-    if node.kind != WidgetKind::Screen {
+fn compute_padding(
+    kind: WidgetKind,
+    layout: &LayoutStyle,
+    viewport: &Viewport,
+) -> Rect<taffy::LengthPercentage> {
+    let base = layout.padding;
+    if kind != WidgetKind::Screen {
         return Rect {
             left: length(base.left),
             right: length(base.right),
@@ -132,22 +170,22 @@ fn compute_padding(node: &UiNode, viewport: &Viewport) -> Rect<taffy::LengthPerc
         };
     }
 
-    let safe_top = if node.layout.ignore_safe_area {
+    let safe_top = if layout.ignore_safe_area {
         0.0
     } else {
         viewport.safe_insets.top
     };
-    let safe_left = if node.layout.ignore_safe_area {
+    let safe_left = if layout.ignore_safe_area {
         0.0
     } else {
         viewport.safe_insets.left
     };
-    let safe_right = if node.layout.ignore_safe_area {
+    let safe_right = if layout.ignore_safe_area {
         0.0
     } else {
         viewport.safe_insets.right
     };
-    let safe_bottom = match (node.layout.ignore_safe_area, node.layout.avoid_keyboard) {
+    let safe_bottom = match (layout.ignore_safe_area, layout.avoid_keyboard) {
         (true, KeyboardBehavior::None) => 0.0,
         (true, KeyboardBehavior::PadBottom) => viewport.keyboard_height,
         (false, KeyboardBehavior::None) => viewport.safe_insets.bottom,

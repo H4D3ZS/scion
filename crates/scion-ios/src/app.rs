@@ -8,6 +8,7 @@ use std::time::Instant;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor, UIScene,
@@ -89,16 +90,26 @@ impl IosAppState {
         let _ = log_tap_timing;
     }
 
-    fn sync_viewport_and_flush(&mut self, mtm: MainThreadMarker) {
+    fn sync_viewport_and_flush(
+        &mut self,
+        mtm: MainThreadMarker,
+        override_size: Option<(f32, f32)>,
+    ) {
         let Some(root_view) = self.root_vc.view() else {
             return;
         };
-        let next = read_viewport_from_window(
+        let mut next = read_viewport_from_window(
             &self.window,
             &root_view,
             self.keyboard_height,
             mtm,
         );
+        if let Some((w, h)) = override_size {
+            if w > 0.0 && h > 0.0 {
+                next.width = w;
+                next.height = h;
+            }
+        }
         if next != self.runtime.viewport() {
             self.runtime.set_viewport(next);
             self.flush_all(false);
@@ -154,11 +165,14 @@ pub(crate) fn handle_content_size_change(font_scale: f32) {
     });
 }
 
-fn handle_view_controller_viewport_change(mtm: MainThreadMarker) {
+fn handle_view_controller_viewport_change(
+    mtm: MainThreadMarker,
+    override_size: Option<(f32, f32)>,
+) {
     APP_STATE.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(state) = guard.as_mut() {
-                state.sync_viewport_and_flush(mtm);
+                state.sync_viewport_and_flush(mtm, override_size);
             }
         }
     });
@@ -166,20 +180,41 @@ fn handle_view_controller_viewport_change(mtm: MainThreadMarker) {
 
 define_class!(
     /// Root `UIViewController` hosting Project Scion's native view tree and forwarding
-    /// layout, safe-area inset, and appearance trait changes into [`scion_core::Viewport`].
+    /// rotation, Split View resize, safe-area inset, and appearance trait changes into
+    /// [`scion_core::Viewport`].
     #[unsafe(super(UIViewController))]
     #[thread_kind = MainThreadOnly]
     #[name = "ScionRootViewController"]
     pub struct ScionRootViewController;
 
     impl ScionRootViewController {
+        #[unsafe(method(viewWillTransitionToSize:withTransitionCoordinator:))]
+        fn view_will_transition_to_size_with_transition_coordinator(
+            &self,
+            size: CGSize,
+            coordinator: Option<&AnyObject>,
+        ) {
+            // SAFETY: Forwarding `viewWillTransitionToSize:withTransitionCoordinator:` to superclass on main thread.
+            unsafe {
+                let _: () = msg_send![
+                    super(self),
+                    viewWillTransitionToSize: size,
+                    withTransitionCoordinator: coordinator
+                ];
+            }
+            handle_view_controller_viewport_change(
+                MainThreadMarker::from(self),
+                Some((size.width as f32, size.height as f32)),
+            );
+        }
+
         #[unsafe(method(viewDidLayoutSubviews))]
         fn view_did_layout_subviews(&self) {
             // SAFETY: Calling superclass `viewDidLayoutSubviews` on the main thread.
             unsafe {
                 let _: () = msg_send![super(self), viewDidLayoutSubviews];
             }
-            handle_view_controller_viewport_change(MainThreadMarker::from(self));
+            handle_view_controller_viewport_change(MainThreadMarker::from(self), None);
         }
 
         #[unsafe(method(viewSafeAreaInsetsDidChange))]
@@ -188,7 +223,7 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), viewSafeAreaInsetsDidChange];
             }
-            handle_view_controller_viewport_change(MainThreadMarker::from(self));
+            handle_view_controller_viewport_change(MainThreadMarker::from(self), None);
         }
 
         #[unsafe(method(traitCollectionDidChange:))]
@@ -197,7 +232,7 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), traitCollectionDidChange: previous];
             }
-            handle_view_controller_viewport_change(MainThreadMarker::from(self));
+            handle_view_controller_viewport_change(MainThreadMarker::from(self), None);
         }
     }
 );

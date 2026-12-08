@@ -516,3 +516,102 @@ fn multiple_runtimes_on_same_thread_stay_isolated() {
         }]
     );
 }
+
+#[test]
+fn responsive_viewport_metrics_fluid_values_rules_and_theme_style() {
+    use scion_core::{FluidValue, Orientation, SizeTier, ThemeStyle};
+
+    let mini = Viewport {
+        width: 320.0,
+        height: 568.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets {
+            top: 20.0,
+            bottom: 0.0,
+            left: 0.0,
+            right: 0.0,
+        },
+        keyboard_height: 0.0,
+    };
+    assert_eq!(mini.orientation(), Orientation::Portrait);
+    assert_eq!(mini.size_tier(), SizeTier::CompactNarrow);
+    assert_eq!(mini.usable_width(), 320.0);
+    assert_eq!(mini.usable_height(), 548.0);
+
+    let landscape = Viewport {
+        width: 852.0,
+        height: 393.0,
+        scale_factor: 3.0,
+        font_scale: 1.0,
+        dark_mode: true,
+        safe_insets: Insets {
+            top: 0.0,
+            bottom: 21.0,
+            left: 59.0,
+            right: 59.0,
+        },
+        keyboard_height: 180.0,
+    };
+    assert_eq!(landscape.orientation(), Orientation::Landscape);
+    assert_eq!(landscape.size_tier(), SizeTier::Expanded);
+    assert_eq!(landscape.usable_width(), 734.0);
+    assert_eq!(landscape.usable_height(), 213.0); // 393 - 0 - max(21, 180)
+
+    let fluid = FluidValue::new(16.0, 5.0, 32.0);
+    assert_eq!(fluid.resolve(&mini), 16.0); // 320 * 0.05 = 16 -> min clamp
+    let medium = Viewport {
+        width: 500.0,
+        height: 900.0,
+        ..mini
+    };
+    assert_eq!(fluid.resolve(&medium), 25.0); // 500 * 0.05 = 25 -> smooth mid
+    assert_eq!(fluid.resolve(&landscape), 32.0); // 852 * 0.05 = 42.6 -> max clamp
+
+    let mut rt = Runtime::with_viewport(mini);
+    assert_eq!(rt.theme_style(), ThemeStyle::Unified);
+    rt.set_theme_style(ThemeStyle::PlatformNative);
+    assert_eq!(rt.theme_style(), ThemeStyle::PlatformNative);
+
+    let mut heading_id = NodeId::default();
+    let mut sidebar_id = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            heading_id = cx
+                .text("Fluid Heading")
+                .fluid_font(16.0, 5.0, 32.0)
+                .id();
+            sidebar_id = cx
+                .view(|_| {})
+                .on_compact(|s| s.hidden(true))
+                .on_landscape(|s| s.hidden(false))
+                .id();
+        });
+    });
+
+    let _ = rt.flush_mutations();
+    assert_eq!(
+        rt.get_node(heading_id).unwrap().resolved_font_size(&mini),
+        16.0
+    );
+    assert!(rt.get_node(sidebar_id).unwrap().resolved_visibility(&mini).hidden);
+
+    // Resize to landscape: responsive nodes are automatically marked dirty and emit deltas.
+    rt.set_viewport(landscape);
+    assert!(rt.is_node_dirty(heading_id));
+    assert!(rt.is_node_dirty(sidebar_id));
+
+    let ops = rt.flush_mutations();
+    assert!(ops.contains(&MutationOp::SetTextStyle {
+        id: heading_id,
+        font_size: 32.0,
+        weight: 400,
+        color_rgba: 0x1111_11FF,
+    }));
+    assert!(ops.contains(&MutationOp::SetVisibility {
+        id: sidebar_id,
+        hidden: false,
+        opacity: 1.0,
+    }));
+}

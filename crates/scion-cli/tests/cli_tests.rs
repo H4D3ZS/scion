@@ -6,7 +6,7 @@ use scion_cli::dev::run_gc;
 use scion_cli::docs::generate_llms_txt;
 use scion_cli::mcp::McpServer;
 use scion_cli::scaffold::scaffold_project;
-use scion_cli::verify::run_verify_hello_lippie;
+use scion_cli::verify::{run_verify_hello_lippie, run_verify_with_builder};
 use serde_json::{Value, json};
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
@@ -65,6 +65,11 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
         "TextInput",
         "LazyList",
         "MetalSurface",
+        "FluidValue",
+        "adaptive_stack",
+        "readable_container",
+        "ThemeStyle",
+        "Universal Device Matrix",
         "Signal<T>",
         "VirtualClock",
         "advance_clock",
@@ -82,18 +87,61 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
 }
 
 #[test]
-fn scion_verify_passes_all_12_viewport_scenarios_and_42_parity_cases() {
+fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
     let report = run_verify_hello_lippie();
     assert!(
         report.passed,
         "verify failed with violations: {:?}, parity failures: {:?}",
         report.violations, report.parity.failures
     );
-    assert_eq!(report.total_scenarios, 12);
+    assert_eq!(report.total_scenarios, 21);
     assert_eq!(report.total_violations, 0);
     assert_eq!(report.parity.flex_passed, 18);
     assert_eq!(report.parity.hit_passed, 12);
     assert_eq!(report.parity.snap_passed, 12);
+
+    // Ensure key device matrix presets are all covered.
+    for prefix in [
+        "mini-320x568",
+        "android-360x800",
+        "se-375x667",
+        "pro-393x852-ime",
+        "promax-430x932",
+        "landscape-852x393",
+        "foldable-673x841",
+        "tablet-834x1194",
+        "tablet-1024x1366",
+    ] {
+        assert!(
+            report.scenarios.iter().any(|s| s.name.starts_with(prefix)),
+            "Universal Device Matrix missing scenario prefix '{prefix}'"
+        );
+    }
+
+    // Negative check: verify catches horizontal overflow and sub-44pt touch targets.
+    let bad = run_verify_with_builder("broken-app", |rt| {
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.button("Tiny").width(30.0).height(30.0).tag("tiny_btn");
+                cx.view(|_| {}).width(900.0).height(50.0).tag("overflow_box");
+            });
+        });
+    });
+    assert!(!bad.passed);
+    assert!(
+        bad.violations
+            .iter()
+            .any(|v| v.kind == "touch_target_too_small"),
+        "expected touch_target_too_small violation: {:?}",
+        bad.violations
+    );
+    assert!(
+        bad.violations
+            .iter()
+            .any(|v| v.kind == "horizontal_overflow"),
+        "expected horizontal_overflow violation: {:?}",
+        bad.violations
+    );
 }
 
 #[test]
