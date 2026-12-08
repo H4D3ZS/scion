@@ -34,11 +34,13 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
-        "web" | "ota" | "ai" | "go" => {
+        "web" | "ota" | "ai" | "go" | "cache" | "clean" => {
             let result = match args[0].as_str() {
                 "web" => scion_cli::web::run(&args[1..]),
                 "ota" => scion_cli::ota::run(&args[1..]),
                 "ai" => scion_cli::ai::run(&args[1..]),
+                "cache" => scion_cli::cache::run(&args[1..]),
+                "clean" => scion_cli::cache::run_clean(&args[1..]),
                 _ => scion_cli::go::run(&args[1..]),
             };
             match result {
@@ -82,6 +84,7 @@ COMMANDS:
     go [PACKAGE] [--host <ip>] [--port <n>]
                                         Live device preview: QR + USB forwarding, no .ipa/.apk
     ota keygen|build|verify              Sign and validate interpreted updates
+    ai init|test                        Set up native AI, or run AI tests (--with-local-ai adds GGUF)
     new <name> [--dir <path>] [--with-skills]
                                         Scaffold a minimal Safe Rust app + .mcp.json
     doctor [--json]                     Verify iOS/Android toolchains and print fix commands
@@ -92,7 +95,7 @@ COMMANDS:
                                         (layout|state|navigation|data|ai|security|ota|shipping) guide
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
     dev --platform <ios|android> [--package <name>] [--screen <route>] [--once]
-                                        Incremental build/package loop using ~/.scion/cache/target
+                                        Incremental build/package loop using the shared cache
                                         (--screen deep-launches a single screen)
     mcp [--host <addr>] [--port <n>]    Start the JSON-RPC 2.0 MCP server (stdio by default;
                                         HTTP when --host is set; non-loopback hosts require a
@@ -100,12 +103,16 @@ COMMANDS:
     verify [--screen <route>]           Autonomous multi-viewport + parity layout audit (JSON)
     identity [--tolerance 0.5] [--width 360.0] [--json]
                                         Cross-platform frame-identity & 44x44 touch-target audit
-    ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload]
+    ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload] [--with-local-ai]
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
     sdk <status|verify|pin> [--dir <path>] [--json]
                                         Inspect, pin, and verify scion.lock runner SHA-256 checksums
     skills list | install [path] [--target claude|codex|agents|all] [--skill <name>|all]
                                         List or install the 6 bundled skills + references + AGENTS.md
+    cache status [--json]               Show disk usage of the shared caches and local target/ dirs
+    cache prune [--days 7] [--max-gb 8] [--all] [--dry-run] [--json]
+                                        Evict least-recently-used build artifacts
+    clean [path]                        Remove a project's local target/ (keeps target/ship)
     gc [--max-age-days <N>] [--dry-run] Prune stale target cache & unavailable simulators
 "#,
         env!("CARGO_PKG_VERSION")
@@ -579,6 +586,7 @@ fn cmd_ship(args: &[String]) -> ExitCode {
     opts.strict = has_flag(args, "--strict");
     opts.ad_hoc = has_flag(args, "--ad-hoc");
     opts.static_check_only = has_flag(args, "--static-only");
+    opts.with_local_ai = has_flag(args, "--with-local-ai");
     opts.cloud = has_flag(args, "--cloud");
     if let Some(img) = flag_value(args, "--tart-image") {
         opts.tart_image = img;
@@ -623,6 +631,9 @@ fn cmd_ship(args: &[String]) -> ExitCode {
                     eprintln!("{err}");
                     return ExitCode::FAILURE;
                 }
+            if report.ok && !opts.dry_run {
+                scion_cli::cache::spawn_background_eviction(Some(&opts.package));
+            }
 
             println!(
                 "{}",

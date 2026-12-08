@@ -158,6 +158,16 @@ pub fn find_android_ndk_linker(sdk: &Path, abi: &str) -> Option<PathBuf> {
     None
 }
 
+/// Environment variables pointing C build scripts (such as `ring`'s) at the NDK toolchain that
+/// contains `linker`. Cargo's own linker setting is invisible to them.
+pub fn android_cc_env(triple: &str, linker: &Path) -> [(String, PathBuf); 2] {
+    let target = triple.replace('-', "_");
+    [
+        (format!("CC_{target}"), linker.to_path_buf()),
+        (format!("AR_{target}"), linker.with_file_name("llvm-ar")),
+    ]
+}
+
 /// Resolves a JDK executable (`javac`, `java`, `keytool`, `jarsigner`) via `JAVA_HOME`,
 /// `PATH`, or common local JDK 17 installs.
 pub fn find_jdk_tool(tool: &str) -> Option<PathBuf> {

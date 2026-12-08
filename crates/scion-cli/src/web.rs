@@ -1,5 +1,5 @@
 //! Static browser bundle packaging.
-use crate::paths::shared_target_dir;
+use crate::build_cache::{BuildKind, ScionCargoRunner};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -9,11 +9,15 @@ use std::{
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn guest(package: &str) -> Result<Vec<u8>> {
-    guest_in(package, &shared_target_dir())
+    guest_in(package, &wasm_runner())
 }
 
-fn guest_in(package: &str, target_dir: &Path) -> Result<Vec<u8>> {
-    let mut cmd = Command::new("cargo");
+fn wasm_runner() -> ScionCargoRunner {
+    ScionCargoRunner::detect(BuildKind::Wasm, Path::new("."))
+}
+
+fn guest_in(package: &str, runner: &ScionCargoRunner) -> Result<Vec<u8>> {
+    let mut cmd = runner.command();
     cmd.args([
         "build",
         "--release",
@@ -27,7 +31,6 @@ fn guest_in(package: &str, target_dir: &Path) -> Result<Vec<u8>> {
     }
     let out = cmd
         .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "z")
-        .env("CARGO_TARGET_DIR", target_dir)
         .output()?;
     if !out.status.success() {
         return Err(format!(
@@ -56,11 +59,11 @@ fn guest_in(package: &str, target_dir: &Path) -> Result<Vec<u8>> {
 /// `dev_bridge` controls whether the dev-only `window.scionAgent` inspection/synthetic-input
 /// bridge is emitted; release bundles pass `false` so zero agent hooks ship.
 pub fn build(package: &str, dir: &Path, dev_bridge: bool) -> Result<()> {
-    build_in(package, dir, &shared_target_dir(), dev_bridge)
+    build_in(package, dir, &wasm_runner(), dev_bridge)
 }
 
-fn build_in(package: &str, dir: &Path, target_dir: &Path, dev_bridge: bool) -> Result<()> {
-    let wasm = guest_in(package, target_dir)?;
+fn build_in(package: &str, dir: &Path, runner: &ScionCargoRunner, dev_bridge: bool) -> Result<()> {
+    let wasm = guest_in(package, runner)?;
     fs::create_dir_all(dir)?;
     fs::write(dir.join("app.wasm"), wasm)?;
     fs::write(
@@ -124,7 +127,8 @@ mod tests {
         // a sibling of the shared `~/.scion/cache/target`) so it never contends on the
         // build-directory file lock held by the outer `cargo test --workspace` invocation.
         let fixture_target = crate::paths::scion_home().join("cache").join("wasm-fixture");
-        build_in("hello-lippie-wasm", &dir, &fixture_target, true).unwrap();
+        let runner = wasm_runner().with_target_dir(fixture_target);
+        build_in("hello-lippie-wasm", &dir, &runner, true).unwrap();
         assert!(
             fs::read(dir.join("app.wasm"))
                 .unwrap()

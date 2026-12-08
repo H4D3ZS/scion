@@ -36,6 +36,7 @@ transpilation, no DSL, no proc-macros in user code, no nested generic widget typ
 - `scion check` — static guardrails (SCION001-008) + `cargo check`
 - `scion verify` — multi-viewport + parity + <2.0ms P99 frame-budget audit (JSON)
 - `scion identity --tolerance 0.5` — cross-platform frame-identity + 44x44 touch-target audit
+- `scion cache status` / `scion cache prune` — inspect or shrink the shared build cache
 - `scion docs --llms --topic <name>` — drill into one topic below
 
 ## Topics (`scion docs --llms --topic <name>`)
@@ -518,12 +519,18 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 ## Pluggable Fast Dev Backend
 - `scion dev` / `scion check` accept `--backend auto|flint|cranelift|llvm`. `auto` detects `flint` (LLVM-free C backend) or `rustc_codegen_cranelift` on `PATH` for sub-second host builds, else falls back to `cargo` (LLVM). `scion ship` / `scion ota build` stay strictly on LLVM (`opt-level="z"`, LTO, 16 KB Android page alignment).
 
+## Build Cache & Disk Usage (`scion cache`)
+- Every `scion` build goes to `~/.scion/cache/target/v<scion version>`, shared by all projects; wasm guests go to `~/.scion/cache/wasm-target`. Do not create per-project target directories. Opt out with `CARGO_TARGET_DIR=<dir>` or `SCION_LOCAL_TARGET=1` (project `target/`).
+- `sccache` is used automatically when installed, unless a `rustc-wrapper` is already configured.
+- Out of disk? Run `scion cache status`, then `scion cache prune --dry-run`, then `scion cache prune`. Never `rm -rf ~/.scion`: it holds the debug keystore and pinned plugins.
+- After `scion ship` and `scion clean`, a background prune runs if `~/.scion/cache` exceeds `SCION_CACHE_MAX_GB` (default `8`; `0` disables it).
+
 ## Zero-Bridge Native AI (`scion-ai`)
 - Unified `LlmEngine: Send + Sync` trait: `stream_chat(req: ChatRequest, cancel: CancelToken, on_chunk: Box<dyn FnMut(StreamChunk)+Send>) -> Result<CompletionStats, AiError>`, `embed(&[&str]) -> Vec<Vec<f32>>`, `capabilities() -> EngineCapabilities { context_window, accelerator: AppleFoundationModels|Metal|Vulkan|CpuNeon|Remote, estimated_ram_bytes, available }`.
 - `ChatRequest` carries `thinking_budget: Option<u32>` (caps reasoning `<think>` tokens on reasoning models). `StreamChunk::{ThinkingDelta(String), Token(String), ToolCall { id, name, arguments_json }, Done(CompletionStats)}`; `ChatRole::{System,User,Assistant,Tool}`; `ToolSpec { name, description, schema_json }`.
 - `AiEffect::stream_chat(engine: Arc<dyn LlmEngine>, req, cancel, map_chunk)` returns an `Effect<E>` built on `Effect::task` + `MainThreadWaker` so a background inference thread pushes decoded deltas straight into `Store<B>::reduce` with zero polling / zero bridge serialization. `CancelToken::cancel()` aborts mid-stream.
 - `HybridRouterEngine::new(chain).with_heavy_reasoning_escalation(true)` tries engines in order (e.g. Apple FM → local llama → remote), falling back when one is unavailable and auto-routing high-`thinking_budget` requests to a `Remote` backend. `MockLlmEngine` is the deterministic host/test engine.
-- Backends (Cargo features): `apple-foundation-models` (iOS 26/27 shim `.xcframework`), `local-llama` (direct llama.cpp FFI; mmap + flash_attn + `n_gpu_layers=-1` + KV-cache quant), `local-candle` (pure Rust), `remote-openai` (OpenAI-compatible SSE). Native model weights + GPU inference live in the AOT host; `.wasm` OTA patches hot-update prompts/`thinking_budget`/tool schemas over `HostEffectKind::AiChatStream`/`AiEmbed` (`host_emit_effect`).
+- Backends (Cargo features; `apple-foundation-models` + `remote-openai` are default, the local ones are opt-in): `apple-foundation-models` (iOS 26/27 shim `.xcframework`), `local-llama` (direct llama.cpp FFI; mmap + flash_attn + `n_gpu_layers=-1` + KV-cache quant), `local-candle` (pure Rust), `remote-openai` (OpenAI-compatible SSE). Native model weights + GPU inference live in the AOT host; `.wasm` OTA patches hot-update prompts/`thinking_budget`/tool schemas over `HostEffectKind::AiChatStream`/`AiEmbed` (`host_emit_effect`).
 - `ModelManager`: atomic `.part` GGUF download + resume + mandatory SHA-256 verify before load (corrupt payloads rejected). `DeviceMemoryGuard` probes RAM and recommends `QuantTier::{Q4_K_M,IQ4_XS,Q3_K_M}` + safe `n_ctx` (3 GB vs 8 GB profiles), shrinking the KV cache on an OS memory warning before iOS Jetsam / Android LMK.
 - `scion ai init [--backend hybrid|apple-fm|llama|candle|remote]` generates `scion-plugin.toml` (https-only, SHA-256'd archives) and injects `com.apple.developer.kernel.increased-memory-limit` into `Entitlements.plist`.
 
@@ -559,6 +566,10 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud]` — pre-flight release gate, pure-Rust `apple-codesign` `.ipa` (auto-injecting `PrivacyInfo.xcprivacy`), zero-Gradle `.apk` & `.aab` with Android 16 KB ELF `PT_LOAD` page-alignment verification
 - `scion sdk <status|verify|pin>` — inspect, pin, and validate `scion.lock` SHA-256 digests for `ios-shell.app` and `ScionActivity.aar`
 - `scion skills install [path] [--target claude|codex|agents|all]` — install the official migration skills (see below) as `SKILL.md` files into `.claude/`, `.codex/`, and/or `.agents/`
+- `scion cache status [--json]` — disk usage of `~/.scion/cache/{target,wasm-target,plugins}`, `~/.scion/sdk`, and stale local `target/` folders
+- `scion cache prune [--days 7] [--max-gb 8] [--all] [--dry-run] [--json]` — LRU-evict build artifacts, always keeping the most recent build (unless `--all`) and skipping directories a build is using
+- `scion clean [path]` — remove a project's local `target/` (keeps `target/ship`)
+- `scion ai test [--package <name>] [--with-local-ai]` / `scion ship --with-local-ai` — add `--features local-llama` for native GGUF inference (the app crate must declare that feature)
 - `scion gc [--max-age-days 7] [--dry-run]` — prune `~/.scion/cache/target` & unavailable simulators
 - `scion mcp` — JSON-RPC 2.0 stdio MCP server exposing:
   - `inspect_tree`: returns every node's `node_id`, `kind`, `tag`, `text`, `hidden`, snapped `frame`, `content_size`

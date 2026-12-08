@@ -1,12 +1,13 @@
 //! `scion doctor` — Toolchain readiness diagnostics with exact remediation commands.
 
+use std::path::Path;
 use std::process::Command;
 
 use serde::Serialize;
 
+use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::paths::{
     find_android_sdk, find_bundletool, find_javac, find_tool_in_path, latest_subdir,
-    shared_target_dir,
 };
 
 /// Individual toolchain probe result reported by `scion doctor`.
@@ -268,7 +269,10 @@ pub fn run_doctor() -> DoctorReport {
     let all_ok = checks.iter().filter(|c| !c.optional).all(|c| c.ok);
     DoctorReport {
         all_ok,
-        shared_target_dir: shared_target_dir().display().to_string(),
+        shared_target_dir: ScionCargoRunner::detect(BuildKind::Host, Path::new("."))
+            .target_dir()
+            .display()
+            .to_string(),
         checks,
     }
 }

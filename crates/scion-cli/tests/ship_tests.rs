@@ -188,7 +188,9 @@ fn ship_scaffolds_ephemeral_xcodeproj_asc_jwt_and_tart_cloud_plan() {
     cloud_opts.ad_hoc = true;
     cloud_opts.dry_run = true;
     cloud_opts.static_check_only = true;
+    cloud_opts.with_local_ai = true;
     let plan = build_tart_cloud_plan(&cloud_opts);
+    assert!(plan.commands.iter().any(|c| c.contains("--with-local-ai")));
     assert!(plan.commands.iter().any(|c| c.starts_with("tart clone")));
     assert!(plan.commands.iter().any(|c| c.starts_with("tart run")));
     assert!(plan.commands.iter().any(|c| c.starts_with("tart exec")));

@@ -244,3 +244,14 @@ fn device_memory_guard_sizes_by_profile_and_shrinks_on_warning() {
     assert_eq!(high.recommend_n_ctx(), 4096);
     assert!(!high.should_unload_idle_on_warning());
 }
+
+#[test]
+fn default_features_exclude_native_inference_backends() {
+    let manifest = include_str!("../Cargo.toml");
+    let default = manifest
+        .lines()
+        .find(|line| line.starts_with("default ="))
+        .expect("default feature list");
+    assert!(!default.contains("local-llama") && !default.contains("local-candle"));
+    assert!(default.contains("apple-foundation-models") && default.contains("remote-openai"));
+}

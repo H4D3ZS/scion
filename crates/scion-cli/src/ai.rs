@@ -1,4 +1,5 @@
-//! `scion ai init` — zero-Xcode / zero-Gradle native AI plugin + entitlements setup.
+//! `scion ai init` — zero-Xcode / zero-Gradle native AI plugin + entitlements setup, and
+//! `scion ai test` — run AI tests, adding native GGUF inference only when it is asked for.
 //!
 //! Generates/updates `scion-plugin.toml` declaring the prebuilt native AI archives for the chosen
 //! backend (resolved + SHA-256-verified + cached in `~/.scion/cache/plugins/` by the plugin
@@ -6,6 +7,8 @@
 //! while loading quantized 1B–3B models on 3–4 GB RAM devices.
 
 use std::path::{Path, PathBuf};
+
+use crate::build_cache::{BuildKind, ScionCargoRunner};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -126,14 +129,72 @@ fn empty_entitlements() -> String {
         .to_string()
 }
 
-/// Runs `scion ai init [path] [--backend hybrid|apple-fm|llama|candle|remote]`.
+/// Cargo arguments enabling native GGUF inference, or nothing when it was not requested.
+///
+/// `local-llama` links llama.cpp, so it is never on by default.
+pub fn local_ai_feature_args(requested: bool) -> &'static [&'static str] {
+    if requested {
+        &["--features", "local-llama"]
+    } else {
+        &[]
+    }
+}
+
+/// Whether `args` ask for native GGUF inference: `--with-local-ai`, `--backend llama`, or a
+/// `.gguf` model path.
+pub fn requests_local_ai(args: &[String]) -> bool {
+    args.iter()
+        .any(|a| a == "--with-local-ai" || a.to_ascii_lowercase().ends_with(".gguf"))
+        || flag_value(args, "--backend").and_then(|v| AiBackend::parse(&v))
+            == Some(AiBackend::Llama)
+}
+
+/// Builds the `cargo` arguments for `scion ai test` in `root`: the project's own tests, or
+/// `scion-ai`'s inside the framework workspace. Everything after `--` is passed to the tests.
+pub fn ai_test_cargo_args(root: &Path, args: &[String]) -> Vec<String> {
+    let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let (own, passthrough) = args.split_at(split);
+    let in_framework = root.join("crates/scion-ai/Cargo.toml").is_file();
+    let package =
+        flag_value(own, "--package").or_else(|| in_framework.then(|| "scion-ai".to_string()));
+    let mut cargo = vec!["test".to_string()];
+    if let Some(package) = package {
+        cargo.extend(["-p".to_string(), package]);
+    }
+    cargo.extend(local_ai_feature_args(requests_local_ai(own)).iter().map(|s| s.to_string()));
+    cargo.extend_from_slice(passthrough);
+    cargo
+}
+
+const USAGE: &str = "usage: scion ai init [path] [--backend hybrid|apple-fm|llama|candle|remote]\n       \
+                     scion ai test [--package <name>] [--with-local-ai | --backend llama | --model <file.gguf>] [-- <test args>]";
+
+/// Runs `scion ai init` or `scion ai test`.
 pub fn run(args: &[String]) -> Result<()> {
     let [action, rest @ ..] = args else {
-        return Err("usage: scion ai init [path] [--backend hybrid|apple-fm|llama|candle|remote]".into());
+        return Err(USAGE.into());
     };
-    if action != "init" {
-        return Err(format!("unknown `scion ai` subcommand '{action}'").into());
+    match action.as_str() {
+        "init" => run_init(rest),
+        "test" => run_test(rest),
+        _ => Err(format!("unknown `scion ai` subcommand '{action}'\n{USAGE}").into()),
     }
+}
+
+fn run_test(args: &[String]) -> Result<()> {
+    let root = Path::new(".");
+    let status = ScionCargoRunner::detect(BuildKind::Host, root)
+        .command()
+        .args(ai_test_cargo_args(root, args))
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("scion ai test failed".into())
+    }
+}
+
+fn run_init(rest: &[String]) -> Result<()> {
     let backend = match flag_value(rest, "--backend") {
         Some(v) => AiBackend::parse(&v)
             .ok_or("invalid --backend (expected hybrid|apple-fm|llama|candle|remote)")?,

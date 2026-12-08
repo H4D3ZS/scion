@@ -1,9 +1,9 @@
 //! Apple Foundation Models (iOS 26/27 Apple Intelligence) backend.
 //!
 //! Binds a tiny precompiled `@_cdecl` C ABI shim shipped as a `.xcframework` via `.scion-pkg`
-//! (0 MB model-weight overhead in the `.ipa`). On older iOS/chips (e.g. iPhone XR / A12) or on
-//! Android, [`scion_afm_is_available`] returns `false` so [`crate::HybridRouterEngine`] falls
-//! through to `local-llama` / `local-candle` automatically.
+//! (0 MB model-weight overhead in the `.ipa`). On older iOS/chips (e.g. iPhone XR / A12)
+//! [`scion_afm_is_available`] returns `false` so [`crate::HybridRouterEngine`] falls through to
+//! the next engine automatically. This module exists only on iOS.
 
 use std::os::raw::{c_char, c_int};
 
