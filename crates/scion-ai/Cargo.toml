@@ -1,0 +1,24 @@
+[package]
+name = "scion-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scion-core.workspace = true
+sha2.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+ureq = { version = "2.12", optional = true }
+
+[features]
+default = []
+# iOS 26/27 Apple Intelligence shim (quarantined C ABI in src/ffi/apple_fm.rs; links a tiny
+# precompiled .xcframework shipped via .scion-pkg).
+apple-foundation-models = []
+# Direct llama.cpp C FFI (quarantined in src/ffi/llama.rs; links prebuilt libllama archives).
+local-llama = []
+# Pure-Rust candle inference adapter.
+local-candle = []
+# LAN / cloud OpenAI-compatible SSE client.
+remote-openai = ["dep:serde", "dep:serde_json", "dep:ureq"]

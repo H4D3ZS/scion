@@ -353,3 +353,20 @@ fn guest_runtime_drives_full_frame_event_and_clock_cycle() {
         MutationOp::SetText { text, .. } if text == "Taps: 1"
     )));
 }
+
+#[test]
+fn roundtrip_ai_host_effects() {
+    use scion_wasm_abi::{HostEffectKind, HostEffectRequest, decode_host_effect, encode_host_effect};
+    for kind in [HostEffectKind::AiChatStream, HostEffectKind::AiEmbed] {
+        let payload = br#"{"messages":[{"role":"user","content":"hi"}],"thinking_budget":4096}"#.to_vec();
+        let req = HostEffectRequest::ai(kind, payload.clone());
+        assert_eq!(req.channel, "ai");
+        let decoded = decode_host_effect(&encode_host_effect(&req)).expect("decode ai effect");
+        assert_eq!(decoded, req);
+        assert_eq!(HostEffectKind::from_request(&decoded), Some(kind));
+        assert_eq!(decoded.payload, payload);
+    }
+    // A non-AI effect is not an AI kind.
+    let other = HostEffectRequest { channel: "haptics".into(), action: "impact".into(), payload: vec![] };
+    assert_eq!(HostEffectKind::from_request(&other), None);
+}

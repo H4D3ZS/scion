@@ -9,6 +9,7 @@ members = [
     "crates/scion-router",
     "crates/scion-wasm-abi",
     "crates/scion-ota",
+    "crates/scion-ai",
     "crates/scion-web",
     "crates/scion-ui",
     "crates/scion-cli",

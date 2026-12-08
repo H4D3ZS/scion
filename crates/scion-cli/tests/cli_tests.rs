@@ -110,6 +110,15 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
         "submit_input",
         "swipe_node",
         "trigger_refresh",
+        // Native AI runtime.
+        "LlmEngine",
+        "AiEffect::stream_chat",
+        "thinking_budget",
+        "HybridRouterEngine",
+        "ModelManager",
+        "DeviceMemoryGuard",
+        "scion ai init",
+        "HostEffectKind::AiChatStream",
     ] {
         assert!(
             docs.contains(required),
