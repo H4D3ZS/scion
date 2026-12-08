@@ -32,11 +32,12 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
-        "web" | "ota" | "ai" => {
+        "web" | "ota" | "ai" | "go" => {
             let result = match args[0].as_str() {
                 "web" => scion_cli::web::run(&args[1..]),
                 "ota" => scion_cli::ota::run(&args[1..]),
-                _ => scion_cli::ai::run(&args[1..]),
+                "ai" => scion_cli::ai::run(&args[1..]),
+                _ => scion_cli::go::run(&args[1..]),
             };
             match result {
                 Ok(()) => ExitCode::SUCCESS,
@@ -76,6 +77,8 @@ USAGE:
 
 COMMANDS:
     web build|dev PACKAGE [DIR]         Package or serve a browser preview
+    go [PACKAGE] [--host <ip>] [--port <n>]
+                                        Live device preview: QR + USB forwarding, no .ipa/.apk
     ota keygen|build|verify              Sign and validate interpreted updates
     new <name> [--dir <path>] [--with-skills]
                                         Scaffold a minimal Safe Rust app + .mcp.json

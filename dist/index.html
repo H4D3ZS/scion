@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>hello-lippie — Scion Website View</title>
+  <style>
+    :root {
+      --shell-bg: #0f172a;
+      --shell-panel: #1e293b;
+      --shell-border: #334155;
+      --shell-text: #f8fafc;
+      --shell-muted: #94a3b8;
+      --accent: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background: var(--shell-bg);
+      color: var(--shell-text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px;
+      gap: 16px;
+    }
+    header.toolbar {
+      width: 100%;
+      max-width: 960px;
+      background: var(--shell-panel);
+      border: 1px solid var(--shell-border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .controls button {
+      background: transparent;
+      color: var(--shell-text);
+      border: 1px solid var(--shell-border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .controls button.active {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    .device-bezel {
+      border: 10px solid #020617;
+      border-radius: 36px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+      background: #ffffff;
+      transition: width 180ms ease, height 180ms ease;
+    }
+    #scion-root {
+      position: relative;
+      overflow: hidden;
+      width: 375px;
+      height: 812px;
+    }
+    #scion-root * { box-sizing: border-box; }
+    .status-bar {
+      font-size: 12px;
+      color: var(--shell-muted);
+    }
+  </style>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand">Scion Website View &middot; hello-lippie</div>
+    <div class="controls">
+      <button data-preset="375x812" class="active">375&times;812</button>
+      <button data-preset="393x852">393&times;852</button>
+      <button data-preset="834x1194">834&times;1194</button>
+      <button id="theme-toggle">Theme: Light</button>
+    </div>
+  </header>
+  <main class="device-bezel">
+    <div id="scion-root" data-wasm="app.wasm"></div>
+  </main>
+  <div id="scion-status" class="status-bar">Loading app.wasm&hellip;</div>
+  <script type="module" src="./loader.js"></script>
+</body>
+</html>

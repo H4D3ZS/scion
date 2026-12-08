@@ -415,6 +415,14 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - Typed key-value: `storage::kv()` (app data dir; `storage::kv_at(dir)` for scoped/test stores) with `set<T: Serialize>(key, &T)`, `get<T: DeserializeOwned>(key) -> Option<T>`, `remove(key)`, `contains(key)`.
 - Versioned SQLite (feature `sqlite`): `storage::open_db(name, &[migration_sql])` opens a WAL `rusqlite::Connection`, applying migrations tracked by `PRAGMA user_version`.
 
+## OS-Native HTTP (`scion_platform::http`) & Device Capabilities
+- `http::Api` trait (`fn send(&self, HttpRequest) -> Result<HttpResponse, PlatformError>`) is backed by `NSURLSession` (iOS) and `HttpURLConnection` (Android) — zero `rustls`/TLS binary bloat; the OS provides transport + trust evaluation. `send` is blocking: native adapters run it inside an `Effect::task` so decoded responses flow back into `Store<B>` via the `MainThreadWaker`. `MockHttp::new().with_response(url, status, body)/.with_failure(url, err)` scripts deterministic responses and records requests for host tests / `scion verify`.
+- `HttpRequest::get(url)/.post(url, body)/.header(k, v)` builders; `HttpMethod::{Get,Post,Put,Patch,Delete}`; `HttpResponse { status, headers, body }.is_success()`.
+- Tier-A device capabilities (traits + deterministic `Mock*`): `QrScanner::scan()` (iOS `AVCaptureMetadataOutput` / Android ML Kit), `PhotoPicker::pick_image()` (iOS `PHPickerViewController` / Android Photo Picker), `ShareSheet::share(text, url)` (iOS `UIActivityViewController` / Android `ACTION_SEND`).
+
+## Scion Go — Live Device Preview (`scion go`)
+- `scion go [package] [--host <ip>] [--port <n>]` builds the browser/wasm preview bundle (with the dev agent bridge) and prints a camera-scannable Unicode QR of a tokenized LAN preview URL plus USB-forwarding commands — `adb reverse tcp:P tcp:P` (Android) / `iproxy P P` (iOS) — so a physical device previews over Wi-Fi or a USB cable with zero `.ipa`/`.apk` rebuilds. `GoSession { host, port, token }` exposes `preview_url()`, `usb_preview_url()`, `qr_string()`, `android_usb_commands()`, `ios_usb_commands()`.
+
 ## Security Model & Secrets (Non-Negotiable)
 - **Secrets never in plaintext storage.** Store tokens, passwords, API keys, and refresh tokens in `scion_platform::SecureStorage` (iOS Keychain / Android KeyStore / EncryptedSharedPreferences) — NOT in `storage::kv()`, which is plaintext app-data. `scion check` emits `SCION008` (error) when a sensitive key name (`token`, `secret`, `password`, `api_key`, `private_key`, `refresh_token`) is written via `storage::kv()`.
 - **`Redacted<T>` (`scion_core::Redacted`)** wraps a secret so its `Debug`/`Display` render `"[REDACTED]"` while equality, ordering, hashing, and `Deref` access still operate on the inner value. Wrapping a secret in a `Store`/`Signal` state field guarantees it is masked in `scion mcp` `get_stores` and `StoreDebugSnapshot` even in debug builds; read the real value explicitly with `.expose()` / `.into_inner()`.
@@ -451,6 +459,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 
 ## CLI & MCP Tools (`scion`)
 - `scion web build|dev PACKAGE [DIR]` packages a Wasm screen as a standalone browser preview.
+- `scion go [PACKAGE] [--host <ip>] [--port <n>]` serves the preview on the LAN and prints a scannable QR + USB-forwarding commands for live on-device preview (Wi-Fi or cable).
 - `scion ota keygen` creates the signing and public key files. Keep the private key outside source control. Embed the public key in the native release.
 - `scion ota build PACKAGE VERSION DIR` signs a screen hotfix using SCION_SIGNING_KEY_FILE against the last shipped scion-abi.lock. Use SCION_PUBLIC_KEY_FILE with `scion ota verify DIR`. Ship native capabilities, permissions, and ABI changes through store review. Interpretation and signing alone do not establish store approval.
 - `scion new <name>` — scaffold minimal Safe Rust app + `.mcp.json`

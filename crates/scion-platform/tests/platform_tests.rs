@@ -107,3 +107,62 @@ fn push_token_and_deep_links_feed_directly_into_effect_dispatcher() {
     assert_eq!(state.push_tokens, vec!["apns-device-token-001".to_string()]);
     assert_eq!(state.opened_urls, vec!["lippie://profile/hades".to_string()]);
 }
+
+// ---- feat/native-http-and-scion-go ----
+
+use scion_platform::http::{Api as HttpApi, HttpMethod, HttpRequest, MockHttp};
+use scion_platform::{
+    MockPhotoPicker, MockQrScanner, MockShareSheet, PhotoPicker, QrScanner, ShareSheet,
+};
+
+#[test]
+fn mock_http_records_requests_and_returns_scripted_responses() {
+    let http = MockHttp::new()
+        .with_response("https://api.test/v1/ping", 200, b"pong".to_vec())
+        .with_failure("https://api.test/v1/fail", PlatformError::Cancelled);
+
+    let ok = http
+        .send(HttpRequest::get("https://api.test/v1/ping").header("x-k", "v"))
+        .unwrap();
+    assert_eq!(ok.status, 200);
+    assert!(ok.is_success());
+    assert_eq!(ok.body, b"pong");
+
+    let err = http.send(HttpRequest::post("https://api.test/v1/fail", b"{}".to_vec()));
+    assert_eq!(err, Err(PlatformError::Cancelled));
+
+    // Unscripted URL -> default empty 200.
+    let def = http.send(HttpRequest::get("https://api.test/other")).unwrap();
+    assert_eq!(def.status, 200);
+    assert!(def.body.is_empty());
+
+    let recorded = http.recorded_requests();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].method, HttpMethod::Get);
+    assert_eq!(
+        recorded[0].headers,
+        vec![("x-k".to_string(), "v".to_string())]
+    );
+    assert_eq!(recorded[1].method, HttpMethod::Post);
+    assert_eq!(recorded[1].body, b"{}");
+}
+
+#[test]
+fn capability_mocks_roundtrip_qr_photo_and_share() {
+    let mut qr = MockQrScanner::returning("lippie://pay/42");
+    assert_eq!(qr.scan().unwrap(), "lippie://pay/42");
+    let mut qr_fail = MockQrScanner::failing(PlatformError::Cancelled);
+    assert_eq!(qr_fail.scan(), Err(PlatformError::Cancelled));
+
+    let mut picker = MockPhotoPicker::returning(vec![1, 2, 3]);
+    assert_eq!(picker.pick_image().unwrap(), vec![1, 2, 3]);
+
+    let mut share = MockShareSheet::new();
+    share
+        .share("Check this out", Some("https://lippie.com"))
+        .unwrap();
+    assert_eq!(
+        share.last_shared(),
+        Some(("Check this out", Some("https://lippie.com")))
+    );
+}
