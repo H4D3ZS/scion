@@ -11,7 +11,7 @@ use scion_wasm_abi::{
 };
 use wasmi::{Caller, Engine, Linker, Memory, Module, Store, TypedFunc};
 
-use crate::OtaError;
+use crate::{OtaError, OtaLimits};
 
 struct HostState {
     limits: wasmi::StoreLimits,
@@ -24,6 +24,7 @@ struct HostState {
 pub struct OtaSession {
     store: Store<HostState>,
     memory: Memory,
+    limits: OtaLimits,
     alloc_fn: TypedFunc<u32, u32>,
     free_fn: TypedFunc<(u32, u32), ()>,
     init_fn: TypedFunc<(u32, u32), u64>,
@@ -33,11 +34,21 @@ pub struct OtaSession {
 }
 
 impl OtaSession {
-    /// Instantiates `wasm_bytes` inside `wasmi` (pure bytecode interpreter, zero JIT) with
-    /// strictly sandboxed `scion_host` imports (`host_measure_text`, `host_emit_effect`, `host_log`).
+    /// Instantiates `wasm_bytes` inside `wasmi` with the default [`OtaLimits`].
     pub fn instantiate(
         wasm_bytes: &[u8],
         measurer: Box<dyn TextMeasurer>,
+    ) -> Result<Self, OtaError> {
+        Self::instantiate_with_limits(wasm_bytes, measurer, OtaLimits::default())
+    }
+
+    /// Instantiates `wasm_bytes` inside `wasmi` (pure bytecode interpreter, zero JIT) with
+    /// strictly sandboxed `scion_host` imports (`host_measure_text`, `host_emit_effect`, `host_log`)
+    /// and the given [`OtaLimits`] (fuel metering + linear-memory cap).
+    pub fn instantiate_with_limits(
+        wasm_bytes: &[u8],
+        measurer: Box<dyn TextMeasurer>,
+        limits: OtaLimits,
     ) -> Result<Self, OtaError> {
         let mut config = wasmi::Config::default();
         config.consume_fuel(true);
@@ -140,7 +151,7 @@ impl OtaSession {
             HostState {
                 limits: wasmi::StoreLimitsBuilder::new()
                     .memories(1)
-                    .memory_size(64 << 20)
+                    .memory_size(limits.memory_bytes())
                     .table_elements(65536)
                     .build(),
                 measurer,
@@ -150,7 +161,7 @@ impl OtaSession {
         );
 
         store.limiter(|state| &mut state.limits);
-        refill_fuel(&mut store)?;
+        refill_fuel(&mut store, limits.fuel_per_dispatch)?;
         let instance = linker
             .instantiate_and_start(&mut store, &module)
             .map_err(|e| OtaError::WasmTrap(format!("instantiation failed: {e}")))?;
@@ -194,6 +205,7 @@ impl OtaSession {
         Ok(Self {
             store,
             memory,
+            limits,
             alloc_fn,
             free_fn,
             init_fn,
@@ -224,7 +236,7 @@ impl OtaSession {
 
     /// Calls `scion_advance_clock(ms)` and returns any resulting `Vec<MutationOp>` diff batch.
     pub fn advance_clock(&mut self, ms: u64) -> Result<Vec<MutationOp>, OtaError> {
-        refill_fuel(&mut self.store)?;
+        refill_fuel(&mut self.store, self.limits.fuel_per_dispatch)?;
         let packed = self
             .advance_clock_fn
             .call(&mut self.store, ms)
@@ -253,7 +265,7 @@ impl OtaSession {
         func: TypedFunc<(u32, u32), u64>,
         input: &[u8],
     ) -> Result<Vec<MutationOp>, OtaError> {
-        refill_fuel(&mut self.store)?;
+        refill_fuel(&mut self.store, self.limits.fuel_per_dispatch)?;
         let len = u32::try_from(input.len())
             .map_err(|_| OtaError::CodecError("oversized input".into()))?;
         let ptr = self
@@ -284,12 +296,20 @@ impl OtaSession {
             .read(&self.store, out_ptr as usize, &mut out_bytes)
             .map_err(|e| OtaError::WasmTrap(format!("linear memory read failed: {e}")))?;
         let _ = self.free_fn.call(&mut self.store, (out_ptr, out_len));
-        decode_mutation_ops(&out_bytes).map_err(|e| OtaError::CodecError(e.to_string()))
+        let ops = decode_mutation_ops(&out_bytes).map_err(|e| OtaError::CodecError(e.to_string()))?;
+        if ops.len() > self.limits.max_ops_per_frame {
+            return Err(OtaError::CodecError(format!(
+                "guest emitted {} mutation ops, exceeding per-frame cap {}",
+                ops.len(),
+                self.limits.max_ops_per_frame
+            )));
+        }
+        Ok(ops)
     }
 }
 
-fn refill_fuel(store: &mut Store<HostState>) -> Result<(), OtaError> {
+fn refill_fuel(store: &mut Store<HostState>, fuel: u64) -> Result<(), OtaError> {
     store
-        .set_fuel(100_000_000)
+        .set_fuel(fuel)
         .map_err(|e| OtaError::WasmTrap(e.to_string()))
 }

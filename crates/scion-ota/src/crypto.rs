@@ -122,6 +122,44 @@ pub fn public_key_from_secret(secret: &[u8; 32]) -> [u8; 32] {
     signing.verifying_key().to_bytes()
 }
 
+/// Generates a cryptographically random lowercase 64-character hex string (32 bytes of OS
+/// entropy). Used for `scion mcp` / `scion web dev` bearer session tokens (`SCION_MCP_TOKEN`).
+pub fn random_hex_32() -> Result<String, OtaError> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| OtaError::Io(format!("OS CSPRNG failure: {e}")))?;
+    Ok(encode_hex(&bytes))
+}
+
+/// Produces a detached Ed25519 signature over an arbitrary `message`, returned as a lowercase
+/// 128-character hex string. The counterpart to [`verify_detached`]; used by `scion ship` / release
+/// tooling to sign runner SDKs and `.scion-pkg` archives with a sidecar `.sig`.
+pub fn sign_detached(secret_key: &[u8; 32], message: &[u8]) -> String {
+    let signing = SigningKey::from_bytes(secret_key);
+    encode_hex(&signing.sign(message).to_bytes())
+}
+
+/// Verifies a detached Ed25519 signature over an arbitrary `message` against `public_key`.
+///
+/// Used to authenticate downloaded runner SDKs (`ios-shell.app`, `ScionActivity.aar`) and
+/// `.scion-pkg` archives (via a sidecar `.sig` file) **before** they are cached under
+/// `~/.scion/cache/`. Uses `verify_strict` (rejects non-canonical / small-order points).
+pub fn verify_detached(
+    public_key: &[u8; 32],
+    message: &[u8],
+    signature: &[u8; 64],
+) -> Result<(), OtaError> {
+    let verifying = VerifyingKey::from_bytes(public_key).map_err(|_| OtaError::InvalidSignature)?;
+    let sig = Signature::from_bytes(signature);
+    verifying
+        .verify_strict(message, &sig)
+        .map_err(|_| OtaError::InvalidSignature)
+}
+
+/// Decodes a 128-character hex string into a fixed 64-byte Ed25519 signature array.
+pub fn decode_hex_64_sig(hex: &str) -> Result<[u8; 64], OtaError> {
+    decode_hex_64(hex)
+}
+
 /// Formats a 32-byte Ed25519 public key as a ready-to-embed Rust `const` declaration.
 pub fn format_rust_public_key_const(public_key: &[u8; 32]) -> String {
     let mut lines = String::from("pub const SCION_OTA_PUBLIC_KEY: [u8; 32] = [\n");

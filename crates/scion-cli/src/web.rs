@@ -52,17 +52,20 @@ fn guest_in(package: &str, target_dir: &Path) -> Result<Vec<u8>> {
 }
 
 /// Writes the browser loader, screen module and preview shell.
-pub fn build(package: &str, dir: &Path) -> Result<()> {
-    build_in(package, dir, &shared_target_dir())
+///
+/// `dev_bridge` controls whether the dev-only `window.scionAgent` inspection/synthetic-input
+/// bridge is emitted; release bundles pass `false` so zero agent hooks ship.
+pub fn build(package: &str, dir: &Path, dev_bridge: bool) -> Result<()> {
+    build_in(package, dir, &shared_target_dir(), dev_bridge)
 }
 
-fn build_in(package: &str, dir: &Path, target_dir: &Path) -> Result<()> {
+fn build_in(package: &str, dir: &Path, target_dir: &Path, dev_bridge: bool) -> Result<()> {
     let wasm = guest_in(package, target_dir)?;
     fs::create_dir_all(dir)?;
     fs::write(dir.join("app.wasm"), wasm)?;
     fs::write(
         dir.join("loader.js"),
-        scion_web::generate_web_loader_js("app.wasm"),
+        scion_web::generate_web_loader_js("app.wasm", dev_bridge),
     )?;
     fs::write(
         dir.join("index.html"),
@@ -76,17 +79,29 @@ fn build_in(package: &str, dir: &Path, target_dir: &Path) -> Result<()> {
 }
 
 /// Builds the bundle and optionally serves it on localhost.
+///
+/// Flags (`--release`, `--dev-bridge`) may appear anywhere; remaining positional args are
+/// `PACKAGE [DIR]`. The dev-only `window.scionAgent` browser bridge is emitted when `--dev-bridge`
+/// is passed, or in debug CLI builds unless `--release` strips it (`scion web build --release`
+/// ships zero inspection/synthetic-input hooks). The preview server always binds to `127.0.0.1`.
 pub fn run(args: &[String]) -> Result<()> {
-    let [mode, rest @ ..] = args else {
-        return Err("usage: scion web build|dev PACKAGE [DIR]".into());
+    let has_release = args.iter().any(|a| a == "--release");
+    let has_dev_bridge = args.iter().any(|a| a == "--dev-bridge");
+    let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+
+    let [mode, rest @ ..] = positional.as_slice() else {
+        return Err("usage: scion web build|dev PACKAGE [DIR] [--release] [--dev-bridge]".into());
     };
     if !matches!(mode.as_str(), "build" | "dev") || rest.len() > 2 {
-        return Err("usage: scion web build|dev PACKAGE [DIR]".into());
+        return Err("usage: scion web build|dev PACKAGE [DIR] [--release] [--dev-bridge]".into());
     }
-    let package = rest.first().map(String::as_str).unwrap_or("");
-    let dir = PathBuf::from(rest.get(1).map(String::as_str).unwrap_or("dist"));
-    build(package, &dir)?;
-    if mode == "dev"
+    let package = rest.first().map(|s| s.as_str()).unwrap_or("");
+    let dir = PathBuf::from(rest.get(1).map(|s| s.as_str()).unwrap_or("dist"));
+
+    // Ship the agent bridge only when explicitly requested or in a non-release debug build.
+    let dev_bridge = has_dev_bridge || (cfg!(debug_assertions) && !has_release);
+    build(package, &dir, dev_bridge)?;
+    if mode.as_str() == "dev"
         && !Command::new("python3")
             .args(["-m", "http.server", "8000", "--bind", "127.0.0.1"])
             .current_dir(dir)
@@ -109,7 +124,7 @@ mod tests {
         // a sibling of the shared `~/.scion/cache/target`) so it never contends on the
         // build-directory file lock held by the outer `cargo test --workspace` invocation.
         let fixture_target = crate::paths::scion_home().join("cache").join("wasm-fixture");
-        build_in("hello-lippie-wasm", &dir, &fixture_target).unwrap();
+        build_in("hello-lippie-wasm", &dir, &fixture_target, true).unwrap();
         assert!(
             fs::read(dir.join("app.wasm"))
                 .unwrap()

@@ -110,7 +110,8 @@ fn web_shell_html_and_js_loader_contain_presets_dom_mounter_and_agent_bridge() {
         assert!(html.contains(needle), "HTML shell missing {needle}");
     }
 
-    let js = generate_web_loader_js("hello_lippie_wasm.wasm");
+    // Dev bundle: the browser agent bridge is present.
+    let js = generate_web_loader_js("hello_lippie_wasm.wasm", true);
     for needle in [
         "scion_host",
         "host_measure_text",
@@ -129,4 +130,21 @@ fn web_shell_html_and_js_loader_contain_presets_dom_mounter_and_agent_bridge() {
     ] {
         assert!(js.contains(needle), "JS loader missing {needle}");
     }
+
+    // Release bundle: zero inspection / synthetic-input hooks ship.
+    let release_js = generate_web_loader_js("hello_lippie_wasm.wasm", false);
+    for forbidden in [
+        "window.scionAgent",
+        "inspect_tree",
+        "scion_store_summary",
+        "get_stores",
+    ] {
+        assert!(
+            !release_js.contains(forbidden),
+            "release JS loader must not ship agent hook '{forbidden}'"
+        );
+    }
+    // The core runtime (mounting, host imports) must still be present in release.
+    assert!(release_js.contains("scion_init"));
+    assert!(release_js.contains("host_measure_text"));
 }

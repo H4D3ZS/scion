@@ -18,13 +18,49 @@ pub mod manager;
 pub mod runtime;
 
 pub use crypto::{
-    PatchManifest, decode_hex_32, encode_hex, format_rust_public_key_const, generate_keypair,
-    public_key_from_secret, sha256_hex, sign_patch, verify_patch_manifest,
+    PatchManifest, decode_hex_32, decode_hex_64_sig, encode_hex, format_rust_public_key_const,
+    generate_keypair, public_key_from_secret, random_hex_32, sha256_hex, sign_detached, sign_patch,
+    verify_detached, verify_patch_manifest,
 };
 pub use manager::{OtaBootOutcome, OtaManager};
 pub use runtime::OtaSession;
 
 use std::fmt;
+
+/// Wasm sandbox resource limits enforced per OTA dispatch inside `wasmi` (pure interpreter,
+/// zero JIT). On exhaustion the interpreter aborts the call cleanly and the host falls back to
+/// the built-in native AOT Rust app instead of freezing or OOM-ing the process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OtaLimits {
+    /// Fuel budget granted before every guest call (`scion_init`, `scion_dispatch_event`,
+    /// `scion_advance_clock`, `scion_on_viewport`). `wasmi` consumes one unit per executed
+    /// bytecode instruction and traps when it reaches zero, bounding worst-case CPU per frame.
+    pub fuel_per_dispatch: u64,
+    /// Maximum guest linear-memory size in 64 KiB Wasm pages (`256` pages = 16 MiB). Instantiation
+    /// or a `memory.grow` beyond this cap is denied by the `wasmi` store limiter.
+    pub memory_pages: u32,
+    /// Maximum number of [`scion_core::MutationOp`]s a single frame diff may decode. A guest that
+    /// emits a larger batch is rejected (preventing an interpreter-side allocation blow-up).
+    pub max_ops_per_frame: usize,
+}
+
+impl Default for OtaLimits {
+    fn default() -> Self {
+        Self {
+            fuel_per_dispatch: 5_000_000,
+            memory_pages: 256,
+            max_ops_per_frame: 10_000,
+        }
+    }
+}
+
+impl OtaLimits {
+    /// Linear-memory cap in bytes (`memory_pages * 64 KiB`).
+    #[inline]
+    pub const fn memory_bytes(&self) -> usize {
+        (self.memory_pages as usize) * 64 * 1024
+    }
+}
 
 /// Unified error returned by `scion-ota` verification, `wasmi` execution, and rollback logic.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +90,15 @@ pub enum OtaError {
     },
     /// Patch was previously flagged bad after trapping or crashing during boot.
     PreviousBootCrashed(String),
+    /// Patch version is less than or equal to the monotonic anti-downgrade floor
+    /// (`max(base_version, last_installed_version)`); rejected even with a valid signature to
+    /// block replay/rollback attacks.
+    DowngradeRejected {
+        /// Current anti-downgrade floor the patch must strictly exceed.
+        floor: String,
+        /// Version declared by the rejected patch manifest.
+        attempted: String,
+    },
     /// Invalid hexadecimal key or signature encoding.
     InvalidEncoding(String),
     /// WebAssembly validation, instantiation, or runtime execution trap inside `wasmi`.
@@ -90,6 +135,10 @@ impl fmt::Display for OtaError {
                     "OTA patch {hash} previously crashed on boot; rolled back to native AOT"
                 )
             }
+            Self::DowngradeRejected { floor, attempted } => write!(
+                f,
+                "OTA downgrade rejected: patch version {attempted} <= anti-downgrade floor {floor}"
+            ),
             Self::InvalidEncoding(msg) => write!(f, "OTA key/signature encoding error: {msg}"),
             Self::WasmTrap(msg) => write!(f, "OTA Wasm interpreter trap: {msg}"),
             Self::CodecError(msg) => write!(f, "OTA ABI codec error: {msg}"),

@@ -112,10 +112,64 @@ pub fn generate_web_shell_html(
     )
 }
 
+/// The `window.scionAgent` browser-agent inspection/synthetic-input bridge (`inspect_tree`,
+/// `get_stores`, `tap_node`, `type_text`, `advance_clock`). Emitted ONLY into dev bundles; a
+/// release bundle (`scion web build --release`, no `--dev-bridge`) ships zero inspection or
+/// synthetic-input hooks so a shipped app exposes no agent-drivable surface.
+const AGENT_BRIDGE_JS: &str = r#"
+  // Browser AI agent bridge matching `scion mcp` surface (dev bundles only)
+  window.scionAgent = {
+    inspect_tree: () => Array.from(views.entries()).map(([id, el]) => ({
+      node_id: id,
+      tag_name: el.tagName.toLowerCase(),
+      text: el.tagName === "INPUT" ? el.value : el.textContent,
+      a11y_label: el.getAttribute("aria-label"),
+      frame: frames.get(id) ?? null,
+    })),
+    get_stores: () => {
+      const packed = wasmExports.scion_store_summary();
+      const ptr = Number(packed >> 32n), len = Number(packed & 0xffffffffn);
+      try { return JSON.parse(new TextDecoder().decode(new Uint8Array(wasmExports.memory.buffer, ptr, len))); }
+      finally { wasmExports.scion_free(ptr, len); }
+    },
+    tap_node: (nodeId) => {
+      const h = handlers.get(`${nodeId}:0`);
+      if (!h) return { ok: false };
+      applyOps(callBytes(wasmExports.scion_dispatch_event, encodeGuestEvent(h, 1)));
+      return { ok: true, tree: window.scionAgent.inspect_tree() };
+    },
+    type_text: (nodeId, text) => {
+      const h = handlers.get(`${nodeId}:1`);
+      if (!h) return { ok: false };
+      applyOps(callBytes(wasmExports.scion_dispatch_event, encodeGuestEvent(h, 2, text)));
+      return { ok: true, tree: window.scionAgent.inspect_tree() };
+    },
+    advance_clock: (ms) => {
+      const packed = wasmExports.scion_advance_clock(BigInt(ms));
+      const outPtr = Number(packed >> 32n);
+      const outLen = Number(packed & 0xffffffffn);
+      if (outLen > 0) {
+        const copy = new Uint8Array(wasmExports.memory.buffer, outPtr, outLen).slice();
+        wasmExports.scion_free(outPtr, outLen);
+        applyOps(decodeMutationOps(copy));
+      }
+      return { ok: true, tree: window.scionAgent.inspect_tree() };
+    },
+  };
+"#;
+
 /// Generates the thin, zero-npm ES module loader (`scion-loader.js`) that instantiates the
-/// `wasm32-unknown-unknown` Scion guest module with sandboxed `scion_host` imports, decodes the
-/// `SCOP` binary `MutationOp` stream into authentic HTML DOM nodes, and exposes `window.scionAgent`.
-pub fn generate_web_loader_js(wasm_filename: &str) -> String {
+/// `wasm32-unknown-unknown` Scion guest module with sandboxed `scion_host` imports and decodes the
+/// `SCOP` binary `MutationOp` stream into authentic HTML DOM nodes.
+///
+/// When `include_dev_bridge` is `true`, the dev-only `window.scionAgent` inspection/synthetic-input
+/// bridge ([`AGENT_BRIDGE_JS`]) is appended. Release bundles pass `false` so zero agent hooks ship.
+pub fn generate_web_loader_js(wasm_filename: &str, include_dev_bridge: bool) -> String {
+    let agent_bridge = if include_dev_bridge {
+        AGENT_BRIDGE_JS
+    } else {
+        ""
+    };
     format!(
         r#"// Project Scion Website View thin zero-npm DOM mounter & AI agent bridge
 // Loads `{wasm_filename}`, binds sandboxed `scion_host` imports, mounts `SCOP` MutationOps.
@@ -388,46 +442,7 @@ async function bootScionWeb() {{
     applyOps(callBytes(wasmExports.scion_on_viewport, encodeViewport(currentViewport())));
   }});
 
-  // Browser AI agent bridge matching `scion mcp` surface
-  window.scionAgent = {{
-    inspect_tree: () => Array.from(views.entries()).map(([id, el]) => ({{
-      node_id: id,
-      tag_name: el.tagName.toLowerCase(),
-      text: el.tagName === "INPUT" ? el.value : el.textContent,
-      a11y_label: el.getAttribute("aria-label"),
-      frame: frames.get(id) ?? null,
-    }})),
-    get_stores: () => {{
-      const packed = wasmExports.scion_store_summary();
-      const ptr = Number(packed >> 32n), len = Number(packed & 0xffffffffn);
-      try {{ return JSON.parse(new TextDecoder().decode(new Uint8Array(wasmExports.memory.buffer, ptr, len))); }}
-      finally {{ wasmExports.scion_free(ptr, len); }}
-    }},
-    tap_node: (nodeId) => {{
-      const h = handlers.get(`${{nodeId}}:0`);
-      if (!h) return {{ ok: false }};
-      applyOps(callBytes(wasmExports.scion_dispatch_event, encodeGuestEvent(h, 1)));
-      return {{ ok: true, tree: window.scionAgent.inspect_tree() }};
-    }},
-    type_text: (nodeId, text) => {{
-      const h = handlers.get(`${{nodeId}}:1`);
-      if (!h) return {{ ok: false }};
-      applyOps(callBytes(wasmExports.scion_dispatch_event, encodeGuestEvent(h, 2, text)));
-      return {{ ok: true, tree: window.scionAgent.inspect_tree() }};
-    }},
-    advance_clock: (ms) => {{
-      const packed = wasmExports.scion_advance_clock(BigInt(ms));
-      const outPtr = Number(packed >> 32n);
-      const outLen = Number(packed & 0xffffffffn);
-      if (outLen > 0) {{
-        const copy = new Uint8Array(wasmExports.memory.buffer, outPtr, outLen).slice();
-        wasmExports.scion_free(outPtr, outLen);
-        applyOps(decodeMutationOps(copy));
-      }}
-      return {{ ok: true, tree: window.scionAgent.inspect_tree() }};
-    }},
-  }};
-}}
+{agent_bridge}}}
 
 bootScionWeb().catch((err) => {{
   const status = document.getElementById("scion-status");

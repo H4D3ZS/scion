@@ -472,6 +472,10 @@ pub fn discover_plugins(project_root: &Path) -> Result<Vec<PluginManifest>, Stri
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         let parsed = parse_plugin_manifest(&src)
             .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+        // Reject insecure supply-chain declarations (non-https URLs or missing SHA-256 digests)
+        // before any artifact is fetched or cached.
+        crate::supply_chain::validate_plugin_security(&parsed)
+            .map_err(|e| format!("insecure {}: {e}", path.display()))?;
         manifests.push(parsed);
     }
     Ok(manifests)

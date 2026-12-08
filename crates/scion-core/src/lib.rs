@@ -17,6 +17,7 @@ mod mutation;
 mod node;
 mod perf;
 mod query;
+mod redact;
 mod runtime;
 mod signal;
 mod store;
@@ -32,6 +33,7 @@ pub use crate::perf::{
     lock_pan_axis, shared_element_delta,
 };
 pub use crate::query::{Query, QueryState};
+pub use crate::redact::{REDACTION_PLACEHOLDER, Redacted};
 pub use crate::media::{
     DEFAULT_IMAGE_CACHE_BYTES, ImageCache, ImageCompletionSink, ImageDelivery, ImageFetcher,
     ImageLoadState, ImageLoader, MockImageFetcher, Rgba,

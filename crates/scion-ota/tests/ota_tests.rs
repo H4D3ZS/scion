@@ -229,7 +229,15 @@ fn real_compiled_wasm32_hello_lippie_executes_in_wasmi_and_handles_tap_event() {
 
     let (secret, public) = generate_keypair().expect("keypair");
     let manifest = sign_patch(&secret, "0.1.1", &wasm_bytes);
-    let manager = OtaManager::new(&tmp, public);
+    // This fixture is an UNOPTIMIZED debug build (~37 MiB); its interpreted `scion_init` executes
+    // far more bytecode than a release `opt-level="z"` patch, so grant generous fuel + memory. The
+    // tight default `OtaLimits` (5M fuel / 16 MiB) targets small per-frame release dispatches and is
+    // exercised by the dedicated fuel/memory exhaustion tests above.
+    let manager = OtaManager::new(&tmp, public).with_limits(scion_ota::OtaLimits {
+        fuel_per_dispatch: 2_000_000_000,
+        memory_pages: 1024,
+        max_ops_per_frame: 100_000,
+    });
 
     let mut mounted_count = 0usize;
     let outcome = manager.boot_and_mount(
@@ -328,6 +336,163 @@ fn real_compiled_wasm32_hello_lippie_executes_in_wasmi_and_handles_tap_event() {
             .iter()
             .any(|op| matches!(op, MutationOp::SetFrame { width, .. } if *width == 834.0)),
         "expected tablet screen SetFrame in resize diff"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+/// A minimal valid WAT module exporting the full Scion ABI, whose `scion_init` loops forever
+/// (consuming all fuel) so fuel metering must trap and roll back to native.
+fn infinite_loop_wat() -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"
+        (module
+            (memory (export "memory") 1)
+            (func (export "scion_abi_version") (result i32) (i32.const {ABI_VERSION}))
+            (func (export "scion_alloc") (param i32) (result i32) (i32.const 0))
+            (func (export "scion_free") (param i32 i32))
+            (func (export "scion_init") (param i32 i32) (result i64) (loop (br 0)) (i64.const 0))
+            (func (export "scion_dispatch_event") (param i32 i32) (result i64) (i64.const 0))
+            (func (export "scion_advance_clock") (param i64) (result i64) (i64.const 0))
+            (func (export "scion_on_viewport") (param i32 i32) (result i64) (i64.const 0))
+        )
+        "#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn anti_downgrade_rejects_patches_at_or_below_the_floor_even_when_validly_signed() {
+    let tmp = unique_temp_dir("downgrade");
+    let (secret, public) = generate_keypair().expect("keypair");
+
+    // Native base version is 2.0.0; a validly-signed 1.5.0 patch must be rejected as a downgrade.
+    let manager = OtaManager::new(&tmp, public).with_base_version("2.0.0");
+    assert_eq!(manager.downgrade_floor(), "2.0.0");
+
+    let wasm = b"\x00asm\x01\x00\x00\x00payload".to_vec();
+    let old_manifest = sign_patch(&secret, "1.5.0", &wasm);
+    let outcome = manager.boot_and_mount(
+        &old_manifest,
+        &wasm,
+        phone_viewport(),
+        Box::new(MockTextMeasurer::new()),
+        |_ops| Ok(()),
+        |_vp| vec![MutationOp::PopRoute { animated: false }],
+    );
+    match outcome {
+        OtaBootOutcome::NativeFallback { reason, .. } => assert!(
+            matches!(reason, OtaError::DowngradeRejected { .. }),
+            "expected DowngradeRejected, got {reason:?}"
+        ),
+        OtaBootOutcome::OtaActive { .. } => panic!("downgrade must never boot"),
+    }
+    // Equal version is also rejected (strict monotonic increase required).
+    let equal_manifest = sign_patch(&secret, "2.0.0", &wasm);
+    assert!(matches!(
+        manager.boot_and_mount(
+            &equal_manifest,
+            &wasm,
+            phone_viewport(),
+            Box::new(MockTextMeasurer::new()),
+            |_ops| Ok(()),
+            |_vp| Vec::new(),
+        ),
+        OtaBootOutcome::NativeFallback { reason: OtaError::DowngradeRejected { .. }, .. }
+    ));
+
+    // A persisted higher installed version raises the floor above the static base_version.
+    fs::write(manager.installed_version_path(), "3.1.0").unwrap();
+    assert_eq!(manager.downgrade_floor(), "3.1.0");
+    let between = sign_patch(&secret, "2.5.0", &wasm);
+    assert!(matches!(
+        manager.boot_and_mount(
+            &between,
+            &wasm,
+            phone_viewport(),
+            Box::new(MockTextMeasurer::new()),
+            |_ops| Ok(()),
+            |_vp| Vec::new(),
+        ),
+        OtaBootOutcome::NativeFallback { reason: OtaError::DowngradeRejected { .. }, .. }
+    ));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn wasmi_fuel_exhaustion_traps_and_rolls_back_to_native() {
+    let tmp = unique_temp_dir("fuel");
+    let (secret, public) = generate_keypair().expect("keypair");
+    // Tight fuel budget so the infinite loop trips the meter immediately.
+    let manager = OtaManager::new(&tmp, public).with_limits(scion_ota::OtaLimits {
+        fuel_per_dispatch: 50_000,
+        memory_pages: 256,
+        max_ops_per_frame: 10_000,
+    });
+    let wasm = infinite_loop_wat();
+    let manifest = sign_patch(&secret, "1.0.0", &wasm);
+
+    let outcome = manager.boot_and_mount(
+        &manifest,
+        &wasm,
+        phone_viewport(),
+        Box::new(MockTextMeasurer::new()),
+        |_ops| Ok(()),
+        |_vp| vec![MutationOp::PopRoute { animated: false }],
+    );
+    match outcome {
+        OtaBootOutcome::NativeFallback { reason, .. } => assert!(
+            matches!(reason, OtaError::WasmTrap(_)),
+            "fuel exhaustion must surface as a WasmTrap rollback, got {reason:?}"
+        ),
+        OtaBootOutcome::OtaActive { .. } => panic!("fuel-exhausting patch must never stay active"),
+    }
+    // The lock was cleared and the patch quarantined (clean abort, no freeze).
+    assert!(!manager.pending_lock_path().exists());
+    assert!(manager.is_patch_bad(&manifest.sha256));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn wasmi_memory_cap_rejects_oversized_guest_and_rolls_back() {
+    let tmp = unique_temp_dir("memcap");
+    let (secret, public) = generate_keypair().expect("keypair");
+    // 1-page (64 KiB) cap; the guest declares a 4-page minimum memory -> instantiation denied.
+    let manager = OtaManager::new(&tmp, public).with_limits(scion_ota::OtaLimits {
+        fuel_per_dispatch: 5_000_000,
+        memory_pages: 1,
+        max_ops_per_frame: 10_000,
+    });
+    let wasm = wat::parse_str(format!(
+        r#"
+        (module
+            (memory (export "memory") 4)
+            (func (export "scion_abi_version") (result i32) (i32.const {ABI_VERSION}))
+            (func (export "scion_alloc") (param i32) (result i32) (i32.const 0))
+            (func (export "scion_free") (param i32 i32))
+            (func (export "scion_init") (param i32 i32) (result i64) (i64.const 0))
+            (func (export "scion_dispatch_event") (param i32 i32) (result i64) (i64.const 0))
+            (func (export "scion_advance_clock") (param i64) (result i64) (i64.const 0))
+            (func (export "scion_on_viewport") (param i32 i32) (result i64) (i64.const 0))
+        )
+        "#
+    ))
+    .unwrap();
+    let manifest = sign_patch(&secret, "1.0.0", &wasm);
+
+    let outcome = manager.boot_and_mount(
+        &manifest,
+        &wasm,
+        phone_viewport(),
+        Box::new(MockTextMeasurer::new()),
+        |_ops| Ok(()),
+        |_vp| vec![MutationOp::PopRoute { animated: false }],
+    );
+    assert!(
+        matches!(outcome, OtaBootOutcome::NativeFallback { reason: OtaError::WasmTrap(_), .. }),
+        "a guest exceeding the memory cap must roll back to native"
     );
 
     let _ = fs::remove_dir_all(&tmp);

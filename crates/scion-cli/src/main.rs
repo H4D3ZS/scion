@@ -50,7 +50,7 @@ fn main() -> ExitCode {
         "docs" => cmd_docs(&args[1..]),
         "device" => cmd_device(&args[1..]),
         "dev" => cmd_dev(&args[1..]),
-        "mcp" => cmd_mcp(),
+        "mcp" => cmd_mcp(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "ship" => cmd_ship(&args[1..]),
         "sdk" => cmd_sdk(&args[1..]),
@@ -83,7 +83,9 @@ COMMANDS:
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
     dev --platform <ios|android> [--package <name>] [--once]
                                         Incremental build/package loop using ~/.scion/cache/target
-    mcp                                 Start JSON-RPC 2.0 stdio MCP server for coding agents
+    mcp [--host <addr>] [--port <n>]    Start the JSON-RPC 2.0 MCP server (stdio by default;
+                                        HTTP when --host is set; non-loopback hosts require a
+                                        printed SCION_MCP_TOKEN bearer token)
     verify [path]                       Autonomous multi-viewport + parity layout audit (JSON)
     ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload]
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
@@ -395,9 +397,50 @@ fn cmd_dev(args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_mcp() -> ExitCode {
+fn cmd_mcp(args: &[String]) -> ExitCode {
     let mut server = McpServer::new_hello_lippie();
-    match server.run_stdio() {
+
+    // Default (no `--host`): line-delimited JSON-RPC over stdio for local coding agents.
+    let Some(host) = flag_value(args, "--host") else {
+        return match server.run_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("scion mcp error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    };
+
+    let port: u16 = match flag_value(args, "--port").map(|p| p.parse()) {
+        Some(Ok(p)) => p,
+        Some(Err(_)) => {
+            eprintln!("scion mcp error: invalid --port");
+            return ExitCode::FAILURE;
+        }
+        None => 7332,
+    };
+
+    // A non-loopback bind is remotely reachable: require a random bearer session token.
+    let token = if scion_cli::mcp::is_loopback_host(&host) {
+        None
+    } else {
+        match scion_ota::random_hex_32() {
+            Ok(tok) => {
+                println!("SCION_MCP_TOKEN={tok}");
+                println!(
+                    "scion mcp: non-loopback host {host}; clients must send `Authorization: Bearer {tok}`"
+                );
+                Some(tok)
+            }
+            Err(err) => {
+                eprintln!("scion mcp error: failed to generate session token: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    eprintln!("scion mcp: serving HTTP JSON-RPC on http://{host}:{port}");
+    match server.serve_http(&host, port, token) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("scion mcp error: {err}");

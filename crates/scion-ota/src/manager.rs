@@ -9,12 +9,13 @@ use scion_core::{MutationOp, Viewport};
 use scion_layout::TextMeasurer;
 use scion_wasm_abi::native_abi_fingerprint;
 
-use crate::OtaError;
 use crate::crypto::{PatchManifest, verify_patch_manifest};
 use crate::runtime::OtaSession;
+use crate::{OtaError, OtaLimits};
 
 const PENDING_LOCK_FILE: &str = "pending_patch.lock";
 const BAD_PATCHES_FILE: &str = "bad_patches.json";
+const INSTALLED_VERSION_FILE: &str = "installed_version.lock";
 
 /// Result of attempting to boot an OTA patch via [`OtaManager`].
 pub enum OtaBootOutcome {
@@ -47,16 +48,23 @@ pub struct OtaManager {
     cache_dir: PathBuf,
     embedded_public_key: [u8; 32],
     expected_native_abi_fingerprint: String,
+    base_version: String,
+    limits: OtaLimits,
 }
 
 impl OtaManager {
     /// Creates an [`OtaManager`] storing rollback state in `cache_dir` and verifying patches
     /// against `embedded_public_key` and the host binary's `native_abi_fingerprint()`.
+    ///
+    /// The anti-downgrade `base_version` defaults to `"0.0.0"`; set the shipped native app
+    /// version with [`Self::with_base_version`] so older patches cannot be replayed.
     pub fn new(cache_dir: impl Into<PathBuf>, embedded_public_key: [u8; 32]) -> Self {
         Self {
             cache_dir: cache_dir.into(),
             embedded_public_key,
             expected_native_abi_fingerprint: native_abi_fingerprint(),
+            base_version: "0.0.0".to_string(),
+            limits: OtaLimits::default(),
         }
     }
 
@@ -64,6 +72,49 @@ impl OtaManager {
     pub fn with_expected_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
         self.expected_native_abi_fingerprint = fingerprint.into();
         self
+    }
+
+    /// Sets the built-in native AOT application version. A patch is only accepted when its
+    /// version strictly exceeds `max(base_version, last_installed_version)`.
+    pub fn with_base_version(mut self, base_version: impl Into<String>) -> Self {
+        self.base_version = base_version.into();
+        self
+    }
+
+    /// Overrides the sandbox [`OtaLimits`] (fuel metering, memory cap, op-batch cap).
+    pub fn with_limits(mut self, limits: OtaLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Returns the path to the persisted highest-booted patch version marker.
+    pub fn installed_version_path(&self) -> PathBuf {
+        self.cache_dir.join(INSTALLED_VERSION_FILE)
+    }
+
+    /// Reads the highest patch version that has previously booted cleanly, if any.
+    pub fn last_installed_version(&self) -> Option<String> {
+        let raw = fs::read_to_string(self.installed_version_path()).ok()?;
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    /// Current monotonic anti-downgrade floor: `max(base_version, last_installed_version)`.
+    pub fn downgrade_floor(&self) -> String {
+        match self.last_installed_version() {
+            Some(installed) if compare_versions(&installed, &self.base_version).is_gt() => installed,
+            _ => self.base_version.clone(),
+        }
+    }
+
+    fn record_installed_version(&self, version: &str) -> Result<(), OtaError> {
+        // Only advance the marker; never move it backwards.
+        if let Some(prev) = self.last_installed_version()
+            && compare_versions(version, &prev).is_le()
+        {
+            return Ok(());
+        }
+        write_atomic(&self.installed_version_path(), version.trim().as_bytes())
     }
 
     /// Returns the path to `pending_patch.lock`.
@@ -190,6 +241,19 @@ impl OtaManager {
             };
         }
 
+        // 3b. Monotonic anti-downgrade: reject any patch (even validly signed) whose version is
+        // <= max(base_version, last_installed_version) to block replay/rollback attacks.
+        let floor = self.downgrade_floor();
+        if compare_versions(&manifest.version, &floor).is_le() {
+            return OtaBootOutcome::NativeFallback {
+                ops: native_fallback(viewport),
+                reason: OtaError::DowngradeRejected {
+                    floor,
+                    attempted: manifest.version.clone(),
+                },
+            };
+        }
+
         // 4. Arm atomic `pending_patch.lock` before instantiating Wasm.
         if let Err(err) = self.write_pending_lock(&normalized_sha) {
             return OtaBootOutcome::NativeFallback {
@@ -201,7 +265,8 @@ impl OtaManager {
         // 5. Instantiate and render initial frame inside `wasmi` interpreter.
         let boot_result: Result<(OtaSession, Vec<MutationOp>), OtaError> =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut session = OtaSession::instantiate(wasm_bytes, measurer)?;
+                let mut session =
+                    OtaSession::instantiate_with_limits(wasm_bytes, measurer, self.limits)?;
                 let ops = session.init(&viewport)?;
                 if !ops.iter().any(|op| {
                     matches!(
@@ -231,6 +296,8 @@ impl OtaManager {
                         reason,
                     };
                 }
+                // Advance the monotonic anti-downgrade marker now that this version booted cleanly.
+                let _ = self.record_installed_version(&manifest.version);
                 OtaBootOutcome::OtaActive {
                     session: Box::new(session),
                     initial_ops,
@@ -283,6 +350,42 @@ impl OtaManager {
         let json = serde_json::to_string_pretty(&set)
             .map_err(|e| OtaError::Io(format!("failed serializing bad patches: {e}")))?;
         write_atomic(&self.bad_patches_path(), json.as_bytes())
+    }
+}
+
+/// Compares two SemVer-ish version strings (`major.minor.patch[-prerelease]`).
+///
+/// Core `(major, minor, patch)` triples are compared numerically; on a tie a release version
+/// outranks a pre-release (`1.0.0` > `1.0.0-rc1`), and two pre-releases compare by ASCII. Missing
+/// or non-numeric core components default to `0`, so a malformed version never panics and simply
+/// sorts low — the anti-downgrade floor then rejects it.
+fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    fn parse(v: &str) -> ([u64; 3], Option<String>) {
+        let v = v.trim();
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c, Some(p.to_string())),
+            None => (v, None),
+        };
+        let mut parts = [0u64; 3];
+        for (i, seg) in core.split('.').take(3).enumerate() {
+            parts[i] = seg.trim().parse().unwrap_or(0);
+        }
+        (parts, pre)
+    }
+
+    let (core_a, pre_a) = parse(a);
+    let (core_b, pre_b) = parse(b);
+    match core_a.cmp(&core_b) {
+        Ordering::Equal => match (pre_a, pre_b) {
+            (None, None) => Ordering::Equal,
+            // A release (no pre-release) is greater than any pre-release of the same core.
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(x), Some(y)) => x.cmp(&y),
+        },
+        other => other,
     }
 }
 

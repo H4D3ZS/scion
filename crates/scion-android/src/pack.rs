@@ -132,6 +132,8 @@ pub enum PackError {
     UnknownHapticStyle(i32),
     /// Unknown [`ProgressValue`] discriminant encountered.
     UnknownProgressValue(i32),
+    /// A length/count prefix was negative or otherwise invalid for an array field.
+    InvalidLength(i32),
 }
 
 /// Encodes a [`WidgetKind`] into its compact wire `i32` code.
@@ -1063,8 +1065,14 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_PRESENT_SHEET => {
                 let sheet_id = read_string(next_i32(&mut oi)?)?;
                 let animated = next_i32(&mut oi)? != 0;
-                let count = next_i32(&mut oi)? as usize;
-                let mut detents = Vec::with_capacity(count);
+                let raw_count = next_i32(&mut oi)?;
+                // Reject negative counts and never pre-allocate more than the floats actually
+                // present: a malicious `count` (e.g. `i32::MAX`) must not trigger a multi-GiB
+                // allocation. Truncated buffers still error cleanly via `next_f32`.
+                let count =
+                    usize::try_from(raw_count).map_err(|_| PackError::InvalidLength(raw_count))?;
+                let remaining_floats = batch.floats.len().saturating_sub(fi);
+                let mut detents = Vec::with_capacity(count.min(remaining_floats));
                 for _ in 0..count {
                     detents.push(next_f32(&mut fi)?);
                 }
@@ -1579,5 +1587,116 @@ impl StringInterner {
                 if is_new { signed } else { -signed - 1 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod adversarial_tests {
+    //! Adversarial malformed-input hardening for the Android 3-buffer packed-array decoder.
+    //! Every decode path must return a typed [`PackError`] (never panic, OOB-index, or OOM).
+    use super::*;
+
+    fn batch(opcodes: Vec<i32>, floats: Vec<f32>, strings: Vec<String>) -> PackedBatch {
+        PackedBatch {
+            opcodes,
+            floats,
+            strings,
+            blobs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn unknown_opcode_is_rejected() {
+        let b = batch(vec![9999], vec![], vec![]);
+        assert_eq!(unpack_batch(&b), Err(PackError::UnknownOpcode(9999)));
+    }
+
+    #[test]
+    fn truncated_opcode_arguments_error_without_panicking() {
+        // OP_CREATE_VIEW needs id(hi,lo) + kind = 3 trailing ints; supply only 1.
+        let b = batch(vec![OP_CREATE_VIEW, 7], vec![], vec![]);
+        assert_eq!(unpack_batch(&b), Err(PackError::UnexpectedEndOfOpcodes));
+    }
+
+    #[test]
+    fn truncated_float_stream_errors() {
+        // OP_SET_FRAME consumes 4 floats + a transition tag; provide the ints but no floats.
+        let b = batch(vec![OP_SET_FRAME, 1, 0], vec![], vec![]);
+        assert_eq!(unpack_batch(&b), Err(PackError::UnexpectedEndOfFloats));
+    }
+
+    #[test]
+    fn out_of_bounds_string_index_is_rejected() {
+        // OP_SET_TEXT: id(hi,lo) + string index -> index 5 into an empty string table.
+        let b = batch(vec![OP_SET_TEXT, 1, 0, 5], vec![], vec![]);
+        assert_eq!(unpack_batch(&b), Err(PackError::InvalidStringIndex(5)));
+    }
+
+    #[test]
+    fn negative_string_index_is_rejected() {
+        let b = batch(vec![OP_SET_TEXT, 1, 0, -3], vec![], vec![]);
+        assert_eq!(unpack_batch(&b), Err(PackError::InvalidStringIndex(-3)));
+    }
+
+    #[test]
+    fn overflow_sheet_count_does_not_oom_and_errors_cleanly() {
+        // sheet_id index 0, animated=0, detent count = i32::MAX, zero floats available.
+        let b = batch(
+            vec![OP_PRESENT_SHEET, 0, 0, i32::MAX],
+            vec![],
+            vec!["s".to_string()],
+        );
+        // Must not attempt to allocate billions of f32s; must surface a clean EOF error.
+        assert_eq!(unpack_batch(&b), Err(PackError::UnexpectedEndOfFloats));
+    }
+
+    #[test]
+    fn negative_sheet_count_is_rejected() {
+        let b = batch(
+            vec![OP_PRESENT_SHEET, 0, 0, -1],
+            vec![],
+            vec!["s".to_string()],
+        );
+        assert_eq!(unpack_batch(&b), Err(PackError::InvalidLength(-1)));
+    }
+
+    #[test]
+    fn unknown_widget_kind_is_rejected() {
+        let b = batch(vec![OP_CREATE_VIEW, 1, 0, 42], vec![], vec![]);
+        assert_eq!(unpack_batch(&b), Err(PackError::UnknownWidgetKind(42)));
+    }
+
+    #[test]
+    fn unknown_transition_mode_is_rejected() {
+        // SET_FRAME id + 4 floats consumed, then transition mode tag = 7 (invalid).
+        let b = batch(
+            vec![OP_SET_FRAME, 1, 0, 7, 0],
+            vec![0.0, 0.0, 0.0, 0.0],
+            vec![],
+        );
+        assert_eq!(unpack_batch(&b), Err(PackError::UnknownTransitionMode(7)));
+    }
+
+    #[test]
+    fn out_of_bounds_blob_index_is_rejected() {
+        // OP_REGISTER_FONT: family idx 0, weight 0, blob idx 9 into empty blob table.
+        let b = batch(
+            vec![OP_REGISTER_FONT, 0, 0, 9],
+            vec![],
+            vec!["Inter".to_string()],
+        );
+        assert_eq!(unpack_batch(&b), Err(PackError::InvalidBlobIndex(9)));
+    }
+
+    #[test]
+    fn trailing_garbage_opcode_after_valid_op_is_rejected() {
+        // A valid DismissSheet (animated=0) followed by an unknown trailing opcode.
+        let b = batch(vec![OP_DISMISS_SHEET, 0, 777], vec![], vec![]);
+        assert_eq!(unpack_batch(&b), Err(PackError::UnknownOpcode(777)));
+    }
+
+    #[test]
+    fn empty_batch_decodes_to_no_ops() {
+        assert_eq!(unpack_batch(&batch(vec![], vec![], vec![])), Ok(Vec::new()));
     }
 }
