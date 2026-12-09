@@ -57,14 +57,16 @@ surface that user apps (e.g. `scion-commerce`) build against as path/pinned depe
 ### Tooling (`scion-cli`)
 - `scion new | doctor | check | docs | device | dev | mcp | verify | identity | ship | sdk | skills |
   plugin | cache | clean | go | gc`.
-- **Fixed:** `scion new` now pins `scion-ui` to the public repository at this CLI's release tag
-  (`git = "https://github.com/H4D3ZS/scion", tag = "v0.3.0"`), so a fresh app compiles out of the
-  box — the previous crates.io `"0.1"` requirement could never resolve (Scion is not published to
-  crates.io). `scion new --scion-path <dir>` emits a local path dependency instead; generated plugin
-  crates mirror whichever source the app uses.
-  The repository uses git's SHA-256 object format, which cargo's built-in libgit2 fetch cannot clone
-  (`unknown remote object format 'sha256'`), so the scaffold's `.cargo/config.toml` also sets
-  `[net] git-fetch-with-cli = true`; add the same line when declaring the git dependency by hand.
+- **Fixed:** `scion new` emitted `scion-ui = "0.1"`, a crates.io requirement that can never resolve
+  (Scion is not published to crates.io), so every fresh app failed `cargo check`. The scaffold now
+  writes a **path dependency** on a local framework checkout, resolved in order from `--scion-path
+  <dir>`, the `SCION_SRC` environment variable, then the checkout this `scion` binary was built from;
+  a directory without `crates/scion-ui/Cargo.toml` is rejected with guidance, never emitted.
+  Generated plugin crates mirror the same source.
+- **Known limit:** the repository uses git's SHA-256 object format, and cargo (1.100, libgit2) cannot
+  fetch SHA-256 repositories as git dependencies even with `net.git-fetch-with-cli` (it creates a
+  SHA-1 clone database that cannot receive the objects). Scion therefore cannot yet be consumed via
+  `git = "…"`; use a local checkout until the crates are published to crates.io.
 - `scion check` guardrails `SCION001–SCION012` incl. anti-slop/DDD lints: `SCION009` no raw hex in
   UI, `SCION010` no float money / domain floats, `SCION011` 4-state `Query<T>` + pooled `LazyList`,
   `SCION012` pure `domain-*` crates.
