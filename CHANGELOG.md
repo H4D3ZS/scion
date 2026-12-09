@@ -79,7 +79,22 @@ surface that user apps (e.g. `scion-commerce`) build against as path/pinned depe
      dual-target parity, docs --write + SCION013, --strict spanning SCION001-015) -->
 <!-- FREEZE-FILL: release-pipeline (--stage dev|post-dev|production, content-addressed native shell
      cache, cache-hit .wasm re-sign, scion ota publish, scion open ios, scion ship --status) -->
-<!-- FREEZE-FILL: adversarial pentest findings + regression tests -->
+### Security audit — adversarial pentest (failing-then-passing regression per finding)
+Reference app `scion-commerce` (commerce logic, indirect prompt injection, secret redaction) —
+4 confirmed findings fixed, 9 probes clean:
+- **Stripe lost-reply double charge**: a payment whose gateway reply was lost could be re-submitted
+  and charged twice; the `IdempotencyKey` is now honored across the lost-reply path.
+- **Stale price on same-variant merge**: merging a cart line for an already-present variant kept
+  the old unit price; totals now re-derive from the current catalog price.
+- **Negative stored prices/totals accepted**: negative `Money` could enter via stored/offline
+  catalog data and drive a negative charge; domain constructors now refuse negative minor units
+  and the gateway refuses non-positive amounts.
+- **Confirm-card spoofing via product name**: untrusted product text could impersonate the
+  concierge confirmation card; the confirmation UI now renders only structured
+  `ProposedToolAction` fields, never free text.
+
+<!-- FREEZE-FILL: framework trust boundaries (FFI bounds/callbacks, archive Zip-Slip, wasmi
+     fuel/re-entrancy, [ota.allowed_plugins] enforcement, OtaManager anti-downgrade persistence) -->
 <!-- FREEZE-FILL: ui-beautification (capsules, press states, haptics, SF Symbols, card shadows,
      responsive ZStack fill, editorial storefront motion) -->
 <!-- FREEZE-FILL: measured benchmarks (scion verify P99, release artifact sizes) -->
