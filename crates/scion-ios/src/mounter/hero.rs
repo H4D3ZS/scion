@@ -151,6 +151,7 @@ impl IosMounter {
                 anim.setFromValue(Some(any_ref(&*f)));
                 anim.setToValue(Some(any_ref(&*t)));
             }
+            crate::pacing::pace_animation(&anim);
             layer.addAnimation_forKey(&anim, Some(&NSString::from_str(&format!("scion.hero.{key}"))));
         }
         CATransaction::commit();

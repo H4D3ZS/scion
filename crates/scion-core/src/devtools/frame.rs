@@ -187,11 +187,12 @@ pub fn route_name(index: u32) -> String {
 }
 
 /// Android `FrameMetrics` for the frame being built (they arrive after the vsync they describe).
-pub fn record_hw_metrics(total_us: u32, layout_measure_us: u32, draw_us: u32) {
+pub fn record_hw_metrics(total_us: u32, layout_measure_us: u32, draw_us: u32, sync_us: u32) {
     with_pending(|p| {
         p.sample.hw_total_us = total_us;
         p.sample.hw_layout_us = layout_measure_us;
         p.sample.hw_draw_us = draw_us;
+        p.sample.hw_sync_us = sync_us;
     });
 }
 
@@ -204,6 +205,13 @@ pub fn commit_vsync(timestamp_us: u64, budget_us: u32, actual_dt_us: u32, rss_by
     sample.budget_us = budget_us;
     sample.actual_dt_us = actual_dt_us;
     sample.rss_bytes = rss_bytes;
+    // Every rate derives from the vsync's own budget; nothing assumes 60 or 120Hz.
+    let hz = crate::display::hz_for_budget(budget_us);
+    sample.active_hz = hz as u16;
+    sample.max_hz = crate::display::caps().max_hz.round() as u16;
+    if hz > 0.0 {
+        crate::display::set_active_hz(hz);
+    }
     sample.route = ROUTE.with(|r| *r.borrow());
     if sample.native_views == 0 {
         sample.native_views = LAST_VIEWS.with(|v| *v.borrow());

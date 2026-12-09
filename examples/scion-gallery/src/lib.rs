@@ -28,7 +28,7 @@ pub const TABS: [(&str, &str); 5] = [
 ];
 
 /// Lab sub-pages, in segmented-control order.
-pub const LAB_PAGES: [&str; 6] = ["Themes", "Motion", "Components", "Shaders", "Lists", "Physics"];
+pub const LAB_PAGES: [&str; 7] = ["Themes", "Motion", "Components", "Shaders", "Lists", "Physics", "Display"];
 
 /// Live appearance choice in the theme lab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,15 +313,16 @@ fn header(cx: &mut UiContext<'_>, eyebrow: &str, title: &str, theme: Theme) {
 // ---------------------------------------------------------------------------------------------
 
 fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
-    // Six sub-pages: a scrolling chip rail keeps every target 44pt on a 320pt phone.
+    // Seven sub-pages: a scrolling chip rail keeps every target 44pt on a 320pt phone.
     filter_chip_rail(cx, &LAB_PAGES, h.catalog, theme);
-    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 6] = [
+    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 7] = [
         |cx, t, _| themes_page(cx, t),
         motion_page,
         components_page,
         |cx, t, _| shaders_page(cx, t),
         |cx, t, _| lists_page(cx, t),
         |cx, t, _| physics_page(cx, t),
+        |cx, t, _| display_page(cx, t),
     ];
     for (i, build) in pages.into_iter().enumerate() {
         cx.vstack(move |cx| build(cx, theme, h))
@@ -466,6 +467,78 @@ fn stress_row(cx: &mut UiContext<'_>, index: Signal<usize>, theme: Theme) {
     .corner_radius(theme.radius_card)
     .width(Dimension::Percent(100.0))
     .height(Dimension::Percent(100.0));
+}
+
+/// Dynamic refresh-rate verification: the panel's ceiling, the live budget, Low Power state, and
+/// a one-second measurement driven by presentation timestamps (the display idles again after).
+fn display_page(cx: &mut UiContext<'_>, theme: Theme) {
+    let measured = cx.use_state(None::<(f32, u32)>);
+    let measuring = cx.use_state(false);
+    header(cx, "Refresh rate", "Display", theme);
+    section(cx, "This display", theme, move |cx| {
+        card(cx, theme, move |cx| {
+            let row = |cx: &mut UiContext<'_>, label: &'static str, value: Box<dyn Fn() -> String>| {
+                cx.hstack(move |cx| {
+                    cx.text(label).text_style(TextStyle::body(theme)).flex_grow(1.0);
+                    cx.reactive_text(value).text_style(TextStyle::body(theme).tabular().weight(600));
+                })
+                .align_items(Align::Center)
+                .min_height(theme.min_hit)
+                .width(Dimension::Percent(100.0));
+            };
+            // Re-read whenever a measurement finishes (caps change with the screen / power mode).
+            row(cx, "Panel maximum", Box::new(move || {
+                let _ = measured.get();
+                format!("{:.0} Hz", display::caps().max_hz)
+            }));
+            row(cx, "Running at", Box::new(move || {
+                let _ = measured.get();
+                format!("{:.0} Hz", display::active_hz())
+            }));
+            row(cx, "Frame budget", Box::new(move || {
+                let _ = measured.get();
+                format!("{:.2} ms", f64::from(display::budget_us(display::active_hz())) / 1000.0)
+            }));
+            row(cx, "Dropped above", Box::new(move || {
+                let _ = measured.get();
+                format!("{:.2} ms", f64::from(display::jank_threshold_us(display::active_hz())) / 1000.0)
+            }));
+            row(cx, "Low Power / Battery Saver", Box::new(move || {
+                let _ = measured.get();
+                if display::caps().low_power { "On (ambient 30 Hz)".into() } else { "Off".into() }
+            }));
+        });
+    });
+    section(cx, "Measure", theme, move |cx| {
+        cx.reactive_text(move || match (measuring.get(), measured.get()) {
+            (true, _) => "Measuring for one second at the panel maximum…".to_string(),
+            (false, Some((hz, frames))) => format!("{hz:.0} Hz measured ({frames} frames in 1 s); idle again"),
+            (false, None) => "Idle: nothing animates, so the display can drop to its floor.".to_string(),
+        })
+        .text_style(TextStyle::body(theme).color(theme.ink_secondary));
+        button(cx, "Measure refresh rate", ButtonVariant::Primary, theme).on_tap(move || {
+            if measuring.get_untracked() {
+                return;
+            }
+            measuring.set(true);
+            let start = std::rc::Rc::new(std::cell::Cell::new(None::<u64>));
+            let frames = std::rc::Rc::new(std::cell::Cell::new(0u32));
+            frame_loop(move |now| {
+                let t0 = *start.get().get_or_insert(now);
+                start.set(Some(t0));
+                frames.set(frames.get() + 1);
+                let elapsed = now - t0;
+                if elapsed < 1_000 {
+                    return true;
+                }
+                let n = frames.get() - 1;
+                measured.set(Some((n as f32 * 1_000.0 / elapsed as f32, n)));
+                measuring.set(false);
+                false
+            });
+        });
+        button(cx, "Toggle perf HUD", ButtonVariant::Secondary, theme).on_tap(ScionPerfOverlay::toggle);
+    });
 }
 
 fn physics_page(cx: &mut UiContext<'_>, theme: Theme) {

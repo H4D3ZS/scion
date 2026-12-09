@@ -33,10 +33,16 @@ pub struct FrameSample {
     pub hw_layout_us: u32,
     /// Android `FrameMetrics.DRAW_DURATION`.
     pub hw_draw_us: u32,
+    /// Android `FrameMetrics.SYNC_DURATION`.
+    pub hw_sync_us: u32,
+    /// Refresh rate this frame ran at (`1_000_000 / budget_us`, whole Hz).
+    pub active_hz: u16,
+    /// The panel's highest refresh rate when the frame ran.
+    pub max_hz: u16,
 }
 
 /// A frame counts as dropped when its interval exceeds the budget by more than 15%.
-pub const JANK_FACTOR: f64 = 1.15;
+pub use crate::display::JANK_FACTOR;
 
 impl FrameSample {
     /// Rust work this frame: state + layout + encode + mount.

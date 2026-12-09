@@ -9,7 +9,8 @@ mod backdrop;
 mod feedback;
 mod hero;
 mod motion;
-mod shader;
+pub(crate) mod shader;
+mod velocity;
 mod textview;
 use std::collections::{HashMap, HashSet};
 
@@ -150,6 +151,7 @@ impl ScionShimmerView {
         anim.setRepeatCount(f32::INFINITY);
         anim.setRemovedOnCompletion(false);
         let anim_key = NSString::from_str("scion.shimmer");
+        crate::pacing::pace_ambient_animation(&anim);
         gradient.addAnimation_forKey(&anim, Some(&anim_key));
     }
 }

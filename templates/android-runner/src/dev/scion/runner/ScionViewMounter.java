@@ -48,6 +48,7 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.AnimationUtils;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.view.inputmethod.EditorInfo;
@@ -234,6 +235,55 @@ public final class ScionViewMounter {
             return true;
         }
         return false;
+    }
+
+    /** Battery Saver is on: ambient shaders throttle to {@link #LOW_POWER_AMBIENT_HZ}. */
+    static volatile boolean powerSave;
+    /** The panel's highest refresh rate (from {@code Display.getSupportedModes()}). */
+    static volatile float maxHz = 60f;
+    /** Mirrors {@code scion_core::display::LOW_POWER_AMBIENT_HZ}. */
+    static final float LOW_POWER_AMBIENT_HZ = 30f;
+    private static final java.util.WeakHashMap<View, Long> votedUntil = new java.util.WeakHashMap<>();
+
+    static void setDisplayState(float hz, boolean saver) {
+        maxHz = Math.max(1f, hz);
+        powerSave = saver;
+    }
+
+    /**
+     * Asks for the panel maximum on {@code v} for {@code ms} while it animates: a per-view
+     * {@code REQUESTED_FRAME_RATE_CATEGORY_HIGH} vote on API 35+ (votes do not propagate from a
+     * {@code ViewGroup} to its children, so the animating view itself votes), reset to
+     * {@code DEFAULT} once the animation has settled; a window-level hold below API 35.
+     */
+    void pace(View v, long ms) {
+        if (v == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            voteHigh(v, ms);
+        } else {
+            activity.holdHighRate(ms);
+        }
+    }
+
+    static void voteHigh(View v, long ms) {
+        if (Build.VERSION.SDK_INT < 35) {
+            return;
+        }
+        long until = SystemClock.uptimeMillis() + ms;
+        Long current = votedUntil.get(v);
+        if (current == null || until > current) {
+            votedUntil.put(v, until);
+        }
+        v.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
+        v.postDelayed(() -> {
+            Long at = votedUntil.get(v);
+            if (at != null && SystemClock.uptimeMillis() >= at) {
+                votedUntil.remove(v);
+                v.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT);
+            }
+        }, ms + 32);
     }
 
     /** The mounted view for {@code nodeId}, or {@code null} (DevTools inspection). */
@@ -829,6 +879,7 @@ public final class ScionViewMounter {
         switch (kind) {
             case 1: { // pop
                 final float peak = f[0];
+                pace(v, 430);
                 v.animate().cancel();
                 v.animate().scaleX(peak).scaleY(peak).setDuration(130)
                         .setInterpolator(new DecelerateInterpolator())
@@ -841,12 +892,14 @@ public final class ScionViewMounter {
                 float h = Math.max(v.getHeight(), dpToPx(16f));
                 v.setTranslationY(f[0] > 0.5f ? h * 0.6f : -h * 0.6f);
                 v.setAlpha(0f);
+                pace(v, 280);
                 v.animate().translationY(0f).alpha(1f).setDuration(280)
                         .setInterpolator(new DecelerateInterpolator()).start();
                 break;
             }
             case 3: { // shake
                 float d = density;
+                pace(v, 420);
                 ObjectAnimator.ofFloat(v, "translationX", 0f, -9f * d, 8f * d, -6f * d, 5f * d, -2f * d, 0f)
                         .setDuration(420).start();
                 break;
@@ -877,6 +930,7 @@ public final class ScionViewMounter {
                 break;
             }
             case 6: { // animate transform
+                pace(v, (long) (Math.max(0.05f, f[5]) * 1000f));
                 v.animate().cancel();
                 v.animate().translationX(f[0] * density).translationY(f[1] * density)
                         .scaleX(f[2]).scaleY(f[2]).rotation((float) Math.toDegrees(f[3]))
@@ -891,6 +945,7 @@ public final class ScionViewMounter {
                 v.setTranslationY(f[1] * density);
                 v.setScaleX(f[2]);
                 v.setScaleY(f[2]);
+                pace(v, (long) f[0] + (long) (Math.max(0.05f, f[3]) * 1000f));
                 v.animate().alpha(target).translationY(0f).scaleX(1f).scaleY(1f)
                         .setStartDelay((long) f[0])
                         .setDuration((long) (Math.max(0.05f, f[3]) * 1000f))
@@ -1182,6 +1237,7 @@ public final class ScionViewMounter {
         });
         flight.animator = anim;
         heroFlights.put(toId, flight);
+        pace(target, (long) (settle * 1000f));
         anim.start();
     }
 
@@ -1337,20 +1393,21 @@ public final class ScionViewMounter {
     /** One-axis drag with asymptotic resistance past `limitPx`; springs home with velocity. */
     private void attachRubberBand(View v, boolean horizontal, float limitPx, float response, float damping) {
         final float[] start = new float[2];
-        final android.view.VelocityTracker[] tracker = new android.view.VelocityTracker[1];
+        final ScionVelocity tracker = new ScionVelocity();
         v.setOnTouchListener((view, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     start[0] = e.getRawX();
                     start[1] = e.getRawY();
                     view.animate().cancel();
-                    tracker[0] = android.view.VelocityTracker.obtain();
-                    tracker[0].addMovement(e);
+                    tracker.reset();
+                    tracker.addMovement(e, true);
+                    pace(view, 1000);
                     return true;
                 case MotionEvent.ACTION_MOVE: {
-                    if (tracker[0] != null) {
-                        tracker[0].addMovement(e);
-                    }
+                    // Every batched digitizer sample, not just the latest.
+                    tracker.addMovement(e, true);
+                    pace(view, 250);
                     float raw = horizontal ? e.getRawX() - start[0] : e.getRawY() - start[1];
                     float d = Math.abs(raw) <= limitPx ? raw
                             : Math.copySign(limitPx + rubberBand(Math.abs(raw) - limitPx, limitPx), raw);
@@ -1364,13 +1421,11 @@ public final class ScionViewMounter {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     float current = horizontal ? view.getTranslationX() : view.getTranslationY();
-                    float velocity = 0f;
-                    if (tracker[0] != null) {
-                        tracker[0].computeCurrentVelocity(1000);
-                        velocity = horizontal ? tracker[0].getXVelocity() : tracker[0].getYVelocity();
-                        tracker[0].recycle();
-                        tracker[0] = null;
+                    if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                        tracker.addMovement(e, true);
                     }
+                    float[] v2 = tracker.velocity();
+                    float velocity = horizontal ? v2[0] : v2[1];
                     final float launch = Math.abs(current) > 1f ? -velocity / current : 0f;
                     final float settle = HeroFlight.settle(response, damping);
                     ValueAnimator home = ValueAnimator.ofFloat(0f, 1f);
@@ -1384,6 +1439,7 @@ public final class ScionViewMounter {
                             view.setTranslationY(current * (1f - p));
                         }
                     });
+                    pace(view, (long) (settle * 1000f));
                     home.start();
                     return true;
                 }
@@ -1550,7 +1606,8 @@ public final class ScionViewMounter {
         private final float intensity;
         private final float density;
         private final float radiusPx;
-        private final long start = SystemClock.uptimeMillis();
+        /** Animation-clock start: {@code AnimationUtils} time is the vsync being drawn. */
+        private final long start = AnimationUtils.currentAnimationTimeMillis();
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Object runtime;
         private float touchX;
@@ -1586,7 +1643,7 @@ public final class ScionViewMounter {
         void touch(float x, float y) {
             touchX = x;
             touchY = y;
-            touchAt = SystemClock.uptimeMillis();
+            touchAt = AnimationUtils.currentAnimationTimeMillis();
             invalidateSelf();
         }
 
@@ -1611,7 +1668,9 @@ public final class ScionViewMounter {
             if (Build.VERSION.SDK_INT >= 33 && runtime != null) {
                 RuntimeShader s = (RuntimeShader) runtime;
                 boolean still = !ValueAnimator.areAnimatorsEnabled();
-                long now = SystemClock.uptimeMillis();
+                // The frame time of the vsync being drawn, not wall-clock time: `time` advances by
+                // exactly one frame per frame at 60, 120, 144 or 240Hz.
+                long now = AnimationUtils.currentAnimationTimeMillis();
                 float t = still ? 3f : (now - start) / 1000f * speed + 3f;
                 float age = (touchAt < 0 || still) ? 1000f : (now - touchAt) / 1000f;
                 uniform(s, "size", b.width() / density, b.height() / density);
@@ -1624,8 +1683,20 @@ public final class ScionViewMounter {
                 uniform(s, "touch", touchX / density, touchY / density);
                 uniform(s, "touchAge", age);
                 canvas.drawRect(b, paint);
-                if (!still && (speed > 0f || age < 1.6f)) {
-                    invalidateSelf();
+                boolean touching = age < 1.6f;
+                if (!still && (speed > 0f || touching)) {
+                    Callback host = getCallback();
+                    if (host instanceof View && (touching || !powerSave)) {
+                        // A live touch is interactive; ambient motion asks for the panel maximum
+                        // unless Battery Saver is on (then the default vote and a 30Hz redraw).
+                        voteHigh((View) host, touching ? 1600 : 250);
+                    }
+                    if (powerSave && !touching) {
+                        // Battery Saver: ambient shaders run at LOW_POWER_AMBIENT_HZ.
+                        scheduleSelf(this::invalidateSelf, SystemClock.uptimeMillis() + (long) (1000f / LOW_POWER_AMBIENT_HZ));
+                    } else {
+                        invalidateSelf();
+                    }
                 }
             } else if (preset != 3) {
                 paint.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom,
@@ -1785,6 +1856,7 @@ public final class ScionViewMounter {
         float startTranslation;
         boolean dragging;
         boolean pastDetent;
+        final ScionVelocity velocity = new ScionVelocity();
 
         SwipeTracker(View content, float reveal) {
             this.content = content;
@@ -1800,8 +1872,11 @@ public final class ScionViewMounter {
                     startTranslation = content.getTranslationX();
                     pastDetent = startTranslation <= -reveal;
                     dragging = false;
+                    velocity.reset();
+                    velocity.addMovement(e, false);
                     return false;
                 case MotionEvent.ACTION_MOVE: {
+                    velocity.addMovement(e, false);
                     float dx = e.getX() - downX;
                     float dy = e.getY() - downY;
                     if (!dragging && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
@@ -1822,6 +1897,8 @@ public final class ScionViewMounter {
         boolean touch(MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE: {
+                    velocity.addMovement(e, false);
+                    pace(content, 250);
                     float raw = startTranslation + (e.getX() - downX);
                     float x = raw > 0f ? rubber(raw) : raw < -reveal ? -reveal - rubber(-reveal - raw) : raw;
                     content.setTranslationX(x);
@@ -1836,9 +1913,27 @@ public final class ScionViewMounter {
                 }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
-                    boolean open = content.getTranslationX() < -reveal * 0.5f;
-                    content.animate().translationX(open ? -reveal : 0f).setDuration(280)
-                            .setInterpolator(new OvershootInterpolator(0.8f)).start();
+                    if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                        velocity.addMovement(e, false);
+                    }
+                    // Same thresholds as iOS, in dp/s.
+                    float vx = velocity.velocity()[0] / density;
+                    float x = content.getTranslationX();
+                    boolean open = (x < -reveal * 0.5f && vx < 400f) || vx < -500f;
+                    final float target = open ? -reveal : 0f;
+                    // The flick's speed carries into Spring::snappy (distances-to-target per second).
+                    final float from = x;
+                    final float distance = target - from;
+                    final float launch = Math.abs(distance) > 1f ? (vx * density) / distance : 0f;
+                    final float response = 0.28f;
+                    final float zeta = 0.82f;
+                    final float settle = HeroFlight.settle(response, zeta);
+                    ValueAnimator release = ValueAnimator.ofFloat(0f, 1f);
+                    release.setDuration((long) (settle * 1000f));
+                    release.setInterpolator(p -> 1f - HeroFlight.state(response, zeta, launch, p * settle)[0]);
+                    release.addUpdateListener(a -> content.setTranslationX(from + distance * (float) a.getAnimatedValue()));
+                    pace(content, (long) (settle * 1000f));
+                    release.start();
                     dragging = false;
                     return true;
                 }

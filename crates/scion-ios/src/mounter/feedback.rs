@@ -45,7 +45,7 @@ fn scaled(s: CGFloat) -> CGAffineTransform {
 }
 
 /// Springs `body` on `spring`, launching with `velocity` (path-lengths per second).
-fn spring_with_velocity(spring: Spring, velocity: CGFloat, mtm: MainThreadMarker, body: impl Fn() + 'static) {
+pub(super) fn spring_with_velocity(spring: Spring, velocity: CGFloat, mtm: MainThreadMarker, body: impl Fn() + 'static) {
     let params = UISpringTimingParameters::initWithDampingRatio_initialVelocity(
         mtm.alloc(),
         CGFloat::from(spring.damping_ratio.clamp(0.1, 1.0)),
@@ -72,6 +72,7 @@ fn basic(key: &str, from: f64, to: f64, seconds: f64) -> Retained<CABasicAnimati
         anim.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(kCAMediaTimingFunctionEaseOut)));
     }
     anim.setDuration(seconds);
+    crate::pacing::pace_animation(&anim);
     anim
 }
 
@@ -319,7 +320,9 @@ define_class!(
                 }
                 UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled => {
                     let current = if horizontal { view.transform().tx } else { view.transform().ty };
-                    let v = pan.velocityInView(view.superview().as_deref());
+                    // Coalesced-touch velocity (every digitizer sample), else UIKit's estimate.
+                    let v = super::velocity::release_velocity(&view)
+                        .unwrap_or_else(|| pan.velocityInView(view.superview().as_deref()));
                     let speed = if horizontal { v.x } else { v.y };
                     // Velocity toward home, in path-lengths per second.
                     let launch = if current.abs() > 1.0 { -speed / current } else { 0.0 };
@@ -348,6 +351,7 @@ impl ScionRubberBandController {
         pan.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
         view.setUserInteractionEnabled(true);
         view.addGestureRecognizer(&pan);
+        super::velocity::install(view, mtm);
         controller
     }
 }
@@ -393,7 +397,9 @@ define_class!(
                     view.layer().setCornerCurve(unsafe { kCACornerCurveContinuous });
                 }
                 UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled => {
-                    let flung = pan.velocityInView(view.superview().as_deref()).x > 700.0;
+                    let vx = super::velocity::release_velocity(&view)
+                        .map_or_else(|| pan.velocityInView(view.superview().as_deref()).x, |v| v.x);
+                    let flung = vx > 700.0;
                     let commit = pan.state() == UIGestureRecognizerState::Ended
                         && (progress >= PREDICTIVE_BACK_COMMIT || flung);
                     ivars.clipped.set(false);
@@ -430,6 +436,7 @@ impl ScionPredictiveBackController {
         edge.setEdges(UIRectEdge::Left);
         view.setUserInteractionEnabled(true);
         view.addGestureRecognizer(&edge);
+        super::velocity::install(view, mtm);
         controller
     }
 

@@ -45,6 +45,8 @@
   <span id="status" class="muted mono">connecting to 127.0.0.1:__SCION_DEVTOOLS_PORT__…</span>
   <div class="kpis">
     <div class="kpi"><b id="fps">–</b><span>FPS</span></div>
+    <div class="kpi"><b id="hz">–</b><span>active / max Hz</span></div>
+    <div class="kpi"><b id="budget-ms">–</b><span>budget ms</span></div>
     <div class="kpi"><b id="dropped">–</b><span>dropped</span></div>
     <div class="kpi"><b id="p95">–</b><span>p95 ms</span></div>
     <div class="kpi"><b id="p99">–</b><span>p99 ms</span></div>
@@ -138,7 +140,10 @@ function quickKpis() {
   $("fps").textContent = mean > 0 ? (1000 / mean).toFixed(1) : "–";
   $("dropped").textContent = w.filter(f => f.dropped).length;
   $("p95").textContent = pick(0.95).toFixed(2); $("p99").textContent = pick(0.99).toFixed(2);
-  $("rss").textContent = (w[w.length - 1].rss / 1048576).toFixed(0);
+  const last = w[w.length - 1];
+  $("rss").textContent = (last.rss / 1048576).toFixed(0);
+  $("hz").textContent = (last.active_hz || "–") + " / " + (last.max_hz || "–");
+  $("budget-ms").textContent = (last.budget_us / 1000).toFixed(2);
 }
 
 function fit(c) { const r = c.getBoundingClientRect(); const d = devicePixelRatio || 1; if (c.width !== r.width * d) { c.width = r.width * d; c.height = c.getAttribute("height") * d; } const g = c.getContext("2d"); g.setTransform(d,0,0,d,0,0); return [g, r.width, +c.getAttribute("height")]; }
@@ -153,7 +158,8 @@ function draw() {
   const y = ms => h - Math.min(ms / top, 1) * (h - 6);
   g.strokeStyle = "#ffffff30"; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, y(budget)); g.lineTo(w, y(budget)); g.stroke(); g.setLineDash([]);
   frames.forEach((f, i) => { const x = (300 - frames.length + i) * slot; const ms = frameMs(f); g.fillStyle = COLORS[f.health]; g.fillRect(x, y(ms), Math.max(slot - 1, 1), h - y(ms)); });
-  $("budget").textContent = "budget " + budget.toFixed(2) + "ms (dashed)";
+  const hz = frames.length ? frames[frames.length - 1].active_hz : 0;
+  $("budget").textContent = "budget " + budget.toFixed(2) + "ms at " + (hz || "?") + "Hz (dashed); jank > " + (budget * 1.15).toFixed(2) + "ms";
   const [s, sw, sh] = fit($("stages"));
   s.clearRect(0, 0, sw, sh);
   const parts = [["rust_us", "#bf5af2"], ["taffy_us", "#0a84ff"], ["encode_us", "#64d2ff"], ["mount_us", "#ffd60a"]];

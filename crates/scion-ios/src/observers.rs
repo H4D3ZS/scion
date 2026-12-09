@@ -6,7 +6,7 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_foundation::{
     NSLocale, NSLocaleLanguageDirection, NSNotification, NSNotificationCenter, NSObject,
-    NSObjectProtocol, NSValue,
+    NSObjectProtocol, NSProcessInfoPowerStateDidChangeNotification, NSValue,
 };
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIApplication, UIApplicationDidReceiveMemoryWarningNotification,
@@ -61,6 +61,12 @@ define_class!(
             handle_content_size_change(font_scale);
         }
 
+        #[unsafe(method(powerStateDidChange:))]
+        fn power_state_did_change(&self, _notification: &NSNotification) {
+            // Posted on an arbitrary queue; re-pace on the main queue.
+            dispatch2::DispatchQueue::main().exec_async(crate::app::handle_display_change);
+        }
+
         #[unsafe(method(didReceiveMemoryWarning:))]
         fn did_receive_memory_warning(&self, _notification: &NSNotification) {
             handle_lifecycle(LifecycleEvent::LowMemory);
@@ -89,6 +95,12 @@ impl ScionNotificationObserver {
                 observer.as_ref(),
                 sel!(contentSizeCategoryDidChange:),
                 Some(UIContentSizeCategoryDidChangeNotification),
+                None,
+            );
+            center.addObserver_selector_name_object(
+                observer.as_ref(),
+                sel!(powerStateDidChange:),
+                Some(NSProcessInfoPowerStateDidChangeNotification),
                 None,
             );
             center.addObserver_selector_name_object(

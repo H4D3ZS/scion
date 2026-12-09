@@ -1,6 +1,14 @@
 package dev.scion.runner;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.hardware.display.DisplayManager;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.view.Display;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -53,6 +61,18 @@ public class ScionActivity extends Activity {
     /** Frame telemetry, perf HUD and tap-to-inspect; {@code null} in release builds. */
     private ScionDevtools devtools;
 
+    // Refresh-rate negotiation (mirrors scion_core::display): no frame rate is assumed.
+    private boolean resumed;
+    private float maxHz = 60f;
+    private int peakModeId;
+    private boolean lowPower;
+    /** Last applied demand (0 idle, 1 ambient, 2 interactive), -1 to force a re-apply. */
+    private int appliedVote = -1;
+    private int rustDemand = 2;
+    private long holdUntilMs;
+    private BroadcastReceiver powerReceiver;
+    private DisplayManager.DisplayListener displayListener;
+
     private float insetTopDp = 0f;
     private float insetBottomDp = 0f;
     private float insetLeftDp = 0f;
@@ -98,6 +118,11 @@ public class ScionActivity extends Activity {
         if (nativeDevtoolsEnabled()) {
             devtools = new ScionDevtools(this, mounter, mainThread);
         }
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Let the system trade refresh rate for power when nothing votes high.
+            getWindow().setFrameRatePowerSavingsBalanced(true);
+        }
+        refreshDisplayCaps();
         // Rust positions every view from the left edge, in right-to-left languages too.
         rootView.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
 
@@ -160,6 +185,9 @@ public class ScionActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        registerDisplayObservers();
+        refreshDisplayCaps();
         startVsyncPump();
         if (devtools != null) {
             devtools.resume();
@@ -171,7 +199,10 @@ public class ScionActivity extends Activity {
     protected void onPause() {
         setLifecycle(LIFECYCLE_INACTIVE);
         super.onPause();
+        resumed = false;
         stopVsyncPump();
+        unregisterDisplayObservers();
+        applyFrameVote(0);
         if (devtools != null) {
             devtools.pause();
         }
@@ -234,6 +265,13 @@ public class ScionActivity extends Activity {
                                     devtools.onFrame(frameTimeNanos);
                                 }
                                 nativeOnVsync(frameTimeNanos);
+                                rustDemand = nativeFrameDemand();
+                                applyFrameVote(currentVote());
+                                if (rustDemand == 0) {
+                                    // Idle: stop asking for frames so ARR / LTPO panels can drop.
+                                    vsyncRunning = false;
+                                    return;
+                                }
                             }
                             Choreographer.getInstance().postFrameCallback(this);
                         }
@@ -241,6 +279,144 @@ public class ScionActivity extends Activity {
         }
         vsyncRunning = true;
         Choreographer.getInstance().postFrameCallback(vsyncCallback);
+    }
+
+    /** Restarts the pump after input, async completions or viewport changes (idempotent). */
+    private void ensureVsync() {
+        if (resumed && !vsyncRunning) {
+            if (devtools != null) {
+                devtools.resetClock();
+            }
+            startVsyncPump();
+        }
+    }
+
+    private int currentVote() {
+        return SystemClock.uptimeMillis() < holdUntilMs ? 2 : rustDemand;
+    }
+
+    /**
+     * Holds the panel maximum for {@code ms} while a native animation runs (pre-API 35; API 35+
+     * votes per view in {@link ScionViewMounter#pace}).
+     */
+    void holdHighRate(long ms) {
+        holdUntilMs = Math.max(holdUntilMs, SystemClock.uptimeMillis() + ms);
+        applyFrameVote(2);
+        mainThread.postDelayed(() -> applyFrameVote(currentVote()), ms + 32);
+    }
+
+    /**
+     * Applies a frame-rate vote for {@code demand}: API 35+ casts a frame-rate category on the
+     * root (animating views vote for themselves); below that the window prefers the peak display
+     * mode while anything moves and releases it ({@code 0}) when idle.
+     */
+    private void applyFrameVote(int demand) {
+        if (demand == appliedVote || rootView == null) {
+            return;
+        }
+        appliedVote = demand;
+        if (Build.VERSION.SDK_INT >= 35) {
+            float category = demand == 0 ? View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+                    : demand == 1 && lowPower ? View.REQUESTED_FRAME_RATE_CATEGORY_NORMAL
+                    : View.REQUESTED_FRAME_RATE_CATEGORY_HIGH;
+            rootView.setRequestedFrameRate(category);
+            return;
+        }
+        Window window = getWindow();
+        WindowManager.LayoutParams lp = window.getAttributes();
+        int mode = demand == 0 ? 0 : peakModeId;
+        float hz = demand == 0 ? 0f : demand == 1 && lowPower ? Math.min(maxHz, 30f) : maxHz;
+        if (lp.preferredDisplayModeId != mode || lp.preferredRefreshRate != hz) {
+            lp.preferredDisplayModeId = mode;
+            lp.preferredRefreshRate = hz;
+            window.setAttributes(lp);
+        }
+    }
+
+    private Display currentDisplay() {
+        return Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
+    }
+
+    /**
+     * Reads the panel's peak refresh rate at the current resolution from
+     * {@code Display.getSupportedModes()} (90, 120, 144, 165, 185, 240Hz...), Battery Saver, and
+     * adaptive refresh support ({@code Display.hasArrSupport}, API 36+), and publishes them.
+     */
+    private void refreshDisplayCaps() {
+        Display display = currentDisplay();
+        if (display == null) {
+            return;
+        }
+        Display.Mode current = display.getMode();
+        float best = display.getRefreshRate();
+        int bestId = current.getModeId();
+        for (Display.Mode mode : display.getSupportedModes()) {
+            if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                    && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                    && mode.getRefreshRate() > best) {
+                best = mode.getRefreshRate();
+                bestId = mode.getModeId();
+            }
+        }
+        maxHz = best;
+        peakModeId = bestId;
+        PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        lowPower = power != null && power.isPowerSaveMode();
+        boolean adaptive = Build.VERSION.SDK_INT >= 36 && display.hasArrSupport();
+        ScionViewMounter.setDisplayState(maxHz, lowPower);
+        nativeDisplayCaps(maxHz, lowPower, adaptive);
+        appliedVote = -1;
+        applyFrameVote(currentVote());
+    }
+
+    private void registerDisplayObservers() {
+        if (powerReceiver == null) {
+            powerReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    refreshDisplayCaps();
+                    ensureVsync();
+                }
+            };
+            IntentFilter filter = new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(powerReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(powerReceiver, filter);
+            }
+        }
+        if (displayListener == null) {
+            displayListener = new DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int displayId) {}
+
+                @Override
+                public void onDisplayRemoved(int displayId) {}
+
+                @Override
+                public void onDisplayChanged(int displayId) {
+                    refreshDisplayCaps();
+                }
+            };
+            DisplayManager displays = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            if (displays != null) {
+                displays.registerDisplayListener(displayListener, mainThread);
+            }
+        }
+    }
+
+    private void unregisterDisplayObservers() {
+        if (powerReceiver != null) {
+            unregisterReceiver(powerReceiver);
+            powerReceiver = null;
+        }
+        if (displayListener != null) {
+            DisplayManager displays = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            if (displays != null) {
+                displays.unregisterDisplayListener(displayListener);
+            }
+            displayListener = null;
+        }
     }
 
     /** Stops the per-frame clock pump when the activity is not visible, saving battery. */
@@ -378,6 +554,7 @@ public class ScionActivity extends Activity {
         if (rootView == null || mounter == null) {
             return;
         }
+        ensureVsync();
         int widthPx = rootView.getWidth();
         int heightPx = rootView.getHeight();
         if (widthPx <= 0 || heightPx <= 0) {
@@ -432,31 +609,37 @@ public class ScionActivity extends Activity {
     /** Called by {@link ScionViewMounter} when a native button is clicked. */
     void dispatchClick(long handlerId) {
         nativeDispatchClick(handlerId);
+        ensureVsync();
     }
 
     /** Called by {@link ScionViewMounter} when a native {@code EditText} changes. */
     void dispatchText(long handlerId, String text) {
         nativeDispatchText(handlerId, text);
+        ensureVsync();
     }
 
     /** Called by {@link ScionViewMounter} for a recognized swipe (pack::SWIPE_* code). */
     void dispatchSwipe(long handlerId, int directionCode) {
         nativeDispatchSwipe(handlerId, directionCode);
+        ensureVsync();
     }
 
     /** Called by {@link ScionViewMounter} on every scroll change (offsets in dp). */
     void dispatchScroll(long handlerId, float x, float y) {
         nativeDispatchScroll(handlerId, x, y);
+        ensureVsync();
     }
 
     /** Called by {@link ScionViewMounter} for events that carry no data. */
     void dispatchSimple(long handlerId) {
         nativeDispatchSimple(handlerId);
+        ensureVsync();
     }
 
     /** Called by {@link ScionViewMounter} when a web view navigates. */
     void dispatchNavigation(long handlerId, int phase, String url) {
         nativeDispatchNavigation(handlerId, phase, url);
+        ensureVsync();
     }
 
     /** Returns the view that Rust registered for a platform view slot, or null. */
@@ -475,6 +658,7 @@ public class ScionActivity extends Activity {
                 () -> {
                     if (initialized) {
                         nativeFlushFrame();
+                        ensureVsync();
                     }
                 });
     }
@@ -513,7 +697,13 @@ public class ScionActivity extends Activity {
 
     public native void nativeFrameTelemetry(long frameTimeNanos, long dtNanos, long budgetNanos, long rssBytes);
 
-    public native void nativeFrameMetrics(long totalNanos, long layoutMeasureNanos, long drawNanos);
+    public native void nativeFrameMetrics(long totalNanos, long layoutMeasureNanos, long drawNanos, long syncNanos);
+
+    /** Publishes the panel's peak refresh rate, Battery Saver and adaptive refresh support. */
+    public native void nativeDisplayCaps(float maxHz, boolean lowPower, boolean adaptive);
+
+    /** 0 idle (stop the pump), 1 ambient, 2 interactive. */
+    public native int nativeFrameDemand();
 
     public native void nativeToggleOverlay();
 

@@ -22,13 +22,14 @@ use objc2_metal::{
     MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLStoreAction,
 };
 use objc2_quartz_core::{
-    CACurrentMediaTime, CADisplayLink, CAFrameRateRange, CALayer, CAMetalDrawable, CAMetalLayer,
+    CACurrentMediaTime, CADisplayLink, CALayer, CAMetalDrawable, CAMetalLayer,
     kCACornerCurveContinuous,
 };
 use objc2_ui_kit::{
     UIAccessibilityIsReduceMotionEnabled, UIEvent, UIGestureRecognizer, UIGestureRecognizerState,
     UITouch, UIView,
 };
+use scion_core::display::Demand;
 use scion_core::NodeId;
 use scion_layout::motion::ShaderPreset;
 
@@ -317,7 +318,7 @@ fn ensure_state(mtm: MainThreadMarker) -> bool {
         let target: &AnyObject = unsafe { &*(Retained::as_ptr(&ticker).cast::<AnyObject>()) };
         // SAFETY: `target` responds to `tick:` on the main thread.
         let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(target, sel!(tick:)) };
-        link.setPreferredFrameRateRange(CAFrameRateRange { minimum: 30.0, maximum: 60.0, preferred: 60.0 });
+        crate::pacing::apply(&link, Demand::Ambient);
         // SAFETY: attaching to the main run loop on the main thread with a static mode constant.
         unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
         *cell.borrow_mut() = Some(ShaderState { renderer, instances: Vec::new(), link, _ticker: ticker });
@@ -378,7 +379,7 @@ pub(super) fn attach(
             touch_at: None,
             drawn: false,
         });
-        state.link.setPaused(false);
+        crate::pacing::apply(&state.link, Demand::Ambient);
         Some(layer)
     })
 }
@@ -405,12 +406,18 @@ fn note_touch(node: NodeId, x: CGFloat, y: CGFloat) {
         {
             instance.uniforms.touch = [x as f32, y as f32];
             instance.touch_at = Some(CACurrentMediaTime());
-            state.link.setPaused(false);
+            // A finger on a touch-reactive shader is interactive: full panel rate, even in
+            // Low Power Mode.
+            crate::pacing::apply(&state.link, Demand::Interactive);
         }
     });
 }
 
-fn tick_all() {
+/// Renders every live shader for the frame presented at `target` (the display link's
+/// `targetTimestamp`, so `iTime` follows presentation time at any refresh rate), then re-paces
+/// the ticker: interactive while a touch ripple is live, ambient while anything animates (30Hz
+/// in Low Power Mode), paused when every layer holds a still frame.
+fn tick_all(target: f64) {
     STATE.with(|cell| {
         let Ok(mut guard) = cell.try_borrow_mut() else {
             return;
@@ -418,12 +425,34 @@ fn tick_all() {
         let Some(state) = guard.as_mut() else {
             return;
         };
-        let now = CACurrentMediaTime();
         let still = UIAccessibilityIsReduceMotionEnabled();
         let renderer = &state.renderer;
-        state.instances.retain_mut(|instance| instance.tick(renderer, now, still));
-        if state.instances.is_empty() {
-            state.link.setPaused(true);
+        state.instances.retain_mut(|instance| instance.tick(renderer, target, still));
+        crate::pacing::apply(&state.link, demand(&state.instances, target, still));
+    });
+}
+
+fn demand(instances: &[Instance], now: f64, still: bool) -> Demand {
+    if still || instances.is_empty() {
+        return if instances.iter().all(|i| i.drawn) { Demand::Idle } else { Demand::Ambient };
+    }
+    if instances.iter().any(|i| i.touch_at.is_some_and(|at| now - at < 1.6)) {
+        Demand::Interactive
+    } else if instances.iter().any(|i| i.speed > 0.0 || !i.drawn) {
+        Demand::Ambient
+    } else {
+        Demand::Idle
+    }
+}
+
+/// Re-applies pacing after a display or Low Power Mode change.
+pub(crate) fn repace() {
+    STATE.with(|cell| {
+        if let Ok(guard) = cell.try_borrow()
+            && let Some(state) = guard.as_ref()
+        {
+            let still = UIAccessibilityIsReduceMotionEnabled();
+            crate::pacing::apply(&state.link, demand(&state.instances, CACurrentMediaTime(), still));
         }
     });
 }
@@ -439,8 +468,8 @@ define_class!(
 
     impl ScionShaderTicker {
         #[unsafe(method(tick:))]
-        fn tick(&self, _link: &CADisplayLink) {
-            tick_all();
+        fn tick(&self, link: &CADisplayLink) {
+            tick_all(link.targetTimestamp());
         }
     }
 );

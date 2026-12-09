@@ -85,8 +85,9 @@ final class ScionDevtools implements SensorEventListener {
                         long total = metrics.getMetric(FrameMetrics.TOTAL_DURATION);
                         long layout = metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION);
                         long draw = metrics.getMetric(FrameMetrics.DRAW_DURATION);
+                        long sync = metrics.getMetric(FrameMetrics.SYNC_DURATION);
                         // Telemetry is recorded on the UI thread (it closes the frame being built).
-                        main.post(() -> activity.nativeFrameMetrics(total, layout, draw));
+                        main.post(() -> activity.nativeFrameMetrics(total, layout, draw, sync));
                     };
             activity.getWindow().addOnFrameMetricsAvailableListener(listener, new Handler(metricsThread.getLooper()));
             metricsListener = listener;
@@ -107,10 +108,16 @@ final class ScionDevtools implements SensorEventListener {
         lastFrameNanos = 0;
     }
 
+    /** The pump restarted after an idle stop: the next interval is not a dropped frame. */
+    void resetClock() {
+        lastFrameNanos = 0;
+    }
+
     /** One {@code Choreographer} frame: closes the Rust frame, then refreshes HUD / highlight. */
     void onFrame(long frameTimeNanos) {
+        // The budget is the refresh rate of the mode this frame ran in, whatever the panel.
         Display display = activity.getWindowManager().getDefaultDisplay();
-        float hz = display != null ? display.getRefreshRate() : 60f;
+        float hz = display != null ? display.getRefreshRate() : ScionViewMounter.maxHz;
         long budget = (long) (1_000_000_000L / Math.max(hz, 1f));
         long dt = lastFrameNanos > 0 ? frameTimeNanos - lastFrameNanos : 0;
         lastFrameNanos = frameTimeNanos;
@@ -141,7 +148,7 @@ final class ScionDevtools implements SensorEventListener {
             hud = new HudView(activity, density);
             FrameLayout.LayoutParams lp =
                     new FrameLayout.LayoutParams(
-                            (int) (240 * density), (int) (72 * density), Gravity.TOP | Gravity.START);
+                            (int) (240 * density), (int) (86 * density), Gravity.TOP | Gravity.START);
             int top = 0;
             if (Build.VERSION.SDK_INT >= 23 && decor.getRootWindowInsets() != null) {
                 top = decor.getRootWindowInsets().getStableInsetTop();
@@ -304,19 +311,22 @@ final class ScionDevtools implements SensorEventListener {
             rect.set(0, 0, getWidth(), getHeight());
             c.drawRoundRect(rect, 16 * d, 16 * d, bg);
             float[] s = snapshot;
-            if (s.length < 9) {
+            if (s.length < 11) {
                 return;
             }
-            c.drawText(String.format(java.util.Locale.US, "%4.1f FPS  %d drop  %.0fMB", s[2], (int) s[3], s[7]), 10 * d, 19 * d, text);
+            float active = s[9] > 0 ? s[9] : s[8];
+            float budgetMs = 1000f / Math.max(active, 1f);
+            c.drawText(String.format(java.util.Locale.US, "%.0f / %.0f Hz  %d drop  %.0fMB", s[2], s[8], (int) s[3], s[7]), 10 * d, 19 * d, text);
+            c.drawText(String.format(java.util.Locale.US, "budget %.2fms  jank >%.2fms", budgetMs, budgetMs * 1.15f), 10 * d, 63 * d, small);
             String detail = s[4] < 1
                     ? "Rust+Taffy idle  Mount idle"
                     : String.format(java.util.Locale.US, "Rust+Taffy %.0fµs  Mount %.2fms", s[5], s[6]);
-            c.drawText(detail, 10 * d, 64 * d, small);
-            int n = (int) s[8];
+            c.drawText(detail, 10 * d, 78 * d, small);
+            int n = (int) s[10];
             float left = 10 * d, top = 26 * d, w = getWidth() - 20 * d, h = 24 * d, slot = w / 60f;
-            for (int i = 0; i < n && 9 + n + i < s.length; i++) {
-                float height = s[9 + i] * h;
-                bar.setColor(HEALTH[Math.min(2, Math.max(0, (int) s[9 + n + i]))]);
+            for (int i = 0; i < n && 11 + n + i < s.length; i++) {
+                float height = s[11 + i] * h;
+                bar.setColor(HEALTH[Math.min(2, Math.max(0, (int) s[11 + n + i]))]);
                 float x = left + (60 - n + i) * slot;
                 c.drawRect(x, top + h - height, x + Math.max(slot - d, 1), top + h, bar);
             }

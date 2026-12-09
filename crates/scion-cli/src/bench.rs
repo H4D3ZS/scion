@@ -23,7 +23,7 @@ use scion_core::devtools::{FrameSample, FrameStats, json};
 use scion_core::{EventKind, EventPayload, Runtime, Viewport};
 use scion_layout::motion::MotionKind;
 use scion_layout::{LayoutEngine, MockTextMeasurer};
-use scion_ui::bench::{Scenario, TICK_MS};
+use scion_ui::bench::Scenario;
 
 use crate::devtools::{Client, DEVICE_PORT, collect_frames, forward_android};
 
@@ -51,6 +51,10 @@ pub struct BenchOptions {
     pub max_p99_ms: Option<f64>,
     /// Fail when a scenario drops more frames than this.
     pub max_dropped: Option<usize>,
+    /// Fail when P99 exceeds this multiple of the frame budget at the measured refresh rate.
+    pub budget_multiplier: Option<f64>,
+    /// Refresh rate host runs simulate (device runs measure the real one).
+    pub host_hz: f32,
     /// App package that calls `scion_ui::bench::mount_from_env` (device runs).
     pub package: String,
     /// Workspace root.
@@ -88,6 +92,13 @@ impl ScenarioReport {
         {
             failures.push(format!("{} dropped > {max}", stats.dropped));
         }
+        if let Some(multiplier) = opts.budget_multiplier {
+            let hz = if stats.active_hz > 0 { f32::from(stats.active_hz) } else { opts.host_hz };
+            let limit = f64::from(scion_core::display::budget_us(hz)) / 1000.0 * multiplier;
+            if stats.p99_ms > limit {
+                failures.push(format!("p99 {:.2}ms > {multiplier} x {hz:.0}Hz budget ({limit:.2}ms)", stats.p99_ms));
+            }
+        }
         Self { scenario, stats, failures }
     }
 
@@ -111,9 +122,13 @@ pub fn host_viewport() -> Viewport {
     Viewport { width: 402.0, height: 874.0, scale_factor: 3.0, ..Viewport::default() }
 }
 
-/// Runs `scenario` in-process for `frames` virtual 16ms frames and times the Rust work of each.
+/// Runs `scenario` in-process for `frames` virtual frames at `hz` and times the Rust work of each.
 #[must_use]
-pub fn run_host(scenario: Scenario, frames: usize) -> Vec<FrameSample> {
+pub fn run_host(scenario: Scenario, frames: usize, hz: f32) -> Vec<FrameSample> {
+    let budget = scion_core::display::budget_us(hz);
+    let mut frame_clock = scion_core::display::FrameClock::new();
+    let frame_ns = 1_000_000_000_f64 / f64::from(hz.max(1.0));
+    let _ = frame_clock.advance(0);
     let _ = scion_layout::motion::drain();
     let fresh = || {
         let mut rt = Runtime::with_viewport(host_viewport());
@@ -132,7 +147,7 @@ pub fn run_host(scenario: Scenario, frames: usize) -> Vec<FrameSample> {
             rt = fresh();
             layout = LayoutEngine::new();
         }
-        rt.advance_clock(TICK_MS);
+        rt.advance_clock(frame_clock.advance((frame as f64 * frame_ns) as u64));
         // Stand in for the native scroll view: a programmatic scroll comes back as a scroll event.
         for command in scion_layout::motion::drain() {
             if let MotionKind::ScrollTo { y, .. } = command.kind
@@ -150,7 +165,9 @@ pub fn run_host(scenario: Scenario, frames: usize) -> Vec<FrameSample> {
         let layout_us = layout_start.elapsed().as_micros();
         out.push(FrameSample {
             frame: frame as u64,
-            budget_us: 16_667,
+            budget_us: budget,
+            active_hz: hz.round() as u16,
+            max_hz: hz.round() as u16,
             rust_state_us: u32::try_from(state_us).unwrap_or(u32::MAX),
             taffy_layout_us: u32::try_from(layout_us).unwrap_or(u32::MAX),
             mutation_ops: ops.len() as u32,
@@ -337,7 +354,7 @@ pub fn run(opts: &BenchOptions) -> Result<Vec<ScenarioReport>, String> {
     let mut reports = Vec::new();
     for &scenario in &opts.scenarios {
         let frames = match opts.platform {
-            BenchPlatform::Host => run_host(scenario, (opts.seconds * 60.0).round().max(1.0) as usize),
+            BenchPlatform::Host => run_host(scenario, (opts.seconds * f64::from(opts.host_hz)).round().max(1.0) as usize, opts.host_hz),
             BenchPlatform::Ios => run_ios(opts, scenario)?,
             BenchPlatform::Android => run_android(opts, scenario)?,
         };
@@ -358,14 +375,14 @@ pub fn run(opts: &BenchOptions) -> Result<Vec<ScenarioReport>, String> {
 #[must_use]
 pub fn table(reports: &[ScenarioReport]) -> String {
     let mut out = format!(
-        "{:<20} {:>7} {:>8} {:>8} {:>8} {:>8} {:>7} {:>9}  result\n",
-        "scenario", "frames", "p50 ms", "p95 ms", "p99 ms", "p99.9", "dropped", "peak MB"
+        "{:<20} {:>9} {:>7} {:>8} {:>8} {:>8} {:>8} {:>7} {:>9}  result\n",
+        "scenario", "Hz", "frames", "p50 ms", "p95 ms", "p99 ms", "p99.9", "dropped", "peak MB"
     );
     for r in reports {
         let s = &r.stats;
         out.push_str(&format!(
-            "{:<20} {:>7} {:>8.2} {:>8.2} {:>8.2} {:>8.2} {:>7} {:>9.1}  {}\n",
-            r.scenario.name(), s.frames, s.p50_ms, s.p95_ms, s.p99_ms, s.p999_ms, s.dropped,
+            "{:<20} {:>9} {:>7} {:>8.2} {:>8.2} {:>8.2} {:>8.2} {:>7} {:>9.1}  {}\n",
+            r.scenario.name(), format!("{}/{}", s.active_hz, s.max_hz), s.frames, s.p50_ms, s.p95_ms, s.p99_ms, s.p999_ms, s.dropped,
             s.peak_rss_bytes as f64 / 1_048_576.0,
             if r.failures.is_empty() { "PASS".to_string() } else { format!("FAIL ({})", r.failures.join("; ")) }
         ));
@@ -382,7 +399,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// # Errors
 /// Unknown scenario or platform.
 pub fn parse_args(args: &[String], project_root: PathBuf) -> Result<BenchOptions, String> {
-    let value_flags = ["--platform", "--seconds", "--max-p99-ms", "--max-dropped", "--package"];
+    let value_flags = ["--platform", "--seconds", "--max-p99-ms", "--max-dropped", "--package", "--budget-multiplier", "--hz"];
     let mut scenarios = Vec::new();
     let mut skip = false;
     for arg in args {
@@ -418,6 +435,8 @@ pub fn parse_args(args: &[String], project_root: PathBuf) -> Result<BenchOptions
         seconds: flag(args, "--seconds").and_then(|s| s.parse().ok()).unwrap_or(5.0),
         max_p99_ms: flag(args, "--max-p99-ms").and_then(|s| s.parse().ok()),
         max_dropped: flag(args, "--max-dropped").and_then(|s| s.parse().ok()),
+        budget_multiplier: flag(args, "--budget-multiplier").and_then(|s| s.parse().ok()),
+        host_hz: flag(args, "--hz").and_then(|s| s.parse().ok()).filter(|hz: &f32| *hz > 0.0).unwrap_or(120.0),
         package: flag(args, "--package").unwrap_or_else(|| "scion-gallery".to_string()),
         project_root,
         debug: args.iter().any(|a| a == "--debug"),

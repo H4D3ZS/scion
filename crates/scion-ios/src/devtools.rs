@@ -30,7 +30,7 @@ use scion_core::{NodeId, Runtime};
 
 use crate::mounter::{IosMounter, uicolor_from_rgba};
 
-const HUD_SIZE: CGSize = CGSize { width: 232.0, height: 70.0 };
+const HUD_SIZE: CGSize = CGSize { width: 232.0, height: 84.0 };
 const BARS: usize = 60;
 const SPARK_W: CGFloat = 212.0;
 const SPARK_H: CGFloat = 22.0;
@@ -108,6 +108,7 @@ impl ScionDevtoolsTarget {
 struct Hud {
     view: Retained<UIView>,
     headline: Retained<UILabel>,
+    budget: Retained<UILabel>,
     detail: Retained<UILabel>,
     bars: Vec<Retained<CALayer>>,
 }
@@ -220,11 +221,22 @@ impl IosDevtools {
         let Some(hud) = &self.hud else { return };
         let recent = FRAMES.recent(BARS);
         let stats = FrameStats::from_samples(&FRAMES.recent(120));
+        // Live FPS against the panel's ceiling ("120 / 120 Hz", "60 / 120 Hz" when the system
+        // throttles), and the budget of the rate the frames actually ran at.
+        let caps = scion_core::display::caps();
         hud.headline.setText(Some(&NSString::from_str(&format!(
-            "{:>4.1} FPS  {} drop  {:.0}MB",
+            "{:.0} / {:.0} Hz  {} drop  {:.0}MB",
             stats.fps,
+            caps.max_hz,
             stats.dropped,
             stats.rss_bytes as f64 / 1_048_576.0
+        ))));
+        let active = if stats.active_hz > 0 { f32::from(stats.active_hz) } else { caps.max_hz };
+        hud.budget.setText(Some(&NSString::from_str(&format!(
+            "budget {:.2}ms  jank >{:.2}ms{}",
+            f64::from(scion_core::display::budget_us(active)) / 1000.0,
+            f64::from(scion_core::display::jank_threshold_us(active)) / 1000.0,
+            if caps.low_power { "  LPM" } else { "" }
         ))));
         let detail = if stats.busy_frames == 0 {
             "Rust+Taffy idle  Mount idle".to_string()
@@ -261,7 +273,8 @@ impl IosDevtools {
         layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
         view.setAccessibilityLabel(Some(&NSString::from_str("Scion performance overlay")), mtm);
         let headline = label(mtm, 12.0, CGRect::new(CGPoint::new(10.0, 6.0), CGSize::new(212.0, 15.0)));
-        let detail = label(mtm, 10.0, CGRect::new(CGPoint::new(10.0, 51.0), CGSize::new(212.0, 13.0)));
+        let budget = label(mtm, 10.0, CGRect::new(CGPoint::new(10.0, 51.0), CGSize::new(212.0, 13.0)));
+        let detail = label(mtm, 10.0, CGRect::new(CGPoint::new(10.0, 66.0), CGSize::new(212.0, 13.0)));
         let spark = UIView::initWithFrame(mtm.alloc(), CGRect::new(CGPoint::new(10.0, 25.0), CGSize::new(SPARK_W, SPARK_H)));
         spark.setUserInteractionEnabled(false);
         let bars: Vec<Retained<CALayer>> = (0..BARS)
@@ -274,6 +287,7 @@ impl IosDevtools {
             .collect();
         view.addSubview(&headline);
         view.addSubview(&spark);
+        view.addSubview(&budget);
         view.addSubview(&detail);
         // SAFETY: `self.target` implements `dragHud:` and outlives the HUD.
         let pan = unsafe {
@@ -281,7 +295,7 @@ impl IosDevtools {
         };
         view.addGestureRecognizer(&pan);
         self.window.addSubview(&view);
-        Hud { view, headline, detail, bars }
+        Hud { view, headline, budget, detail, bars }
     }
 
     fn sync_inspect(&mut self, runtime: &Runtime, mounter: &IosMounter) {

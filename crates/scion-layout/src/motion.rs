@@ -537,6 +537,89 @@ pub fn pending() -> usize {
     QUEUE.with(|q| q.borrow().len())
 }
 
+/// Samples older than this (seconds before the newest) are ignored by [`VelocityTracker`].
+pub const VELOCITY_HORIZON_S: f64 = 0.100;
+/// A gap this long (seconds) between samples means the finger stopped; earlier samples are dropped.
+pub const VELOCITY_STOP_GAP_S: f64 = 0.040;
+/// Samples kept by [`VelocityTracker`] (enough for 100ms of a 240Hz digitizer, coalesced).
+pub const VELOCITY_MAX_SAMPLES: usize = 32;
+
+/// Release velocity from raw touch samples, independent of the digitizer and display rates.
+///
+/// Feed every sample the platform has, including coalesced (iOS `coalescedTouches(for:)`) and
+/// historical (Android `MotionEvent.getHistorical*`) ones, each with its own hardware
+/// timestamp. The velocity is the slope of a least-squares line through the last
+/// [`VELOCITY_HORIZON_S`] of samples, so constant motion yields the exact speed whether it was
+/// sampled at 60Hz, 120Hz or 360Hz, and one jittery sample cannot spike a fling.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VelocityTracker {
+    samples: Vec<(f64, f32, f32)>,
+}
+
+impl VelocityTracker {
+    /// An empty tracker.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { samples: Vec::new() }
+    }
+
+    /// Forgets every sample (touch down).
+    pub fn reset(&mut self) {
+        self.samples.clear();
+    }
+
+    /// Adds a sample at `time_s` (hardware timestamp, seconds) and position (`x`, `y`). Samples
+    /// must arrive in time order; an out-of-order one is ignored.
+    pub fn add(&mut self, time_s: f64, x: f32, y: f32) {
+        if let Some(&(last, _, _)) = self.samples.last() {
+            if time_s < last {
+                return;
+            }
+            if time_s - last > VELOCITY_STOP_GAP_S {
+                self.samples.clear();
+            }
+        }
+        self.samples.push((time_s, x, y));
+        let horizon = time_s - VELOCITY_HORIZON_S;
+        let stale = self.samples.iter().take_while(|s| s.0 < horizon).count();
+        let excess = self.samples.len().saturating_sub(VELOCITY_MAX_SAMPLES).max(stale);
+        self.samples.drain(..excess);
+    }
+
+    /// Samples currently in the window.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    /// Whether no samples are in the window.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    /// Velocity (`vx`, `vy`) in position units per second; zero with fewer than two samples.
+    #[must_use]
+    pub fn velocity(&self) -> (f32, f32) {
+        let n = self.samples.len();
+        if n < 2 {
+            return (0.0, 0.0);
+        }
+        let t0 = self.samples[n - 1].0;
+        let mean_t = self.samples.iter().map(|s| s.0 - t0).sum::<f64>() / n as f64;
+        let var_t: f64 = self.samples.iter().map(|s| (s.0 - t0 - mean_t).powi(2)).sum();
+        if var_t <= f64::EPSILON {
+            return (0.0, 0.0);
+        }
+        let slope = |pos: fn(&(f64, f32, f32)) -> f32| {
+            let mean = self.samples.iter().map(|s| f64::from(pos(s))).sum::<f64>() / n as f64;
+            let cov: f64 = self.samples.iter().map(|s| (s.0 - t0 - mean_t) * (f64::from(pos(s)) - mean)).sum();
+            (cov / var_t) as f32
+        };
+        (slope(|s| s.1), slope(|s| s.2))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,5 +739,45 @@ mod tests {
         let cmds = drain();
         assert_eq!(cmds.len(), 1);
         assert_eq!(pending(), 0);
+    }
+
+    #[test]
+    fn velocity_is_exact_at_any_sampling_rate() {
+        for hz in [60.0, 120.0, 165.0, 240.0, 360.0] {
+            let mut t = VelocityTracker::new();
+            for i in 0..40 {
+                let time = f64::from(i) / hz;
+                t.add(time, 1_500.0 * time as f32, -800.0 * time as f32);
+            }
+            let (vx, vy) = t.velocity();
+            assert!((vx - 1_500.0).abs() < 1.0 && (vy + 800.0).abs() < 1.0, "{hz}Hz: {vx}, {vy}");
+            assert!(t.len() <= VELOCITY_MAX_SAMPLES);
+        }
+    }
+
+    #[test]
+    fn velocity_resets_on_pauses_and_resists_jitter() {
+        let mut t = VelocityTracker::new();
+        assert_eq!(t.velocity(), (0.0, 0.0));
+        for i in 0..10 {
+            t.add(f64::from(i) / 120.0, i as f32 * 10.0, 0.0);
+        }
+        // The finger rests 60ms, then barely moves: no stale fling survives.
+        t.add(0.075 + 0.060, 90.0, 0.0);
+        t.add(0.075 + 0.068, 90.5, 0.0);
+        assert!(t.velocity().0.abs() < 100.0, "{:?}", t.velocity());
+        // A single 6pt outlier in a 1000pt/s drag moves the estimate far less than a two-point
+        // difference would (6pt / 4ms = 1500pt/s).
+        let mut j = VelocityTracker::new();
+        for i in 0..24 {
+            let time = f64::from(i) / 240.0;
+            let x = 1_000.0 * time as f32 + if i == 23 { 6.0 } else { 0.0 };
+            j.add(time, x, 0.0);
+        }
+        assert!((j.velocity().0 - 1_000.0).abs() < 400.0, "{:?}", j.velocity());
+        t.add(0.0, 0.0, 0.0);
+        assert_eq!(t.len(), 2, "out-of-order samples are ignored");
+        t.reset();
+        assert!(t.is_empty());
     }
 }

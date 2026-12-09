@@ -116,6 +116,9 @@ pub fn parse_frames(message: &str) -> Vec<FrameSample> {
                 hw_total_us: u("hw_total_us"),
                 hw_layout_us: u("hw_layout_us"),
                 hw_draw_us: u("hw_draw_us"),
+                hw_sync_us: u("hw_sync_us"),
+                active_hz: u16::try_from(get("active_hz")).unwrap_or(0),
+                max_hz: u16::try_from(get("max_hz")).unwrap_or(0),
             }
         })
         .filter(|s| s.frame > 0)

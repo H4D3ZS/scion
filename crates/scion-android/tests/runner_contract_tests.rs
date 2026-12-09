@@ -165,3 +165,31 @@ fn packer_enforces_a_web_view_policy_for_as_long_as_the_view_lives() {
     packer.pack_frame(&[MutationOp::DestroyView { id }]);
     assert!(blocked(policies.decide(id, allowed)), "view is gone");
 }
+
+/// `static final <type> NAME = value;` in a Java source, as text.
+fn java_constant(source: &str, name: &str) -> String {
+    source
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("static final ").and_then(|r| r.split_once(&format!(" {name} = "))).map(|(_, v)| v.trim_end_matches(';').trim().to_string()))
+        .unwrap_or_else(|| panic!("{name} not found"))
+}
+
+#[test]
+fn java_velocity_and_pacing_match_rust() {
+    use scion_layout::motion::{VELOCITY_HORIZON_S, VELOCITY_MAX_SAMPLES, VELOCITY_STOP_GAP_S};
+    let velocity = java("ScionVelocity");
+    assert_eq!(java_constant(&velocity, "HORIZON_S").parse::<f64>().unwrap(), VELOCITY_HORIZON_S);
+    assert_eq!(java_constant(&velocity, "STOP_GAP_S").parse::<f64>().unwrap(), VELOCITY_STOP_GAP_S);
+    assert_eq!(java_constant(&velocity, "MAX_SAMPLES").parse::<usize>().unwrap(), VELOCITY_MAX_SAMPLES);
+    assert!(velocity.contains("getHistoricalX(i)") && velocity.contains("getHistoricalEventTimeNanos(i)"));
+    let mounter = java("ScionViewMounter");
+    let ambient = java_constant(&mounter, "LOW_POWER_AMBIENT_HZ").trim_end_matches('f').parse::<f32>().unwrap();
+    assert_eq!(ambient, scion_core::display::LOW_POWER_AMBIENT_HZ);
+    // Shader time follows the frame being drawn, never a fixed step or the wall clock.
+    assert!(mounter.contains("AnimationUtils.currentAnimationTimeMillis()"));
+    assert!(!mounter.contains("android.view.VelocityTracker"), "every drag uses ScionVelocity");
+    let activity = java("ScionActivity");
+    for api in ["getSupportedModes()", "isPowerSaveMode()", "hasArrSupport()", "setFrameRatePowerSavingsBalanced(true)", "REQUESTED_FRAME_RATE_CATEGORY_HIGH", "preferredDisplayModeId"] {
+        assert!(activity.contains(api), "ScionActivity never uses {api}");
+    }
+}

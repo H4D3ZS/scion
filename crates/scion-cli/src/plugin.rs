@@ -778,9 +778,33 @@ fn section_value(src: &str, section: &str, key: &str) -> Option<String> {
     None
 }
 
+/// `Info.plist` key that lets an iPhone app's display links run above 60Hz on ProMotion panels.
+pub const PROMOTION_PLIST_KEY: &str = "CADisableMinimumFrameDurationOnPhone";
+
+/// Adds `<key>CADisableMinimumFrameDurationOnPhone</key><true/>` to `plist` unless present.
+/// Without it iOS silently clamps custom `CADisplayLink` frame-rate ranges to 60Hz on iPhone.
+#[must_use]
+pub fn ensure_promotion_key(plist: &str) -> String {
+    let key = format!("<key>{PROMOTION_PLIST_KEY}</key>");
+    if plist.contains(&key) {
+        return plist.to_string();
+    }
+    let entry = format!("    {key}\n    <true/>\n");
+    match plist.rfind("</dict>") {
+        Some(pos) => {
+            let mut out = plist.to_string();
+            out.insert_str(pos, &entry);
+            out
+        }
+        None => plist.to_string(),
+    }
+}
+
 /// Merges plugin `Info.plist` declarations into `base_plist` in pure Rust without duplicating keys.
 /// Array values extend an array already in `base_plist`.
 pub fn merge_ios_plist(base_plist: &str, plugins: &[PluginManifest]) -> String {
+    let promoted = ensure_promotion_key(base_plist);
+    let base_plist = promoted.as_str();
     let mut out = base_plist.to_string();
     let mut additions = String::new();
     for (key, value) in merge_plist_maps(plugins.iter().map(|p| &p.ios.info_plist)) {

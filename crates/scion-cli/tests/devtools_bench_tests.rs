@@ -10,7 +10,7 @@ use scion_ui::bench::Scenario;
 #[test]
 fn frames_round_trip_through_the_wire_format() {
     let a = FrameSample { frame: 7, budget_us: 8_333, actual_dt_us: 9_000, rust_state_us: 120, taffy_layout_us: 80, native_mount_us: 300, mutation_ops: 12, native_views: 40, rss_bytes: 50 << 20, ..FrameSample::default() };
-    let b = FrameSample { frame: 8, budget_us: 8_333, actual_dt_us: 25_000, hw_total_us: 20_000, ..FrameSample::default() };
+    let b = FrameSample { frame: 8, budget_us: 8_333, actual_dt_us: 25_000, hw_total_us: 20_000, hw_sync_us: 900, active_hz: 120, max_hz: 120, ..FrameSample::default() };
     let message = format!("{{\"type\":\"frames\",\"frames\":[{},{}]}}", json::sample(&a), json::sample(&b));
     let parsed = parse_frames(&message);
     assert_eq!(parsed, vec![a, b]);
@@ -71,20 +71,33 @@ fn bench_arguments_budgets_and_report() {
     assert!(table(&[report]).contains("FAIL (p99 12.00ms > 8.33ms; 3 dropped > 0)"));
     let ok = ScenarioReport::judge(Scenario::HeroMorph, FrameStats { frames: 10, p99_ms: 4.0, ..FrameStats::default() }, &opts);
     assert!(ok.failures.is_empty());
+    // Budget multiples follow the measured refresh rate: 7ms passes at 120Hz, fails at 165Hz.
+    let by_budget = parse_args(&args("--platform host --budget-multiplier 1.0"), ".".into()).unwrap();
+    assert_eq!(by_budget.budget_multiplier, Some(1.0));
+    let at = |hz: u16| FrameStats { frames: 10, p99_ms: 7.0, active_hz: hz, max_hz: hz, ..FrameStats::default() };
+    assert!(ScenarioReport::judge(Scenario::HeroMorph, at(120), &by_budget).failures.is_empty());
+    let miss = ScenarioReport::judge(Scenario::HeroMorph, at(165), &by_budget);
+    assert_eq!(miss.failures, vec!["p99 7.00ms > 1 x 165Hz budget (6.06ms)".to_string()]);
+    assert_eq!(parse_args(&args("--hz 240 --platform host"), ".".into()).unwrap().host_hz, 240.0);
 }
 
 #[test]
 fn host_runs_exercise_each_scenario() {
-    let list = run_host(Scenario::VirtualList1000, 120);
+    // 2,000pt/s at 60Hz is ~33pt a frame over a 65pt row pitch: a row crossing (and rebind) about
+    // every other frame. At 240Hz the same speed is ~8pt a frame: a rebind every ~8 frames.
+    let list = run_host(Scenario::VirtualList1000, 120, 60.0);
     assert_eq!(list.len(), 120);
-    // 34pt of scroll per frame over a 65pt row pitch crosses a row (and rebinds) about every
-    // other frame; nothing is rebound in between.
+    assert!(list.iter().all(|f| f.budget_us == 16_667 && f.active_hz == 60));
     let busy = list.iter().filter(|f| f.mutation_ops > 0).count();
-    assert!((50..=70).contains(&busy), "{busy} of 120 frames rebound rows");
+    assert!((50..=70).contains(&busy), "{busy} of 120 frames rebound rows at 60Hz");
+    let fast = run_host(Scenario::VirtualList1000, 240, 240.0);
+    assert!(fast.iter().all(|f| f.budget_us == 4_167 && f.active_hz == 240));
+    let busy_240 = fast.iter().filter(|f| f.mutation_ops > 0).count();
+    assert!((20..=40).contains(&busy_240), "{busy_240} of 240 frames rebound rows at 240Hz");
     assert!(list.iter().all(|f| f.native_views < 400), "the pool stays bounded");
-    let rebuild = run_host(Scenario::ThemeRebuild, 60);
+    let rebuild = run_host(Scenario::ThemeRebuild, 60, 120.0);
     assert!(rebuild.iter().any(|f| f.mutation_ops > 100), "a rebuild remounts the page");
-    assert_eq!(run_host(Scenario::HeroMorph, 50).len(), 50);
+    assert_eq!(run_host(Scenario::HeroMorph, 50, 165.0).len(), 50);
 }
 
 #[test]

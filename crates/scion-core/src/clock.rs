@@ -10,6 +10,8 @@ struct ScheduledTimer {
     deadline_ms: u64,
     interval_ms: Option<u64>,
     debounce_key: Option<String>,
+    /// Fires once per clock advance (one per presented frame), never catching up.
+    per_frame: bool,
 }
 
 /// Deterministic virtual clock used by all framework timers, debouncers, and transition clocks.
@@ -64,6 +66,7 @@ impl VirtualClock {
             deadline_ms: self.now_ms.saturating_add(delay_ms),
             interval_ms: None,
             debounce_key: None,
+            per_frame: false,
         });
         id
     }
@@ -79,6 +82,7 @@ impl VirtualClock {
             deadline_ms: self.now_ms.saturating_add(interval),
             interval_ms: Some(interval),
             debounce_key: None,
+            per_frame: false,
         });
         id
     }
@@ -98,6 +102,22 @@ impl VirtualClock {
             deadline_ms: self.now_ms.saturating_add(delay_ms),
             interval_ms: None,
             debounce_key: Some(key),
+            per_frame: false,
+        });
+        id
+    }
+
+    /// Schedules a per-frame timer: it fires exactly once in every [`Self::advance_clock`] (each
+    /// presented frame), however long the frame was, so a driver runs once per vsync at 60Hz or
+    /// 240Hz alike instead of catching up like an interval.
+    pub fn schedule_frame(&mut self) -> TimerId {
+        let id = self.alloc_id();
+        self.timers.push(ScheduledTimer {
+            id,
+            deadline_ms: self.now_ms.saturating_add(1),
+            interval_ms: Some(1),
+            debounce_key: None,
+            per_frame: true,
         });
         id
     }
@@ -144,7 +164,9 @@ impl VirtualClock {
             let timer_id = self.timers[idx].id;
             fired.push(timer_id);
 
-            if let Some(interval) = self.timers[idx].interval_ms {
+            if self.timers[idx].per_frame {
+                self.timers[idx].deadline_ms = target_ms.saturating_add(1);
+            } else if let Some(interval) = self.timers[idx].interval_ms {
                 self.timers[idx].deadline_ms = due_at.saturating_add(interval);
             } else {
                 let removed = self.timers.swap_remove(idx);
@@ -174,7 +196,10 @@ impl VirtualClock {
         self.now_ms = due_at;
         let timer_id = self.timers[idx].id;
 
-        if let Some(interval) = self.timers[idx].interval_ms {
+        if self.timers[idx].per_frame {
+            self.timers[idx].deadline_ms = target_ms.saturating_add(1);
+            Some((timer_id, true))
+        } else if let Some(interval) = self.timers[idx].interval_ms {
             self.timers[idx].deadline_ms = due_at.saturating_add(interval);
             Some((timer_id, true))
         } else {

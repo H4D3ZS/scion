@@ -460,3 +460,25 @@ fn docs_topic_indexes_every_plugin() {
         assert!(docs.contains(expected), "missing {expected}");
     }
 }
+
+#[test]
+fn every_generated_ios_plist_unlocks_promotion_once() {
+    use scion_cli::plugin::{PROMOTION_PLIST_KEY, ensure_promotion_key, merge_ios_plist};
+    let bare = "<plist version=\"1.0\">\n<dict>\n    <key>CFBundleName</key>\n    <string>x</string>\n</dict>\n</plist>\n";
+    let once = ensure_promotion_key(bare);
+    assert!(once.contains(&format!("<key>{PROMOTION_PLIST_KEY}</key>\n    <true/>\n</dict>")), "{once}");
+    assert_eq!(ensure_promotion_key(&once), once, "idempotent");
+    let merged = merge_ios_plist(bare, &[]);
+    assert_eq!(merged.matches(PROMOTION_PLIST_KEY).count(), 1);
+    let release = scion_cli::ship::generate_ios_release_plist(&scion_cli::ship::IosBundleSpec {
+        executable: "app".into(),
+        app_name: "App".into(),
+        bundle_id: "com.example.app".into(),
+        short_version: "1.0".into(),
+        build_version: "1".into(),
+        min_ios_version: "15.0".into(),
+    });
+    assert_eq!(merge_ios_plist(&release, &[]).matches(PROMOTION_PLIST_KEY).count(), 1);
+    let shell = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/ios-shell.app/Info.plist")).unwrap();
+    assert!(shell.contains(PROMOTION_PLIST_KEY));
+}

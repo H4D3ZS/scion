@@ -607,6 +607,9 @@ pub struct StoreTransitionRecord {
 pub(crate) struct ClockHub {
     pub(crate) clock: VirtualClock,
     pub(crate) callbacks: HashMap<TimerId, Box<dyn FnMut()>>,
+    /// Per-frame callbacks, given the presentation time of the frame they run for; returning
+    /// `false` ends the loop.
+    pub(crate) frame_callbacks: HashMap<TimerId, Box<dyn FnMut(u64) -> bool>>,
 }
 
 type SelectorUpdater = Box<dyn Fn(&dyn Any, &Rc<RefCell<SignalStore>>) -> bool>;

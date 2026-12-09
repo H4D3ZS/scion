@@ -55,13 +55,15 @@ struct IosAppState {
     root_vc: Retained<ScionRootViewController>,
     _observer: Retained<ScionNotificationObserver>,
     keyboard_height: f32,
-    /// `CADisplayLink` timestamp (seconds) of the previous vsync, `0.0` before the first tick.
-    last_vsync_s: f64,
+    /// Presentation-timestamp clock: drift-free whole-ms steps at any refresh rate.
+    frame_clock: scion_core::display::FrameClock,
     /// Retained ProMotion-paced vsync run loop; kept alive for the app's lifetime.
     _display_link: Option<Retained<CADisplayLink>>,
     _display_target: Option<Retained<ScionDisplayLinkTarget>>,
     /// Root builder, kept so `scion_layout::lifecycle::request_rebuild` can re-run it.
     builder: Option<AppBuilder>,
+    /// Time of the latest native input (`CACurrentMediaTime`), for pacing.
+    last_input_s: f64,
     /// Frame telemetry, perf HUD and tap-to-inspect (debug / `devtools` builds).
     #[cfg(any(debug_assertions, feature = "devtools"))]
     devtools: crate::devtools::IosDevtools,
@@ -84,6 +86,7 @@ impl IosAppState {
         self.mounter.forget_tracking();
         let viewport = self.runtime.viewport();
         self.runtime = Runtime::with_viewport(viewport);
+        self.runtime.set_waker(std::sync::Arc::new(IosWaker));
         self.layout = LayoutEngine::new();
         self.events = EventQueue::new();
         builder(&mut self.runtime);
@@ -156,6 +159,8 @@ impl IosAppState {
             scion_core::devtools::stream_ops(scion_core::devtools::FRAMES.latest_frame() + 1, &ops);
         }
 
+        self.pace();
+
         #[cfg(debug_assertions)]
         if log_tap_timing {
             let t_end = Instant::now();
@@ -182,12 +187,53 @@ impl IosAppState {
         self.devtools.on_vsync(timestamp_s, target_s);
         #[cfg(not(any(debug_assertions, feature = "devtools")))]
         let _ = target_s;
-        self.advance_vsync(timestamp_s);
+        // Clocks advance on the presentation timestamp of the frame being prepared.
+        self.advance_vsync(target_s);
         #[cfg(any(debug_assertions, feature = "devtools"))]
         self.devtools.after_vsync(&self.runtime, &self.mounter, timestamp_s);
+        self.pace();
     }
 
-    fn advance_vsync(&mut self, timestamp_s: f64) {
+    /// What the display link must do now: tick at the panel maximum while timers, async work,
+    /// deferred events or recent input are live; idle otherwise (LTPO panels drop to their floor).
+    fn demand(&self) -> scion_core::display::Demand {
+        use scion_core::display::Demand;
+        let input_recent = objc2_quartz_core::CACurrentMediaTime() - self.last_input_s < INPUT_GRACE_S;
+        let deferred = DEFERRED_EVENTS.with(|d| !d.borrow().is_empty());
+        if self.runtime.clock().pending_count() > 0 || self.runtime.pending_tasks() > 0 || deferred || input_recent {
+            return Demand::Interactive;
+        }
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        if scion_core::devtools::overlay_visible() || scion_core::devtools::has_clients() {
+            return Demand::Ambient;
+        }
+        Demand::Idle
+    }
+
+    /// Applies [`Self::demand`] to the display link.
+    fn pace(&mut self) {
+        let demand = self.demand();
+        if let Some(link) = &self._display_link {
+            let running = crate::pacing::apply(link, demand);
+            if !running {
+                // Resume measures intervals from the next tick, not across the pause.
+                self.frame_clock.reset();
+            }
+        }
+    }
+
+    /// Re-reads the panel ceiling and Low Power Mode, then re-paces.
+    fn refresh_display(&mut self, mtm: MainThreadMarker) {
+        crate::pacing::refresh_caps(&self.window, mtm);
+        crate::mounter::shader::repace();
+        if let Some(link) = &self._display_link {
+            // Force the new range on the next apply.
+            link.setPreferredFrameRateRange(CAFrameRateRange { minimum: 0.0, maximum: 0.0, preferred: 0.0 });
+        }
+        self.pace();
+    }
+
+    fn advance_vsync(&mut self, presented_s: f64) {
         let deferred = DEFERRED_EVENTS.with(|d| std::mem::take(&mut *d.borrow_mut()));
         if !deferred.is_empty() {
             for (handler, payload) in deferred {
@@ -195,9 +241,9 @@ impl IosAppState {
             }
             self.flush_all(false);
         }
+        let dt_ms = self.frame_clock.advance((presented_s * 1e9) as u64);
         #[cfg(feature = "ota")]
         if self.guest.is_some() {
-            self.last_vsync_s = timestamp_s;
             return;
         }
         // Async completions (product/order loads) render within one frame of arriving, instead of
@@ -205,20 +251,7 @@ impl IosAppState {
         if self.runtime.pending_tasks() > 0 {
             self.flush_all(false);
         }
-        let pending = self.runtime.clock().pending_count();
-        if pending == 0 {
-            self.last_vsync_s = timestamp_s;
-            return;
-        }
-        let dt_ms = if self.last_vsync_s > 0.0 {
-            ((timestamp_s - self.last_vsync_s) * 1000.0)
-                .round()
-                .clamp(0.0, 100.0) as u64
-        } else {
-            0
-        };
-        self.last_vsync_s = timestamp_s;
-        if dt_ms == 0 {
+        if self.runtime.clock().pending_count() == 0 || dt_ms == 0 {
             return;
         }
         let fired = self.runtime.advance_clock(dt_ms);
@@ -266,6 +299,7 @@ pub(crate) fn enqueue_event_and_flush(handler_id: HandlerId, payload: EventPaylo
     APP_STATE.with(|cell| match cell.try_borrow_mut() {
         Ok(mut guard) => {
             if let Some(state) = guard.as_mut() {
+                state.last_input_s = objc2_quartz_core::CACurrentMediaTime();
                 state.events.push(handler_id, payload);
                 state.flush_all(true);
             }
@@ -282,6 +316,40 @@ pub(crate) fn pump_display_link(timestamp_s: f64, target_s: f64) {
             && let Some(state) = guard.as_mut()
         {
             state.on_vsync(timestamp_s, target_s);
+        }
+    });
+}
+
+/// Input this recent keeps the display link at full rate (covers the gap between a gesture's
+/// last event and the timers or flushes it schedules).
+const INPUT_GRACE_S: f64 = 0.25;
+
+/// Background completions (`Effect::task`, fetches) wake the main queue directly, so the
+/// display link can stay paused while work runs elsewhere.
+struct IosWaker;
+
+impl scion_core::MainThreadWaker for IosWaker {
+    fn wake(&self) {
+        dispatch2::DispatchQueue::main().exec_async(|| {
+            APP_STATE.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(state) = guard.as_mut()
+                {
+                    state.flush_all(false);
+                }
+            });
+        });
+    }
+}
+
+/// Low Power Mode, screen or trait change: re-read the display and re-pace.
+pub(crate) fn handle_display_change() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    APP_STATE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(state) = guard.as_mut()
+        {
+            state.refresh_display(mtm);
         }
     });
 }
@@ -334,11 +402,12 @@ fn install_display_link(
         unsafe { &*(target.as_ref() as *const ScionDisplayLinkTarget as *const AnyObject) };
     // SAFETY: `any_target` is a live object responding to `step:` on the main thread.
     let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(any_target, sel!(step:)) };
-    link.setPreferredFrameRateRange(CAFrameRateRange {
-        minimum: 80.0,
-        maximum: 120.0,
-        preferred: 120.0,
-    });
+    if let Some(range) = scion_core::display::frame_rate_range(
+        scion_core::display::caps(),
+        scion_core::display::Demand::Interactive,
+    ) {
+        link.setPreferredFrameRateRange(crate::pacing::ca_range(range));
+    }
     // SAFETY: attaching to the main run loop on the main thread with a static mode constant.
     unsafe {
         link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes);
@@ -467,6 +536,8 @@ define_class!(
                 let _: () = msg_send![super(self), traitCollectionDidChange: previous];
             }
             handle_view_controller_viewport_change(MainThreadMarker::from(self), None);
+            // A new screen or trait environment can change the panel's refresh ceiling.
+            handle_display_change();
         }
 
         /// Debug builds take first responder so shake reaches this controller (text fields
@@ -649,6 +720,7 @@ fn bootstrap_window_for_scene(
     if use_native && let Some(builder) = &builder {
         builder(&mut runtime);
     }
+    crate::pacing::refresh_caps(&window, mtm);
     let (display_link, display_target) = install_display_link(mtm);
     let mut state = IosAppState {
         #[cfg(feature = "ota")]
@@ -663,13 +735,15 @@ fn bootstrap_window_for_scene(
         root_vc,
         _observer: observer,
         keyboard_height: 0.0,
-        last_vsync_s: 0.0,
+        frame_clock: scion_core::display::FrameClock::new(),
         _display_link: Some(display_link),
         _display_target: Some(display_target),
         builder,
+        last_input_s: 0.0,
         #[cfg(any(debug_assertions, feature = "devtools"))]
         devtools: crate::devtools::IosDevtools::install(window.clone(), mtm),
     };
+    state.runtime.set_waker(std::sync::Arc::new(IosWaker));
     state.flush_all(false);
 
     APP_STATE.with(|cell| {

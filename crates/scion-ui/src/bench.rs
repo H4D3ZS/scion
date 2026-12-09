@@ -7,7 +7,7 @@
 //!
 //! | Scenario | Work per frame |
 //! |---|---|
-//! | `virtual_list_1000` | 1,000-row recycled list scrolled through its native scroll view at ~2,000pt/s |
+//! | `virtual_list_1000` | 1,000-row recycled list scrolled through its native scroll view at 2,000pt/s, every frame |
 //! | `theme_rebuild` | full rebuild of a product page in the next of the seven presets every 400ms |
 //! | `hero_morph` | lightbox hero flight open / close every 700ms |
 //! | `glass_shader_scroll` | recycled list of glass + live-shader cards, scrolled like `virtual_list_1000` |
@@ -31,10 +31,10 @@ use crate::typography::{TextStyle, Typography};
 
 /// Environment variable naming the scenario to run.
 pub const BENCH_ENV: &str = "SCION_BENCH";
-/// Virtual-clock tick that drives scenarios (one 60Hz frame).
-pub const TICK_MS: u64 = 16;
-/// Scroll distance per tick in the scroll scenarios (~2,000pt/s).
-pub const SCROLL_STEP: f32 = 34.0;
+/// Scroll speed of the scroll scenarios, in points per second. Position is a function of each
+/// frame's presentation time, so the work per frame scales with the refresh rate (more, smaller
+/// steps at 240Hz than at 60Hz) instead of assuming one.
+pub const SCROLL_SPEED_PT_S: f32 = 2_000.0;
 
 /// A benchmark scenario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,17 +158,16 @@ fn mount_scroll(rt: &mut Runtime, rows: usize, glass: bool) -> Option<NodeId> {
         .background(theme.surface);
         list
     })?;
-    let max = (rows as f32 * (ROW + GAP) - height).max(0.0);
-    let y = Rc::new(Cell::new(0.0f32));
-    let dir = Rc::new(Cell::new(1.0f32));
-    rt.schedule_interval(TICK_MS, move || {
-        let mut next = y.get() + SCROLL_STEP * dir.get();
-        if next >= max || next <= 0.0 {
-            dir.set(-dir.get());
-            next = next.clamp(0.0, max);
-        }
-        y.set(next);
-        scroll_to(list, next, false);
+    let max = (rows as f32 * (ROW + GAP) - height).max(1.0);
+    let start = Rc::new(Cell::new(None::<u64>));
+    rt.schedule_frame(move |now_ms| {
+        let t0 = *start.get().get_or_insert(now_ms);
+        start.set(Some(t0));
+        let travelled = SCROLL_SPEED_PT_S * (now_ms - t0) as f32 / 1000.0;
+        // Ping-pong between top and bottom.
+        let lap = travelled % (2.0 * max);
+        let y = if lap <= max { lap } else { 2.0 * max - lap };
+        scroll_to(list, y, false);
     });
     Some(list)
 }
@@ -240,20 +239,28 @@ mod tests {
     #[test]
     fn scroll_scenarios_drive_their_list_from_the_clock() {
         for scenario in [Scenario::VirtualList1000, Scenario::GlassShaderScroll] {
-            let _ = scion_layout::motion::drain();
-            let mut rt = Runtime::new();
-            let list = scenario.mount(&mut rt).expect("list");
-            rt.flush_mutations();
-            rt.advance_clock(TICK_MS * 3);
-            let scrolls: Vec<f32> = scion_layout::motion::drain()
-                .into_iter()
-                .filter(|c| c.node == list)
-                .filter_map(|c| match c.kind {
-                    scion_layout::motion::MotionKind::ScrollTo { y, .. } => Some(y),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(scrolls, vec![SCROLL_STEP, SCROLL_STEP * 2.0, SCROLL_STEP * 3.0], "{scenario:?}");
+            // 60Hz and 240Hz frames over the same 100ms reach the same offset; 240Hz takes 4x the steps.
+            for frame_ms in [16u64, 4] {
+                let _ = scion_layout::motion::drain();
+                let mut rt = Runtime::new();
+                let list = scenario.mount(&mut rt).expect("list");
+                rt.flush_mutations();
+                let frames = 96 / frame_ms;
+                for _ in 0..=frames {
+                    rt.advance_clock(frame_ms);
+                }
+                let scrolls: Vec<f32> = scion_layout::motion::drain()
+                    .into_iter()
+                    .filter(|c| c.node == list)
+                    .filter_map(|c| match c.kind {
+                        scion_layout::motion::MotionKind::ScrollTo { y, .. } => Some(y),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(scrolls.len() as u64, frames + 1, "{scenario:?} at {frame_ms}ms: one scroll per frame");
+                assert_eq!(scrolls[0], 0.0);
+                assert!((scrolls.last().copied().unwrap_or_default() - 192.0).abs() < 0.5, "{scenario:?}: {scrolls:?}");
+            }
         }
     }
 

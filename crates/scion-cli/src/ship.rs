@@ -996,6 +996,8 @@ pub fn generate_ios_release_plist(spec: &IosBundleSpec) -> String {
         <integer>1</integer>
         <integer>2</integer>
     </array>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UIApplicationSceneManifest</key>

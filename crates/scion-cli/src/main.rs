@@ -127,7 +127,8 @@ COMMANDS:
                                         dashboard; adb forward for Android, direct for Simulator)
     devtools --snapshot | --inspect <node> | --inspect-mode on|off | --overlay on|off
                                         One-shot inspector commands, printed as JSON
-    bench [SCENARIO...] [--platform <ios|android|host>] [--seconds N] [--max-p99-ms 8.33] [--json]
+    bench [SCENARIO...] [--platform <ios|android|host>] [--seconds N] [--max-p99-ms 8.33]
+          [--budget-multiplier 1.0] [--max-dropped N] [--hz 120 (host)] [--json]
                                         Frame-time benchmark: P50/P95/P99/P99.9, dropped vsyncs,
                                         peak RSS; scenarios virtual_list_1000, theme_rebuild,
                                         hero_morph, glass_shader_scroll

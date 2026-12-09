@@ -110,8 +110,8 @@ struct AndroidAppState {
     packer: AndroidFramePacker,
     events: EventQueue,
     mounter: Global<JObject<'static>>,
-    /// `Choreographer` frame-time (ns) of the previous vsync, `0` before the first tick.
-    last_vsync_nanos: u64,
+    /// `Choreographer` frame-time clock: drift-free whole-ms steps at any refresh rate.
+    frame_clock: scion_core::display::FrameClock,
     /// UI-thread waker, re-registered on the fresh runtime after a live rebuild.
     waker: Option<Arc<dyn MainThreadWaker>>,
 }
@@ -375,7 +375,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
                 packer,
                 events: EventQueue::new(),
                 mounter: mounter_global,
-                last_vsync_nanos: 0,
+                frame_clock: scion_core::display::FrameClock::new(),
                 waker: Some(waker),
             });
         });
@@ -705,23 +705,13 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnVsync<'caller
             let Some(state) = guard.as_mut() else {
                 return false;
             };
-            let now = frame_time_nanos.max(0) as u64;
+            // `frameTimeNanos` is the vsync this frame is being prepared for.
+            let dt_ms = state.frame_clock.advance(frame_time_nanos.max(0) as u64);
             #[cfg(feature = "ota")]
             if state.guest.is_some() {
-                state.last_vsync_nanos = now;
                 return false;
             }
-            if state.runtime.clock().pending_count() == 0 {
-                state.last_vsync_nanos = now;
-                return false;
-            }
-            let dt_ms = if state.last_vsync_nanos > 0 && now > state.last_vsync_nanos {
-                ((now - state.last_vsync_nanos) / 1_000_000).min(100)
-            } else {
-                0
-            };
-            state.last_vsync_nanos = now;
-            if dt_ms == 0 {
+            if state.runtime.clock().pending_count() == 0 || dt_ms == 0 {
                 return false;
             }
             let fired = state.runtime.advance_clock(dt_ms);
@@ -844,9 +834,10 @@ mod devtools_jni {
         total_nanos: jlong,
         layout_measure_nanos: jlong,
         draw_nanos: jlong,
+        sync_nanos: jlong,
     ) {
         let us = |ns: jlong| u32::try_from(ns.max(0) / 1_000).unwrap_or(u32::MAX);
-        devtools::record_hw_metrics(us(total_nanos), us(layout_measure_nanos), us(draw_nanos));
+        devtools::record_hw_metrics(us(total_nanos), us(layout_measure_nanos), us(draw_nanos), us(sync_nanos));
     }
 
     /// Flips the HUD (shake, three-finger tap).
@@ -859,7 +850,8 @@ mod devtools_jni {
     }
 
     /// HUD state: `[visible, inspect_mode, fps, dropped, busy_frames, rust_taffy_us, mount_ms,
-    /// rss_mb, bars, heights[bars]..., health[bars]...]` (heights in `0..=1`, health 0 / 1 / 2).
+    /// rss_mb, max_hz, active_hz, bars, heights[bars]..., health[bars]...]` (heights in `0..=1`,
+    /// health 0 / 1 / 2).
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeHudSnapshot<'caller>(
         mut unowned_env: EnvUnowned<'caller>,
@@ -878,6 +870,8 @@ mod devtools_jni {
                 stats.rust_taffy_us as f32,
                 stats.native_mount_ms as f32,
                 (stats.rss_bytes as f64 / 1_048_576.0) as f32,
+                scion_core::display::caps().max_hz,
+                f32::from(stats.active_hz),
                 recent.len() as f32,
             ];
             out.extend(recent.iter().map(|s| {
@@ -940,5 +934,45 @@ mod devtools_jni {
         _activity: JObject<'caller>,
     ) -> jboolean {
         devtools::inspect_mode()
+    }
+}
+
+/// Publishes the display: `max_hz` from `Display.getSupportedModes()` at the current
+/// resolution, Battery Saver, and adaptive refresh (`Display.hasArrSupport`, API 36+).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDisplayCaps<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    max_hz: jfloat,
+    low_power: jboolean,
+    adaptive: jboolean,
+) {
+    scion_core::display::set_caps(scion_core::display::DisplayCaps { max_hz, low_power, adaptive });
+}
+
+/// How much the app needs frames: `0` idle (stop the `Choreographer` pump and release frame-rate
+/// votes), `1` ambient, `2` interactive (timers, async work, DevTools-driven HUD).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFrameDemand<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+) -> jint {
+    use scion_core::display::Demand;
+    let demand = APP_STATE.with(|cell| {
+        let guard = cell.try_borrow().ok()?;
+        let state = guard.as_ref()?;
+        let busy = state.runtime.clock().pending_count() > 0 || state.runtime.pending_tasks() > 0;
+        Some(if busy { Demand::Interactive } else { Demand::Idle })
+    });
+    #[allow(unused_mut)]
+    let mut demand = demand.unwrap_or(Demand::Interactive);
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    if demand == Demand::Idle && (scion_core::devtools::overlay_visible() || scion_core::devtools::has_clients()) {
+        demand = Demand::Ambient;
+    }
+    match demand {
+        Demand::Idle => 0,
+        Demand::Ambient => 1,
+        Demand::Interactive => 2,
     }
 }

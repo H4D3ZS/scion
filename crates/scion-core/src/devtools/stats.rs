@@ -69,6 +69,10 @@ pub struct FrameStats {
     pub peak_rss_bytes: u64,
     /// Latest memory footprint, in bytes.
     pub rss_bytes: u64,
+    /// Median refresh rate the frames ran at (whole Hz; 0 for host runs).
+    pub active_hz: u16,
+    /// The panel's highest refresh rate (latest frame).
+    pub max_hz: u16,
 }
 
 /// Nearest-rank percentile of an ascending slice (`q` in `0.0..=1.0`).
@@ -107,6 +111,12 @@ impl FrameStats {
             // `fold` from +0.0: an empty `sum` of floats is -0.0.
             rust_taffy_us: busy.iter().fold(0.0, |a, s| a + f64::from(s.rust_state_us + s.taffy_layout_us)) / busy_n,
             native_mount_ms: busy.iter().fold(0.0, |a, s| a + f64::from(s.native_mount_us)) / busy_n / 1000.0,
+            active_hz: {
+                let mut hz: Vec<u16> = samples.iter().map(|s| s.active_hz).collect();
+                hz.sort_unstable();
+                hz[hz.len() / 2]
+            },
+            max_hz: samples.last().map_or(0, |s| s.max_hz),
             peak_rss_bytes: samples.iter().map(|s| s.rss_bytes).max().unwrap_or_default(),
             rss_bytes: samples.last().map_or(0, |s| s.rss_bytes),
         }
@@ -141,6 +151,9 @@ mod tests {
         assert_eq!(s.max_ms, 25.0);
         assert_eq!(s.peak_rss_bytes, 60 << 20);
         assert_eq!(s.busy_frames, 119, "the idle late frame is excluded from stage means");
+        let at = |hz: u16| FrameSample { active_hz: hz, max_hz: 165, budget_us: 6_061, actual_dt_us: 6_061, ..FrameSample::default() };
+        let mixed = FrameStats::from_samples(&[at(165), at(165), at(120)]);
+        assert_eq!((mixed.active_hz, mixed.max_hz), (165, 165));
         assert_eq!(s.rust_taffy_us, 1_000.0);
         let idle = FrameStats::from_samples(&[FrameSample { budget_us: 8_333, actual_dt_us: 8_333, ..FrameSample::default() }]);
         assert!(idle.rust_taffy_us.is_sign_positive() && idle.native_mount_ms.is_sign_positive());

@@ -145,6 +145,7 @@ fn keyframes(key_path: &str, values: &[f64], key_times: &[f64], duration: f64) -
     // SAFETY: `kCAAnimationCubic` is a valid calculation-mode constant.
     anim.setCalculationMode(unsafe { kCAAnimationCubic });
     anim.setDuration(duration);
+    crate::pacing::pace_animation(&anim);
     anim
 }
 
@@ -354,6 +355,7 @@ impl IosMounter {
                         )));
                     }
                     transition.setDuration(0.28);
+                    crate::pacing::pace_animation(&transition);
                     view.setClipsToBounds(true);
                     view.layer().addAnimation_forKey(&transition, Some(&NSString::from_str("scion.roll")));
                 }
@@ -380,6 +382,7 @@ impl IosMounter {
                         anim.setRepeatCount(f32::INFINITY);
                         anim.setBeginTime(begin);
                         anim.setRemovedOnCompletion(false);
+                        crate::pacing::pace_ambient_animation(&anim);
                         layer.addAnimation_forKey(&anim, Some(&NSString::from_str(key)));
                     }
                 }
@@ -462,6 +465,7 @@ impl IosMounter {
                         )));
                     }
                     anim.setDuration(0.6);
+                    crate::pacing::pace_animation(&anim);
                     bar.setStrokeEnd(CGFloat::from(progress));
                     bar.addAnimation_forKey(&anim, Some(&NSString::from_str("scion.arc")));
                     *old = progress;
@@ -551,6 +555,7 @@ impl IosMounter {
                 row.setClipsToBounds(true);
                 row.setUserInteractionEnabled(true);
                 row.addGestureRecognizer(&pan);
+                super::velocity::install(&row, self.mtm);
                 self.swipe_rows.insert(id, controller);
             }
             MotionKind::AttachParallax { header, title, header_height } => {
@@ -657,11 +662,18 @@ impl ScionSwipeController {
             }
             UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled => {
                 let x = content.transform().tx;
-                let vx = pan.velocityInView(row.as_deref()).x;
+                // Coalesced-touch velocity (every digitizer sample), else UIKit's estimate.
+                let vx = row
+                    .as_deref()
+                    .and_then(super::velocity::release_velocity)
+                    .map_or_else(|| pan.velocityInView(row.as_deref()).x, |v| v.x);
                 let open = (x < -reveal * 0.5 && vx < 400.0) || vx < -500.0;
                 ivars.open.set(open);
                 let target = if open { -reveal } else { 0.0 };
-                spring_animate(Spring::snappy(), 0.0, mtm, move || {
+                // The finger's speed carries into the spring, in distances-to-target per second.
+                let distance = target - x;
+                let launch = if distance.abs() > 1.0 { vx / distance } else { 0.0 };
+                super::feedback::spring_with_velocity(Spring::snappy(), launch, mtm, move || {
                     content.setTransform(CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: target, ty: 0.0 });
                 });
             }

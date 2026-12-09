@@ -695,6 +695,44 @@ impl Runtime {
         id
     }
 
+    /// Runs `callback` once per presented frame with that frame's time on the virtual clock
+    /// (ms), at whatever rate the display runs: 60, 120, 165 or 240Hz, and adaptive rates that
+    /// change frame to frame. Drive animation from the time it receives, never from a fixed step.
+    /// Cancel with [`Self::cancel_timer`].
+    ///
+    /// ```
+    /// use std::{cell::Cell, rc::Rc};
+    /// let mut rt = scion_core::Runtime::new();
+    /// let frames = Rc::new(Cell::new(Vec::new()));
+    /// let seen = frames.clone();
+    /// rt.schedule_frame(move |now_ms| seen.set([seen.take(), vec![now_ms]].concat()));
+    /// rt.advance_clock(7); // a 144Hz frame
+    /// rt.advance_clock(4); // a 240Hz frame
+    /// assert_eq!(frames.take(), vec![7, 11]);
+    /// ```
+    pub fn schedule_frame(&mut self, mut callback: impl FnMut(u64) + 'static) -> TimerId {
+        self.schedule_frame_loop(move |now| {
+            callback(now);
+            true
+        })
+    }
+
+    /// Like [`Self::schedule_frame`], ending the loop when `callback` returns `false`, so the
+    /// display can idle again (LTPO panels drop to their floor once no loop is running).
+    pub fn schedule_frame_loop(&mut self, callback: impl FnMut(u64) -> bool + 'static) -> TimerId {
+        let mut hub = self.clock_hub.borrow_mut();
+        let id = hub.clock.schedule_frame();
+        hub.frame_callbacks.insert(id, Box::new(callback));
+        id
+    }
+
+    fn install_requested_frame_loops(&mut self) {
+        let loops = FRAME_LOOPS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        for callback in loops {
+            self.schedule_frame_loop(callback);
+        }
+    }
+
     /// Schedules (or resets) a debounced callback keyed by `key`.
     pub fn schedule_debounce(
         &mut self,
@@ -712,6 +750,7 @@ impl Runtime {
     pub fn cancel_timer(&mut self, id: TimerId) -> bool {
         let mut hub = self.clock_hub.borrow_mut();
         hub.callbacks.remove(&id);
+        hub.frame_callbacks.remove(&id);
         hub.clock.cancel_timer(id)
     }
 
@@ -731,6 +770,17 @@ impl Runtime {
                 break;
             };
             fired.push(id);
+            let frame_cb = self.clock_hub.borrow_mut().frame_callbacks.remove(&id);
+            if let Some(mut cb) = frame_cb {
+                let more = cb(target_ms);
+                let mut hub = self.clock_hub.borrow_mut();
+                if !more {
+                    hub.clock.cancel_timer(id);
+                } else if hub.clock.has_timer(id) {
+                    hub.frame_callbacks.insert(id, cb);
+                }
+                continue;
+            }
             let cb_opt = self.clock_hub.borrow_mut().callbacks.remove(&id);
             if let Some(mut cb) = cb_opt {
                 cb();
@@ -1016,6 +1066,7 @@ impl Runtime {
     /// Evaluates dirty reactive nodes and produces the minimal flat `Vec<MutationOp>` delta
     /// required to synchronize native OS views with Rust state.
     pub fn flush_mutations(&mut self) -> Vec<MutationOp> {
+        self.install_requested_frame_loops();
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
         let mut ops = std::mem::take(&mut self.pending_structural_ops);
@@ -1537,6 +1588,36 @@ impl Runtime {
         self.next_handler_id += 1;
         self.next_handler_id
     }
+}
+
+type FrameLoop = Box<dyn FnMut(u64) -> bool>;
+
+thread_local! {
+    static FRAME_LOOPS: RefCell<Vec<FrameLoop>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Starts a per-frame loop from anywhere on the UI thread (an `on_tap` handler, an effect):
+/// `callback` runs once per presented frame with that frame's virtual-clock time (ms) until it
+/// returns `false`. It is installed by the next flush, which the event that started it triggers.
+///
+/// ```
+/// use std::{cell::Cell, rc::Rc};
+/// let mut rt = scion_core::Runtime::new();
+/// let frames = Rc::new(Cell::new(0));
+/// let counted = frames.clone();
+/// scion_core::frame_loop(move |_now| {
+///     counted.set(counted.get() + 1);
+///     counted.get() < 3
+/// });
+/// rt.flush_mutations();
+/// for _ in 0..5 {
+///     rt.advance_clock(6); // 165Hz-ish frames
+/// }
+/// assert_eq!(frames.get(), 3);
+/// assert_eq!(rt.clock().pending_count(), 0, "the display can idle again");
+/// ```
+pub fn frame_loop(callback: impl FnMut(u64) -> bool + 'static) {
+    FRAME_LOOPS.with(|l| l.borrow_mut().push(Box::new(callback)));
 }
 
 /// Tag on the hidden nodes backing [`UiContext::use_derived`] and [`UiContext::use_effect`].
