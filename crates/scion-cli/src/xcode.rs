@@ -230,7 +230,7 @@ pub(crate) fn cached_plugin_archive(
 ) -> Result<PathBuf, String> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let file = path.rsplit('/').next().unwrap_or(path);
-    let archive = cached_plugin_artifact_path(&plugin.name, &plugin.version, file);
+    let archive = cached_plugin_artifact_path(&plugin.name, &plugin.version, file)?;
     if !archive.is_file() {
         return Err(format!(
             "plugin '{}' needs {url}; download it to {}",
