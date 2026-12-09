@@ -51,12 +51,11 @@ fn page(
 }
 
 fn feed(cx: &mut UiContext<'_>, theme: Theme) {
-    let draft = cx.create_signal(String::new());
-    composer_bar(cx, draft, "ME", theme, |_| {});
+    composer_bar(cx, "ME", theme, || {});
     story_rail(
         cx,
         &[
-            StoryItem::new("You", "ME"),
+            StoryItem::own("ME"),
             StoryItem::new("Ava", "AV"),
             StoryItem::new("Noah", "NO"),
             StoryItem::new("Lena", "LE").seen(),
@@ -141,6 +140,7 @@ fn profile(cx: &mut UiContext<'_>, theme: Theme) {
             stats: vec![("Posts".into(), 12), ("Followers".into(), 340), ("Following".into(), 180)],
         },
         following,
+        true,
         theme,
     );
 }

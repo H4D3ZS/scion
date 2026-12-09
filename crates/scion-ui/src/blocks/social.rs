@@ -1,17 +1,22 @@
-//! Social & community kit (Facebook / Instagram / Threads grade): [`story_rail`],
+//! Social & community kit (Instagram / Threads / Facebook grade): [`story_rail`],
 //! [`post_card`], [`media_collage`], [`comment_thread`], [`reaction_pill_bar`],
 //! [`profile_header`], and [`composer_bar`].
+//!
+//! Motion is built in: unviewed stories wear a native gradient ring, likes burst with a haptic
+//! and a rolling count, bookmarks pop, and counts roll like an odometer.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use scion_core::{
-    A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, ScrollAxis, Signal,
-    SpringSpec, UiContext,
+    A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, NodeId, ScrollAxis,
+    Signal, UiContext,
 };
 
 use super::{compact_count, grouped, hairline, icon_button, ink_on};
-use crate::components::{avatar, button, ButtonVariant};
+use crate::components::{ButtonVariant, avatar, button};
 use crate::icon::Icon;
+use crate::motion::{self, Kinetic, MotionKind, animated_counter, like_burst};
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
 
@@ -22,8 +27,10 @@ pub struct StoryItem {
     pub name: String,
     /// Avatar initials.
     pub initials: String,
-    /// Whether the viewer has already seen it (muted hairline ring instead of the accent ring).
+    /// Whether the viewer has already seen it (quiet hairline ring instead of the gradient).
     pub seen: bool,
+    /// Whether this is the viewer's own "Your story" slot (shows a `+` add badge).
+    pub own: bool,
 }
 
 impl StoryItem {
@@ -33,6 +40,17 @@ impl StoryItem {
             name: name.into(),
             initials: initials.into(),
             seen: false,
+            own: false,
+        }
+    }
+
+    /// The viewer's own "Your story" slot with a `+` badge.
+    pub fn own(initials: impl Into<String>) -> Self {
+        Self {
+            name: "Your story".into(),
+            initials: initials.into(),
+            seen: true,
+            own: true,
         }
     }
 
@@ -44,8 +62,12 @@ impl StoryItem {
     }
 }
 
-/// A horizontal rail of story avatars: unseen stories wear a double accent ring, seen ones a
-/// quiet hairline. `on_open(i)` fires on tap.
+/// Diameter of a story ring.
+pub const STORY_RING: f32 = 72.0;
+
+/// A horizontal rail of story avatars. Unviewed stories wear a vivid native gradient ring
+/// (`accent` → `accent_alt`), seen ones a quiet hairline, and the viewer's own slot carries a
+/// `+` badge. Items cascade in on mount. `on_open(i)` fires on tap.
 pub fn story_rail<'a>(
     cx: &'a mut UiContext<'_>,
     stories: &[StoryItem],
@@ -56,49 +78,81 @@ pub fn story_rail<'a>(
     cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
         for (i, story) in stories.into_iter().enumerate() {
             let open = on_open.clone();
-            let a11y = if story.seen {
-                format!("Story from {}, seen", story.name)
-            } else {
-                format!("Story from {}", story.name)
+            let a11y = match (story.own, story.seen) {
+                (true, _) => "Add to your story".to_string(),
+                (false, true) => format!("Story from {}, seen", story.name),
+                (false, false) => format!("Story from {}", story.name),
             };
-            let (ring, ring_w) = if story.seen {
-                (theme.hairline, 1.5)
-            } else {
-                (theme.accent, 2.5)
-            };
+            let gradient = !story.seen;
+            let own = story.own;
             cx.vstack(move |cx| {
-                cx.vstack(move |cx| {
-                    cx.vstack(move |cx| {
-                        avatar(cx, story.initials, 56.0, theme);
-                    })
-                    .justify_content(Justify::Center)
-                    .align_items(Align::Center)
-                    .width(Dimension::Px(62.0))
-                    .height(Dimension::Px(62.0))
-                    .corner_radius(31.0)
-                    .border(2.0, theme.accent_soft);
+                cx.zstack(move |cx| {
+                    let ring = cx
+                        .vstack(move |cx| {
+                            cx.vstack(move |cx| {
+                                avatar(cx, story.initials, STORY_RING - 14.0, theme);
+                            })
+                            .justify_content(Justify::Center)
+                            .align_items(Align::Center)
+                            .width(Dimension::Px(STORY_RING - 6.0))
+                            .height(Dimension::Px(STORY_RING - 6.0))
+                            .corner_radius((STORY_RING - 6.0) / 2.0)
+                            .background(theme.surface);
+                        })
+                        .justify_content(Justify::Center)
+                        .align_items(Align::Center)
+                        .width(Dimension::Px(STORY_RING))
+                        .height(Dimension::Px(STORY_RING))
+                        .corner_radius(STORY_RING / 2.0)
+                        .background(if gradient { theme.accent } else { theme.hairline })
+                        .id();
+                    if gradient {
+                        motion::play(
+                            ring,
+                            MotionKind::GradientFill {
+                                start: theme.accent,
+                                end: theme.accent_alt,
+                                angle_deg: 45.0,
+                            },
+                        );
+                    }
+                    if own {
+                        cx.vstack(move |cx| {
+                            cx.vstack(move |cx| {
+                                Icon::system("plus", 12.0, theme.accent_ink).weight(800).mount(cx);
+                            })
+                            .justify_content(Justify::Center)
+                            .align_items(Align::Center)
+                            .width(Dimension::Px(24.0))
+                            .height(Dimension::Px(24.0))
+                            .corner_radius(12.0)
+                            .background(theme.accent)
+                            .border(2.5, theme.surface);
+                        })
+                        .justify_content(Justify::End)
+                        .align_items(Align::End)
+                        .width(Dimension::Percent(100.0))
+                        .height(Dimension::Percent(100.0));
+                    }
                 })
-                .justify_content(Justify::Center)
-                .align_items(Align::Center)
-                .width(Dimension::Px(70.0))
-                .height(Dimension::Px(70.0))
-                .corner_radius(35.0)
-                .border(ring_w, ring);
+                .width(Dimension::Px(STORY_RING))
+                .height(Dimension::Px(STORY_RING));
                 cx.text(story.name)
-                    .text_style(TextStyle::caption(theme).color(if story.seen {
+                    .text_style(TextStyle::caption(theme).color(if story.seen && !own {
                         theme.ink_secondary
                     } else {
                         theme.ink
                     }))
-                    .max_width(72.0);
+                    .max_width(STORY_RING + 6.0);
             })
             .a11y_label(a11y)
             .a11y_role(A11yRole::Button)
             .align_items(Align::Center)
             .gap(theme.xs)
-            .width(Dimension::Px(76.0))
+            .width(Dimension::Px(STORY_RING + 8.0))
             .flex_shrink(0.0)
-            .spring(SpringSpec::snappy())
+            .interactive_press()
+            .entrance(i, motion::DEFAULT_STAGGER_MS)
             .haptic(HapticStyle::Light)
             .on_tap(move || open(i));
         }
@@ -131,41 +185,58 @@ impl MediaTile {
     }
 }
 
-fn media_tile(cx: &mut UiContext<'_>, tile: MediaTile, aspect: f32, overflow: usize, theme: Theme) {
+/// How a collage tile sizes itself.
+#[derive(Clone, Copy)]
+pub(crate) enum TileFit {
+    /// Fixed aspect ratio (`width / height`), width from the row.
+    Aspect(f32),
+    /// Fills the remaining space of its parent (asymmetric layouts).
+    Fill,
+}
+
+pub(crate) fn media_tile(cx: &mut UiContext<'_>, tile: MediaTile, fit: TileFit, overflow: usize, theme: Theme) {
     let ink = ink_on(tile.tint);
-    cx.zstack(move |cx| {
-        cx.vstack(move |cx| {
-            if let Some(symbol) = tile.symbol {
-                Icon::system(symbol, 40.0, (ink & 0xFFFF_FF00) | 0xB3).mount(cx);
-            }
-        })
-        .justify_content(Justify::Center)
-        .align_items(Align::Center)
-        .width(Dimension::Percent(100.0))
-        .height(Dimension::Percent(100.0));
-        if overflow > 0 {
+    let node = cx
+        .zstack(move |cx| {
             cx.vstack(move |cx| {
-                cx.text(format!("+{overflow}"))
-                    .text_style(TextStyle::headline(theme).color(0xFFFF_FFFF).tabular());
+                if let Some(symbol) = tile.symbol {
+                    Icon::system(symbol, 40.0, (ink & 0xFFFF_FF00) | 0xB3).mount(cx);
+                }
             })
             .justify_content(Justify::Center)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0))
-            .height(Dimension::Percent(100.0))
-            .background(0x0000_0080);
+            .height(Dimension::Percent(100.0));
+            if overflow > 0 {
+                cx.vstack(move |cx| {
+                    cx.text(format!("+{overflow}"))
+                        .text_style(TextStyle::headline(theme).color(0xFFFF_FFFF).tabular());
+                })
+                .justify_content(Justify::Center)
+                .align_items(Align::Center)
+                .width(Dimension::Percent(100.0))
+                .height(Dimension::Percent(100.0))
+                .background(0x0000_0080);
+            }
+        })
+        .a11y_label(tile.description)
+        .a11y_role(A11yRole::Image)
+        .background(tile.tint)
+        .corner_radius(theme.radius_card.min(10.0))
+        .flex_grow(1.0)
+        .min_width(Dimension::Px(0.0));
+    match fit {
+        TileFit::Aspect(a) => {
+            node.aspect_ratio(a);
         }
-    })
-    .a11y_label(tile.description)
-    .a11y_role(A11yRole::Image)
-    .background(tile.tint)
-    .corner_radius(theme.radius_card.min(10.0))
-    .flex_grow(1.0)
-    .min_width(Dimension::Px(0.0))
-    .aspect_ratio(aspect);
+        TileFit::Fill => {
+            node.min_height(Dimension::Px(0.0)).height(Dimension::Percent(100.0));
+        }
+    }
 }
 
-/// A smart media grid: 1 tile full-bleed (4:3), 2 side by side, 3 as one wide over two, and
-/// 4+ as a 2x2 grid whose last tile carries a `+N` overflow badge.
+/// A smart media grid: 1 tile as a 4:3 hero, 2 side by side, 3 as an asymmetric tall-left /
+/// stacked-right split, and 4+ as a 2x2 grid whose last tile carries a `+N` overflow badge.
 pub fn media_collage<'a>(
     cx: &'a mut UiContext<'_>,
     tiles: &[MediaTile],
@@ -180,29 +251,41 @@ pub fn media_collage<'a>(
             0 => {}
             1 => {
                 if let Some(t) = it.next() {
-                    media_tile(cx, t, 4.0 / 3.0, 0, theme);
+                    media_tile(cx, t, TileFit::Aspect(4.0 / 3.0), 0, theme);
                 }
             }
             2 => {
                 cx.hstack(move |cx| {
                     for t in it {
-                        media_tile(cx, t, 1.0, 0, theme);
+                        media_tile(cx, t, TileFit::Aspect(1.0), 0, theme);
                     }
                 })
                 .gap(gap)
                 .width(Dimension::Percent(100.0));
             }
             3 => {
-                if let Some(t) = it.next() {
-                    media_tile(cx, t, 2.0, 0, theme);
-                }
+                let first = it.next();
+                let rest: Vec<MediaTile> = it.collect();
                 cx.hstack(move |cx| {
-                    for t in it {
-                        media_tile(cx, t, 1.5, 0, theme);
+                    if let Some(t) = first {
+                        cx.vstack(move |cx| media_tile(cx, t, TileFit::Fill, 0, theme))
+                            .flex_grow(1.6)
+                            .min_width(Dimension::Px(0.0))
+                            .height(Dimension::Percent(100.0));
                     }
+                    cx.vstack(move |cx| {
+                        for t in rest {
+                            media_tile(cx, t, TileFit::Fill, 0, theme);
+                        }
+                    })
+                    .gap(gap)
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .height(Dimension::Percent(100.0));
                 })
                 .gap(gap)
-                .width(Dimension::Percent(100.0));
+                .width(Dimension::Percent(100.0))
+                .aspect_ratio(4.0 / 3.0);
             }
             _ => {
                 let mut first = Vec::new();
@@ -217,7 +300,7 @@ pub fn media_collage<'a>(
                 let extra = n - 4;
                 cx.hstack(move |cx| {
                     for t in first {
-                        media_tile(cx, t, 1.0, 0, theme);
+                        media_tile(cx, t, TileFit::Aspect(1.0), 0, theme);
                     }
                 })
                 .gap(gap)
@@ -225,7 +308,7 @@ pub fn media_collage<'a>(
                 cx.hstack(move |cx| {
                     let last = second.len().saturating_sub(1);
                     for (i, t) in second.into_iter().enumerate() {
-                        media_tile(cx, t, 1.0, if i == last { extra } else { 0 }, theme);
+                        media_tile(cx, t, TileFit::Aspect(1.0), if i == last { extra } else { 0 }, theme);
                     }
                 })
                 .gap(gap)
@@ -273,8 +356,51 @@ fn preview(body: &str) -> String {
     format!("{cut}\u{2026}")
 }
 
+/// A toggle icon (outline / filled pair) inside a 44pt target that pops when switched on.
+fn pop_toggle(
+    cx: &mut UiContext<'_>,
+    off: &'static str,
+    on: &'static str,
+    on_tint: u32,
+    state: Signal<bool>,
+    a11y: &str,
+    theme: Theme,
+) {
+    let icon_slot: Rc<Cell<Option<NodeId>>> = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&icon_slot);
+    cx.vstack(move |cx| {
+        let id = cx
+            .zstack(move |cx| {
+                Icon::system(off, 20.0, theme.ink_secondary)
+                    .mount(cx)
+                    .reactive(move |patch| patch.set_hidden(state.get()));
+                Icon::system(on, 20.0, on_tint)
+                    .mount(cx)
+                    .reactive(move |patch| patch.set_hidden(!state.get()));
+            })
+            .id();
+        slot.set(Some(id));
+    })
+    .a11y_label(a11y.to_string())
+    .a11y_role(A11yRole::Button)
+    .justify_content(Justify::Center)
+    .align_items(Align::Center)
+    .width(Dimension::Px(theme.min_hit))
+    .height(Dimension::Px(theme.min_hit))
+    .flex_shrink(0.0)
+    .haptic(HapticStyle::Light)
+    .on_tap(move || {
+        let now = !state.get_untracked();
+        state.set(now);
+        if let (true, Some(id)) = (now, icon_slot.get()) {
+            motion::pop(id, motion::LIKE_PEAK);
+        }
+    });
+}
+
 /// A feed post: author header with overflow menu, expandable body ("See more"), optional
-/// [`media_collage`], and a reaction bar (like with live count, comment, share, bookmark).
+/// [`media_collage`], a reaction summary ("Liked by … and N others · 48 comments"), and an
+/// action bar with a [`like_burst`], comment, share, and a popping bookmark.
 pub fn post_card<'a>(
     cx: &'a mut UiContext<'_>,
     post: &Post,
@@ -305,15 +431,9 @@ pub fn post_card<'a>(
 
         let full = post.body.clone();
         let short = preview(&post.body);
-        cx.reactive_text(move || {
-            if expanded.get() {
-                full.clone()
-            } else {
-                short.clone()
-            }
-        })
-        .text_style(TextStyle::body(theme))
-        .width(Dimension::Percent(100.0));
+        cx.reactive_text(move || if expanded.get() { full.clone() } else { short.clone() })
+            .text_style(TextStyle::body(theme))
+            .width(Dimension::Percent(100.0));
         if long {
             cx.button("See more")
                 .a11y_label("Toggle full post")
@@ -334,27 +454,49 @@ pub fn post_card<'a>(
             media_collage(cx, &post.media, theme);
         }
 
+        // Reaction summary row.
         let likes = post.likes;
+        let comments = post.comments;
         cx.hstack(move |cx| {
-            cx.hstack(move |cx| {
-                Icon::system("heart", 20.0, theme.ink_secondary)
-                    .mount(cx)
-                    .reactive(move |patch| patch.set_hidden(liked.get()));
-                Icon::system("heart.fill", 20.0, theme.danger)
-                    .mount(cx)
-                    .reactive(move |patch| patch.set_hidden(!liked.get()));
-                cx.reactive_text(move || compact_count(likes + u64::from(liked.get())))
-                    .text_style(TextStyle::label(theme).tabular());
+            cx.zstack(move |cx| {
+                for (i, (symbol, fill)) in [("heart.fill", theme.danger), ("hand.thumbsup.fill", theme.info)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    cx.hstack(move |cx| {
+                        cx.vstack(move |cx| {
+                            Icon::system(symbol, 10.0, ink_on(fill)).mount(cx);
+                        })
+                        .justify_content(Justify::Center)
+                        .align_items(Align::Center)
+                        .width(Dimension::Px(20.0))
+                        .height(Dimension::Px(20.0))
+                        .corner_radius(10.0)
+                        .background(fill)
+                        .border(1.5, theme.surface_elevated);
+                    })
+                    .padding(Insets { top: 0.0, bottom: 0.0, left: 14.0 * i as f32, right: 0.0 });
+                }
             })
-            .a11y_label("Like")
-            .a11y_role(A11yRole::Button)
-            .align_items(Align::Center)
-            .gap(6.0)
-            .min_height(theme.min_hit)
-            .min_width(Dimension::Px(theme.min_hit))
-            .spring(SpringSpec::snappy())
-            .haptic(HapticStyle::Light)
-            .on_tap(move || liked.update(|l| *l = !*l));
+            .flex_shrink(0.0);
+            animated_counter(
+                cx,
+                move || (likes + u64::from(liked.get())) as f64,
+                |v| format!("{} likes", grouped(v as u64)),
+                TextStyle::caption(theme).weight(600).color(theme.ink_muted),
+            )
+            .flex_grow(1.0);
+            cx.text(format!("{} comments", compact_count(comments)))
+                .text_style(TextStyle::caption(theme).tabular());
+        })
+        .tag("reaction-summary")
+        .align_items(Align::Center)
+        .gap(theme.s)
+        .width(Dimension::Percent(100.0));
+        hairline(cx, theme);
+
+        cx.hstack(move |cx| {
+            like_burst(cx, liked, post.likes, theme);
             for (symbol, label, count) in [
                 ("bubble.left", "Comment", post.comments),
                 ("arrowshape.turn.up.right", "Share", post.shares),
@@ -370,26 +512,12 @@ pub fn post_card<'a>(
                 .gap(6.0)
                 .min_height(theme.min_hit)
                 .min_width(Dimension::Px(theme.min_hit))
+                .interactive_press()
                 .haptic(HapticStyle::Light)
                 .on_tap(|| {});
             }
             cx.view(|_| {}).flex_grow(1.0);
-            cx.vstack(move |cx| {
-                Icon::system("bookmark", 20.0, theme.ink_secondary)
-                    .mount(cx)
-                    .reactive(move |patch| patch.set_hidden(saved.get()));
-                Icon::system("bookmark.fill", 20.0, theme.accent)
-                    .mount(cx)
-                    .reactive(move |patch| patch.set_hidden(!saved.get()));
-            })
-            .a11y_label("Save post")
-            .a11y_role(A11yRole::Button)
-            .justify_content(Justify::Center)
-            .align_items(Align::Center)
-            .width(Dimension::Px(theme.min_hit))
-            .height(Dimension::Px(theme.min_hit))
-            .haptic(HapticStyle::Light)
-            .on_tap(move || saved.update(|s| *s = !*s));
+            pop_toggle(cx, "bookmark", "bookmark.fill", theme.accent, saved, "Save post", theme);
         })
         .align_items(Align::Center)
         .gap(theme.m)
@@ -471,43 +599,66 @@ pub const MAX_THREAD_DEPTH: usize = 3;
 
 fn render_comment(cx: &mut UiContext<'_>, comment: Comment, depth: usize, theme: Theme) {
     let collapsed = cx.create_signal(depth >= 1);
+    let hearted = cx.create_signal(false);
     let reply_count = comment.branch_len() - 1;
     let size = if depth == 0 { 36.0 } else { 28.0 };
     let replies = Rc::new(comment.replies.clone());
+    let likes = comment.likes;
     cx.hstack(move |cx| {
         avatar(cx, comment.initials.clone(), size, theme);
         cx.vstack(move |cx| {
-            cx.vstack(|cx| {
-                cx.text(comment.author.clone())
-                    .text_style(TextStyle::label(theme).color(theme.ink).weight(700));
-                cx.text(comment.text.clone())
-                    .text_style(TextStyle::body(theme).size(theme.body - 1.0));
+            let heart_label = format!("Like comment by {}", comment.author);
+            cx.hstack(|cx| {
+                cx.vstack(|cx| {
+                    cx.text(comment.author.clone())
+                        .text_style(TextStyle::label(theme).color(theme.ink).weight(700));
+                    cx.text(comment.text.clone())
+                        .text_style(TextStyle::body(theme).size(theme.body - 1.0));
+                })
+                .gap(2.0)
+                .padding(Insets::symmetric(theme.s, theme.m))
+                .background(theme.chip_bg)
+                .corner_radius(theme.radius_card.max(12.0))
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0));
+                cx.vstack(move |cx| {
+                    pop_toggle(
+                        cx,
+                        "heart",
+                        "heart.fill",
+                        theme.danger,
+                        hearted,
+                        &heart_label,
+                        theme,
+                    );
+                    if likes > 0 {
+                        animated_counter(
+                            cx,
+                            move || (likes + u64::from(hearted.get())) as f64,
+                            |v| compact_count(v as u64),
+                            TextStyle::caption(theme),
+                        );
+                    }
+                })
+                .align_items(Align::Center)
+                .flex_shrink(0.0);
             })
-            .gap(2.0)
-            .padding(Insets::symmetric(theme.s, theme.m))
-            .background(theme.chip_bg)
-            .corner_radius(theme.radius_card.max(12.0))
-            .align_self(Align::Start)
-            .max_width(Dimension::Percent(100.0));
+            .align_items(Align::Start)
+            .gap(theme.xs)
+            .width(Dimension::Percent(100.0));
             cx.hstack(|cx| {
                 cx.text(comment.time.clone())
                     .text_style(TextStyle::caption(theme).tabular());
-                for label in ["Like", "Reply"] {
-                    cx.button(label)
-                        .a11y_label(format!("{label} comment by {}", comment.author))
-                        .font_size(theme.caption)
-                        .font_weight(700)
-                        .text_color(theme.ink_secondary)
-                        .background(theme.transparent)
-                        .min_height(theme.min_hit)
-                        .min_width(Dimension::Px(theme.min_hit))
-                        .padding(Insets::symmetric(0.0, theme.xs))
-                        .on_tap(|| {});
-                }
-                if comment.likes > 0 {
-                    cx.text(format!("{} likes", compact_count(comment.likes)))
-                        .text_style(TextStyle::caption(theme).tabular());
-                }
+                cx.button("Reply")
+                    .a11y_label(format!("Reply to {}", comment.author))
+                    .font_size(theme.caption)
+                    .font_weight(700)
+                    .text_color(theme.ink_secondary)
+                    .background(theme.transparent)
+                    .min_height(theme.min_hit)
+                    .min_width(Dimension::Px(theme.min_hit))
+                    .padding(Insets::symmetric(0.0, theme.xs))
+                    .on_tap(|| {});
             })
             .align_items(Align::Center)
             .gap(theme.s)
@@ -552,8 +703,8 @@ fn render_comment(cx: &mut UiContext<'_>, comment: Comment, depth: usize, theme:
     .width(Dimension::Percent(100.0));
 }
 
-/// A nested comment thread: speech-bubble comments with Like / Reply actions and collapsible
-/// reply branches ("View 3 replies").
+/// A nested comment thread: speech-bubble comments with popping heart toggles and rolling like
+/// counts, Reply actions, timestamps, and collapsible reply branches ("View 3 replies").
 pub fn comment_thread<'a>(
     cx: &'a mut UiContext<'_>,
     comments: &[Comment],
@@ -570,7 +721,8 @@ pub fn comment_thread<'a>(
     .width(Dimension::Percent(100.0))
 }
 
-/// A wrap of reaction pills (`(symbol, label, count)`); the selected pill rings in the accent.
+/// A wrap of reaction pills (`(symbol, label, count)`); the selected pill rings in the accent
+/// and its count rolls.
 pub fn reaction_pill_bar<'a>(
     cx: &'a mut UiContext<'_>,
     reactions: &[(&str, &str, u64)],
@@ -585,10 +737,12 @@ pub fn reaction_pill_bar<'a>(
         for (i, (symbol, label, count)) in reactions.into_iter().enumerate() {
             cx.hstack(move |cx| {
                 Icon::system(symbol, 16.0, theme.ink).mount(cx);
-                cx.reactive_text(move || {
-                    compact_count(count + u64::from(selected.get() == Some(i)))
-                })
-                .text_style(TextStyle::label(theme).color(theme.ink).tabular());
+                animated_counter(
+                    cx,
+                    move || (count + u64::from(selected.get() == Some(i))) as f64,
+                    |v| compact_count(v as u64),
+                    TextStyle::label(theme).color(theme.ink),
+                );
             })
             .a11y_label(label)
             .a11y_role(A11yRole::Button)
@@ -606,7 +760,7 @@ pub fn reaction_pill_bar<'a>(
                     border_rgba: if on { theme.accent } else { theme.transparent },
                 });
             })
-            .spring(SpringSpec::snappy())
+            .interactive_press()
             .haptic(HapticStyle::Selection)
             .on_tap(move || {
                 selected.update(|s| *s = if *s == Some(i) { None } else { Some(i) });
@@ -636,24 +790,52 @@ pub struct Profile {
     pub stats: Vec<(String, u64)>,
 }
 
-/// A profile header: cover banner with an overlapping ringed avatar, name, handle, bio, a
-/// tabular stats row, and a Follow / Following toggle.
+/// Height of a [`profile_cover`] banner.
+pub const PROFILE_COVER_HEIGHT: f32 = 168.0;
+
+/// A profile cover banner (cover color washing into the theme's `accent_alt`). Pass it as the
+/// `header` of [`crate::motion::parallax_scroll_header`] for a stretchy parallax cover.
+pub fn profile_cover<'a>(cx: &'a mut UiContext<'_>, profile: &Profile, theme: Theme) -> NodeBuilder<'a> {
+    let cover = cx
+        .view(|_| {})
+        .a11y_label(format!("{} cover image", profile.name))
+        .a11y_role(A11yRole::Image)
+        .background(profile.cover)
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Percent(100.0));
+    let id = cover.id();
+    motion::play(
+        id,
+        MotionKind::GradientFill {
+            start: profile.cover,
+            end: theme.accent_alt,
+            angle_deg: 35.0,
+        },
+    );
+    cover
+}
+
+/// A profile header: an overlapping bordered avatar, name, handle, bio, a strip of compact
+/// metric cards with rolling counts, and Follow / Message actions. Set `with_cover` to draw the
+/// cover banner inline; leave it off when the cover is the header of a parallax scroll.
 pub fn profile_header<'a>(
     cx: &'a mut UiContext<'_>,
     profile: &Profile,
     following: Signal<bool>,
+    with_cover: bool,
     theme: Theme,
 ) -> NodeBuilder<'a> {
     let profile = profile.clone();
     cx.vstack(move |cx| {
         cx.zstack(|cx| {
-            cx.view(|_| {})
-                .a11y_label(format!("{} cover image", profile.name))
-                .a11y_role(A11yRole::Image)
-                .background(profile.cover)
+            if with_cover {
+                cx.vstack(|cx| {
+                    profile_cover(cx, &profile, theme);
+                })
                 .corner_radius(theme.radius_card)
                 .width(Dimension::Percent(100.0))
                 .height(Dimension::Px(128.0));
+            }
             cx.vstack(|cx| {
                 cx.vstack(|cx| {
                     avatar(cx, profile.initials.clone(), 88.0, theme);
@@ -663,7 +845,7 @@ pub fn profile_header<'a>(
                 .corner_radius(48.0);
             })
             .padding(Insets {
-                top: 84.0,
+                top: if with_cover { 84.0 } else { 0.0 },
                 bottom: 0.0,
                 left: theme.l,
                 right: 0.0,
@@ -672,19 +854,50 @@ pub fn profile_header<'a>(
             .width(Dimension::Percent(100.0));
         })
         .width(Dimension::Percent(100.0));
+        cx.vstack(|cx| {
+            cx.text(profile.name.clone()).text_style(TextStyle::headline(theme));
+            cx.text(format!("@{}", profile.handle)).text_style(TextStyle::label(theme));
+        })
+        .gap(2.0)
+        .padding(Insets::symmetric(0.0, theme.xs))
+        .width(Dimension::Percent(100.0));
+        if !profile.bio.is_empty() {
+            cx.text(profile.bio.clone())
+                .text_style(TextStyle::body(theme))
+                .padding(Insets::symmetric(0.0, theme.xs));
+        }
         cx.hstack(|cx| {
-            cx.vstack(|cx| {
-                cx.text(profile.name.clone())
-                    .text_style(TextStyle::headline(theme));
-                cx.text(format!("@{}", profile.handle))
-                    .text_style(TextStyle::label(theme));
-            })
-            .gap(2.0)
-            .flex_grow(1.0)
-            .min_width(Dimension::Px(0.0));
+            for (label, value) in profile.stats.clone() {
+                let a11y = format!("{} {label}", grouped(value));
+                cx.vstack(move |cx| {
+                    animated_counter(
+                        cx,
+                        move || value as f64,
+                        |v| compact_count(v as u64),
+                        TextStyle::title(theme),
+                    );
+                    cx.text(label).text_style(TextStyle::caption(theme));
+                })
+                .a11y_label(a11y)
+                .align_items(Align::Center)
+                .gap(2.0)
+                .padding(Insets::symmetric(theme.s, theme.xs))
+                .background(theme.surface_elevated)
+                .border(theme.hairline_width, theme.hairline)
+                .corner_radius(theme.radius_card.min(14.0))
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0));
+            }
+        })
+        .tag("profile-stats")
+        .gap(theme.s)
+        .width(Dimension::Percent(100.0));
+        cx.hstack(move |cx| {
             button(cx, "Follow", ButtonVariant::Primary, theme)
                 .a11y_label("Follow")
                 .width(Dimension::Auto)
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0))
                 .reactive(move |patch| {
                     let on = following.get();
                     patch.set_text(if on { "Following" } else { "Follow" });
@@ -697,31 +910,13 @@ pub fn profile_header<'a>(
                     patch.set_text_color(if on { theme.ink } else { theme.accent_ink });
                 })
                 .on_tap(move || following.update(|f| *f = !*f));
-        })
-        .align_items(Align::Center)
-        .gap(theme.m)
-        .padding(Insets::symmetric(0.0, theme.xs))
-        .width(Dimension::Percent(100.0));
-        if !profile.bio.is_empty() {
-            cx.text(profile.bio.clone())
-                .text_style(TextStyle::body(theme))
-                .padding(Insets::symmetric(0.0, theme.xs));
-        }
-        hairline(cx, theme);
-        cx.hstack(|cx| {
-            for (label, value) in profile.stats.clone() {
-                cx.vstack(move |cx| {
-                    cx.text(compact_count(value))
-                        .text_style(TextStyle::title(theme).tabular());
-                    cx.text(label).text_style(TextStyle::caption(theme));
-                })
-                .a11y_label(grouped(value))
-                .align_items(Align::Center)
-                .gap(2.0)
+            button(cx, "Message", ButtonVariant::Secondary, theme)
+                .width(Dimension::Auto)
                 .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-            }
+                .min_width(Dimension::Px(0.0))
+                .on_tap(|| {});
         })
+        .gap(theme.s)
         .width(Dimension::Percent(100.0));
     })
     .tag("profile-header")
@@ -729,63 +924,64 @@ pub fn profile_header<'a>(
     .width(Dimension::Percent(100.0))
 }
 
-/// A post composer: avatar, a pill prompt field, a photo button, and a Post button that only
-/// fires (and clears the field) when there is text.
+/// A composer trigger: avatar, a "What's on your mind?" pill that opens the full composer
+/// (`on_open`), and photo / video / feeling shortcuts.
 pub fn composer_bar<'a>(
     cx: &'a mut UiContext<'_>,
-    binding: Signal<String>,
     initials: impl Into<String>,
     theme: Theme,
-    on_post: impl Fn(String) + 'static,
+    on_open: impl Fn() + Clone + 'static,
 ) -> NodeBuilder<'a> {
     let initials = initials.into();
     cx.vstack(move |cx| {
-        cx.hstack(|cx| {
+        let open = on_open.clone();
+        cx.hstack(move |cx| {
             avatar(cx, initials, 40.0, theme);
-            cx.text_input(binding)
-                .a11y_label("Write a post")
-                .placeholder("What\u{2019}s on your mind?")
-                .placeholder_color(theme.ink_secondary)
-                .font_size(theme.body)
-                .text_color(theme.ink)
-                .background(theme.chip_bg)
-                .corner_radius(theme.radius_pill)
-                .min_height(theme.min_hit)
-                .padding(Insets::symmetric(0.0, theme.m))
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
+            cx.hstack(|cx| {
+                cx.text("What\u{2019}s on your mind?")
+                    .text_style(TextStyle::body(theme).color(theme.ink_secondary));
+            })
+            .a11y_label("Create a post")
+            .a11y_role(A11yRole::Button)
+            .align_items(Align::Center)
+            .min_height(theme.min_hit)
+            .padding(Insets::symmetric(0.0, theme.l))
+            .background(theme.chip_bg)
+            .corner_radius(theme.radius_pill)
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0))
+            .interactive_press()
+            .haptic(HapticStyle::Light)
+            .on_tap(open);
         })
         .align_items(Align::Center)
         .gap(theme.m)
         .width(Dimension::Percent(100.0));
+        hairline(cx, theme);
         cx.hstack(move |cx| {
-            icon_button(cx, "photo.on.rectangle", "Add photo", theme.success, theme).on_tap(|| {});
-            icon_button(cx, "face.smiling", "Add feeling", theme.warning, theme).on_tap(|| {});
-            cx.view(|_| {}).flex_grow(1.0);
-            cx.button("Post")
-                .a11y_label("Post")
-                .font_size(theme.body)
-                .font_weight(700)
-                .text_color(theme.accent_ink)
-                .background(theme.accent)
-                .corner_radius(theme.radius_pill)
-                .min_height(theme.min_hit)
-                .min_width(Dimension::Px(72.0))
-                .padding(Insets::symmetric(theme.s, theme.l))
-                .spring(SpringSpec::snappy())
-                .haptic(HapticStyle::Medium)
-                .reactive(move |patch| {
-                    patch.set_opacity(if binding.get().trim().is_empty() { 0.5 } else { 1.0 });
+            for (symbol, label, tint) in [
+                ("photo.on.rectangle", "Photo", theme.success),
+                ("video.fill", "Video", theme.danger),
+                ("face.smiling", "Feeling", theme.warning),
+            ] {
+                let open = on_open.clone();
+                cx.hstack(move |cx| {
+                    Icon::system(symbol, 18.0, tint).mount(cx);
+                    cx.text(label).text_style(TextStyle::label(theme));
                 })
-                .on_tap(move || {
-                    let text = binding.get_untracked();
-                    if !text.trim().is_empty() {
-                        on_post(text);
-                        binding.set(String::new());
-                    }
-                });
+                .a11y_label(format!("Add {}", label.to_lowercase()))
+                .a11y_role(A11yRole::Button)
+                .justify_content(Justify::Center)
+                .align_items(Align::Center)
+                .gap(6.0)
+                .min_height(theme.min_hit)
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0))
+                .interactive_press()
+                .haptic(HapticStyle::Light)
+                .on_tap(open);
+            }
         })
-        .align_items(Align::Center)
         .width(Dimension::Percent(100.0));
     })
     .tag("composer-bar")

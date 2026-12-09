@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 
 mod motion;
+mod textview;
 use std::collections::HashMap;
 
 use block2::StackBlock;
@@ -418,6 +419,10 @@ pub struct IosMounter {
     swipe_rows: HashMap<NodeId, Retained<motion::ScionSwipeController>>,
     /// Nodes whose staggered entrance has already played (replays on hidden -> visible).
     entered: std::collections::HashSet<NodeId>,
+    /// Multi-line text views: their delegate and placeholder label.
+    text_views: HashMap<NodeId, (Retained<textview::ScionTextViewDelegate>, Retained<UILabel>)>,
+    /// Native decoration layers (gradients, vector paths, arcs) per node.
+    decorations: HashMap<NodeId, motion::Decoration>,
     /// Nodes whose entrance plays after the current frame's ops.
     pending_entrances: Vec<NodeId>,
     template_pools: HashMap<u32, Vec<Retained<UIView>>>,
@@ -494,6 +499,8 @@ impl IosMounter {
             swipe_rows: HashMap::new(),
             entered: std::collections::HashSet::new(),
             pending_entrances: Vec::new(),
+            decorations: HashMap::new(),
+            text_views: HashMap::new(),
             template_pools: HashMap::new(),
             list_slots: HashMap::new(),
             corner_radii: HashMap::new(),
@@ -524,6 +531,14 @@ impl IosMounter {
     #[inline]
     pub fn view_for(&self, id: NodeId) -> Option<&UIView> {
         self.views.get(&id).map(Retained::as_ref)
+    }
+
+    /// Clears per-node tracking after a full rebuild (node ids are reused by the new runtime).
+    pub fn forget_tracking(&mut self) {
+        self.last_hidden.clear();
+        self.entered.clear();
+        self.pending_entrances.clear();
+        let _ = scion_layout::motion::drain();
     }
 
     /// Applies a flat frame-diff slice of [`MutationOp`]s directly to UIKit views.
@@ -821,6 +836,16 @@ impl IosMounter {
                 let button = UIButton::buttonWithType(UIButtonType::System, self.mtm);
                 button.into_super().into_super()
             }
+            WidgetKind::TextInput
+                if scion_layout::TextTraits::parse(
+                    runtime
+                        .get_node(id)
+                        .and_then(|n| n.text_style.font_family.as_deref()),
+                )
+                .multiline =>
+            {
+                self.create_text_view(id, runtime)
+            }
             WidgetKind::TextInput => {
                 let field = UITextField::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
                 field.setBorderStyle(UITextBorderStyle::RoundedRect);
@@ -943,6 +968,11 @@ impl IosMounter {
         self.glass_hairlines.remove(&id);
         self.last_hidden.remove(&id);
         self.last_secure.remove(&id);
+        self.scroll_delegates.remove(&id);
+        self.swipe_rows.remove(&id);
+        self.entered.remove(&id);
+        self.decorations.remove(&id);
+        self.text_views.remove(&id);
         self.frames.remove(id);
     }
 
@@ -1129,6 +1159,9 @@ impl IosMounter {
                 }
             }
             Some(WidgetKind::TextInput) => {
+                if self.set_text_view_text(id, text) {
+                    return;
+                }
                 if let Some(field) = view.downcast_ref::<UITextField>() {
                     let current = field.text().map(|s| s.to_string()).unwrap_or_default();
                     if current != text {
@@ -1369,6 +1402,9 @@ impl IosMounter {
                 }
             }
             Some(WidgetKind::TextInput) => {
+                if self.style_text_view(id, &font, &color) {
+                    return;
+                }
                 if let Some(field) = view.downcast_ref::<UITextField>() {
                     field.setFont(Some(&font));
                     field.setTextColor(Some(&color));
@@ -1481,6 +1517,9 @@ impl IosMounter {
             if let Some(delegate) = self.scroll_delegate(id) {
                 delegate.set_handler(handler_id);
             }
+            return;
+        }
+        if event == EventKind::TextChanged && self.bind_text_view(id, handler_id) {
             return;
         }
         if event == EventKind::Refresh {

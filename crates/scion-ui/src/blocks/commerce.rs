@@ -568,11 +568,15 @@ pub fn order_timeline<'a>(
                         if done {
                             Icon::system("checkmark", 12.0, theme.accent_ink).weight(800).mount(cx);
                         } else if now {
-                            cx.view(|_| {})
+                            // The live step breathes so the eye finds it immediately.
+                            let dot = cx
+                                .view(|_| {})
                                 .width(Dimension::Px(8.0))
                                 .height(Dimension::Px(8.0))
                                 .corner_radius(4.0)
-                                .background(theme.accent);
+                                .background(theme.accent)
+                                .id();
+                            crate::motion::pulse(dot, 1400, 0);
                         }
                     })
                     .justify_content(Justify::Center)

@@ -10,6 +10,13 @@ import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.widget.ProgressBar;
 import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
+import android.graphics.RectF;
+import android.graphics.PixelFormat;
+import android.graphics.Path;
+import android.graphics.Paint;
+import android.graphics.ColorFilter;
+import android.graphics.Canvas;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -100,6 +107,7 @@ public final class ScionViewMounter {
     private final ArrayDeque<String> routeStack = new ArrayDeque<>();
     private final TextPaint measurePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
     private final HashMap<Long, Animator[]> pulses = new HashMap<>();
+    private final HashMap<Long, Float> cornerRadii = new HashMap<>();
 
     private FrameLayout activeSheetOverlay = null;
     private float density;
@@ -458,16 +466,21 @@ public final class ScionViewMounter {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     int kind = opcodes[oi++];
                     int haptic = opcodes[oi++];
-                    long aux = unpackId(opcodes[oi++], opcodes[oi++]);
-                    long aux2 = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int[] raw = {opcodes[oi++], opcodes[oi++], opcodes[oi++], opcodes[oi++]};
+                    long aux = unpackId(raw[0], raw[1]);
+                    long aux2 = unpackId(raw[2], raw[3]);
                     float[] f = new float[7];
                     for (int k = 0; k < 7; k++) {
                         f[k] = floats[fi++];
                     }
+                    float[] tail = new float[kind == 11 ? 2 * Math.max(0, raw[0]) : 0];
+                    for (int k = 0; k < tail.length; k++) {
+                        tail[k] = floats[fi++];
+                    }
                     if (haptic >= 0) {
                         performHaptic(haptic);
                     }
-                    playMotion(id, kind, aux, aux2, f);
+                    playMotion(id, kind, aux, aux2, f, raw, tail);
                     break;
                 }
                 default:
@@ -578,7 +591,7 @@ public final class ScionViewMounter {
     }
 
     /** Plays one kinetic motion record (see scion-android OP_MOTION). */
-    private void playMotion(long id, int kind, long aux, long aux2, float[] f) {
+    private void playMotion(long id, int kind, long aux, long aux2, float[] f, int[] raw, float[] tail) {
         final View v = views.get(id);
         if (v == null) {
             return;
@@ -676,8 +689,157 @@ public final class ScionViewMounter {
                 }
                 break;
             }
+            case 10: { // gradient fill
+                int[] colors = {rgbaToArgb(raw[0]), rgbaToArgb(raw[1])};
+                GradientDrawable.Orientation[] dirs = {
+                    GradientDrawable.Orientation.LEFT_RIGHT, GradientDrawable.Orientation.TL_BR,
+                    GradientDrawable.Orientation.TOP_BOTTOM, GradientDrawable.Orientation.TR_BL,
+                    GradientDrawable.Orientation.RIGHT_LEFT, GradientDrawable.Orientation.BR_TL,
+                    GradientDrawable.Orientation.BOTTOM_TOP, GradientDrawable.Orientation.BL_TR
+                };
+                int octant = Math.floorMod(Math.round(f[0] / 45f), 8);
+                GradientDrawable g = new GradientDrawable(dirs[octant], colors);
+                Float radius = cornerRadii.get(id);
+                if (radius != null && radius > 0f) {
+                    g.setCornerRadius(radius * density);
+                }
+                v.setBackground(g);
+                v.setClipToOutline(radius != null && radius > 0f);
+                break;
+            }
+            case 11: { // vector path (sparkline)
+                if (Build.VERSION.SDK_INT >= 23) {
+                    v.setForeground(new PathDrawable(tail, rgbaToArgb(raw[1]), raw[3] != 0 ? rgbaToArgb(raw[2]) : 0,
+                            f[0] * density, raw[3] != 0));
+                }
+                break;
+            }
+            case 12: { // progress arc
+                if (Build.VERSION.SDK_INT < 23) {
+                    break;
+                }
+                ArcDrawable arc = v.getForeground() instanceof ArcDrawable
+                        ? (ArcDrawable) v.getForeground()
+                        : new ArcDrawable(rgbaToArgb(raw[0]), rgbaToArgb(raw[1]), f[1] * density);
+                v.setForeground(arc);
+                ValueAnimator anim = ValueAnimator.ofFloat(arc.progress, Math.max(0f, Math.min(1f, f[0])));
+                anim.setDuration(600);
+                anim.setInterpolator(new DecelerateInterpolator());
+                anim.addUpdateListener(a -> {
+                    arc.progress = (float) a.getAnimatedValue();
+                    arc.invalidateSelf();
+                });
+                anim.start();
+                break;
+            }
             default:
                 break;
+        }
+    }
+
+    /** Smooth vector polyline through normalized points, with an optional area fill. */
+    private static final class PathDrawable extends Drawable {
+        private final float[] pts;
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final boolean hasFill;
+        private final float inset;
+
+        PathDrawable(float[] pts, int strokeArgb, int fillArgb, float widthPx, boolean hasFill) {
+            this.pts = pts;
+            this.hasFill = hasFill;
+            this.inset = widthPx;
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(widthPx);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            stroke.setColor(strokeArgb);
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(fillArgb);
+        }
+
+        private Path build(boolean closed) {
+            android.graphics.Rect b = getBounds();
+            float w = b.width() - 2 * inset;
+            float h = b.height() - 2 * inset;
+            Path path = new Path();
+            for (int i = 0; i + 1 < pts.length; i += 2) {
+                float x = b.left + inset + pts[i] * w;
+                float y = b.top + inset + pts[i + 1] * h;
+                if (i == 0) {
+                    path.moveTo(x, y);
+                } else {
+                    float px = b.left + inset + pts[i - 2] * w;
+                    float py = b.top + inset + pts[i - 1] * h;
+                    float mx = (px + x) / 2f;
+                    path.cubicTo(mx, py, mx, y, x, y);
+                }
+            }
+            if (closed && pts.length >= 4) {
+                path.lineTo(b.left + inset + pts[pts.length - 2] * w, b.bottom);
+                path.lineTo(b.left + inset + pts[0] * w, b.bottom);
+                path.close();
+            }
+            return path;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            if (hasFill) {
+                canvas.drawPath(build(true), fill);
+            }
+            canvas.drawPath(build(false), stroke);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {}
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {}
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** Circular progress arc: full track plus a progress sweep from 12 o'clock. */
+    private static final class ArcDrawable extends Drawable {
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bar = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float width;
+        float progress;
+
+        ArcDrawable(int trackArgb, int barArgb, float widthPx) {
+            this.width = widthPx;
+            for (Paint p : new Paint[] {track, bar}) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(widthPx);
+                p.setStrokeCap(Paint.Cap.ROUND);
+            }
+            track.setColor(trackArgb);
+            bar.setColor(barArgb);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            float size = Math.min(b.width(), b.height()) - width;
+            RectF oval = new RectF(b.centerX() - size / 2f, b.centerY() - size / 2f,
+                    b.centerX() + size / 2f, b.centerY() + size / 2f);
+            canvas.drawArc(oval, 0f, 360f, false, track);
+            canvas.drawArc(oval, -90f, 360f * progress, false, bar);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {}
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {}
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
         }
     }
 
@@ -952,6 +1114,7 @@ public final class ScionViewMounter {
         if (view == null) {
             return;
         }
+        cornerRadii.put(id, cornerRadiusDp);
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
         drawable.setColor(rgbaToArgb(colorRgba));

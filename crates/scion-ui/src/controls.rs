@@ -9,12 +9,13 @@
 use std::rc::Rc;
 
 use scion_core::{
-    A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder,
-    ScrollAxis, Signal, Transform, TransitionSpec, UiContext,
+    A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, ScrollAxis, Signal,
+    TransitionSpec, UiContext,
 };
 
 use crate::components::avatar;
 use crate::icon::Icon;
+use crate::motion::{self, MotionKind, animated_counter};
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
 
@@ -135,11 +136,9 @@ pub fn action_sheet<'a>(
     .height(Dimension::Percent(100.0))
 }
 
-/// Number of tick segments in a [`progress_ring`].
-pub const PROGRESS_RING_TICKS: usize = 36;
-
-/// A circular segmented progress ring (`progress` in `0.0..=1.0`) with a tabular percentage in
-/// the center. Built from rotated native layer ticks — no canvas — and re-tinted reactively.
+/// A circular progress ring (`progress` in `0.0..=1.0`): a native vector arc (track + sweep
+/// from 12 o'clock) that animates smoothly to every new value, with a rolling tabular
+/// percentage and an optional caption in the center.
 pub fn progress_ring<'a>(
     cx: &'a mut UiContext<'_>,
     progress: Signal<f32>,
@@ -148,36 +147,16 @@ pub fn progress_ring<'a>(
     theme: Theme,
 ) -> NodeBuilder<'a> {
     let label = label.into();
-    let tick_h = (size * 0.14).max(4.0);
-    let tick_w = (size * 0.045).max(2.0);
+    let stroke = (size * 0.1).clamp(4.0, 12.0);
+    let a11y = if label.is_empty() { "Progress".to_string() } else { label.clone() };
     cx.zstack(move |cx| {
-        for i in 0..PROGRESS_RING_TICKS {
-            let angle = std::f32::consts::TAU * i as f32 / PROGRESS_RING_TICKS as f32;
-            cx.vstack(move |cx| {
-                cx.view(|_| {})
-                    .width(Dimension::Px(tick_w))
-                    .height(Dimension::Px(tick_h))
-                    .corner_radius(tick_w / 2.0)
-                    .background(theme.chip_bg)
-                    .transition(TransitionSpec::ease(180))
-                    .reactive(move |patch| {
-                        let filled = (i as f32 + 0.5) / PROGRESS_RING_TICKS as f32
-                            <= progress.get().clamp(0.0, 1.0);
-                        patch.set_background_color(if filled { theme.accent } else { theme.chip_bg });
-                    });
-            })
-            .align_items(Align::Center)
-            .justify_content(Justify::Start)
-            .width(Dimension::Percent(100.0))
-            .height(Dimension::Percent(100.0))
-            .transform(Transform {
-                rotation_rad: angle,
-                ..Transform::IDENTITY
-            });
-        }
         cx.vstack(move |cx| {
-            cx.reactive_text(move || format!("{}%", (progress.get().clamp(0.0, 1.0) * 100.0).round()))
-                .text_style(TextStyle::title(theme).size((size * 0.24).round()).tabular());
+            animated_counter(
+                cx,
+                move || f64::from((progress.get().clamp(0.0, 1.0) * 100.0).round()),
+                |v| format!("{v:.0}%"),
+                TextStyle::title(theme).size((size * 0.24).round()),
+            );
             if !label.is_empty() {
                 cx.text(label)
                     .text_style(TextStyle::caption(theme).size((size * 0.12).round().max(9.0)));
@@ -189,10 +168,22 @@ pub fn progress_ring<'a>(
         .height(Dimension::Percent(100.0));
     })
     .tag("progress-ring")
+    .a11y_label(a11y)
     .a11y_role(A11yRole::Image)
     .width(Dimension::Px(size))
     .height(Dimension::Px(size))
     .flex_shrink(0.0)
+    .reactive(move |patch| {
+        motion::play(
+            patch.id(),
+            MotionKind::Arc {
+                progress: progress.get().clamp(0.0, 1.0),
+                track: theme.chip_bg,
+                color: theme.accent,
+                width: stroke,
+            },
+        );
+    })
 }
 
 /// Overlapping avatars (initials) with a `+N` overflow bubble after `max_visible`.

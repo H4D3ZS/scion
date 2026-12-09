@@ -49,6 +49,8 @@ struct AndroidAppState {
     mounter: Global<JObject<'static>>,
     /// `Choreographer` frame-time (ns) of the previous vsync, `0` before the first tick.
     last_vsync_nanos: u64,
+    /// UI-thread waker, re-registered on the fresh runtime after a live rebuild.
+    waker: Option<Arc<dyn MainThreadWaker>>,
 }
 
 thread_local! {
@@ -172,6 +174,31 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
             }
             return mount_guest_frame(env, &mounter_local, &mut state.packer, &ops);
         }
+        // Live rebuild (theme / preset switch): destroy every native view, then re-run the root
+        // builder on a fresh runtime that keeps the viewport, waker, and task spawner.
+        if scion_layout::lifecycle::take_rebuild_request()
+            && let Some(builder) = APP_BUILDER.get()
+        {
+            let destroy: Vec<scion_core::MutationOp> = state
+                .runtime
+                .nodes()
+                .map(|(id, _)| scion_core::MutationOp::DestroyView { id })
+                .collect();
+            let batch = state.packer.pack_frame(&destroy);
+            push_batch_to_java(env, &mounter_local, &batch)?;
+            let mut fresh = Runtime::with_viewport(state.runtime.viewport());
+            if let Some(waker) = state.waker.clone() {
+                fresh.set_waker(waker);
+            }
+            fresh.set_task_spawner(Arc::new(|task: Box<dyn FnOnce() + Send>| {
+                std::thread::spawn(move || task());
+            }));
+            builder(&mut fresh);
+            state.runtime = fresh;
+            state.layout = LayoutEngine::new();
+            state.events = EventQueue::new();
+            state.packer = AndroidFramePacker::new();
+        }
         // Deliver any background-task events the registered waker scheduled onto this UI thread
         // before computing the frame, so async results (fetches, timers) land in the same flush.
         let _ = state.runtime.drain_inbox();
@@ -236,7 +263,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
         let mut runtime = Runtime::with_viewport(viewport);
         // Register the UI-thread waker and a thread-based background spawner so `Effect::task`
         // runs off the UI thread and completions bounce back through `postToMainThread`.
-        runtime.set_waker(waker);
+        runtime.set_waker(waker.clone());
         runtime.set_task_spawner(Arc::new(|task: Box<dyn FnOnce() + Send>| {
             std::thread::spawn(move || task());
         }));
@@ -269,6 +296,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
                 events: EventQueue::new(),
                 mounter: mounter_global,
                 last_vsync_nanos: 0,
+                waker: Some(waker),
             });
         });
 

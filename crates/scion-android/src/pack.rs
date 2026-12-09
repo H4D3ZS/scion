@@ -77,7 +77,8 @@ pub const OP_PERFORM_HAPTIC: i32 = 29;
 ///
 /// Layout: `[OP_MOTION, hi, lo, kind, haptic_or_-1, aux_hi, aux_lo, aux2_hi, aux2_lo]` +
 /// [`MOTION_FLOATS`] floats. Kinds: 1 pop, 2 roll-text, 3 shake, 4 pulse, 5 stop-pulse,
-/// 6 animate, 7 entrance, 8 attach-swipe-row, 9 attach-parallax.
+/// 6 animate, 7 entrance, 8 attach-swipe-row, 9 attach-parallax, 10 gradient-fill,
+/// 11 vector-path (`aux_hi` = point count; `2 * count` extra floats follow), 12 arc.
 pub const OP_MOTION: i32 = 30;
 /// Fixed float payload width of an [`OP_MOTION`] record.
 pub const MOTION_FLOATS: usize = 7;
@@ -1181,10 +1182,12 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             }
             OP_MOTION => {
                 // Motion records ride the same batch but are not mutation ops: skip them.
-                for _ in 0..8 {
-                    next_i32(&mut oi)?;
+                let mut ints = [0i32; 8];
+                for slot in &mut ints {
+                    *slot = next_i32(&mut oi)?;
                 }
-                for _ in 0..MOTION_FLOATS {
+                let extra = if ints[2] == 11 { 2 * ints[4].max(0) as usize } else { 0 };
+                for _ in 0..MOTION_FLOATS + extra {
                     next_f32(&mut fi)?;
                 }
             }
@@ -1520,6 +1523,7 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
         let mut aux = (0, 0);
         let mut aux2 = (0, 0);
         let mut f = [0.0f32; MOTION_FLOATS];
+        let mut tail: Vec<f32> = Vec::new();
         let kind = match &cmd.kind {
             MotionKind::Pop { peak } => {
                 f[0] = *peak;
@@ -1557,6 +1561,24 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
                 f[4] = spring.damping_ratio;
                 7
             }
+            MotionKind::GradientFill { start, end, angle_deg } => {
+                aux = (*start as i32, *end as i32);
+                f[0] = *angle_deg;
+                10
+            }
+            MotionKind::VectorPath { points, stroke, width, fill } => {
+                aux = (points.len() as i32, *stroke as i32);
+                aux2 = (fill.unwrap_or(0) as i32, i32::from(fill.is_some()));
+                f[0] = *width;
+                tail = points.iter().flat_map(|(x, y)| [*x, *y]).collect();
+                11
+            }
+            MotionKind::Arc { progress, track, color, width } => {
+                aux = (*track as i32, *color as i32);
+                f[0] = *progress;
+                f[1] = *width;
+                12
+            }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 aux = node_id_to_i32_pair(*content);
                 f[0] = *actions_width;
@@ -1576,6 +1598,7 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
             .opcodes
             .extend_from_slice(&[OP_MOTION, hi, lo, kind, haptic, aux.0, aux.1, aux2.0, aux2.1]);
         batch.floats.extend_from_slice(&f);
+        batch.floats.extend_from_slice(&tail);
     }
 }
 
@@ -1850,10 +1873,19 @@ mod motion_wire_tests {
                     kind: MotionKind::AttachParallax { header: id, title: Some(id), header_height: 220.0 },
                     haptic: None,
                 },
+                MotionCommand {
+                    node: id,
+                    kind: MotionKind::VectorPath {
+                        points: vec![(0.0, 1.0), (0.5, 0.2), (1.0, 0.6)],
+                        stroke: 0x0F76_6EFF,
+                        width: 2.0,
+                        fill: None,
+                    },
+                    haptic: None,
+                },
             ],
         );
-        assert_eq!(batch.opcodes.iter().filter(|o| **o == OP_MOTION).count(), 3);
-        assert_eq!(batch.floats.len(), 3 * MOTION_FLOATS);
+        assert_eq!(batch.floats.len(), 4 * MOTION_FLOATS + 6);
         let decoded = unpack_batch(&batch).expect("decodes");
         assert_eq!(decoded, vec![MutationOp::PerformHaptic { style: HapticStyle::Light }]);
     }

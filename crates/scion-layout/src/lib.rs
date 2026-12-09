@@ -11,6 +11,7 @@
 
 mod engine;
 mod hit;
+pub mod lifecycle;
 mod measure;
 pub mod motion;
 mod snap;

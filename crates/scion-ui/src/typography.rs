@@ -188,6 +188,7 @@ impl TextStyle {
             tabular_numerals: self.tabular,
             max_font_scale: self.max_scale,
             secure: false,
+            multiline: false,
         }
         .encode()
     }

@@ -46,12 +46,13 @@ pub mod prelude {
         Density, NAV_RAIL_WIDTH, SCROLL_RESET_TAG, adaptive_nav, nav_rail, reset_scroll_on,
     };
     pub use crate::controls::{
-        CalendarDate, PROGRESS_RING_TICKS, SheetAction, action_sheet, avatar_stack,
+        CalendarDate, SheetAction, action_sheet, avatar_stack,
         date_picker_row, otp_pin_input, progress_ring, radio_group, select_picker,
     };
     pub use crate::blocks::chat::{
         Conversation, GroupPosition, MessageDirection, Receipt, chat_input_dock,
-        conversation_row, message_bubble, typing_indicator,
+        conversation_row, message_bubble, message_media_bubble, swipeable_conversation_row,
+        typing_indicator,
     };
     pub use crate::blocks::commerce::{
         HeroSlide, Listing, PriceLine, ReviewStats, Slot, TimelineStep, booking_slot_picker,
@@ -59,11 +60,11 @@ pub mod prelude {
         review_summary, sticky_checkout_bar,
     };
     pub use crate::blocks::dashboard::{
-        LedgerItem, Metric, Trend, activity_ledger_row, data_list_card, key_value_row, metric_card,
+        LedgerItem, LiveValue, Metric, Trend, activity_ledger_row, data_list_card, key_value_row, metric_card,
     };
     pub use crate::blocks::social::{
         Comment, MediaTile, Post, Profile, StoryItem, comment_thread, composer_bar,
-        media_collage, post_card, profile_header, reaction_pill_bar, story_rail,
+        media_collage, post_card, profile_cover, profile_header, reaction_pill_bar, story_rail,
     };
     pub use crate::blocks::{Tone, icon_button, ink_on, status_pill};
     pub use crate::motion::{
@@ -80,6 +81,7 @@ pub mod prelude {
     };
     pub use crate::theme::{Theme, contrast_ratio, relative_luminance};
     pub use crate::run_app;
+    pub use scion_layout::lifecycle::request_rebuild;
     pub use scion_core::*;
     pub use scion_layout::{
         GridColumns, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits,

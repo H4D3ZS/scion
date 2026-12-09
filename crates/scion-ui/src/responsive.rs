@@ -8,7 +8,7 @@
 //! (stacked on `Compact`, split-pane on `Expanded`).
 
 use scion_core::{
-    Align, ContainerKind, Dimension, Insets, KeyboardBehavior, NodeBuilder, ScrollAxis, SizeClass,
+    Align, Dimension, Insets, KeyboardBehavior, NodeBuilder, ScrollAxis, SizeClass,
     UiContext, Viewport,
 };
 
@@ -277,25 +277,16 @@ impl ResponsiveGrid {
             }
             None => self.min_item_width.max(1.0).min(inner),
         };
-        let mut builder = cx
+        let builder = cx
             .auto_grid(effective_min, children)
             .gap(self.gap)
             .width(Dimension::Percent(100.0))
             .min_width(Dimension::Px(0.0));
 
         if let Some((c, m, e)) = self.columns_override {
-            let gap = self.gap.max(0.0);
-            let min_for = |cols: usize, sample_inner: f32| -> f32 {
-                let c = cols.max(1) as f32;
-                ((sample_inner - gap * (c - 1.0)) / c).floor().max(1.0)
-            };
-            let c_min = min_for(c, 343.0);
-            let m_min = min_for(m, 728.0);
-            let e_min = min_for(e, 776.0);
-            builder = builder
-                .on_compact(move |s| s.container(ContainerKind::AutoGrid { min_item_width: c_min }))
-                .on_medium(move |s| s.container(ContainerKind::AutoGrid { min_item_width: m_min }))
-                .on_expanded(move |s| s.container(ContainerKind::AutoGrid { min_item_width: e_min }));
+            // Exact equal columns per size class: `repeat(N, minmax(0, 1fr))` via scion-layout.
+            let clamp = |n: usize| n.clamp(1, usize::from(u16::MAX)) as u16;
+            return builder.tag(scion_layout::GridColumns::new(clamp(c), clamp(m), clamp(e)).tag());
         }
         builder
     }

@@ -167,6 +167,41 @@ pub enum MotionKind {
         /// Spring curve.
         spring: Spring,
     },
+    /// Native decoration: a linear gradient painted behind the node's content, clipped to its
+    /// corner radius (story rings, hero washes). Re-fitted to the node's bounds every frame.
+    GradientFill {
+        /// Start color (`0xRRGGBBAA`).
+        start: u32,
+        /// End color (`0xRRGGBBAA`).
+        end: u32,
+        /// Direction in degrees (`0` = left→right, `90` = top→bottom, `45` = diagonal).
+        angle_deg: f32,
+    },
+    /// Native decoration: a smooth vector polyline through normalized points (`x`, `y` in
+    /// `0.0..=1.0`, `y` down) scaled to the node's bounds, with an optional area fill below it
+    /// (sparklines). Re-fitted every frame.
+    VectorPath {
+        /// Normalized points, left to right.
+        points: Vec<(f32, f32)>,
+        /// Stroke color.
+        stroke: u32,
+        /// Stroke width in points.
+        width: f32,
+        /// Optional area fill under the line.
+        fill: Option<u32>,
+    },
+    /// Native decoration: a circular progress arc (full track + progress stroke from 12
+    /// o'clock). Re-issuing it animates the arc's end smoothly to the new `progress`.
+    Arc {
+        /// Progress `0.0..=1.0`.
+        progress: f32,
+        /// Track color.
+        track: u32,
+        /// Progress color.
+        color: u32,
+        /// Stroke width in points.
+        width: f32,
+    },
     /// Makes the node a swipe-to-reveal row: horizontal pans slide `content` left over the
     /// action pills behind it, with rubber-band resistance past `actions_width` and a haptic
     /// detent when the reveal crosses it.

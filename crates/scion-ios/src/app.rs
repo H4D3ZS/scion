@@ -40,7 +40,7 @@ fn log_to_ios_console(message: &str) {
     }
 }
 
-type AppBuilder = Box<dyn FnOnce(&mut Runtime)>;
+type AppBuilder = std::rc::Rc<dyn Fn(&mut Runtime)>;
 
 struct IosAppState {
     #[cfg(feature = "ota")]
@@ -59,9 +59,32 @@ struct IosAppState {
     /// Retained ProMotion-paced vsync run loop; kept alive for the app's lifetime.
     _display_link: Option<Retained<CADisplayLink>>,
     _display_target: Option<Retained<ScionDisplayLinkTarget>>,
+    /// Root builder, kept so `scion_layout::lifecycle::request_rebuild` can re-run it.
+    builder: Option<AppBuilder>,
 }
 
 impl IosAppState {
+    /// Tears down every mounted view and re-runs the root builder on a fresh runtime (same
+    /// viewport). Used for live theme switches; app state that must survive lives outside the
+    /// runtime.
+    fn rebuild(&mut self) {
+        let Some(builder) = self.builder.clone() else {
+            return;
+        };
+        let destroy: Vec<scion_core::MutationOp> = self
+            .runtime
+            .nodes()
+            .map(|(id, _)| scion_core::MutationOp::DestroyView { id })
+            .collect();
+        self.mounter.apply_ops(&destroy, &self.runtime);
+        self.mounter.forget_tracking();
+        let viewport = self.runtime.viewport();
+        self.runtime = Runtime::with_viewport(viewport);
+        self.layout = LayoutEngine::new();
+        self.events = EventQueue::new();
+        builder(&mut self.runtime);
+    }
+
     fn flush_all(&mut self, log_tap_timing: bool) {
         #[cfg(debug_assertions)]
         let t_start = Instant::now();
@@ -78,6 +101,9 @@ impl IosAppState {
                 }
             }
             return;
+        }
+        if scion_layout::lifecycle::take_rebuild_request() {
+            self.rebuild();
         }
         self.events.flush_into(&mut self.runtime);
         // Deliver any background-task completions (async catalog/order loads) queued in the
@@ -485,8 +511,9 @@ fn bootstrap_window_for_scene(
     let use_native = true;
     #[cfg(feature = "ota")]
     let use_native = guest.is_none();
+    let builder = PENDING_BUILDER.with(|cell| cell.borrow_mut().take());
     if use_native {
-        if let Some(builder) = PENDING_BUILDER.with(|cell| cell.borrow_mut().take()) {
+        if let Some(builder) = &builder {
             builder(&mut runtime);
         }
     }
@@ -506,6 +533,7 @@ fn bootstrap_window_for_scene(
         last_vsync_s: 0.0,
         _display_link: Some(display_link),
         _display_target: Some(display_target),
+        builder,
     };
     state.flush_all(false);
 
@@ -521,12 +549,12 @@ fn bootstrap_window_for_scene(
 /// live observers, and the reactive `scion-core` + `scion-layout` render loop.
 ///
 /// This function never returns on iOS.
-pub fn run_ios_app(builder: impl FnOnce(&mut Runtime) + 'static) -> ! {
+pub fn run_ios_app(builder: impl Fn(&mut Runtime) + 'static) -> ! {
     let mtm = MainThreadMarker::new().expect("run_ios_app must be called on the iOS main thread");
     // Ensure both delegate classes are registered with the Objective-C runtime before launch.
     let _ = ScionSceneDelegate::class();
     PENDING_BUILDER.with(|cell| {
-        *cell.borrow_mut() = Some(Box::new(builder));
+        *cell.borrow_mut() = Some(std::rc::Rc::new(builder));
     });
 
     let delegate_name = NSString::from_class(ScionAppDelegate::class());

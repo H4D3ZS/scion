@@ -373,12 +373,11 @@ fn tiles(n: usize, theme: Theme) -> Vec<MediaTile> {
 
 fn social_page(cx: &mut UiContext<'_>, theme: Theme) {
     header(cx, "SocialFeed", "For you", theme);
-    let draft = cx.create_signal(String::new());
-    composer_bar(cx, draft, "ME", theme, |_| {});
+    composer_bar(cx, "ME", theme, || {});
     story_rail(
         cx,
         &[
-            StoryItem::new("Your story", "ME"),
+            StoryItem::own("ME"),
             StoryItem::new("Jules", "JL"),
             StoryItem::new("Mika", "MK"),
             StoryItem::new("Sol", "SO").seen(),
@@ -458,6 +457,7 @@ fn social_page(cx: &mut UiContext<'_>, theme: Theme) {
                 stats: vec![("Posts".into(), 412), ("Followers".into(), 18_400), ("Following".into(), 311)],
             },
             following,
+            true,
             theme,
         );
     });

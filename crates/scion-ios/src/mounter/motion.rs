@@ -9,23 +9,84 @@ use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
-use objc2_core_foundation::{CGAffineTransform, CGFloat};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect};
 use objc2_foundation::{NSArray, NSNumber, NSObject, NSObjectProtocol, NSString};
 use objc2_quartz_core::{
-    CABasicAnimation, CACurrentMediaTime, CAKeyframeAnimation, CAMediaTiming,
-    CAMediaTimingFunction, CATransition, kCAAnimationCubic, kCAFillModeBackwards,
+    CABasicAnimation, CACurrentMediaTime, CAGradientLayer, CAKeyframeAnimation,
+    CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction, CATransition,
+    kCAAnimationCubic, kCAFillModeBackwards, kCALineCapRound, kCALineJoinRound,
     kCAMediaTimingFunctionEaseOut, kCATransitionFromBottom, kCATransitionFromTop, kCATransitionPush,
 };
 use objc2_ui_kit::{
-    UIControlEvents, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
+    UIBezierPath, UIControlEvents, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
     UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIPanGestureRecognizer, UIRefreshControl,
     UIScrollView, UIView, UIViewAnimating, UIViewPropertyAnimator,
 };
 use scion_core::{HandlerId, NodeId, Runtime};
 use scion_layout::motion::{MotionCommand, MotionKind, MotionTransform, Spring};
 
-use super::{IosMounter, ScionActionTarget, ScionScrollDelegate, any_ref, number_array};
+use super::{
+    IosMounter, ScionActionTarget, ScionScrollDelegate, any_ref, number_array, uicolor_from_rgba,
+};
+
+/// A native decoration layer kept fitted to its view's bounds.
+pub(super) enum Decoration {
+    /// Linear gradient behind the content.
+    Gradient {
+        layer: Retained<CAGradientLayer>,
+        angle_deg: f32,
+    },
+    /// Vector polyline with optional area fill.
+    Path {
+        line: Retained<CAShapeLayer>,
+        area: Option<Retained<CAShapeLayer>>,
+        points: Vec<(f32, f32)>,
+        width: f32,
+    },
+    /// Circular progress arc.
+    Arc {
+        track: Retained<CAShapeLayer>,
+        bar: Retained<CAShapeLayer>,
+        width: f32,
+        progress: f32,
+    },
+}
+
+fn shape_layer(stroke: Option<u32>, fill: Option<u32>, width: f32) -> Retained<CAShapeLayer> {
+    let layer = CAShapeLayer::new();
+    let stroke_color = stroke.map(uicolor_from_rgba);
+    let fill_color = fill.map(uicolor_from_rgba);
+    // SAFETY: CGColors are borrowed from retained UIColors for the duration of each call.
+    unsafe {
+        layer.setStrokeColor(stroke_color.as_ref().map(|c| c.CGColor()).as_deref());
+        layer.setFillColor(fill_color.as_ref().map(|c| c.CGColor()).as_deref());
+        layer.setLineCap(kCALineCapRound);
+        layer.setLineJoin(kCALineJoinRound);
+    }
+    layer.setLineWidth(CGFloat::from(width));
+    layer
+}
+
+/// Builds a smooth path through `pts` (already in view coordinates) using midpoint quadratic
+/// smoothing expressed as cubic segments.
+fn smooth_path(pts: &[CGPoint]) -> Retained<UIBezierPath> {
+    let path = UIBezierPath::bezierPath();
+    let Some(first) = pts.first() else {
+        return path;
+    };
+    path.moveToPoint(*first);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let mid_x = (a.x + b.x) / 2.0;
+        path.addCurveToPoint_controlPoint1_controlPoint2(
+            b,
+            CGPoint::new(mid_x, a.y),
+            CGPoint::new(mid_x, b.y),
+        );
+    }
+    path
+}
 
 /// Vertical rise of a staggered entrance (matches `scion_ui::motion::ENTRANCE_OFFSET`).
 const ENTRANCE_OFFSET: CGFloat = 12.0;
@@ -155,6 +216,75 @@ impl IosMounter {
         for command in scion_layout::motion::drain() {
             self.play(command);
         }
+        let ids: Vec<NodeId> = self.decorations.keys().copied().collect();
+        for id in ids {
+            self.fit_decoration(id);
+        }
+    }
+
+    /// Re-fits a decoration's layers to its view's current bounds (no implicit animation).
+    pub(super) fn fit_decoration(&self, id: NodeId) {
+        let (Some(view), Some(deco)) = (self.views.get(&id), self.decorations.get(&id)) else {
+            return;
+        };
+        let bounds: CGRect = view.bounds();
+        let (w, h) = (bounds.size.width, bounds.size.height);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        match deco {
+            Decoration::Gradient { layer, angle_deg } => {
+                layer.setFrame(bounds);
+                layer.setCornerRadius(view.layer().cornerRadius());
+                let (sin, cos) = f64::from(*angle_deg).to_radians().sin_cos();
+                layer.setStartPoint(CGPoint::new(0.5 - cos * 0.5, 0.5 - sin * 0.5));
+                layer.setEndPoint(CGPoint::new(0.5 + cos * 0.5, 0.5 + sin * 0.5));
+            }
+            Decoration::Path { line, area, points, width } => {
+                let inset = CGFloat::from(*width);
+                let pts: Vec<CGPoint> = points
+                    .iter()
+                    .map(|(x, y)| {
+                        CGPoint::new(
+                            inset + CGFloat::from(x.clamp(0.0, 1.0)) * (w - 2.0 * inset),
+                            inset + CGFloat::from(y.clamp(0.0, 1.0)) * (h - 2.0 * inset),
+                        )
+                    })
+                    .collect();
+                let path = smooth_path(&pts);
+                line.setFrame(bounds);
+                line.setPath(Some(&path.CGPath()));
+                if let Some(a) = area {
+                    let fill_path = smooth_path(&pts);
+                    if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
+                        fill_path.addLineToPoint(CGPoint::new(last.x, h));
+                        fill_path.addLineToPoint(CGPoint::new(first.x, h));
+                        fill_path.closePath();
+                    }
+                    a.setFrame(bounds);
+                    a.setPath(Some(&fill_path.CGPath()));
+                }
+            }
+            Decoration::Arc { track, bar, width, .. } => {
+                let center = CGPoint::new(w / 2.0, h / 2.0);
+                let radius = (w.min(h) - CGFloat::from(*width)) / 2.0;
+                let start = -std::f64::consts::FRAC_PI_2;
+                let path = UIBezierPath::bezierPathWithArcCenter_radius_startAngle_endAngle_clockwise(
+                    center,
+                    radius.max(1.0),
+                    start,
+                    start + std::f64::consts::TAU,
+                    true,
+                );
+                for layer in [track, bar] {
+                    layer.setFrame(bounds);
+                    layer.setPath(Some(&path.CGPath()));
+                }
+            }
+        }
+        CATransaction::commit();
     }
 
     fn entrance(&self, id: NodeId, delay_ms: u32, offset: CGFloat, from_scale: CGFloat, spring: Spring) {
@@ -264,6 +394,89 @@ impl IosMounter {
             }
             MotionKind::Entrance { delay_ms, offset_y, from_scale, spring } => {
                 self.entrance(id, delay_ms, CGFloat::from(offset_y), CGFloat::from(from_scale), spring);
+            }
+            MotionKind::GradientFill { start, end, angle_deg } => {
+                let Some(view) = self.views.get(&id) else {
+                    return;
+                };
+                if let Some(Decoration::Gradient { layer, .. }) = self.decorations.remove(&id) {
+                    layer.removeFromSuperlayer();
+                }
+                let layer = CAGradientLayer::new();
+                let (c0, c1) = (uicolor_from_rgba(start), uicolor_from_rgba(end));
+                // SAFETY: both CGColors outlive the array construction, which retains them.
+                unsafe {
+                    let (g0, g1) = (c0.CGColor(), c1.CGColor());
+                    let ptrs: [*const AnyObject; 2] = [
+                        (&*g0 as *const _ as *const AnyObject),
+                        (&*g1 as *const _ as *const AnyObject),
+                    ];
+                    let colors: Retained<NSArray<AnyObject>> = msg_send![
+                        <NSArray<AnyObject>>::class(),
+                        arrayWithObjects: ptrs.as_ptr(),
+                        count: 2usize
+                    ];
+                    layer.setColors(Some(&colors));
+                }
+                view.layer().insertSublayer_atIndex(&layer, 0);
+                self.decorations.insert(id, Decoration::Gradient { layer, angle_deg });
+                self.fit_decoration(id);
+            }
+            MotionKind::VectorPath { points, stroke, width, fill } => {
+                let Some(view) = self.views.get(&id) else {
+                    return;
+                };
+                if let Some(Decoration::Path { line, area, .. }) = self.decorations.remove(&id) {
+                    line.removeFromSuperlayer();
+                    if let Some(a) = area {
+                        a.removeFromSuperlayer();
+                    }
+                }
+                let area = fill.map(|c| shape_layer(None, Some(c), 0.0));
+                let line = shape_layer(Some(stroke), None, width);
+                if let Some(a) = &area {
+                    view.layer().addSublayer(a);
+                }
+                view.layer().addSublayer(&line);
+                self.decorations.insert(id, Decoration::Path { line, area, points, width });
+                self.fit_decoration(id);
+            }
+            MotionKind::Arc { progress, track, color, width } => {
+                let progress = progress.clamp(0.0, 1.0);
+                if let Some(Decoration::Arc { bar, progress: old, .. }) = self.decorations.get_mut(&id) {
+                    // Re-issued: animate the arc end from its previous value.
+                    let anim = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("strokeEnd")));
+                    let (f, t) = (NSNumber::numberWithDouble(f64::from(*old)), NSNumber::numberWithDouble(f64::from(progress)));
+                    // SAFETY: NSNumber values for the scalar `strokeEnd` key path.
+                    unsafe {
+                        anim.setFromValue(Some(any_ref(&*f)));
+                        anim.setToValue(Some(any_ref(&*t)));
+                        anim.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(
+                            kCAMediaTimingFunctionEaseOut,
+                        )));
+                    }
+                    anim.setDuration(0.6);
+                    bar.setStrokeEnd(CGFloat::from(progress));
+                    bar.addAnimation_forKey(&anim, Some(&NSString::from_str("scion.arc")));
+                    *old = progress;
+                    return;
+                }
+                let Some(view) = self.views.get(&id) else {
+                    return;
+                };
+                let track_layer = shape_layer(Some(track), None, width);
+                let bar = shape_layer(Some(color), None, width);
+                bar.setStrokeEnd(0.0);
+                view.layer().addSublayer(&track_layer);
+                view.layer().addSublayer(&bar);
+                self.decorations.insert(id, Decoration::Arc { track: track_layer, bar: bar.clone(), width, progress: 0.0 });
+                self.fit_decoration(id);
+                // First appearance: sweep in from zero.
+                self.play(MotionCommand {
+                    node: id,
+                    kind: MotionKind::Arc { progress, track, color, width },
+                    haptic: None,
+                });
             }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 let (Some(row), Some(content_view)) =

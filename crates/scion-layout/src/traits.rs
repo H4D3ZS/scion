@@ -9,6 +9,7 @@
 //! - `cap=<f32>` — caps the Dynamic Type multiplier (e.g. `cap=1.35` on display headers) so
 //!   accessibility text scaling grows the text without breaking card bounds.
 //! - `secure` — masks a `TextInput` (password entry); toggling it reactively reveals the text.
+//! - `multiline` — a `TextInput` that wraps and grows with its content (chat composers).
 //!
 //! Likewise a container whose `tag` is [`GRID_COLUMNS_TAG_PREFIX`]`<compact>/<medium>/<expanded>`
 //! (e.g. `scion:grid-cols=2/3/4`) lays out as a CSS grid of exactly that many equal
@@ -32,6 +33,8 @@ pub struct TextTraits {
     pub max_font_scale: Option<f32>,
     /// Masked secure text entry (`TextInput` only).
     pub secure: bool,
+    /// Multi-line, auto-growing text entry (`TextInput` only; `UITextView` on iOS).
+    pub multiline: bool,
 }
 
 impl TextTraits {
@@ -47,6 +50,7 @@ impl TextTraits {
             match item {
                 "tnum" => traits.tabular_numerals = true,
                 "secure" => traits.secure = true,
+                "multiline" => traits.multiline = true,
                 other => {
                     if let Some(cap) = other
                         .strip_prefix("cap=")
@@ -73,6 +77,9 @@ impl TextTraits {
         }
         if self.secure {
             parts.push("secure".into());
+        }
+        if self.multiline {
+            parts.push("multiline".into());
         }
         if parts.is_empty() {
             None
@@ -161,6 +168,7 @@ mod tests {
             tabular_numerals: true,
             max_font_scale: Some(1.35),
             secure: false,
+            multiline: false,
         };
         let encoded = t.encode();
         assert_eq!(encoded.as_deref(), Some("scion:tnum,cap=1.35"));

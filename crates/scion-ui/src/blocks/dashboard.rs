@@ -1,9 +1,12 @@
 //! Dashboards, fintech & SaaS kit: [`metric_card`] (KPI + trend pill + sparkline),
 //! [`activity_ledger_row`], [`data_list_card`], and [`key_value_row`].
 
-use scion_core::{A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, UiContext};
+use scion_core::{
+    A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, Signal, UiContext,
+};
 
 use super::{Tone, status_pill};
+use crate::motion::{self, Kinetic, MotionKind, animated_counter};
 use crate::icon::Icon;
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
@@ -32,6 +35,22 @@ impl Trend {
 /// Height of a [`metric_card`] sparkline.
 pub const SPARKLINE_HEIGHT: f32 = 36.0;
 
+/// Normalizes sparkline samples to `(x, y)` points in `0.0..=1.0` (`y` down, so the highest
+/// sample sits at the top with a little headroom).
+#[must_use]
+pub fn sparkline_points(values: &[f32]) -> Vec<(f32, f32)> {
+    let heights = sparkline_heights(values);
+    let n = heights.len();
+    heights
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let x = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.5 };
+            (x, 1.0 - h / 100.0 * 0.92)
+        })
+        .collect()
+}
+
 /// Normalizes sparkline values to bar heights in percent (`8..=100`).
 #[must_use]
 pub fn sparkline_heights(values: &[f32]) -> Vec<f32> {
@@ -45,6 +64,9 @@ pub fn sparkline_heights(values: &[f32]) -> Vec<f32> {
         .map(|v| 8.0 + (v - lo) / span * 92.0)
         .collect()
 }
+
+/// A live metric source: the signal and how to format it.
+pub type LiveValue = (Signal<f64>, fn(f64) -> String);
 
 /// A key metric for [`metric_card`].
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +83,9 @@ pub struct Metric {
     pub positive_is_good: bool,
     /// Sparkline samples, oldest first.
     pub spark: Vec<f32>,
+    /// Optional live value: when set, the headline rolls like an odometer through `format`
+    /// whenever the signal changes (`value` is then only the VoiceOver fallback).
+    pub live: Option<LiveValue>,
 }
 
 impl Metric {
@@ -79,7 +104,15 @@ impl Metric {
             trend,
             positive_is_good: true,
             spark: spark.to_vec(),
+            live: None,
         }
+    }
+
+    /// Drives the headline from a live signal with an odometer roll on every change.
+    #[must_use]
+    pub fn live(mut self, value: Signal<f64>, format: fn(f64) -> String) -> Self {
+        self.live = Some((value, format));
+        self
     }
 
     /// Marks an increase as bad (churn, cost, latency).
@@ -100,9 +133,9 @@ pub fn metric_card<'a>(cx: &'a mut UiContext<'_>, metric: &Metric, theme: Theme)
         trend,
         positive_is_good,
         spark,
+        live,
     } = metric.clone();
-    let spark = spark.as_slice();
-    let heights = sparkline_heights(spark);
+    let points = sparkline_points(&spark);
     let tone = match (trend, positive_is_good) {
         (Trend::Flat, _) => Tone::Neutral,
         (Trend::Up, true) | (Trend::Down, false) => Tone::Success,
@@ -111,8 +144,15 @@ pub fn metric_card<'a>(cx: &'a mut UiContext<'_>, metric: &Metric, theme: Theme)
     let a11y = format!("{label}: {value}, {delta}");
     cx.vstack(move |cx| {
         cx.text(label).text_style(TextStyle::label(theme));
-        cx.text(value)
-            .text_style(TextStyle::headline(theme).weight(800).tabular());
+        let headline = TextStyle::headline(theme).weight(800).tabular();
+        match live {
+            Some((signal, format)) => {
+                animated_counter(cx, move || signal.get(), format, headline);
+            }
+            None => {
+                cx.text(value).text_style(headline);
+            }
+        }
         cx.hstack(move |cx| {
             let (bg, ink) = tone.colors(theme);
             cx.hstack(move |cx| {
@@ -126,22 +166,26 @@ pub fn metric_card<'a>(cx: &'a mut UiContext<'_>, metric: &Metric, theme: Theme)
             .background(bg)
             .corner_radius(theme.radius_pill.min(10.0))
             .flex_shrink(0.0);
-            cx.hstack(move |cx| {
-                let last = heights.len().saturating_sub(1);
-                for (i, h) in heights.into_iter().enumerate() {
-                    cx.view(|_| {})
-                        .height(Dimension::Percent(h))
-                        .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0))
-                        .corner_radius(1.5)
-                        .background(if i == last { theme.accent } else { theme.accent_soft });
-                }
-            })
-            .align_items(Align::End)
-            .gap(2.0)
-            .height(Dimension::Px(SPARKLINE_HEIGHT))
-            .flex_grow(1.0)
-            .min_width(Dimension::Px(0.0));
+            // Smooth vector sparkline with a soft area wash, drawn natively (CAShapeLayer on
+            // iOS, a Path drawable on Android) and refitted on every resize.
+            let line_tint = tone.solid(theme);
+            let spark_id = cx
+                .view(|_| {})
+                .tag("sparkline")
+                .a11y_role(A11yRole::Image)
+                .height(Dimension::Px(SPARKLINE_HEIGHT))
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0))
+                .id();
+            motion::play(
+                spark_id,
+                MotionKind::VectorPath {
+                    points,
+                    stroke: line_tint,
+                    width: 2.0,
+                    fill: Some((line_tint & 0xFFFF_FF00) | 0x24),
+                },
+            );
         })
         .align_items(Align::End)
         .gap(theme.m)
@@ -220,6 +264,7 @@ pub fn activity_ledger_row<'a>(
     .tag("ledger-row")
     .a11y_label(a11y)
     .a11y_role(A11yRole::Button)
+    .interactive_press()
     .align_items(Align::Center)
     .gap(theme.m)
     .min_height(64.0)
@@ -313,5 +358,9 @@ mod tests {
         assert!((h[0] - 8.0).abs() < 1e-4 && (h[2] - 100.0).abs() < 1e-4);
         assert_eq!(sparkline_heights(&[5.0, 5.0]).len(), 2);
         assert!(sparkline_heights(&[]).is_empty());
+        let pts = sparkline_points(&[1.0, 3.0]);
+        assert_eq!(pts.len(), 2);
+        assert!((pts[0].0).abs() < 1e-6 && (pts[1].0 - 1.0).abs() < 1e-6);
+        assert!(pts[1].1 < pts[0].1, "higher sample is drawn higher");
     }
 }
