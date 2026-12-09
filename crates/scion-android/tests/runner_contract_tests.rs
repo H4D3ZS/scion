@@ -97,6 +97,48 @@ fn java_defines_every_method_rust_calls_with_the_same_signature() {
     }
 }
 
+/// `scion::net` on Android: every `ScionNet` method Rust calls exists with the signature Rust
+/// uses, every callback Java makes is exported, and both agree on the error and event codes.
+#[test]
+fn scion_net_matches_its_rust_bridge() {
+    let rust = repo_file("crates/scion-android/src/net.rs");
+    let net = java("ScionNet");
+    let flat = |source: &str| source.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (name, signature, declaration) in [
+        (
+            "start",
+            "(JLjava/lang/String;Ljava/lang/String;[Ljava/lang/String;[BIZ)V",
+            "public static void start(long id, String method, String url, String[] headers, byte[] body, int timeoutMs, boolean stream)",
+        ),
+        ("cancel", "(J)V", "public static void cancel(long id)"),
+        ("wsOpen", "(JLjava/lang/String;)V", "public static void wsOpen(long id, String url)"),
+        ("wsSend", "(JZ[B)V", "public static void wsSend(long id, boolean text, byte[] data)"),
+        ("wsClose", "(J)V", "public static void wsClose(long id)"),
+    ] {
+        assert!(flat(&rust).contains(&format!("jni_str!(\"{name}\"), jni_sig!(\"{signature}\")")), "{name}{signature}");
+        assert!(flat(&net).contains(declaration), "{declaration}");
+    }
+    let exported: Vec<&str> = rust
+        .split("fn Java_dev_scion_runner_ScionNet_")
+        .skip(1)
+        .filter_map(|rest| rest.split('<').next())
+        .collect();
+    let declared: Vec<&str> = net
+        .split("static native void ")
+        .skip(1)
+        .filter_map(|rest| rest.split('(').next())
+        .collect();
+    assert_eq!(exported, declared);
+    assert!(flat(&net).contains("ERR_UNSUPPORTED = 0, ERR_TRANSPORT = 1, ERR_TIMEOUT = 2"));
+    assert!(rust.contains("0 => NetError::Unsupported(message),\n        2 => NetError::Timeout,"));
+    assert!(flat(&net).contains("WS_TEXT = 0, WS_BINARY = 1, WS_CLOSED = 2, WS_FAILED = 3"));
+    assert!(rust.contains("/// Socket `id` event (reader thread): 0 text, 1 binary, 2 closed cleanly, 3 failed"));
+    // A raw SSLSocket does not verify the hostname unless asked to.
+    assert!(net.contains("setEndpointIdentificationAlgorithm(\"HTTPS\")"));
+    let script = repo_file("scripts/build-android-runner.sh");
+    assert!(script.contains("ScionNet.java"), "the runner build compiles ScionNet");
+}
+
 #[test]
 fn bundled_dex_was_built_from_these_sources() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -111,6 +153,9 @@ fn bundled_dex_was_built_from_these_sources() {
         "shouldInterceptRequest",
         "resolveStrings",
         "[[B",
+        "Ldev/scion/runner/ScionNet;",
+        "nativeOnWsEvent",
+        "Sec-WebSocket-Accept",
     ] {
         assert!(contains(name), "{name} missing; run scripts/build-android-runner.sh");
     }

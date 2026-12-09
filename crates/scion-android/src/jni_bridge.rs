@@ -237,6 +237,8 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
                     ops.extend(diff);
                 }
             }
+            // Network results for the guest's `scion::net` requests.
+            ops.extend(guest.pump_net().unwrap_or_default());
             return mount_guest_frame(env, &mounter_local, &mut state.packer, &ops);
         }
         // Live rebuild (theme / preset switch): destroy every native view, then re-run the root
@@ -321,6 +323,8 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
     scion_core::devtools::launch();
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         let mounter_global = env.new_global_ref(&mounter)?;
+        // Before any app or OTA guest code can start a request.
+        crate::net::install(env)?;
         // A fresh activity means a fresh `ScionViewMounter` with an empty string/bitmap cache;
         // reset the interner so Rust ids and the Kotlin mirror cache start from zero together.
         STRING_INTERNER.with(|interner| interner.borrow_mut().reset());
@@ -372,6 +376,13 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
         let use_native = guest.is_none();
         if use_native && let Some(builder) = APP_BUILDER.get() {
             builder(&mut runtime);
+        }
+        #[cfg(feature = "ota")]
+        let mut guest = guest;
+        #[cfg(feature = "ota")]
+        if let Some(guest) = guest.as_mut() {
+            let net_waker = waker.clone();
+            guest.set_net_waker(move || net_waker.wake());
         }
         APP_STATE.with(|cell| {
             *cell.borrow_mut() = Some(AndroidAppState {
