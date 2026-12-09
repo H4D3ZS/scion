@@ -9,6 +9,7 @@ import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
+import android.view.Choreographer;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -28,6 +29,14 @@ public class ScionActivity extends Activity {
     private FrameLayout rootView;
     private ScionViewMounter mounter;
     private boolean initialized = false;
+
+    /**
+     * ProMotion-equivalent vsync pump (parity with the iOS {@code CADisplayLink}): drives the
+     * reactive virtual clock once per display frame while the activity is resumed, so timers,
+     * debouncers, and spring transitions advance in lock-step with the display refresh rate.
+     */
+    private Choreographer.FrameCallback vsyncCallback;
+    private boolean vsyncRunning = false;
 
     private float insetTopDp = 0f;
     private float insetBottomDp = 0f;
@@ -78,6 +87,50 @@ public class ScionActivity extends Activity {
                                     finish();
                                 }
                             });
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        startVsyncPump();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        stopVsyncPump();
+    }
+
+    /** Begins pumping the reactive clock on every display frame (idempotent). */
+    private void startVsyncPump() {
+        if (vsyncRunning) {
+            return;
+        }
+        if (vsyncCallback == null) {
+            vsyncCallback =
+                    new Choreographer.FrameCallback() {
+                        @Override
+                        public void doFrame(long frameTimeNanos) {
+                            if (!vsyncRunning) {
+                                return;
+                            }
+                            if (initialized) {
+                                nativeOnVsync(frameTimeNanos);
+                            }
+                            Choreographer.getInstance().postFrameCallback(this);
+                        }
+                    };
+        }
+        vsyncRunning = true;
+        Choreographer.getInstance().postFrameCallback(vsyncCallback);
+    }
+
+    /** Stops the per-frame clock pump when the activity is not visible, saving battery. */
+    private void stopVsyncPump() {
+        vsyncRunning = false;
+        if (vsyncCallback != null) {
+            Choreographer.getInstance().removeFrameCallback(vsyncCallback);
         }
     }
 
@@ -282,4 +335,6 @@ public class ScionActivity extends Activity {
     public native void nativeDispatchText(long handlerId, String text);
 
     public native void nativeFlushFrame();
+
+    public native void nativeOnVsync(long frameTimeNanos);
 }

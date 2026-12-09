@@ -7,9 +7,12 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_core_foundation::CGSize;
-use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSDictionary, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString,
+};
+use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor,
     UINavigationController, UIScene, UISceneConfiguration, UISceneConnectionOptions,
@@ -51,6 +54,11 @@ struct IosAppState {
     root_vc: Retained<ScionRootViewController>,
     _observer: Retained<ScionNotificationObserver>,
     keyboard_height: f32,
+    /// `CADisplayLink` timestamp (seconds) of the previous vsync, `0.0` before the first tick.
+    last_vsync_s: f64,
+    /// Retained ProMotion-paced vsync run loop; kept alive for the app's lifetime.
+    _display_link: Option<Retained<CADisplayLink>>,
+    _display_target: Option<Retained<ScionDisplayLinkTarget>>,
 }
 
 impl IosAppState {
@@ -106,6 +114,36 @@ impl IosAppState {
         let _ = log_tap_timing;
     }
 
+    /// Drives [`VirtualClock`](scion_core::VirtualClock)-based timers, debouncers, and spring
+    /// transition clocks from the ProMotion `CADisplayLink`. Advances deterministic virtual time
+    /// by the real inter-frame delta only when timers are pending, so an idle UI stays at zero
+    /// per-frame Rust cost (no wasted flush when nothing is scheduled).
+    fn on_vsync(&mut self, timestamp_s: f64) {
+        #[cfg(feature = "ota")]
+        if self.guest.is_some() {
+            self.last_vsync_s = timestamp_s;
+            return;
+        }
+        let pending = self.runtime.clock().pending_count();
+        if pending == 0 {
+            self.last_vsync_s = timestamp_s;
+            return;
+        }
+        let dt_ms = if self.last_vsync_s > 0.0 {
+            ((timestamp_s - self.last_vsync_s) * 1000.0).round().clamp(0.0, 100.0) as u64
+        } else {
+            0
+        };
+        self.last_vsync_s = timestamp_s;
+        if dt_ms == 0 {
+            return;
+        }
+        let fired = self.runtime.advance_clock(dt_ms);
+        if !fired.is_empty() || self.runtime.is_layout_dirty() {
+            self.flush_all(false);
+        }
+    }
+
     fn sync_viewport_and_flush(
         &mut self,
         mtm: MainThreadMarker,
@@ -146,6 +184,66 @@ pub(crate) fn enqueue_event_and_flush(handler_id: HandlerId, payload: EventPaylo
             }
         }
     });
+}
+
+/// Pumps the reactive virtual clock once per `CADisplayLink` vsync (ProMotion-paced).
+pub(crate) fn pump_display_link(timestamp_s: f64) {
+    APP_STATE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(state) = guard.as_mut() {
+                state.on_vsync(timestamp_s);
+            }
+        }
+    });
+}
+
+define_class!(
+    /// `CADisplayLink` target forwarding every ProMotion vsync into the reactive clock pump.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionDisplayLinkTarget"]
+    pub struct ScionDisplayLinkTarget;
+
+    unsafe impl NSObjectProtocol for ScionDisplayLinkTarget {}
+
+    impl ScionDisplayLinkTarget {
+        #[unsafe(method(step:))]
+        fn step(&self, link: &CADisplayLink) {
+            pump_display_link(link.timestamp());
+        }
+    }
+);
+
+impl ScionDisplayLinkTarget {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: `NSObject::init` is valid with `()` ivars on the main thread.
+        unsafe { msg_send![mtm.alloc::<Self>(), init] }
+    }
+}
+
+/// Builds a ProMotion-paced `CADisplayLink` (preferred `120`Hz, `80..=120` range) attached to the
+/// main run loop in common modes so the reactive clock keeps ticking during scroll tracking.
+fn install_display_link(
+    mtm: MainThreadMarker,
+) -> (Retained<CADisplayLink>, Retained<ScionDisplayLinkTarget>) {
+    let target = ScionDisplayLinkTarget::new(mtm);
+    // SAFETY: every Objective-C object is a valid `AnyObject`; `target` implements `step:` and is
+    // retained for the app's lifetime in `IosAppState`.
+    let any_target: &AnyObject =
+        unsafe { &*(target.as_ref() as *const ScionDisplayLinkTarget as *const AnyObject) };
+    // SAFETY: `any_target` is a live object responding to `step:` on the main thread.
+    let link =
+        unsafe { CADisplayLink::displayLinkWithTarget_selector(any_target, sel!(step:)) };
+    link.setPreferredFrameRateRange(CAFrameRateRange {
+        minimum: 80.0,
+        maximum: 120.0,
+        preferred: 120.0,
+    });
+    // SAFETY: attaching to the main run loop on the main thread with a static mode constant.
+    unsafe {
+        link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes);
+    }
+    (link, target)
 }
 
 /// Updates live `Viewport.keyboard_height` from `UIKeyboardWillChangeFrameNotification` and flushes.
@@ -380,6 +478,7 @@ fn bootstrap_window_for_scene(
             builder(&mut runtime);
         }
     }
+    let (display_link, display_target) = install_display_link(mtm);
     let mut state = IosAppState {
         #[cfg(feature = "ota")]
         guest,
@@ -392,6 +491,9 @@ fn bootstrap_window_for_scene(
         root_vc,
         _observer: observer,
         keyboard_height: 0.0,
+        last_vsync_s: 0.0,
+        _display_link: Some(display_link),
+        _display_target: Some(display_target),
     };
     state.flush_all(false);
 

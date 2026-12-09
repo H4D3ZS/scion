@@ -47,6 +47,8 @@ struct AndroidAppState {
     packer: AndroidFramePacker,
     events: EventQueue,
     mounter: Global<JObject<'static>>,
+    /// `Choreographer` frame-time (ns) of the previous vsync, `0` before the first tick.
+    last_vsync_nanos: u64,
 }
 
 thread_local! {
@@ -266,6 +268,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
                 packer,
                 events: EventQueue::new(),
                 mounter: mounter_global,
+                last_vsync_nanos: 0,
             });
         });
 
@@ -446,6 +449,52 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFlushFrame<'cal
     _activity: JObject<'caller>,
 ) {
     let outcome = unowned_env.with_env(flush_active_state);
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Choreographer` vsync tick (parity with the iOS `CADisplayLink` pump): advances the reactive
+/// [`VirtualClock`](scion_core::VirtualClock) by the real inter-frame delta only when timers are
+/// pending, then flushes the resulting diff. An idle UI advances no clock and does no work, so the
+/// Choreographer callback is cheap every frame.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnVsync<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    frame_time_nanos: jlong,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let should_flush = APP_STATE.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let Some(state) = guard.as_mut() else {
+                return false;
+            };
+            let now = frame_time_nanos.max(0) as u64;
+            #[cfg(feature = "ota")]
+            if state.guest.is_some() {
+                state.last_vsync_nanos = now;
+                return false;
+            }
+            if state.runtime.clock().pending_count() == 0 {
+                state.last_vsync_nanos = now;
+                return false;
+            }
+            let dt_ms = if state.last_vsync_nanos > 0 && now > state.last_vsync_nanos {
+                ((now - state.last_vsync_nanos) / 1_000_000).min(100)
+            } else {
+                0
+            };
+            state.last_vsync_nanos = now;
+            if dt_ms == 0 {
+                return false;
+            }
+            let fired = state.runtime.advance_clock(dt_ms);
+            !fired.is_empty() || state.runtime.is_layout_dirty()
+        });
+        if should_flush {
+            flush_active_state(env)?;
+        }
+        Ok(())
+    });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 

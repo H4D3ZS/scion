@@ -17,9 +17,11 @@ use scion_layout::{LayoutEngine, MockTextMeasurer};
 pub use scion_android as __android;
 
 pub mod icon;
+pub mod chrome;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
+    pub use crate::chrome::{GLASS_DOCK_TAG, NativeChrome, SHEET_CONTENT_TAG};
     pub use crate::icon::Icon;
     pub use crate::run_app;
     pub use scion_core::*;

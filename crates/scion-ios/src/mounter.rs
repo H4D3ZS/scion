@@ -15,19 +15,20 @@ use objc2::{
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSData, NSNumber, NSObject, NSObjectProtocol, NSString};
 use objc2_quartz_core::{
-    CABasicAnimation, CAGradientLayer, CAMediaTiming, CAMetalLayer, CATransaction,
+    CABasicAnimation, CAGradientLayer, CALayer, CAMediaTiming, CAMetalLayer, CATransaction,
 };
 use objc2_ui_kit::{
     NSLineBreakMode, NSObjectUIAccessibility, UIAccessibilityTraitButton,
     UIAccessibilityTraitHeader, UIAccessibilityTraitImage, UIAccessibilityTraitLink,
-    UIAccessibilityTraitNone, UIAccessibilityTraitStaticText, UIButton, UIButtonType, UIColor,
-    UIControl, UIControlEvents, UIControlState, UIFont, UIImage, UIImageView,
-    UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel, UINavigationController,
-    UINotificationFeedbackGenerator, UINotificationFeedbackType, UIProgressView,
-    UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollView,
-    UISelectionFeedbackGenerator, UITextBorderStyle, UITextField, UITextFieldViewMode,
-    UITextInputTraits, UIView, UIViewAnimating, UIViewAnimationCurve, UIViewContentMode,
-    UIViewController, UIViewPropertyAnimator,
+    UIAccessibilityTraitNone, UIAccessibilityTraitStaticText, UIBlurEffect, UIBlurEffectStyle,
+    UIButton, UIButtonType, UIColor, UIControl, UIControlEvents, UIControlState, UIFont, UIImage,
+    UIImageView, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel, UIModalPresentationStyle,
+    UINavigationController, UINotificationFeedbackGenerator, UINotificationFeedbackType,
+    UIProgressView, UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollView,
+    UISelectionFeedbackGenerator, UISheetPresentationControllerDetent, UITextBorderStyle,
+    UITextField, UITextFieldViewMode, UITextInputTraits, UIView, UIViewAnimating,
+    UIViewAnimationCurve, UIViewAutoresizing, UIViewContentMode, UIViewController,
+    UIViewPropertyAnimator, UIVisualEffectView,
 };
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
@@ -286,8 +287,34 @@ pub struct IosMounter {
     targets: HashMap<HandlerId, Retained<ScionActionTarget>>,
     template_pools: HashMap<u32, Vec<Retained<UIView>>>,
     list_slots: HashMap<NodeId, HashMap<usize, Retained<UIView>>>,
+    /// Frosted-glass dock nodes (tagged [`TAG_GLASS`]): maps the node to the `contentView`
+    /// of its backing `UIVisualEffectView`, so children mount inside the blur, not over it.
+    glass_content: HashMap<NodeId, Retained<UIView>>,
+    /// Per-glass-node `0.5pt` hairline top-border layer, re-sized on every frame change.
+    glass_hairlines: HashMap<NodeId, Retained<CALayer>>,
+    /// Last-applied `hidden` state per node, used to fire a one-shot scroll-offset reset
+    /// when a route/tab subtree transitions from hidden to visible.
+    last_hidden: HashMap<NodeId, bool>,
+    /// Active native sheet host: the content node reparented into the presented sheet, plus
+    /// the original superview and child index to restore on dismissal.
+    sheet_host: Option<SheetHost>,
     frames: FrameResolver,
     fonts: FontRegistry,
+}
+
+/// Semantic `tag` convention marking a container that should mount as a frosted-glass
+/// `UIVisualEffectView` (floating dock / translucent chrome) instead of a plain `UIView`.
+pub const TAG_GLASS: &str = "scion:glass";
+
+/// Semantic `tag` convention marking the subtree hosted inside a native detented sheet
+/// when [`MutationOp::PresentSheet`] fires (drag-to-dismiss product detail).
+pub const TAG_SHEET: &str = "scion:sheet";
+
+/// Records where a sheet-hosted content node came from so it can be reparented back into the
+/// base view tree (and re-hidden) when the native sheet is dismissed.
+struct SheetHost {
+    node: NodeId,
+    presenter: Retained<UIViewController>,
 }
 
 /// Clamps a corner radius so pills/capsules get true semicircular ends: a radius larger than half
@@ -320,6 +347,10 @@ impl IosMounter {
             list_slots: HashMap::new(),
             corner_radii: HashMap::new(),
             cards: HashMap::new(),
+            glass_content: HashMap::new(),
+            glass_hairlines: HashMap::new(),
+            last_hidden: HashMap::new(),
+            sheet_host: None,
             frames: FrameResolver::new(),
             fonts: FontRegistry::new(),
         }
@@ -478,6 +509,12 @@ impl IosMounter {
                     opacity,
                     transition,
                 } => {
+                    // Reset scroll position to the top the moment a route/tab subtree is revealed
+                    // (hidden -> visible), so switching tabs/filters always opens at (0, 0).
+                    let was_hidden = self.last_hidden.insert(*id, *hidden);
+                    if !*hidden && was_hidden != Some(false) {
+                        self.reset_scroll_offsets(*id, runtime);
+                    }
                     if let Some(spec) = *transition {
                         animated_visibility.push((*id, *hidden, *opacity, spec));
                     } else {
@@ -539,10 +576,10 @@ impl IosMounter {
                 }
                 MutationOp::PresentSheet {
                     sheet_id: _,
-                    detents: _,
+                    detents,
                     animated,
                 } => {
-                    self.present_sheet(*animated);
+                    self.present_sheet(detents, *animated, runtime);
                 }
                 MutationOp::DismissSheet { animated } => {
                     self.dismiss_sheet(*animated);
@@ -600,7 +637,13 @@ impl IosMounter {
     }
 
     fn create_view(&mut self, id: NodeId, kind: WidgetKind, runtime: &Runtime) {
+        let is_glass = kind == WidgetKind::View
+            && runtime
+                .get_node(id)
+                .and_then(|n| n.tag.as_deref())
+                .is_some_and(|t| t == TAG_GLASS);
         let view: Retained<UIView> = match kind {
+            WidgetKind::View if is_glass => self.create_glass_view(id),
             WidgetKind::Screen | WidgetKind::View => {
                 UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO)
             }
@@ -673,19 +716,70 @@ impl IosMounter {
         self.kinds.insert(id, kind);
     }
 
+    /// Builds a frosted-glass `UIVisualEffectView` (floating dock / translucent chrome) backed by
+    /// the live `systemChromeMaterial` blur, with a `0.5pt` hairline top border. Children attached
+    /// to this node are routed into the effect view's `contentView` so they sit *in* the blur.
+    fn create_glass_view(&mut self, id: NodeId) -> Retained<UIView> {
+        let effect =
+            UIBlurEffect::effectWithStyle(UIBlurEffectStyle::SystemChromeMaterial, self.mtm);
+        let blur = UIVisualEffectView::initWithEffect(self.mtm.alloc(), Some(&effect));
+        // 0.5pt top hairline, crisp on 2x/3x; sized to the live width in `apply_cg_frame`.
+        let hairline = CALayer::new();
+        let separator = uicolor_from_rgba(0x3C3C_4359);
+        // SAFETY: `separator` outlives the `CGColor()` borrow applied to the hairline layer.
+        unsafe {
+            hairline.setBackgroundColor(Some(&separator.CGColor()));
+        }
+        blur.layer().addSublayer(&hairline);
+        self.glass_hairlines.insert(id, hairline);
+        self.glass_content.insert(id, blur.contentView());
+        blur.into_super()
+    }
+
+    /// Resets the `contentOffset` of every scroll container inside `id`'s subtree to the top,
+    /// fired once when a route/tab subtree transitions from hidden to visible so screens always
+    /// open at `(0, 0)` instead of inheriting a previous scroll position.
+    fn reset_scroll_offsets(&self, id: NodeId, runtime: &Runtime) {
+        if let Some(view) = self.views.get(&id) {
+            if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+                scroll.setContentOffset(CGPoint::new(0.0, 0.0));
+            }
+        }
+        if let Some(node) = runtime.get_node(id) {
+            for &child in &node.children {
+                self.reset_scroll_offsets(child, runtime);
+            }
+        }
+    }
+
+    /// Finds the first node carrying the given semantic `tag` (used to locate the subtree hosted
+    /// inside a native sheet).
+    fn find_tagged(&self, tag: &str, runtime: &Runtime) -> Option<NodeId> {
+        runtime
+            .nodes()
+            .find(|(_, n)| n.tag.as_deref() == Some(tag))
+            .map(|(id, _)| id)
+    }
+
     fn destroy_view(&mut self, id: NodeId) {
         if let Some(view) = self.views.remove(&id) {
             view.removeFromSuperview();
         }
         self.kinds.remove(&id);
         self.list_slots.remove(&id);
+        self.glass_content.remove(&id);
+        self.glass_hairlines.remove(&id);
+        self.last_hidden.remove(&id);
         self.frames.remove(id);
     }
 
     fn attach_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
-        if let (Some(parent_view), Some(child_view)) =
-            (self.views.get(&parent), self.views.get(&child))
-        {
+        // A frosted-glass dock mounts its children inside the blur's `contentView`, not over it.
+        let parent_view = self
+            .glass_content
+            .get(&parent)
+            .or_else(|| self.views.get(&parent));
+        if let (Some(parent_view), Some(child_view)) = (parent_view, self.views.get(&child)) {
             parent_view.insertSubview_atIndex(child_view, index as isize);
         }
         if let Some(local_frame) = self.frames.attach(parent, child) {
@@ -719,12 +813,24 @@ impl IosMounter {
     }
 
     fn apply_cg_frame(&self, id: NodeId, frame: Frame) {
+        // A sheet-hosted root fills the sheet via autoresize; don't let the base-tree layout
+        // pass yank it back to its off-screen absolute frame while it is presented.
+        if self.sheet_host.as_ref().is_some_and(|h| h.node == id) {
+            return;
+        }
         if let Some(view) = self.views.get(&id) {
             let rect = CGRect::new(
                 CGPoint::new(frame.x as CGFloat, frame.y as CGFloat),
                 CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
             );
             view.setFrame(rect);
+            // Keep a frosted dock's 0.5pt top hairline spanning the live width.
+            if let Some(hairline) = self.glass_hairlines.get(&id) {
+                hairline.setFrame(CGRect::new(
+                    CGPoint::new(0.0, 0.0),
+                    CGSize::new(frame.width as CGFloat, 0.5),
+                ));
+            }
             // True capsule: never let the radius exceed half the shorter side.
             if let Some(&wanted) = self.corner_radii.get(&id) {
                 let clamped = clamp_corner_radius(wanted, frame.width, frame.height);
@@ -956,22 +1062,74 @@ impl IosMounter {
         let _ = nav.popViewControllerAnimated(animated);
     }
 
-    fn present_sheet(&self, animated: bool) {
-        let Some(ref nav) = self.nav_controller else {
+    /// Presents the subtree tagged [`TAG_SHEET`] as a genuine detented native sheet
+    /// (`UISheetPresentationController`) with drag-to-dismiss, a grabber, and fractional detents
+    /// (`>= 0.85` maps to the large detent, otherwise medium). The hosted content is reparented
+    /// into the sheet view and restored to the base tree on dismissal.
+    fn present_sheet(&mut self, detents: &[f32], animated: bool, runtime: &Runtime) {
+        let Some(nav) = self.nav_controller.clone() else {
             return;
         };
         let sheet_vc = UIViewController::new(self.mtm);
+        sheet_vc.setModalPresentationStyle(UIModalPresentationStyle::PageSheet);
+        if let Some(sheet) = sheet_vc.sheetPresentationController() {
+            let fractions: &[f32] = if detents.is_empty() {
+                &[0.6, 0.99]
+            } else {
+                detents
+            };
+            let mut arr: Vec<Retained<UISheetPresentationControllerDetent>> =
+                Vec::with_capacity(fractions.len());
+            for d in fractions {
+                arr.push(if *d >= 0.85 {
+                    UISheetPresentationControllerDetent::largeDetent(self.mtm)
+                } else {
+                    UISheetPresentationControllerDetent::mediumDetent(self.mtm)
+                });
+            }
+            let ns_detents = NSArray::from_retained_slice(&arr);
+            sheet.setDetents(&ns_detents);
+            sheet.setPrefersGrabberVisible(true);
+            sheet.setPrefersScrollingExpandsWhenScrolledToEdge(true);
+        }
+
         if let Some(sheet_view) = sheet_vc.view() {
             sheet_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+            // Host the tagged content subtree inside the sheet; it fills the sheet via autoresize
+            // (its own child layout stays relative, so inner frames remain correct).
+            if let Some(node) = self.find_tagged(TAG_SHEET, runtime) {
+                if let Some(content) = self.views.get(&node).cloned() {
+                    content.setHidden(false);
+                    content.setFrame(sheet_view.bounds());
+                    content.setAutoresizingMask(
+                        UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+                    );
+                    sheet_view.addSubview(&content);
+                    self.sheet_host = Some(SheetHost {
+                        node,
+                        presenter: sheet_vc.clone(),
+                    });
+                }
+            }
         }
-        let _ = sheet_vc.sheetPresentationController();
         nav.presentViewController_animated_completion(&sheet_vc, animated, None);
     }
 
-    fn dismiss_sheet(&self, animated: bool) {
+    fn dismiss_sheet(&mut self, animated: bool) {
         let Some(ref nav) = self.nav_controller else {
             return;
         };
+        // Restore hosted content back into the base view tree and re-hide it; the next reactive
+        // flush re-parents/re-frames it under its real container.
+        if let Some(host) = self.sheet_host.take() {
+            if let Some(content) = self.views.get(&host.node).cloned() {
+                content.removeFromSuperview();
+                content.setAutoresizingMask(UIViewAutoresizing(0));
+                content.setHidden(true);
+                self.root_container.addSubview(&content);
+            }
+            let _ = host.presenter;
+        }
         nav.dismissViewControllerAnimated_completion(animated, None);
     }
 
@@ -1046,6 +1204,18 @@ impl IosMounter {
     ) {
         let wanted = corner_radius.max(0.0);
         self.corner_radii.insert(id, wanted);
+        // Frosted-glass dock: keep the live blur visible. Clip to the rounded bounds but never
+        // paint an opaque fill (that would hide the material); skip border/card-shadow styling.
+        if self.glass_content.contains_key(&id) {
+            self.cards.remove(&id);
+            if let Some(view) = self.views.get(&id) {
+                let bounds = view.bounds().size;
+                let radius = clamp_corner_radius(wanted, bounds.width as f32, bounds.height as f32);
+                view.layer().setCornerRadius(radius as CGFloat);
+                view.setClipsToBounds(wanted > 0.0);
+            }
+            return;
+        }
         // Rounded + bordered plain containers render as soft cards: a diffused shadow
         // (opacity 0.06, radius 12, offset (0, 4)) and no bounds clipping so it can show.
         let is_card = matches!(self.kinds.get(&id), Some(WidgetKind::View))
