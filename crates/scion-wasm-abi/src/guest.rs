@@ -1,7 +1,7 @@
 //! Guest-side Scion Wasm runtime harness and quarantined `wasm32-unknown-unknown` linear-memory
 //! `extern "C"` exports/imports (`feature = "guest-exports"`).
 
-use scion_core::{MutationOp, Runtime, Viewport};
+use scion_core::{LifecycleEvent, MutationOp, Runtime, Viewport};
 use scion_layout::{LayoutEngine, TextMeasurer};
 
 use crate::codec::{AbiError, decode_guest_event, decode_viewport, encode_mutation_ops};
@@ -61,6 +61,16 @@ impl GuestRuntime {
         Ok(self.flush_encoded(measurer))
     }
 
+    /// Delivers an application lifecycle event and returns encoded diffs.
+    pub fn on_lifecycle(
+        &mut self,
+        event: LifecycleEvent,
+        measurer: &mut impl TextMeasurer,
+    ) -> Vec<u8> {
+        self.runtime.dispatch_lifecycle(event);
+        self.flush_encoded(measurer)
+    }
+
     /// Returns a reference to the inner [`Runtime`].
     #[inline]
     pub fn runtime(&self) -> &Runtime {
@@ -88,7 +98,7 @@ impl GuestRuntime {
 pub mod wasm_exports {
     use std::cell::RefCell;
 
-    use scion_core::Runtime;
+    use scion_core::{LifecycleEvent, Runtime};
     use scion_layout::TextMeasurer;
 
     use super::GuestRuntime;
@@ -281,6 +291,21 @@ pub mod wasm_exports {
             };
             let encoded = guest.advance_clock(ms, &mut measurer);
             alloc_and_write(&encoded)
+        })
+    }
+
+    /// Exported guest lifecycle handler returning packed `(ptr, len)` of diffs.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_on_lifecycle(code: u32) -> u64 {
+        let mut measurer = HostImportMeasurer;
+        GUEST_STATE.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            match (guard.as_mut(), LifecycleEvent::from_code(code)) {
+                (Some(guest), Some(event)) => {
+                    alloc_and_write(&guest.on_lifecycle(event, &mut measurer))
+                }
+                _ => pack_ptr_len(0, 0),
+            }
         })
     }
 

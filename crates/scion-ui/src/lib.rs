@@ -25,7 +25,7 @@ pub mod prelude {
         BiometricKind, Biometrics, CameraCapture, CapturedPhoto, Clipboard, Coordinates, DeepLinks,
         HapticStyle, Haptics, LifecycleEvent, Location, MockBiometrics, MockCameraCapture,
         MockDeepLinks, MockLocation, MockPushToken, MockWebAuth, PermissionStatus, PlatformError,
-        PushToken, SecureStorage, WebAuth,
+        PushToken, SecureStorage, WebAuth, storage,
     };
     pub use scion_router::{Route, Router, RouterBloc, RouterEvent, RouterState, SheetPresentation};
     #[cfg(feature = "ota")]
@@ -86,6 +86,7 @@ pub fn run_app(builder: impl Fn(&mut Runtime) + Send + Sync + 'static) {
                 right: 0.0,
             },
             keyboard_height: 0.0,
+            ..Viewport::default()
         });
         builder(&mut rt);
 

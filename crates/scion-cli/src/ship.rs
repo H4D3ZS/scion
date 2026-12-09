@@ -19,10 +19,16 @@ use crate::paths::{
     find_android_platform_jar, find_android_sdk, find_bundletool, find_jdk_tool,
     find_tool_in_path,
 };
+use crate::doctor::{DoctorCheck, run_toolchain_checks};
 use crate::plugin::{
-    discover_app_plugins, merge_android_manifest, merge_ios_entitlements, merge_ios_plist,
+    PluginManifest, discover_app_plugins, merge_android_manifest, merge_ios_entitlements,
+    merge_ios_plist,
 };
-use crate::verify::{VerifyReport, run_verify_hello_lippie};
+use crate::store_audit::{
+    Audit, audit_android_manifest, audit_elf, audit_entitlements, audit_info_plist, audit_macho,
+    audit_privacy_manifest, find_native_libraries, required_privacy_apis,
+};
+use crate::verify::{VerifyReport, audit_hello_lippie};
 
 /// Linker flag enforcing Google Play's mandatory 16 KB ELF `PT_LOAD` page alignment on
 /// `aarch64-linux-android` shared libraries.
@@ -100,7 +106,7 @@ pub fn verify_elf_16kb_alignment(bytes: &[u8]) -> Result<Vec<u64>, String> {
         }
     };
 
-    let e_phoff = read_u64(32) as usize;
+    let e_phoff = usize::try_from(read_u64(32)).map_err(|_| "ELF program headers out of range")?;
     let e_phentsize = read_u16(54) as usize;
     let e_phnum = read_u16(56) as usize;
 
@@ -115,7 +121,7 @@ pub fn verify_elf_16kb_alignment(bytes: &[u8]) -> Result<Vec<u64>, String> {
         let off = e_phoff
             .checked_add(idx.saturating_mul(e_phentsize))
             .ok_or("ELF program header offset overflow")?;
-        if off + 56 > bytes.len() {
+        if off.checked_add(56).is_none_or(|end| end > bytes.len()) {
             return Err(format!(
                 "truncated ELF program header #{idx} at offset {off}"
             ));
@@ -155,7 +161,31 @@ pub fn verify_elf_file_16kb_alignment(path: &Path) -> Result<Vec<u64>, String> {
 /// - `NSPrivacyAccessedAPICategorySystemBootTime` (`35F9.1`)
 /// - `NSPrivacyAccessedAPICategoryDiskSpace` (`E174.1`)
 pub fn generate_ios_privacy_manifest() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8"?>
+    generate_ios_privacy_manifest_for(&[])
+}
+
+/// Generates the `PrivacyInfo.xcprivacy` of an app that links `plugins`.
+pub fn generate_ios_privacy_manifest_for(plugins: &[PluginManifest]) -> String {
+    let mut apis = String::new();
+    for (category, reasons) in required_privacy_apis(plugins) {
+        let reasons: String = reasons
+            .iter()
+            .map(|reason| format!("                <string>{}</string>\n", xml_escape(reason)))
+            .collect();
+        apis.push_str(&format!(
+            r#"        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>{}</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+{reasons}            </array>
+        </dict>
+"#,
+            xml_escape(&category)
+        ));
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -167,35 +197,11 @@ pub fn generate_ios_privacy_manifest() -> String {
     <array/>
     <key>NSPrivacyAccessedAPITypes</key>
     <array>
-        <dict>
-            <key>NSPrivacyAccessedAPIType</key>
-            <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
-            <key>NSPrivacyAccessedAPITypeReasons</key>
-            <array>
-                <string>C617.1</string>
-            </array>
-        </dict>
-        <dict>
-            <key>NSPrivacyAccessedAPIType</key>
-            <string>NSPrivacyAccessedAPICategorySystemBootTime</string>
-            <key>NSPrivacyAccessedAPITypeReasons</key>
-            <array>
-                <string>35F9.1</string>
-            </array>
-        </dict>
-        <dict>
-            <key>NSPrivacyAccessedAPIType</key>
-            <string>NSPrivacyAccessedAPICategoryDiskSpace</string>
-            <key>NSPrivacyAccessedAPITypeReasons</key>
-            <array>
-                <string>E174.1</string>
-            </array>
-        </dict>
-    </array>
+{apis}    </array>
 </dict>
 </plist>
 "#
-    .to_string()
+    )
 }
 
 /// Target platform for `scion ship`.
@@ -345,7 +351,8 @@ impl ShipOptions {
             return explicit.clone();
         }
         match self.platform {
-            ShipPlatform::Ios => format!("com.scion.{}", self.package),
+            // Bundle identifiers cannot hold underscores.
+            ShipPlatform::Ios => format!("com.scion.{}", self.package.replace('_', "-")),
             ShipPlatform::Android => format!("com.scion.{}", self.package.replace('-', "_")),
         }
     }
@@ -397,6 +404,9 @@ pub struct PreflightReport {
     pub release_profile: ReleaseProfileCheck,
     /// `cargo audit` security scan summary.
     pub cargo_audit: CargoAuditResult,
+    /// `scion doctor` checks for the platform being shipped: store rules, then, unless this is a
+    /// dry run or a cloud build, the local toolchain.
+    pub doctor: Vec<DoctorCheck>,
 }
 
 /// Ephemeral Tart macOS VM dispatch plan for `scion ship --platform ios --cloud`.
@@ -737,12 +747,16 @@ pub fn run_cargo_audit(project_root: &Path, strict: bool) -> CargoAuditResult {
 /// `[profile.release]` check + `cargo audit`.
 pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
     let check = run_check(&opts.project_root, !opts.static_check_only);
-    let verify = run_verify_hello_lippie();
+    // Dual-target parity compiles the bundled demo, and says nothing about the app being shipped.
+    let verify = audit_hello_lippie();
     let release_profile = verify_release_profile(&opts.project_root);
     let cargo_audit = run_cargo_audit(&opts.project_root, opts.strict);
 
+    let doctor = run_ship_doctor(opts)?;
+
     let profile_gate = !opts.strict || release_profile.ok;
-    let passed = check.passed && verify.passed && cargo_audit.ok && profile_gate;
+    let doctor_gate = doctor.iter().all(|check| check.ok || check.optional);
+    let passed = check.passed && verify.passed && cargo_audit.ok && profile_gate && doctor_gate;
 
     let report = PreflightReport {
         passed,
@@ -750,6 +764,7 @@ pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
         verify,
         release_profile,
         cargo_audit,
+        doctor,
     };
 
     if !report.passed {
@@ -772,10 +787,138 @@ pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
         if opts.strict && !report.release_profile.ok {
             reasons.push(report.release_profile.detail.clone());
         }
+        for check in report.doctor.iter().filter(|c| !c.ok && !c.optional) {
+            reasons.push(format!("scion doctor: {}: {}", check.name, check.detail));
+        }
         return Err(format!("pre-flight release gate failed: {}", reasons.join("; ")));
     }
 
     Ok(report)
+}
+
+/// Runs the part of `scion doctor` that concerns the platform being shipped.
+fn run_ship_doctor(opts: &ShipOptions) -> Result<Vec<DoctorCheck>, String> {
+    let mut checks = store_checks(opts)?;
+    if !opts.dry_run && !opts.cloud {
+        // Only what a release build runs. A build server has no simulators or emulators.
+        let needed: &[&str] = match opts.platform {
+            ShipPlatform::Ios => &["rustup:aarch64-apple-ios"],
+            ShipPlatform::Android => &[
+                "android:sdk",
+                "android:aapt2",
+                "android:zipalign",
+                "android:apksigner",
+                "android:ndk",
+            ],
+        };
+        checks.extend(
+            run_toolchain_checks()
+                .into_iter()
+                .filter(|check| needed.contains(&check.name.as_str())),
+        );
+    }
+    Ok(checks)
+}
+
+/// Audits everything about an app that the stores check and that is known before it is compiled.
+pub fn store_checks(opts: &ShipOptions) -> Result<Vec<DoctorCheck>, String> {
+    let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
+    let checks = match opts.platform {
+        ShipPlatform::Ios => {
+            let mut checks = vec![
+                store_check("ios-info-plist", audit_info_plist(&ios_plist(opts, &plugins))),
+                store_check(
+                    "ios-privacy-manifest",
+                    audit_privacy_manifest(&generate_ios_privacy_manifest_for(&plugins), &plugins),
+                ),
+            ];
+            if let Some(entitlements) = merge_ios_entitlements(&plugins) {
+                checks.push(store_check("ios-entitlements", audit_entitlements(&entitlements)));
+            }
+            checks
+        }
+        ShipPlatform::Android => {
+            let mut libraries = Audit::default();
+            for path in find_native_libraries(&opts.project_root) {
+                libraries.errors.extend(audit_elf(&path).errors);
+            }
+            vec![
+                store_check(
+                    "android-manifest",
+                    audit_android_manifest(&android_manifest(opts, &plugins)),
+                ),
+                store_check("android-16kb-pages", libraries),
+            ]
+        }
+    };
+    Ok(checks)
+}
+
+fn store_check(name: &str, audit: Audit) -> DoctorCheck {
+    let problems: Vec<&str> = audit
+        .errors
+        .iter()
+        .chain(&audit.warnings)
+        .map(String::as_str)
+        .collect();
+    DoctorCheck {
+        name: format!("store:{name}"),
+        ok: problems.is_empty(),
+        optional: audit.passed(),
+        detail: if problems.is_empty() {
+            "ready to submit".to_string()
+        } else {
+            problems.join("; ")
+        },
+        fix: None,
+    }
+}
+
+/// Fails with everything `audit` found wrong in a built artifact.
+fn require(audit: Audit) -> Result<(), String> {
+    if audit.passed() {
+        Ok(())
+    } else {
+        Err(format!("store preflight failed: {}", audit.errors.join("; ")))
+    }
+}
+
+const MIN_IOS_VERSION: &str = "15.0";
+
+/// The `Info.plist` the app ships with.
+fn ios_plist(opts: &ShipOptions, plugins: &[PluginManifest]) -> String {
+    let plist = merge_ios_plist(&generate_ios_release_plist(&ios_bundle_spec(opts)), plugins);
+    crate::links::inject_ios_url_types(&plist, &crate::links::load_scion_links(&opts.project_root))
+}
+
+fn ios_bundle_spec(opts: &ShipOptions) -> IosBundleSpec {
+    IosBundleSpec {
+        executable: opts.package.clone(),
+        app_name: opts.display_app_name(),
+        bundle_id: opts.resolved_bundle_id(),
+        short_version: opts.version.clone(),
+        build_version: opts.build_number.to_string(),
+        min_ios_version: MIN_IOS_VERSION.to_string(),
+    }
+}
+
+/// The `AndroidManifest.xml` the app ships with.
+fn android_manifest(opts: &ShipOptions, plugins: &[PluginManifest]) -> String {
+    let base = generate_android_release_manifest(&android_release_spec(opts));
+    crate::links::inject_android_intent_filters(
+        &merge_android_manifest(&base, plugins),
+        &crate::links::load_scion_links(&opts.project_root),
+    )
+}
+
+fn android_release_spec(opts: &ShipOptions) -> AndroidReleaseSpec {
+    AndroidReleaseSpec {
+        package_id: opts.resolved_bundle_id(),
+        app_label: opts.display_app_name(),
+        native_lib: opts.package.replace('-', "_"),
+        version_name: opts.version.clone(),
+        version_code: opts.build_number,
+    }
 }
 
 /// Generates a production iOS `Info.plist` including the mandatory iOS 27
@@ -864,10 +1007,13 @@ pub fn generate_android_release_manifest(spec: &AndroidReleaseSpec) -> String {
     android:versionCode="{version_code}"
     android:versionName="{version_name}">
 
-    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:label="{app_label}"
+        android:supportsRtl="true"
         android:debuggable="false"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
         android:extractNativeLibs="true">
@@ -1279,14 +1425,7 @@ fn resolve_ios_signing(opts: &ShipOptions) -> Result<IosSigningConfig, String> {
 fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport, String> {
     let bundle_id = opts.resolved_bundle_id();
     let app_name = opts.display_app_name();
-    let spec = IosBundleSpec {
-        executable: opts.package.clone(),
-        app_name: app_name.clone(),
-        bundle_id: bundle_id.clone(),
-        short_version: opts.version.clone(),
-        build_version: opts.build_number.to_string(),
-        min_ios_version: "15.0".to_string(),
-    };
+    let spec = ios_bundle_spec(opts);
 
     let mut notes = Vec::new();
     if opts.cloud {
@@ -1372,6 +1511,8 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
         ])
         .args(local_ai_feature_args(opts.with_local_ai))
         .current_dir(&opts.project_root)
+        // Without it rustc targets iOS 10, which no longer gets an LC_BUILD_VERSION.
+        .env("IPHONEOS_DEPLOYMENT_TARGET", MIN_IOS_VERSION)
         .status()
         .map_err(|e| format!("failed to run cargo build --release for aarch64-apple-ios: {e}"))?;
     if !build_status.success() {
@@ -1395,20 +1536,21 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
     fs::create_dir_all(&app_bundle)
         .map_err(|e| format!("failed to create {}: {e}", app_bundle.display()))?;
 
+    let executable = fs::read(&bin_path)
+        .map_err(|e| format!("failed to read iOS binary {}: {e}", bin_path.display()))?;
+    require(audit_macho(&executable, &spec.min_ios_version))?;
+
     let staged_bin = app_bundle.join(&opts.package);
     fs::copy(&bin_path, &staged_bin)
         .map_err(|e| format!("failed to copy iOS binary into bundle: {e}"))?;
     set_executable_permissions(&staged_bin)?;
 
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
-    let links = crate::links::load_scion_links(&opts.project_root);
-    let merged_plist = merge_ios_plist(&generate_ios_release_plist(&spec), &plugins);
-    let merged_plist = crate::links::inject_ios_url_types(&merged_plist, &links);
-    fs::write(app_bundle.join("Info.plist"), merged_plist)
+    fs::write(app_bundle.join("Info.plist"), ios_plist(opts, &plugins))
         .map_err(|e| format!("failed to write Info.plist: {e}"))?;
     fs::write(
         app_bundle.join("PrivacyInfo.xcprivacy"),
-        generate_ios_privacy_manifest(),
+        generate_ios_privacy_manifest_for(&plugins),
     )
     .map_err(|e| format!("failed to write PrivacyInfo.xcprivacy: {e}"))?;
     if let Some(entitlements) = merge_ios_entitlements(&plugins) {
@@ -1588,7 +1730,6 @@ fn execute_tart_cloud_build(
 fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport, String> {
     let bundle_id = opts.resolved_bundle_id();
     let lib_name = opts.package.replace('-', "_");
-    let app_label = opts.display_app_name();
     let abis = if opts.android_abis.is_empty() {
         vec!["arm64-v8a".to_string()]
     } else {
@@ -1602,14 +1743,6 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
             ));
         }
     }
-
-    let manifest_spec = AndroidReleaseSpec {
-        package_id: bundle_id.clone(),
-        app_label,
-        native_lib: lib_name.clone(),
-        version_name: opts.version.clone(),
-        version_code: opts.build_number,
-    };
 
     let explicit_ks = opts
         .keystore_path
@@ -1636,7 +1769,7 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
     };
 
     if opts.dry_run {
-        let manifest_xml = generate_android_release_manifest(&manifest_spec);
+        let manifest_xml = generate_android_release_manifest(&android_release_spec(opts));
         let mut notes = vec![format!(
             "dry-run: generated Android release manifest ({} bytes, format={:?}, abis={})",
             manifest_xml.len(),
@@ -1711,7 +1844,7 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
         .current_dir(&opts.project_root)
         .env(linker_env, &linker)
         .envs(android_cc_env(triple, &linker));
-        if triple == "aarch64-linux-android" {
+        if matches!(triple, "aarch64-linux-android" | "x86_64-linux-android") {
             let existing = std::env::var("RUSTFLAGS").ok();
             cmd.env("RUSTFLAGS", append_android_16kb_rustflags(existing.as_deref()));
         }
@@ -1726,9 +1859,7 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
             .join(triple)
             .join("release")
             .join(format!("lib{lib_name}.so"));
-        if abi == "arm64-v8a" {
-            verify_elf_file_16kb_alignment(&so_path)?;
-        }
+        require(audit_elf(&so_path))?;
         let so_size = fs::metadata(&so_path)
             .map_err(|e| format!("expected cdylib at {}: {e}", so_path.display()))?
             .len();
@@ -1745,11 +1876,8 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
     let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
     let staging = TempDirGuard::new("android_ship")?;
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
-    let links = crate::links::load_scion_links(&opts.project_root);
     let release_manifest = staging.path().join("AndroidManifest.xml");
-    let merged_manifest = merge_android_manifest(&generate_android_release_manifest(&manifest_spec), &plugins);
-    let merged_manifest = crate::links::inject_android_intent_filters(&merged_manifest, &links);
-    fs::write(&release_manifest, merged_manifest)
+    fs::write(&release_manifest, android_manifest(opts, &plugins))
         .map_err(|e| format!("failed to write release AndroidManifest.xml: {e}"))?;
 
     fs::create_dir_all(&opts.out_dir)

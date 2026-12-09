@@ -9,9 +9,11 @@
 #![warn(missing_docs)]
 
 mod clock;
+mod embed;
 mod focus;
 mod id;
 mod identity;
+mod lifecycle;
 mod locale;
 mod media;
 mod mutation;
@@ -20,17 +22,24 @@ mod perf;
 mod query;
 mod redact;
 mod runtime;
+mod semantics;
 mod signal;
 mod store;
 mod viewport;
 
 pub use crate::clock::VirtualClock;
+pub use crate::embed::{
+    NativeViewSlot, NavigationDecision, NavigationEvent, NavigationPhase, PlatformViewState,
+    WebViewConfig, WebViewError, WebViewPolicy,
+};
 pub use crate::focus::{FocusManager, KEYBOARD_AVOIDANCE_MARGIN, keyboard_avoidance_offset};
+pub use crate::lifecycle::{LifecycleEvent, SnapshotError, StateSnapshot};
 pub use crate::locale::{
     LocaleStore, current_locale, register_translations, set_locale, tr_lookup, with_active_locale,
 };
 pub use crate::perf::{
-    DirtyKind, FRAME_BUDGET_P99_MS, PanAxis, SharedElementDelta, keyboard_docked_offset,
+    DirtyKind, FRAME_BUDGET_P99_MS, PanAxis, ScrollAxisLock, ScrollOwner, SharedElementDelta,
+    keyboard_docked_offset,
     lock_pan_axis, shared_element_delta,
 };
 pub use crate::identity::{
@@ -59,6 +68,7 @@ pub use crate::node::{
     TextStyle, Transform, UiNode, VisibilityStyle,
 };
 pub use crate::runtime::{NodeBuilder, Runtime, UiContext};
+pub use crate::semantics::{SemanticsIssue, SemanticsNode, SemanticsRole};
 pub use crate::signal::Signal;
 pub use crate::store::{
     Bloc, Effect, EffectContext, EffectDispatcher, MainThreadWaker, Selector, Store, StoreObserver,
@@ -66,4 +76,7 @@ pub use crate::store::{
 };
 #[cfg(debug_assertions)]
 pub use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
-pub use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
+pub use crate::viewport::{
+    FluidValue, Insets, LayoutDirection, LogicalInsets, Orientation, SizeClass, SizeTier,
+    ThemeStyle, Viewport,
+};

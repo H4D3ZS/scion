@@ -62,6 +62,7 @@ impl McpServer {
                 right: 0.0,
             },
             keyboard_height: 0.0,
+            ..Viewport::default()
         });
         builder(&mut runtime);
         let _ = runtime.flush_mutations();

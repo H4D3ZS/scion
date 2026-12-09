@@ -2,7 +2,7 @@
 //!
 //! 100% Safe Rust, zero Swift/Obj-C/Kotlin/Java files, zero Xcode/Gradle projects.
 //! Demonstrates:
-//! - Reactive counter driven by a `Copy` `Signal<i32>` and native button taps
+//! - Reactive counter driven by a `Store<CounterBloc>` and native button taps
 //! - Native two-way `TextInput` bound to `Signal<String>`
 //! - Zero-boilerplate responsive layout (`readable_container`, `fluid_font`, `adaptive_stack`,
 //!   and `AutoGrid`) adapting smoothly from `320pt` Split View through `852×393` landscape
@@ -11,6 +11,31 @@
 #![deny(unsafe_code)]
 
 use scion_ui::prelude::*;
+
+/// Tap counter business logic.
+pub struct CounterBloc;
+
+/// Events handled by [`CounterBloc`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CounterEvent {
+    /// Adds one.
+    Increment,
+    /// Returns to zero.
+    Reset,
+}
+
+impl Bloc for CounterBloc {
+    type State = i32;
+    type Event = CounterEvent;
+
+    fn reduce(taps: &mut i32, event: CounterEvent) -> Effect<CounterEvent> {
+        *taps = match event {
+            CounterEvent::Increment => taps.saturating_add(1),
+            CounterEvent::Reset => 0,
+        };
+        Effect::none()
+    }
+}
 
 /// Handles to key `hello-lippie` UI nodes for tests and inspection.
 pub struct HelloLippieHandles {
@@ -32,7 +57,6 @@ pub struct HelloLippieHandles {
 
 /// Constructs the `hello-lippie` interface in `rt`.
 pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
-    let count = rt.create_signal(0i32);
     let name = rt.create_signal(String::from("Lippie"));
 
     let mut counter_label = NodeId::default();
@@ -59,6 +83,9 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
     ];
 
     rt.build(|cx| {
+        let counter = cx.create_store::<CounterBloc>(0);
+        let taps = counter.select(|taps| *taps);
+
         cx.screen(|cx| {
             cx.scroll_view(ScrollAxis::Vertical, |cx| {
                 readable_body = cx
@@ -77,7 +104,7 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
                                 } else {
                                     who
                                 };
-                                format!("Welcome, {display}! Taps: {}", count.get())
+                                format!("Welcome, {display}! Taps: {}", taps.get())
                             })
                             .tag("counter_label")
                             .fluid_font(15.0, 3.8, 19.0)
@@ -113,7 +140,7 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
                                     .corner_radius(12.0)
                                     .min_height(48.0)
                                     .flex_grow(1.0)
-                                    .on_tap(move || count.update(|c| *c += 1))
+                                    .on_tap(move || counter.dispatch(CounterEvent::Increment))
                                     .id();
 
                                 reset_button = cx
@@ -130,7 +157,7 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
                                     .min_width(96.0)
                                     .flex_shrink(0.0)
                                     .on_compact_narrow(|s| s.width_pct(100.0))
-                                    .on_tap(move || count.set(0))
+                                    .on_tap(move || counter.dispatch(CounterEvent::Reset))
                                     .id();
                             })
                             .tag("action_row")
@@ -210,6 +237,7 @@ mod tests {
                 right: 0.0,
             },
             keyboard_height: 0.0,
+            ..Viewport::default()
         };
         let mut rt = Runtime::with_viewport(phone);
         let handles = build_hello_lippie(&mut rt);

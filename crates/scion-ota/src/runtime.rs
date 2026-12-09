@@ -1,11 +1,11 @@
 //! Sandboxed `wasmi` pure-interpreter host session executing `wasm32-unknown-unknown` Scion
 //! guest modules with zero JIT and strictly quarantined host imports.
 
-use scion_core::{EventPayload, HandlerId, MutationOp, Viewport};
+use scion_core::{EventPayload, HandlerId, LifecycleEvent, MutationOp, Viewport};
 use scion_layout::TextMeasurer;
 use scion_wasm_abi::{
     ABI_VERSION, EXPORT_ABI_VERSION, EXPORT_ADVANCE_CLOCK, EXPORT_ALLOC, EXPORT_DISPATCH_EVENT,
-    EXPORT_FREE, EXPORT_INIT, EXPORT_ON_VIEWPORT, GuestEvent, HOST_MODULE, HostEffectRequest,
+    EXPORT_FREE, EXPORT_INIT, EXPORT_ON_LIFECYCLE, EXPORT_ON_VIEWPORT, GuestEvent, HOST_MODULE, HostEffectRequest,
     IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, decode_host_effect, decode_mutation_ops,
     encode_guest_event, encode_viewport, pack_size_f32, unpack_ptr_len,
 };
@@ -25,12 +25,14 @@ pub struct OtaSession {
     store: Store<HostState>,
     memory: Memory,
     limits: OtaLimits,
+    peak_fuel_used: u64,
     alloc_fn: TypedFunc<u32, u32>,
     free_fn: TypedFunc<(u32, u32), ()>,
     init_fn: TypedFunc<(u32, u32), u64>,
     dispatch_fn: TypedFunc<(u32, u32), u64>,
     advance_clock_fn: TypedFunc<u64, u64>,
     on_viewport_fn: TypedFunc<(u32, u32), u64>,
+    on_lifecycle_fn: Option<TypedFunc<u32, u64>>,
 }
 
 impl OtaSession {
@@ -201,17 +203,20 @@ impl OtaSession {
         let on_viewport_fn = instance
             .get_typed_func(&store, EXPORT_ON_VIEWPORT)
             .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ON_VIEWPORT}: {e}")))?;
+        let on_lifecycle_fn = instance.get_typed_func(&store, EXPORT_ON_LIFECYCLE).ok();
 
         Ok(Self {
             store,
             memory,
             limits,
+            peak_fuel_used: 0,
             alloc_fn,
             free_fn,
             init_fn,
             dispatch_fn,
             advance_clock_fn,
             on_viewport_fn,
+            on_lifecycle_fn,
         })
     }
 
@@ -241,6 +246,7 @@ impl OtaSession {
             .advance_clock_fn
             .call(&mut self.store, ms)
             .map_err(|e| OtaError::WasmTrap(format!("scion_advance_clock trapped: {e}")))?;
+        self.record_fuel();
         self.read_and_free_ops(packed)
     }
 
@@ -248,6 +254,20 @@ impl OtaSession {
     pub fn on_viewport(&mut self, viewport: &Viewport) -> Result<Vec<MutationOp>, OtaError> {
         let bytes = encode_viewport(viewport);
         self.call_bytes_to_ops(self.on_viewport_fn, &bytes)
+    }
+
+    /// Delivers an application lifecycle event and returns any resulting diffs. Does nothing for a
+    /// guest that does not handle them.
+    pub fn on_lifecycle(&mut self, event: LifecycleEvent) -> Result<Vec<MutationOp>, OtaError> {
+        let Some(on_lifecycle) = self.on_lifecycle_fn else {
+            return Ok(Vec::new());
+        };
+        refill_fuel(&mut self.store, self.limits.fuel_per_dispatch)?;
+        let packed = on_lifecycle
+            .call(&mut self.store, event.code())
+            .map_err(|e| OtaError::WasmTrap(format!("{EXPORT_ON_LIFECYCLE} trapped: {e}")))?;
+        self.record_fuel();
+        self.read_and_free_ops(packed)
     }
 
     /// Drains all sandboxed [`HostEffectRequest`]s emitted by the guest since the last call.
@@ -258,6 +278,22 @@ impl OtaSession {
     /// Returns all `(level, message)` logs emitted by the guest via `host_log`.
     pub fn logs(&self) -> &[(u32, String)] {
         &self.store.data().logs
+    }
+
+    /// Current size of the guest's linear memory, which never shrinks.
+    pub fn memory_bytes(&self) -> usize {
+        self.memory.data_size(&self.store)
+    }
+
+    /// Most fuel any one call has used, out of [`OtaLimits::fuel_per_dispatch`].
+    pub fn peak_fuel_used(&self) -> u64 {
+        self.peak_fuel_used
+    }
+
+    fn record_fuel(&mut self) {
+        let left = self.store.get_fuel().unwrap_or(0);
+        let used = self.limits.fuel_per_dispatch.saturating_sub(left);
+        self.peak_fuel_used = self.peak_fuel_used.max(used);
     }
 
     fn call_bytes_to_ops(
@@ -277,6 +313,7 @@ impl OtaSession {
             .map_err(|e| OtaError::WasmTrap(format!("linear memory write failed: {e}")))?;
 
         let packed_res = func.call(&mut self.store, (ptr, len));
+        self.record_fuel();
         let _ = self.free_fn.call(&mut self.store, (ptr, len));
         let packed =
             packed_res.map_err(|e| OtaError::WasmTrap(format!("guest call trapped: {e}")))?;

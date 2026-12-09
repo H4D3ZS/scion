@@ -2926,7 +2926,9 @@ dependencies = [
  "apple-codesign",
  "getrandom 0.2.17",
  "hello-lippie",
+ "plist",
  "qrcode",
+ "quick-xml",
  "scion-core",
  "scion-layout",
  "scion-ota",
@@ -3046,6 +3048,7 @@ version = "0.1.0"
 dependencies = [
  "scion-core",
  "scion-layout",
+ "scion-wasm-abi",
  "serde",
  "serde_json",
  "wasm-bindgen",

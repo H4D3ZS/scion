@@ -296,6 +296,12 @@ impl ImageLoader {
         }
     }
 
+    /// Drops every cached image, for when the OS asks the app to release memory. Images already
+    /// shown stay on screen.
+    pub fn clear_cache(&mut self) {
+        self.cache = ImageCache::new(self.cache.budget_bytes());
+    }
+
     /// Registers the [`MainThreadWaker`] used to flush completed fetches onto the UI thread.
     pub fn set_waker(&mut self, waker: Arc<dyn MainThreadWaker>) {
         self.waker = Some(waker);

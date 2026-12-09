@@ -14,7 +14,8 @@ pub mod storage;
 use std::collections::HashMap;
 use std::fmt;
 
-use scion_core::{EffectDispatcher, Viewport};
+use scion_core::EffectDispatcher;
+pub use scion_core::LifecycleEvent;
 
 /// Haptic feedback intensity levels supported by iOS `UIImpactFeedbackGenerator` and
 /// Android `HapticFeedbackConstants`.
@@ -28,19 +29,6 @@ pub enum HapticStyle {
     Heavy,
     /// Selection tick feedback.
     Selection,
-}
-
-/// Application lifecycle events delivered by iOS `UISceneDelegate` or Android `ScionActivity`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LifecycleEvent {
-    /// App entered the foreground and became interactive.
-    Foreground,
-    /// App moved to the background.
-    Background,
-    /// OS viewport, safe-area insets, dark mode, font scale, or IME keyboard changed.
-    ViewportChanged(Viewport),
-    /// System requested releasing non-essential caches.
-    MemoryWarning,
 }
 
 /// Cross-platform runtime permission state returned by OS capability APIs.

@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use scion_core::{SnapshotError, StateSnapshot};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -18,6 +19,8 @@ pub enum StorageError {
     Io(std::io::Error),
     /// JSON (de)serialization error.
     Serde(serde_json::Error),
+    /// A saved state snapshot is corrupt or from an incompatible version.
+    Snapshot(SnapshotError),
     /// SQLite error (only with the `sqlite` feature).
     #[cfg(feature = "sqlite")]
     Sqlite(rusqlite::Error),
@@ -28,6 +31,7 @@ impl std::fmt::Display for StorageError {
         match self {
             StorageError::Io(e) => write!(f, "storage io error: {e}"),
             StorageError::Serde(e) => write!(f, "storage serde error: {e}"),
+            StorageError::Snapshot(e) => write!(f, "storage snapshot error: {e}"),
             #[cfg(feature = "sqlite")]
             StorageError::Sqlite(e) => write!(f, "storage sqlite error: {e}"),
         }
@@ -42,13 +46,20 @@ impl From<std::io::Error> for StorageError {
     }
 }
 
+impl From<SnapshotError> for StorageError {
+    fn from(e: SnapshotError) -> Self {
+        StorageError::Snapshot(e)
+    }
+}
+
 impl From<serde_json::Error> for StorageError {
     fn from(e: serde_json::Error) -> Self {
         StorageError::Serde(e)
     }
 }
 
-/// Returns the default app data directory (`$SCION_APP_DATA_DIR`, else `~/.scion/app-data`).
+/// Returns the default app data directory: `$SCION_APP_DATA_DIR`, which the Android runner sets, else
+/// `Library/Application Support` in an iOS app's container, else `~/.scion/app-data`.
 fn default_app_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("SCION_APP_DATA_DIR") {
         return PathBuf::from(dir);
@@ -57,6 +68,10 @@ fn default_app_data_dir() -> PathBuf {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    if cfg!(target_os = "ios") {
+        // The container itself is read-only.
+        return home.join("Library/Application Support/scion");
+    }
     home.join(".scion").join("app-data")
 }
 
@@ -112,6 +127,28 @@ impl KvStore {
             self.save(&map)?;
         }
         Ok(())
+    }
+
+    /// Saves the app state captured when it was backgrounded, replacing any earlier snapshot.
+    pub fn save_snapshot(&self, snapshot: &StateSnapshot) -> Result<(), StorageError> {
+        std::fs::create_dir_all(&self.root)?;
+        let tmp = self.root.join("scion-state.snapshot.part");
+        std::fs::write(&tmp, snapshot.to_bytes())?;
+        std::fs::rename(&tmp, self.snapshot_path())?;
+        Ok(())
+    }
+
+    /// Reads the snapshot saved by [`Self::save_snapshot`], or `None` when there is none.
+    pub fn load_snapshot(&self) -> Result<Option<StateSnapshot>, StorageError> {
+        match std::fs::read(self.snapshot_path()) {
+            Ok(bytes) => Ok(Some(StateSnapshot::from_bytes(&bytes)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(StorageError::Io(e)),
+        }
+    }
+
+    fn snapshot_path(&self) -> PathBuf {
+        self.root.join("scion-state.snapshot")
     }
 
     /// Returns `true` when `key` is present.

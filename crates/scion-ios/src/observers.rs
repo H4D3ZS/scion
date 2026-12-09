@@ -4,15 +4,19 @@
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSValue};
+use objc2_foundation::{
+    NSLocale, NSLocaleLanguageDirection, NSNotification, NSNotificationCenter, NSObject,
+    NSObjectProtocol, NSValue,
+};
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UIApplication, UIContentSizeCategoryDidChangeNotification,
+    NSValueUIGeometryExtensions, UIApplication, UIApplicationDidReceiveMemoryWarningNotification,
+    UIContentSizeCategoryDidChangeNotification,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification, UIScreen,
     UITraitEnvironment, UIUserInterfaceStyle, UIView, UIWindow,
 };
-use scion_core::{Insets, Viewport};
+use scion_core::{Insets, LayoutDirection, LifecycleEvent, Viewport};
 
-use crate::app::{handle_content_size_change, handle_keyboard_height_change};
+use crate::app::{handle_content_size_change, handle_keyboard_height_change, handle_lifecycle};
 use crate::common::{content_size_category_to_font_scale, normalize_viewport};
 
 define_class!(
@@ -56,6 +60,11 @@ define_class!(
             let font_scale = read_current_font_scale(mtm);
             handle_content_size_change(font_scale);
         }
+
+        #[unsafe(method(didReceiveMemoryWarning:))]
+        fn did_receive_memory_warning(&self, _notification: &NSNotification) {
+            handle_lifecycle(LifecycleEvent::LowMemory);
+        }
     }
 );
 
@@ -68,7 +77,7 @@ impl ScionNotificationObserver {
             unsafe { msg_send![mtm.alloc::<Self>(), init] };
 
         let center = NSNotificationCenter::defaultCenter();
-        // SAFETY: `observer` is kept retained for the app lifetime and implements both selectors.
+        // SAFETY: `observer` is kept retained for the app lifetime and implements all three selectors.
         unsafe {
             center.addObserver_selector_name_object(
                 observer.as_ref(),
@@ -80,6 +89,12 @@ impl ScionNotificationObserver {
                 observer.as_ref(),
                 sel!(contentSizeCategoryDidChange:),
                 Some(UIContentSizeCategoryDidChangeNotification),
+                None,
+            );
+            center.addObserver_selector_name_object(
+                observer.as_ref(),
+                sel!(didReceiveMemoryWarning:),
+                Some(UIApplicationDidReceiveMemoryWarningNotification),
                 None,
             );
         }
@@ -137,7 +152,7 @@ pub(crate) fn read_viewport_from_window(
         root_view.traitCollection().userInterfaceStyle() == UIUserInterfaceStyle::Dark
     };
 
-    normalize_viewport(
+    let viewport = normalize_viewport(
         width,
         height,
         scale_factor,
@@ -145,5 +160,19 @@ pub(crate) fn read_viewport_from_window(
         dark_mode,
         safe_insets,
         keyboard_height,
-    )
+    );
+    Viewport {
+        direction: read_layout_direction(),
+        ..viewport
+    }
+}
+
+/// Reads the reading direction of the OS language. UIKit's own layout direction stays left-to-right
+/// unless the bundle holds `.lproj` translations, and Scion apps keep theirs in Rust.
+fn read_layout_direction() -> LayoutDirection {
+    let language = NSLocale::preferredLanguages().firstObject();
+    match language.map(|language| NSLocale::characterDirectionForLanguage(&language)) {
+        Some(NSLocaleLanguageDirection::RightToLeft) => LayoutDirection::Rtl,
+        _ => LayoutDirection::Ltr,
+    }
 }

@@ -8,6 +8,10 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.DisplayMetrics;
 import android.view.View;
 import android.view.Window;
@@ -25,9 +29,16 @@ import android.window.OnBackInvokedDispatcher;
  * batched packed-array {@code MutationOp} frames to {@link ScionViewMounter}.
  */
 public class ScionActivity extends Activity {
+    private static final int LIFECYCLE_FOREGROUND = 0;
+    private static final int LIFECYCLE_INACTIVE = 1;
+    private static final int LIFECYCLE_BACKGROUND = 2;
+    private static final int LIFECYCLE_LOW_MEMORY = 3;
+
+    private final Handler mainThread = new Handler(Looper.getMainLooper());
     private FrameLayout rootView;
     private ScionViewMounter mounter;
     private boolean initialized = false;
+    private int lifecycle = LIFECYCLE_INACTIVE;
 
     private float insetTopDp = 0f;
     private float insetBottomDp = 0f;
@@ -39,6 +50,12 @@ public class ScionActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        // Where `scion_platform::storage` keeps its files.
+        try {
+            Os.setenv("SCION_APP_DATA_DIR", getFilesDir().getPath(), true);
+        } catch (ErrnoException ignored) {
+            // Storage calls will report the missing directory.
+        }
         loadAppNativeLibrary();
 
         rootView = new FrameLayout(this);
@@ -51,6 +68,8 @@ public class ScionActivity extends Activity {
         DisplayMetrics dm = getResources().getDisplayMetrics();
         float fontScale = getResources().getConfiguration().fontScale;
         mounter = new ScionViewMounter(this, rootView, dm.density, fontScale);
+        // Rust positions every view from the left edge, in right-to-left languages too.
+        rootView.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
 
         rootView.setOnApplyWindowInsetsListener((view, insets) -> {
             updateInsetsFromWindow(insets);
@@ -82,6 +101,57 @@ public class ScionActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        setLifecycle(LIFECYCLE_FOREGROUND);
+    }
+
+    @Override
+    protected void onPause() {
+        setLifecycle(LIFECYCLE_INACTIVE);
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        setLifecycle(LIFECYCLE_BACKGROUND);
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (mounter != null) {
+            mounter.release();
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        if (initialized) {
+            nativeOnLifecycle(LIFECYCLE_LOW_MEMORY);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // UI_HIDDEN only says the app left the screen, which onStop already reports.
+        if (initialized && level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) {
+            nativeOnLifecycle(LIFECYCLE_LOW_MEMORY);
+        }
+    }
+
+    private void setLifecycle(int next) {
+        lifecycle = next;
+        if (initialized) {
+            nativeOnLifecycle(next);
+        }
+    }
+
+    @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (mounter != null && mounter.handleBackPress()) {
@@ -96,7 +166,7 @@ public class ScionActivity extends Activity {
         applyEdgeToEdgeSystemBars(isDarkMode(newConfig));
         if (mounter != null) {
             DisplayMetrics dm = getResources().getDisplayMetrics();
-            mounter.updateMetrics(dm.density, newConfig.fontScale);
+            mounter.updateMetrics(dm.density, newConfig.fontScale, isRtl(newConfig));
         }
         if (rootView != null) {
             WindowInsets rootInsets = rootView.getRootWindowInsets();
@@ -106,6 +176,10 @@ public class ScionActivity extends Activity {
             notifyViewportOrInit();
             rootView.requestApplyInsets();
         }
+    }
+
+    private static boolean isRtl(Configuration cfg) {
+        return cfg.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
     }
 
     private static boolean isDarkMode(Configuration cfg) {
@@ -211,7 +285,8 @@ public class ScionActivity extends Activity {
 
         float widthDp = widthPx / density;
         float heightDp = heightPx / density;
-        mounter.updateMetrics(density, fontScale);
+        boolean rtl = isRtl(cfg);
+        mounter.updateMetrics(density, fontScale, rtl);
 
         if (!initialized) {
             initialized = true;
@@ -226,7 +301,10 @@ public class ScionActivity extends Activity {
                     insetBottomDp,
                     insetLeftDp,
                     insetRightDp,
-                    keyboardHeightDp);
+                    keyboardHeightDp,
+                    rtl);
+            // The activity usually resumes before its first layout brings Rust up.
+            nativeOnLifecycle(lifecycle);
         } else {
             nativeOnViewportChanged(
                     widthDp,
@@ -238,7 +316,8 @@ public class ScionActivity extends Activity {
                     insetBottomDp,
                     insetLeftDp,
                     insetRightDp,
-                    keyboardHeightDp);
+                    keyboardHeightDp,
+                    rtl);
         }
     }
 
@@ -252,6 +331,36 @@ public class ScionActivity extends Activity {
         nativeDispatchText(handlerId, text);
     }
 
+    /** Called by {@link ScionViewMounter} for events that carry no data. */
+    void dispatchSimple(long handlerId) {
+        nativeDispatchSimple(handlerId);
+    }
+
+    /** Called by {@link ScionViewMounter} when a web view navigates. */
+    void dispatchNavigation(long handlerId, int phase, String url) {
+        nativeDispatchNavigation(handlerId, phase, url);
+    }
+
+    /** Returns the view that Rust registered for a platform view slot, or null. */
+    View createPlatformView(String slot) {
+        return nativeCreatePlatformView(slot);
+    }
+
+    /** Asks Rust whether a web view may navigate to {@code url}. Safe to call from any thread. */
+    int decideNavigation(long nodeId, String url) {
+        return nativeDecideNavigation(nodeId, url);
+    }
+
+    /** Called by Rust from any thread when a background task has results for the UI thread. */
+    public void postToMainThread() {
+        mainThread.post(
+                () -> {
+                    if (initialized) {
+                        nativeFlushFrame();
+                    }
+                });
+    }
+
     public native void nativeInit(
             ScionViewMounter mounter,
             float widthDp,
@@ -263,7 +372,8 @@ public class ScionActivity extends Activity {
             float insetBottomDp,
             float insetLeftDp,
             float insetRightDp,
-            float keyboardHeightDp);
+            float keyboardHeightDp,
+            boolean rtl);
 
     public native void nativeOnViewportChanged(
             float widthDp,
@@ -275,11 +385,22 @@ public class ScionActivity extends Activity {
             float insetBottomDp,
             float insetLeftDp,
             float insetRightDp,
-            float keyboardHeightDp);
+            float keyboardHeightDp,
+            boolean rtl);
 
     public native void nativeDispatchClick(long handlerId);
 
     public native void nativeDispatchText(long handlerId, String text);
+
+    public native void nativeDispatchSimple(long handlerId);
+
+    public native void nativeDispatchNavigation(long handlerId, int phase, String url);
+
+    public native int nativeDecideNavigation(long nodeId, String url);
+
+    public native View nativeCreatePlatformView(String slot);
+
+    public native void nativeOnLifecycle(int code);
 
     public native void nativeFlushFrame();
 }
