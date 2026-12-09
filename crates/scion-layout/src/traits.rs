@@ -35,6 +35,9 @@ pub struct TextTraits {
     pub secure: bool,
     /// Multi-line, auto-growing text entry (`TextInput` only; `UITextView` on iOS).
     pub multiline: bool,
+    /// Content is encoded [`crate::rich::RichSpan`]s (`Text` only): mixed weights, colors,
+    /// strikethrough and underlined links, measured and rendered span by span.
+    pub rich: bool,
 }
 
 impl TextTraits {
@@ -51,6 +54,7 @@ impl TextTraits {
                 "tnum" => traits.tabular_numerals = true,
                 "secure" => traits.secure = true,
                 "multiline" => traits.multiline = true,
+                "rich" => traits.rich = true,
                 other => {
                     if let Some(cap) = other
                         .strip_prefix("cap=")
@@ -80,6 +84,9 @@ impl TextTraits {
         }
         if self.multiline {
             parts.push("multiline".into());
+        }
+        if self.rich {
+            parts.push("rich".into());
         }
         if parts.is_empty() {
             None
@@ -169,6 +176,7 @@ mod tests {
             max_font_scale: Some(1.35),
             secure: false,
             multiline: false,
+            rich: false,
         };
         let encoded = t.encode();
         assert_eq!(encoded.as_deref(), Some("scion:tnum,cap=1.35"));

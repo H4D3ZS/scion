@@ -303,3 +303,22 @@ fn display_text_caps_dynamic_type() {
     assert!((display(3.0) - capped).abs() < 0.5, "display text grew past the 1.35x cap");
     assert!(display(1.0) < capped, "display text should still grow up to the cap");
 }
+
+#[test]
+fn audit_checks_each_rich_span_contrast() {
+    // A rich node whose second span is near-invisible must fail even though the base ink passes.
+    let theme = Preset::Editorial.theme(false);
+    let vp = viewport(375.0, false);
+    let mut h = common::Harness::mount(vp, theme.surface, |rt| {
+        rt.build(|cx| {
+            cx.screen(move |cx| {
+                rich_text(cx, &[Span::new("Fine "), Span::new("faint").color(0xF2F2_F2FF)], TextStyle::body(theme));
+            })
+            .background(theme.surface);
+        });
+    });
+    h.relayout();
+    let found = h.audit("rich-probe");
+    assert!(found.iter().any(|v| v.contains("span \"faint\"")), "{found:?}");
+    assert!(!found.iter().any(|v| v.contains("span \"Fine \"")), "{found:?}");
+}

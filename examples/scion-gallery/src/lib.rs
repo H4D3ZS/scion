@@ -478,6 +478,21 @@ fn motion_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
 fn components_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
     header(cx, "Design system", "Components", theme);
 
+    let tapped = cx.create_signal(String::from("Tap a link"));
+    section(cx, "Rich text", theme, move |cx| {
+        sale_price(cx, "$89", Some("$129.00"), TextStyle::headline(theme), theme);
+        rich_text(
+            cx,
+            &linkify("Ship faster with #scion, built by @jules. Docs at https://scion.dev", theme.info),
+            TextStyle::body(theme),
+        )
+        .width(Dimension::Percent(100.0))
+        .on_link(move |target| tapped.set(format!("Opened {target}")));
+        cx.reactive_text(move || tapped.get())
+            .tag("rich-link-status")
+            .text_style(TextStyle::caption(theme));
+    });
+
     section(cx, "Typography", theme, |cx| {
         for role in TextRole::ALL {
             let name = format!("{role:?}");

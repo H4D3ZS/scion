@@ -238,6 +238,17 @@ impl LayoutEngine {
                 let traits = crate::TextTraits::parse(node.text_style.font_family.as_deref());
                 let font_scale = traits.effective_font_scale(viewport.font_scale);
                 let measured = match node.kind {
+                    WidgetKind::Text if traits.rich => {
+                        let spans = crate::rich::decode(node.text.as_deref().unwrap_or(""));
+                        let scaled_font = node.resolved_font_size(&viewport) * font_scale;
+                        measurer.measure_rich(
+                            &spans,
+                            scaled_font,
+                            node.text_style.weight,
+                            traits,
+                            max_width,
+                        )
+                    }
                     WidgetKind::Text | WidgetKind::Button => {
                         let text = node.text.as_deref().unwrap_or("");
                         let scaled_font = node.resolved_font_size(&viewport) * font_scale;

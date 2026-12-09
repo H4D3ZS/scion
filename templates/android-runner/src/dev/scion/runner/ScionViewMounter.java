@@ -1498,6 +1498,7 @@ public final class ScionViewMounter {
     private void destroyView(long id) {
         stopPulse(id);
         View view = views.remove(id);
+        richTexts.remove(id);
         HeroFlight flight = heroFlights.remove(id);
         if (flight != null && flight.animator != null) {
             flight.animator.cancel();
@@ -1617,12 +1618,133 @@ public final class ScionViewMounter {
         }
     }
 
+    /** Encoded rich text last applied per node (scion_layout::rich wire form). */
+    private final HashMap<Long, String> richTexts = new HashMap<>();
+
+    /**
+     * Decodes scion_layout::rich spans ("\u0001attrs\u0002text" per span) into a Spannable over
+     * the TextView's base style: w(weight) c(RRGGBBAA) s(scale) x(strike) u(underline)
+     * t(tabular) l(link, rest of attrs). Linked spans deliver a Started navigation event with
+     * their target to the node's navigation handler.
+     */
+    private CharSequence richSpans(final long id, String encoded) {
+        android.text.SpannableStringBuilder out = new android.text.SpannableStringBuilder();
+        boolean hasLinks = false;
+        for (String chunk : encoded.split("\u0001")) {
+            if (chunk.isEmpty()) {
+                continue;
+            }
+            int sep = chunk.indexOf('\u0002');
+            String attrs = sep >= 0 ? chunk.substring(0, sep) : "";
+            String body = sep >= 0 ? chunk.substring(sep + 1) : chunk;
+            int start = out.length();
+            out.append(body);
+            int end = out.length();
+            if (end == start) {
+                continue;
+            }
+            int flags = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+            String rest = attrs;
+            while (!rest.isEmpty()) {
+                if (rest.charAt(0) == 'l') {
+                    final String url = rest.substring(1);
+                    hasLinks = true;
+                    out.setSpan(new android.text.style.ClickableSpan() {
+                        @Override
+                        public void onClick(View widget) {
+                            Long handler = navigationHandlers.get(id);
+                            if (handler != null) {
+                                activity.dispatchNavigation(handler, 0, url);
+                            }
+                        }
+
+                        @Override
+                        public void updateDrawState(TextPaint ds) {
+                            // Keep the span's own color / underline (set by sibling spans).
+                        }
+                    }, start, end, flags);
+                    break;
+                }
+                int semi = rest.indexOf(';');
+                String item = semi >= 0 ? rest.substring(0, semi) : rest;
+                rest = semi >= 0 ? rest.substring(semi + 1) : "";
+                if (item.isEmpty()) {
+                    continue;
+                }
+                String value = item.substring(1);
+                try {
+                    switch (item.charAt(0)) {
+                        case 'w': {
+                            int w = Integer.parseInt(value);
+                            if (Build.VERSION.SDK_INT >= 28) {
+                                out.setSpan(new android.text.style.TypefaceSpan(
+                                        Typeface.create(Typeface.DEFAULT, Math.max(1, Math.min(1000, w)), false)),
+                                        start, end, flags);
+                            } else if (w >= 600) {
+                                out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, end, flags);
+                            }
+                            break;
+                        }
+                        case 'c':
+                            out.setSpan(new android.text.style.ForegroundColorSpan(
+                                    rgbaToArgb((int) Long.parseLong(value, 16))), start, end, flags);
+                            break;
+                        case 's':
+                            out.setSpan(new android.text.style.RelativeSizeSpan(Float.parseFloat(value)),
+                                    start, end, flags);
+                            break;
+                        case 'x':
+                            out.setSpan(new android.text.style.StrikethroughSpan(), start, end, flags);
+                            break;
+                        case 'u':
+                            out.setSpan(new android.text.style.UnderlineSpan(), start, end, flags);
+                            break;
+                        case 't':
+                            out.setSpan(new TabularSpan(), start, end, flags);
+                            break;
+                        default:
+                            break;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Malformed attribute: render the span unstyled.
+                }
+            }
+        }
+        View view = views.get(id);
+        if (hasLinks && view instanceof TextView) {
+            ((TextView) view).setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+            ((TextView) view).setHighlightColor(Color.TRANSPARENT);
+        }
+        return out;
+    }
+
+    /** Tabular (fixed-width) numerals for one span. */
+    private static final class TabularSpan extends android.text.style.MetricAffectingSpan {
+        @Override
+        public void updateMeasureState(TextPaint paint) {
+            paint.setFontFeatureSettings("tnum");
+        }
+
+        @Override
+        public void updateDrawState(TextPaint paint) {
+            paint.setFontFeatureSettings("tnum");
+        }
+    }
+
     private void setText(long id, String text) {
         View view = views.get(id);
         if (!(view instanceof TextView)) {
             return;
         }
         TextView tv = (TextView) view;
+        if (!(tv instanceof EditText) && text.startsWith("\u0001")) {
+            if (!text.equals(richTexts.get(id))) {
+                richTexts.put(id, text);
+                tv.setText(richSpans(id, text));
+            }
+            return;
+        }
+        richTexts.remove(id);
         CharSequence current = tv.getText();
         if (current != null && current.toString().equals(text)) {
             return;

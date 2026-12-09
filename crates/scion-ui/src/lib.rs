@@ -29,6 +29,7 @@ pub mod blocks;
 pub mod motion;
 pub mod shader;
 pub mod hero;
+pub mod rich;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
@@ -79,6 +80,7 @@ pub mod prelude {
     pub use crate::presets::Preset;
     pub use crate::shader::{Shaded, Shader, ShaderPreset};
     pub use crate::hero::{HERO_SPRING, Heroic};
+    pub use crate::rich::{RichText, Span, linkify, reactive_rich_text, rich_text, sale_price};
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
     };

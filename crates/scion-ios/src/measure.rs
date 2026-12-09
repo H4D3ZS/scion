@@ -67,6 +67,37 @@ impl TextMeasurer for IosTextMeasurer {
             UIFont::monospacedDigitSystemFontOfSize_weight(font_size.max(1.0) as CGFloat, ui_weight);
         self.measure_with_font(text, &font, max_width)
     }
+
+    fn measure_rich(
+        &mut self,
+        spans: &[scion_layout::rich::RichSpan],
+        font_size: f32,
+        weight: u16,
+        traits: TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        // The exact attributed string the mounter renders (color does not affect metrics).
+        let base = crate::rich::BaseStyle {
+            size: font_size.max(1.0) as CGFloat,
+            weight,
+            color: 0x0000_00FF,
+            tabular: traits.tabular_numerals,
+        };
+        self.label.setAttributedText(Some(&crate::rich::attributed(spans, base)));
+        let constraint_w = max_width
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .map(f64::from)
+            .unwrap_or(10_000.0);
+        let fitted = self.label.sizeThatFits(CGSize::new(constraint_w as CGFloat, 100_000.0));
+        let empty = spans.iter().all(|s| s.text.is_empty());
+        let width = if empty {
+            0.0
+        } else {
+            let w = fitted.width.ceil() as f32;
+            max_width.filter(|l| l.is_finite()).map_or(w, |l| w.min(l.max(0.0)))
+        };
+        (width, fitted.height.ceil() as f32)
+    }
 }
 
 impl IosTextMeasurer {

@@ -33,6 +33,27 @@ pub trait TextMeasurer {
         let _ = traits;
         self.measure(text, font_size, weight, max_width)
     }
+
+    /// Measures rich-text `spans` over a base `font_size` / `weight`. The default is a safe upper
+    /// bound (the whole run at the heaviest weight and largest scale, so text never clips);
+    /// native measurers override it with exact attributed-string metrics.
+    fn measure_rich(
+        &mut self,
+        spans: &[crate::rich::RichSpan],
+        font_size: f32,
+        weight: u16,
+        traits: crate::TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
+        let heaviest = spans.iter().filter_map(|s| s.weight).fold(weight, u16::max);
+        let largest = spans.iter().map(crate::rich::RichSpan::effective_scale).fold(1.0, f32::max);
+        let traits = crate::TextTraits {
+            tabular_numerals: traits.tabular_numerals || spans.iter().any(|s| s.tabular),
+            ..traits
+        };
+        self.measure_with_traits(&plain, font_size * largest, heaviest, traits, max_width)
+    }
 }
 
 /// Deterministic headless [`TextMeasurer`] used for unit tests, `scion verify`, and benchmarks.

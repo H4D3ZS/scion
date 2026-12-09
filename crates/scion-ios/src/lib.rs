@@ -22,6 +22,8 @@ pub mod measure;
 pub mod mounter;
 #[cfg(target_os = "ios")]
 pub mod observers;
+#[cfg(target_os = "ios")]
+pub(crate) mod rich;
 
 #[cfg(target_os = "ios")]
 pub use crate::app::run_ios_app;

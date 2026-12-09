@@ -15,6 +15,7 @@ use crate::components::{button, ButtonVariant};
 use crate::controls::{CalendarDate, day_chip};
 use crate::hero::{self, Heroic};
 use crate::icon::Icon;
+use crate::rich::sale_price;
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
 
@@ -231,12 +232,10 @@ fn listing_card_impl<'a>(
 
         cx.hstack(move |cx| {
             cx.vstack(|cx| {
-                cx.text(listing.price.clone())
-                    .text_style(TextStyle::title(theme).tabular());
-                if let Some(was) = listing.compare_at.clone() {
-                    cx.text(format!("Was {was}"))
-                        .text_style(TextStyle::caption(theme).tabular());
-                }
+                // Current price, struck original and -N% in one native text node (wraps as a
+                // unit on narrow cards).
+                sale_price(cx, &listing.price, listing.compare_at.as_deref(), TextStyle::title(theme), theme)
+                    .width(Dimension::Percent(100.0));
             })
             .flex_grow(1.0)
             .min_width(Dimension::Px(0.0));
@@ -1047,14 +1046,13 @@ pub fn product_detail<'a>(
                         cx.text(listing.title.clone())
                             .a11y_role(A11yRole::Header)
                             .text_style(TextStyle::headline(theme));
-                        cx.hstack(move |cx| {
-                            cx.text(listing.price.clone()).text_style(TextStyle::title(theme).tabular());
-                            if let Some(was) = listing.compare_at.clone() {
-                                cx.text(format!("Was {was}")).text_style(TextStyle::caption(theme).tabular());
-                            }
-                        })
-                        .align_items(Align::End)
-                        .gap(theme.s);
+                        sale_price(
+                            cx,
+                            &listing.price,
+                            listing.compare_at.as_deref(),
+                            TextStyle::headline(theme),
+                            theme,
+                        );
                         button(cx, "Add to Bag", ButtonVariant::Primary, theme)
                             .haptic(HapticStyle::Success)
                             .on_tap(move || on_add(i));

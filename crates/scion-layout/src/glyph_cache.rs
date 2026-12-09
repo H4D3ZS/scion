@@ -168,4 +168,87 @@ impl<M: TextMeasurer> TextMeasurer for CachedTextMeasurer<'_, M> {
         self.cache.insert(style, text, size);
         size
     }
+
+    // Trait-styled and rich runs go to the native measurer: the cache key has no traits, and
+    // falling back to the trait-less default measured tabular digits with proportional ones.
+    fn measure_with_traits(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        traits: crate::TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        if !traits.tabular_numerals {
+            return self.measure(text, font_size, weight, max_width);
+        }
+        self.inner.measure_with_traits(text, font_size, weight, traits, max_width)
+    }
+
+    fn measure_rich(
+        &mut self,
+        spans: &[crate::rich::RichSpan],
+        font_size: f32,
+        weight: u16,
+        traits: crate::TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        self.inner.measure_rich(spans, font_size, weight, traits, max_width)
+    }
+}
+
+#[cfg(test)]
+mod forwarding_tests {
+    use super::*;
+    use crate::TextMeasurer;
+
+    /// Records which entry point the cache forwarded to.
+    #[derive(Default)]
+    struct Probe {
+        traits_calls: usize,
+        rich_calls: usize,
+    }
+
+    impl TextMeasurer for Probe {
+        fn measure(&mut self, text: &str, font_size: f32, _: u16, _: Option<f32>) -> (f32, f32) {
+            (text.len() as f32 * font_size * 0.5, font_size)
+        }
+
+        fn measure_with_traits(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            weight: u16,
+            _: crate::TextTraits,
+            max_width: Option<f32>,
+        ) -> (f32, f32) {
+            self.traits_calls += 1;
+            self.measure(text, font_size, weight, max_width)
+        }
+
+        fn measure_rich(
+            &mut self,
+            _: &[crate::rich::RichSpan],
+            font_size: f32,
+            _: u16,
+            _: crate::TextTraits,
+            _: Option<f32>,
+        ) -> (f32, f32) {
+            self.rich_calls += 1;
+            (1.0, font_size)
+        }
+    }
+
+    #[test]
+    fn traits_and_rich_runs_reach_the_native_measurer() {
+        let mut cache = GlyphRunCache::default();
+        let mut probe = Probe::default();
+        let tnum = crate::TextTraits { tabular_numerals: true, ..Default::default() };
+        let _ = cache.wrap(&mut probe).measure_with_traits("$1,284", 17.0, 700, tnum, None);
+        let _ = cache.wrap(&mut probe).measure_with_traits("plain", 17.0, 400, crate::TextTraits::default(), None);
+        let rich = [crate::rich::RichSpan::new("a")];
+        let _ = cache.wrap(&mut probe).measure_rich(&rich, 17.0, 400, crate::TextTraits::default(), None);
+        assert_eq!(probe.traits_calls, 1, "only the tabular run bypasses the cache");
+        assert_eq!(probe.rich_calls, 1);
+    }
 }

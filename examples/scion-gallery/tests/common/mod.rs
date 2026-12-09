@@ -195,20 +195,27 @@ impl Harness {
             if matches!(n.kind, WidgetKind::Text | WidgetKind::Button)
                 && n.text.as_deref().is_some_and(|t| !t.trim().is_empty())
             {
-                let ink = n.text_style.color_rgba;
-                if ink & 0xFF < 0xF0 {
-                    continue;
-                }
                 let bg = self.backdrop(id);
-                let size = n.resolved_font_size(&vp);
-                let large = size >= 18.0 || (size >= 14.0 && n.text_style.weight >= 700);
-                let min = if large { 3.0 } else { 4.5 };
-                let ratio = contrast_ratio(ink, bg);
-                if ratio < min {
-                    out.push(format!(
-                        "{what}: contrast {ratio:.2} < {min} (ink {ink:08X} on {bg:08X}) :: {}",
-                        self.label(id)
-                    ));
+                let base_size = n.resolved_font_size(&vp);
+                // Rich text: every span is checked with its own color, size and weight.
+                let spans = scion_layout::rich::decode(n.text.as_deref().unwrap_or_default());
+                for span in spans.iter().filter(|s| !s.text.trim().is_empty()) {
+                    let ink = span.color.unwrap_or(n.text_style.color_rgba);
+                    if ink & 0xFF < 0xF0 {
+                        continue;
+                    }
+                    let size = base_size * span.effective_scale();
+                    let weight = span.weight.unwrap_or(n.text_style.weight);
+                    let large = size >= 18.0 || (size >= 14.0 && weight >= 700);
+                    let min = if large { 3.0 } else { 4.5 };
+                    let ratio = contrast_ratio(ink, bg);
+                    if ratio < min {
+                        out.push(format!(
+                            "{what}: contrast {ratio:.2} < {min} (ink {ink:08X} on {bg:08X}) span {:?} :: {}",
+                            span.text,
+                            self.label(id)
+                        ));
+                    }
                 }
             }
         }

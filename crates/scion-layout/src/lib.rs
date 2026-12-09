@@ -15,6 +15,7 @@ mod hit;
 pub mod lifecycle;
 mod measure;
 pub mod motion;
+pub mod rich;
 mod snap;
 mod style;
 mod traits;

@@ -184,13 +184,17 @@ impl TextStyle {
     /// The `scion:` traits family carrying tabular numerals and the Dynamic Type cap, if any.
     #[must_use]
     pub fn traits_family(&self) -> Option<String> {
+        self.traits().encode()
+    }
+
+    /// The decoded text traits this style carries.
+    #[must_use]
+    pub fn traits(&self) -> TextTraits {
         TextTraits {
             tabular_numerals: self.tabular,
             max_font_scale: self.max_scale,
-            secure: false,
-            multiline: false,
+            ..TextTraits::default()
         }
-        .encode()
     }
 }
 

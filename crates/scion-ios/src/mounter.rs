@@ -478,6 +478,12 @@ pub struct IosMounter {
     overlays: HashSet<NodeId>,
     /// Shared delegate restricting overlay taps to the backdrop (gesture delegates are weak).
     backdrop: Retained<backdrop::ScionBackdropDelegate>,
+    /// Last applied text style per `Text` node: the base rich spans inherit.
+    text_styles: HashMap<NodeId, crate::rich::BaseStyle>,
+    /// Encoded rich-text content per `Text` node (`scion_layout::rich`).
+    rich_texts: HashMap<NodeId, String>,
+    /// Link-tap targets on rich labels (gesture targets are unretained).
+    link_targets: HashMap<NodeId, Retained<crate::rich::ScionLinkTarget>>,
     /// Last-applied `hidden` state per node, used to fire a one-shot scroll-offset reset
     /// when a route/tab subtree transitions from hidden to visible.
     last_hidden: HashMap<NodeId, bool>,
@@ -576,6 +582,9 @@ impl IosMounter {
             hero_flights: HashMap::new(),
             overlays: HashSet::new(),
             backdrop: backdrop::ScionBackdropDelegate::new(mtm),
+            text_styles: HashMap::new(),
+            rich_texts: HashMap::new(),
+            link_targets: HashMap::new(),
             last_hidden: HashMap::new(),
             last_secure: HashMap::new(),
             sheet_host: None,
@@ -1105,6 +1114,9 @@ impl IosMounter {
         self.liquid_glass.remove(&id);
         self.hero_flights.remove(&id);
         self.overlays.remove(&id);
+        self.text_styles.remove(&id);
+        self.rich_texts.remove(&id);
+        self.link_targets.remove(&id);
         self.last_hidden.remove(&id);
         self.last_secure.remove(&id);
         self.scroll_delegates.remove(&id);
@@ -1319,10 +1331,19 @@ impl IosMounter {
         }
     }
 
-    fn set_text(&self, id: NodeId, text: &str) {
-        let Some(view) = self.views.get(&id) else {
+    fn set_text(&mut self, id: NodeId, text: &str) {
+        let Some(view) = self.views.get(&id).cloned() else {
             return;
         };
+        if self.kinds.get(&id) == Some(&WidgetKind::Text) && scion_layout::rich::is_encoded(text) {
+            self.rich_texts.insert(id, text.to_string());
+            self.apply_rich(id);
+            if self.text_alerts.contains(&id) {
+                announce(&NSString::from_str(&scion_layout::rich::plain(text)));
+            }
+            return;
+        }
+        self.rich_texts.remove(&id);
         let ns_text = NSString::from_str(text);
         match self.kinds.get(&id).copied() {
             Some(WidgetKind::Text) => {
@@ -1558,6 +1579,24 @@ impl IosMounter {
         nav.dismissViewControllerAnimated_completion(animated, None);
     }
 
+    /// Renders `id`'s encoded spans over its last text style as an attributed string.
+    fn apply_rich(&self, id: NodeId) {
+        let (Some(view), Some(encoded)) = (self.views.get(&id), self.rich_texts.get(&id)) else {
+            return;
+        };
+        let Some(label) = view.downcast_ref::<UILabel>() else {
+            return;
+        };
+        let base = self.text_styles.get(&id).copied().unwrap_or(crate::rich::BaseStyle {
+            size: 17.0,
+            weight: 400,
+            color: 0x0000_00FF,
+            tabular: false,
+        });
+        let spans = scion_layout::rich::decode(encoded);
+        label.setAttributedText(Some(&crate::rich::attributed(&spans, base)));
+    }
+
     fn set_text_style(
         &mut self,
         id: NodeId,
@@ -1598,6 +1637,18 @@ impl IosMounter {
                         label.setFont(Some(&font));
                         label.setTextColor(Some(&color));
                     }
+                }
+                self.text_styles.insert(
+                    id,
+                    crate::rich::BaseStyle {
+                        size: scaled_size,
+                        weight,
+                        color: color_rgba,
+                        tabular: traits.tabular_numerals,
+                    },
+                );
+                if self.rich_texts.contains_key(&id) {
+                    self.apply_rich(id);
                 }
             }
             Some(WidgetKind::Button) => {
@@ -1784,6 +1835,10 @@ impl IosMounter {
         if event == EventKind::Navigation {
             if let Some(delegate) = self.web_views.get(&id) {
                 delegate.set_handler(handler_id);
+            } else if let Some(label) = view.downcast_ref::<UILabel>() {
+                // Rich text links (`scion_layout::rich`): tapped spans navigate.
+                let target = crate::rich::ScionLinkTarget::attach(label, handler_id, self.mtm);
+                self.link_targets.insert(id, target);
             }
             return;
         }

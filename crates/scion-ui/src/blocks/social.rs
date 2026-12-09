@@ -16,6 +16,7 @@ use scion_core::{
 use super::{compact_count, grouped, hairline, icon_button, ink_on};
 use crate::components::{ButtonVariant, avatar, button};
 use crate::hero::{self, Heroic};
+use crate::rich;
 use crate::icon::Icon;
 use crate::motion::{self, Kinetic, MotionKind, animated_counter, like_burst};
 use crate::theme::Theme;
@@ -630,9 +631,26 @@ fn post_card_impl<'a>(
 
         let full = post.body.clone();
         let short = preview(&post.body);
-        cx.reactive_text(move || if expanded.get() { full.clone() } else { short.clone() })
-            .text_style(TextStyle::body(theme))
-            .width(Dimension::Percent(100.0));
+        // #hashtags and @mentions are emphasized inline (one native text node). They are not
+        // links here: a post card has no navigation handler to send them to.
+        let accent = theme.info;
+        rich::reactive_rich_text(
+            cx,
+            move || {
+                let body = if expanded.get() { &full } else { &short };
+                rich::linkify(body, accent)
+                    .into_iter()
+                    .map(|span| {
+                        let raw = span.into_raw();
+                        let emphasized = raw.link.is_some();
+                        let span = rich::Span::new(raw.text);
+                        if emphasized { span.color(accent).weight(600) } else { span }
+                    })
+                    .collect()
+            },
+            TextStyle::body(theme),
+        )
+        .width(Dimension::Percent(100.0));
         if long {
             cx.button("See more")
                 .a11y_label("Toggle full post")
