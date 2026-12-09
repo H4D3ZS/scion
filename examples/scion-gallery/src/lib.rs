@@ -18,15 +18,68 @@
 
 use scion_ui::prelude::*;
 
-/// Gallery tabs in navigation order: `(symbol, label)`. Five, per the platform tab-bar
-/// guideline; the theme lab lives under Components behind a segmented control.
+/// Gallery tabs in navigation order: `(symbol, label)` (five, per the tab-bar guideline).
 pub const TABS: [(&str, &str); 5] = [
-    ("square.grid.2x2", "Catalog"),
-    ("person.2", "Social"),
+    ("person.2", "Feed"),
     ("bag", "Store"),
     ("bubble.left.and.bubble.right", "Chat"),
-    ("chart.bar", "Stats"),
+    ("chart.bar", "Money"),
+    ("wand.and.stars", "Lab"),
 ];
+
+/// Lab sub-pages, in segmented-control order.
+pub const LAB_PAGES: [&str; 3] = ["Themes", "Motion", "Components"];
+
+/// Live appearance choice in the theme lab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    /// Follow the system light / dark setting.
+    #[default]
+    System,
+    /// Force light.
+    Light,
+    /// Force dark.
+    Dark,
+}
+
+/// Gallery selections that survive a live rebuild (kept outside the runtime on purpose).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GalleryState {
+    /// Active preset.
+    pub preset: Preset,
+    /// Appearance override.
+    pub appearance: Appearance,
+    /// Tab to reopen after a rebuild.
+    pub tab: usize,
+    /// Lab sub-page to reopen after a rebuild.
+    pub lab: usize,
+}
+
+thread_local! {
+    static STATE: std::cell::Cell<GalleryState> = const { std::cell::Cell::new(GalleryState {
+        preset: Preset::Editorial,
+        appearance: Appearance::System,
+        tab: 0,
+        lab: 0,
+    }) };
+}
+
+/// Current gallery selections.
+#[must_use]
+pub fn gallery_state() -> GalleryState {
+    STATE.with(std::cell::Cell::get)
+}
+
+/// Switches preset / appearance and rebuilds the whole app live on its next frame.
+pub fn switch_theme(preset: Preset, appearance: Appearance) {
+    STATE.with(|s| {
+        let mut st = s.get();
+        st.preset = preset;
+        st.appearance = appearance;
+        s.set(st);
+    });
+    request_rebuild();
+}
 
 /// Maximum centered content width on expanded viewports.
 pub const MAX_CONTENT_WIDTH: f32 = 1040.0;
@@ -44,7 +97,7 @@ pub struct GalleryHandles {
     pub actions: Signal<bool>,
     /// Toast visibility.
     pub toast: Signal<bool>,
-    /// Catalog sub-page: `0` = components, `1` = theme lab.
+    /// Lab sub-page index into [`LAB_PAGES`].
     pub catalog: Signal<usize>,
 }
 
@@ -52,30 +105,41 @@ pub struct GalleryHandles {
 /// Debug builds honor `SCION_GALLERY_PRESET=<editorial|social|fintech|warm|midnight>` and
 /// `SCION_GALLERY_TAB=<0..4>` / `SCION_GALLERY_THEMES=1` for screenshot automation.
 pub fn build_app(rt: &mut Runtime) {
+    let mut state = gallery_state();
     #[cfg(debug_assertions)]
-    let preset = std::env::var("SCION_GALLERY_PRESET")
-        .ok()
-        .and_then(|name| {
-            Preset::ALL
-                .into_iter()
-                .find(|p| p.name().eq_ignore_ascii_case(&name))
-        })
-        .unwrap_or(Preset::Editorial);
-    #[cfg(not(debug_assertions))]
-    let preset = Preset::Editorial;
-    let handles = build_gallery(rt, preset);
+    if let Some(p) = std::env::var("SCION_GALLERY_PRESET").ok().and_then(|name| {
+        Preset::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(&name))
+    }) {
+        state.preset = p;
+        STATE.with(|s| s.set(state));
+    }
+    let dark = match state.appearance {
+        Appearance::System => rt.viewport().dark_mode,
+        Appearance::Light => false,
+        Appearance::Dark => true,
+    };
+    let mut vp = rt.viewport();
+    vp.dark_mode = dark;
+    rt.set_viewport(vp);
+    let handles = build_gallery(rt, state.preset);
+    handles.tab.set(state.tab);
+    handles.catalog.set(state.lab);
     #[cfg(debug_assertions)]
-    if let Some(tab) = std::env::var("SCION_GALLERY_TAB")
-        .ok()
-        .and_then(|t| t.parse::<usize>().ok())
     {
-        handles.tab.set(tab.min(TABS.len() - 1));
+        if let Some(tab) = std::env::var("SCION_GALLERY_TAB").ok().and_then(|t| t.parse::<usize>().ok()) {
+            handles.tab.set(tab.min(TABS.len() - 1));
+        }
+        // Screenshot automation for the live rebuild path: switch preset after launch.
+        if let Some(p) = std::env::var("SCION_GALLERY_DEMO_SWITCH").ok().and_then(|name| {
+            Preset::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(&name))
+        }) && gallery_state().preset != p
+        {
+            rt.schedule_after(2_000, move || switch_theme(p, Appearance::System));
+        }
+        if let Some(lab) = std::env::var("SCION_GALLERY_LAB").ok().and_then(|t| t.parse::<usize>().ok()) {
+            handles.catalog.set(lab.min(LAB_PAGES.len() - 1));
+        }
     }
-    #[cfg(debug_assertions)]
-    if std::env::var("SCION_GALLERY_THEMES").is_ok() {
-        handles.catalog.set(1);
-    }
-    let _ = handles;
 }
 
 /// Builds the full gallery with `preset` (resolved for the viewport's dark mode) into `rt`.
@@ -100,13 +164,20 @@ pub fn build_gallery(rt: &mut Runtime, preset: Preset) -> GalleryHandles {
                     &TABS,
                     theme,
                     move |i| tab.get() == i,
-                    move |i| tab.set(i),
+                    move |i| {
+                        tab.set(i);
+                        STATE.with(|s| {
+                            let mut st = s.get();
+                            st.tab = i;
+                            s.set(st);
+                        });
+                    },
                     move |cx| {
-                        page(cx, 0, tab, theme, move |cx| catalog_page(cx, theme, handles));
-                        page(cx, 1, tab, theme, |cx| social_page(cx, theme));
+                        page(cx, 0, tab, theme, |cx| social_page(cx, theme));
                         storefront(cx, tab, theme);
-                        page(cx, 3, tab, theme, |cx| chat_page(cx, theme));
-                        page(cx, 4, tab, theme, |cx| dashboard_page(cx, theme));
+                        page(cx, 2, tab, theme, |cx| chat_page(cx, theme));
+                        page(cx, 3, tab, theme, |cx| dashboard_page(cx, theme));
+                        page(cx, 4, tab, theme, move |cx| catalog_page(cx, theme, handles));
                     },
                 );
             })
@@ -202,15 +273,115 @@ fn header(cx: &mut UiContext<'_>, eyebrow: &str, title: &str, theme: Theme) {
 // ---------------------------------------------------------------------------------------------
 
 fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
-    segmented_control(cx, &["Components", "Themes"], h.catalog, theme);
-    cx.vstack(move |cx| components_page(cx, theme, h))
-        .gap(theme.xl)
-        .width(Dimension::Percent(100.0))
-        .reactive(move |patch| patch.set_hidden(h.catalog.get() != 0));
-    cx.vstack(move |cx| themes_page(cx, theme))
-        .gap(theme.xl)
-        .width(Dimension::Percent(100.0))
-        .reactive(move |patch| patch.set_hidden(h.catalog.get() != 1));
+    segmented_control(cx, &LAB_PAGES, h.catalog, theme);
+    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 3] =
+        [|cx, t, _| themes_page(cx, t), motion_page, components_page];
+    for (i, build) in pages.into_iter().enumerate() {
+        cx.vstack(move |cx| build(cx, theme, h))
+            .gap(theme.xl)
+            .width(Dimension::Percent(100.0))
+            .reactive(move |patch| {
+                let on = h.catalog.get() == i;
+                patch.set_hidden(!on);
+                if on {
+                    STATE.with(|s| {
+                        let mut st = s.get();
+                        st.lab = i;
+                        s.set(st);
+                    });
+                }
+            });
+    }
+}
+
+fn motion_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
+    header(cx, "Motion", "Micro-interactions", theme);
+    let count = cx.create_signal(1_284.0f64);
+    section(cx, "Animated counter", theme, move |cx| {
+        cx.hstack(move |cx| {
+            animated_counter(cx, move || count.get(), |v| scion_ui::blocks::grouped(v as u64), TextStyle::display(theme))
+                .flex_grow(1.0);
+            button(cx, "\u{2212}", ButtonVariant::Secondary, theme)
+                .a11y_label("Decrease")
+                .width(Dimension::Px(56.0))
+                .interactive_press()
+                .on_tap(move || count.update(|c| *c = (*c - 37.0).max(0.0)));
+            button(cx, "+", ButtonVariant::Primary, theme)
+                .a11y_label("Increase")
+                .width(Dimension::Px(56.0))
+                .interactive_press()
+                .on_tap(move || count.update(|c| *c += 37.0));
+        })
+        .align_items(Align::Center)
+        .gap(theme.s)
+        .width(Dimension::Percent(100.0));
+    });
+    let liked = cx.create_signal(false);
+    section(cx, "Like burst", theme, move |cx| {
+        like_burst(cx, liked, 2_400, theme);
+    });
+    section(cx, "Swipe actions", theme, |cx| {
+        for (who, initials, msg) in [("Ava Reed", "AV", "Swipe me left"), ("Noah Kim", "NO", "Rubber-band past the actions")] {
+            let convo = Conversation {
+                name: who.into(),
+                initials: initials.into(),
+                last_message: msg.into(),
+                time: "now".into(),
+                unread: 1,
+                online: true,
+            };
+            swipe_action_row(
+                cx,
+                vec![
+                    SwipeAction::favorite(theme, || {}),
+                    SwipeAction::archive(theme, || {}),
+                    SwipeAction::delete(theme, || {}),
+                ],
+                theme,
+                move |cx| {
+                    conversation_row(cx, &convo, theme).on_tap(|| {});
+                },
+            );
+        }
+    });
+    let shown = cx.create_signal(true);
+    section(cx, "Staggered entrance", theme, move |cx| {
+        button(cx, "Replay cascade", ButtonVariant::Secondary, theme)
+            .interactive_press()
+            .on_tap(move || {
+                shown.set(false);
+                shown.set(true);
+            });
+        cx.vstack(move |cx| {
+            staggered_entrance(cx, &["Morning run", "Design review", "Lunch with Sol", "Ship v0.4"], DEFAULT_STAGGER_MS, move |cx, i, title| {
+                list_row(cx, ["figure.run", "paintbrush", "fork.knife", "paperplane"][i], *title, theme)
+                    .reactive(move |patch| patch.set_hidden(!shown.get()))
+                    .on_tap(|| {})
+            });
+        })
+        .gap(theme.s)
+        .width(Dimension::Percent(100.0));
+    });
+    let ring = cx.create_signal(0.35f32);
+    section(cx, "Progress arc", theme, move |cx| {
+        cx.hstack(move |cx| {
+            progress_ring(cx, ring, 96.0, "Weekly goal", theme);
+            button(cx, "Advance", ButtonVariant::Secondary, theme)
+                .width(Dimension::Auto)
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0))
+                .interactive_press()
+                .on_tap(move || ring.update(|r| *r = if *r >= 1.0 { 0.1 } else { (*r + 0.2).min(1.0) }));
+        })
+        .align_items(Align::Center)
+        .gap(theme.l)
+        .width(Dimension::Percent(100.0));
+    });
+    section(cx, "Sheets", theme, move |cx| {
+        button(cx, "Open bottom sheet", ButtonVariant::Primary, theme)
+            .interactive_press()
+            .on_tap(move || h.sheet.set(true));
+    });
 }
 
 fn components_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
@@ -499,14 +670,35 @@ fn storefront(cx: &mut UiContext<'_>, tab: Signal<usize>, theme: Theme) {
     let page_width = (vp.width - 2.0 * g).min(MAX_CONTENT_WIDTH - 64.0);
     let bag = cx.create_signal(0u32);
     cx.vstack(move |cx| {
-        let scroll = cx
-            .scroll_view(ScrollAxis::Vertical, move |cx| {
+        parallax_scroll_header(
+            cx,
+            220.0,
+            "Maison Scion",
+            theme,
+            move |cx| {
+                let cover = cx
+                    .vstack(move |cx| {
+                        styled_text(cx, "AUTUMN / WINTER", TextStyle::caption(theme).weight(800).color(0xFFFF_FFFF));
+                        styled_text(cx, "Maison Scion", TextStyle::display(theme).color(0xFFFF_FFFF));
+                        styled_text(cx, "Crafted layers, made to move.", TextStyle::body(theme).color(0xFFFF_FFE6));
+                    })
+                    .a11y_label("Maison Scion autumn winter collection")
+                    .justify_content(Justify::End)
+                    .gap(theme.xs)
+                    .padding(Insets::all(theme.xl))
+                    .background(0x0F17_2AFF)
+                    .width(Dimension::Percent(100.0))
+                    .height(Dimension::Percent(100.0))
+                    .id();
+                scion_ui::motion::play(
+                    cover,
+                    MotionKind::GradientFill { start: 0x0F17_2AFF, end: 0x7C2D_12FF, angle_deg: 60.0 },
+                );
+            },
+            move |cx| {
                 column(cx, g, theme, move |cx| store_body(cx, theme, page_width, bag));
-            })
-            .width(Dimension::Percent(100.0))
-            .flex_grow(1.0)
-            .min_height(Dimension::Px(0.0));
-        reset_scroll_on(scroll, move || tab.get() as u64);
+            },
+        );
         sticky_checkout_bar(
             cx,
             "Bag total",
@@ -519,11 +711,11 @@ fn storefront(cx: &mut UiContext<'_>, tab: Signal<usize>, theme: Theme) {
     .width(Dimension::Percent(100.0))
     .flex_grow(1.0)
     .min_height(Dimension::Px(0.0))
-    .reactive(move |patch| patch.set_hidden(tab.get() != 2));
+    .reactive(move |patch| patch.set_hidden(tab.get() != 1));
 }
 
 fn store_body(cx: &mut UiContext<'_>, theme: Theme, page_width: f32, bag: Signal<u32>) {
-    header(cx, "Storefront", "This week's drops", theme);
+    header(cx, "Luxury storefront", "This week's drops", theme);
     let slide = cx.create_signal(0usize);
     hero_carousel(
         cx,
@@ -539,16 +731,13 @@ fn store_body(cx: &mut UiContext<'_>, theme: Theme, page_width: f32, bag: Signal
     );
     let filter = cx.create_signal(0usize);
     filter_chip_rail(cx, &["All", "Running", "Trail", "Outerwear", "Bags", "Sale"], filter, theme);
-    cx.vstack(move |cx| {
-        for l in listings() {
+    ResponsiveGrid::columns(2, 3, 4).gap(theme.m).mount(cx, move |cx| {
+        staggered_entrance(cx, &listings(), DEFAULT_STAGGER_MS, move |cx, _, l| {
             let fav = cx.create_signal(false);
             let color = cx.create_signal(0usize);
-            listing_card(cx, &l, fav, color, theme, || {}, move || bag.update(|b| *b += 1));
-        }
-    })
-    .tag(GridColumns::new(2, 3, 4).tag())
-    .gap(theme.m)
-    .width(Dimension::Percent(100.0));
+            listing_card(cx, l, fav, color, theme, || {}, move || bag.update(|b| *b += 1))
+        });
+    });
     section(cx, "Reviews", theme, |cx| {
         review_summary(
             cx,
@@ -612,7 +801,7 @@ fn store_body(cx: &mut UiContext<'_>, theme: Theme, page_width: f32, bag: Signal
 // ---------------------------------------------------------------------------------------------
 
 fn chat_page(cx: &mut UiContext<'_>, theme: Theme) {
-    header(cx, "ChatRoom", "Messages", theme);
+    header(cx, "Messages & chat", "Messages", theme);
     let draft = cx.create_signal(String::new());
     MasterDetail::new(theme).mount(
         cx,
@@ -624,7 +813,7 @@ fn chat_page(cx: &mut UiContext<'_>, theme: Theme) {
                     Conversation { name: "Sol Ortega".into(), initials: "SO".into(), last_message: "haha yes".into(), time: "Tue".into(), unread: 0, online: true },
                     Conversation { name: "Priya Tan".into(), initials: "PT".into(), last_message: "Sent the invoice".into(), time: "Mon".into(), unread: 0, online: false },
                 ] {
-                    conversation_row(cx, &c, theme).on_tap(|| {});
+                    swipeable_conversation_row(cx, &c, theme, || {}, || {}, || {});
                 }
             })
             .padding(Insets::symmetric(theme.xs, 0.0));
@@ -635,7 +824,16 @@ fn chat_page(cx: &mut UiContext<'_>, theme: Theme) {
                     use GroupPosition::{First, Last, Middle, Single};
                     use MessageDirection::{Incoming, Outgoing};
                     message_bubble(cx, "Morning! Still on for the trail run?", Incoming, First, None, None, theme);
-                    message_bubble(cx, "Weather looks perfect.", Incoming, Last, Some("6:02"), None, theme);
+                    message_media_bubble(
+                        cx,
+                        MediaTile::new(0x1E3A_8AFF, "mountain.2.fill", "Trail at sunrise"),
+                        Some("Look at this view"),
+                        Incoming,
+                        Last,
+                        Some("6:02"),
+                        None,
+                        theme,
+                    );
                     message_bubble(cx, "Absolutely. Bringing the new shoes.", Outgoing, First, None, None, theme);
                     message_bubble(cx, "Coffee after?", Outgoing, Middle, None, None, theme);
                     message_bubble(cx, "My treat this time.", Outgoing, Last, Some("6:04"), Some(Receipt::Read), theme);
@@ -661,9 +859,12 @@ fn chat_page(cx: &mut UiContext<'_>, theme: Theme) {
 // ---------------------------------------------------------------------------------------------
 
 fn dashboard_page(cx: &mut UiContext<'_>, theme: Theme) {
-    header(cx, "Dashboard", "Good morning", theme);
-    cx.vstack(|cx| {
+    header(cx, "Fintech dashboard", "Good morning", theme);
+    let balance = cx.create_signal(12_480.0f64);
+    let fmt: fn(f64) -> String = |v| format!("${}", scion_ui::blocks::grouped(v.round() as u64));
+    cx.vstack(move |cx| {
         for m in [
+            Metric::new("Balance", "$12,480", "+4.2%", Trend::Up, &[8.0, 9.0, 9.5, 10.0, 11.0, 12.5]).live(balance, fmt),
             Metric::new("Revenue", "$48,210", "+12.4%", Trend::Up, &[22.0, 25.0, 24.0, 28.0, 31.0, 30.0, 36.0, 41.0]),
             Metric::new("Active users", "8,942", "+3.1%", Trend::Up, &[80.0, 82.0, 85.0, 84.0, 88.0, 90.0, 89.0, 92.0]),
             Metric::new("Churn", "2.3%", "-0.4%", Trend::Down, &[3.1, 3.0, 2.9, 2.8, 2.6, 2.5, 2.4, 2.3]).lower_is_better(),
@@ -672,9 +873,12 @@ fn dashboard_page(cx: &mut UiContext<'_>, theme: Theme) {
             metric_card(cx, &m, theme);
         }
     })
-    .tag(GridColumns::new(2, 2, 4).tag())
+    .tag(GridColumns::new(1, 2, 3).tag())
     .gap(theme.m)
     .width(Dimension::Percent(100.0));
+    button(cx, "Simulate deposit", ButtonVariant::Secondary, theme)
+        .interactive_press()
+        .on_tap(move || balance.update(|b| *b += 1_250.0));
     data_list_card(cx, "Recent activity", Some("See all"), theme, || {}, |cx| {
         for item in [
             LedgerItem { symbol: "cup.and.saucer.fill".into(), title: "Blue Bottle Coffee".into(), subtitle: "Food & drink \u{00B7} 9:41".into(), status: ("Pending".into(), Tone::Warning), amount: "-$6.50".into(), incoming: false },
@@ -744,6 +948,23 @@ fn theme_preview(cx: &mut UiContext<'_>, preset: Preset, dark: bool) {
 
 fn themes_page(cx: &mut UiContext<'_>, theme: Theme) {
     header(cx, "Presets", "Themes", theme);
+    let state = gallery_state();
+    section(cx, "Live preset", theme, move |cx| {
+        let picked = cx.create_signal(Preset::ALL.iter().position(|p| *p == state.preset).unwrap_or(0));
+        filter_chip_rail(cx, &Preset::ALL.map(Preset::name), picked, theme);
+        let mode = cx.create_signal(match state.appearance {
+            Appearance::System => 0usize,
+            Appearance::Light => 1,
+            Appearance::Dark => 2,
+        });
+        segmented_control(cx, &["System", "Light", "Dark"], mode, theme);
+        button(cx, "Apply theme", ButtonVariant::Primary, theme)
+            .interactive_press()
+            .on_tap(move || {
+                let appearance = [Appearance::System, Appearance::Light, Appearance::Dark][mode.get_untracked().min(2)];
+                switch_theme(Preset::ALL[picked.get_untracked().min(4)], appearance);
+            });
+    });
     styled_text(
         cx,
         "Five curated presets, each WCAG-checked in light and dark. Brand any of them with Theme::with_accent.",

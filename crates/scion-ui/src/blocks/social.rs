@@ -443,7 +443,9 @@ pub fn post_card<'a>(
                 .background(theme.transparent)
                 .min_height(theme.min_hit)
                 .align_self(Align::Start)
-                .padding(Insets::symmetric(0.0, 0.0))
+                // Explicit (non-zero) insets opt out of the default 16pt button padding so the
+                // link aligns flush with the post body.
+                .padding(Insets::symmetric(2.0, 0.5))
                 .reactive(move |patch| {
                     patch.set_text(if expanded.get() { "See less" } else { "See more" });
                 })

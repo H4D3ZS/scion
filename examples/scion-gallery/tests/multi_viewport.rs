@@ -52,16 +52,16 @@ fn audit_preset(preset: Preset) -> Vec<String> {
             let mut h = Gallery::new(preset, viewport(width, dark));
             for (i, (_, tab_name)) in TABS.iter().enumerate() {
                 h.handles.tab.set(i);
-                let subpages = if i == 0 { 2 } else { 1 };
+                let subpages = if *tab_name == "Lab" { scion_gallery::LAB_PAGES.len() } else { 1 };
                 for sub in 0..subpages {
                     h.handles.catalog.set(sub);
                     h.relayout();
                     let what = format!(
-                        "{}/{}/{}pt/{tab_name}{}",
+                        "{}/{}/{}pt/{tab_name}/{}",
                         preset.name(),
                         if dark { "dark" } else { "light" },
                         width,
-                        if sub == 1 { "/themes" } else { "" }
+                        if *tab_name == "Lab" { scion_gallery::LAB_PAGES[sub] } else { "" }
                     );
                     violations.extend(h.audit(&what));
                 }
@@ -135,6 +135,8 @@ fn gallery_mounts_the_full_catalog() {
         "bubble-in", "bubble-out", "metric-card", "ledger-row", "data-list-card", "key-value-row",
         "progress-ring", "avatar-stack", "otp-pin-input", "radio-group", "select-picker",
         "date-picker-row", "action-sheet", "theme-midnight-dark", "theme-warm-light",
+        "swipe-action-row", "parallax-scroll-header", "like-burst", "sparkline",
+        "reaction-summary", "profile-stats",
     ] {
         assert!(tags.contains(expected), "gallery is missing `{expected}`");
     }
@@ -218,7 +220,7 @@ fn display_text_caps_dynamic_type() {
             .nodes()
             .find(|(id, n)| {
                 !h.hidden(*id)
-                    && n.text.as_deref() == Some("Components")
+                    && n.text.as_deref() == Some("For you")
                     && n.text_style.font_family.as_deref().is_some_and(|f| f.contains("cap=1.35"))
             })
             .expect("display header");
