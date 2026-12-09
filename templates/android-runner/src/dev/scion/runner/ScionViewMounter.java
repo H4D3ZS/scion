@@ -9,6 +9,7 @@ import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.widget.ProgressBar;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.graphics.RectF;
@@ -29,21 +30,45 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextWatcher;
 import android.util.Base64;
+import android.util.Log;
+import android.util.SparseArray;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebStorage;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 
 /**
@@ -82,7 +107,11 @@ public final class ScionViewMounter {
     private static final int OP_SET_TRANSFORM = 27;
     private static final int OP_SET_PROGRESS = 28;
     private static final int OP_PERFORM_HAPTIC = 29;
-    private static final int OP_MOTION = 30;
+    private static final int OP_SET_SCROLL_AXIS = 30;
+    private static final int OP_LOAD_WEB_VIEW = 31;
+    private static final int OP_BIND_PLATFORM_VIEW = 32;
+    /** Non-mutation kinetic motion records (see scion-android OP_MOTION); 64+ never collides. */
+    private static final int OP_MOTION = 64;
 
     private static final int KIND_SCREEN = 0;
     private static final int KIND_VIEW = 1;
@@ -93,9 +122,40 @@ public final class ScionViewMounter {
     private static final int KIND_LAZY_LIST = 6;
     private static final int KIND_METAL_SURFACE = 7;
     private static final int KIND_IMAGE = 8;
+    private static final int KIND_PROGRESS_BAR = 9;
+    private static final int KIND_WEB_VIEW = 11;
+    private static final int KIND_RICH_TEXT_INPUT = 12;
+    private static final int KIND_PLATFORM_VIEW = 13;
+
+    private static final int ROLE_BUTTON = 1;
+    private static final int ROLE_HEADER = 2;
+    private static final int ROLE_IMAGE = 4;
+    private static final int ROLE_INPUT = 5;
+    private static final int ROLE_LIST = 8;
+    private static final int ROLE_ALERT = 9;
+
+    private static final int AXIS_HORIZONTAL = 1;
+
+    private static final int NAVIGATION_STARTED = 0;
+    private static final int NAVIGATION_FINISHED = 1;
+    private static final int NAVIGATION_FAILED = 2;
+    private static final int NAVIGATION_BLOCKED = 3;
+    private static final int NAVIGATION_CALLBACK = 4;
+
+    private static final int DECISION_ALLOW = 1;
+    private static final int DECISION_CALLBACK = 2;
+
+    private static final int PROGRESS_MAX = 1000;
 
     private static final int EVENT_TAP = 0;
     private static final int EVENT_TEXT_CHANGED = 1;
+    private static final int EVENT_SUBMIT = 4;
+    private static final int EVENT_LONG_PRESS = 5;
+    private static final int EVENT_NAVIGATION = 9;
+
+    private static final String TAG = "Scion";
+    private static final String BLANK_PAGE = "about:blank";
+
 
     private final ScionActivity activity;
     private final FrameLayout rootContainer;
@@ -105,6 +165,12 @@ public final class ScionViewMounter {
     private final HashMap<Integer, ArrayDeque<View>> templatePools = new HashMap<>();
     private final HashMap<Long, HashMap<Integer, View>> boundListSlots = new HashMap<>();
     private final ArrayDeque<String> routeStack = new ArrayDeque<>();
+    private final HashMap<Long, WebView> webViews = new HashMap<>();
+    private final HashMap<Long, Long> navigationHandlers = new HashMap<>();
+    private final HashMap<Long, Integer> imagePlaceholders = new HashMap<>();
+    private final HashMap<String, Typeface> fonts = new HashMap<>();
+    /** Strings already sent by Rust, by the id its {@code StringInterner} gave them. */
+    private final SparseArray<String> internedStrings = new SparseArray<>();
     private final TextPaint measurePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
     private final HashMap<Long, Animator[]> pulses = new HashMap<>();
     private final HashMap<Long, Float> cornerRadii = new HashMap<>();
@@ -112,6 +178,7 @@ public final class ScionViewMounter {
     private FrameLayout activeSheetOverlay = null;
     private float density;
     private float fontScale;
+    private boolean rtl = false;
     private boolean updatingTextFromRust = false;
 
     public ScionViewMounter(
@@ -122,9 +189,17 @@ public final class ScionViewMounter {
         this.fontScale = fontScale > 0f ? fontScale : 1f;
     }
 
-    public void updateMetrics(float density, float fontScale) {
+    public void updateMetrics(float density, float fontScale, boolean rtl) {
+        this.rtl = rtl;
         this.density = Math.max(density, 1f);
         this.fontScale = fontScale > 0f ? fontScale : 1f;
+    }
+
+    /** Releases the views that outlive their activity unless told to stop. */
+    void release() {
+        for (Long id : new ArrayList<>(views.keySet())) {
+            destroyView(id);
+        }
     }
 
     /** Handles Android system back gesture/button by dismissing active sheets or popping routes. */
@@ -164,6 +239,43 @@ public final class ScionViewMounter {
         return (strings != null && index >= 0 && index < strings.length) ? strings[index] : "";
     }
 
+    private static String optString(String[] strings, int index) {
+        return index < 0 ? null : safeString(strings, index);
+    }
+
+    private static int imeAction(int code) {
+        switch (code) {
+            case 1:
+                return EditorInfo.IME_ACTION_NEXT;
+            case 2:
+                return EditorInfo.IME_ACTION_SEARCH;
+            case 3:
+                return EditorInfo.IME_ACTION_SEND;
+            default:
+                return EditorInfo.IME_ACTION_DONE;
+        }
+    }
+
+    private static int hapticConstant(int code) {
+        boolean hasOutcomes = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        switch (code) {
+            case 2:
+                return HapticFeedbackConstants.LONG_PRESS;
+            case 3:
+                return HapticFeedbackConstants.CLOCK_TICK;
+            case 4:
+                return hasOutcomes
+                        ? HapticFeedbackConstants.CONFIRM
+                        : HapticFeedbackConstants.VIRTUAL_KEY;
+            case 5:
+                return hasOutcomes
+                        ? HapticFeedbackConstants.REJECT
+                        : HapticFeedbackConstants.LONG_PRESS;
+            default:
+                return HapticFeedbackConstants.VIRTUAL_KEY;
+        }
+    }
+
     /** Native text leaf measurement called by Rust's {@code AndroidTextMeasurer}. */
     public long measureText(
             String text, float scaledFontSizeSp, int weight, float maxWidthDp) {
@@ -201,11 +313,31 @@ public final class ScionViewMounter {
         return (wBits << 32) | hBits;
     }
 
+    /**
+     * Resolves this frame's string table. A slot with a non-negative id carries a new string to
+     * remember under that id; {@code -(id + 1)} refers to one sent in an earlier frame.
+     */
+    private String[] resolveStrings(int[] stringIds, String[] values) {
+        String[] resolved = new String[values.length];
+        for (int i = 0; i < values.length; i++) {
+            int id = stringIds[i];
+            if (id >= 0) {
+                internedStrings.put(id, values[i]);
+                resolved[i] = values[i];
+            } else {
+                resolved[i] = internedStrings.get(-(id + 1));
+            }
+        }
+        return resolved;
+    }
+
     /** Applies an entire frame's packed {@code MutationOp} delta in a single JNI crossing. */
-    public void applyBatch(int[] opcodes, float[] floats, String[] strings) {
+    public void applyBatch(
+            int[] opcodes, float[] floats, int[] stringIds, String[] newStrings, byte[][] blobs) {
         if (opcodes == null || opcodes.length == 0) {
             return;
         }
+        String[] strings = resolveStrings(stringIds, newStrings);
         int oi = 0;
         int fi = 0;
 
@@ -269,11 +401,9 @@ public final class ScionViewMounter {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     int weight = opcodes[oi++];
                     int colorRgba = opcodes[oi++];
-                    // Rust packs the interned font-family index (-1 = none) after the color.
-                    int familyIdx = opcodes[oi++];
-                    String family = familyIdx >= 0 ? safeString(strings, familyIdx) : null;
+                    int family = opcodes[oi++];
                     float fontSize = floats[fi++];
-                    setTextStyle(id, fontSize, weight, colorRgba, family);
+                    setTextStyle(id, fontSize, weight, colorRgba, optString(strings, family));
                     break;
                 }
                 case OP_SET_BACKGROUND: {
@@ -316,11 +446,11 @@ public final class ScionViewMounter {
                 }
                 case OP_SET_ACCESSIBILITY: {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    boolean hasLabel = opcodes[oi++] != 0;
-                    int labelIdx = opcodes[oi++];
+                    String label = optString(strings, opcodes[oi++]);
                     int roleCode = opcodes[oi++];
-                    String label = hasLabel ? safeString(strings, labelIdx) : null;
-                    setAccessibility(id, label, roleCode);
+                    String hint = optString(strings, opcodes[oi++]);
+                    boolean disabled = opcodes[oi++] != 0;
+                    setAccessibility(id, label, roleCode, hint, disabled);
                     break;
                 }
                 case OP_BIND_LIST_TEMPLATE: {
@@ -372,94 +502,102 @@ public final class ScionViewMounter {
                     break;
                 }
                 case OP_REGISTER_FONT: {
-                    oi += 3; // family, weight, blob — bundled fonts are iOS-only for now.
+                    String family = safeString(strings, opcodes[oi++]);
+                    int weightCode = opcodes[oi++];
+                    registerFont(family, weightCode, blobs[opcodes[oi++]]);
                     break;
                 }
                 case OP_SET_IMAGE_PLACEHOLDER: {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    int rgba = opcodes[oi++];
-                    View v = views.get(id);
-                    if (v instanceof ImageView) {
-                        v.setBackgroundColor(rgbaToArgb(rgba));
+                    int color = rgbaToArgb(opcodes[oi++]);
+                    View view = views.get(id);
+                    if (view != null) {
+                        imagePlaceholders.put(id, color);
+                        view.setBackgroundColor(color);
                     }
                     break;
                 }
                 case OP_SET_FOCUS: {
-                    boolean has = opcodes[oi++] != 0;
+                    boolean focus = opcodes[oi++] != 0;
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    View v = has ? views.get(id) : null;
-                    if (v != null) {
-                        v.requestFocus();
-                    } else if (activity.getCurrentFocus() != null) {
-                        activity.getCurrentFocus().clearFocus();
-                    }
+                    setFocus(focus ? views.get(id) : null);
                     break;
                 }
                 case OP_SET_RETURN_KEY_TYPE: {
-                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    int code = opcodes[oi++];
-                    View v = views.get(id);
-                    if (v instanceof EditText) {
-                        int[] actions = {
-                            EditorInfo.IME_ACTION_DONE, EditorInfo.IME_ACTION_NEXT,
-                            EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_SEND
-                        };
-                        ((EditText) v).setImeOptions(
-                                code >= 0 && code < actions.length ? actions[code] : EditorInfo.IME_ACTION_DONE);
+                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    int action = imeAction(opcodes[oi++]);
+                    if (view instanceof EditText) {
+                        ((EditText) view).setImeOptions(action);
                     }
                     break;
                 }
                 case OP_SET_REFRESHING: {
-                    oi += 3; // id + flag: platform ScrollView has no refresh control (no AndroidX).
+                    // Pull to refresh needs androidx, which this runner does not bundle.
+                    oi += 3;
                     break;
                 }
                 case OP_PRESENT_OVERLAY: {
-                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    oi++; // dismiss-on-backdrop is handled by the overlay's own tap binding.
-                    View v = views.get(id);
-                    if (v != null) {
-                        v.bringToFront();
+                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    oi++; // Rust binds its own tap handler to dismiss on a backdrop tap.
+                    if (view != null) {
+                        view.bringToFront();
+                        view.setElevation(dpToPx(24f));
                     }
                     break;
                 }
                 case OP_DISMISS_OVERLAY: {
-                    oi += 2;
+                    oi += 2; // OP_DESTROY_VIEW follows.
                     break;
                 }
                 case OP_SET_TRANSFORM: {
-                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    float tx = floats[fi++];
-                    float ty = floats[fi++];
-                    float sx = floats[fi++];
-                    float sy = floats[fi++];
-                    float rot = floats[fi++];
-                    float alpha = floats[fi++];
-                    View v = views.get(id);
-                    if (v != null) {
-                        v.setTranslationX(tx * density);
-                        v.setTranslationY(ty * density);
-                        v.setScaleX(sx);
-                        v.setScaleY(sy);
-                        v.setRotation((float) Math.toDegrees(rot));
-                        v.setAlpha(Math.max(0f, Math.min(1f, alpha)));
+                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    if (view != null) {
+                        view.setTranslationX(floats[fi] * density);
+                        view.setTranslationY(floats[fi + 1] * density);
+                        view.setScaleX(floats[fi + 2]);
+                        view.setScaleY(floats[fi + 3]);
+                        view.setRotation((float) Math.toDegrees(floats[fi + 4]));
+                        view.setAlpha(Math.max(0f, Math.min(1f, floats[fi + 5])));
                     }
+                    fi += 6;
                     break;
                 }
                 case OP_SET_PROGRESS: {
-                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
                     boolean indeterminate = opcodes[oi++] != 0;
                     float fraction = indeterminate ? 0f : floats[fi++];
-                    View v = views.get(id);
-                    if (v instanceof ProgressBar) {
-                        ProgressBar bar = (ProgressBar) v;
+                    if (view instanceof ProgressBar) {
+                        ProgressBar bar = (ProgressBar) view;
                         bar.setIndeterminate(indeterminate);
-                        bar.setMax(1000);
-                        bar.setProgress(Math.round(fraction * 1000f));
+                        bar.setProgress(Math.round(fraction * PROGRESS_MAX));
                     }
                     break;
                 }
                 case OP_PERFORM_HAPTIC: {
-                    performHaptic(opcodes[oi++]);
+                    rootContainer.performHapticFeedback(hapticConstant(opcodes[oi++]));
+                    break;
+                }
+                case OP_SET_SCROLL_AXIS: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    setScrollAxis(id, opcodes[oi++]);
+                    break;
+                }
+                case OP_LOAD_WEB_VIEW: {
+                    WebView web = webViews.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    String url = safeString(strings, opcodes[oi++]);
+                    // Rust keeps the host and callback lists, and applies them in decideNavigation.
+                    for (int list = 0; list < 2; list++) {
+                        int count = opcodes[oi++];
+                        oi += count;
+                    }
+                    if (web != null) {
+                        loadWebView(web, url);
+                    }
+                    break;
+                }
+                case OP_BIND_PLATFORM_VIEW: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    bindPlatformView(id, safeString(strings, opcodes[oi++]));
                     break;
                 }
                 case OP_MOTION: {
@@ -538,7 +676,7 @@ public final class ScionViewMounter {
             }
             case KIND_SCROLL_VIEW:
             case KIND_LAZY_LIST: {
-                ScrollView scroll = new ScrollView(activity);
+                ScrollView scroll = new VerticalScroll(activity);
                 scroll.setFillViewport(false);
                 FrameLayout content = new FrameLayout(activity);
                 content.setClipChildren(false);
@@ -549,6 +687,36 @@ public final class ScionViewMounter {
                                 ViewGroup.LayoutParams.WRAP_CONTENT));
                 childHosts.put(id, content);
                 view = scroll;
+                break;
+            }
+            case KIND_PROGRESS_BAR: {
+                ProgressBar bar =
+                        new ProgressBar(
+                                activity, null, android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(PROGRESS_MAX);
+                view = bar;
+                break;
+            }
+            case KIND_WEB_VIEW: {
+                WebView web = newWebView(id);
+                webViews.put(id, web);
+                view = web;
+                break;
+            }
+            case KIND_RICH_TEXT_INPUT: {
+                EditText edit = new EditText(activity);
+                edit.setInputType(
+                        InputType.TYPE_CLASS_TEXT
+                                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                edit.setGravity(Gravity.TOP | Gravity.START);
+                int inset = dpToPx(8f);
+                edit.setPadding(inset, inset, inset, inset);
+                view = edit;
+                break;
+            }
+            case KIND_PLATFORM_VIEW: {
+                view = new FrameLayout(activity);
                 break;
             }
             case KIND_METAL_SURFACE: {
@@ -567,6 +735,10 @@ public final class ScionViewMounter {
                 view = fallback;
                 break;
             }
+        }
+        if (rtl && view instanceof TextView) {
+            // The root is pinned left-to-right for positioning, so text opts back in.
+            view.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         }
         views.put(id, view);
     }
@@ -950,11 +1122,23 @@ public final class ScionViewMounter {
     private void destroyView(long id) {
         stopPulse(id);
         View view = views.remove(id);
+        navigationHandlers.remove(id);
+        imagePlaceholders.remove(id);
+        WebView web = webViews.remove(id);
         childHosts.remove(id);
         textWatchers.remove(id);
         boundListSlots.remove(id);
         if (view != null && view.getParent() instanceof ViewGroup) {
             ((ViewGroup) view.getParent()).removeView(view);
+        }
+        if (web != null) {
+            web.stopLoading();
+            web.clearCache(true);
+            web.destroy();
+            if (webViews.isEmpty()) {
+                CookieManager.getInstance().removeAllCookies(null);
+                WebStorage.getInstance().deleteAllData();
+            }
         }
     }
 
@@ -1041,7 +1225,16 @@ public final class ScionViewMounter {
         int hPx = Math.max(0, dpToPx(hDp));
         FrameLayout.LayoutParams lp =
                 new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
+        boolean firstSize = content.getLayoutParams().width <= 0;
         content.setLayoutParams(lp);
+        // Scroll views ignore the size above along the axis they scroll.
+        content.setMinimumWidth(wPx);
+        content.setMinimumHeight(hPx);
+        if (rtl && firstSize && content.getParent() instanceof HorizontalScrollView) {
+            // Right-to-left content starts at its right edge.
+            HorizontalScrollView scroll = (HorizontalScrollView) content.getParent();
+            scroll.post(() -> scroll.scrollTo(Math.max(0, wPx - scroll.getWidth()), 0));
+        }
     }
 
     private void setText(long id, String text) {
@@ -1065,7 +1258,8 @@ public final class ScionViewMounter {
         }
     }
 
-    private void setTextStyle(long id, float fontSize, int weight, int colorRgba, String family) {
+    private void setTextStyle(
+            long id, float fontSize, int weight, int colorRgba, String family) {
         View view = views.get(id);
         if (!(view instanceof TextView)) {
             return;
@@ -1104,8 +1298,237 @@ public final class ScionViewMounter {
         }
         tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, Math.max(1f, fontSize * scale));
         tv.setTextColor(rgbaToArgb(colorRgba));
-        tv.setTypeface(typefaceForWeight(weight));
+        Typeface font = family == null ? null : fonts.get(fontKey(family, weight));
+        tv.setTypeface(font != null ? font : typefaceForWeight(weight));
         tv.setFontFeatureSettings(tnum ? "tnum" : null);
+    }
+
+    private static String fontKey(String family, int weight) {
+        int bucket = weight >= 700 ? 700 : weight >= 600 ? 600 : weight >= 500 ? 500 : 400;
+        return family + "/" + bucket;
+    }
+
+    private void registerFont(String family, int weightCode, byte[] bytes) {
+        File file = null;
+        try {
+            file = File.createTempFile("scion-font", ".ttf", activity.getCacheDir());
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(bytes);
+            }
+            fonts.put(fontKey(family, 400 + weightCode * 100), Typeface.createFromFile(file));
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "cannot load font " + family, e);
+        } finally {
+            if (file != null) {
+                file.delete();
+            }
+        }
+    }
+
+    private void setFocus(View view) {
+        InputMethodManager ime =
+                (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (view != null) {
+            view.requestFocus();
+            ime.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT);
+        } else {
+            View focused = activity.getCurrentFocus();
+            if (focused != null) {
+                focused.clearFocus();
+            }
+            ime.hideSoftInputFromWindow(rootContainer.getWindowToken(), 0);
+        }
+    }
+
+    /** Swaps in a horizontal scroll view. Rust sends this before the view has a parent or children. */
+    private void setScrollAxis(long id, int axis) {
+        if (axis != AXIS_HORIZONTAL) {
+            return;
+        }
+        HorizontalScrollView scroll = new HorizontalScrollView(activity);
+        FrameLayout content = new FrameLayout(activity);
+        content.setClipChildren(false);
+        scroll.addView(
+                content,
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        childHosts.put(id, content);
+        views.put(id, scroll);
+    }
+
+    /**
+     * Vertical scroll view that leaves mostly sideways drags to a horizontal one inside it. Android's
+     * own {@link ScrollView} steals any drag that moves far enough vertically. Same rule as {@code
+     * scion_core::ScrollAxisLock}.
+     */
+    private static final class VerticalScroll extends ScrollView {
+        private float downX;
+        private float downY;
+
+        VerticalScroll(Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                downX = event.getX();
+                downY = event.getY();
+            } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE
+                    && Math.abs(event.getX() - downX) > Math.abs(event.getY() - downY)) {
+                return false;
+            }
+            return super.onInterceptTouchEvent(event);
+        }
+    }
+
+    private void bindPlatformView(long id, String slot) {
+        View container = views.get(id);
+        View view = activity.createPlatformView(slot);
+        if (!(container instanceof FrameLayout) || view == null) {
+            Log.w(TAG, "no platform view registered for slot '" + slot + "'");
+            return;
+        }
+        ((FrameLayout) container)
+                .addView(
+                        view,
+                        new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private WebView newWebView(long id) {
+        WebView web = new WebView(activity);
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true); // Sign-in and 3-D Secure pages need it.
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setGeolocationEnabled(false);
+        settings.setSupportMultipleWindows(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
+        }
+        web.setWebViewClient(
+                new WebViewClient() {
+                    private String failedUrl;
+
+                    @Override
+                    public WebResourceResponse shouldInterceptRequest(
+                            WebView view, WebResourceRequest req) {
+                        // Runs off the UI thread. Catches what shouldOverrideUrlLoading is never
+                        // asked about, such as form posts, before anything is sent.
+                        String url = req.getUrl().toString();
+                        if (req.isForMainFrame()
+                                && activity.decideNavigation(id, url) != DECISION_ALLOW) {
+                            return new WebResourceResponse(
+                                    "text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                        }
+                        return null;
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                        if (req.isForMainFrame()) {
+                            return !allowNavigation(id, req.getUrl().toString());
+                        }
+                        // The allowlist governs where the page itself can go. Frames inside an
+                        // allowed page only need a secure scheme.
+                        String scheme = req.getUrl().getScheme();
+                        return !"https".equals(scheme) && !"about".equals(scheme);
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                        if (BLANK_PAGE.equals(url)) {
+                            return;
+                        }
+                        if (!url.equals(failedUrl)) {
+                            failedUrl = null;
+                        }
+                        // A server can redirect a form post without any other callback. By now the
+                        // page may be showing, so replace it.
+                        if (allowNavigation(id, url)) {
+                            emitNavigation(id, NAVIGATION_STARTED, url);
+                        } else {
+                            view.stopLoading();
+                            view.loadUrl(BLANK_PAGE);
+                        }
+                    }
+
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        // Also called for a page that failed to load.
+                        boolean failed = url.equals(failedUrl);
+                        failedUrl = null;
+                        if (!failed && activity.decideNavigation(id, url) == DECISION_ALLOW) {
+                            emitNavigation(id, NAVIGATION_FINISHED, url);
+                        }
+                    }
+
+                    @Override
+                    public void onReceivedError(
+                            WebView view, WebResourceRequest req, WebResourceError error) {
+                        if (req.isForMainFrame()) {
+                            failedUrl = req.getUrl().toString();
+                            emitNavigation(id, NAVIGATION_FAILED, failedUrl);
+                        }
+                    }
+
+                    @Override
+                    public boolean onRenderProcessGone(
+                            WebView view, RenderProcessGoneDetail detail) {
+                        // Without this, Android kills the app along with the page.
+                        String url = view.getUrl();
+                        webViews.remove(id);
+                        views.remove(id);
+                        if (view.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) view.getParent()).removeView(view);
+                        }
+                        view.destroy();
+                        emitNavigation(id, NAVIGATION_FAILED, url == null ? "" : url);
+                        return true;
+                    }
+                });
+        return web;
+    }
+
+    /**
+     * Loads {@code url}, first clearing what an earlier session left behind. Android keeps cookies
+     * for the whole app and across launches, and nothing else in it uses them.
+     */
+    private void loadWebView(WebView web, String url) {
+        if (webViews.size() > 1 || web.getUrl() != null) {
+            web.loadUrl(url);
+            return;
+        }
+        WebStorage.getInstance().deleteAllData();
+        CookieManager.getInstance()
+                .removeAllCookies(
+                        done -> {
+                            if (webViews.containsValue(web)) {
+                                web.loadUrl(url);
+                            }
+                        });
+    }
+
+    /** Returns whether a web view may load {@code url}, telling Rust about the ones it may not. */
+    private boolean allowNavigation(long id, String url) {
+        int decision = activity.decideNavigation(id, url);
+        if (decision == DECISION_ALLOW) {
+            return true;
+        }
+        boolean callback = decision == DECISION_CALLBACK;
+        emitNavigation(id, callback ? NAVIGATION_CALLBACK : NAVIGATION_BLOCKED, url);
+        return false;
+    }
+
+    private void emitNavigation(long id, int phase, String url) {
+        Long handler = navigationHandlers.get(id);
+        if (handler != null) {
+            activity.dispatchNavigation(handler, phase, url);
+        }
     }
 
     private void setBackground(
@@ -1117,7 +1540,11 @@ public final class ScionViewMounter {
         cornerRadii.put(id, cornerRadiusDp);
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
-        drawable.setColor(rgbaToArgb(colorRgba));
+        int fill = rgbaToArgb(colorRgba);
+        if (Color.alpha(fill) == 0 && imagePlaceholders.containsKey(id)) {
+            fill = imagePlaceholders.get(id);
+        }
+        drawable.setColor(fill);
         if (cornerRadiusDp > 0f) {
             drawable.setCornerRadius(cornerRadiusDp * density);
         }
@@ -1201,7 +1628,23 @@ public final class ScionViewMounter {
         }
     }
 
-    private void setAccessibility(long id, String label, int roleCode) {
+    private static String accessibilityClass(int roleCode) {
+        switch (roleCode) {
+            case ROLE_BUTTON:
+                return "android.widget.Button";
+            case ROLE_IMAGE:
+                return "android.widget.ImageView";
+            case ROLE_INPUT:
+                return "android.widget.EditText";
+            case ROLE_LIST:
+                return "android.widget.ListView";
+            default:
+                return null;
+        }
+    }
+
+    private void setAccessibility(
+            long id, String label, int roleCode, String hint, boolean disabled) {
         View view = views.get(id);
         if (view == null) {
             return;
@@ -1211,8 +1654,39 @@ public final class ScionViewMounter {
             view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            view.setAccessibilityHeading(roleCode == 2);
+            view.setAccessibilityHeading(roleCode == ROLE_HEADER);
         }
+        view.setAccessibilityLiveRegion(
+                roleCode == ROLE_ALERT
+                        ? View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+                        : View.ACCESSIBILITY_LIVE_REGION_NONE);
+        view.setAccessibilityDelegate(
+                new View.AccessibilityDelegate() {
+                    @Override
+                    public void onInitializeAccessibilityNodeInfo(
+                            View host, AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(host, info);
+                        String className = accessibilityClass(roleCode);
+                        if (className != null) {
+                            info.setClassName(className);
+                        }
+                        if (disabled) {
+                            info.setEnabled(false);
+                        }
+                        if (hint == null) {
+                            return;
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            info.setHintText(hint);
+                        }
+                        if (host.isClickable()) {
+                            // TalkBack reads this as "double tap to <hint>".
+                            info.addAction(
+                                    new AccessibilityNodeInfo.AccessibilityAction(
+                                            AccessibilityNodeInfo.ACTION_CLICK, hint));
+                        }
+                    }
+                });
     }
 
     private void bindListTemplate(long id, int templateId, int itemCount) {
@@ -1332,6 +1806,26 @@ public final class ScionViewMounter {
         if (eventKind == EVENT_TAP) {
             view.setClickable(true);
             view.setOnClickListener(v -> activity.dispatchClick(handlerId));
+        } else if (eventKind == EVENT_LONG_PRESS) {
+            view.setOnLongClickListener(
+                    v -> {
+                        activity.dispatchSimple(handlerId);
+                        return true;
+                    });
+        } else if (eventKind == EVENT_NAVIGATION) {
+            navigationHandlers.put(id, handlerId);
+        } else if (eventKind == EVENT_SUBMIT && view instanceof EditText) {
+            ((EditText) view)
+                    .setOnEditorActionListener(
+                            (v, action, key) -> {
+                                // A hardware Enter key reports both its press and its release.
+                                if (key == null
+                                        || (key.getAction() == KeyEvent.ACTION_DOWN
+                                                && key.getRepeatCount() == 0)) {
+                                    activity.dispatchSimple(handlerId);
+                                }
+                                return true;
+                            });
         } else if (eventKind == EVENT_TEXT_CHANGED && view instanceof EditText) {
             EditText edit = (EditText) view;
             TextWatcher old = textWatchers.remove(id);

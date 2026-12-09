@@ -24,6 +24,8 @@ pub enum HttpMethod {
     Patch,
     /// `DELETE`.
     Delete,
+    /// `HEAD`.
+    Head,
 }
 
 impl HttpMethod {
@@ -35,6 +37,7 @@ impl HttpMethod {
             HttpMethod::Put => "PUT",
             HttpMethod::Patch => "PATCH",
             HttpMethod::Delete => "DELETE",
+            HttpMethod::Head => "HEAD",
         }
     }
 }

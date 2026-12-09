@@ -1300,14 +1300,14 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello-lippie"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "scion-ui",
 ]
 
 [[package]]
 name = "hello-lippie-wasm"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "hello-lippie",
  "scion-core",
@@ -2900,7 +2900,7 @@ dependencies = [
 
 [[package]]
 name = "scion-ai"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "scion-core",
  "serde",
@@ -2911,7 +2911,7 @@ dependencies = [
 
 [[package]]
 name = "scion-android"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "jni",
  "scion-core",
@@ -2921,15 +2921,18 @@ dependencies = [
 
 [[package]]
 name = "scion-cli"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "apple-codesign",
  "getrandom 0.2.17",
  "hello-lippie",
+ "plist",
  "qrcode",
+ "quick-xml",
  "scion-core",
  "scion-layout",
  "scion-ota",
+ "scion-plugin",
  "scion-wasm-abi",
  "scion-web",
  "serde",
@@ -2938,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "scion-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "slotmap",
@@ -2946,14 +2949,14 @@ dependencies = [
 
 [[package]]
 name = "scion-gallery"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "scion-ui",
 ]
 
 [[package]]
 name = "scion-ios"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "objc2",
@@ -2970,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "scion-layout"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "scion-core",
  "serde",
@@ -2980,7 +2983,7 @@ dependencies = [
 
 [[package]]
 name = "scion-ota"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -2996,7 +2999,7 @@ dependencies = [
 
 [[package]]
 name = "scion-platform"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "rusqlite",
  "scion-core",
@@ -3005,15 +3008,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-plugin"
+version = "0.3.0"
+dependencies = [
+ "rusqlite",
+ "scion-core",
+ "scion-platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-router"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "scion-core",
 ]
 
 [[package]]
 name = "scion-ui"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "scion-android",
  "scion-core",
@@ -3026,7 +3040,7 @@ dependencies = [
 
 [[package]]
 name = "scion-wasm-abi"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "scion-core",
  "scion-layout",
@@ -3037,10 +3051,11 @@ dependencies = [
 
 [[package]]
 name = "scion-web"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "scion-core",
  "scion-layout",
+ "scion-wasm-abi",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -3813,6 +3828,8 @@ dependencies = [
  "once_cell",
  "rustls",
  "rustls-pki-types",
+ "serde",
+ "serde_json",
  "url",
  "webpki-roots 0.26.11",
 ]

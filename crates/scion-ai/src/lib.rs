@@ -9,7 +9,10 @@
 //! All code is 100% Safe Rust except the quarantined raw C FFI under [`ffi`], which is only
 //! compiled with a native-backend feature enabled.
 #![cfg_attr(
-    not(any(feature = "local-llama", feature = "apple-foundation-models")),
+    not(any(
+        feature = "local-llama",
+        all(feature = "apple-foundation-models", target_os = "ios")
+    )),
     forbid(unsafe_code)
 )]
 #![warn(missing_docs)]
@@ -23,7 +26,7 @@ mod types;
 
 pub mod ffi;
 
-#[cfg(feature = "remote-openai")]
+#[cfg(all(feature = "remote-openai", not(target_arch = "wasm32")))]
 mod remote;
 
 pub use crate::effect::AiEffect;
@@ -39,5 +42,5 @@ pub use crate::types::{
     ToolSpec,
 };
 
-#[cfg(feature = "remote-openai")]
+#[cfg(all(feature = "remote-openai", not(target_arch = "wasm32")))]
 pub use crate::remote::RemoteOpenAiEngine;

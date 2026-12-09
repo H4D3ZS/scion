@@ -53,6 +53,7 @@ fn auto_grid_reflows_columns_from_375pt_phone_to_834pt_tablet() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     assert_eq!(phone_vp.size_class(), SizeClass::Compact);
 
@@ -134,6 +135,7 @@ fn screen_injects_safe_area_and_ime_keyboard_pad_bottom() {
             right: 10.0,
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
 
     let mut rt = Runtime::with_viewport(vp);
@@ -198,6 +200,7 @@ fn font_scale_1_5_expands_text_and_buttons_without_overlap_or_clipping() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
 
     let mut rt = Runtime::with_viewport(base_vp);
@@ -262,6 +265,7 @@ fn pixel_snapping_is_exact_at_2x_and_3x_scale_factors() {
             dark_mode: false,
             safe_insets: Insets::ZERO,
             keyboard_height: 0.0,
+            ..Viewport::default()
         };
         let mut rt = Runtime::with_viewport(vp);
         let mut engine = LayoutEngine::new();
@@ -328,6 +332,7 @@ fn scroll_view_emits_content_size_and_no_duplicate_frame_ops_with_runtime() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(vp);
     let mut engine = LayoutEngine::new();
@@ -391,6 +396,7 @@ fn zstack_overlap_and_deterministic_hit_testing() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(vp);
     let mut engine = LayoutEngine::new();
@@ -456,6 +462,7 @@ fn adaptive_stack_flips_across_320_375_834_and_readable_container_centers() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
 
     let mut rt = Runtime::with_viewport(base);
@@ -544,6 +551,7 @@ fn landscape_side_notch_insets_and_hstack_min_width_zero_prevent_overflow() {
             right: 59.0,
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(landscape);
     let mut engine = LayoutEngine::new();
@@ -570,6 +578,7 @@ fn landscape_side_notch_insets_and_hstack_min_width_zero_prevent_overflow() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt_narrow = Runtime::with_viewport(narrow);
     let mut engine_narrow = LayoutEngine::new();
@@ -622,6 +631,7 @@ fn image_aspect_ratio_and_transition_spec_propagate_on_set_frame() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(vp);
     let mut engine = LayoutEngine::new();
@@ -662,6 +672,7 @@ fn equal_column_row_uses_zero_flex_basis_regardless_of_text_length() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(vp);
     let mut engine = LayoutEngine::new();
@@ -713,6 +724,7 @@ fn auto_grid_children_never_overflow_narrow_320pt_viewport() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(vp);
     let mut engine = LayoutEngine::new();

@@ -5,7 +5,7 @@
 //! prebuilt archives resolved by `scion-cli` (`scion ai init`): a tiny Apple Intelligence shim
 //! `.xcframework` and `libllama`. No `bindgen`, no `cc`/`cmake` build script runs in user crates.
 
-#[cfg(feature = "apple-foundation-models")]
+#[cfg(all(feature = "apple-foundation-models", target_os = "ios"))]
 pub mod apple_fm;
 
 #[cfg(feature = "local-llama")]

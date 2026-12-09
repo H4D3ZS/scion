@@ -20,15 +20,15 @@ pub fn parse_chat_sse_data(data: &str) -> Option<StreamChunk> {
     }
     let value: serde_json::Value = serde_json::from_str(data).ok()?;
     let delta = value.get("choices")?.get(0)?.get("delta")?;
-    if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
-        if !content.is_empty() {
-            return Some(StreamChunk::Token(content.to_string()));
-        }
+    if let Some(content) = delta.get("content").and_then(|c| c.as_str())
+        && !content.is_empty()
+    {
+        return Some(StreamChunk::Token(content.to_string()));
     }
-    if let Some(reasoning) = delta.get("reasoning_content").and_then(|c| c.as_str()) {
-        if !reasoning.is_empty() {
-            return Some(StreamChunk::ThinkingDelta(reasoning.to_string()));
-        }
+    if let Some(reasoning) = delta.get("reasoning_content").and_then(|c| c.as_str())
+        && !reasoning.is_empty()
+    {
+        return Some(StreamChunk::ThinkingDelta(reasoning.to_string()));
     }
     None
 }

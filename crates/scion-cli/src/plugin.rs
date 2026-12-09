@@ -1,22 +1,34 @@
 //! Zero-Gradle `.scion-pkg` declarative plugin manifest (`scion-plugin.toml`),
 //! versioned cache under `~/.scion/cache/plugins/`, pure-Rust SHA-256 verification,
-//! and pure-Rust `Info.plist` / `AndroidManifest.xml` auto-merging.
+//! pure-Rust `Info.plist` / `AndroidManifest.xml` auto-merging, and the `scion plugin`
+//! catalog commands.
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
+use scion_plugin::catalog::{PlistEntry, PlistValue};
+use scion_plugin::generator::{self, GeneratedFiles, ScionSource};
+use scion_plugin::{Category, PluginCatalog, PluginEntry, PluginTier};
 use serde::Serialize;
 
 use crate::paths::cached_plugins_dir;
+use crate::supply_chain::safe_extract_path;
 
 /// Parsed iOS section from a `scion-plugin.toml` manifest.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct IosPluginConfig {
-    /// Additional `Info.plist` key/value pairs (e.g. `NSCameraUsageDescription`).
+    /// Additional `Info.plist` key/value pairs (e.g. `NSCameraUsageDescription`). An array value
+    /// (e.g. `UIBackgroundModes`) is held as a JSON array of strings.
     pub info_plist: BTreeMap<String, String>,
-    /// Additional iOS entitlement key/value pairs (e.g. `aps-environment`).
+    /// Additional iOS entitlement key/value pairs (e.g. `aps-environment`), with array values held
+    /// as JSON arrays of strings.
     pub entitlements: BTreeMap<String, String>,
+    /// Required-reason APIs the plugin uses, as `NSPrivacyAccessedAPICategory...=REASON`, declared
+    /// in the app's `PrivacyInfo.xcprivacy`.
+    pub privacy_api_types: Vec<String>,
     /// Optional download URL for a prebuilt versioned `.xcframework` archive.
     pub xcframework_url: Option<String>,
     /// Required lowercase hex SHA-256 digest pinning the `.xcframework` archive.
@@ -132,7 +144,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
     let mut out = String::with_capacity(64);
     for word in h {
-        use std::fmt::Write;
         let _ = write!(&mut out, "{word:08x}");
     }
     out
@@ -190,10 +201,14 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), S
 }
 
 /// Returns the deterministic local cache path under `~/.scion/cache/plugins/` for a plugin archive.
-pub fn cached_plugin_artifact_path(plugin_name: &str, version: &str, filename: &str) -> PathBuf {
-    cached_plugins_dir()
-        .join(format!("{plugin_name}-{version}"))
-        .join(filename)
+/// Fails if a name a manifest chose would put it anywhere else.
+pub fn cached_plugin_artifact_path(
+    plugin_name: &str,
+    version: &str,
+    filename: &str,
+) -> Result<PathBuf, String> {
+    let dir = safe_extract_path(&cached_plugins_dir(), &format!("{plugin_name}-{version}"))?;
+    safe_extract_path(&dir, filename)
 }
 
 /// Verifies a cached plugin archive against its pinned lowercase SHA-256 hex digest.
@@ -305,11 +320,95 @@ fn assign_array(manifest: &mut PluginManifest, section: &str, key: &str, items: 
     match (section, key) {
         ("android", "permissions") => manifest.android.permissions.extend(items),
         ("android", "activities") => manifest.android.activities.extend(items),
+        ("ios", "privacy_api_types") => manifest.ios.privacy_api_types.extend(items),
+        ("ios.info_plist", _) => {
+            manifest.ios.info_plist.insert(key.to_string(), encode_list(&items));
+        }
+        ("ios.entitlements", _) => {
+            manifest.ios.entitlements.insert(key.to_string(), encode_list(&items));
+        }
         _ => {}
     }
 }
 
-fn strip_toml_comment(line: &str) -> &str {
+fn encode_list(items: &[String]) -> String {
+    serde_json::json!(items).to_string()
+}
+
+/// Decodes a manifest property-list value: a boolean, a JSON array of strings, or plain text.
+fn plist_value(raw: &str) -> PlistValue {
+    match raw {
+        "true" => PlistValue::Bool(true),
+        "false" => PlistValue::Bool(false),
+        _ => match serde_json::from_str(raw) {
+            Ok(items) if raw.starts_with('[') => PlistValue::List(items),
+            _ => PlistValue::Text(raw.to_string()),
+        },
+    }
+}
+
+/// Merges property-list maps in order. The first value of a key wins, except that arrays
+/// (`UIBackgroundModes`, associated domains, ...) are unioned so no plugin loses its entries.
+fn merge_plist_maps<'a>(
+    maps: impl Iterator<Item = &'a BTreeMap<String, String>>,
+) -> Vec<(&'a str, PlistValue)> {
+    let mut merged: Vec<(&str, PlistValue)> = Vec::new();
+    for (key, raw) in maps.flatten() {
+        let value = plist_value(raw);
+        match (merged.iter_mut().find(|(k, _)| k == key), value) {
+            (None, value) => merged.push((key, value)),
+            (Some((_, PlistValue::List(existing))), PlistValue::List(items)) => {
+                for item in items {
+                    if !existing.contains(&item) {
+                        existing.push(item);
+                    }
+                }
+            }
+            (Some(_), _) => {}
+        }
+    }
+    merged
+}
+
+/// Renders one `<key>` / value pair of a property list.
+fn plist_xml(key: &str, value: &PlistValue) -> String {
+    let value = match value {
+        PlistValue::Bool(true) => "<true/>".to_string(),
+        PlistValue::Bool(false) => "<false/>".to_string(),
+        PlistValue::Text(text) => format!("<string>{}</string>", xml_escape(text)),
+        PlistValue::List(items) => {
+            let items: String = items
+                .iter()
+                .map(|item| format!("        <string>{}</string>\n", xml_escape(item)))
+                .collect();
+            format!("<array>\n{items}    </array>")
+        }
+    };
+    format!("    <key>{}</key>\n    {value}\n", xml_escape(key))
+}
+
+/// Adds the `items` missing from the `<array>` that follows `key_tag` in `plist`.
+fn extend_plist_array(plist: &mut String, key_tag: &str, items: &[String]) {
+    let Some(key_end) = plist.find(key_tag).map(|at| at + key_tag.len()) else {
+        return;
+    };
+    if !plist[key_end..].trim_start().starts_with("<array>") {
+        return;
+    }
+    let Some(close) = plist[key_end..].find("</array>").map(|at| key_end + at) else {
+        return;
+    };
+    let mut missing = String::new();
+    for item in items {
+        let tag = format!("<string>{}</string>", xml_escape(item));
+        if !plist[key_end..close].contains(&tag) {
+            let _ = write!(missing, "    {tag}\n    ");
+        }
+    }
+    plist.insert_str(close, &missing);
+}
+
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut in_double = false;
     let mut in_single = false;
     let mut escaped = false;
@@ -340,7 +439,7 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-fn unquote_toml_key(raw: &str) -> String {
+pub(crate) fn unquote_toml_key(raw: &str) -> String {
     if (raw.starts_with('"') && raw.ends_with('"'))
         || (raw.starts_with('\'') && raw.ends_with('\''))
     {
@@ -350,7 +449,7 @@ fn unquote_toml_key(raw: &str) -> String {
     }
 }
 
-fn parse_toml_scalar(raw: &str) -> Result<String, String> {
+pub(crate) fn parse_toml_scalar(raw: &str) -> Result<String, String> {
     if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
         let inner = &raw[1..raw.len() - 1];
         let mut out = String::with_capacity(inner.len());
@@ -382,7 +481,7 @@ fn parse_toml_scalar(raw: &str) -> Result<String, String> {
     }
 }
 
-fn parse_toml_string_array(raw: &str) -> Result<Vec<String>, String> {
+pub(crate) fn parse_toml_string_array(raw: &str) -> Result<Vec<String>, String> {
     let trimmed = raw.trim();
     if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
         return Err(format!("expected TOML array, got: {raw}"));
@@ -446,17 +545,24 @@ fn parse_toml_string_array(raw: &str) -> Result<Vec<String>, String> {
     Ok(items)
 }
 
-/// Discovers and parses all `scion-plugin.toml` manifests inside `project_root`
-/// (root `scion-plugin.toml` plus `plugins/*/scion-plugin.toml`), sorted deterministically.
+/// Discovers and parses all `scion-plugin.toml` manifests inside `project_root` (root
+/// `scion-plugin.toml`, `plugins/*/`, `.scion/plugins/*/` and plugins registered in `scion.toml`),
+/// sorted deterministically.
+///
+/// A `[plugins.<slug>.ios.info_plist]`, `[plugins.<slug>.ios.entitlements]` or
+/// `[plugins.<slug>.android]` table in `scion.toml` replaces what that plugin's own manifest
+/// declares, so an app can reword a usage description or drop a permission. Reworded values come
+/// first, so they also beat other plugins' defaults for the same key.
 pub fn discover_plugins(project_root: &Path) -> Result<Vec<PluginManifest>, String> {
+    let registered = load_registered_plugins(project_root)?;
+
     let mut paths = Vec::new();
     let root_manifest = project_root.join("scion-plugin.toml");
     if root_manifest.is_file() {
         paths.push(root_manifest);
     }
-    let plugins_dir = project_root.join("plugins");
-    if plugins_dir.is_dir()
-        && let Ok(entries) = fs::read_dir(&plugins_dir) {
+    for plugins_dir in ["plugins", GENERATED_PLUGINS_DIR] {
+        if let Ok(entries) = fs::read_dir(project_root.join(plugins_dir)) {
             let mut sub: Vec<PathBuf> = entries
                 .flatten()
                 .map(|e| e.path().join("scion-plugin.toml"))
@@ -465,10 +571,17 @@ pub fn discover_plugins(project_root: &Path) -> Result<Vec<PluginManifest>, Stri
             sub.sort();
             paths.extend(sub);
         }
+    }
+    for plugin in &registered {
+        let path = plugin.manifest_path(project_root);
+        if path.is_file() && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
 
     let mut manifests = Vec::with_capacity(paths.len());
-    for path in paths {
-        let src = fs::read_to_string(&path)
+    for path in &paths {
+        let src = fs::read_to_string(path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         let parsed = parse_plugin_manifest(&src)
             .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
@@ -478,53 +591,225 @@ pub fn discover_plugins(project_root: &Path) -> Result<Vec<PluginManifest>, Stri
             .map_err(|e| format!("insecure {}: {e}", path.display()))?;
         manifests.push(parsed);
     }
+
+    let mut reworded = BTreeMap::new();
+    for plugin in registered {
+        let path = plugin.manifest_path(project_root);
+        let index = match paths.iter().position(|p| *p == path) {
+            Some(index) => index,
+            None => {
+                paths.push(path);
+                manifests.push(PluginManifest {
+                    name: format!("scion-plugin-{}", plugin.slug),
+                    ..PluginManifest::default()
+                });
+                manifests.len() - 1
+            }
+        };
+        let defaults = manifests[index].ios.info_plist.clone();
+        plugin.apply_to(&mut manifests[index]);
+        for (key, value) in &manifests[index].ios.info_plist {
+            if defaults.get(key) != Some(value) && !matches!(plist_value(value), PlistValue::List(_)) {
+                reworded.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    if !reworded.is_empty() {
+        let mut manifest = PluginManifest {
+            name: "scion.toml".to_string(),
+            ..PluginManifest::default()
+        };
+        manifest.ios.info_plist = reworded;
+        manifests.insert(0, manifest);
+    }
     Ok(manifests)
 }
 
-/// Merges plugin `Info.plist` declarations into `base_plist` in pure Rust without duplicating keys.
-pub fn merge_ios_plist(base_plist: &str, plugins: &[PluginManifest]) -> String {
-    let mut additions = String::new();
-    for plugin in plugins {
-        for (key, value) in &plugin.ios.info_plist {
-            let key_tag = format!("<key>{}</key>", xml_escape(key));
-            if base_plist.contains(&key_tag) || additions.contains(&key_tag) {
-                continue;
-            }
-            let val_xml = match value.as_str() {
-                "true" => "<true/>".to_string(),
-                "false" => "<false/>".to_string(),
-                other => format!("<string>{}</string>", xml_escape(other)),
-            };
-            additions.push_str(&format!("    {key_tag}\n    {val_xml}\n"));
+/// Discovers the plugins of `package`: those of `project_root` and, when the package is a member
+/// of a workspace rooted there, those registered in the package's own directory.
+pub fn discover_app_plugins(
+    project_root: &Path,
+    package: &str,
+) -> Result<Vec<PluginManifest>, String> {
+    let mut manifests = discover_plugins(project_root)?;
+    let root = project_root.canonicalize().ok();
+    if let Some(dir) = workspace_packages(project_root).remove(package)
+        && dir.canonicalize().ok() != root
+    {
+        manifests.extend(discover_plugins(&dir)?);
+    }
+    Ok(manifests)
+}
+
+/// Directories of the packages in the Cargo workspace containing `dir`, by package name. Empty
+/// when Cargo cannot load the workspace.
+fn workspace_packages(dir: &Path) -> BTreeMap<String, PathBuf> {
+    let output = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
+        .current_dir(dir)
+        .output();
+    let metadata: serde_json::Value = output
+        .ok()
+        .and_then(|out| serde_json::from_slice(&out.stdout).ok())
+        .unwrap_or_default();
+    let packages = metadata["packages"].as_array().into_iter().flatten();
+    packages
+        .filter_map(|package| {
+            let manifest = Path::new(package["manifest_path"].as_str()?);
+            let name = package["name"].as_str()?.to_string();
+            Some((name, manifest.parent()?.to_path_buf()))
+        })
+        .collect()
+}
+
+/// App-relative directory that `scion plugin add` generates plugin crates into.
+const GENERATED_PLUGINS_DIR: &str = ".scion/plugins";
+
+/// One `[plugins.<slug>]` registration in `scion.toml`.
+#[derive(Debug, Default)]
+struct RegisteredPlugin {
+    slug: String,
+    path: String,
+    tables: Vec<String>,
+    overrides: PluginManifest,
+}
+
+impl RegisteredPlugin {
+    fn manifest_path(&self, project_root: &Path) -> PathBuf {
+        let relative = if self.path.is_empty() {
+            format!("{GENERATED_PLUGINS_DIR}/scion-plugin-{}", self.slug)
+        } else {
+            self.path.clone()
+        };
+        project_root.join(relative).join("scion-plugin.toml")
+    }
+
+    /// Replaces the parts of `manifest` that `scion.toml` has a table for.
+    fn apply_to(self, manifest: &mut PluginManifest) {
+        let has = |table: &str| self.tables.iter().any(|t| t == table);
+        if has("ios.info_plist") {
+            manifest.ios.info_plist = self.overrides.ios.info_plist;
+        }
+        if has("ios.entitlements") {
+            manifest.ios.entitlements = self.overrides.ios.entitlements;
+        }
+        if has("android") {
+            manifest.android.permissions = self.overrides.android.permissions;
+            manifest.android.activities = self.overrides.android.activities;
         }
     }
+}
 
-    if additions.is_empty() {
-        return base_plist.to_string();
+fn load_registered_plugins(project_root: &Path) -> Result<Vec<RegisteredPlugin>, String> {
+    match fs::read_to_string(project_root.join("scion.toml")) {
+        Ok(src) => parse_registered_plugins(&src),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+/// Reads every `[plugins.<slug>]` table, and its subtables, from `scion.toml` source.
+fn parse_registered_plugins(src: &str) -> Result<Vec<RegisteredPlugin>, String> {
+    // Collect each plugin's lines as a standalone manifest, then reuse the manifest parser.
+    let mut plugins: Vec<(RegisteredPlugin, String)> = Vec::new();
+    let mut current: Option<usize> = None;
+    for line in src.lines() {
+        let Some(header) = table_header(line) else {
+            if let Some(index) = current {
+                plugins[index].1.push_str(line);
+                plugins[index].1.push('\n');
+            }
+            continue;
+        };
+        current = header.strip_prefix("plugins.").map(|rest| {
+            let (slug, table) = rest.split_once('.').unwrap_or((rest, "plugin"));
+            let slug = unquote_toml_key(slug.trim());
+            let index = match plugins.iter().position(|(p, _)| p.slug == slug) {
+                Some(index) => index,
+                None => {
+                    plugins.push((
+                        RegisteredPlugin {
+                            slug,
+                            ..RegisteredPlugin::default()
+                        },
+                        String::new(),
+                    ));
+                    plugins.len() - 1
+                }
+            };
+            let (plugin, manifest) = &mut plugins[index];
+            plugin.tables.push(table.to_string());
+            let _ = writeln!(manifest, "[{table}]");
+            index
+        });
     }
 
-    if let Some(pos) = base_plist.rfind("</dict>") {
-        let mut out = String::with_capacity(base_plist.len() + additions.len());
-        out.push_str(&base_plist[..pos]);
-        out.push_str(&additions);
-        out.push_str(&base_plist[pos..]);
-        out
-    } else {
-        format!("{base_plist}\n{additions}")
+    plugins
+        .into_iter()
+        .map(|(mut plugin, body)| {
+            let named = format!("[plugin]\nname = \"{}\"\n{body}", plugin.slug);
+            plugin.overrides = parse_plugin_manifest(&named)
+                .map_err(|e| format!("scion.toml [plugins.{}]: {e}", plugin.slug))?;
+            let path = section_value(&body, "plugin", "path");
+            plugin.path = path.map(|raw| parse_toml_scalar(&raw)).transpose()?.unwrap_or_default();
+            Ok(plugin)
+        })
+        .collect()
+}
+
+/// Returns the name inside a `[table]` header line, or `[name]` for a `[[name]]` line.
+pub(crate) fn table_header(line: &str) -> Option<&str> {
+    let line = strip_toml_comment(line).trim();
+    Some(line.strip_prefix('[')?.strip_suffix(']')?.trim())
+}
+
+/// Returns the raw value of `key` inside `[section]`.
+fn section_value(src: &str, section: &str, key: &str) -> Option<String> {
+    let mut current = "";
+    for line in src.lines() {
+        if let Some(header) = table_header(line) {
+            current = header;
+        } else if current == section
+            && let Some((k, v)) = strip_toml_comment(line).split_once('=')
+            && unquote_toml_key(k.trim()) == key
+        {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
+}
+
+/// Merges plugin `Info.plist` declarations into `base_plist` in pure Rust without duplicating keys.
+/// Array values extend an array already in `base_plist`.
+pub fn merge_ios_plist(base_plist: &str, plugins: &[PluginManifest]) -> String {
+    let mut out = base_plist.to_string();
+    let mut additions = String::new();
+    for (key, value) in merge_plist_maps(plugins.iter().map(|p| &p.ios.info_plist)) {
+        let key_tag = format!("<key>{}</key>", xml_escape(key));
+        if !base_plist.contains(&key_tag) {
+            additions.push_str(&plist_xml(key, &value));
+        } else if let PlistValue::List(items) = &value {
+            extend_plist_array(&mut out, &key_tag, items);
+        }
+    }
+    if additions.is_empty() {
+        return out;
+    }
+    match out.rfind("</dict>") {
+        Some(pos) => {
+            out.insert_str(pos, &additions);
+            out
+        }
+        None => format!("{out}\n{additions}"),
     }
 }
 
 /// Generates an iOS `.entitlements` XML plist if any discovered plugin declares entitlements.
 pub fn merge_ios_entitlements(plugins: &[PluginManifest]) -> Option<String> {
-    let mut merged = BTreeMap::new();
-    for plugin in plugins {
-        for (k, v) in &plugin.ios.entitlements {
-            merged.entry(k.clone()).or_insert_with(|| v.clone());
-        }
-    }
+    let mut merged = merge_plist_maps(plugins.iter().map(|p| &p.ios.entitlements));
     if merged.is_empty() {
         return None;
     }
+    merged.sort_by_key(|(key, _)| *key);
 
     let mut body = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -532,13 +817,8 @@ pub fn merge_ios_entitlements(plugins: &[PluginManifest]) -> Option<String> {
          <plist version=\"1.0\">\n\
          <dict>\n",
     );
-    for (k, v) in merged {
-        body.push_str(&format!("    <key>{}</key>\n", xml_escape(&k)));
-        match v.as_str() {
-            "true" => body.push_str("    <true/>\n"),
-            "false" => body.push_str("    <false/>\n"),
-            other => body.push_str(&format!("    <string>{}</string>\n", xml_escape(other))),
-        }
+    for (key, value) in &merged {
+        body.push_str(&plist_xml(key, value));
     }
     body.push_str("</dict>\n</plist>\n");
     Some(body)
@@ -597,4 +877,713 @@ fn xml_escape(input: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+// ---------------------------------------------------------------------------
+// `scion plugin <search|info|add>`
+// ---------------------------------------------------------------------------
+
+const USAGE: &str = "usage: scion plugin <command>
+    search [query] [--category <cat>] [--tier a|b|c] [--json]
+    info <slug>
+    add <slug>... [--dir <app>] [--force]";
+
+/// Entry point for `scion plugin`.
+pub fn run(args: &[String]) -> Result<(), String> {
+    let (command, rest) = args.split_first().ok_or(USAGE)?;
+    let output = match command.as_str() {
+        "search" => search_command(rest),
+        "info" => info_command(rest),
+        "add" => add_command(rest),
+        other => Err(format!("unknown plugin command '{other}'\n{USAGE}")),
+    };
+    print!("{}", output.map_err(|e| format!("error: {e}"))?);
+    Ok(())
+}
+
+fn catalog() -> Result<&'static PluginCatalog, String> {
+    PluginCatalog::builtin().map_err(|e| e.to_string())
+}
+
+/// Looks up `slug`, suggesting similar plugins when it is unknown.
+fn lookup(slug: &str) -> Result<&'static PluginEntry, String> {
+    let catalog = catalog()?;
+    catalog.get(slug).ok_or_else(|| {
+        let query = slug.replace(['-', '_'], " ");
+        let similar: Vec<&str> = catalog
+            .search(&query)
+            .into_iter()
+            .take(5)
+            .map(|entry| entry.slug.as_str())
+            .collect();
+        if similar.is_empty() {
+            format!("no plugin called '{slug}'; try `scion plugin search`")
+        } else {
+            format!("no plugin called '{slug}'; did you mean: {}?", similar.join(", "))
+        }
+    })
+}
+
+/// Splits `args` into positionals and flags, rejecting flags that are not listed.
+fn parse_args<'a>(
+    args: &'a [String],
+    value_flags: &[&str],
+    switches: &[&str],
+) -> Result<(Vec<&'a str>, BTreeMap<&'a str, &'a str>), String> {
+    let mut positionals = Vec::new();
+    let mut flags = BTreeMap::new();
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        if value_flags.contains(&arg) {
+            let value = rest
+                .next()
+                .ok_or_else(|| format!("{arg} needs a value\n{USAGE}"))?;
+            flags.insert(arg, value);
+        } else if switches.contains(&arg) {
+            flags.insert(arg, "");
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option '{arg}'\n{USAGE}"));
+        } else {
+            positionals.push(arg);
+        }
+    }
+    Ok((positionals, flags))
+}
+
+/// One `scion plugin search --json` result.
+#[derive(Serialize)]
+struct SearchHit<'a> {
+    #[serde(flatten)]
+    entry: &'a PluginEntry,
+    overhead: &'static str,
+}
+
+fn search_command(args: &[String]) -> Result<String, String> {
+    let (words, flags) = parse_args(args, &["--category", "--tier"], &["--json"])?;
+    let category: Option<Category> = flags.get("--category").map(|c| c.parse()).transpose()?;
+    let tier: Option<PluginTier> = flags.get("--tier").map(|t| t.parse()).transpose()?;
+    let hits: Vec<&PluginEntry> = catalog()?
+        .search(&words.join(" "))
+        .into_iter()
+        .filter(|e| category.is_none_or(|c| e.category == c))
+        .filter(|e| tier.is_none_or(|t| e.tier == t))
+        .collect();
+
+    if flags.contains_key("--json") {
+        let hits: Vec<SearchHit> = hits
+            .into_iter()
+            .map(|entry| SearchHit {
+                entry,
+                overhead: entry.tier.overhead(),
+            })
+            .collect();
+        let json = serde_json::to_string_pretty(&hits).map_err(|e| e.to_string())?;
+        return Ok(format!("{json}\n"));
+    }
+    if hits.is_empty() {
+        return Ok("No plugins match.\n".to_string());
+    }
+    let mut out = format!(
+        "{:<22} {:<4} {:<15} {:<17} {}\n",
+        "SLUG", "TIER", "OVERHEAD", "PLATFORMS", "SUMMARY"
+    );
+    for e in &hits {
+        let _ = writeln!(
+            out,
+            "{:<22} {:<4} {:<15} {:<17} {}",
+            e.slug,
+            e.tier.letter(),
+            e.tier.overhead(),
+            e.platforms.to_string(),
+            e.summary
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n{} plugin(s). Details: scion plugin info <slug>",
+        hits.len()
+    );
+    Ok(out)
+}
+
+fn info_command(args: &[String]) -> Result<String, String> {
+    let (slugs, _) = parse_args(args, &[], &[])?;
+    let &[slug] = &slugs[..] else {
+        return Err(format!("expected one slug\n{USAGE}"));
+    };
+    let entry = lookup(slug)?;
+    let mut out = format!(
+        "{} ({})\n{}\n\nCategory:   {}\nTier:       {} ({})\nPlatforms:  {}\nCrate:      {}\n",
+        entry.name,
+        entry.slug,
+        entry.summary,
+        entry.category,
+        entry.tier,
+        entry.tier.overhead(),
+        entry.platforms,
+        entry.crate_name(),
+    );
+    let plist = |entries: &[PlistEntry]| -> Vec<String> {
+        entries
+            .iter()
+            .map(|e| format!("{} = {}", e.key, e.value))
+            .collect()
+    };
+    let secrets: Vec<String> = entry
+        .env_secrets
+        .iter()
+        .map(|key| {
+            let optional = entry.optional_secrets.contains(key);
+            format!("{key}{}", if optional { " (optional)" } else { "" })
+        })
+        .collect();
+    for (title, lines) in [
+        ("Info.plist", plist(&entry.ios_plist_keys)),
+        ("iOS entitlements", plist(&entry.ios_entitlements)),
+        ("iOS frameworks", entry.ios_frameworks.clone()),
+        ("AndroidManifest permissions", entry.android_permissions.clone()),
+        ("AndroidManifest components", entry.android_components.clone()),
+        ("Android Maven dependencies", entry.android_maven_deps.clone()),
+        ("SecureStorage secrets", secrets),
+    ] {
+        if !lines.is_empty() {
+            let _ = write!(out, "\n{title}:\n  {}\n", lines.join("\n  "));
+        }
+    }
+    let _ = write!(
+        out,
+        "\nInstall:\n  scion plugin add {}\n\nRust:\n\n{}",
+        entry.slug, entry.quickstart_snippet
+    );
+    Ok(out)
+}
+
+fn add_command(args: &[String]) -> Result<String, String> {
+    let (slugs, flags) = parse_args(args, &["--dir"], &["--force"])?;
+    if slugs.is_empty() {
+        return Err(format!("expected at least one slug\n{USAGE}"));
+    }
+    let dir = Path::new(flags.get("--dir").copied().unwrap_or("."));
+    let added = add_plugins(dir, &slugs, flags.contains_key("--force"))?;
+    let mut out = String::new();
+    for plugin in &added {
+        let verb = match plugin.origin {
+            PluginOrigin::Generated => "generated",
+            PluginOrigin::Existing => "kept",
+            PluginOrigin::HandCrafted => "using",
+        };
+        let _ = writeln!(out, "+ {}: {verb} {}", plugin.slug, plugin.path);
+        for note in &plugin.notes {
+            let _ = writeln!(out, "    - {note}");
+        }
+    }
+    out.push_str("Updated Cargo.toml and scion.toml.\n");
+    Ok(out)
+}
+
+/// Where the crate behind an added plugin came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginOrigin {
+    /// Generated from the catalog.
+    Generated,
+    /// Generated by an earlier `scion plugin add` and left untouched.
+    Existing,
+    /// Maintained by hand in a `plugins/` directory.
+    HandCrafted,
+}
+
+/// One plugin installed by [`add_plugins`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddedPlugin {
+    /// Catalog slug.
+    pub slug: String,
+    /// Cargo package name.
+    pub crate_name: String,
+    /// Crate directory, relative to the app.
+    pub path: String,
+    /// Where the crate came from.
+    pub origin: PluginOrigin,
+    /// What is left for the developer to do.
+    pub notes: Vec<String>,
+}
+
+/// Adds catalog plugins to the app in `project_root`: resolves or generates each crate, then
+/// registers it in `Cargo.toml` and `scion.toml`.
+///
+/// Nothing is written unless every slug resolves. Adding a plugin again changes nothing, except
+/// that `force` regenerates a generated crate.
+pub fn add_plugins(
+    project_root: &Path,
+    slugs: &[&str],
+    force: bool,
+) -> Result<Vec<AddedPlugin>, String> {
+    let root = project_root
+        .canonicalize()
+        .map_err(|e| format!("cannot open {}: {e}", project_root.display()))?;
+    let cargo_path = root.join("Cargo.toml");
+    let mut cargo = fs::read_to_string(&cargo_path)
+        .map_err(|e| format!("cannot read {}: {e}", cargo_path.display()))?;
+    if !cargo.lines().any(|l| table_header(l) == Some("package")) {
+        return Err(format!(
+            "{} is not an app crate; pass --dir <app>",
+            cargo_path.display()
+        ));
+    }
+    let scion_path = root.join("scion.toml");
+    let mut scion = match fs::read_to_string(&scion_path) {
+        Ok(src) => src,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", scion_path.display())),
+    };
+    if section_value(&scion, "ota", "allowed_plugins").is_some() {
+        return Err(
+            "scion.toml sets `allowed_plugins` inline; move it to an [ota.allowed_plugins] table \
+             of `slug = true` lines"
+                .to_string(),
+        );
+    }
+
+    discover_plugins(&root)?;
+
+    let mut entries: Vec<&PluginEntry> = Vec::new();
+    for slug in slugs {
+        let entry = lookup(slug)?;
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+
+    // Cargo rejects two packages of one name, so apps in a workspace share generated crates.
+    let mut packages = match workspace_root(&root) {
+        Some(_) => workspace_packages(&root),
+        None => BTreeMap::new(),
+    };
+    let mut added = Vec::new();
+    let mut generated: Vec<(PathBuf, GeneratedFiles)> = Vec::new();
+    for entry in entries {
+        let (dir, origin) = match find_hand_crafted(&root, entry) {
+            Some(dir) => (dir, PluginOrigin::HandCrafted),
+            None => {
+                let own = root.join(GENERATED_PLUGINS_DIR).join(entry.crate_name());
+                let shared = packages.remove(&entry.crate_name());
+                let dir = shared.and_then(|dir| dir.canonicalize().ok()).unwrap_or(own);
+                let keep = dir.join("Cargo.toml").is_file() && !force;
+                (
+                    dir,
+                    if keep {
+                        PluginOrigin::Existing
+                    } else {
+                        PluginOrigin::Generated
+                    },
+                )
+            }
+        };
+        let path = relative_path(&root, &dir);
+        let (crate_name, manifest) = if origin == PluginOrigin::Generated {
+            let source = scion_source(&root, &cargo, &dir)?;
+            generated.push((dir, generator::generate(entry, &source)));
+            (entry.crate_name(), generator::plugin_manifest(entry))
+        } else {
+            let package = fs::read_to_string(dir.join("Cargo.toml"))
+                .ok()
+                .and_then(|src| section_value(&src, "package", "name"))
+                .and_then(|raw| parse_toml_scalar(&raw).ok())
+                .unwrap_or_else(|| entry.crate_name());
+            let manifest = fs::read_to_string(dir.join("scion-plugin.toml"))
+                .unwrap_or_else(|_| generator::plugin_manifest(entry));
+            (package, manifest)
+        };
+        let manifest = parse_plugin_manifest(&manifest)?;
+
+        let dependency = format!("{crate_name} = {{ path = \"{path}\" }}");
+        cargo = insert_key(&cargo, "dependencies", &crate_name, &dependency);
+        let registered = parse_registered_plugins(&scion)?;
+        let existing = registered.iter().find(|p| p.slug == entry.slug);
+        for (table, section) in registration(entry, &crate_name, &path, &manifest) {
+            if !existing.is_some_and(|p| p.tables.iter().any(|t| t == table)) {
+                append_section(&mut scion, &section);
+            }
+        }
+        let allow = format!("{} = true", entry.slug);
+        scion = insert_key(&scion, "ota.allowed_plugins", &entry.slug, &allow);
+
+        added.push(AddedPlugin {
+            slug: entry.slug.clone(),
+            crate_name,
+            path,
+            notes: follow_ups(entry, &manifest, origin),
+            origin,
+        });
+    }
+
+    for (dir, files) in &generated {
+        generator::write_files(dir, files)
+            .map_err(|e| format!("failed to write {}: {e}", dir.display()))?;
+    }
+    for (path, contents) in [(&cargo_path, &cargo), (&scion_path, &scion)] {
+        fs::write(path, contents)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    }
+    // Fail now, rather than in `scion ship`, if the result does not load.
+    discover_plugins(&root)?;
+    Ok(added)
+}
+
+/// Finds a hand-maintained crate for `entry` in the app's or its workspace's `plugins/` directory.
+fn find_hand_crafted(root: &Path, entry: &PluginEntry) -> Option<PathBuf> {
+    let workspace = workspace_root(root);
+    [Some(root), workspace.as_deref()]
+        .into_iter()
+        .flatten()
+        .flat_map(|base| {
+            let plugins = base.join("plugins");
+            [plugins.join(entry.crate_name()), plugins.join(&entry.slug)]
+        })
+        .find(|dir| dir.join("Cargo.toml").is_file())
+}
+
+/// Returns the directory of the Cargo workspace containing `root`.
+fn workspace_root(root: &Path) -> Option<PathBuf> {
+    root.ancestors()
+        .find(|dir| {
+            fs::read_to_string(dir.join("Cargo.toml"))
+                .is_ok_and(|src| src.lines().any(|l| table_header(l) == Some("workspace")))
+        })
+        .map(Path::to_path_buf)
+}
+
+/// Works out where a crate generated into `crate_dir` gets its Scion dependencies, by copying how
+/// the app itself depends on Scion.
+fn scion_source(root: &Path, cargo: &str, crate_dir: &Path) -> Result<ScionSource, String> {
+    const SCION_CRATES: [&str; 4] = ["scion-ui", "scion-core", "scion-platform", "scion-plugin"];
+    let find = |src: &str, section: &str| {
+        SCION_CRATES
+            .iter()
+            .find_map(|name| dependency_keys(src, section, name))
+    };
+    let mut base = root.to_path_buf();
+    let mut keys = find(cargo, "dependencies").unwrap_or_default();
+    if keys.get("workspace").is_some_and(|v| v == "true")
+        && let Some(workspace) = workspace_root(root)
+    {
+        let src = fs::read_to_string(workspace.join("Cargo.toml")).unwrap_or_default();
+        keys = find(&src, "workspace.dependencies").unwrap_or_default();
+        base = workspace;
+    }
+
+    if let Some(path) = keys.get("path") {
+        let scion_crate = base.join(path);
+        let crates = scion_crate
+            .canonicalize()
+            .ok()
+            .and_then(|dir| dir.parent().map(Path::to_path_buf))
+            .filter(|dir| dir.join("scion-plugin/Cargo.toml").is_file())
+            .ok_or_else(|| format!("no scion-plugin crate next to {}", scion_crate.display()))?;
+        let portable = Path::new(path).is_relative();
+        return Ok(ScionSource::Path(if portable {
+            relative_path(crate_dir, &crates)
+        } else {
+            crates.display().to_string()
+        }));
+    }
+    let spec: Vec<String> = ["git", "branch", "tag", "rev", "version"]
+        .iter()
+        .filter_map(|key| keys.get(*key).map(|value| format!("{key} = \"{value}\"")))
+        .collect();
+    if spec.is_empty() {
+        return Err(
+            "cannot tell where the app gets Scion from; add `scion-ui` to [dependencies]".to_string(),
+        );
+    }
+    Ok(ScionSource::Spec(spec.join(", ")))
+}
+
+/// Returns the string and boolean keys of Cargo dependency `name` in `[section]`, whichever of
+/// Cargo's spellings it uses.
+fn dependency_keys(src: &str, section: &str, name: &str) -> Option<BTreeMap<String, String>> {
+    let mut keys = BTreeMap::new();
+    let table = format!("{section}.{name}");
+    let mut current = "";
+    let mut lines = src.lines();
+    while let Some(line) = lines.next() {
+        if let Some(header) = table_header(line) {
+            current = header;
+            continue;
+        }
+        let mut statement = strip_toml_comment(line).to_string();
+        // An inline table may hold an array that spans lines.
+        while statement.matches(['{', '[']).count() > statement.matches(['}', ']']).count() {
+            let Some(next) = lines.next() else { break };
+            statement.push_str(strip_toml_comment(next).trim());
+        }
+        let Some((key, value)) = statement.split_once('=') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if current == table {
+            keys.extend(parse_toml_scalar(value).ok().map(|v| (key.to_string(), v)));
+        } else if current == section && unquote_toml_key(key) == name {
+            match value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
+                Some(inline) => {
+                    for pair in inline.split(',') {
+                        if let Some((k, v)) = pair.split_once('=')
+                            && let Ok(v) = parse_toml_scalar(v.trim())
+                        {
+                            keys.insert(k.trim().to_string(), v);
+                        }
+                    }
+                }
+                None => keys.extend(
+                    parse_toml_scalar(value)
+                        .ok()
+                        .map(|v| ("version".to_string(), v)),
+                ),
+            }
+        } else if current == section
+            && let Some((dep, sub)) = key.split_once('.')
+            && dep == name
+        {
+            keys.extend(parse_toml_scalar(value).ok().map(|v| (sub.to_string(), v)));
+        }
+    }
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// Adds `line` to `[section]` of TOML `src` unless the section already sets `key`. Creates the
+/// section when it is missing, and leaves every other byte alone.
+fn insert_key(src: &str, section: &str, key: &str, line: &str) -> String {
+    let table = format!("{section}.{key}");
+    let mut current = None;
+    let mut insert_at = None;
+    let mut offset = 0;
+    for raw in src.split_inclusive('\n') {
+        offset += raw.len();
+        if let Some(header) = table_header(raw) {
+            if header == table {
+                return src.to_string();
+            }
+            current = Some(header);
+        } else if current == Some(section)
+            && let Some((k, _)) = strip_toml_comment(raw).split_once('=')
+        {
+            let k = k.trim();
+            if unquote_toml_key(k) == key || k.split('.').next() == Some(key) {
+                return src.to_string();
+            }
+        }
+        // Trailing comments usually describe the next section.
+        if current == Some(section) && !strip_toml_comment(raw).trim().is_empty() {
+            insert_at = Some(offset);
+        }
+    }
+
+    let mut out = src.to_string();
+    match insert_at {
+        Some(at) => {
+            let before = if out[..at].ends_with('\n') { "" } else { "\n" };
+            out.insert_str(at, &format!("{before}{line}\n"));
+        }
+        None => append_section(&mut out, &format!("[{section}]\n{line}\n")),
+    }
+    out
+}
+
+/// Appends `section` to TOML `src`, separated by one blank line.
+fn append_section(src: &mut String, section: &str) {
+    if !src.is_empty() {
+        let kept = src.trim_end().len();
+        src.truncate(kept);
+        src.push_str(if src.is_empty() { "" } else { "\n\n" });
+    }
+    src.push_str(section);
+}
+
+/// Renders a plugin's `scion.toml` registration as `(table, TOML)` pairs, with tables named as in
+/// [`RegisteredPlugin::tables`].
+fn registration(
+    entry: &PluginEntry,
+    crate_name: &str,
+    path: &str,
+    manifest: &PluginManifest,
+) -> Vec<(&'static str, String)> {
+    let slug = &entry.slug;
+    let mut main = format!(
+        "[plugins.{slug}]\ncrate = \"{crate_name}\"\ntier = \"{}\"\npath = \"{path}\"\n",
+        entry.tier
+    );
+    if !entry.env_secrets.is_empty() {
+        let secrets = generator::string_array(&entry.env_secrets);
+        let _ = writeln!(main, "secrets = {secrets}");
+    }
+    let mut sections = vec![("plugin", main)];
+    for (table, map) in [
+        ("ios.info_plist", &manifest.ios.info_plist),
+        ("ios.entitlements", &manifest.ios.entitlements),
+    ] {
+        if map.is_empty() {
+            continue;
+        }
+        let entries: Vec<PlistEntry> = map
+            .iter()
+            .map(|(key, raw)| PlistEntry {
+                key: key.clone(),
+                value: plist_value(raw),
+            })
+            .collect();
+        let header = format!("plugins.{slug}.{table}");
+        let section = generator::plist_table(&header, &entries);
+        sections.push((table, section.trim_start().to_string()));
+    }
+    let android = &manifest.android;
+    if !android.permissions.is_empty() || !android.activities.is_empty() {
+        let permissions = generator::string_array(&android.permissions);
+        let mut section = format!("[plugins.{slug}.android]\npermissions = {permissions}\n");
+        if !android.activities.is_empty() {
+            let activities = generator::string_array(&android.activities);
+            let _ = writeln!(section, "activities = {activities}");
+        }
+        sections.push(("android", section));
+    }
+    sections
+}
+
+/// Lists what the developer still has to do after adding `entry`.
+fn follow_ups(entry: &PluginEntry, manifest: &PluginManifest, origin: PluginOrigin) -> Vec<String> {
+    let mut notes = Vec::new();
+    for secret in entry.required_secrets() {
+        notes.push(format!("store {secret} in SecureStorage"));
+    }
+    let ios = &manifest.ios;
+    let ios = ios.info_plist.iter().chain(&ios.entitlements);
+    let android = manifest.android.activities.iter();
+    for (name, value) in ios
+        .map(|(key, value)| (key.as_str(), value))
+        .chain(android.map(|xml| ("android activities", xml)))
+    {
+        if ["REPLACE_WITH_", "example."].iter().any(|p| value.contains(p)) {
+            notes.push(format!("replace the placeholder {name} in scion.toml"));
+        }
+    }
+    if origin != PluginOrigin::HandCrafted {
+        match entry.tier {
+            PluginTier::TierA => {}
+            PluginTier::TierB => notes.push(
+                "link a native adapter (start from adapters/) with scion_plugin::link".to_string(),
+            ),
+            PluginTier::TierC => notes.push(
+                "pin the vendor SDK (https URL + SHA-256) in scion-plugin.toml, then link an \
+                 adapter with scion_plugin::link"
+                    .to_string(),
+            ),
+        }
+    }
+    notes
+}
+
+/// Expresses absolute path `to` relative to absolute directory `from`, with `/` separators.
+fn relative_path(from: &Path, to: &Path) -> String {
+    let from: Vec<Component> = from.components().collect();
+    let to: Vec<Component> = to.components().collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let up = std::iter::repeat_n("..".to_string(), from.len() - shared);
+    let down = to[shared..]
+        .iter()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+    up.chain(down).collect::<Vec<_>>().join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_key_appends_once_and_preserves_the_rest() {
+        let src = "[package]\nname = \"a\"\n\n[dependencies]\nx = \"1\"\n\n# note\n[dev-dependencies]\ny = \"2\"\n";
+        let once = insert_key(src, "dependencies", "z", "z = \"3\"");
+        assert_eq!(once, src.replace("x = \"1\"\n", "x = \"1\"\nz = \"3\"\n"));
+        assert_eq!(insert_key(&once, "dependencies", "z", "z = \"3\""), once);
+
+        // Every spelling Cargo accepts counts as present.
+        for present in [
+            "[dependencies]\nz.workspace = true\n",
+            "[dependencies]\n\"z\" = \"1\"\n",
+            "[dependencies.z]\npath = \"p\"\n",
+        ] {
+            assert_eq!(insert_key(present, "dependencies", "z", "z = 1"), present);
+        }
+        // Missing section, missing trailing newline, and an empty file.
+        assert_eq!(
+            insert_key("[a]\nb = 1", "dependencies", "z", "z = 1"),
+            "[a]\nb = 1\n\n[dependencies]\nz = 1\n"
+        );
+        assert_eq!(insert_key("[d]\na = 1", "d", "z", "z = 1"), "[d]\na = 1\nz = 1\n");
+        assert_eq!(insert_key("", "d", "z", "z = 1"), "[d]\nz = 1\n");
+        // A key with the same prefix is a different key.
+        assert!(insert_key("[d]\nzz = 1\n", "d", "z", "z = 1").contains("\nz = 1\n"));
+    }
+
+    #[test]
+    fn dependency_keys_reads_every_cargo_spelling() {
+        let get = |src: &str, key: &str| {
+            dependency_keys(src, "dependencies", "scion-ui").and_then(|keys| keys.get(key).cloned())
+        };
+        assert_eq!(get("[dependencies]\nscion-ui = \"0.1\"", "version").as_deref(), Some("0.1"));
+        assert_eq!(
+            get("[dependencies]\nscion-ui = { path = \"../ui\", features = [\"a\", \"b\"] } # c", "path").as_deref(),
+            Some("../ui")
+        );
+        assert_eq!(
+            get("[dependencies]\nscion-ui = { path = \"../ui\", features = [ # c\n  \"a\",\n] }\nx = 1", "path").as_deref(),
+            Some("../ui")
+        );
+        assert_eq!(get("[dependencies]\nscion-ui.workspace = true", "workspace").as_deref(), Some("true"));
+        assert_eq!(get("[dependencies.scion-ui]\ngit = \"https://x\"", "git").as_deref(), Some("https://x"));
+        assert_eq!(get("[dev-dependencies]\nscion-ui = \"0.1\"", "version"), None);
+        assert_eq!(get("[dependencies]\nscion-ui-extra = \"0.1\"", "version"), None);
+    }
+
+    #[test]
+    fn relative_paths_climb_and_descend() {
+        let rel = |a: &str, b: &str| relative_path(Path::new(a), Path::new(b));
+        assert_eq!(rel("/a/b", "/a/b/c/d"), "c/d");
+        assert_eq!(rel("/a/b/c", "/a/x"), "../../x");
+        assert_eq!(rel("/a/b/.scion/plugins/p", "/a/crates"), "../../../../crates");
+    }
+
+    #[test]
+    fn array_plist_values_union_across_plugins_and_the_base() {
+        let manifest = |modes: &str| {
+            parse_plugin_manifest(&format!(
+                "[plugin]\nname = \"p\"\n[ios.info_plist]\nUIBackgroundModes = {modes}\n[ios.entitlements]\ndomains = {modes}\n"
+            ))
+            .unwrap()
+        };
+        let plugins = [
+            manifest("[\"audio\", \"voip\"]"),
+            manifest("[\"voip\", \"fetch\"]"),
+        ];
+        let count = |xml: &str, mode: &str| xml.matches(&format!("<string>{mode}</string>")).count();
+
+        let fresh = merge_ios_plist("<plist>\n<dict>\n</dict>\n</plist>\n", &plugins);
+        let base = "<dict>\n    <key>UIBackgroundModes</key>\n    <array>\n        <string>location</string>\n    </array>\n</dict>\n";
+        let extended = merge_ios_plist(base, &plugins);
+        let entitlements = merge_ios_entitlements(&plugins).unwrap();
+        for xml in [&fresh, &extended, &entitlements] {
+            for mode in ["audio", "voip", "fetch"] {
+                assert_eq!(count(xml, mode), 1, "{mode} in {xml}");
+            }
+        }
+        assert_eq!(count(&extended, "location"), 1);
+        assert_eq!(merge_ios_plist(&fresh, &plugins), fresh);
+        assert_eq!(merge_ios_plist(&extended, &plugins), extended);
+    }
+
+    #[test]
+    fn unknown_slugs_and_options_are_rejected_with_help() {
+        assert!(lookup("biometric").unwrap_err().contains("biometrics"));
+        assert!(lookup("zzzz").unwrap_err().contains("scion plugin search"));
+        let args: Vec<String> = ["--tier"].iter().map(|s| s.to_string()).collect();
+        assert!(search_command(&args).unwrap_err().contains("needs a value"));
+        assert!(search_command(&["--bogus".to_string()]).is_err());
+    }
 }

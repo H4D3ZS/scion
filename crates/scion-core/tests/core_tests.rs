@@ -364,6 +364,7 @@ fn viewport_size_class_snapping_and_keyboard_insets() {
             right: 0.0,
         },
         keyboard_height: 302.0,
+        ..Viewport::default()
     };
     assert_eq!(vp_2x.size_class(), SizeClass::Compact);
     assert_eq!(vp_2x.snap(10.3), 10.5);
@@ -535,6 +536,7 @@ fn responsive_viewport_metrics_fluid_values_rules_and_theme_style() {
             right: 0.0,
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     assert_eq!(mini.orientation(), Orientation::Portrait);
     assert_eq!(mini.size_tier(), SizeTier::CompactNarrow);
@@ -554,6 +556,7 @@ fn responsive_viewport_metrics_fluid_values_rules_and_theme_style() {
             right: 59.0,
         },
         keyboard_height: 180.0,
+        ..Viewport::default()
     };
     assert_eq!(landscape.orientation(), Orientation::Landscape);
     assert_eq!(landscape.size_tier(), SizeTier::Expanded);

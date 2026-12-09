@@ -7,8 +7,9 @@ use std::fmt;
 
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, FontWeight, HandlerId, HapticStyle, ImageSource,
-    Insets, MutationOp, NodeId, PanEvent, ProgressValue, ReturnKeyType, SwipeDirection,
-    TransitionSpec, Viewport, WidgetKind, node_id_from_u64, node_id_to_u64,
+    Insets, LayoutDirection, MutationOp, NativeViewSlot, NavigationEvent, NavigationPhase, NodeId,
+    PanEvent, ProgressValue, ReturnKeyType, ScrollAxis, SwipeDirection, TransitionSpec, Viewport,
+    WebViewConfig, WebViewPolicy, WidgetKind, node_id_from_u64, node_id_to_u64,
 };
 
 const MAGIC_OPS: [u8; 4] = *b"SCOP";
@@ -34,6 +35,17 @@ pub enum AbiError {
     InvalidUtf8,
     /// Trailing unconsumed bytes remained after decoding a message.
     TrailingBytes(usize),
+    /// A web view's URL or host allowlist failed validation.
+    InvalidWebView,
+    /// A mutation op carried a NaN or infinite number, which native views abort on.
+    NonFinite,
+    /// A batch declared more mutation ops than the decoder was told to accept.
+    TooManyOps {
+        /// Number of ops the batch declared.
+        count: usize,
+        /// Most the decoder accepts.
+        max: usize,
+    },
 }
 
 impl fmt::Display for AbiError {
@@ -47,6 +59,11 @@ impl fmt::Display for AbiError {
             Self::InvalidUtf8 => write!(f, "invalid UTF-8 string in Scion Wasm ABI payload"),
             Self::TrailingBytes(n) => {
                 write!(f, "unexpected {n} trailing bytes in Scion Wasm ABI buffer")
+            }
+            Self::InvalidWebView => write!(f, "invalid web view in Scion Wasm ABI payload"),
+            Self::NonFinite => write!(f, "non-finite number in Scion Wasm ABI payload"),
+            Self::TooManyOps { count, max } => {
+                write!(f, "{count} mutation ops exceed the per-frame cap {max}")
             }
         }
     }
@@ -196,6 +213,13 @@ impl Writer {
         }
     }
 
+    fn str_list(&mut self, items: &[String]) {
+        self.u32(items.len() as u32);
+        for item in items {
+            self.str(item);
+        }
+    }
+
     fn transition(&mut self, t: Option<TransitionSpec>) {
         match t {
             None => self.u8(0),
@@ -279,6 +303,11 @@ impl<'a> Reader<'a> {
         Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
+    fn finite(&mut self) -> Result<f32, AbiError> {
+        let v = self.f32()?;
+        if v.is_finite() { Ok(v) } else { Err(AbiError::NonFinite) }
+    }
+
     fn node_id(&mut self) -> Result<NodeId, AbiError> {
         Ok(node_id_from_u64(self.u64()?))
     }
@@ -304,14 +333,23 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn str_list(&mut self) -> Result<Vec<String>, AbiError> {
+        let count = self.u32()? as usize;
+        let mut items = Vec::with_capacity(count.min(64));
+        for _ in 0..count {
+            items.push(self.str()?);
+        }
+        Ok(items)
+    }
+
     fn transition(&mut self) -> Result<Option<TransitionSpec>, AbiError> {
         match self.u8()? {
             0 => Ok(None),
             1 => Ok(Some(TransitionSpec::ease(self.u32()?))),
             2 => {
                 let duration_ms = self.u32()?;
-                let damping = self.f32()?;
-                let response = self.f32()?;
+                let damping = self.finite()?;
+                let response = self.finite()?;
                 Ok(Some(TransitionSpec::spring(duration_ms, damping, response)))
             }
             tag => Err(AbiError::InvalidTag {
@@ -342,6 +380,9 @@ fn widget_kind_to_u8(kind: WidgetKind) -> u8 {
         WidgetKind::Image => 8,
         WidgetKind::ProgressBar => 9,
         WidgetKind::Shimmer => 10,
+        WidgetKind::WebView => 11,
+        WidgetKind::RichTextInput => 12,
+        WidgetKind::PlatformView => 13,
     }
 }
 
@@ -358,6 +399,9 @@ fn widget_kind_from_u8(tag: u8) -> Result<WidgetKind, AbiError> {
         8 => Ok(WidgetKind::Image),
         9 => Ok(WidgetKind::ProgressBar),
         10 => Ok(WidgetKind::Shimmer),
+        11 => Ok(WidgetKind::WebView),
+        12 => Ok(WidgetKind::RichTextInput),
+        13 => Ok(WidgetKind::PlatformView),
         _ => Err(AbiError::InvalidTag {
             kind: "WidgetKind",
             tag,
@@ -376,6 +420,7 @@ fn event_kind_to_u8(kind: EventKind) -> u8 {
         EventKind::Swipe => 6,
         EventKind::Refresh => 7,
         EventKind::Pan => 8,
+        EventKind::Navigation => 9,
     }
 }
 
@@ -390,11 +435,71 @@ fn event_kind_from_u8(tag: u8) -> Result<EventKind, AbiError> {
         6 => Ok(EventKind::Swipe),
         7 => Ok(EventKind::Refresh),
         8 => Ok(EventKind::Pan),
+        9 => Ok(EventKind::Navigation),
         _ => Err(AbiError::InvalidTag {
             kind: "EventKind",
             tag,
         }),
     }
+}
+
+fn scroll_axis_to_u8(axis: ScrollAxis) -> u8 {
+    match axis {
+        ScrollAxis::Vertical => 0,
+        ScrollAxis::Horizontal => 1,
+        ScrollAxis::Both => 2,
+    }
+}
+
+fn scroll_axis_from_u8(tag: u8) -> Result<ScrollAxis, AbiError> {
+    match tag {
+        0 => Ok(ScrollAxis::Vertical),
+        1 => Ok(ScrollAxis::Horizontal),
+        2 => Ok(ScrollAxis::Both),
+        _ => Err(AbiError::InvalidTag {
+            kind: "ScrollAxis",
+            tag,
+        }),
+    }
+}
+
+fn navigation_phase_to_u8(phase: NavigationPhase) -> u8 {
+    match phase {
+        NavigationPhase::Started => 0,
+        NavigationPhase::Finished => 1,
+        NavigationPhase::Failed => 2,
+        NavigationPhase::Blocked => 3,
+        NavigationPhase::Callback => 4,
+    }
+}
+
+fn navigation_phase_from_u8(tag: u8) -> Result<NavigationPhase, AbiError> {
+    match tag {
+        0 => Ok(NavigationPhase::Started),
+        1 => Ok(NavigationPhase::Finished),
+        2 => Ok(NavigationPhase::Failed),
+        3 => Ok(NavigationPhase::Blocked),
+        4 => Ok(NavigationPhase::Callback),
+        _ => Err(AbiError::InvalidTag {
+            kind: "NavigationPhase",
+            tag,
+        }),
+    }
+}
+
+/// Rebuilds the config through its validating constructors, so a guest cannot smuggle in a URL the
+/// host would refuse from native code.
+fn read_web_view(r: &mut Reader<'_>) -> Result<WebViewConfig, AbiError> {
+    let url = r.str()?;
+    let hosts = r.str_list()?;
+    let callbacks = r.str_list()?;
+    let mut policy = WebViewPolicy::new(hosts).map_err(|_| AbiError::InvalidWebView)?;
+    for callback in callbacks {
+        policy = policy
+            .with_callback(callback)
+            .map_err(|_| AbiError::InvalidWebView)?;
+    }
+    WebViewConfig::new(url, policy).map_err(|_| AbiError::InvalidWebView)
 }
 
 fn swipe_direction_to_u8(dir: SwipeDirection) -> u8 {
@@ -594,6 +699,7 @@ pub fn encode_viewport(vp: &Viewport) -> Vec<u8> {
     w.f32(vp.safe_insets.left);
     w.f32(vp.safe_insets.right);
     w.f32(vp.keyboard_height);
+    w.bool(vp.direction.is_rtl());
     w.finish()
 }
 
@@ -610,6 +716,11 @@ pub fn decode_viewport(bytes: &[u8]) -> Result<Viewport, AbiError> {
     let left = r.f32()?;
     let right = r.f32()?;
     let keyboard_height = r.f32()?;
+    let direction = if r.bool()? {
+        LayoutDirection::Rtl
+    } else {
+        LayoutDirection::Ltr
+    };
     r.finish()?;
     Ok(Viewport {
         width,
@@ -624,6 +735,7 @@ pub fn decode_viewport(bytes: &[u8]) -> Result<Viewport, AbiError> {
             right,
         },
         keyboard_height,
+        direction,
     })
 }
 
@@ -652,6 +764,11 @@ fn write_event_payload(w: &mut Writer, payload: &EventPayload) {
             w.u8(6);
             write_pan_event(w, pan);
         }
+        EventPayload::Navigation(event) => {
+            w.u8(7);
+            w.u8(navigation_phase_to_u8(event.phase));
+            w.str(&event.url);
+        }
     }
 }
 
@@ -667,6 +784,10 @@ fn read_event_payload(r: &mut Reader<'_>) -> Result<EventPayload, AbiError> {
         }),
         5 => Ok(EventPayload::Swipe(swipe_direction_from_u8(r.u8()?)?)),
         6 => Ok(EventPayload::Pan(read_pan_event(r)?)),
+        7 => Ok(EventPayload::Navigation(NavigationEvent {
+            phase: navigation_phase_from_u8(r.u8()?)?,
+            url: r.str()?,
+        })),
         tag => Err(AbiError::InvalidTag {
             kind: "EventPayload",
             tag,
@@ -881,11 +1002,19 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                     }
                 }
             }
-            MutationOp::SetAccessibility { id, label, role } => {
+            MutationOp::SetAccessibility {
+                id,
+                label,
+                role,
+                hint,
+                disabled,
+            } => {
                 w.u8(13);
                 w.node_id(*id);
                 w.u8(a11y_role_to_u8(*role));
                 w.opt_str(label.as_deref());
+                w.opt_str(hint.as_deref());
+                w.bool(*disabled);
             }
             MutationOp::BindListTemplate {
                 id,
@@ -1020,6 +1149,23 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                 w.u8(29);
                 w.u8(haptic_style_to_u8(*style));
             }
+            MutationOp::SetScrollAxis { id, axis } => {
+                w.u8(30);
+                w.node_id(*id);
+                w.u8(scroll_axis_to_u8(*axis));
+            }
+            MutationOp::LoadWebView { id, config } => {
+                w.u8(31);
+                w.node_id(*id);
+                w.str(config.url());
+                w.str_list(config.policy().allowed_hosts());
+                w.str_list(config.policy().callbacks());
+            }
+            MutationOp::BindPlatformView { id, slot } => {
+                w.u8(32);
+                w.node_id(*id);
+                w.str(slot.name());
+            }
         }
     }
     w.finish()
@@ -1027,8 +1173,17 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
 
 /// Decodes a `Vec<MutationOp>` batch encoded by [`encode_mutation_ops`].
 pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
+    decode_mutation_ops_capped(bytes, usize::MAX)
+}
+
+/// Decodes a batch as [`decode_mutation_ops`] does, refusing one of more than `max` ops before
+/// decoding any. A decoded op is many times larger than its wire form.
+pub fn decode_mutation_ops_capped(bytes: &[u8], max: usize) -> Result<Vec<MutationOp>, AbiError> {
     let mut r = Reader::new(bytes, MAGIC_OPS)?;
     let count = r.u32()? as usize;
+    if count > max {
+        return Err(AbiError::TooManyOps { count, max });
+    }
     let mut ops = Vec::with_capacity(count.min(4096));
 
     for _ in 0..count {
@@ -1049,16 +1204,16 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             },
             5 => MutationOp::SetFrame {
                 id: r.node_id()?,
-                x: r.f32()?,
-                y: r.f32()?,
-                width: r.f32()?,
-                height: r.f32()?,
+                x: r.finite()?,
+                y: r.finite()?,
+                width: r.finite()?,
+                height: r.finite()?,
                 transition: r.transition()?,
             },
             6 => MutationOp::SetContentSize {
                 id: r.node_id()?,
-                width: r.f32()?,
-                height: r.f32()?,
+                width: r.finite()?,
+                height: r.finite()?,
             },
             7 => MutationOp::SetText {
                 id: r.node_id()?,
@@ -1066,7 +1221,7 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             },
             8 => MutationOp::SetTextStyle {
                 id: r.node_id()?,
-                font_size: r.f32()?,
+                font_size: r.finite()?,
                 weight: r.u16()?,
                 color_rgba: r.u32()?,
                 font_family: r.opt_str()?,
@@ -1074,14 +1229,14 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             9 => MutationOp::SetBackground {
                 id: r.node_id()?,
                 color_rgba: r.u32()?,
-                corner_radius: r.f32()?,
-                border_width: r.f32()?,
+                corner_radius: r.finite()?,
+                border_width: r.finite()?,
                 border_rgba: r.u32()?,
             },
             10 => MutationOp::SetVisibility {
                 id: r.node_id()?,
                 hidden: r.bool()?,
-                opacity: r.f32()?,
+                opacity: r.finite()?,
                 transition: r.transition()?,
             },
             11 => MutationOp::BindEvent {
@@ -1113,7 +1268,15 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
                 let id = r.node_id()?;
                 let role = a11y_role_from_u8(r.u8()?)?;
                 let label = r.opt_str()?;
-                MutationOp::SetAccessibility { id, label, role }
+                let hint = r.opt_str()?;
+                let disabled = r.bool()?;
+                MutationOp::SetAccessibility {
+                    id,
+                    label,
+                    role,
+                    hint,
+                    disabled,
+                }
             }
             14 => MutationOp::BindListTemplate {
                 id: r.node_id()?,
@@ -1139,7 +1302,7 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
                 let detent_count = r.u32()? as usize;
                 let mut detents = Vec::with_capacity(detent_count.min(32));
                 for _ in 0..detent_count {
-                    detents.push(r.f32()?);
+                    detents.push(r.finite()?);
                 }
                 let animated = r.bool()?;
                 MutationOp::PresentSheet {
@@ -1182,17 +1345,17 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             26 => MutationOp::DismissOverlay { id: r.node_id()? },
             27 => MutationOp::SetTransform {
                 id: r.node_id()?,
-                translate_x: r.f32()?,
-                translate_y: r.f32()?,
-                scale_x: r.f32()?,
-                scale_y: r.f32()?,
-                rotation_rad: r.f32()?,
-                opacity: r.f32()?,
+                translate_x: r.finite()?,
+                translate_y: r.finite()?,
+                scale_x: r.finite()?,
+                scale_y: r.finite()?,
+                rotation_rad: r.finite()?,
+                opacity: r.finite()?,
             },
             28 => {
                 let id = r.node_id()?;
                 let value = match r.u8()? {
-                    0 => ProgressValue::Determinate(r.f32()?),
+                    0 => ProgressValue::Determinate(r.finite()?),
                     1 => ProgressValue::Indeterminate,
                     tag => {
                         return Err(AbiError::InvalidTag {
@@ -1205,6 +1368,18 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             }
             29 => MutationOp::PerformHaptic {
                 style: haptic_style_from_u8(r.u8()?)?,
+            },
+            30 => MutationOp::SetScrollAxis {
+                id: r.node_id()?,
+                axis: scroll_axis_from_u8(r.u8()?)?,
+            },
+            31 => MutationOp::LoadWebView {
+                id: r.node_id()?,
+                config: read_web_view(&mut r)?,
+            },
+            32 => MutationOp::BindPlatformView {
+                id: r.node_id()?,
+                slot: NativeViewSlot::new(r.str()?),
             },
             tag => {
                 return Err(AbiError::InvalidTag {
@@ -1246,6 +1421,7 @@ mod adversarial_tests {
             dark_mode: false,
             safe_insets: Insets { top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 },
             keyboard_height: 0.0,
+            direction: LayoutDirection::Ltr,
         });
         assert_eq!(decode_mutation_ops(&vp), Err(AbiError::InvalidMagic));
     }

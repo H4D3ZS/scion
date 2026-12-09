@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 
 mod engine;
+mod glyph_cache;
 mod hit;
 pub mod lifecycle;
 mod measure;
@@ -19,6 +20,7 @@ mod style;
 mod traits;
 
 pub use crate::engine::LayoutEngine;
+pub use crate::glyph_cache::{CachedTextMeasurer, GlyphRunCache};
 pub use crate::hit::{HitShape, MIN_TOUCH_TARGET, hit_test_frame, hit_test_shape};
 pub use crate::measure::{MockTextMeasurer, TextMeasurer};
 pub use crate::traits::{

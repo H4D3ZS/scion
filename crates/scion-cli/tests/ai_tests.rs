@@ -3,8 +3,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scion_cli::ai::{
-    AiBackend, INCREASED_MEMORY_LIMIT_KEY, apply_ai_init, generate_ai_plugin_toml,
-    merge_increased_memory_entitlement,
+    AiBackend, INCREASED_MEMORY_LIMIT_KEY, ai_test_cargo_args, apply_ai_init,
+    generate_ai_plugin_toml, merge_increased_memory_entitlement,
 };
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -69,4 +69,25 @@ fn backend_variants_select_expected_archives() {
     assert!(llama.contains("libllama-ios"));
     assert!(llama.contains("libllama-android"));
     assert!(!llama.contains("ScionAppleFM"), "llama-only omits the Apple FM shim");
+}
+
+#[test]
+fn ai_test_adds_local_llama_only_when_gguf_inference_is_requested() {
+    let app = std::path::Path::new("/no/such/app");
+    let framework = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let cargo_in = |root: &std::path::Path, line: &str| {
+        let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+        ai_test_cargo_args(root, &args).join(" ")
+    };
+    let cargo = |line: &str| cargo_in(app, line);
+    assert_eq!(cargo_in(framework, ""), "test -p scion-ai");
+    assert_eq!(cargo(""), "test");
+    assert_eq!(cargo("--backend hybrid"), "test");
+    for request in ["--with-local-ai", "--backend llama", "--model qwen.Q4_K_M.gguf"] {
+        assert_eq!(cargo(request), "test --features local-llama", "{request}");
+    }
+    assert_eq!(
+        cargo("--package my-app --with-local-ai -- --nocapture"),
+        "test -p my-app --features local-llama -- --nocapture"
+    );
 }

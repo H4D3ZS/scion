@@ -1,10 +1,19 @@
-//! Native `UILabel::sizeThatFits` text measurement on `MainThreadMarker`.
+//! Native text measurement.
+//!
+//! - [`IosTextMeasurer`] asks the same `UILabel` class that draws the text, so a measured label is
+//!   never clipped. The app runtime uses it, behind a [`scion_layout::GlyphRunCache`].
+//! - [`CoreTextMeasurer`] calls `CTFramesetterSuggestFrameSizeWithConstraints`, for measuring off
+//!   the main thread, where `UILabel` is not available.
 
-use objc2::MainThreadMarker;
+use std::ptr;
+
 use objc2::rc::Retained;
-use objc2_core_foundation::{CGFloat, CGRect, CGSize};
-use objc2_foundation::NSString;
-use objc2_ui_kit::{NSLineBreakMode, UIFont, UILabel};
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_core_foundation::{CFAttributedString, CFRange, CGFloat, CGRect, CGSize};
+use objc2_core_text::CTFramesetter;
+use objc2_foundation::{NSAttributedString, NSDictionary, NSString};
+use objc2_ui_kit::{NSFontAttributeName, NSLineBreakMode, UIFont, UILabel};
 use scion_layout::{TextMeasurer, TextTraits};
 
 use crate::common::css_weight_to_uikit_weight;
@@ -89,5 +98,64 @@ impl IosTextMeasurer {
         };
         let height = fitted.height.ceil() as f32;
         (width.max(0.0), height.max(0.0))
+    }
+}
+
+/// Thread-independent iOS [`TextMeasurer`] backed by `CTFramesetterSuggestFrameSizeWithConstraints`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CoreTextMeasurer;
+
+impl TextMeasurer for CoreTextMeasurer {
+    fn measure(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let sample = if text.is_empty() { " " } else { text };
+        let font = UIFont::systemFontOfSize_weight(
+            font_size.max(1.0) as CGFloat,
+            css_weight_to_uikit_weight(weight) as CGFloat,
+        );
+        // SAFETY: `NSFontAttributeName` is a UIKit constant whose value is a `UIFont`.
+        let string = unsafe {
+            let attributes =
+                NSDictionary::<NSString, AnyObject>::from_slices(&[NSFontAttributeName], &[font.as_ref()]);
+            NSAttributedString::initWithString_attributes(
+                NSAttributedString::alloc(),
+                &NSString::from_str(sample),
+                Some(&attributes),
+            )
+        };
+        // SAFETY: `NSAttributedString` is toll-free bridged to `CFAttributedString`.
+        let string = unsafe { &*Retained::as_ptr(&string).cast::<CFAttributedString>() };
+        let constraints = CGSize::new(
+            max_width
+                .filter(|w| w.is_finite() && *w >= 0.0)
+                .map_or(CGFloat::MAX, CGFloat::from),
+            CGFloat::MAX,
+        );
+        // SAFETY: an empty range means the whole string, and a null `fit_range` is ignored.
+        let fitted = unsafe {
+            CTFramesetter::with_attributed_string(string).suggest_frame_size_with_constraints(
+                CFRange {
+                    location: 0,
+                    length: 0,
+                },
+                None,
+                constraints,
+                ptr::null_mut(),
+            )
+        };
+        let width = if text.is_empty() {
+            0.0
+        } else {
+            let width = fitted.width.ceil() as f32;
+            max_width
+                .filter(|w| w.is_finite())
+                .map_or(width, |limit| width.min(limit.max(0.0)))
+        };
+        (width, fitted.height.ceil() as f32)
     }
 }

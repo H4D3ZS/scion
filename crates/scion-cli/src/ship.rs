@@ -4,23 +4,32 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apple_codesign::cryptography::{InMemoryPrivateKey, parse_pfx_data};
 use apple_codesign::{SettingsScope, SigningSettings, UnifiedSigner};
 use serde::Serialize;
 
+use crate::ai::local_ai_feature_args;
+use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::check::{CheckReport, run_check};
 use crate::paths::{
-    android_abi_spec, cached_android_keystore, find_android_build_tool, find_android_ndk_linker,
+    android_abi_spec, android_cc_env, cached_android_keystore, find_android_build_tool, find_android_ndk_linker,
     find_android_platform_jar, find_android_sdk, find_bundletool, find_jdk_tool,
-    find_tool_in_path, shared_target_dir,
+    find_tool_in_path,
 };
+use crate::doctor::{DoctorCheck, run_toolchain_checks};
+use crate::release::BuildStage;
 use crate::plugin::{
-    discover_plugins, merge_android_manifest, merge_ios_entitlements, merge_ios_plist,
+    PluginManifest, discover_app_plugins, merge_android_manifest, merge_ios_entitlements,
+    merge_ios_plist,
 };
-use crate::verify::{VerifyReport, run_verify_hello_lippie};
+use crate::store_audit::{
+    Audit, audit_android_manifest, audit_elf, audit_entitlements, audit_info_plist, audit_macho,
+    audit_privacy_manifest, find_native_libraries, required_privacy_apis,
+};
+use crate::verify::{VerifyReport, audit_hello_lippie};
 
 /// Linker flag enforcing Google Play's mandatory 16 KB ELF `PT_LOAD` page alignment on
 /// `aarch64-linux-android` shared libraries.
@@ -98,7 +107,7 @@ pub fn verify_elf_16kb_alignment(bytes: &[u8]) -> Result<Vec<u64>, String> {
         }
     };
 
-    let e_phoff = read_u64(32) as usize;
+    let e_phoff = usize::try_from(read_u64(32)).map_err(|_| "ELF program headers out of range")?;
     let e_phentsize = read_u16(54) as usize;
     let e_phnum = read_u16(56) as usize;
 
@@ -113,7 +122,7 @@ pub fn verify_elf_16kb_alignment(bytes: &[u8]) -> Result<Vec<u64>, String> {
         let off = e_phoff
             .checked_add(idx.saturating_mul(e_phentsize))
             .ok_or("ELF program header offset overflow")?;
-        if off + 56 > bytes.len() {
+        if off.checked_add(56).is_none_or(|end| end > bytes.len()) {
             return Err(format!(
                 "truncated ELF program header #{idx} at offset {off}"
             ));
@@ -153,7 +162,31 @@ pub fn verify_elf_file_16kb_alignment(path: &Path) -> Result<Vec<u64>, String> {
 /// - `NSPrivacyAccessedAPICategorySystemBootTime` (`35F9.1`)
 /// - `NSPrivacyAccessedAPICategoryDiskSpace` (`E174.1`)
 pub fn generate_ios_privacy_manifest() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8"?>
+    generate_ios_privacy_manifest_for(&[])
+}
+
+/// Generates the `PrivacyInfo.xcprivacy` of an app that links `plugins`.
+pub fn generate_ios_privacy_manifest_for(plugins: &[PluginManifest]) -> String {
+    let mut apis = String::new();
+    for (category, reasons) in required_privacy_apis(plugins) {
+        let reasons: String = reasons
+            .iter()
+            .map(|reason| format!("                <string>{}</string>\n", xml_escape(reason)))
+            .collect();
+        apis.push_str(&format!(
+            r#"        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>{}</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+{reasons}            </array>
+        </dict>
+"#,
+            xml_escape(&category)
+        ));
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -165,35 +198,11 @@ pub fn generate_ios_privacy_manifest() -> String {
     <array/>
     <key>NSPrivacyAccessedAPITypes</key>
     <array>
-        <dict>
-            <key>NSPrivacyAccessedAPIType</key>
-            <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
-            <key>NSPrivacyAccessedAPITypeReasons</key>
-            <array>
-                <string>C617.1</string>
-            </array>
-        </dict>
-        <dict>
-            <key>NSPrivacyAccessedAPIType</key>
-            <string>NSPrivacyAccessedAPICategorySystemBootTime</string>
-            <key>NSPrivacyAccessedAPITypeReasons</key>
-            <array>
-                <string>35F9.1</string>
-            </array>
-        </dict>
-        <dict>
-            <key>NSPrivacyAccessedAPIType</key>
-            <string>NSPrivacyAccessedAPICategoryDiskSpace</string>
-            <key>NSPrivacyAccessedAPITypeReasons</key>
-            <array>
-                <string>E174.1</string>
-            </array>
-        </dict>
-    </array>
+{apis}    </array>
 </dict>
 </plist>
 "#
-    .to_string()
+    )
 }
 
 /// Target platform for `scion ship`.
@@ -215,6 +224,14 @@ impl ShipPlatform {
             other => Err(format!(
                 "unsupported ship platform '{other}' (expected 'ios' or 'android')"
             )),
+        }
+    }
+
+    /// The platform's name on the command line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ios => "ios",
+            Self::Android => "android",
         }
     }
 }
@@ -267,6 +284,8 @@ pub struct ShipOptions {
     pub ad_hoc: bool,
     /// Skip `cargo check` inside `scion check` (useful for fast offline static pre-flight tests).
     pub static_check_only: bool,
+    /// Compile native GGUF inference into the app (`--features local-llama`).
+    pub with_local_ai: bool,
     /// iOS: dispatch build to an ephemeral Tart macOS VM (`tart clone/run/exec/delete`).
     pub cloud: bool,
     /// iOS: Tart base macOS image name (default `"ghcr.io/cirruslabs/macos-sequoia-xcode:latest"`).
@@ -297,6 +316,21 @@ pub struct ShipOptions {
     pub keystore_pass: Option<String>,
     /// Android: key password (fallback: `SCION_ANDROID_KEY_PASS`).
     pub key_pass: Option<String>,
+    /// Release stage (`--stage`); `None` ships directly, without the native shell cache.
+    pub stage: Option<BuildStage>,
+    /// Ignore a cached native shell and rebuild it.
+    pub force_rebuild: bool,
+    /// iOS: keychain identity for `codesign` (fallback: `SCION_IOS_IDENTITY`, `[ios]
+    /// signing_identity` in `scion.toml`).
+    pub signing_identity: Option<String>,
+    /// iOS: Apple Developer team (fallback: `SCION_IOS_TEAM_ID`, `[ios] team_id` in `scion.toml`).
+    pub team_id: Option<String>,
+    /// Package compiled to `app.wasm` and shipped inside the app (fallback: `[ship] guest`).
+    pub guest: Option<String>,
+    /// Prebuilt `app.wasm` to ship instead of compiling [`Self::guest`].
+    pub wasm: Option<PathBuf>,
+    /// Directory holding the signed guest files to embed in the app.
+    pub guest_dir: Option<PathBuf>,
 }
 
 impl ShipOptions {
@@ -316,6 +350,7 @@ impl ShipOptions {
             strict: false,
             ad_hoc: false,
             static_check_only: false,
+            with_local_ai: false,
             cloud: false,
             tart_image: "ghcr.io/cirruslabs/macos-sequoia-xcode:latest".to_string(),
             p12_path: None,
@@ -331,6 +366,13 @@ impl ShipOptions {
             keystore_alias: None,
             keystore_pass: None,
             key_pass: None,
+            stage: None,
+            force_rebuild: false,
+            signing_identity: None,
+            team_id: None,
+            guest: None,
+            wasm: None,
+            guest_dir: None,
         }
     }
 
@@ -340,7 +382,8 @@ impl ShipOptions {
             return explicit.clone();
         }
         match self.platform {
-            ShipPlatform::Ios => format!("com.scion.{}", self.package),
+            // Bundle identifiers cannot hold underscores.
+            ShipPlatform::Ios => format!("com.scion.{}", self.package.replace('_', "-")),
             ShipPlatform::Android => format!("com.scion.{}", self.package.replace('-', "_")),
         }
     }
@@ -392,6 +435,9 @@ pub struct PreflightReport {
     pub release_profile: ReleaseProfileCheck,
     /// `cargo audit` security scan summary.
     pub cargo_audit: CargoAuditResult,
+    /// `scion doctor` checks for the platform being shipped: store rules, then, unless this is a
+    /// dry run or a cloud build, the local toolchain.
+    pub doctor: Vec<DoctorCheck>,
 }
 
 /// Ephemeral Tart macOS VM dispatch plan for `scion ship --platform ios --cloud`.
@@ -518,12 +564,12 @@ pub enum IosSigningConfig {
 
 /// RAII temporary directory guard ensuring `/tmp` staging directories and ephemeral
 /// `.xcodeproj` bundles are always removed on exit.
-struct TempDirGuard {
+pub(crate) struct TempDirGuard {
     path: PathBuf,
 }
 
 impl TempDirGuard {
-    fn new(prefix: &str) -> Result<Self, String> {
+    pub(crate) fn new(prefix: &str) -> Result<Self, String> {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -535,7 +581,7 @@ impl TempDirGuard {
         Ok(Self { path })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -732,12 +778,16 @@ pub fn run_cargo_audit(project_root: &Path, strict: bool) -> CargoAuditResult {
 /// `[profile.release]` check + `cargo audit`.
 pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
     let check = run_check(&opts.project_root, !opts.static_check_only);
-    let verify = run_verify_hello_lippie();
+    // Dual-target parity compiles the bundled demo, and says nothing about the app being shipped.
+    let verify = audit_hello_lippie();
     let release_profile = verify_release_profile(&opts.project_root);
     let cargo_audit = run_cargo_audit(&opts.project_root, opts.strict);
 
+    let doctor = run_ship_doctor(opts)?;
+
     let profile_gate = !opts.strict || release_profile.ok;
-    let passed = check.passed && verify.passed && cargo_audit.ok && profile_gate;
+    let doctor_gate = doctor.iter().all(|check| check.ok || check.optional);
+    let passed = check.passed && verify.passed && cargo_audit.ok && profile_gate && doctor_gate;
 
     let report = PreflightReport {
         passed,
@@ -745,6 +795,7 @@ pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
         verify,
         release_profile,
         cargo_audit,
+        doctor,
     };
 
     if !report.passed {
@@ -767,10 +818,141 @@ pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
         if opts.strict && !report.release_profile.ok {
             reasons.push(report.release_profile.detail.clone());
         }
+        for check in report.doctor.iter().filter(|c| !c.ok && !c.optional) {
+            reasons.push(format!("scion doctor: {}: {}", check.name, check.detail));
+        }
         return Err(format!("pre-flight release gate failed: {}", reasons.join("; ")));
     }
 
     Ok(report)
+}
+
+/// Runs the part of `scion doctor` that concerns the platform being shipped.
+fn run_ship_doctor(opts: &ShipOptions) -> Result<Vec<DoctorCheck>, String> {
+    let mut checks = store_checks(opts)?;
+    if !opts.dry_run && !opts.cloud {
+        // Only what a release build runs. A build server has no simulators or emulators.
+        let needed: &[&str] = match opts.platform {
+            ShipPlatform::Ios => &["rustup:aarch64-apple-ios"],
+            ShipPlatform::Android => &[
+                "android:sdk",
+                "android:aapt2",
+                "android:zipalign",
+                "android:apksigner",
+                "android:ndk",
+            ],
+        };
+        checks.extend(
+            run_toolchain_checks()
+                .into_iter()
+                .filter(|check| needed.contains(&check.name.as_str())),
+        );
+    }
+    Ok(checks)
+}
+
+/// Audits everything about an app that the stores check and that is known before it is compiled.
+pub fn store_checks(opts: &ShipOptions) -> Result<Vec<DoctorCheck>, String> {
+    let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
+    let checks = match opts.platform {
+        ShipPlatform::Ios => {
+            let mut checks = vec![
+                store_check("ios-info-plist", audit_info_plist(&ios_plist(opts, &plugins))),
+                store_check(
+                    "ios-privacy-manifest",
+                    audit_privacy_manifest(&generate_ios_privacy_manifest_for(&plugins), &plugins),
+                ),
+            ];
+            if let Some(entitlements) = merge_ios_entitlements(&plugins) {
+                checks.push(store_check("ios-entitlements", audit_entitlements(&entitlements)));
+            }
+            checks
+        }
+        ShipPlatform::Android => {
+            let mut libraries = Audit::default();
+            for path in find_native_libraries(&opts.project_root) {
+                libraries.errors.extend(audit_elf(&path).errors);
+            }
+            vec![
+                store_check(
+                    "android-manifest",
+                    audit_android_manifest(&android_manifest(opts, &plugins)),
+                ),
+                store_check("android-16kb-pages", libraries),
+            ]
+        }
+    };
+    Ok(checks)
+}
+
+pub(crate) fn store_check(name: &str, audit: Audit) -> DoctorCheck {
+    let problems: Vec<&str> = audit
+        .errors
+        .iter()
+        .chain(&audit.warnings)
+        .map(String::as_str)
+        .collect();
+    DoctorCheck {
+        name: format!("store:{name}"),
+        ok: problems.is_empty(),
+        optional: audit.passed(),
+        detail: if problems.is_empty() {
+            "ready to submit".to_string()
+        } else {
+            problems.join("; ")
+        },
+        fix: None,
+    }
+}
+
+/// Fails with everything `audit` found wrong in a built artifact.
+pub(crate) fn require(audit: Audit) -> Result<(), String> {
+    if audit.passed() {
+        Ok(())
+    } else {
+        Err(format!("store preflight failed: {}", audit.errors.join("; ")))
+    }
+}
+
+pub(crate) const MIN_IOS_VERSION: &str = "15.0";
+
+/// The `Info.plist` the app ships with.
+pub(crate) fn ios_plist(opts: &ShipOptions, plugins: &[PluginManifest]) -> String {
+    let plist = merge_ios_plist(&generate_ios_release_plist(&ios_bundle_spec(opts)), plugins);
+    let plist =
+        crate::links::inject_ios_url_types(&plist, &crate::links::load_scion_links(&opts.project_root));
+    crate::release::bind_ios_channel(plist, opts)
+}
+
+fn ios_bundle_spec(opts: &ShipOptions) -> IosBundleSpec {
+    IosBundleSpec {
+        executable: opts.package.clone(),
+        app_name: opts.display_app_name(),
+        bundle_id: opts.resolved_bundle_id(),
+        short_version: opts.version.clone(),
+        build_version: opts.build_number.to_string(),
+        min_ios_version: MIN_IOS_VERSION.to_string(),
+    }
+}
+
+/// The `AndroidManifest.xml` the app ships with.
+pub(crate) fn android_manifest(opts: &ShipOptions, plugins: &[PluginManifest]) -> String {
+    let base = generate_android_release_manifest(&android_release_spec(opts));
+    let manifest = crate::links::inject_android_intent_filters(
+        &merge_android_manifest(&base, plugins),
+        &crate::links::load_scion_links(&opts.project_root),
+    );
+    crate::release::bind_android_channel(manifest, opts)
+}
+
+fn android_release_spec(opts: &ShipOptions) -> AndroidReleaseSpec {
+    AndroidReleaseSpec {
+        package_id: opts.resolved_bundle_id(),
+        app_label: opts.display_app_name(),
+        native_lib: opts.package.replace('-', "_"),
+        version_name: opts.version.clone(),
+        version_code: opts.build_number,
+    }
 }
 
 /// Generates a production iOS `Info.plist` including the mandatory iOS 27
@@ -859,10 +1041,13 @@ pub fn generate_android_release_manifest(spec: &AndroidReleaseSpec) -> String {
     android:versionCode="{version_code}"
     android:versionName="{version_name}">
 
-    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:label="{app_label}"
+        android:supportsRtl="true"
         android:debuggable="false"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
         android:extractNativeLibs="true">
@@ -1018,6 +1203,9 @@ pub fn build_tart_cloud_plan(opts: &ShipOptions) -> CloudDispatchPlan {
     if opts.strict {
         inner_cmd.push_str(" --strict");
     }
+    if opts.with_local_ai {
+        inner_cmd.push_str(" --with-local-ai");
+    }
 
     CloudDispatchPlan {
         base_image: opts.tart_image.clone(),
@@ -1041,6 +1229,22 @@ pub fn sign_ios_app_bundle(
     app_bundle: &Path,
     signing: &IosSigningConfig,
 ) -> Result<String, String> {
+    sign_ios_app_bundle_with(app_bundle, signing, None)
+}
+
+/// Like [`sign_ios_app_bundle`], embedding `entitlements` (property list XML) in the signature.
+pub fn sign_ios_app_bundle_with(
+    app_bundle: &Path,
+    signing: &IosSigningConfig,
+    entitlements: Option<&str>,
+) -> Result<String, String> {
+    let entitle = |settings: &mut SigningSettings<'_>| -> Result<(), String> {
+        entitlements.map_or(Ok(()), |xml| {
+            settings
+                .set_entitlements_xml(SettingsScope::Main, xml)
+                .map_err(|e| format!("apple-codesign rejected the entitlements: {e}"))
+        })
+    };
     match signing {
         IosSigningConfig::P12 {
             path,
@@ -1056,6 +1260,7 @@ pub fn sign_ios_app_bundle(
             settings.chain_apple_certificates();
             settings.set_team_id_from_signing_certificate();
             settings.set_binary_identifier(SettingsScope::Main, bundle_id);
+            entitle(&mut settings)?;
             let signer = UnifiedSigner::new(settings);
             signer
                 .sign_path_in_place(app_bundle)
@@ -1110,6 +1315,7 @@ pub fn sign_ios_app_bundle(
             settings.chain_apple_certificates();
             settings.set_team_id_from_signing_certificate();
             settings.set_binary_identifier(SettingsScope::Main, bundle_id);
+            entitle(&mut settings)?;
             let signer = UnifiedSigner::new(settings);
             signer
                 .sign_path_in_place(app_bundle)
@@ -1119,6 +1325,7 @@ pub fn sign_ios_app_bundle(
         IosSigningConfig::AdHoc { bundle_id } => {
             let mut settings = SigningSettings::default();
             settings.set_binary_identifier(SettingsScope::Main, bundle_id);
+            entitle(&mut settings)?;
             let signer = UnifiedSigner::new(settings);
             signer
                 .sign_path_in_place(app_bundle)
@@ -1221,7 +1428,7 @@ pub fn run_ship(opts: &ShipOptions) -> Result<ShipReport, String> {
     }
 }
 
-fn resolve_ios_signing(opts: &ShipOptions) -> Result<IosSigningConfig, String> {
+pub(crate) fn resolve_ios_signing(opts: &ShipOptions) -> Result<IosSigningConfig, String> {
     let bundle_id = opts.resolved_bundle_id();
     let p12 = opts
         .p12_path
@@ -1268,17 +1475,10 @@ fn resolve_ios_signing(opts: &ShipOptions) -> Result<IosSigningConfig, String> {
     )
 }
 
-fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport, String> {
+pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport, String> {
     let bundle_id = opts.resolved_bundle_id();
     let app_name = opts.display_app_name();
-    let spec = IosBundleSpec {
-        executable: opts.package.clone(),
-        app_name: app_name.clone(),
-        bundle_id: bundle_id.clone(),
-        short_version: opts.version.clone(),
-        build_version: opts.build_number.to_string(),
-        min_ios_version: "15.0".to_string(),
-    };
+    let spec = ios_bundle_spec(opts);
 
     let mut notes = Vec::new();
     if opts.cloud {
@@ -1349,9 +1549,11 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
     }
 
     // 1. Cross-compile release binary for `aarch64-apple-ios`.
-    let target_dir = shared_target_dir();
-    let _ = fs::create_dir_all(&target_dir);
-    let build_status = Command::new("cargo")
+    let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
+    let target_dir = runner.target_dir();
+    let _ = fs::create_dir_all(target_dir);
+    let build_status = runner
+        .command()
         .args([
             "build",
             "--release",
@@ -1360,8 +1562,10 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
             "-p",
             &opts.package,
         ])
+        .args(local_ai_feature_args(opts.with_local_ai))
         .current_dir(&opts.project_root)
-        .env("CARGO_TARGET_DIR", &target_dir)
+        // Without it rustc targets iOS 10, which no longer gets an LC_BUILD_VERSION.
+        .env("IPHONEOS_DEPLOYMENT_TARGET", MIN_IOS_VERSION)
         .status()
         .map_err(|e| format!("failed to run cargo build --release for aarch64-apple-ios: {e}"))?;
     if !build_status.success() {
@@ -1385,20 +1589,21 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
     fs::create_dir_all(&app_bundle)
         .map_err(|e| format!("failed to create {}: {e}", app_bundle.display()))?;
 
+    let executable = fs::read(&bin_path)
+        .map_err(|e| format!("failed to read iOS binary {}: {e}", bin_path.display()))?;
+    require(audit_macho(&executable, &spec.min_ios_version))?;
+
     let staged_bin = app_bundle.join(&opts.package);
     fs::copy(&bin_path, &staged_bin)
         .map_err(|e| format!("failed to copy iOS binary into bundle: {e}"))?;
     set_executable_permissions(&staged_bin)?;
 
-    let plugins = discover_plugins(&opts.project_root)?;
-    let links = crate::links::load_scion_links(&opts.project_root);
-    let merged_plist = merge_ios_plist(&generate_ios_release_plist(&spec), &plugins);
-    let merged_plist = crate::links::inject_ios_url_types(&merged_plist, &links);
-    fs::write(app_bundle.join("Info.plist"), merged_plist)
+    let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
+    fs::write(app_bundle.join("Info.plist"), ios_plist(opts, &plugins))
         .map_err(|e| format!("failed to write Info.plist: {e}"))?;
     fs::write(
         app_bundle.join("PrivacyInfo.xcprivacy"),
-        generate_ios_privacy_manifest(),
+        generate_ios_privacy_manifest_for(&plugins),
     )
     .map_err(|e| format!("failed to write PrivacyInfo.xcprivacy: {e}"))?;
     if let Some(entitlements) = merge_ios_entitlements(&plugins) {
@@ -1408,6 +1613,9 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
     }
     fs::write(app_bundle.join("PkgInfo"), b"APPL????")
         .map_err(|e| format!("failed to write PkgInfo: {e}"))?;
+    if let Some(guest) = &opts.guest_dir {
+        crate::release::copy_guest(guest, &app_bundle)?;
+    }
 
     let prov_profile = opts.provisioning_profile.clone().or_else(|| {
         std::env::var_os("SCION_IOS_PROVISIONING_PROFILE").map(PathBuf::from)
@@ -1423,7 +1631,11 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
     }
 
     // 3. Sign the .app bundle directly in pure Rust via `apple-codesign` 0.29.0.
-    let signing_mode = sign_ios_app_bundle(&app_bundle, &signing_cfg)?;
+    let signing_mode = sign_ios_app_bundle_with(
+        &app_bundle,
+        &signing_cfg,
+        merge_ios_entitlements(&plugins).as_deref(),
+    )?;
 
     // 4. Package Payload/<AppName>.app into `<out_dir>/<package>.ipa`.
     let out_ipa = opts.out_dir.join(format!("{}.ipa", opts.package));
@@ -1456,26 +1668,7 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
 
     // 6. Optional App Store Connect `.p8` JWT + `xcrun altool` upload.
     if opts.upload {
-        let creds = resolve_asc_credentials()?;
-        if !creds.private_key_path.is_file() {
-            return Err(format!(
-                "ASC_PRIVATE_KEY_PATH does not exist: {}",
-                creds.private_key_path.display()
-            ));
-        }
-        let args = build_altool_upload_args(&out_ipa, &creds);
-        let status = Command::new("xcrun")
-            .args(&args)
-            .status()
-            .map_err(|e| format!("failed to invoke xcrun altool: {e}"))?;
-        if !status.success() {
-            return Err("xcrun altool --upload-app failed".to_string());
-        }
-        notes.push(format!(
-            "uploaded {} to App Store Connect via key_id={}",
-            out_ipa.display(),
-            creds.key_id
-        ));
+        notes.push(upload_ipa(&out_ipa)?);
     }
 
     Ok(ShipReport {
@@ -1503,6 +1696,102 @@ fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport
         cloud_plan: None,
         notes,
     })
+}
+
+/// Describes a produced file.
+pub(crate) fn shipped(kind: &str, path: &Path) -> Result<ShippedArtifact, String> {
+    let size_bytes = fs::metadata(path)
+        .map_err(|e| format!("missing artifact {}: {e}", path.display()))?
+        .len();
+    Ok(ShippedArtifact {
+        kind: kind.to_string(),
+        path: path.display().to_string(),
+        size_bytes,
+        size_human: format_bytes(size_bytes),
+    })
+}
+
+/// Cross-compiles the app's release `cdylib` for every requested ABI, checking each against Google
+/// Play's 16 KB page rule. Returns `(abi, path)` pairs.
+pub(crate) fn compile_android_libs(
+    opts: &ShipOptions,
+    sdk: &Path,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let lib_name = opts.package.replace('-', "_");
+    let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
+    let target_dir = runner.target_dir();
+    let _ = fs::create_dir_all(target_dir);
+    let mut compiled_libs = Vec::new();
+    let default_abis = ["arm64-v8a".to_string()];
+    let abis = if opts.android_abis.is_empty() {
+        default_abis.as_slice()
+    } else {
+        &opts.android_abis
+    };
+
+    for abi in abis {
+        let (triple, linker_env, _) = android_abi_spec(abi).ok_or_else(|| {
+            format!("unsupported Android ABI '{abi}' (expected arm64-v8a, armeabi-v7a, or x86_64)")
+        })?;
+        let linker = find_android_ndk_linker(sdk, abi)
+            .ok_or_else(|| format!("Android NDK clang linker not found for ABI '{abi}'"))?;
+
+        let mut cmd = runner.command();
+        cmd.args([
+            "build",
+            "--release",
+            "--target",
+            triple,
+            "-p",
+            &opts.package,
+            "--lib",
+        ])
+        .args(local_ai_feature_args(opts.with_local_ai))
+        .current_dir(&opts.project_root)
+        .env(linker_env, &linker)
+        .envs(android_cc_env(triple, &linker));
+        if matches!(triple, "aarch64-linux-android" | "x86_64-linux-android") {
+            let existing = std::env::var("RUSTFLAGS").ok();
+            cmd.env("RUSTFLAGS", append_android_16kb_rustflags(existing.as_deref()));
+        }
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to build Android release cdylib for {triple}: {e}"))?;
+        if !status.success() {
+            return Err(format!("Android release build failed for target {triple}"));
+        }
+
+        let so_path = target_dir
+            .join(triple)
+            .join("release")
+            .join(format!("lib{lib_name}.so"));
+        require(audit_elf(&so_path))?;
+        compiled_libs.push((abi.clone(), so_path));
+    }
+    Ok(compiled_libs)
+}
+
+/// Uploads `ipa` to App Store Connect, returning a summary.
+pub(crate) fn upload_ipa(ipa: &Path) -> Result<String, String> {
+    let creds = resolve_asc_credentials()?;
+    if !creds.private_key_path.is_file() {
+        return Err(format!(
+            "ASC_PRIVATE_KEY_PATH does not exist: {}",
+            creds.private_key_path.display()
+        ));
+    }
+    let status = Command::new("xcrun")
+        .args(build_altool_upload_args(ipa, &creds))
+        .status()
+        .map_err(|e| format!("failed to invoke xcrun altool: {e}"))?;
+    if !status.success() {
+        return Err("xcrun altool --upload-app failed".to_string());
+    }
+    Ok(format!(
+        "uploaded {} to App Store Connect via key_id={}",
+        ipa.display(),
+        creds.key_id
+    ))
 }
 
 fn execute_tart_cloud_build(
@@ -1542,11 +1831,12 @@ fn execute_tart_cloud_build(
 
     // Wait briefly for Tart guest agent readiness, then execute inner `scion ship`.
     let exec_cmd = format!(
-        "cd '/Volumes/My Shared Files/workspace' && scion ship --platform ios --package {} --version {} --build-number {}{}",
+        "cd '/Volumes/My Shared Files/workspace' && scion ship --platform ios --package {} --version {} --build-number {}{}{}",
         opts.package,
         opts.version,
         opts.build_number,
         if opts.ad_hoc { " --ad-hoc" } else { "" },
+        if opts.with_local_ai { " --with-local-ai" } else { "" },
     );
     let exec_status = Command::new("tart")
         .args(["exec", &plan.vm_name, "/bin/zsh", "-lc", &exec_cmd])
@@ -1574,10 +1864,9 @@ fn execute_tart_cloud_build(
     })
 }
 
-fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport, String> {
+pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport, String> {
     let bundle_id = opts.resolved_bundle_id();
     let lib_name = opts.package.replace('-', "_");
-    let app_label = opts.display_app_name();
     let abis = if opts.android_abis.is_empty() {
         vec!["arm64-v8a".to_string()]
     } else {
@@ -1591,14 +1880,6 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
             ));
         }
     }
-
-    let manifest_spec = AndroidReleaseSpec {
-        package_id: bundle_id.clone(),
-        app_label,
-        native_lib: lib_name.clone(),
-        version_name: opts.version.clone(),
-        version_code: opts.build_number,
-    };
 
     let explicit_ks = opts
         .keystore_path
@@ -1625,7 +1906,7 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
     };
 
     if opts.dry_run {
-        let manifest_xml = generate_android_release_manifest(&manifest_spec);
+        let manifest_xml = generate_android_release_manifest(&android_release_spec(opts));
         let mut notes = vec![format!(
             "dry-run: generated Android release manifest ({} bytes, format={:?}, abis={})",
             manifest_xml.len(),
@@ -1657,10 +1938,6 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
         .ok_or("no platforms/android-*/android.jar found in Android SDK")?;
     let aapt2 = find_android_build_tool(&sdk, "aapt2")
         .ok_or("aapt2 not found in Android SDK build-tools")?;
-    let zipalign = find_android_build_tool(&sdk, "zipalign")
-        .ok_or("zipalign not found in Android SDK build-tools")?;
-    let apksigner = find_android_build_tool(&sdk, "apksigner")
-        .ok_or("apksigner not found in Android SDK build-tools")?;
 
     let runner_dex = opts
         .project_root
@@ -1675,68 +1952,17 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
     }
 
     // 1. Cross-compile stripped `--release` cdylib for each requested ABI.
-    let target_dir = shared_target_dir();
-    let _ = fs::create_dir_all(&target_dir);
-    let mut compiled_libs: Vec<(String, PathBuf, u64)> = Vec::new();
-    let mut artifacts = Vec::new();
+    let compiled_libs = compile_android_libs(opts, &sdk)?;
+    let mut artifacts: Vec<ShippedArtifact> = compiled_libs
+        .iter()
+        .map(|(abi, path)| shipped(&format!("android_so:{abi}"), path))
+        .collect::<Result<_, _>>()?;
 
-    for abi in &abis {
-        let (triple, linker_env, _) = android_abi_spec(abi).ok_or("invalid ABI")?;
-        let linker = find_android_ndk_linker(&sdk, abi)
-            .ok_or_else(|| format!("Android NDK clang linker not found for ABI '{abi}'"))?;
-
-        let mut cmd = Command::new("cargo");
-        cmd.args([
-            "build",
-            "--release",
-            "--target",
-            triple,
-            "-p",
-            &opts.package,
-            "--lib",
-        ])
-        .current_dir(&opts.project_root)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .env(linker_env, &linker);
-        if triple == "aarch64-linux-android" {
-            let existing = std::env::var("RUSTFLAGS").ok();
-            cmd.env("RUSTFLAGS", append_android_16kb_rustflags(existing.as_deref()));
-        }
-        let status = cmd
-            .status()
-            .map_err(|e| format!("failed to build Android release cdylib for {triple}: {e}"))?;
-        if !status.success() {
-            return Err(format!("Android release build failed for target {triple}"));
-        }
-
-        let so_path = target_dir
-            .join(triple)
-            .join("release")
-            .join(format!("lib{lib_name}.so"));
-        if abi == "arm64-v8a" {
-            verify_elf_file_16kb_alignment(&so_path)?;
-        }
-        let so_size = fs::metadata(&so_path)
-            .map_err(|e| format!("expected cdylib at {}: {e}", so_path.display()))?
-            .len();
-        artifacts.push(ShippedArtifact {
-            kind: format!("android_so:{abi}"),
-            path: so_path.display().to_string(),
-            size_bytes: so_size,
-            size_human: format_bytes(so_size),
-        });
-        compiled_libs.push((abi.clone(), so_path, so_size));
-    }
-
-    // 2. Resolve or create signing keystore.
-    let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
+    // 2. Package.
     let staging = TempDirGuard::new("android_ship")?;
-    let plugins = discover_plugins(&opts.project_root)?;
-    let links = crate::links::load_scion_links(&opts.project_root);
+    let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     let release_manifest = staging.path().join("AndroidManifest.xml");
-    let merged_manifest = merge_android_manifest(&generate_android_release_manifest(&manifest_spec), &plugins);
-    let merged_manifest = crate::links::inject_android_intent_filters(&merged_manifest, &links);
-    fs::write(&release_manifest, merged_manifest)
+    fs::write(&release_manifest, android_manifest(opts, &plugins))
         .map_err(|e| format!("failed to write release AndroidManifest.xml: {e}"))?;
 
     fs::create_dir_all(&opts.out_dir)
@@ -1765,13 +1991,18 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
                 .map_err(|e| format!("failed to copy classes.dex: {e}"))?;
 
             let mut zip_inputs = vec!["classes.dex".to_string()];
-            for (abi, so_path, _) in &compiled_libs {
+            for (abi, so_path) in &compiled_libs {
                 let abi_dir = pkg_root.join("lib").join(abi);
                 fs::create_dir_all(&abi_dir).map_err(|e| format!("mkdir abi dir: {e}"))?;
                 let rel = format!("lib/{abi}/lib{lib_name}.so");
                 fs::copy(so_path, pkg_root.join(&rel))
                     .map_err(|e| format!("failed to stage {rel}: {e}"))?;
                 zip_inputs.push(rel);
+            }
+
+            if let Some(guest) = &opts.guest_dir {
+                crate::release::copy_guest(guest, &pkg_root.join("assets"))?;
+                zip_inputs.push("assets".to_string());
             }
 
             let unaligned = staging.path().join("unaligned.apk");
@@ -1787,50 +2018,8 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
                 return Err("zip failed while packing APK payload".to_string());
             }
 
-            let aligned = staging.path().join("aligned.apk");
-            let align_status = Command::new(&zipalign)
-                .args(["-f", "-p", "4"])
-                .arg(&unaligned)
-                .arg(&aligned)
-                .status()
-                .map_err(|e| format!("failed to run zipalign: {e}"))?;
-            if !align_status.success() {
-                return Err("zipalign failed".to_string());
-            }
-
             let out_apk = opts.out_dir.join(format!("{}.apk", opts.package));
-            let mut sign_cmd = Command::new(&apksigner);
-            apply_jdk_env(&mut sign_cmd);
-            let sign_status = sign_cmd
-                .args([
-                    "sign",
-                    "--ks",
-                    &ks_path.display().to_string(),
-                    "--ks-key-alias",
-                    &ks_alias,
-                    "--ks-pass",
-                    &format!("pass:{ks_pass}"),
-                    "--key-pass",
-                    &format!("pass:{key_pass}"),
-                    "--out",
-                    &out_apk.display().to_string(),
-                ])
-                .arg(&aligned)
-                .status()
-                .map_err(|e| format!("failed to run apksigner sign: {e}"))?;
-            if !sign_status.success() {
-                return Err("apksigner sign failed".to_string());
-            }
-
-            let mut verify_cmd = Command::new(&apksigner);
-            apply_jdk_env(&mut verify_cmd);
-            let verify_status = verify_cmd
-                .args(["verify", &out_apk.display().to_string()])
-                .status()
-                .map_err(|e| format!("failed to run apksigner verify: {e}"))?;
-            if !verify_status.success() {
-                return Err("apksigner verify failed on release APK".to_string());
-            }
+            sign_apk(&unaligned, &out_apk, opts)?;
 
             let apk_size = fs::metadata(&out_apk)
                 .map_err(|e| format!("stat {}: {e}", out_apk.display()))?
@@ -1890,11 +2079,15 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
             fs::copy(&runner_dex, base_dir.join("dex").join("classes.dex"))
                 .map_err(|e| format!("failed to copy classes.dex for AAB: {e}"))?;
 
-            for (abi, so_path, _) in &compiled_libs {
+            for (abi, so_path) in &compiled_libs {
                 let abi_dir = base_dir.join("lib").join(abi);
                 fs::create_dir_all(&abi_dir).map_err(|e| e.to_string())?;
                 fs::copy(so_path, abi_dir.join(format!("lib{lib_name}.so")))
                     .map_err(|e| format!("failed to stage AAB lib for {abi}: {e}"))?;
+            }
+
+            if let Some(guest) = &opts.guest_dir {
+                crate::release::copy_guest(guest, &base_dir.join("assets"))?;
             }
 
             let base_zip = opts.out_dir.join(format!("{}-base.zip", opts.package));
@@ -1963,28 +2156,7 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
                 return Err("bundletool build-bundle failed".to_string());
             }
 
-            let jarsigner = find_jdk_tool("jarsigner")
-                .ok_or("jarsigner not found in JDK to sign release .aab")?;
-            let sign_status = Command::new(jarsigner)
-                .args([
-                    "-sigalg",
-                    "SHA256withRSA",
-                    "-digestalg",
-                    "SHA-256",
-                    "-keystore",
-                    &ks_path.display().to_string(),
-                    "-storepass",
-                    &ks_pass,
-                    "-keypass",
-                    &key_pass,
-                    &out_aab.display().to_string(),
-                    &ks_alias,
-                ])
-                .status()
-                .map_err(|e| format!("failed to run jarsigner on .aab: {e}"))?;
-            if !sign_status.success() {
-                return Err("jarsigner failed signing .aab".to_string());
-            }
+            sign_aab(&out_aab, opts)?;
 
             let aab_size = fs::metadata(&out_aab).map(|m| m.len()).unwrap_or(0);
             artifacts.push(ShippedArtifact {
@@ -2009,6 +2181,92 @@ fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipRe
         cloud_plan: None,
         notes,
     })
+}
+
+/// Aligns `unaligned`, signs it with the release keystore and verifies it, leaving it at `out_apk`.
+pub(crate) fn sign_apk(unaligned: &Path, out_apk: &Path, opts: &ShipOptions) -> Result<(), String> {
+    let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
+    let zipalign = find_android_build_tool(&sdk, "zipalign")
+        .ok_or("zipalign not found in Android SDK build-tools")?;
+    let apksigner = find_android_build_tool(&sdk, "apksigner")
+        .ok_or("apksigner not found in Android SDK build-tools")?;
+    let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
+
+    let aligned = out_apk.with_extension("aligned.apk");
+    let align_status = Command::new(&zipalign)
+        .args(["-f", "-p", "4"])
+        .arg(unaligned)
+        .arg(&aligned)
+        .status()
+        .map_err(|e| format!("failed to run zipalign: {e}"))?;
+    if !align_status.success() {
+        return Err("zipalign failed".to_string());
+    }
+
+    let mut sign_cmd = Command::new(&apksigner);
+    apply_jdk_env(&mut sign_cmd);
+    let sign_status = sign_cmd
+        .args([
+            "sign",
+            "--ks",
+            &ks_path.display().to_string(),
+            "--ks-key-alias",
+            &ks_alias,
+            "--ks-pass",
+            &format!("pass:{ks_pass}"),
+            "--key-pass",
+            &format!("pass:{key_pass}"),
+            "--out",
+            &out_apk.display().to_string(),
+        ])
+        .arg(&aligned)
+        .status()
+        .map_err(|e| format!("failed to run apksigner sign: {e}"))?;
+    if !sign_status.success() {
+        return Err("apksigner sign failed".to_string());
+    }
+
+    let mut verify_cmd = Command::new(&apksigner);
+    apply_jdk_env(&mut verify_cmd);
+    let verify_status = verify_cmd
+        .args(["verify", &out_apk.display().to_string()])
+        .status()
+        .map_err(|e| format!("failed to run apksigner verify: {e}"))?;
+    if !verify_status.success() {
+        return Err("apksigner verify failed on release APK".to_string());
+    }
+    let _ = fs::remove_file(&aligned);
+    Ok(())
+}
+
+/// Signs an Android App Bundle in place with the release keystore.
+pub(crate) fn sign_aab(aab: &Path, opts: &ShipOptions) -> Result<(), String> {
+    let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
+    let jarsigner = find_jdk_tool("jarsigner")
+        .ok_or("jarsigner not found in JDK to sign release .aab")?;
+    let sign_status = Command::new(jarsigner)
+        .args([
+            "-sigalg",
+            "SHA256withRSA",
+            "-digestalg",
+            "SHA-256",
+            "-keystore",
+            &ks_path.display().to_string(),
+            "-storepass",
+            &ks_pass,
+            "-keypass",
+            &key_pass,
+            &aab.display().to_string(),
+            &ks_alias,
+        ])
+        // Standard output is for the JSON report.
+        .stdout(Stdio::null())
+        .status()
+        .map_err(|e| format!("failed to run jarsigner on .aab: {e}"))?;
+    if !sign_status.success() {
+        return Err("jarsigner failed signing .aab".to_string());
+    }
+    Ok(())
 }
 
 fn resolve_or_create_android_keystore(
@@ -2079,7 +2337,7 @@ fn resolve_or_create_android_keystore(
     ))
 }
 
-fn apply_jdk_env(cmd: &mut Command) {
+pub(crate) fn apply_jdk_env(cmd: &mut Command) {
     if let Some(javac) = find_jdk_tool("javac")
         && let Some(bin_dir) = javac.parent() {
             if let Some(java_home) = bin_dir.parent() {

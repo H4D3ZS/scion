@@ -5,21 +5,23 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use scion_cli::check::run_check;
+use scion_cli::check::{run_check, run_check_strict};
 use scion_cli::dev::{DevOptions, run_dev, run_gc};
 use scion_cli::device::{boot_device, list_devices, screenshot_device, tap_device};
 use scion_cli::docs::{
     TOPICS, generate_llms_index, generate_llms_txt, generate_topic_reference,
 };
-use scion_cli::doctor::run_doctor;
+use scion_cli::doctor::run_doctor_in;
 use scion_cli::mcp::McpServer;
+use scion_cli::project_docs::write_project_docs;
 use scion_cli::paths::shared_target_dir;
-use scion_cli::scaffold::scaffold_project_with_template;
+use scion_cli::scaffold::{ScionSource, scaffold_project_with_template};
 use scion_cli::templates::Template;
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::skills::{
     BUNDLED_SKILLS, SkillTarget, find_skill, install_selected, install_skills, write_agents_md,
 };
+use scion_cli::release::{BuildStage, run_release};
 use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
 use scion_cli::verify::{run_verify_hello_lippie, run_verify_hello_lippie_on_screen};
 
@@ -35,11 +37,14 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
-        "web" | "ota" | "ai" | "go" => {
+        "web" | "ota" | "ai" | "go" | "cache" | "clean" | "plugin" => {
             let result = match args[0].as_str() {
                 "web" => scion_cli::web::run(&args[1..]),
                 "ota" => scion_cli::ota::run(&args[1..]),
                 "ai" => scion_cli::ai::run(&args[1..]),
+                "cache" => scion_cli::cache::run(&args[1..]),
+                "clean" => scion_cli::cache::run_clean(&args[1..]),
+                "plugin" => scion_cli::plugin::run(&args[1..]).map_err(Into::into),
                 _ => scion_cli::go::run(&args[1..]),
             };
             match result {
@@ -60,6 +65,13 @@ fn main() -> ExitCode {
         "verify" => cmd_verify(&args[1..]),
         "identity" => cmd_identity(&args[1..]),
         "ship" => cmd_ship(&args[1..]),
+        "open" => match scion_cli::xcode::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "sdk" => cmd_sdk(&args[1..]),
         "skills" => cmd_skills(&args[1..]),
         "gc" => cmd_gc(&args[1..]),
@@ -83,17 +95,25 @@ COMMANDS:
     go [PACKAGE] [--host <ip>] [--port <n>]
                                         Live device preview: QR + USB forwarding, no .ipa/.apk
     ota keygen|build|verify              Sign and validate interpreted updates
-    new <name> [--dir <path>] [--with-skills]
+    ota publish --stage <post-dev|production> --version <v> [--package <name>|--wasm <file>] [--push]
+                                        Sign a .wasm patch onto the stage's OTA channel, without
+                                        Xcode or Gradle
+    ai init|test                        Set up native AI, or run AI tests (--with-local-ai adds GGUF)
+    new <name> [--dir <path>] [--scion-path <framework-dir>] [--with-skills]
                                         Scaffold a minimal Safe Rust app + .mcp.json
-    doctor [--json]                     Verify iOS/Android toolchains and print fix commands
-    check [path] [--static-only] [--json]
+    doctor [--dir <path>] [--json]      Verify toolchains, and audit the app against store rules
+                                        (16 KB pages, manifests, privacy; also gates `ship`)
+    check [path] [--strict] [--static-only] [--json]
                                         Run fast static guardrail diagnostics and cargo check
+                                        (--strict adds the docs-sync check, for CI)
     docs --llms [--index | --topic <name>]
                                         Emit llms.txt reference, root index, or a topic-scoped
-                                        (layout|state|navigation|data|ai|security|ota|shipping) guide
+                                        (layout|state|navigation|data|ai|security|ota|shipping|plugins)
+                                        guide
+    docs --write [--dir <path>]         Regenerate ARCHITECTURE.md and llms.txt from the code
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
     dev --platform <ios|android> [--package <name>] [--screen <route>] [--once]
-                                        Incremental build/package loop using ~/.scion/cache/target
+                                        Incremental build/package loop using the shared cache
                                         (--screen deep-launches a single screen)
     mcp [--host <addr>] [--port <n>]    Start the JSON-RPC 2.0 MCP server (stdio by default;
                                         HTTP when --host is set; non-loopback hosts require a
@@ -101,12 +121,28 @@ COMMANDS:
     verify [--screen <route>]           Autonomous multi-viewport + parity layout audit (JSON)
     identity [--tolerance 0.5] [--width 360.0] [--json]
                                         Cross-platform frame-identity & 44x44 touch-target audit
-    ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload]
+    ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload] [--with-local-ai]
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
+    ship --stage <dev|post-dev|production> --platform <ios|android> [--go] [--guest <pkg>|--wasm <file>] [--force-rebuild]
+                                        Staged release: local build, TestFlight/Play Internal, or
+                                        store. Reuses the cached native shell when nothing native
+                                        changed
+    ship --status [--json]              List the cached native shells
+    open ios [--package <name>] [--no-open]
+                                        Generate .scion/ios/App.xcodeproj and open it in Xcode
     sdk <status|verify|pin> [--dir <path>] [--json]
                                         Inspect, pin, and verify scion.lock runner SHA-256 checksums
+    plugin search [query] [--category <cat>] [--tier a|b|c] [--json]
+                                        Search the 150-plugin catalog
+    plugin info <slug>                  Show a plugin's permissions, secrets and Rust quickstart
+    plugin add <slug>... [--dir <app>] [--force]
+                                        Install plugins into Cargo.toml and scion.toml
     skills list | install [path] [--target claude|codex|agents|all] [--skill <name>|all]
                                         List or install the 6 bundled skills + references + AGENTS.md
+    cache status [--json]               Show disk usage of the shared caches and local target/ dirs
+    cache prune [--days 7] [--max-gb 8] [--all] [--dry-run] [--json]
+                                        Evict least-recently-used build artifacts
+    clean [path]                        Remove a project's local target/ (keeps target/ship)
     gc [--max-age-days <N>] [--dry-run] Prune stale target cache & unavailable simulators
 "#,
         env!("CARGO_PKG_VERSION")
@@ -125,14 +161,31 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn cmd_new(args: &[String]) -> ExitCode {
     let Some(name) = args.first().filter(|a| !a.starts_with('-')) else {
-        eprintln!(
-            "usage: scion new <name> [--dir <parent>] [--template <blank|commerce|social|dashboard>]"
-        );
+        eprintln!("usage: scion new <name> [--dir <parent>] [--scion-path <framework-dir>] [--template <blank|commerce|social|dashboard>] [--with-skills]");
         return ExitCode::FAILURE;
     };
     let parent = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    // Scion is not on crates.io and cargo cannot fetch its SHA-256 git repository, so a new app
+    // needs a path dependency on a local checkout: --scion-path, then $SCION_SRC, then the checkout
+    // this binary was built from. Never emit a dependency that cannot resolve.
+    let source = match flag_value(args, "--scion-path") {
+        Some(raw) => ScionSource::local_checkout(std::path::Path::new(&raw)),
+        None => match std::env::var("SCION_SRC") {
+            Ok(env_src) => ScionSource::local_checkout(std::path::Path::new(&env_src)),
+            Err(_) => ScionSource::built_from(),
+        },
+    };
+    let source = match source {
+        Ok(source) => source,
+        Err(err) => {
+            eprintln!(
+                "error: {err}\n  Scion is not published to crates.io and cargo cannot fetch its SHA-256 git repository,\n  so `scion new` depends on a local framework checkout: pass --scion-path <dir> or set SCION_SRC."
+            );
+            return ExitCode::FAILURE;
+        }
+    };
 
     let template = match flag_value(args, "--template").as_deref().map(Template::parse).transpose() {
         Ok(t) => t.unwrap_or_default(),
@@ -141,7 +194,7 @@ fn cmd_new(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match scaffold_project_with_template(&parent, name, template) {
+    match scaffold_project_with_template(&parent, name, &source, template) {
         Ok(res) => {
             println!(
                 "Created Scion project at {} (template: {})",
@@ -264,7 +317,10 @@ fn cmd_skills(args: &[String]) -> ExitCode {
 }
 
 fn cmd_doctor(args: &[String]) -> ExitCode {
-    let report = run_doctor();
+    let project_root = flag_value(args, "--dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let report = run_doctor_in(&project_root);
     if has_flag(args, "--json") {
         println!(
             "{}",
@@ -277,6 +333,8 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
                 "OK"
             } else if check.optional {
                 "OPT"
+            } else if check.name.starts_with("store:") {
+                "FAIL"
             } else {
                 "MISSING"
             };
@@ -285,6 +343,7 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
                 println!("            fix: {fix}");
             }
         }
+        println!("scion doctor: {}", if report.all_ok { "PASS" } else { "FAIL" });
     }
     if report.all_ok {
         ExitCode::SUCCESS
@@ -303,7 +362,11 @@ fn cmd_check(args: &[String]) -> ExitCode {
     if let Some(backend) = resolve_dev_backend(args) {
         eprintln!("scion check: codegen backend -> {}", backend.label());
     }
-    let report = run_check(&project_root, !static_only);
+    let report = if has_flag(args, "--strict") {
+        run_check_strict(&project_root, !static_only)
+    } else {
+        run_check(&project_root, !static_only)
+    };
 
     if has_flag(args, "--json") {
         println!(
@@ -330,8 +393,29 @@ fn cmd_check(args: &[String]) -> ExitCode {
 }
 
 fn cmd_docs(args: &[String]) -> ExitCode {
+    if has_flag(args, "--write") {
+        let project_root = flag_value(args, "--dir")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        return match write_project_docs(&project_root) {
+            Ok(written) if written.is_empty() => {
+                println!("scion docs: up to date");
+                ExitCode::SUCCESS
+            }
+            Ok(written) => {
+                for path in written {
+                    println!("wrote {}", path.display());
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !(has_flag(args, "--llms") || args.is_empty()) {
-        eprintln!("usage: scion docs --llms [--index | --topic <name>]");
+        eprintln!("usage: scion docs --llms [--index | --topic <name>] | --write [--dir <path>]");
         return ExitCode::FAILURE;
     }
     if let Some(topic) = flag_value(args, "--topic") {
@@ -563,7 +647,55 @@ fn cmd_identity(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_ship_status(args: &[String]) -> ExitCode {
+    let rows = scion_cli::shell_cache::ship_status(&scion_cli::paths::scion_home());
+    if has_flag(args, "--json") {
+        println!("{}", serde_json::to_string_pretty(&rows).unwrap_or_default());
+        return ExitCode::SUCCESS;
+    }
+    if rows.is_empty() {
+        println!("No native shells cached. `scion ship --stage post-dev` caches one.");
+    }
+    for row in rows {
+        println!(
+            "{:<10} {:<7} {:<12} {:>10} {:>5}h  {} {}",
+            row.stage,
+            row.platform,
+            row.fingerprint.get(..12).unwrap_or(&row.fingerprint),
+            scion_cli::ship::format_bytes(row.bytes),
+            row.age_secs / 3600,
+            row.package.as_deref().unwrap_or("(unfinished)"),
+            row.version.unwrap_or_default(),
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 fn cmd_ship(args: &[String]) -> ExitCode {
+    if has_flag(args, "--status") {
+        return cmd_ship_status(args);
+    }
+    let stage = match flag_value(args, "--stage").map(|raw| BuildStage::parse(&raw)).transpose() {
+        Ok(stage) if stage.is_some() || !has_flag(args, "--stage") => stage,
+        Ok(_) => {
+            eprintln!("error: --stage expects dev, post-dev or production");
+            return ExitCode::FAILURE;
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if stage == Some(BuildStage::Dev) && has_flag(args, "--go") {
+        let package = flag_value(args, "--guest").into_iter().collect::<Vec<_>>();
+        return match scion_cli::go::run(&package) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let platform_raw = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
     let platform = match ShipPlatform::parse(&platform_raw) {
         Ok(p) => p,
@@ -593,6 +725,7 @@ fn cmd_ship(args: &[String]) -> ExitCode {
     opts.strict = has_flag(args, "--strict");
     opts.ad_hoc = has_flag(args, "--ad-hoc");
     opts.static_check_only = has_flag(args, "--static-only");
+    opts.with_local_ai = has_flag(args, "--with-local-ai");
     opts.cloud = has_flag(args, "--cloud");
     if let Some(img) = flag_value(args, "--tart-image") {
         opts.tart_image = img;
@@ -627,9 +760,25 @@ fn cmd_ship(args: &[String]) -> ExitCode {
     opts.keystore_pass = flag_value(args, "--ks-pass");
     opts.key_pass = flag_value(args, "--key-pass");
 
-    match run_ship(&opts) {
-        Ok(report) => {
-            if report.ok && !opts.dry_run
+    opts.stage = stage;
+    opts.force_rebuild = has_flag(args, "--force-rebuild");
+    opts.signing_identity = flag_value(args, "--identity");
+    opts.team_id = flag_value(args, "--team-id");
+    opts.guest = flag_value(args, "--guest");
+    opts.wasm = flag_value(args, "--wasm").map(PathBuf::from);
+    if stage.is_some() && !has_flag(args, "--format") {
+        opts.android_format = AndroidFormat::Aab;
+    }
+
+    let shipped = match stage {
+        Some(_) => run_release(&opts).map(|report| (report.ok, serde_json::to_string_pretty(&report))),
+        None => run_ship(&opts).map(|report| (report.ok, serde_json::to_string_pretty(&report))),
+    };
+    // A dev build does not reach users, so patches need not match it.
+    let releases = !opts.dry_run && stage != Some(BuildStage::Dev);
+    match shipped {
+        Ok((ok, report)) => {
+            if ok && releases
                 && let Err(err) = std::fs::write(
                     opts.project_root.join("scion-abi.lock"),
                     scion_wasm_abi::native_abi_fingerprint(),
@@ -637,11 +786,11 @@ fn cmd_ship(args: &[String]) -> ExitCode {
                     eprintln!("{err}");
                     return ExitCode::FAILURE;
                 }
+            if ok && releases {
+                scion_cli::cache::spawn_background_eviction(Some(&opts.package));
+            }
 
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report).unwrap_or_default()
-            );
+            println!("{}", report.unwrap_or_default());
             ExitCode::SUCCESS
         }
         Err(err) => {

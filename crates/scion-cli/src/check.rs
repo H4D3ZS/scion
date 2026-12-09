@@ -2,11 +2,11 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use serde::Serialize;
 
-use crate::paths::shared_target_dir;
+use crate::build_cache::{BuildKind, ScionCargoRunner};
+use crate::project_docs::stale_project_docs;
 
 /// Severity level for a `scion check` diagnostic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -44,6 +44,79 @@ pub struct CheckReport {
     pub diagnostics: Vec<CheckDiagnostic>,
 }
 
+/// A rule enforced by `scion check`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LintDef {
+    /// Diagnostic code.
+    pub code: &'static str,
+    /// What it requires.
+    pub summary: &'static str,
+}
+
+/// Every diagnostic `scion check` can emit, in code order. Generated documentation lists these.
+pub const LINTS: &[LintDef] = &[
+    LintDef {
+        code: "SCION001",
+        summary: "The project has a `Cargo.toml`",
+    },
+    LintDef {
+        code: "SCION002",
+        summary: "`Cargo.toml` depends on `scion-ui` or is a workspace (warning)",
+    },
+    LintDef {
+        code: "SCION003",
+        summary: "No Xcode projects or workspaces",
+    },
+    LintDef {
+        code: "SCION004",
+        summary: "No Gradle or SwiftPM manifests",
+    },
+    LintDef {
+        code: "SCION005",
+        summary: "No Swift, Kotlin or Objective-C sources",
+    },
+    LintDef {
+        code: "SCION006",
+        summary: "`unsafe` blocks only in the quarantined FFI modules",
+    },
+    LintDef {
+        code: "SCION007",
+        summary: "Every referenced `assets/` file exists",
+    },
+    LintDef {
+        code: "SCION008",
+        summary: "Secrets go in `SecureStorage`, not `storage::kv()`",
+    },
+    LintDef {
+        code: "SCION009",
+        summary: "UI modules take colors from theme tokens, not hex literals",
+    },
+    LintDef {
+        code: "SCION010",
+        summary: "Money and domain values are integers, not floats",
+    },
+    LintDef {
+        code: "SCION011",
+        summary: "`Query` screens handle every state, and lazy lists name a reuse template",
+    },
+    LintDef {
+        code: "SCION012",
+        summary: "`domain-*` crates import no framework or IO crates",
+    },
+    LintDef {
+        code: "SCION013",
+        summary: "`ARCHITECTURE.md` and `llms.txt` match the code (`--strict` only)",
+    },
+    LintDef {
+        code: "SCION014",
+        summary: "`cargo check` passes",
+    },
+    LintDef {
+        code: "SCION015",
+        summary: "`cargo check` can run",
+    },
+];
+
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "m", "mm"];
 const FORBIDDEN_FILENAMES: &[&str] = &[
     "Package.swift",
@@ -56,6 +129,16 @@ const FORBIDDEN_FILENAMES: &[&str] = &[
 /// Runs static guardrail & asset checks on `project_root`, plus `cargo check` when
 /// `run_cargo_check` is `true`.
 pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
+    check_project(project_root, run_cargo_check, false)
+}
+
+/// Like [`run_check`], and also reports generated documentation that no longer matches the code.
+/// Meant for CI, where a commit should carry its documentation with it.
+pub fn run_check_strict(project_root: &Path, run_cargo_check: bool) -> CheckReport {
+    check_project(project_root, run_cargo_check, true)
+}
+
+fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> CheckReport {
     let mut diagnostics = Vec::new();
     let mut rust_files_scanned = 0usize;
 
@@ -79,12 +162,16 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
 
     scan_directory(project_root, project_root, &mut rust_files_scanned, &mut diagnostics);
 
+    if strict && manifest.is_file() {
+        check_docs_sync(project_root, &mut diagnostics);
+    }
+
     if run_cargo_check && diagnostics.iter().all(|d| d.severity != Severity::Error) {
-        let output = Command::new("cargo")
+        let output = ScionCargoRunner::detect(BuildKind::Host, project_root)
+            .command()
             .arg("check")
             .arg("--manifest-path")
             .arg(&manifest)
-            .env("CARGO_TARGET_DIR", shared_target_dir())
             .output();
 
         match output {
@@ -93,7 +180,7 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 diagnostics.push(CheckDiagnostic {
                     severity: Severity::Error,
-                    code: "SCION013".to_string(),
+                    code: "SCION014".to_string(),
                     file: "Cargo.toml".to_string(),
                     message: format!("cargo check failed:\n{}", stderr.trim()),
                 });
@@ -101,7 +188,7 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
             Err(err) => {
                 diagnostics.push(CheckDiagnostic {
                     severity: Severity::Error,
-                    code: "SCION014".to_string(),
+                    code: "SCION015".to_string(),
                     file: "Cargo.toml".to_string(),
                     message: format!("failed to invoke cargo check: {err}"),
                 });
@@ -115,6 +202,29 @@ pub fn run_check(project_root: &Path, run_cargo_check: bool) -> CheckReport {
         project_root: project_root.display().to_string(),
         rust_files_scanned,
         diagnostics,
+    }
+}
+
+/// SCION013 — reports generated documentation that no longer matches the code.
+fn check_docs_sync(project_root: &Path, diagnostics: &mut Vec<CheckDiagnostic>) {
+    let mut report = |file: &str, message: String| {
+        diagnostics.push(CheckDiagnostic {
+            severity: Severity::Error,
+            code: "SCION013".to_string(),
+            file: file.to_string(),
+            message,
+        });
+    };
+    match stale_project_docs(project_root) {
+        Ok(stale) => {
+            for file in stale {
+                report(
+                    file,
+                    "out of date; run `scion docs --write` and commit the result".to_string(),
+                );
+            }
+        }
+        Err(e) => report("Cargo.toml", format!("cannot generate documentation: {e}")),
     }
 }
 
@@ -145,6 +255,11 @@ fn scan_directory(
             .unwrap_or(&path)
             .display()
             .to_string();
+
+        // The host project `scion open ios` generates is not part of the app.
+        if name == "ios" && dir.file_name().is_some_and(|parent| parent == ".scion") {
+            continue;
+        }
 
         if path.is_dir() {
             if name.ends_with(".xcodeproj") || name.ends_with(".xcworkspace") {
@@ -208,6 +323,7 @@ fn inspect_rust_file(
     let is_ffi_crate = rel.starts_with("crates/scion-ios/")
         || rel.starts_with("crates/scion-android/")
         || rel.starts_with("crates/scion-ai/src/ffi/")
+        || rel.starts_with("crates/scion-plugin/src/ffi/")
         || rel == "crates/scion-wasm-abi/src/guest.rs";
 
     if !is_ffi_crate && contains_unsafe_block(&content) {
@@ -737,5 +853,18 @@ mod lint_tests {
         let mut d3 = Vec::new();
         flag_domain_purity("use scion_core::Store;", "crates/app-shop/src/lib.rs", &mut d3);
         assert!(d3.is_empty());
+    }
+
+    #[test]
+    fn every_emitted_code_is_documented() {
+        let codes: Vec<&str> = LINTS.iter().map(|lint| lint.code).collect();
+        let expected: Vec<String> = (1..=15).map(|n| format!("SCION{n:03}")).collect();
+        assert_eq!(codes, expected);
+
+        let source = include_str!("check.rs");
+        let emitted = source.split("code: \"").skip(1).filter_map(|s| s.get(..8));
+        for code in emitted.filter(|c| c.starts_with("SCION")) {
+            assert!(codes.contains(&code), "{code} is emitted but not in LINTS");
+        }
     }
 }

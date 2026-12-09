@@ -5,12 +5,14 @@
 //! variant and frame-packing edge case is covered by unit tests without an Android device.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
-    ImageSource, Insets, MutationOp, NodeId, PanEvent, ProgressValue, ReturnKeyType, Runtime,
-    SwipeDirection, TransitionSpec, Viewport, WidgetKind, node_id_from_i32_pair,
-    node_id_to_i32_pair,
+    ImageSource, Insets, MutationOp, NativeViewSlot, NavigationDecision, NavigationEvent,
+    NavigationPhase, NodeId, PanEvent, ProgressValue, ReturnKeyType, Runtime, ScrollAxis,
+    SwipeDirection, TransitionSpec, Viewport, WebViewConfig, WebViewError, WebViewPolicy, WidgetKind,
+    node_id_from_i32_pair, node_id_to_i32_pair,
 };
 use scion_layout::motion::{MotionCommand, MotionKind, Spring};
 use scion_layout::{LayoutEngine, TextMeasurer};
@@ -73,13 +75,22 @@ pub const OP_SET_TRANSFORM: i32 = 27;
 pub const OP_SET_PROGRESS: i32 = 28;
 /// Opcode tag for [`MutationOp::PerformHaptic`].
 pub const OP_PERFORM_HAPTIC: i32 = 29;
+/// Opcode tag for [`MutationOp::SetScrollAxis`].
+pub const OP_SET_SCROLL_AXIS: i32 = 30;
+/// Opcode tag for [`MutationOp::LoadWebView`].
+pub const OP_LOAD_WEB_VIEW: i32 = 31;
+/// Opcode tag for [`MutationOp::BindPlatformView`].
+pub const OP_BIND_PLATFORM_VIEW: i32 = 32;
 /// Opcode tag for a `scion_layout::motion::MotionCommand` (kinetic motion, not a `MutationOp`).
+///
+/// Non-mutation records live at `64+` so every `MutationOp` opcode (`1..=63`) stays strictly
+/// ordered and collision-free as the core protocol grows.
 ///
 /// Layout: `[OP_MOTION, hi, lo, kind, haptic_or_-1, aux_hi, aux_lo, aux2_hi, aux2_lo]` +
 /// [`MOTION_FLOATS`] floats. Kinds: 1 pop, 2 roll-text, 3 shake, 4 pulse, 5 stop-pulse,
 /// 6 animate, 7 entrance, 8 attach-swipe-row, 9 attach-parallax, 10 gradient-fill,
 /// 11 vector-path (`aux_hi` = point count; `2 * count` extra floats follow), 12 arc.
-pub const OP_MOTION: i32 = 30;
+pub const OP_MOTION: i32 = 64;
 /// Fixed float payload width of an [`OP_MOTION`] record.
 pub const MOTION_FLOATS: usize = 7;
 
@@ -144,6 +155,10 @@ pub enum PackError {
     UnknownProgressValue(i32),
     /// A length/count prefix was negative or otherwise invalid for an array field.
     InvalidLength(i32),
+    /// Unknown [`ScrollAxis`] discriminant encountered.
+    UnknownScrollAxis(i32),
+    /// A web view's URL or host allowlist failed validation.
+    InvalidWebView,
 }
 
 /// Encodes a [`WidgetKind`] into its compact wire `i32` code.
@@ -161,6 +176,9 @@ pub const fn widget_kind_to_code(kind: WidgetKind) -> i32 {
         WidgetKind::Image => 8,
         WidgetKind::ProgressBar => 9,
         WidgetKind::Shimmer => 10,
+        WidgetKind::WebView => 11,
+        WidgetKind::RichTextInput => 12,
+        WidgetKind::PlatformView => 13,
     }
 }
 
@@ -179,6 +197,9 @@ pub const fn code_to_widget_kind(code: i32) -> Result<WidgetKind, PackError> {
         8 => Ok(WidgetKind::Image),
         9 => Ok(WidgetKind::ProgressBar),
         10 => Ok(WidgetKind::Shimmer),
+        11 => Ok(WidgetKind::WebView),
+        12 => Ok(WidgetKind::RichTextInput),
+        13 => Ok(WidgetKind::PlatformView),
         other => Err(PackError::UnknownWidgetKind(other)),
     }
 }
@@ -196,6 +217,7 @@ pub const fn event_kind_to_code(event: EventKind) -> i32 {
         EventKind::Swipe => 6,
         EventKind::Refresh => 7,
         EventKind::Pan => 8,
+        EventKind::Navigation => 9,
     }
 }
 
@@ -212,6 +234,7 @@ pub const fn code_to_event_kind(code: i32) -> Result<EventKind, PackError> {
         6 => Ok(EventKind::Swipe),
         7 => Ok(EventKind::Refresh),
         8 => Ok(EventKind::Pan),
+        9 => Ok(EventKind::Navigation),
         other => Err(PackError::UnknownEventKind(other)),
     }
 }
@@ -472,6 +495,40 @@ pub const fn pan_event_from_wire(phase: i32, dx: f32, dy: f32, vx: f32, vy: f32)
     }
 }
 
+/// Encodes a [`ScrollAxis`] into its compact wire `i32` code.
+#[inline]
+pub const fn scroll_axis_to_code(axis: ScrollAxis) -> i32 {
+    match axis {
+        ScrollAxis::Vertical => 0,
+        ScrollAxis::Horizontal => 1,
+        ScrollAxis::Both => 2,
+    }
+}
+
+/// Decodes a wire `i32` code back into a [`ScrollAxis`].
+#[inline]
+pub const fn code_to_scroll_axis(code: i32) -> Result<ScrollAxis, PackError> {
+    match code {
+        0 => Ok(ScrollAxis::Vertical),
+        1 => Ok(ScrollAxis::Horizontal),
+        2 => Ok(ScrollAxis::Both),
+        other => Err(PackError::UnknownScrollAxis(other)),
+    }
+}
+
+/// Rebuilds a [`NavigationEvent`] from `ScionActivity`'s wire form. An unknown phase is treated as
+/// [`NavigationPhase::Failed`], so the app never mistakes it for a completed navigation.
+pub fn navigation_event_from_wire(phase: i32, url: String) -> NavigationEvent {
+    let phase = match phase {
+        0 => NavigationPhase::Started,
+        1 => NavigationPhase::Finished,
+        3 => NavigationPhase::Blocked,
+        4 => NavigationPhase::Callback,
+        _ => NavigationPhase::Failed,
+    };
+    NavigationEvent { phase, url }
+}
+
 fn encode_transition(transition: Option<TransitionSpec>, batch: &mut PackedBatch) {
     match transition {
         None => {
@@ -655,19 +712,24 @@ fn encode_op(
                 content_mode_to_code(*content_mode),
             ]);
         }
-        MutationOp::SetAccessibility { id, label, role } => {
+        MutationOp::SetAccessibility {
+            id,
+            label,
+            role,
+            hint,
+            disabled,
+        } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
-            let (has_label, sidx) = match label {
-                Some(text) => (1, intern_string(text, batch, string_table)),
-                None => (0, -1),
-            };
+            let label_idx = intern_opt_string(label.as_deref(), batch, string_table);
+            let hint_idx = intern_opt_string(hint.as_deref(), batch, string_table);
             batch.opcodes.extend_from_slice(&[
                 OP_SET_ACCESSIBILITY,
                 hi,
                 lo,
-                has_label,
-                sidx,
+                label_idx,
                 a11y_role_to_code(*role),
+                hint_idx,
+                i32::from(*disabled),
             ]);
         }
         MutationOp::BindListTemplate {
@@ -844,6 +906,31 @@ fn encode_op(
                 .opcodes
                 .extend_from_slice(&[OP_PERFORM_HAPTIC, haptic_style_to_code(*style)]);
         }
+        MutationOp::SetScrollAxis { id, axis } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_SET_SCROLL_AXIS, hi, lo, scroll_axis_to_code(*axis)]);
+        }
+        MutationOp::LoadWebView { id, config } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let url = intern_string(config.url(), batch, string_table);
+            batch.opcodes.extend_from_slice(&[OP_LOAD_WEB_VIEW, hi, lo, url]);
+            for list in [config.policy().allowed_hosts(), config.policy().callbacks()] {
+                batch.opcodes.push(list.len() as i32);
+                for item in list {
+                    let idx = intern_string(item, batch, string_table);
+                    batch.opcodes.push(idx);
+                }
+            }
+        }
+        MutationOp::BindPlatformView { id, slot } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let slot = intern_string(slot.name(), batch, string_table);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_BIND_PLATFORM_VIEW, hi, lo, slot]);
+        }
     }
 }
 
@@ -861,6 +948,10 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
         *oi += 1;
         Ok(v)
     };
+    let next_len = |oi: &mut usize| -> Result<usize, PackError> {
+        let v = next_i32(oi)?;
+        usize::try_from(v).map_err(|_| PackError::InvalidLength(v))
+    };
     let next_f32 = |fi: &mut usize| -> Result<f32, PackError> {
         let v = *batch
             .floats
@@ -875,6 +966,13 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             .and_then(|i| batch.strings.get(i))
             .cloned()
             .ok_or(PackError::InvalidStringIndex(sidx))
+    };
+    let read_opt_string = |sidx: i32| -> Result<Option<String>, PackError> {
+        if sidx < 0 {
+            Ok(None)
+        } else {
+            read_string(sidx).map(Some)
+        }
     };
     let read_transition =
         |oi: &mut usize, fi: &mut usize| -> Result<Option<TransitionSpec>, PackError> {
@@ -907,7 +1005,7 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_ATTACH_CHILD => {
                 let parent = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let child = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
-                let index = next_i32(&mut oi)? as usize;
+                let index = next_len(&mut oi)?;
                 ops.push(MutationOp::AttachChild {
                     parent,
                     child,
@@ -1020,20 +1118,22 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             }
             OP_SET_ACCESSIBILITY => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
-                let has_label = next_i32(&mut oi)? != 0;
-                let sidx = next_i32(&mut oi)?;
-                let label = if has_label {
-                    Some(read_string(sidx)?)
-                } else {
-                    None
-                };
+                let label = read_opt_string(next_i32(&mut oi)?)?;
                 let role = code_to_a11y_role(next_i32(&mut oi)?)?;
-                ops.push(MutationOp::SetAccessibility { id, label, role });
+                let hint = read_opt_string(next_i32(&mut oi)?)?;
+                let disabled = next_i32(&mut oi)? != 0;
+                ops.push(MutationOp::SetAccessibility {
+                    id,
+                    label,
+                    role,
+                    hint,
+                    disabled,
+                });
             }
             OP_BIND_LIST_TEMPLATE => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let template_id = next_i32(&mut oi)? as u32;
-                let item_count = next_i32(&mut oi)? as usize;
+                let item_count = next_len(&mut oi)?;
                 ops.push(MutationOp::BindListTemplate {
                     id,
                     template_id,
@@ -1043,8 +1143,8 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_UPDATE_LIST_ITEM => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let template_id = next_i32(&mut oi)? as u32;
-                let slot_index = next_i32(&mut oi)? as usize;
-                let item_index = next_i32(&mut oi)? as usize;
+                let slot_index = next_len(&mut oi)?;
+                let item_index = next_len(&mut oi)?;
                 ops.push(MutationOp::UpdateListItem {
                     id,
                     template_id,
@@ -1075,12 +1175,9 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_PRESENT_SHEET => {
                 let sheet_id = read_string(next_i32(&mut oi)?)?;
                 let animated = next_i32(&mut oi)? != 0;
-                let raw_count = next_i32(&mut oi)?;
-                // Reject negative counts and never pre-allocate more than the floats actually
-                // present: a malicious `count` (e.g. `i32::MAX`) must not trigger a multi-GiB
-                // allocation. Truncated buffers still error cleanly via `next_f32`.
-                let count =
-                    usize::try_from(raw_count).map_err(|_| PackError::InvalidLength(raw_count))?;
+                // Never pre-allocate more than the floats actually present: a malicious `count`
+                // (e.g. `i32::MAX`) must not trigger a multi-GiB allocation. Truncated buffers still error cleanly via `next_f32`.
+                let count = next_len(&mut oi)?;
                 let remaining_floats = batch.floats.len().saturating_sub(fi);
                 let mut detents = Vec::with_capacity(count.min(remaining_floats));
                 for _ in 0..count {
@@ -1179,6 +1276,37 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_PERFORM_HAPTIC => {
                 let style = code_to_haptic_style(next_i32(&mut oi)?)?;
                 ops.push(MutationOp::PerformHaptic { style });
+            }
+            OP_SET_SCROLL_AXIS => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let axis = code_to_scroll_axis(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::SetScrollAxis { id, axis });
+            }
+            OP_LOAD_WEB_VIEW => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let url = read_string(next_i32(&mut oi)?)?;
+                let mut lists = [Vec::new(), Vec::new()];
+                for list in &mut lists {
+                    for _ in 0..next_len(&mut oi)? {
+                        list.push(read_string(next_i32(&mut oi)?)?);
+                    }
+                }
+                let [hosts, callbacks] = lists;
+                let mut policy =
+                    WebViewPolicy::new(hosts).map_err(|_| PackError::InvalidWebView)?;
+                for callback in callbacks {
+                    policy = policy
+                        .with_callback(callback)
+                        .map_err(|_| PackError::InvalidWebView)?;
+                }
+                let config =
+                    WebViewConfig::new(url, policy).map_err(|_| PackError::InvalidWebView)?;
+                ops.push(MutationOp::LoadWebView { id, config });
+            }
+            OP_BIND_PLATFORM_VIEW => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let slot = NativeViewSlot::new(read_string(next_i32(&mut oi)?)?);
+                ops.push(MutationOp::BindPlatformView { id, slot });
             }
             OP_MOTION => {
                 // Motion records ride the same batch but are not mutation ops: skip them.
@@ -1341,12 +1469,42 @@ pub struct AndroidFramePacker {
     resolver: FrameResolver,
     /// Nodes whose staggered entrance already played (replayed when re-shown).
     entered: std::collections::HashSet<NodeId>,
+    web_policies: WebPolicies,
+}
+
+/// Navigation policies of the mounted web views, readable from the threads that load their pages.
+#[derive(Clone, Debug, Default)]
+pub struct WebPolicies(Arc<Mutex<HashMap<NodeId, WebViewPolicy>>>);
+
+impl WebPolicies {
+    /// Decides a navigation in web view `id`. One that is not mounted may not go anywhere.
+    pub fn decide(&self, id: NodeId, url: &str) -> NavigationDecision {
+        let policies = self.0.lock().ok();
+        policies.as_ref().and_then(|policies| policies.get(&id)).map_or(
+            NavigationDecision::Block(WebViewError::NotHttps),
+            |policy| policy.decide(url),
+        )
+    }
+
+    fn set(&self, id: NodeId, policy: Option<WebViewPolicy>) {
+        if let Ok(mut policies) = self.0.lock() {
+            match policy {
+                Some(policy) => policies.insert(id, policy),
+                None => policies.remove(&id),
+            };
+        }
+    }
 }
 
 impl AndroidFramePacker {
     /// Creates a new [`AndroidFramePacker`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Navigation policies of the web views this packer has mounted, kept up to date as it packs.
+    pub fn web_policies(&self) -> WebPolicies {
+        self.web_policies.clone()
     }
 
     /// Resolves screen-space frames into parent-relative Android dp coordinates and encodes
@@ -1382,6 +1540,7 @@ impl AndroidFramePacker {
                 }
                 MutationOp::DestroyView { id } => {
                     self.resolver.remove(*id);
+                    self.web_policies.set(*id, None);
                     resolved.push(op.clone());
                 }
                 MutationOp::SetFrame {
@@ -1420,6 +1579,10 @@ impl AndroidFramePacker {
                         });
                     }
                 }
+                MutationOp::LoadWebView { id, config } => {
+                    self.web_policies.set(*id, Some(config.policy().clone()));
+                    resolved.push(op.clone());
+                }
                 other => resolved.push(other.clone()),
             }
         }
@@ -1456,6 +1619,7 @@ pub fn normalize_viewport(
             right: clean_non_neg(safe_insets.right),
         },
         keyboard_height: clean_non_neg(keyboard_height),
+        ..Viewport::default()
     }
 }
 
@@ -1659,6 +1823,12 @@ pub fn flush_frame_batch(
     batch
 }
 
+/// Most text [`StringInterner`] remembers, so that text which is never repeated does not pile up.
+const MAX_INTERNED_BYTES: usize = 16 << 20;
+
+/// Rough cost of remembering a string, besides its text.
+const INTERNED_OVERHEAD: usize = 64;
+
 /// Monotonic, persistent string-interning table for the Android JNI flusher (zero-GC string path).
 ///
 /// `scion-core` emits a fresh per-frame [`PackedBatch::strings`] table whose entries are referenced
@@ -1677,15 +1847,15 @@ pub fn flush_frame_batch(
 ///
 /// The Android `ScionViewMounter` keeps the mirror `id -> String` cache (plus an `id -> Bitmap`
 /// cache for decoded images keyed by the same id), so a given string — including a base64 image
-/// payload — crosses the JNI boundary at most once per activity launch and each image decodes once.
+/// payload — rarely crosses the JNI boundary twice.
 ///
-/// Ids occupy 31 bits (the sign bit is the sentinel), ceiling unique strings per launch at ~2.1
-/// billion — far beyond any real session. [`StringInterner::reset`] clears the table when a new
+/// Ids occupy 31 bits (the sign bit is the sentinel). [`StringInterner::reset`] clears the table when a new
 /// `ScionActivity` / `ScionViewMounter` pair is created so both sides start empty together.
 #[derive(Clone, Debug, Default)]
 pub struct StringInterner {
     ids: HashMap<String, u32>,
     next: u32,
+    bytes: usize,
 }
 
 impl StringInterner {
@@ -1699,6 +1869,7 @@ impl StringInterner {
     pub fn reset(&mut self) {
         self.ids.clear();
         self.next = 0;
+        self.bytes = 0;
     }
 
     /// Returns the number of distinct strings currently interned.
@@ -1720,6 +1891,7 @@ impl StringInterner {
         }
         let id = self.next;
         self.next = self.next.wrapping_add(1);
+        self.bytes += text.len() + INTERNED_OVERHEAD;
         self.ids.insert(text.to_owned(), id);
         (id, true)
     }
@@ -1727,7 +1899,13 @@ impl StringInterner {
     /// Encodes a per-frame local string table into a parallel `string_ids` stream (see the type
     /// docs for the sentinel contract). Result index `i` corresponds to local slot `i` of
     /// `strings`; a non-negative entry marks a slot whose value must be marshaled this frame.
+    ///
+    /// A table past [`MAX_INTERNED_BYTES`] starts over. The ids it hands out again arrive marked as
+    /// new, so the Kotlin side overwrites the strings they used to name.
     pub fn encode_table(&mut self, strings: &[String]) -> Vec<i32> {
+        if self.bytes > MAX_INTERNED_BYTES {
+            self.reset();
+        }
         strings
             .iter()
             .map(|s| {
@@ -1888,5 +2066,55 @@ mod motion_wire_tests {
         assert_eq!(batch.floats.len(), 4 * MOTION_FLOATS + 6);
         let decoded = unpack_batch(&batch).expect("decodes");
         assert_eq!(decoded, vec![MutationOp::PerformHaptic { style: HapticStyle::Light }]);
+    }
+}
+
+#[cfg(test)]
+mod opcode_contract_tests {
+    use super::*;
+
+    /// `(name, value)` for every `pub const OP_*` in this file.
+    fn rust_opcodes() -> Vec<(String, i32)> {
+        let src = include_str!("pack.rs");
+        src.lines()
+            .filter_map(|l| l.trim().strip_prefix("pub const OP_"))
+            .filter_map(|rest| {
+                let (name, value) = rest.split_once(": i32 = ")?;
+                Some((format!("OP_{name}"), value.trim_end_matches(';').parse().ok()?))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mutation_opcodes_are_unique_strictly_ordered_and_below_motion() {
+        let ops = rust_opcodes();
+        assert!(ops.len() >= 33, "found only {} opcodes", ops.len());
+        let values: Vec<i32> = ops.iter().map(|(_, v)| *v).collect();
+        let mut sorted = values.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), values.len(), "duplicate opcode ids: {ops:?}");
+        let mutation: Vec<i32> = ops.iter().filter(|(n, _)| n != "OP_MOTION").map(|(_, v)| *v).collect();
+        assert!(mutation.windows(2).all(|w| w[0] < w[1]), "mutation opcodes out of order: {ops:?}");
+        assert_eq!(mutation.first(), Some(&1));
+        assert!(mutation.iter().all(|v| *v < OP_MOTION), "OP_MOTION must sit above every mutation op");
+        const { assert!(OP_MOTION >= 64, "motion records live in the reserved 64+ range") };
+    }
+
+    #[test]
+    fn java_mounter_opcodes_match_rust() {
+        let java = include_str!("../../../templates/android-runner/src/dev/scion/runner/ScionViewMounter.java");
+        let java_ops: std::collections::BTreeMap<String, i32> = java
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("private static final int OP_"))
+            .filter_map(|rest| {
+                let (name, value) = rest.split_once(" = ")?;
+                Some((format!("OP_{name}"), value.trim_end_matches(';').parse().ok()?))
+            })
+            .collect();
+        for (name, value) in rust_opcodes() {
+            assert_eq!(java_ops.get(&name), Some(&value), "{name} differs between Rust and Java");
+        }
+        assert_eq!(java_ops.len(), rust_opcodes().len(), "Java declares extra opcodes: {java_ops:?}");
     }
 }

@@ -98,6 +98,7 @@ pub fn normalize_viewport(
             right: clean_non_neg(safe_insets.right),
         },
         keyboard_height: clean_non_neg(keyboard_height),
+        ..Viewport::default()
     }
 }
 

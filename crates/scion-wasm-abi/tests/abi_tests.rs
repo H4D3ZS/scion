@@ -26,6 +26,7 @@ fn roundtrip_viewport_and_packing_helpers() {
             right: 12.0,
         },
         keyboard_height: 336.0,
+        direction: scion_core::LayoutDirection::Rtl,
     };
     let encoded = encode_viewport(&vp);
     let decoded = decode_viewport(&encoded).expect("decode viewport");
@@ -33,7 +34,7 @@ fn roundtrip_viewport_and_packing_helpers() {
 
     assert_eq!(unpack_ptr_len(pack_ptr_len(0x1234_5678, 99)), (0x1234_5678, 99));
     assert_eq!(unpack_size_f32(pack_size_f32(142.5, 48.25)), (142.5, 48.25));
-    assert_eq!(ABI_VERSION, 1);
+    assert_eq!(ABI_VERSION, 2);
 
     // Deterministic 64-char SHA-256 fingerprint.
     let fp1 = native_abi_fingerprint();
@@ -55,6 +56,10 @@ fn roundtrip_event_payloads_guest_events_and_host_effects() {
         EventPayload::Swipe(scion_core::SwipeDirection::Right),
         EventPayload::Swipe(scion_core::SwipeDirection::Up),
         EventPayload::Swipe(scion_core::SwipeDirection::Down),
+        EventPayload::Navigation(scion_core::NavigationEvent {
+            phase: scion_core::NavigationPhase::Callback,
+            url: "myapp://oauth?code=1".to_string(),
+        }),
         EventPayload::Pan(scion_core::PanEvent::Began),
         EventPayload::Pan(scion_core::PanEvent::Changed {
             dx: 12.0,
@@ -195,6 +200,8 @@ fn roundtrip_every_mutation_op_variant_losslessly() {
             id: btn_id,
             label: Some("Increment counter".to_string()),
             role: A11yRole::Button,
+            hint: Some("Adds one".to_string()),
+            disabled: true,
         },
         MutationOp::BindListTemplate {
             id: screen_id,
@@ -274,6 +281,42 @@ fn roundtrip_every_mutation_op_variant_losslessly() {
         MutationOp::SetProgress {
             id: img_id,
             value: scion_core::ProgressValue::Indeterminate,
+        },
+        MutationOp::SetScrollAxis {
+            id: img_id,
+            axis: scion_core::ScrollAxis::Horizontal,
+        },
+        MutationOp::LoadWebView {
+            id: img_id,
+            config: scion_core::WebViewConfig::new(
+                "https://accounts.example.com/login",
+                scion_core::WebViewPolicy::new(["accounts.example.com", "*.stripe.com"])
+                    .unwrap()
+                    .with_callback("myapp://oauth")
+                    .unwrap(),
+            )
+            .unwrap(),
+        },
+        MutationOp::BindPlatformView {
+            id: img_id,
+            slot: "map".into(),
+        },
+        MutationOp::CreateView {
+            id: img_id,
+            kind: WidgetKind::WebView,
+        },
+        MutationOp::CreateView {
+            id: img_id,
+            kind: WidgetKind::RichTextInput,
+        },
+        MutationOp::CreateView {
+            id: img_id,
+            kind: WidgetKind::PlatformView,
+        },
+        MutationOp::BindEvent {
+            id: img_id,
+            event: EventKind::Navigation,
+            handler_id: 77,
         },
         MutationOp::PerformHaptic {
             style: scion_core::HapticStyle::Success,
@@ -369,4 +412,31 @@ fn roundtrip_ai_host_effects() {
     // A non-AI effect is not an AI kind.
     let other = HostEffectRequest { channel: "haptics".into(), action: "impact".into(), payload: vec![] };
     assert_eq!(HostEffectKind::from_request(&other), None);
+}
+
+#[test]
+fn guests_cannot_load_what_the_host_would_refuse() {
+    let load = |url: &str| {
+        let config = scion_core::WebViewConfig::new(
+            "https://ok.example.com/",
+            scion_core::WebViewPolicy::new(["ok.example.com"]).unwrap(),
+        )
+        .unwrap();
+        let bytes = encode_mutation_ops(&[MutationOp::LoadWebView {
+            id: scion_core::NodeId::default(),
+            config,
+        }]);
+        // Forge the URL in place, keeping its length.
+        let at = bytes
+            .windows(23)
+            .position(|w| w == b"https://ok.example.com/")
+            .unwrap();
+        let mut forged = bytes;
+        forged[at..at + 23].copy_from_slice(url.as_bytes());
+        decode_mutation_ops(&forged)
+    };
+    assert!(load("https://ok.example.com/").is_ok());
+    for url in ["http:///ok.example.com/", "https://no.example.com/", "javascript:alert(1)////"] {
+        assert_eq!(load(url), Err(AbiError::InvalidWebView), "{url}");
+    }
 }

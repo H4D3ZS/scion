@@ -1,7 +1,9 @@
 //! Native widget kinds, image sources, declarative transitions, accessibility roles,
 //! event types, and the flat `MutationOp` platform diff queue.
 
+use crate::embed::{NavigationEvent, NativeViewSlot, WebViewConfig};
 use crate::id::{HandlerId, NodeId};
+use crate::node::ScrollAxis;
 
 /// Authentic OS widget primitive backed directly by UIKit on iOS and Android Views on Android.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +32,13 @@ pub enum WidgetKind {
     /// GPU shimmer skeleton placeholder (`CAGradientLayer` / hardware gradient / CSS keyframes)
     /// with zero per-frame Rust CPU work.
     Shimmer,
+    /// Sandboxed web content (`WKWebView` / `android.webkit.WebView`) restricted to an HTTPS
+    /// allowlist.
+    WebView,
+    /// Multi-line text editor (`UITextView` / multi-line `EditText`).
+    RichTextInput,
+    /// Clipping container for a native view supplied by the platform host.
+    PlatformView,
 }
 
 /// Image payload source for [`WidgetKind::Image`] mounted directly onto native image views.
@@ -359,6 +368,8 @@ pub enum EventKind {
     Refresh,
     /// Interactive pan gesture (`UIPanGestureRecognizer` / touch tracking) delivering velocity.
     Pan,
+    /// Web view navigation (`WKNavigationDelegate` / `WebViewClient`).
+    Navigation,
 }
 
 /// Event data delivered by the platform mounter when an OS control fires.
@@ -384,6 +395,8 @@ pub enum EventPayload {
     Swipe(SwipeDirection),
     /// Interactive pan gesture phase with cumulative translation and velocity.
     Pan(PanEvent),
+    /// Web view navigation.
+    Navigation(NavigationEvent),
 }
 
 /// Flat frame-diff instruction emitted by `scion-core`, `scion-layout`, and `scion-router`
@@ -513,6 +526,10 @@ pub enum MutationOp {
         label: Option<String>,
         /// Semantic accessibility role.
         role: A11yRole,
+        /// Spoken description of what activating the node does.
+        hint: Option<String>,
+        /// Whether the node is announced as unavailable.
+        disabled: bool,
     },
     /// Registers a reusable native item template pool for a virtualized [`WidgetKind::LazyList`].
     BindListTemplate {
@@ -644,5 +661,27 @@ pub enum MutationOp {
     PerformHaptic {
         /// Feedback style.
         style: HapticStyle,
+    },
+    /// Sets the scroll direction of a [`WidgetKind::ScrollView`] or [`WidgetKind::LazyList`] that
+    /// is not vertical. Emitted before the container is attached or gains children.
+    SetScrollAxis {
+        /// Target scroll container node.
+        id: NodeId,
+        /// Scroll direction.
+        axis: ScrollAxis,
+    },
+    /// Loads a [`WidgetKind::WebView`] and installs its navigation policy.
+    LoadWebView {
+        /// Target web view node.
+        id: NodeId,
+        /// Starting URL and navigation policy.
+        config: WebViewConfig,
+    },
+    /// Fills a [`WidgetKind::PlatformView`] with the native view registered for `slot`.
+    BindPlatformView {
+        /// Target platform view node.
+        id: NodeId,
+        /// Slot naming the host's view factory.
+        slot: NativeViewSlot,
     },
 }

@@ -25,7 +25,7 @@ const INSET_H: CGFloat = 12.0;
 /// Top / bottom text inset inside a multi-line field.
 const INSET_V: CGFloat = 10.0;
 
-/// Instance variables of [`ScionTextViewDelegate`].
+/// Instance variables of [`ScionMultilineDelegate`].
 pub struct TextViewIvars {
     handler_id: Cell<Option<HandlerId>>,
     placeholder: RefCell<Option<Retained<UILabel>>>,
@@ -35,15 +35,15 @@ define_class!(
     /// `UITextViewDelegate` forwarding edits to Rust and toggling the placeholder label.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ScionTextViewDelegate"]
+    #[name = "ScionMultilineDelegate"]
     #[ivars = TextViewIvars]
-    pub struct ScionTextViewDelegate;
+    pub struct ScionMultilineDelegate;
 
-    unsafe impl NSObjectProtocol for ScionTextViewDelegate {}
+    unsafe impl NSObjectProtocol for ScionMultilineDelegate {}
 
-    unsafe impl UIScrollViewDelegate for ScionTextViewDelegate {}
+    unsafe impl UIScrollViewDelegate for ScionMultilineDelegate {}
 
-    unsafe impl UITextViewDelegate for ScionTextViewDelegate {
+    unsafe impl UITextViewDelegate for ScionMultilineDelegate {
         #[unsafe(method(textViewDidChange:))]
         fn did_change(&self, text_view: &UITextView) {
             let text = text_view.text().to_string();
@@ -57,7 +57,7 @@ define_class!(
     }
 );
 
-impl ScionTextViewDelegate {
+impl ScionMultilineDelegate {
     fn new(placeholder: Retained<UILabel>, mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(TextViewIvars {
             handler_id: Cell::new(None),
@@ -98,19 +98,19 @@ impl IosMounter {
         }
         placeholder.setUserInteractionEnabled(false);
         text_view.addSubview(&placeholder);
-        let delegate = ScionTextViewDelegate::new(placeholder.clone(), mtm);
-        // SAFETY: the delegate is retained in `self.text_views` for the view's lifetime.
+        let delegate = ScionMultilineDelegate::new(placeholder.clone(), mtm);
+        // SAFETY: the delegate is retained in `self.multiline_views` for the view's lifetime.
         unsafe {
             text_view.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         }
-        self.text_views.insert(id, (delegate, placeholder));
+        self.multiline_views.insert(id, (delegate, placeholder));
         text_view.into_super().into_super()
     }
 
     /// Routes `TextChanged` for a multi-line field through its delegate. Returns `false` when
     /// `id` is not a text view.
     pub(super) fn bind_text_view(&self, id: NodeId, handler_id: HandlerId) -> bool {
-        match self.text_views.get(&id) {
+        match self.multiline_views.get(&id) {
             Some((delegate, _)) => {
                 delegate.ivars().handler_id.set(Some(handler_id));
                 true
@@ -127,7 +127,7 @@ impl IosMounter {
         if tv.text().to_string() != text {
             tv.setText(Some(&NSString::from_str(text)));
         }
-        if let Some((_, ph)) = self.text_views.get(&id) {
+        if let Some((_, ph)) = self.multiline_views.get(&id) {
             ph.setHidden(!text.is_empty());
         }
         true
@@ -140,7 +140,7 @@ impl IosMounter {
         };
         tv.setFont(Some(font));
         tv.setTextColor(Some(color));
-        if let Some((_, ph)) = self.text_views.get(&id) {
+        if let Some((_, ph)) = self.multiline_views.get(&id) {
             // SAFETY: as above.
             unsafe {
                 ph.setFont(Some(font));

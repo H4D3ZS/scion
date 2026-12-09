@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use scion_core::{Frame, MutationOp, NodeId, Runtime, Size, Viewport, WidgetKind};
+use scion_core::{Frame, MutationOp, NodeId, Runtime, ScrollAxis, Size, UiNode, Viewport, WidgetKind};
 use taffy::prelude::{AvailableSpace, Layout, Size as TaffySize, TaffyTree};
 use taffy::{LayoutInput, LayoutOutput, RunMode};
 
@@ -10,6 +10,10 @@ use crate::hit::hit_test_frame;
 use crate::measure::TextMeasurer;
 use crate::snap::{snap_frame, snap_size};
 use crate::style::to_taffy_style;
+
+/// Inset of a [`WidgetKind::RichTextInput`]'s text from its frame, matching `UITextView`'s default
+/// and applied as padding on Android.
+const TEXT_AREA_INSET: f32 = 8.0;
 
 /// Single geometry authority wrapping `taffy 0.16.1` synchronized 1:1 with `scion-core`'s
 /// flat `SlotMap<NodeId, UiNode>` arena.
@@ -261,6 +265,22 @@ impl LayoutEngine {
                             max_width,
                         )
                     }
+                    WidgetKind::RichTextInput => {
+                        let text = node
+                            .text
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(" ");
+                        let font = node.resolved_font_size(&viewport) * viewport.font_scale;
+                        let weight = node.text_style.weight;
+                        let wrap = max_width.map(|w| (w - 2.0 * TEXT_AREA_INSET).max(0.0));
+                        let (width, height) = measurer.measure(text, font, weight, wrap);
+                        let (_, line) = measurer.measure(" ", font, weight, None);
+                        (
+                            width + 2.0 * TEXT_AREA_INSET,
+                            height.max(line * f32::from(node.min_lines)) + 2.0 * TEXT_AREA_INSET,
+                        )
+                    }
                     WidgetKind::Image => {
                         let aspect = node.resolved_layout(&viewport).aspect_ratio;
                         match (
@@ -422,8 +442,13 @@ impl LayoutEngine {
             });
         }
 
+        // `taffy` overflows a right-to-left row past its left edge, where native scroll views cannot
+        // reach. Shift the content so it starts at zero.
+        let rtl_shift = self.rtl_scroll_shift(node, &layout, viewport);
+
         if matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList) {
-            let content = self.compute_scroll_content_size(taffy_id, &layout, &node.children);
+            let mut content = self.compute_scroll_content_size(taffy_id, &layout, &node.children);
+            content.width += rtl_shift;
             let snapped_content = snap_size(content, viewport);
             if self.last_content_sizes.get(&scion_id) != Some(&snapped_content) {
                 self.last_content_sizes.insert(scion_id, snapped_content);
@@ -442,13 +467,31 @@ impl LayoutEngine {
                 runtime,
                 viewport,
                 child_id,
-                abs_x,
+                abs_x + rtl_shift,
                 abs_y,
                 frame_updates,
                 content_updates,
                 ops,
             );
         }
+    }
+
+    /// How far a horizontal scroll container's children extend past its left edge in RTL.
+    fn rtl_scroll_shift(&self, node: &UiNode, layout: &Layout, viewport: &Viewport) -> f32 {
+        if !viewport.direction.is_rtl()
+            || !matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList)
+            || node.layout.scroll_axis == ScrollAxis::Vertical
+        {
+            return 0.0;
+        }
+        node.children
+            .iter()
+            .filter_map(|child| self.scion_to_taffy.get(child))
+            .filter_map(|&child| self.taffy.layout(child).ok())
+            .map(|child| layout.padding.left - child.location.x)
+            // Covers margins and overflow deeper down.
+            .fold(-layout.scrollable_overflow_rect.left(), f32::max)
+            .max(0.0)
     }
 
     fn compute_scroll_content_size(

@@ -1,4 +1,7 @@
 //! Native Android `android.text.StaticLayout` leaf text measurement over JNI.
+//!
+//! Each measurement crosses into Java, so the JNI bridge answers repeats from a
+//! [`scion_layout::GlyphRunCache`].
 
 use jni::Env;
 use jni::objects::{JObject, JString, JValue};

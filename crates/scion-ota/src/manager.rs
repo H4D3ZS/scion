@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use scion_core::{MutationOp, Viewport};
@@ -16,6 +17,10 @@ use crate::{OtaError, OtaLimits};
 const PENDING_LOCK_FILE: &str = "pending_patch.lock";
 const BAD_PATCHES_FILE: &str = "bad_patches.json";
 const INSTALLED_VERSION_FILE: &str = "installed_version.lock";
+
+/// Starts the version marker, which a newline ends, so that no truncation of one is itself a valid
+/// marker. Earlier releases wrote the bare version.
+const INSTALLED_VERSION_PREFIX: &str = "version:";
 
 /// Result of attempting to boot an OTA patch via [`OtaManager`].
 pub enum OtaBootOutcome {
@@ -50,6 +55,7 @@ pub struct OtaManager {
     expected_native_abi_fingerprint: String,
     base_version: String,
     limits: OtaLimits,
+    allowed_plugins: BTreeSet<String>,
 }
 
 impl OtaManager {
@@ -65,6 +71,7 @@ impl OtaManager {
             expected_native_abi_fingerprint: native_abi_fingerprint(),
             base_version: "0.0.0".to_string(),
             limits: OtaLimits::default(),
+            allowed_plugins: BTreeSet::new(),
         }
     }
 
@@ -87,6 +94,13 @@ impl OtaManager {
         self
     }
 
+    /// Lets patches drive the plugins that `[ota.allowed_plugins]` sets to `true` in `scion_toml`,
+    /// the contents of the app's `scion.toml`. Every other plugin refuses them.
+    pub fn with_allowed_plugins(mut self, scion_toml: &str) -> Self {
+        self.allowed_plugins = parse_allowed_plugins(scion_toml);
+        self
+    }
+
     /// Returns the path to the persisted highest-booted patch version marker.
     pub fn installed_version_path(&self) -> PathBuf {
         self.cache_dir.join(INSTALLED_VERSION_FILE)
@@ -94,27 +108,45 @@ impl OtaManager {
 
     /// Reads the highest patch version that has previously booted cleanly, if any.
     pub fn last_installed_version(&self) -> Option<String> {
-        let raw = fs::read_to_string(self.installed_version_path()).ok()?;
-        let trimmed = raw.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
+        self.read_installed_version().ok().flatten()
+    }
+
+    /// Reads the version marker. One that exists but is damaged is an error, not a fresh install:
+    /// the version it held is the floor that keeps older patches out.
+    fn read_installed_version(&self) -> Result<Option<String>, OtaError> {
+        let path = self.installed_version_path();
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(OtaError::Io(format!("failed reading {}: {e}", path.display()))),
+        };
+        let version = match raw.strip_prefix(INSTALLED_VERSION_PREFIX) {
+            Some(rest) => rest.strip_suffix('\n'),
+            None => Some(raw.trim()),
+        };
+        version
+            .filter(|version| Version::parse(version).is_some())
+            .map(|version| Some(version.to_string()))
+            .ok_or_else(|| OtaError::Io(format!("{} is damaged", path.display())))
     }
 
     /// Current monotonic anti-downgrade floor: `max(base_version, last_installed_version)`.
     pub fn downgrade_floor(&self) -> String {
         match self.last_installed_version() {
-            Some(installed) if compare_versions(&installed, &self.base_version).is_gt() => installed,
+            Some(installed) if is_newer(&installed, &self.base_version) => installed,
             _ => self.base_version.clone(),
         }
     }
 
     fn record_installed_version(&self, version: &str) -> Result<(), OtaError> {
         // Only advance the marker; never move it backwards.
-        if let Some(prev) = self.last_installed_version()
-            && compare_versions(version, &prev).is_le()
+        if let Some(prev) = self.read_installed_version()?
+            && !is_newer(version, &prev)
         {
             return Ok(());
         }
-        write_atomic(&self.installed_version_path(), version.trim().as_bytes())
+        let marker = format!("{INSTALLED_VERSION_PREFIX}{}\n", version.trim());
+        write_atomic(&self.installed_version_path(), marker.as_bytes())
     }
 
     /// Returns the path to `pending_patch.lock`.
@@ -145,10 +177,11 @@ impl OtaManager {
         Ok((!crashed_sha.is_empty()).then_some(crashed_sha))
     }
 
-    /// Returns `true` if `sha256` has been quarantined after a failed boot or trap.
+    /// Returns `true` if `sha256` has been quarantined after a failed boot or trap, or may have
+    /// been: every patch is bad while `bad_patches.json` is unreadable.
     pub fn is_patch_bad(&self, sha256: &str) -> bool {
         self.load_bad_patches()
-            .is_ok_and(|set| set.contains(&sha256.trim().to_ascii_lowercase()))
+            .map_or(true, |set| set.contains(&sha256.trim().to_ascii_lowercase()))
     }
 
     /// Clears `pending_patch.lock` once the native UI mounter has mounted the first OTA frame
@@ -243,8 +276,14 @@ impl OtaManager {
 
         // 3b. Monotonic anti-downgrade: reject any patch (even validly signed) whose version is
         // <= max(base_version, last_installed_version) to block replay/rollback attacks.
+        if let Err(reason) = self.read_installed_version() {
+            return OtaBootOutcome::NativeFallback {
+                ops: native_fallback(viewport),
+                reason,
+            };
+        }
         let floor = self.downgrade_floor();
-        if compare_versions(&manifest.version, &floor).is_le() {
+        if !is_newer(&manifest.version, &floor) {
             return OtaBootOutcome::NativeFallback {
                 ops: native_fallback(viewport),
                 reason: OtaError::DowngradeRejected {
@@ -266,7 +305,8 @@ impl OtaManager {
         let boot_result: Result<(OtaSession, Vec<MutationOp>), OtaError> =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut session =
-                    OtaSession::instantiate_with_limits(wasm_bytes, measurer, self.limits)?;
+                    OtaSession::instantiate_with_limits(wasm_bytes, measurer, self.limits)?
+                        .with_allowed_plugins(self.allowed_plugins.clone());
                 let ops = session.init(&viewport)?;
                 if !ops.iter().any(|op| {
                     matches!(
@@ -290,14 +330,15 @@ impl OtaManager {
 
         match boot_result {
             Ok((session, initial_ops)) => {
-                if let Err(reason) = self.confirm_first_frame_mounted() {
+                // Advance the monotonic anti-downgrade marker now that this version booted cleanly,
+                // before confirming it: a version that runs unrecorded could be rolled back.
+                let recorded = self.record_installed_version(&manifest.version);
+                if let Err(reason) = recorded.and(self.confirm_first_frame_mounted()) {
                     return OtaBootOutcome::NativeFallback {
                         ops: native_fallback(viewport),
                         reason,
                     };
                 }
-                // Advance the monotonic anti-downgrade marker now that this version booted cleanly.
-                let _ = self.record_installed_version(&manifest.version);
                 OtaBootOutcome::OtaActive {
                     session: Box::new(session),
                     initial_ops,
@@ -318,17 +359,7 @@ impl OtaManager {
     }
 
     fn write_pending_lock(&self, sha256: &str) -> Result<(), OtaError> {
-        let lock_path = self.pending_lock_path();
-        let tmp_path = self.cache_dir.join("pending_patch.lock.tmp");
-        fs::write(&tmp_path, sha256.as_bytes())
-            .map_err(|e| OtaError::Io(format!("failed writing {}: {e}", tmp_path.display())))?;
-        fs::rename(&tmp_path, &lock_path).map_err(|e| {
-            OtaError::Io(format!(
-                "failed atomically renaming {} -> {}: {e}",
-                tmp_path.display(),
-                lock_path.display()
-            ))
-        })
+        write_atomic(&self.pending_lock_path(), sha256.as_bytes())
     }
 
     fn load_bad_patches(&self) -> Result<BTreeSet<String>, OtaError> {
@@ -353,45 +384,103 @@ impl OtaManager {
     }
 }
 
-/// Compares two SemVer-ish version strings (`major.minor.patch[-prerelease]`).
-///
-/// Core `(major, minor, patch)` triples are compared numerically; on a tie a release version
-/// outranks a pre-release (`1.0.0` > `1.0.0-rc1`), and two pre-releases compare by ASCII. Missing
-/// or non-numeric core components default to `0`, so a malformed version never panics and simply
-/// sorts low — the anti-downgrade floor then rejects it.
-fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
+/// A version in SemVer precedence order. Missing core components count as `0`, and build metadata,
+/// which has no precedence, is dropped.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Version {
+    core: Vec<u64>,
+    /// A release outranks every pre-release of the same core.
+    is_release: bool,
+    pre: Vec<Identifier>,
+}
 
-    fn parse(v: &str) -> ([u64; 3], Option<String>) {
-        let v = v.trim();
-        let (core, pre) = match v.split_once('-') {
-            Some((c, p)) => (c, Some(p.to_string())),
-            None => (v, None),
+/// A dot-separated part of a pre-release. Numbers order below names, as the variants do.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Identifier {
+    Number(u64),
+    Name(String),
+}
+
+impl Version {
+    fn parse(version: &str) -> Option<Self> {
+        let version = version.trim();
+        let version = version.split_once('+').map_or(version, |(v, _build)| v);
+        let (core, pre) = match version.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (version, None),
         };
-        let mut parts = [0u64; 3];
-        for (i, seg) in core.split('.').take(3).enumerate() {
-            parts[i] = seg.trim().parse().unwrap_or(0);
-        }
-        (parts, pre)
+        let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let mut core = core
+            .split('.')
+            .map(|part| if is_number(part) { part.parse().ok() } else { None })
+            .collect::<Option<Vec<u64>>>()?;
+        core.resize(core.len().max(3), 0);
+        let pre = pre
+            .into_iter()
+            .flat_map(|pre| pre.split('.'))
+            .map(|id| match id.is_empty() {
+                true => None,
+                false if is_number(id) => id.parse().ok().map(Identifier::Number),
+                false => Some(Identifier::Name(id.to_string())),
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            core,
+            is_release: pre.is_empty(),
+            pre,
+        })
     }
+}
 
-    let (core_a, pre_a) = parse(a);
-    let (core_b, pre_b) = parse(b);
-    match core_a.cmp(&core_b) {
-        Ordering::Equal => match (pre_a, pre_b) {
-            (None, None) => Ordering::Equal,
-            // A release (no pre-release) is greater than any pre-release of the same core.
-            (None, Some(_)) => Ordering::Greater,
-            (Some(_), None) => Ordering::Less,
-            (Some(x), Some(y)) => x.cmp(&y),
-        },
-        other => other,
+/// Whether version `a` outranks `b`. A malformed version outranks nothing and is outranked by
+/// nothing, so the anti-downgrade floor holds whichever side it is on.
+fn is_newer(a: &str, b: &str) -> bool {
+    match (Version::parse(a), Version::parse(b)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
     }
+}
+
+/// Compares two SemVer version strings in precedence order (`major.minor.patch[-pre][+build]`).
+///
+/// Build metadata is ignored and a release outranks every pre-release of the same core. A
+/// malformed version sorts below any well-formed one (and two malformed versions compare equal),
+/// so an `is_le()` publish/install guard refuses it rather than letting it through.
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (Version::parse(a), Version::parse(b)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+/// Reads the plugins set to exactly `true` in the `[ota.allowed_plugins]` table of a `scion.toml`.
+fn parse_allowed_plugins(scion_toml: &str) -> BTreeSet<String> {
+    let mut in_table = false;
+    let mut allowed = BTreeSet::new();
+    for line in scion_toml.lines() {
+        let line = line.split_once('#').map_or(line, |(code, _comment)| code).trim();
+        if line.starts_with('[') {
+            in_table = line == "[ota.allowed_plugins]";
+        } else if in_table
+            && let Some((slug, "true")) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
+        {
+            allowed.insert(slug.trim_matches('"').to_string());
+        }
+    }
+    allowed
 }
 
 fn write_atomic(dest: &Path, data: &[u8]) -> Result<(), OtaError> {
     let tmp = dest.with_extension("tmp");
-    fs::write(&tmp, data)
+    // Synced before the rename, which could otherwise reach the disk ahead of the contents.
+    fs::File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(data)?;
+            file.sync_all()
+        })
         .map_err(|e| OtaError::Io(format!("failed writing {}: {e}", tmp.display())))?;
     fs::rename(&tmp, dest)
         .map_err(|e| OtaError::Io(format!("failed replacing {}: {e}", dest.display())))

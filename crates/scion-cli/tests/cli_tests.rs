@@ -6,7 +6,9 @@ use scion_cli::dev::run_gc;
 use scion_cli::docs::generate_llms_txt;
 use scion_cli::mcp::McpServer;
 use scion_cli::scaffold::scaffold_project;
-use scion_cli::verify::{run_verify_hello_lippie, run_verify_with_builder};
+use scion_cli::verify::{
+    run_hello_lippie_parity, run_verify_hello_lippie, run_verify_with_builder,
+};
 use serde_json::{Value, json};
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
@@ -23,7 +25,7 @@ fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
 fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check() {
     let tmp = unique_temp_dir("new");
     let res = scaffold_project(&tmp, "demo-app").expect("scaffold project");
-    assert_eq!(res.files.len(), 4);
+    assert_eq!(res.files.len(), 5);
     assert!(res.root.join("Cargo.toml").is_file());
     assert!(res.root.join("src/lib.rs").is_file());
     assert!(res.root.join("src/main.rs").is_file());
@@ -52,6 +54,17 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
             "expected starter template to include `{expected}`"
         );
     }
+    // Low-disk profiles, plus `split-debuginfo` where Cargo actually reads it.
+    let manifest = fs::read_to_string(res.root.join("Cargo.toml")).unwrap();
+    for profile in [
+        "[profile.dev]\ndebug = \"line-tables-only\"\nincremental = true\n",
+        "[profile.dev.package.\"*\"]\ndebug = 0\nopt-level = 1\n",
+        "[profile.release]\nopt-level = \"z\"\nlto = \"thin\"\ncodegen-units = 1\nstrip = \"symbols\"\npanic = \"abort\"\n",
+    ] {
+        assert!(manifest.contains(profile), "missing {profile:?} in:\n{manifest}");
+    }
+    let config = fs::read_to_string(res.root.join(".cargo/config.toml")).unwrap();
+    assert!(config.contains("[profile.dev]\nsplit-debuginfo = \"unpacked\"\n"));
 
     // Static check passes cleanly on freshly scaffolded repo.
     let clean = run_check(&res.root, false);
@@ -161,7 +174,14 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
         "verify failed with violations: {:?}, parity failures: {:?}",
         report.violations, report.parity.failures
     );
-    assert_eq!(report.total_scenarios, 21);
+    let parity = report.dual_target_parity.as_ref().expect("source tree is present");
+    assert!(parity.passed, "AOT and wasm diverged: {:?}", parity.failures);
+    assert_eq!(parity.frames_compared, 12);
+    assert!(parity.peak_fuel > 0 && parity.peak_fuel < parity.fuel_budget);
+    assert!(parity.memory_bytes > 0 && parity.memory_bytes < parity.memory_budget_bytes);
+    assert!(report.perf.p99_frame_ms < 2.0, "{:?}", report.perf);
+
+    assert_eq!(report.total_scenarios, 22);
     assert_eq!(report.total_violations, 0);
     assert_eq!(report.parity.flex_passed, 18);
     assert_eq!(report.parity.hit_passed, 12);
@@ -173,6 +193,7 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
         "android-360x800",
         "se-375x667",
         "pro-393x852-ime",
+        "pro-393x852-rtl",
         "promax-430x932",
         "landscape-852x393",
         "foldable-673x841",
@@ -230,6 +251,54 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
         "expected missing_a11y_label on unlabeled text input: {:?}",
         bad.violations
     );
+}
+
+#[test]
+fn dual_target_parity_catches_a_native_build_that_drifted_from_its_patch() {
+    let report = run_hello_lippie_parity(|rt| {
+        let handles = hello_lippie::build_hello_lippie(rt);
+        rt.remove_node(handles.cards[0]);
+    })
+    .expect("source tree is present");
+    assert!(!report.passed);
+    assert!(
+        report.failures.iter().any(|f| f.contains("wasm-only")),
+        "{:?}",
+        report.failures
+    );
+}
+
+#[test]
+fn scion_verify_flags_every_kind_of_unlabeled_control() {
+    let report = run_verify_with_builder("unlabeled", |rt| {
+        let text = rt.create_signal(String::new());
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.vstack(|cx| {
+                    cx.text("Card");
+                })
+                .min_height(60.0)
+                .on_tap(|| {})
+                .tag("card");
+                cx.rich_text_input(text).tag("editor");
+                cx.button("Send")
+                    .a11y_hint("Send")
+                    .min_height(48.0)
+                    .tag("echo");
+                cx.vstack(|_| {})
+                    .min_height(60.0)
+                    .on_tap(|| {})
+                    .a11y_label("Open")
+                    .tag("labeled");
+            });
+        });
+    });
+    let found = |kind: &str| -> std::collections::BTreeSet<&str> {
+        let matching = report.violations.iter().filter(|v| v.kind == kind);
+        matching.filter_map(|v| v.tag.as_deref()).collect()
+    };
+    assert_eq!(found("missing_a11y_label"), ["card", "editor"].into());
+    assert_eq!(found("redundant_a11y_hint"), ["echo"].into());
 }
 
 #[test]
@@ -386,6 +455,14 @@ fn scion_gc_dry_run_reports_cleanly() {
     let report = run_gc(&tmp, 7, true);
     assert!(report.dry_run);
     assert_eq!(report.removed_entries, 0);
+
+    // A versioned target directory untouched for a month must not take a live build inside it.
+    let live = tmp.join("v0.1.0/debug/.fingerprint/app-0123456789abcdef/lib-app");
+    fs::create_dir_all(live.parent().unwrap()).unwrap();
+    fs::write(&live, "").unwrap();
+    let month_ago = SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+    fs::File::open(tmp.join("v0.1.0")).unwrap().set_modified(month_ago).unwrap();
+    assert_eq!(run_gc(&tmp, 7, true).removed_entries, 0);
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -967,4 +1044,45 @@ fn run_check_passes_compliant_ddd_and_ui_fixtures() {
     }
 
     let _ = fs::remove_dir_all(&root);
+}
+
+// ---- fix: scaffold framework source (crates.io/git can never resolve for this framework) ----
+
+#[test]
+fn scion_new_depends_on_the_framework_checkout_it_was_built_from_by_default() {
+    use scion_cli::scaffold::{ScionSource, scaffold_project, scaffold_project_with};
+
+    let tmp = unique_temp_dir("scaffold_source");
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("checkout from CARGO_MANIFEST_DIR");
+    let checkout = fs::canonicalize(checkout).expect("canonical checkout");
+    let expected = format!(
+        "scion-ui = {{ path = \"{}\" }}",
+        checkout.join("crates").join("scion-ui").display()
+    );
+
+    // Default: a path dependency on the checkout this scion was built from — never crates.io/git.
+    let fresh = scaffold_project(&tmp, "fresh-app").expect("scaffold fresh-app");
+    let cargo = fs::read_to_string(fresh.root.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(cargo.contains(&expected), "expected `{expected}` in:\n{cargo}");
+    assert!(!cargo.contains("scion-ui = \"0."), "must not reference crates.io:\n{cargo}");
+    assert!(
+        !cargo.contains("git = "),
+        "must not emit a git dependency (cargo cannot fetch this SHA-256 repository):\n{cargo}"
+    );
+    let config = fs::read_to_string(fresh.root.join(".cargo/config.toml")).expect("read config");
+    assert!(!config.contains("git-fetch-with-cli"), "misleading, does not help cargo:\n{config}");
+
+    // Explicit checkout (what --scion-path / SCION_SRC resolve through).
+    let src = ScionSource::local_checkout(&checkout).expect("valid checkout");
+    let local = scaffold_project_with(&tmp, "local-app", &src).expect("scaffold local-app");
+    assert!(fs::read_to_string(local.root.join("Cargo.toml")).expect("read").contains(&expected));
+
+    // A directory that is not a checkout is rejected with guidance, never emitted.
+    let err = ScionSource::local_checkout(&tmp).expect_err("temp dir is not a checkout");
+    assert!(err.contains("crates/scion-ui"), "{err}");
+
+    let _ = fs::remove_dir_all(&tmp);
 }

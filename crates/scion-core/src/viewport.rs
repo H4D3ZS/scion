@@ -47,6 +47,50 @@ impl Insets {
     }
 }
 
+/// Horizontal reading direction, which mirrors rows, cross-axis alignment, and start/end edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum LayoutDirection {
+    /// Left to right.
+    #[default]
+    Ltr,
+    /// Right to left (Arabic, Hebrew, Persian, Urdu).
+    Rtl,
+}
+
+impl LayoutDirection {
+    /// Returns `true` for [`LayoutDirection::Rtl`].
+    #[inline]
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Self::Rtl)
+    }
+}
+
+/// Reading-direction-relative horizontal edges that override an [`Insets`]' physical left/right.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LogicalInsets {
+    /// The edge where reading starts: left in LTR, right in RTL.
+    pub start: Option<f32>,
+    /// The edge where reading ends: right in LTR, left in RTL.
+    pub end: Option<f32>,
+}
+
+impl LogicalInsets {
+    /// Applies these edges on top of `physical` for `direction`.
+    pub fn resolve(self, physical: Insets, direction: LayoutDirection) -> Insets {
+        let (left, right) = match direction {
+            LayoutDirection::Ltr => (self.start, self.end),
+            LayoutDirection::Rtl => (self.end, self.start),
+        };
+        Insets {
+            left: left.unwrap_or(physical.left),
+            right: right.unwrap_or(physical.right),
+            ..physical
+        }
+    }
+}
+
 /// Device screen orientation derived from logical viewport dimensions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -180,6 +224,9 @@ pub struct Viewport {
     pub safe_insets: Insets,
     /// Current on-screen IME keyboard height in logical points (`0.0` when hidden).
     pub keyboard_height: f32,
+    /// Reading direction of the OS language.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub direction: LayoutDirection,
 }
 
 impl Default for Viewport {
@@ -197,6 +244,7 @@ impl Default for Viewport {
                 right: 0.0,
             },
             keyboard_height: 0.0,
+            direction: LayoutDirection::Ltr,
         }
     }
 }

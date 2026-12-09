@@ -2,7 +2,7 @@
 //! directional pan-axis locking, shared-element hero-transition delta math, and keyboard-docked
 //! inset geometry. All pure, allocation-free, and host-testable.
 
-use crate::node::Frame;
+use crate::node::{Frame, ScrollAxis};
 
 /// Classifies how a node changed this frame, so transform/opacity/color-only updates can skip the
 /// `taffy` layout pass entirely (the GPU compositor fast path).
@@ -38,6 +38,99 @@ pub fn lock_pan_axis(dx: f32, dy: f32, slop: f32) -> PanAxis {
         PanAxis::Horizontal
     } else {
         PanAxis::Vertical
+    }
+}
+
+/// Which of two nested scroll containers a gesture drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollOwner {
+    /// Movement still inside the slop threshold, so neither scrolls yet.
+    Undecided,
+    /// The outer container, such as a vertical feed.
+    Outer,
+    /// The inner container, such as a horizontal carousel inside the feed.
+    Inner,
+}
+
+/// Decides once per gesture which of two nested scroll containers moves, then holds that decision
+/// until the finger lifts, so a diagonal drag never moves both or switches midway.
+///
+/// UIKit's `directionalLockEnabled` and `ScionViewMounter`'s touch interception apply the same rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollAxisLock {
+    outer: ScrollAxis,
+    inner: ScrollAxis,
+    slop: f32,
+    owner: ScrollOwner,
+    axis: PanAxis,
+}
+
+impl ScrollAxisLock {
+    /// Touch slop in points before a gesture commits to an axis.
+    pub const DEFAULT_SLOP: f32 = 8.0;
+
+    /// Creates a lock for an `inner` container nested in an `outer` one.
+    pub fn new(outer: ScrollAxis, inner: ScrollAxis) -> Self {
+        Self {
+            outer,
+            inner,
+            slop: Self::DEFAULT_SLOP,
+            owner: ScrollOwner::Undecided,
+            axis: PanAxis::Undecided,
+        }
+    }
+
+    /// Overrides the touch slop in points.
+    pub fn with_slop(mut self, slop: f32) -> Self {
+        self.slop = slop;
+        self
+    }
+
+    /// Feeds the gesture's total translation since touch-down. The first call past the slop picks
+    /// the owner and later calls in the same gesture return it unchanged.
+    ///
+    /// `inner_can_scroll` says whether the inner container has room to move in the direction of the
+    /// drag. It matters only when both containers scroll along the dragged axis: an inner container
+    /// already at its edge yields to the outer one.
+    pub fn update(&mut self, dx: f32, dy: f32, inner_can_scroll: bool) -> ScrollOwner {
+        if self.owner != ScrollOwner::Undecided {
+            return self.owner;
+        }
+        self.axis = lock_pan_axis(dx, dy, self.slop);
+        if self.axis == PanAxis::Undecided {
+            return ScrollOwner::Undecided;
+        }
+        let inner_moves = scrolls_along(self.inner, self.axis);
+        let outer_moves = scrolls_along(self.outer, self.axis);
+        self.owner = if inner_moves && (inner_can_scroll || !outer_moves) {
+            ScrollOwner::Inner
+        } else {
+            ScrollOwner::Outer
+        };
+        self.owner
+    }
+
+    /// Removes the movement the locked axis forbids. Nothing moves until the lock is decided.
+    pub fn constrain(&self, dx: f32, dy: f32) -> (f32, f32) {
+        match self.axis {
+            PanAxis::Horizontal => (dx, 0.0),
+            PanAxis::Vertical => (0.0, dy),
+            PanAxis::Undecided => (0.0, 0.0),
+        }
+    }
+
+    /// Ends the gesture, so the next one decides afresh.
+    pub fn end(&mut self) {
+        self.owner = ScrollOwner::Undecided;
+        self.axis = PanAxis::Undecided;
+    }
+}
+
+fn scrolls_along(container: ScrollAxis, axis: PanAxis) -> bool {
+    match container {
+        ScrollAxis::Both => axis != PanAxis::Undecided,
+        ScrollAxis::Vertical => axis == PanAxis::Vertical,
+        ScrollAxis::Horizontal => axis == PanAxis::Horizontal,
     }
 }
 

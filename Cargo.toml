@@ -6,6 +6,7 @@ members = [
     "crates/scion-ios",
     "crates/scion-android",
     "crates/scion-platform",
+    "crates/scion-plugin",
     "crates/scion-router",
     "crates/scion-wasm-abi",
     "crates/scion-ota",
@@ -19,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -45,6 +46,7 @@ scion-layout = { path = "crates/scion-layout" }
 scion-ios = { path = "crates/scion-ios" }
 scion-android = { path = "crates/scion-android" }
 scion-platform = { path = "crates/scion-platform" }
+scion-plugin = { path = "crates/scion-plugin" }
 scion-router = { path = "crates/scion-router" }
 scion-wasm-abi = { path = "crates/scion-wasm-abi" }
 scion-ota = { path = "crates/scion-ota" }
@@ -54,11 +56,12 @@ scion-ui = { path = "crates/scion-ui" }
 [profile.dev]
 opt-level = 0
 debug = "line-tables-only"
+incremental = true
 split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 opt-level = 1
-debug = false
+debug = 0
 incremental = false
 
 [profile.release]
@@ -66,3 +69,6 @@ opt-level = "z"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+# `OtaManager`'s `catch_unwind` cannot run under `abort`. A panic while booting a patch instead
+# leaves `pending_patch.lock` armed, so the next launch rejects that patch and falls back to native.
+panic = "abort"

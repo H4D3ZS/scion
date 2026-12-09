@@ -15,6 +15,7 @@
 
 pub mod crypto;
 pub mod manager;
+pub mod parity;
 pub mod runtime;
 
 pub use crypto::{
@@ -22,7 +23,8 @@ pub use crypto::{
     generate_keypair, public_key_from_secret, random_hex_32, sha256_hex, sign_detached, sign_patch,
     verify_detached, verify_patch_manifest,
 };
-pub use manager::{OtaBootOutcome, OtaManager};
+pub use manager::{OtaBootOutcome, OtaManager, compare_versions};
+pub use parity::{DualTargetReport, ParityStep, ViewTree, run_dual_target_parity};
 pub use runtime::OtaSession;
 
 use std::fmt;
@@ -156,8 +158,17 @@ pub fn configure_patch(
     state_dir: std::path::PathBuf,
     public_key: [u8; 32],
 ) -> Result<(), OtaError> {
+    configure_manager(bundle, OtaManager::new(state_dir, public_key))
+}
+
+/// Selects a signed bundle for the next platform startup, as [`configure_patch`] does, with a
+/// manager that sets the app's version, limits or allowed plugins.
+pub fn configure_manager(
+    bundle: std::path::PathBuf,
+    manager: OtaManager,
+) -> Result<(), OtaError> {
     NATIVE_PATCH
-        .set((bundle, OtaManager::new(state_dir, public_key)))
+        .set((bundle, manager))
         .map_err(|_| OtaError::Io("OTA already configured".into()))
 }
 

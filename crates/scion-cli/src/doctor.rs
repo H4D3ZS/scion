@@ -1,13 +1,16 @@
-//! `scion doctor` — Toolchain readiness diagnostics with exact remediation commands.
+//! `scion doctor` — Toolchain readiness diagnostics with exact remediation commands, and App Store
+//! and Google Play submission audits.
 
+use std::path::Path;
 use std::process::Command;
 
 use serde::Serialize;
 
+use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::paths::{
     find_android_sdk, find_bundletool, find_javac, find_tool_in_path, latest_subdir,
-    shared_target_dir,
 };
+use crate::ship::{ShipOptions, ShipPlatform, store_checks};
 
 /// Individual toolchain probe result reported by `scion doctor`.
 #[derive(Clone, Debug, Serialize)]
@@ -35,8 +38,66 @@ pub struct DoctorReport {
     pub checks: Vec<DoctorCheck>,
 }
 
-/// Runs all host, iOS, Android, and release-shipping toolchain probes.
+/// Runs the host, iOS, Android and release toolchain probes, then audits the project in the current
+/// directory against App Store and Google Play rules.
 pub fn run_doctor() -> DoctorReport {
+    run_doctor_in(Path::new("."))
+}
+
+/// Like [`run_doctor`], auditing the project in `project_root`.
+pub fn run_doctor_in(project_root: &Path) -> DoctorReport {
+    let mut checks = run_toolchain_checks();
+    checks.extend(run_store_checks(project_root));
+    let all_ok = checks.iter().all(|c| c.ok || c.optional);
+    DoctorReport {
+        all_ok,
+        shared_target_dir: ScionCargoRunner::detect(BuildKind::Host, project_root)
+            .target_dir()
+            .display()
+            .to_string(),
+        checks,
+    }
+}
+
+/// Audits the project in `project_root` as `scion ship` would submit it to each store.
+fn run_store_checks(project_root: &Path) -> Vec<DoctorCheck> {
+    if !project_root.join("Cargo.toml").is_file() {
+        return Vec::new();
+    }
+    let package = package_name(project_root).unwrap_or_else(|| "hello-lippie".to_string());
+    [ShipPlatform::Ios, ShipPlatform::Android]
+        .into_iter()
+        .flat_map(|platform| {
+            let opts = ShipOptions::new(platform, package.as_str(), project_root.to_path_buf());
+            store_checks(&opts).unwrap_or_else(|e| {
+                vec![DoctorCheck {
+                    name: "store:plugins".to_string(),
+                    ok: false,
+                    optional: false,
+                    detail: e,
+                    fix: None,
+                }]
+            })
+        })
+        .collect()
+}
+
+/// The `[package]` name in `project_root`'s `Cargo.toml`. A workspace root has none.
+pub(crate) fn package_name(project_root: &Path) -> Option<String> {
+    let manifest = std::fs::read_to_string(project_root.join("Cargo.toml")).ok()?;
+    let mut lines = manifest
+        .lines()
+        .skip_while(|line| line.trim() != "[package]")
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with('['));
+    lines.find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "name").then(|| value.trim().trim_matches('"').to_string())
+    })
+}
+
+/// Runs all host, iOS, Android, and release-shipping toolchain probes.
+pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
     let mut checks = Vec::new();
 
     // 1. Rust targets
@@ -265,10 +326,5 @@ pub fn run_doctor() -> DoctorReport {
         },
     });
 
-    let all_ok = checks.iter().filter(|c| !c.optional).all(|c| c.ok);
-    DoctorReport {
-        all_ok,
-        shared_target_dir: shared_target_dir().display().to_string(),
-        checks,
-    }
+    checks
 }

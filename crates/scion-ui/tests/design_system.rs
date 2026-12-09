@@ -45,6 +45,7 @@ fn make_viewport(vp: TestViewport) -> Viewport {
             right: 0.0,
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     }
 }
 
@@ -577,6 +578,7 @@ fn responsive_primitives_adapt_across_compact_medium_and_expanded() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     });
     let _ = engine.compute(&mut rt, &mut measurer);
     let c_exp = engine.frame(content_id).expect("expanded content");

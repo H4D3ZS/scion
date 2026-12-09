@@ -23,6 +23,7 @@ pub fn viewport(width: f32, dark: bool) -> Viewport {
             Insets { top: 47.0, bottom: 34.0, left: 0.0, right: 0.0 }
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     }
 }
 

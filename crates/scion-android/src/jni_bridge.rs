@@ -2,7 +2,8 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{
@@ -10,18 +11,75 @@ use jni::objects::{
 };
 use jni::sys::{JNI_VERSION_1_6, JavaVM, jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
-use scion_core::{EventPayload, Insets, MainThreadWaker, Runtime};
-use scion_layout::LayoutEngine;
+use scion_core::{
+    EventPayload, Insets, LayoutDirection, LifecycleEvent, MainThreadWaker, NativeViewSlot,
+    NavigationDecision, Runtime, Viewport, node_id_from_u64,
+};
+use scion_layout::{GlyphRunCache, LayoutEngine};
 
 use crate::measure::AndroidTextMeasurer;
 use crate::pack::{
-    AndroidFramePacker, EventQueue, PackedBatch, StringInterner, flush_frame_batch,
-    normalize_viewport, pan_event_from_wire, swipe_direction_from_code,
+    AndroidFramePacker, EventQueue, PackedBatch, StringInterner, WebPolicies, flush_frame_batch,
+    navigation_event_from_wire, normalize_viewport,
+    pan_event_from_wire, swipe_direction_from_code,
 };
 
 type AndroidAppBuilder = Box<dyn Fn(&mut Runtime) + Send + Sync>;
 
 static APP_BUILDER: OnceLock<AndroidAppBuilder> = OnceLock::new();
+
+/// Policies of the current activity's web views. Chromium asks about navigations on its own threads,
+/// which cannot see [`APP_STATE`].
+static WEB_POLICIES: Mutex<Option<WebPolicies>> = Mutex::new(None);
+
+type PlatformViewFactory = Box<
+    dyn for<'local> Fn(&mut Env<'local>, &JObject<'local>) -> jni::errors::Result<JObject<'local>>
+        + Send
+        + Sync,
+>;
+
+static PLATFORM_VIEWS: Mutex<Option<HashMap<String, PlatformViewFactory>>> = Mutex::new(None);
+
+/// Registers the `android.view.View` that `cx.platform_view(slot)` mounts. Call it before the app
+/// builds its UI.
+///
+/// `factory` receives the activity, and runs on the UI thread each time the slot is mounted. The
+/// view it returns fills the bounds `taffy` computes, and is released when the node is removed.
+pub fn register_platform_view(
+    slot: impl Into<NativeViewSlot>,
+    factory: impl for<'local> Fn(&mut Env<'local>, &JObject<'local>) -> jni::errors::Result<JObject<'local>>
+    + Send
+    + Sync
+    + 'static,
+) {
+    if let Ok(mut views) = PLATFORM_VIEWS.lock() {
+        views
+            .get_or_insert_default()
+            .insert(slot.into().name().to_string(), Box::new(factory));
+    }
+}
+
+/// Creates the view registered for `slot`, or returns null when there is none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeCreatePlatformView<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    activity: JObject<'caller>,
+    slot: JString<'caller>,
+) -> JObject<'caller> {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JObject<'caller>> {
+        let slot = slot.try_to_string(env)?;
+        let views = PLATFORM_VIEWS.lock().ok();
+        let factory = views
+            .as_ref()
+            .and_then(|views| views.as_ref())
+            .and_then(|views| views.get(&slot));
+        match factory {
+            Some(factory) => factory(env, &activity),
+            None => Ok(JObject::null()),
+        }
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>()
+}
 
 /// Registers the user application's root builder callback to be invoked by `ScionActivity.nativeInit`
 /// and returns `JNI_VERSION_1_6` for use inside `JNI_OnLoad`.
@@ -44,6 +102,7 @@ struct AndroidAppState {
     guest: Option<scion_ota::OtaSession>,
     runtime: Runtime,
     layout: LayoutEngine,
+    glyphs: GlyphRunCache,
     packer: AndroidFramePacker,
     events: EventQueue,
     mounter: Global<JObject<'static>>,
@@ -204,10 +263,13 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
         let _ = state.runtime.drain_inbox();
         let batch = {
             let mut measurer = AndroidTextMeasurer::new(env, &mounter_local);
+            state
+                .glyphs
+                .set_font_scale(state.runtime.viewport().font_scale);
             flush_frame_batch(
                 &mut state.runtime,
                 &mut state.layout,
-                &mut measurer,
+                &mut state.glyphs.wrap(&mut measurer),
                 &mut state.events,
                 &mut state.packer,
             )
@@ -235,6 +297,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
     inset_left: jfloat,
     inset_right: jfloat,
     keyboard_height: jfloat,
+    rtl: jboolean,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         let mounter_global = env.new_global_ref(&mounter)?;
@@ -245,20 +308,23 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
             vm: env.get_java_vm()?,
             activity: env.new_global_ref(&activity)?,
         });
-        let viewport = normalize_viewport(
-            width,
-            height,
-            density,
-            font_scale,
-            dark_mode,
-            Insets {
-                top: inset_top,
-                bottom: inset_bottom,
-                left: inset_left,
-                right: inset_right,
-            },
-            keyboard_height,
-        );
+        let viewport = Viewport {
+            direction: layout_direction(rtl),
+            ..normalize_viewport(
+                width,
+                height,
+                density,
+                font_scale,
+                dark_mode,
+                Insets {
+                    top: inset_top,
+                    bottom: inset_bottom,
+                    left: inset_left,
+                    right: inset_right,
+                },
+                keyboard_height,
+            )
+        };
 
         let mut runtime = Runtime::with_viewport(viewport);
         // Register the UI-thread waker and a thread-based background spawner so `Effect::task`
@@ -268,6 +334,9 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
             std::thread::spawn(move || task());
         }));
         let packer = AndroidFramePacker::new();
+        if let Ok(mut policies) = WEB_POLICIES.lock() {
+            *policies = Some(packer.web_policies());
+        }
         #[cfg(feature = "ota")]
         let mut packer = packer;
         #[cfg(feature = "ota")]
@@ -292,6 +361,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
                 guest,
                 runtime,
                 layout: LayoutEngine::new(),
+                glyphs: GlyphRunCache::default(),
                 packer,
                 events: EventQueue::new(),
                 mounter: mounter_global,
@@ -322,22 +392,26 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnViewportChang
     inset_left: jfloat,
     inset_right: jfloat,
     keyboard_height: jfloat,
+    rtl: jboolean,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
-        let next = normalize_viewport(
-            width,
-            height,
-            density,
-            font_scale,
-            dark_mode,
-            Insets {
-                top: inset_top,
-                bottom: inset_bottom,
-                left: inset_left,
-                right: inset_right,
-            },
-            keyboard_height,
-        );
+        let next = Viewport {
+            direction: layout_direction(rtl),
+            ..normalize_viewport(
+                width,
+                height,
+                density,
+                font_scale,
+                dark_mode,
+                Insets {
+                    top: inset_top,
+                    bottom: inset_bottom,
+                    left: inset_left,
+                    right: inset_right,
+                },
+                keyboard_height,
+            )
+        };
 
         let changed = APP_STATE.with(|cell| {
             let mut guard = cell.borrow_mut();
@@ -462,6 +536,110 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchPan<'ca
                 state.events.push(
                     handler_id as u64,
                     EventPayload::Pan(pan_event_from_wire(phase, dx, dy, vx, vy)),
+                );
+            }
+        });
+        flush_active_state(env)
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+fn layout_direction(rtl: jboolean) -> LayoutDirection {
+    if rtl {
+        LayoutDirection::Rtl
+    } else {
+        LayoutDirection::Ltr
+    }
+}
+
+/// Delivers `event` to a running OTA guest, or returns `None` when there is not one.
+#[cfg(feature = "ota")]
+fn guest_lifecycle(event: LifecycleEvent) -> Option<Vec<scion_core::MutationOp>> {
+    APP_STATE.with(|cell| {
+        let mut state = cell.borrow_mut();
+        let guest = state.as_mut()?.guest.as_mut()?;
+        Some(guest.on_lifecycle(event).unwrap_or_default())
+    })
+}
+
+/// Delivers an activity lifecycle change ([`LifecycleEvent::code`]) to Rust and flushes the
+/// resulting diff.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnLifecycle<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    code: jint,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let event = u32::try_from(code).ok().and_then(LifecycleEvent::from_code);
+        let Some(event) = event else {
+            return Ok(());
+        };
+        #[cfg(feature = "ota")]
+        if let Some(ops) = guest_lifecycle(event) {
+            return APP_STATE.with(|cell| match cell.borrow_mut().as_mut() {
+                Some(state) => {
+                    let mounter = env.new_local_ref(state.mounter.as_obj())?;
+                    mount_guest_frame(env, &mounter, &mut state.packer, &ops)
+                }
+                None => Ok(()),
+            });
+        }
+        let delivered = APP_STATE.with(|cell| {
+            cell.borrow_mut().as_mut().is_some_and(|state| {
+                if event == LifecycleEvent::LowMemory {
+                    state.glyphs.clear();
+                }
+                state.runtime.dispatch_lifecycle(event)
+            })
+        });
+        if delivered {
+            flush_active_state(env)?;
+        }
+        Ok(())
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Applies web view `node_id`'s policy to a navigation: `1` to load it, `2` to hand it to the app,
+/// and `0`, which is also the result of any error, to block it. Safe to call from any thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDecideNavigation<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    node_id: jlong,
+    url: JString<'caller>,
+) -> jint {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<jint> {
+        let url = url.try_to_string(env)?;
+        let policies = WEB_POLICIES.lock().ok().and_then(|policies| policies.clone());
+        let decision =
+            policies.map(|policies| policies.decide(node_id_from_u64(node_id as u64), &url));
+        Ok(match decision {
+            Some(NavigationDecision::Allow) => 1,
+            Some(NavigationDecision::Callback) => 2,
+            Some(NavigationDecision::Block(_)) | None => 0,
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Dispatches a web view navigation (`phase` per `pack::navigation_event_from_wire`) into Rust.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchNavigation<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    handler_id: jlong,
+    phase: jint,
+    url: JString<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let url = url.try_to_string(env)?;
+        APP_STATE.with(|cell| {
+            if let Some(state) = cell.borrow_mut().as_mut() {
+                state.events.push(
+                    handler_id as u64,
+                    EventPayload::Navigation(navigation_event_from_wire(phase, url)),
                 );
             }
         });

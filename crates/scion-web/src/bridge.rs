@@ -45,6 +45,7 @@ impl WebDevicePreset {
                     right: 0.0,
                 },
                 keyboard_height: 0.0,
+                ..Viewport::default()
             },
             Self::Phone393x852 => Viewport {
                 width: 393.0,
@@ -59,6 +60,7 @@ impl WebDevicePreset {
                     right: 0.0,
                 },
                 keyboard_height: 0.0,
+                ..Viewport::default()
             },
             Self::Tablet834x1194 => Viewport {
                 width: 834.0,
@@ -73,6 +75,7 @@ impl WebDevicePreset {
                     right: 0.0,
                 },
                 keyboard_height: 0.0,
+                ..Viewport::default()
             },
         }
     }
