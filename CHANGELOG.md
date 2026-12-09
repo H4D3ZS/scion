@@ -57,6 +57,16 @@ surface that user apps (e.g. `scion-commerce`) build against as path/pinned depe
 ### Tooling (`scion-cli`)
 - `scion new | doctor | check | docs | device | dev | mcp | verify | identity | ship | sdk | skills |
   plugin | cache | clean | go | gc`.
+- **Fixed:** `scion new` emitted `scion-ui = "0.1"`, a crates.io requirement that can never resolve
+  (Scion is not published to crates.io), so every fresh app failed `cargo check`. The scaffold now
+  writes a **path dependency** on a local framework checkout, resolved in order from `--scion-path
+  <dir>`, the `SCION_SRC` environment variable, then the checkout this `scion` binary was built from;
+  a directory without `crates/scion-ui/Cargo.toml` is rejected with guidance, never emitted.
+  Generated plugin crates mirror the same source.
+- **Known limit:** the repository uses git's SHA-256 object format, and cargo (1.100, libgit2) cannot
+  fetch SHA-256 repositories as git dependencies even with `net.git-fetch-with-cli` (it creates a
+  SHA-1 clone database that cannot receive the objects). Scion therefore cannot yet be consumed via
+  `git = "…"`; use a local checkout until the crates are published to crates.io.
 - `scion check` guardrails `SCION001–SCION012` incl. anti-slop/DDD lints: `SCION009` no raw hex in
   UI, `SCION010` no float money / domain floats, `SCION011` 4-state `Query<T>` + pooled `LazyList`,
   `SCION012` pure `domain-*` crates.
