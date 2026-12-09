@@ -1,23 +1,75 @@
 //! Sandboxed `wasmi` pure-interpreter host session executing `wasm32-unknown-unknown` Scion
 //! guest modules with zero JIT and strictly quarantined host imports.
 
+use std::collections::BTreeSet;
+
 use scion_core::{EventPayload, HandlerId, LifecycleEvent, MutationOp, Viewport};
 use scion_layout::TextMeasurer;
 use scion_wasm_abi::{
-    ABI_VERSION, EXPORT_ABI_VERSION, EXPORT_ADVANCE_CLOCK, EXPORT_ALLOC, EXPORT_DISPATCH_EVENT,
+    ABI_VERSION, CHANNEL_AI, EXPORT_ABI_VERSION, EXPORT_ADVANCE_CLOCK, EXPORT_ALLOC, EXPORT_DISPATCH_EVENT,
     EXPORT_FREE, EXPORT_INIT, EXPORT_ON_LIFECYCLE, EXPORT_ON_VIEWPORT, GuestEvent, HOST_MODULE, HostEffectRequest,
-    IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, decode_host_effect, decode_mutation_ops,
+    IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, decode_host_effect, decode_mutation_ops_capped,
     encode_guest_event, encode_viewport, pack_size_f32, unpack_ptr_len,
 };
-use wasmi::{Caller, Engine, Linker, Memory, Module, Store, TypedFunc};
+use wasmi::{Caller, Engine, Linker, Memory, Module, Store, TrapCode, TypedFunc};
 
 use crate::{OtaError, OtaLimits};
+
+/// Largest text or effect a guest may pass to a host import.
+const MAX_HOST_BYTES: u32 = 1 << 20;
+
+/// Longest message a guest may log, and how many it may keep.
+const MAX_LOG_BYTES: u32 = 4096;
+const MAX_GUEST_LOGS: usize = 256;
+
+/// Fuel for calling a host import, on top of one unit per byte passed to it.
+const HOST_CALL_FUEL: u64 = 100;
+
+const LOG_ERROR: u32 = 3;
 
 struct HostState {
     limits: wasmi::StoreLimits,
     measurer: Box<dyn TextMeasurer>,
     effects: Vec<HostEffectRequest>,
+    effect_bytes: usize,
+    max_effect_bytes: usize,
+    allowed_plugins: BTreeSet<String>,
     logs: Vec<(u32, String)>,
+}
+
+impl HostState {
+    /// Whether the guest may send `req`. A channel names a plugin, and is compared byte for byte:
+    /// folding case or normalizing it would let a lookalike through.
+    fn permits(&self, req: &HostEffectRequest) -> bool {
+        let is_method = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+        (req.channel == CHANNEL_AI || self.allowed_plugins.contains(&req.channel))
+            && !req.action.is_empty()
+            && req.action.bytes().all(is_method)
+    }
+
+    fn log_refusal(&mut self, req: &HostEffectRequest) {
+        // Guests stop at `MAX_GUEST_LOGS`, so one cannot hide its refusals by filling the log.
+        if self.logs.len() < 2 * MAX_GUEST_LOGS {
+            let short = |s: &str| s.chars().take(64).collect::<String>();
+            let (channel, action) = (short(&req.channel), short(&req.action));
+            self.logs.push((
+                LOG_ERROR,
+                format!("refused {action:?} on {channel:?}: not in [ota.allowed_plugins]"),
+            ));
+        }
+    }
+}
+
+/// Charges the guest for work a host import does on its behalf, which `wasmi` cannot meter.
+fn charge_fuel(caller: &mut Caller<'_, HostState>, bytes: u32) -> Result<(), wasmi::Error> {
+    let cost = HOST_CALL_FUEL + u64::from(bytes);
+    match caller.get_fuel()?.checked_sub(cost) {
+        Some(left) => caller.set_fuel(left),
+        None => {
+            caller.set_fuel(0)?;
+            Err(TrapCode::OutOfFuel.into())
+        }
+    }
 }
 
 /// Live interpreted `wasmi` session running a verified Scion `.wasm` OTA patch.
@@ -71,17 +123,18 @@ impl OtaSession {
                  font_size: f32,
                  weight: u32,
                  max_width: f32|
-                 -> u64 {
+                 -> Result<u64, wasmi::Error> {
+                    charge_fuel(&mut caller, text_len.min(MAX_HOST_BYTES))?;
                     let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
                     else {
-                        return pack_size_f32(0.0, 0.0);
+                        return Ok(pack_size_f32(0.0, 0.0));
                     };
-                    if text_len > 1 << 20 {
-                        return pack_size_f32(0.0, 0.0);
+                    if text_len > MAX_HOST_BYTES {
+                        return Ok(pack_size_f32(0.0, 0.0));
                     }
                     let mut buf = vec![0u8; text_len as usize];
                     if mem.read(&caller, text_ptr as usize, &mut buf).is_err() {
-                        return pack_size_f32(0.0, 0.0);
+                        return Ok(pack_size_f32(0.0, 0.0));
                     }
                     let text = String::from_utf8_lossy(&buf);
                     let max_w = if max_width < 0.0 {
@@ -95,35 +148,49 @@ impl OtaSession {
                         weight.min(u16::MAX as u32) as u16,
                         max_w,
                     );
-                    pack_size_f32(w, h)
+                    Ok(pack_size_f32(w, h))
                 },
             )
             .map_err(|e| OtaError::WasmTrap(format!("failed binding host_measure_text: {e}")))?;
 
-        // 2. `host_emit_effect(ptr, len) -> i32`
+        // 2. `host_emit_effect(ptr, len) -> i32`: 0 when queued, -4 when not in the allowlist
         linker
             .func_wrap(
                 HOST_MODULE,
                 IMPORT_EMIT_EFFECT,
-                |mut caller: Caller<'_, HostState>, ptr: u32, len: u32| -> i32 {
+                |mut caller: Caller<'_, HostState>,
+                 ptr: u32,
+                 len: u32|
+                 -> Result<i32, wasmi::Error> {
+                    charge_fuel(&mut caller, len.min(MAX_HOST_BYTES))?;
                     let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory())
                     else {
-                        return -1;
+                        return Ok(-1);
                     };
-                    if len > 1 << 20 || caller.data().effects.len() >= 256 {
-                        return -2;
+                    let state = caller.data();
+                    if len > MAX_HOST_BYTES
+                        || state.effects.len() >= 256
+                        || state.effect_bytes + len as usize > state.max_effect_bytes
+                    {
+                        return Ok(-2);
                     }
                     let mut buf = vec![0u8; len as usize];
                     if mem.read(&caller, ptr as usize, &mut buf).is_err() {
-                        return -2;
+                        return Ok(-2);
                     }
-                    match decode_host_effect(&buf) {
-                        Ok(req) => {
-                            caller.data_mut().effects.push(req);
+                    let state = caller.data_mut();
+                    Ok(match decode_host_effect(&buf) {
+                        Ok(req) if state.permits(&req) => {
+                            state.effect_bytes += buf.len();
+                            state.effects.push(req);
                             0
                         }
+                        Ok(req) => {
+                            state.log_refusal(&req);
+                            -4
+                        }
                         Err(_) => -3,
-                    }
+                    })
                 },
             )
             .map_err(|e| OtaError::WasmTrap(format!("failed binding host_emit_effect: {e}")))?;
@@ -133,10 +200,15 @@ impl OtaSession {
             .func_wrap(
                 HOST_MODULE,
                 IMPORT_LOG,
-                |mut caller: Caller<'_, HostState>, level: u32, msg_ptr: u32, msg_len: u32| {
+                |mut caller: Caller<'_, HostState>,
+                 level: u32,
+                 msg_ptr: u32,
+                 msg_len: u32|
+                 -> Result<(), wasmi::Error> {
+                    charge_fuel(&mut caller, msg_len.min(MAX_LOG_BYTES))?;
                     if let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) {
-                        if msg_len > 4096 || caller.data().logs.len() >= 256 {
-                            return;
+                        if msg_len > MAX_LOG_BYTES || caller.data().logs.len() >= MAX_GUEST_LOGS {
+                            return Ok(());
                         }
                         let mut buf = vec![0u8; msg_len as usize];
                         if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok() {
@@ -144,6 +216,7 @@ impl OtaSession {
                             caller.data_mut().logs.push((level, msg));
                         }
                     }
+                    Ok(())
                 },
             )
             .map_err(|e| OtaError::WasmTrap(format!("failed binding host_log: {e}")))?;
@@ -154,10 +227,14 @@ impl OtaSession {
                 limits: wasmi::StoreLimitsBuilder::new()
                     .memories(1)
                     .memory_size(limits.memory_bytes())
+                    .tables(1)
                     .table_elements(65536)
                     .build(),
                 measurer,
                 effects: Vec::new(),
+                effect_bytes: 0,
+                max_effect_bytes: limits.memory_bytes(),
+                allowed_plugins: BTreeSet::new(),
                 logs: Vec::new(),
             },
         );
@@ -220,6 +297,13 @@ impl OtaSession {
         })
     }
 
+    /// Lets the guest send effects to the plugins in `slugs`. Without this it may only use the
+    /// built-in `ai` channel.
+    pub fn with_allowed_plugins(mut self, slugs: BTreeSet<String>) -> Self {
+        self.store.data_mut().allowed_plugins = slugs;
+        self
+    }
+
     /// Calls `scion_init` with `viewport` and returns the initial `Vec<MutationOp>` frame batch.
     pub fn init(&mut self, viewport: &Viewport) -> Result<Vec<MutationOp>, OtaError> {
         let bytes = encode_viewport(viewport);
@@ -272,7 +356,9 @@ impl OtaSession {
 
     /// Drains all sandboxed [`HostEffectRequest`]s emitted by the guest since the last call.
     pub fn take_effects(&mut self) -> Vec<HostEffectRequest> {
-        std::mem::take(&mut self.store.data_mut().effects)
+        let state = self.store.data_mut();
+        state.effect_bytes = 0;
+        std::mem::take(&mut state.effects)
     }
 
     /// Returns all `(level, message)` logs emitted by the guest via `host_log`.
@@ -333,15 +419,8 @@ impl OtaSession {
             .read(&self.store, out_ptr as usize, &mut out_bytes)
             .map_err(|e| OtaError::WasmTrap(format!("linear memory read failed: {e}")))?;
         let _ = self.free_fn.call(&mut self.store, (out_ptr, out_len));
-        let ops = decode_mutation_ops(&out_bytes).map_err(|e| OtaError::CodecError(e.to_string()))?;
-        if ops.len() > self.limits.max_ops_per_frame {
-            return Err(OtaError::CodecError(format!(
-                "guest emitted {} mutation ops, exceeding per-frame cap {}",
-                ops.len(),
-                self.limits.max_ops_per_frame
-            )));
-        }
-        Ok(ops)
+        decode_mutation_ops_capped(&out_bytes, self.limits.max_ops_per_frame)
+            .map_err(|e| OtaError::CodecError(e.to_string()))
     }
 }
 
