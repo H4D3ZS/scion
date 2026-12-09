@@ -13,6 +13,7 @@ use scion_layout::GridColumns;
 use super::{Tone, grouped, hairline, ink_on, status_pill};
 use crate::components::{button, ButtonVariant};
 use crate::controls::{CalendarDate, day_chip};
+use crate::hero::{self, Heroic};
 use crate::icon::Icon;
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
@@ -74,6 +75,37 @@ pub fn listing_card<'a>(
     on_open: impl Fn() + Clone + 'static,
     on_add: impl Fn() + 'static,
 ) -> NodeBuilder<'a> {
+    listing_card_impl(cx, listing, favorite, colorway, theme, on_open, on_add, None)
+}
+
+/// A [`listing_card`] whose stage opens `detail` page `index` with a hero morph (the stage flies
+/// into the detail sheet's stage, and back on close).
+#[allow(clippy::too_many_arguments)]
+pub fn listing_card_with_detail<'a>(
+    cx: &'a mut UiContext<'_>,
+    listing: &Listing,
+    favorite: Signal<bool>,
+    colorway: Signal<usize>,
+    detail: ProductDetail,
+    index: usize,
+    theme: Theme,
+    on_add: impl Fn() + 'static,
+) -> NodeBuilder<'a> {
+    let key = ProductDetail::card_key(index);
+    listing_card_impl(cx, listing, favorite, colorway, theme, move || detail.show(index), on_add, Some(key))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn listing_card_impl<'a>(
+    cx: &'a mut UiContext<'_>,
+    listing: &Listing,
+    favorite: Signal<bool>,
+    colorway: Signal<usize>,
+    theme: Theme,
+    on_open: impl Fn() + Clone + 'static,
+    on_add: impl Fn() + 'static,
+    hero_key: Option<String>,
+) -> NodeBuilder<'a> {
     let listing = listing.clone();
     let tints: Vec<u32> = listing.colorways.iter().map(|(_, c)| *c).collect();
     let lead = tints.first().copied().unwrap_or(theme.ink);
@@ -83,7 +115,7 @@ pub fn listing_card<'a>(
         let stage_tints = tints.clone();
         let symbol = listing.symbol.clone();
         let stage_label = format!("{}, view details", listing.title);
-        cx.zstack(move |cx| {
+        let stage = cx.zstack(move |cx| {
             cx.vstack(move |cx| {
                 Icon::system(symbol, 72.0, lead)
                     .mount(cx)
@@ -128,6 +160,9 @@ pub fn listing_card<'a>(
         .corner_radius(theme.radius_card)
         .width(Dimension::Percent(100.0))
         .aspect_ratio(1.0);
+        if let Some(key) = hero_key {
+            stage.hero(key);
+        }
 
         if listing.colorways.len() > 1 {
             let colorways = listing.colorways.clone();
@@ -903,4 +938,146 @@ mod tests {
         };
         assert_eq!(s.total(), 1_284);
     }
+}
+
+/// Live state of a [`product_detail`] sheet over a known listing set: whether it is open and
+/// which listing it shows. `Copy`, so tap handlers capture it freely.
+#[derive(Clone, Copy, Debug)]
+pub struct ProductDetail {
+    open: Signal<bool>,
+    index: Signal<usize>,
+    count: usize,
+}
+
+impl ProductDetail {
+    /// Creates closed detail state for `count` listings.
+    pub fn new(cx: &mut UiContext<'_>, count: usize) -> Self {
+        Self::from_signals(cx.create_signal(false), cx.create_signal(0), count)
+    }
+
+    /// Builds the state from caller-owned `open` / `index` signals (e.g. created on a `Runtime`
+    /// before the tree is built, so tests and deep links can drive it).
+    #[must_use]
+    pub const fn from_signals(open: Signal<bool>, index: Signal<usize>, count: usize) -> Self {
+        Self { open, index, count }
+    }
+
+    /// Hero key of listing card `index`'s stage.
+    #[must_use]
+    pub fn card_key(index: usize) -> String {
+        format!("scion:listing:{index}")
+    }
+
+    /// Hero key of detail page `index`'s stage.
+    #[must_use]
+    pub fn stage_key(index: usize) -> String {
+        format!("scion:detail:{index}")
+    }
+
+    /// Opens listing `index`, flying its card stage into the sheet.
+    pub fn show(self, index: usize) {
+        let index = index.min(self.count.saturating_sub(1));
+        self.index.set(index);
+        self.open.set(true);
+        hero::morph(&Self::card_key(index), &Self::stage_key(index));
+    }
+
+    /// Closes the sheet, flying the stage back into its card.
+    pub fn close(self) {
+        let index = self.index.get();
+        self.open.set(false);
+        hero::morph(&Self::stage_key(index), &Self::card_key(index));
+    }
+
+    /// Whether the sheet is showing.
+    #[must_use]
+    pub fn is_open(self) -> bool {
+        self.open.get()
+    }
+
+    /// Index of the listing shown.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self.index.get()
+    }
+}
+
+/// A bottom product-detail sheet over `listings` (mount it at the root, next to other overlays):
+/// hero stage, brand and title, price row, description and an Add to Bag action. Opened from a
+/// [`listing_card_with_detail`] stage with a shared-element morph; the close button and a tap
+/// on the backdrop (never on the sheet itself) morph it back.
+pub fn product_detail<'a>(
+    cx: &'a mut UiContext<'_>,
+    detail: ProductDetail,
+    listings: &[Listing],
+    theme: Theme,
+    on_add: impl Fn(usize) + Clone + 'static,
+) -> NodeBuilder<'a> {
+    let listings = listings.to_vec();
+    cx.overlay(detail.open, false, move |cx| {
+        // Overlays are grid stacks; a full-size column docks the sheet to the bottom center.
+        cx.vstack(move |cx| {
+            cx.vstack(move |cx| {
+                for (i, listing) in listings.into_iter().enumerate() {
+                    let on_add = on_add.clone();
+                    let lead = listing.colorways.first().map_or(theme.ink, |(_, c)| *c);
+                    cx.vstack(move |cx| {
+                        cx.hstack(move |cx| {
+                            cx.text(listing.brand.clone())
+                                .text_style(TextStyle::caption(theme).weight(800))
+                                .flex_grow(1.0);
+                            super::icon_button(cx, "xmark", "Close details", theme.ink, theme)
+                                .on_tap(move || detail.close());
+                        })
+                        .align_items(Align::Center)
+                        .width(Dimension::Percent(100.0));
+                        let symbol = listing.symbol.clone();
+                        cx.vstack(move |cx| {
+                            Icon::system(symbol, 120.0, lead).mount(cx);
+                        })
+                        .hero(ProductDetail::stage_key(i))
+                        .a11y_label(format!("{} product image", listing.title))
+                        .a11y_role(A11yRole::Image)
+                        .justify_content(Justify::Center)
+                        .align_items(Align::Center)
+                        .background(theme.stage)
+                        .corner_radius(theme.radius_card)
+                        .width(Dimension::Percent(100.0))
+                        .aspect_ratio(4.0 / 3.0);
+                        cx.text(listing.title.clone())
+                            .a11y_role(A11yRole::Header)
+                            .text_style(TextStyle::headline(theme));
+                        cx.hstack(move |cx| {
+                            cx.text(listing.price.clone()).text_style(TextStyle::title(theme).tabular());
+                            if let Some(was) = listing.compare_at.clone() {
+                                cx.text(format!("Was {was}")).text_style(TextStyle::caption(theme).tabular());
+                            }
+                        })
+                        .align_items(Align::End)
+                        .gap(theme.s);
+                        button(cx, "Add to Bag", ButtonVariant::Primary, theme)
+                            .haptic(HapticStyle::Success)
+                            .on_tap(move || on_add(i));
+                    })
+                    .gap(theme.m)
+                    .width(Dimension::Percent(100.0))
+                    .reactive(move |patch| patch.set_hidden(detail.index.get() != i));
+                }
+            })
+            .padding(Insets { top: theme.m, bottom: theme.xl, left: theme.l, right: theme.l })
+            .background(theme.surface_elevated)
+            .corner_radius(theme.radius_card * 1.5)
+            .width(Dimension::Percent(100.0))
+            .max_width(Dimension::Px(640.0));
+        })
+        .justify_content(Justify::End)
+        .align_items(Align::Center)
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Percent(100.0));
+    })
+    .a11y_label("Close details")
+    .background(theme.scrim)
+    .width(Dimension::Percent(100.0))
+    .min_width(Dimension::Px(0.0))
+    .on_tap(move || detail.close())
 }

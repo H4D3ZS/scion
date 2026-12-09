@@ -503,6 +503,7 @@ impl IosMounter {
                     }),
                 }
             }
+            MotionKind::Hero { from, spring } => self.hero(id, from, spring),
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 let (Some(row), Some(content_view)) =
                     (self.views.get(&id).cloned(), self.views.get(&content).cloned())

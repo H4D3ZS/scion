@@ -15,6 +15,7 @@ use scion_core::{
 
 use super::{compact_count, grouped, hairline, icon_button, ink_on};
 use crate::components::{ButtonVariant, avatar, button};
+use crate::hero::{self, Heroic};
 use crate::icon::Icon;
 use crate::motion::{self, Kinetic, MotionKind, animated_counter, like_burst};
 use crate::theme::Theme;
@@ -194,8 +195,19 @@ pub(crate) enum TileFit {
     Fill,
 }
 
-pub(crate) fn media_tile(cx: &mut UiContext<'_>, tile: MediaTile, fit: TileFit, overflow: usize, theme: Theme) {
+pub(crate) fn media_tile(
+    cx: &mut UiContext<'_>,
+    tile: MediaTile,
+    fit: TileFit,
+    overflow: usize,
+    open: Option<(Lightbox, usize)>,
+    theme: Theme,
+) {
     let ink = ink_on(tile.tint);
+    let label = match open {
+        Some(_) => format!("{}, open photo", tile.description),
+        None => tile.description.clone(),
+    };
     let node = cx
         .zstack(move |cx| {
             cx.vstack(move |cx| {
@@ -219,12 +231,18 @@ pub(crate) fn media_tile(cx: &mut UiContext<'_>, tile: MediaTile, fit: TileFit, 
                 .background(0x0000_0080);
             }
         })
-        .a11y_label(tile.description)
-        .a11y_role(A11yRole::Image)
+        .a11y_label(label)
+        .a11y_role(if open.is_some() { A11yRole::Button } else { A11yRole::Image })
         .background(tile.tint)
         .corner_radius(theme.radius_card.min(10.0))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
+    let node = match open {
+        Some((lightbox, index)) => node
+            .hero(Lightbox::tile_key(index))
+            .on_tap(move || lightbox.show(index)),
+        None => node,
+    };
     match fit {
         TileFit::Aspect(a) => {
             node.aspect_ratio(a);
@@ -242,8 +260,30 @@ pub fn media_collage<'a>(
     tiles: &[MediaTile],
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    collage(cx, tiles, None, theme)
+}
+
+/// A [`media_collage`] whose tiles open `lightbox` with a hero morph. `first_index` is the index
+/// of `tiles[0]` within the media set the lightbox was mounted with.
+pub fn media_collage_with_lightbox<'a>(
+    cx: &'a mut UiContext<'_>,
+    tiles: &[MediaTile],
+    lightbox: Lightbox,
+    first_index: usize,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    collage(cx, tiles, Some((lightbox, first_index)), theme)
+}
+
+fn collage<'a>(
+    cx: &'a mut UiContext<'_>,
+    tiles: &[MediaTile],
+    open: Option<(Lightbox, usize)>,
+    theme: Theme,
+) -> NodeBuilder<'a> {
     let tiles = tiles.to_vec();
     let gap = 2.0;
+    let at = move |i: usize| open.map(|(lb, first)| (lb, first + i));
     cx.vstack(move |cx| {
         let n = tiles.len();
         let mut it = tiles.into_iter();
@@ -251,31 +291,34 @@ pub fn media_collage<'a>(
             0 => {}
             1 => {
                 if let Some(t) = it.next() {
-                    media_tile(cx, t, TileFit::Aspect(4.0 / 3.0), 0, theme);
+                    media_tile(cx, t, TileFit::Aspect(4.0 / 3.0), 0, at(0), theme);
                 }
             }
             2 => {
+                // The row carries the aspect (two squares): an aspect on a flex-grown tile does not
+                // drive its height, which collapsed tiles to their icon height.
                 cx.hstack(move |cx| {
-                    for t in it {
-                        media_tile(cx, t, TileFit::Aspect(1.0), 0, theme);
+                    for (i, t) in it.enumerate() {
+                        media_tile(cx, t, TileFit::Fill, 0, at(i), theme);
                     }
                 })
                 .gap(gap)
-                .width(Dimension::Percent(100.0));
+                .width(Dimension::Percent(100.0))
+                .aspect_ratio(2.0);
             }
             3 => {
                 let first = it.next();
                 let rest: Vec<MediaTile> = it.collect();
                 cx.hstack(move |cx| {
                     if let Some(t) = first {
-                        cx.vstack(move |cx| media_tile(cx, t, TileFit::Fill, 0, theme))
+                        cx.vstack(move |cx| media_tile(cx, t, TileFit::Fill, 0, at(0), theme))
                             .flex_grow(1.6)
                             .min_width(Dimension::Px(0.0))
                             .height(Dimension::Percent(100.0));
                     }
                     cx.vstack(move |cx| {
-                        for t in rest {
-                            media_tile(cx, t, TileFit::Fill, 0, theme);
+                        for (i, t) in rest.into_iter().enumerate() {
+                            media_tile(cx, t, TileFit::Fill, 0, at(i + 1), theme);
                         }
                     })
                     .gap(gap)
@@ -288,37 +331,168 @@ pub fn media_collage<'a>(
                 .aspect_ratio(4.0 / 3.0);
             }
             _ => {
-                let mut first = Vec::new();
-                let mut second = Vec::new();
-                for (i, t) in it.enumerate().take(4) {
-                    if i < 2 {
-                        first.push(t);
-                    } else {
-                        second.push(t);
-                    }
-                }
+                let shown: Vec<MediaTile> = it.take(4).collect();
                 let extra = n - 4;
-                cx.hstack(move |cx| {
-                    for t in first {
-                        media_tile(cx, t, TileFit::Aspect(1.0), 0, theme);
-                    }
-                })
-                .gap(gap)
-                .width(Dimension::Percent(100.0));
-                cx.hstack(move |cx| {
-                    let last = second.len().saturating_sub(1);
-                    for (i, t) in second.into_iter().enumerate() {
-                        media_tile(cx, t, TileFit::Aspect(1.0), if i == last { extra } else { 0 }, theme);
-                    }
-                })
-                .gap(gap)
-                .width(Dimension::Percent(100.0));
+                for row in 0..2 {
+                    let pair: Vec<(usize, MediaTile)> =
+                        shown.iter().cloned().enumerate().skip(row * 2).take(2).collect();
+                    cx.hstack(move |cx| {
+                        for (i, t) in pair {
+                            let overflow = if i == 3 { extra } else { 0 };
+                            media_tile(cx, t, TileFit::Fill, overflow, at(i), theme);
+                        }
+                    })
+                    .gap(gap)
+                    .width(Dimension::Percent(100.0))
+                    .aspect_ratio(2.0);
+                }
             }
         }
     })
     .tag("media-collage")
     .gap(gap)
     .width(Dimension::Percent(100.0))
+}
+
+/// Live state of a [`media_lightbox`]: whether it is open and which photo it shows. `Copy`, so
+/// tap handlers capture it freely.
+#[derive(Clone, Copy, Debug)]
+pub struct Lightbox {
+    open: Signal<bool>,
+    index: Signal<usize>,
+    count: usize,
+}
+
+impl Lightbox {
+    /// Creates closed lightbox state for a media set of `count` photos.
+    pub fn new(cx: &mut UiContext<'_>, count: usize) -> Self {
+        Self::from_signals(cx.create_signal(false), cx.create_signal(0), count)
+    }
+
+    /// Builds the state from caller-owned `open` / `index` signals (e.g. created on a `Runtime`
+    /// before the tree is built, so tests and deep links can drive it).
+    #[must_use]
+    pub const fn from_signals(open: Signal<bool>, index: Signal<usize>, count: usize) -> Self {
+        Self { open, index, count }
+    }
+
+    /// Hero key of collage tile `index`.
+    #[must_use]
+    pub fn tile_key(index: usize) -> String {
+        format!("scion:media:{index}")
+    }
+
+    /// Hero key of lightbox page `index`.
+    #[must_use]
+    pub fn page_key(index: usize) -> String {
+        format!("scion:lightbox:{index}")
+    }
+
+    /// Opens photo `index`, flying it in from its collage tile.
+    pub fn show(self, index: usize) {
+        let index = index.min(self.count.saturating_sub(1));
+        self.index.set(index);
+        self.open.set(true);
+        hero::morph(&Self::tile_key(index), &Self::page_key(index));
+    }
+
+    /// Closes the lightbox, flying the current photo back into its tile.
+    pub fn close(self) {
+        let index = self.index.get();
+        self.open.set(false);
+        hero::morph(&Self::page_key(index), &Self::tile_key(index));
+    }
+
+    /// Steps to the previous / next photo (no hero; the pages cross-fade).
+    pub fn step(self, delta: isize) {
+        let n = self.count as isize;
+        if n > 0 {
+            self.index.update(|i| *i = (*i as isize + delta).rem_euclid(n) as usize);
+        }
+    }
+
+    /// Whether the lightbox is showing.
+    #[must_use]
+    pub fn is_open(self) -> bool {
+        self.open.get()
+    }
+
+    /// Index of the photo shown.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self.index.get()
+    }
+}
+
+/// A full-screen photo lightbox over `tiles` (mount it at the root, next to other overlays).
+/// Opening from a [`media_collage_with_lightbox`] tile morphs the tile into the photo; closing
+/// (close button or backdrop tap) morphs it back.
+pub fn media_lightbox<'a>(
+    cx: &'a mut UiContext<'_>,
+    lightbox: Lightbox,
+    tiles: &[MediaTile],
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    let tiles = tiles.to_vec();
+    let count = tiles.len();
+    cx.overlay(lightbox.open, false, move |cx| {
+        // Overlays are grid stacks; a full-size column centers the max-width viewer.
+        cx.vstack(move |cx| {
+            cx.vstack(move |cx| {
+                cx.hstack(move |cx| {
+                    cx.reactive_text(move || format!("{} of {count}", lightbox.index.get() + 1))
+                        .text_style(TextStyle::label(theme).color(0xFFFF_FFFF).tabular())
+                        .flex_grow(1.0);
+                    icon_button(cx, "xmark", "Close photo", 0xFFFF_FFFF, theme)
+                        .on_tap(move || lightbox.close());
+                })
+                .align_items(Align::Center)
+                .width(Dimension::Percent(100.0));
+                for (i, tile) in tiles.into_iter().enumerate() {
+                    let ink = ink_on(tile.tint);
+                    cx.vstack(move |cx| {
+                        if let Some(symbol) = tile.symbol {
+                            Icon::system(symbol, 96.0, (ink & 0xFFFF_FF00) | 0xB3).mount(cx);
+                        }
+                    })
+                    .hero(Lightbox::page_key(i))
+                    .a11y_label(tile.description)
+                    .a11y_role(A11yRole::Image)
+                    .justify_content(Justify::Center)
+                    .align_items(Align::Center)
+                    .background(tile.tint)
+                    .corner_radius(theme.radius_card)
+                    .width(Dimension::Percent(100.0))
+                    .aspect_ratio(4.0 / 3.0)
+                    .reactive(move |patch| patch.set_hidden(lightbox.index.get() != i));
+                }
+                if count > 1 {
+                    cx.hstack(move |cx| {
+                        icon_button(cx, "chevron.left", "Previous photo", 0xFFFF_FFFF, theme)
+                            .on_tap(move || lightbox.step(-1));
+                        icon_button(cx, "chevron.right", "Next photo", 0xFFFF_FFFF, theme)
+                            .on_tap(move || lightbox.step(1));
+                    })
+                    .justify_content(Justify::SpaceBetween)
+                    .width(Dimension::Percent(100.0));
+                }
+            })
+            .justify_content(Justify::Center)
+            .gap(theme.m)
+            .padding(Insets::all(theme.l))
+            .width(Dimension::Percent(100.0))
+            .max_width(Dimension::Px(720.0))
+            .height(Dimension::Percent(100.0));
+        })
+        .align_items(Align::Center)
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Percent(100.0));
+    })
+    .a11y_label("Close photo")
+    .background(0x0000_00EB)
+    .width(Dimension::Percent(100.0))
+    .min_width(Dimension::Px(0.0))
+    .on_tap(move || lightbox.close())
 }
 
 /// A social post.
@@ -408,6 +582,31 @@ pub fn post_card<'a>(
     saved: Signal<bool>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    post_card_impl(cx, post, liked, saved, None, theme)
+}
+
+/// A [`post_card`] whose photos open `lightbox` with a hero morph; `first_index` is the index of
+/// the post's first photo within the lightbox's media set.
+pub fn post_card_with_lightbox<'a>(
+    cx: &'a mut UiContext<'_>,
+    post: &Post,
+    liked: Signal<bool>,
+    saved: Signal<bool>,
+    lightbox: Lightbox,
+    first_index: usize,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    post_card_impl(cx, post, liked, saved, Some((lightbox, first_index)), theme)
+}
+
+fn post_card_impl<'a>(
+    cx: &'a mut UiContext<'_>,
+    post: &Post,
+    liked: Signal<bool>,
+    saved: Signal<bool>,
+    lightbox: Option<(Lightbox, usize)>,
+    theme: Theme,
+) -> NodeBuilder<'a> {
     let post = post.clone();
     let expanded = cx.create_signal(false);
     let long = post.body.chars().count() > POST_PREVIEW_CHARS;
@@ -453,7 +652,7 @@ pub fn post_card<'a>(
         }
 
         if !post.media.is_empty() {
-            media_collage(cx, &post.media, theme);
+            collage(cx, &post.media, lightbox, theme);
         }
 
         // Reaction summary row.

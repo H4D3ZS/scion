@@ -264,6 +264,16 @@ pub enum MotionKind {
         /// Effect strength `0.0..=1.0` (ripple/foil/grain contrast).
         intensity: f32,
     },
+    /// Shared-element morph: the node flies in from `from`'s on-screen rect (position, uniform
+    /// scale and continuous corner radius) to its own laid-out rect on `spring`, while `from`
+    /// hides for the flight. If `from` is itself mid-flight, the morph starts from its live rect
+    /// with its current velocity (see [`spring_state`]), so reversals never jump or stall.
+    Hero {
+        /// The node whose rect the flight starts from.
+        from: NodeId,
+        /// Spring curve.
+        spring: Spring,
+    },
     /// Makes the node a swipe-to-reveal row: horizontal pans slide `content` left over the
     /// action pills behind it, with rubber-band resistance past `actions_width` and a haptic
     /// detent when the reveal crosses it.
@@ -283,6 +293,44 @@ pub enum MotionKind {
         /// Header height in points.
         header_height: f32,
     },
+}
+
+/// Physical parameters of a [`Spring`] for a unit mass: `(stiffness, damping)` with
+/// `omega0 = 2pi / response`, `stiffness = omega0^2` and `damping = 2 * zeta * omega0`.
+#[must_use]
+pub fn spring_coefficients(spring: Spring) -> (f32, f32) {
+    let omega0 = std::f32::consts::TAU / spring.response.max(0.05);
+    let zeta = spring.damping_ratio.clamp(0.05, 1.0);
+    (omega0 * omega0, 2.0 * zeta * omega0)
+}
+
+/// Closed-form state of a [`Spring`] flight `t` seconds in: `(remaining, d_remaining_dt)`, where
+/// `remaining` is the fraction of the distance still to travel (`1.0` at launch, `0.0` at rest)
+/// and the flight launched toward its target at `initial_velocity` (distances per second).
+///
+/// The native mounters animate with the same physics, so a flight interrupted at `t` has live
+/// rect `to + remaining * (from - to)` and velocity `d_remaining_dt * (from - to)`.
+#[must_use]
+pub fn spring_state(spring: Spring, initial_velocity: f32, t: f32) -> (f32, f32) {
+    let omega0 = std::f32::consts::TAU / spring.response.max(0.05);
+    // Critically damped presets are evaluated as barely underdamped (same curve, one formula).
+    let zeta = spring.damping_ratio.clamp(0.05, 0.999);
+    let omega_d = omega0 * (1.0 - zeta * zeta).sqrt();
+    let (a, dx0) = (1.0, -initial_velocity);
+    let b = (zeta * omega0 * a + dx0) / omega_d;
+    let decay = (-zeta * omega0 * t).exp();
+    let (sin, cos) = (omega_d * t).sin_cos();
+    let x = decay * (a * cos + b * sin);
+    let dx = decay * (-zeta * omega0 * (a * cos + b * sin) + omega_d * (b * cos - a * sin));
+    (x, dx)
+}
+
+/// Seconds until a [`spring_state`] flight settles within `0.1%` of its distance.
+#[must_use]
+pub fn spring_settle_time(spring: Spring) -> f32 {
+    let omega0 = std::f32::consts::TAU / spring.response.max(0.05);
+    let zeta = spring.damping_ratio.clamp(0.05, 0.999);
+    (1000.0f32.ln() / (zeta * omega0)).clamp(0.1, 4.0)
 }
 
 /// One motion instruction for a node, optionally paired with a haptic.
@@ -341,6 +389,29 @@ mod tests {
         }
         assert_eq!(ShaderPreset::from_code(4), None);
         assert_eq!(ShaderPreset::from_code(-1), None);
+    }
+
+    #[test]
+    fn spring_state_launches_settles_and_carries_velocity() {
+        let spring = Spring::gentle();
+        let (x0, v0) = spring_state(spring, 0.0, 0.0);
+        assert!((x0 - 1.0).abs() < 1e-6 && v0.abs() < 1e-4);
+        let (x_end, _) = spring_state(spring, 0.0, spring_settle_time(spring));
+        assert!(x_end.abs() < 2e-3, "settled at {x_end}");
+        // A launch velocity is the negative slope of the remaining distance at t = 0.
+        let (_, v_launch) = spring_state(spring, 3.0, 0.0);
+        assert!((v_launch + 3.0).abs() < 1e-4);
+        // Finite-difference check of the analytic derivative mid-flight.
+        let (t, h) = (0.12, 1e-3);
+        let (x1, dx) = spring_state(spring, 1.5, t);
+        let (x2, _) = spring_state(spring, 1.5, t + h);
+        assert!(((x2 - x1) / h - dx).abs() < 0.05, "{} vs {dx}", (x2 - x1) / h);
+        // Bouncy overshoots past the target; gentle does not.
+        let min = |s: Spring| (0..400).map(|i| spring_state(s, 0.0, i as f32 / 200.0).0).fold(1.0, f32::min);
+        assert!(min(Spring::bouncy()) < -0.05);
+        assert!(min(Spring::gentle()) > -0.01);
+        let (k, c) = spring_coefficients(Spring::snappy());
+        assert!((c / (2.0 * k.sqrt()) - 0.82).abs() < 1e-3);
     }
 
     #[test]

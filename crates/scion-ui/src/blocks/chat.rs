@@ -177,7 +177,7 @@ pub fn message_media_bubble<'a>(
     let edge = if outgoing { Align::End } else { Align::Start };
     cx.vstack(move |cx| {
         cx.vstack(move |cx| {
-            media_tile(cx, tile, TileFit::Aspect(4.0 / 3.0), 0, theme);
+            media_tile(cx, tile, TileFit::Aspect(4.0 / 3.0), 0, None, theme);
             if let Some(c) = caption {
                 let (fill, ink) = if outgoing {
                     (theme.accent, theme.accent_ink)

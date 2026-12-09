@@ -2954,6 +2954,7 @@ dependencies = [
 name = "scion-gallery"
 version = "0.3.0"
 dependencies = [
+ "scion-layout",
  "scion-ui",
 ]
 

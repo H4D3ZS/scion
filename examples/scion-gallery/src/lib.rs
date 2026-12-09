@@ -99,6 +99,10 @@ pub struct GalleryHandles {
     pub toast: Signal<bool>,
     /// Lab sub-page index into [`LAB_PAGES`].
     pub catalog: Signal<usize>,
+    /// Feed photo lightbox (hero morph from collage tiles).
+    pub lightbox: Lightbox,
+    /// Store product-detail sheet (hero morph from listing stages).
+    pub detail: ProductDetail,
 }
 
 /// `run_app` builder: the Editorial preset following the system light/dark appearance.
@@ -139,6 +143,17 @@ pub fn build_app(rt: &mut Runtime) {
         if let Some(lab) = std::env::var("SCION_GALLERY_LAB").ok().and_then(|t| t.parse::<usize>().ok()) {
             handles.catalog.set(lab.min(LAB_PAGES.len() - 1));
         }
+        // Hero automation: `lightbox:N` / `detail:N` opens at 2s and closes at 4s.
+        if let Some((kind, n)) = std::env::var("SCION_GALLERY_HERO").ok().and_then(|v| {
+            let (k, n) = v.split_once(':')?;
+            Some((k.to_string(), n.parse::<usize>().ok()?))
+        }) {
+            let (lightbox, detail) = (handles.lightbox, handles.detail);
+            let lb = kind == "lightbox";
+            handles.tab.set(if lb { 0 } else { 1 });
+            rt.schedule_after(2_000, move || if lb { lightbox.show(n) } else { detail.show(n) });
+            rt.schedule_after(4_000, move || if lb { lightbox.close() } else { detail.close() });
+        }
     }
 }
 
@@ -153,9 +168,13 @@ pub fn build_gallery(rt: &mut Runtime, preset: Preset) -> GalleryHandles {
         actions: rt.create_signal(false),
         toast: rt.create_signal(false),
         catalog: rt.create_signal(0usize),
+        lightbox: Lightbox::from_signals(rt.create_signal(false), rt.create_signal(0), feed_media(theme).len()),
+        detail: ProductDetail::from_signals(rt.create_signal(false), rt.create_signal(0), listings().len()),
     };
+    let (lightbox, detail) = (handles.lightbox, handles.detail);
     let tab = handles.tab;
     rt.build(move |cx| {
+        let bag = cx.create_signal(0u32);
         cx.zstack(move |cx| {
             cx.screen(move |cx| {
                 adaptive_nav(
@@ -173,8 +192,8 @@ pub fn build_gallery(rt: &mut Runtime, preset: Preset) -> GalleryHandles {
                         });
                     },
                     move |cx| {
-                        page(cx, 0, tab, theme, |cx| social_page(cx, theme));
-                        storefront(cx, tab, theme);
+                        page(cx, 0, tab, theme, move |cx| social_page(cx, theme, lightbox));
+                        storefront(cx, tab, theme, detail, bag);
                         page(cx, 2, tab, theme, |cx| chat_page(cx, theme));
                         page(cx, 3, tab, theme, |cx| dashboard_page(cx, theme));
                         page(cx, 4, tab, theme, move |cx| catalog_page(cx, theme, handles));
@@ -186,6 +205,11 @@ pub fn build_gallery(rt: &mut Runtime, preset: Preset) -> GalleryHandles {
             .width(Dimension::Percent(100.0))
             .height(Dimension::Percent(100.0));
             overlays(cx, theme, handles);
+            media_lightbox(cx, lightbox, &feed_media(theme), theme);
+            product_detail(cx, detail, &listings(), theme, move |_| {
+                bag.update(|b| *b += 1);
+                detail.close();
+            });
         })
         .width(Dimension::Px(vp.width))
         .height(Dimension::Px(vp.height))
@@ -609,22 +633,9 @@ fn tiles(n: usize, theme: Theme) -> Vec<MediaTile> {
         .collect()
 }
 
-fn social_page(cx: &mut UiContext<'_>, theme: Theme) {
-    header(cx, "SocialFeed", "For you", theme);
-    composer_bar(cx, "ME", theme, || {});
-    story_rail(
-        cx,
-        &[
-            StoryItem::own("ME"),
-            StoryItem::new("Jules", "JL"),
-            StoryItem::new("Mika", "MK"),
-            StoryItem::new("Sol", "SO").seen(),
-            StoryItem::new("Priya", "PT").seen(),
-            StoryItem::new("Rafa", "RV"),
-        ],
-        theme,
-        |_| {},
-    );
+/// The Feed's posts (their photos, in order, form the lightbox's media set).
+fn feed_posts(theme: Theme) -> Vec<Post> {
+    let mut posts = Vec::new();
     let long_body = "Ran the coastal trail at sunrise and the fog finally lifted at mile six. \
         Shoutout to everyone who joined the 6am crew, the coffee after was earned. Next week we \
         go for the full loop, bring layers and a headlamp.";
@@ -648,9 +659,38 @@ fn social_page(cx: &mut UiContext<'_>, theme: Theme) {
             comments: 48 / (i as u64 + 1),
             shares: 12,
         };
+        posts.push(post);
+    }
+    posts
+}
+
+/// Every Feed photo, in lightbox order.
+fn feed_media(theme: Theme) -> Vec<MediaTile> {
+    feed_posts(theme).into_iter().flat_map(|p| p.media).collect()
+}
+
+fn social_page(cx: &mut UiContext<'_>, theme: Theme, lightbox: Lightbox) {
+    header(cx, "SocialFeed", "For you", theme);
+    composer_bar(cx, "ME", theme, || {});
+    story_rail(
+        cx,
+        &[
+            StoryItem::own("ME"),
+            StoryItem::new("Jules", "JL"),
+            StoryItem::new("Mika", "MK"),
+            StoryItem::new("Sol", "SO").seen(),
+            StoryItem::new("Priya", "PT").seen(),
+            StoryItem::new("Rafa", "RV"),
+        ],
+        theme,
+        |_| {},
+    );
+    let mut first = 0;
+    for (i, post) in feed_posts(theme).into_iter().enumerate() {
         let liked = cx.create_signal(i == 1);
         let saved = cx.create_signal(false);
-        post_card(cx, &post, liked, saved, theme);
+        post_card_with_lightbox(cx, &post, liked, saved, lightbox, first, theme);
+        first += post.media.len();
     }
     let reaction = cx.create_signal(Some(0usize));
     section(cx, "Reactions", theme, move |cx| {
@@ -731,11 +771,10 @@ fn listings() -> Vec<Listing> {
     out
 }
 
-fn storefront(cx: &mut UiContext<'_>, tab: Signal<usize>, theme: Theme) {
+fn storefront(cx: &mut UiContext<'_>, tab: Signal<usize>, theme: Theme, detail: ProductDetail, bag: Signal<u32>) {
     let vp = cx.viewport();
     let g = gutter(vp.width);
     let page_width = (vp.width - 2.0 * g).min(MAX_CONTENT_WIDTH - 64.0);
-    let bag = cx.create_signal(0u32);
     cx.vstack(move |cx| {
         parallax_scroll_header(
             cx,
@@ -763,7 +802,7 @@ fn storefront(cx: &mut UiContext<'_>, tab: Signal<usize>, theme: Theme) {
                 );
             },
             move |cx| {
-                column(cx, g, theme, move |cx| store_body(cx, theme, page_width, bag));
+                column(cx, g, theme, move |cx| store_body(cx, theme, page_width, bag, detail));
             },
         );
         sticky_checkout_bar(
@@ -781,7 +820,7 @@ fn storefront(cx: &mut UiContext<'_>, tab: Signal<usize>, theme: Theme) {
     .reactive(move |patch| patch.set_hidden(tab.get() != 1));
 }
 
-fn store_body(cx: &mut UiContext<'_>, theme: Theme, page_width: f32, bag: Signal<u32>) {
+fn store_body(cx: &mut UiContext<'_>, theme: Theme, page_width: f32, bag: Signal<u32>, detail: ProductDetail) {
     header(cx, "Luxury storefront", "This week's drops", theme);
     let slide = cx.create_signal(0usize);
     hero_carousel(
@@ -799,10 +838,10 @@ fn store_body(cx: &mut UiContext<'_>, theme: Theme, page_width: f32, bag: Signal
     let filter = cx.create_signal(0usize);
     filter_chip_rail(cx, &["All", "Running", "Trail", "Outerwear", "Bags", "Sale"], filter, theme);
     ResponsiveGrid::columns(2, 3, 4).gap(theme.m).mount(cx, move |cx| {
-        staggered_entrance(cx, &listings(), DEFAULT_STAGGER_MS, move |cx, _, l| {
+        staggered_entrance(cx, &listings(), DEFAULT_STAGGER_MS, move |cx, i, l| {
             let fav = cx.create_signal(false);
             let color = cx.create_signal(0usize);
-            listing_card(cx, l, fav, color, theme, || {}, move || bag.update(|b| *b += 1))
+            listing_card_with_detail(cx, l, fav, color, detail, i, theme, move || bag.update(|b| *b += 1))
         });
     });
     section(cx, "Reviews", theme, |cx| {

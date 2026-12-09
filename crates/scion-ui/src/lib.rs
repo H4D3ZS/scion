@@ -28,6 +28,7 @@ pub mod controls;
 pub mod blocks;
 pub mod motion;
 pub mod shader;
+pub mod hero;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
@@ -56,16 +57,18 @@ pub mod prelude {
         typing_indicator,
     };
     pub use crate::blocks::commerce::{
-        HeroSlide, Listing, PriceLine, ReviewStats, Slot, TimelineStep, booking_slot_picker,
-        filter_chip_rail, hero_carousel, listing_card, order_timeline, price_breakdown_card,
+        HeroSlide, Listing, PriceLine, ProductDetail, ReviewStats, Slot, TimelineStep,
+        booking_slot_picker, filter_chip_rail, hero_carousel, listing_card,
+        listing_card_with_detail, order_timeline, price_breakdown_card, product_detail,
         review_summary, sticky_checkout_bar,
     };
     pub use crate::blocks::dashboard::{
         LedgerItem, LiveValue, Metric, Trend, activity_ledger_row, data_list_card, key_value_row, metric_card,
     };
     pub use crate::blocks::social::{
-        Comment, MediaTile, Post, Profile, StoryItem, comment_thread, composer_bar,
-        media_collage, post_card, profile_cover, profile_header, reaction_pill_bar, story_rail,
+        Comment, Lightbox, MediaTile, Post, Profile, StoryItem, comment_thread, composer_bar,
+        media_collage, media_collage_with_lightbox, media_lightbox, post_card,
+        post_card_with_lightbox, profile_cover, profile_header, reaction_pill_bar, story_rail,
     };
     pub use crate::blocks::{Tone, icon_button, ink_on, status_pill};
     pub use crate::motion::{
@@ -75,6 +78,7 @@ pub mod prelude {
     };
     pub use crate::presets::Preset;
     pub use crate::shader::{Shaded, Shader, ShaderPreset};
+    pub use crate::hero::{HERO_SPRING, Heroic};
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
     };

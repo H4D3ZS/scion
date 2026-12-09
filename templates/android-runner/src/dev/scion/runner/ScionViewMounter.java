@@ -24,6 +24,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
+import android.view.ViewOutlineProvider;
 import android.graphics.Rect;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
@@ -180,6 +181,8 @@ public final class ScionViewMounter {
     private final TextPaint measurePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
     private final HashMap<Long, Animator[]> pulses = new HashMap<>();
     private final HashMap<Long, Float> cornerRadii = new HashMap<>();
+    /** In-flight shared-element morphs keyed by the flying (destination) node. */
+    private final HashMap<Long, HeroFlight> heroFlights = new HashMap<>();
 
     private FrameLayout activeSheetOverlay = null;
     private float density;
@@ -548,6 +551,9 @@ public final class ScionViewMounter {
                     if (view != null) {
                         view.bringToFront();
                         view.setElevation(dpToPx(24f));
+                        if (view instanceof ScionFrameLayout) {
+                            ((ScionFrameLayout) view).backdrop = true;
+                        }
                     }
                     break;
                 }
@@ -908,6 +914,10 @@ public final class ScionViewMounter {
                 }
                 break;
             }
+            case 14: { // hero morph from node `aux` on spring (response f[0], damping f[1])
+                hero(id, v, aux, f[0], f[1]);
+                break;
+            }
             case 12: { // progress arc
                 if (Build.VERSION.SDK_INT < 23) {
                     break;
@@ -929,6 +939,166 @@ public final class ScionViewMounter {
             default:
                 break;
         }
+    }
+
+    /**
+     * A hero flight: rects are {centerX, centerY, width, radius} in window px. Uses the same
+     * closed-form spring as {@code scion_layout::motion::spring_state} (and iOS), so an
+     * interrupted flight's live rect and velocity are exact and a reversal carries momentum.
+     */
+    private static final class HeroFlight {
+        long startedMs;
+        float[] from;
+        float[] to;
+        float response;
+        float zeta;
+        float velocity;
+        ValueAnimator animator;
+
+        /** {remaining, dRemaining/dt} at t seconds; mirrors Rust {@code spring_state}. */
+        static float[] state(float response, float zeta, float v0, float t) {
+            float w0 = (float) (2.0 * Math.PI / Math.max(0.05f, response));
+            float z = Math.max(0.05f, Math.min(0.999f, zeta));
+            float wd = w0 * (float) Math.sqrt(1.0 - z * z);
+            float b = (z * w0 - v0) / wd;
+            float decay = (float) Math.exp(-z * w0 * t);
+            float sin = (float) Math.sin(wd * t);
+            float cos = (float) Math.cos(wd * t);
+            float x = decay * (cos + b * sin);
+            float dx = decay * (-z * w0 * (cos + b * sin) + wd * (b * cos - sin));
+            return new float[] {x, dx};
+        }
+
+        static float settle(float response, float zeta) {
+            float w0 = (float) (2.0 * Math.PI / Math.max(0.05f, response));
+            float z = Math.max(0.05f, Math.min(0.999f, zeta));
+            return Math.max(0.1f, Math.min(4f, (float) (Math.log(1000.0) / (z * w0))));
+        }
+    }
+
+    private float[] windowRect(long id, View v) {
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        float w = v.getWidth() * v.getScaleX();
+        float h = v.getHeight() * v.getScaleY();
+        Float r = cornerRadii.get(id);
+        // getLocationInWindow reports the transformed top-left; scaling pivots on the center.
+        return new float[] {loc[0] + w / 2f, loc[1] + h / 2f, w, r != null ? r * density : 0f};
+    }
+
+    private void hero(final long toId, final View target, long fromId, float response, float zeta) {
+        final View source = views.get(fromId);
+        if (source == null) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        float[] current = null;
+        float[] velocity = {0f, 0f, 0f, 0f};
+        HeroFlight prior = heroFlights.remove(fromId);
+        if (prior != null) {
+            float t = (now - prior.startedMs) / 1000f;
+            if (t < HeroFlight.settle(prior.response, prior.zeta)) {
+                float[] st = HeroFlight.state(prior.response, prior.zeta, prior.velocity, t);
+                current = new float[4];
+                for (int i = 0; i < 4; i++) {
+                    current[i] = prior.to[i] + st[0] * (prior.from[i] - prior.to[i]);
+                    velocity[i] = st[1] * (prior.from[i] - prior.to[i]);
+                }
+            }
+            if (prior.animator != null) {
+                prior.animator.cancel();
+            }
+        }
+        if (current == null) {
+            current = windowRect(fromId, source);
+            // A source that was just hidden (a dismissed overlay) has collapsed to zero size; fly
+            // from where its own last flight landed instead.
+            if (current[2] < 1f && prior != null) {
+                current = prior.to.clone();
+            }
+        }
+        HeroFlight replaced = heroFlights.remove(toId);
+        if (replaced != null && replaced.animator != null) {
+            replaced.animator.cancel();
+        }
+        target.setScaleX(1f);
+        target.setScaleY(1f);
+        target.setTranslationX(0f);
+        target.setTranslationY(0f);
+        final float[] dest = windowRect(toId, target);
+        if (dest[2] < 1f || current[2] < 1f) {
+            return;
+        }
+        float lengthSq = 0f;
+        float along = 0f;
+        for (int i = 0; i < 3; i++) {
+            float d = dest[i] - current[i];
+            lengthSq += d * d;
+            along += velocity[i] * d;
+        }
+        final float launch = lengthSq > 1e-3f ? along / lengthSq : 0f;
+        final float scale0 = current[2] / dest[2];
+        final float tx0 = current[0] - dest[0];
+        final float ty0 = current[1] - dest[1];
+        final float r0 = current[3];
+        final float r1 = dest[3];
+        final float settle = HeroFlight.settle(response, zeta);
+        final float resp = response;
+        final float z = zeta;
+
+        final float sourceAlpha = source.getAlpha();
+        source.setAlpha(0f);
+        final boolean clipped = target.getClipToOutline();
+        final ViewOutlineProvider provider = target.getOutlineProvider();
+        final float elevation = target.getTranslationZ();
+        final float[] radius = {r0};
+        target.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                // The outline is in unscaled view space; divide so the visible radius is exact.
+                float s = Math.max(0.01f, view.getScaleX());
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius[0] / s);
+            }
+        });
+        target.setClipToOutline(true);
+        target.setTranslationZ(elevation + 1000f);
+
+        HeroFlight flight = new HeroFlight();
+        flight.startedMs = now;
+        flight.from = current;
+        flight.to = dest;
+        flight.response = response;
+        flight.zeta = zeta;
+        flight.velocity = launch;
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration((long) (settle * 1000f));
+        anim.setInterpolator(p -> 1f - HeroFlight.state(resp, z, launch, p * settle)[0]);
+        anim.addUpdateListener(a -> {
+            float p = (float) a.getAnimatedValue();
+            float s = scale0 + (1f - scale0) * p;
+            target.setScaleX(s);
+            target.setScaleY(s);
+            target.setTranslationX(tx0 * (1f - p));
+            target.setTranslationY(ty0 * (1f - p));
+            radius[0] = r0 + (r1 - r0) * p;
+            target.invalidateOutline();
+        });
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator a) {
+                source.setAlpha(sourceAlpha);
+                target.setScaleX(1f);
+                target.setScaleY(1f);
+                target.setTranslationX(0f);
+                target.setTranslationY(0f);
+                target.setOutlineProvider(provider);
+                target.setClipToOutline(clipped);
+                target.setTranslationZ(elevation);
+            }
+        });
+        flight.animator = anim;
+        heroFlights.put(toId, flight);
+        anim.start();
     }
 
     /** Shared AGSL prelude: uniforms (sizes in dp) and noise helpers for every shader preset. */
@@ -1295,6 +1465,10 @@ public final class ScionViewMounter {
         SwipeTracker swipe;
         /** Touch-ripple shader fed every touch-down (observed here; never consumed). */
         ShaderDrawable ripple;
+        /** Overlay scrim: its tap only dismisses when the touch-down landed on the backdrop. */
+        boolean backdrop;
+        float downX;
+        float downY;
 
         ScionFrameLayout(android.content.Context context) {
             super(context);
@@ -1302,8 +1476,12 @@ public final class ScionViewMounter {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (ripple != null && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                ripple.touch(e.getX(), e.getY());
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                downX = e.getX();
+                downY = e.getY();
+                if (ripple != null) {
+                    ripple.touch(e.getX(), e.getY());
+                }
             }
             return (swipe != null && swipe.intercept(this, e)) || super.onInterceptTouchEvent(e);
         }
@@ -1320,6 +1498,10 @@ public final class ScionViewMounter {
     private void destroyView(long id) {
         stopPulse(id);
         View view = views.remove(id);
+        HeroFlight flight = heroFlights.remove(id);
+        if (flight != null && flight.animator != null) {
+            flight.animator.cancel();
+        }
         navigationHandlers.remove(id);
         imagePlaceholders.remove(id);
         WebView web = webViews.remove(id);
@@ -1996,6 +2178,33 @@ public final class ScionViewMounter {
         }
     }
 
+    /**
+     * Whether a touch at ({@code x}, {@code y}) in {@code group}'s space reaches the scrim: no
+     * visible view with a painted background lies under it (mirrors iOS's backdrop delegate).
+     */
+    private static boolean isBackdrop(ViewGroup group, float x, float y) {
+        for (int i = group.getChildCount() - 1; i >= 0; i--) {
+            View child = group.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE
+                    || x < child.getLeft() || x >= child.getRight()
+                    || y < child.getTop() || y >= child.getBottom()) {
+                continue;
+            }
+            android.graphics.drawable.Drawable bg = child.getBackground();
+            boolean painted = bg != null
+                    && !(bg instanceof android.graphics.drawable.ColorDrawable
+                            && Color.alpha(((android.graphics.drawable.ColorDrawable) bg).getColor()) == 0);
+            if (painted) {
+                return false;
+            }
+            if (child instanceof ViewGroup
+                    && !isBackdrop((ViewGroup) child, x - child.getLeft(), y - child.getTop())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void bindEvent(long id, int eventKind, long handlerId) {
         View view = views.get(id);
         if (view == null) {
@@ -2003,7 +2212,15 @@ public final class ScionViewMounter {
         }
         if (eventKind == EVENT_TAP) {
             view.setClickable(true);
-            view.setOnClickListener(v -> activity.dispatchClick(handlerId));
+            view.setOnClickListener(v -> {
+                if (v instanceof ScionFrameLayout && ((ScionFrameLayout) v).backdrop) {
+                    ScionFrameLayout overlay = (ScionFrameLayout) v;
+                    if (!isBackdrop(overlay, overlay.downX, overlay.downY)) {
+                        return;
+                    }
+                }
+                activity.dispatchClick(handlerId);
+            });
         } else if (eventKind == EVENT_LONG_PRESS) {
             view.setOnLongClickListener(
                     v -> {

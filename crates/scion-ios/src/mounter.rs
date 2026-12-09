@@ -5,6 +5,8 @@
 
 use std::cell::{Cell, RefCell};
 
+mod backdrop;
+mod hero;
 mod motion;
 mod shader;
 mod textview;
@@ -470,6 +472,12 @@ pub struct IosMounter {
     /// Glass nodes backed by the iOS 26 `UIGlassEffect` material (corners via
     /// `UICornerConfiguration` rather than layer clipping).
     liquid_glass: HashSet<NodeId>,
+    /// In-flight shared-element morphs keyed by the flying (destination) node.
+    hero_flights: HashMap<NodeId, hero::HeroFlight>,
+    /// Overlay (scrim) nodes whose dismiss tap only fires on the backdrop.
+    overlays: HashSet<NodeId>,
+    /// Shared delegate restricting overlay taps to the backdrop (gesture delegates are weak).
+    backdrop: Retained<backdrop::ScionBackdropDelegate>,
     /// Last-applied `hidden` state per node, used to fire a one-shot scroll-offset reset
     /// when a route/tab subtree transitions from hidden to visible.
     last_hidden: HashMap<NodeId, bool>,
@@ -565,6 +573,9 @@ impl IosMounter {
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
             liquid_glass: HashSet::new(),
+            hero_flights: HashMap::new(),
+            overlays: HashSet::new(),
+            backdrop: backdrop::ScionBackdropDelegate::new(mtm),
             last_hidden: HashMap::new(),
             last_secure: HashMap::new(),
             sheet_host: None,
@@ -886,12 +897,18 @@ impl IosMounter {
                 MutationOp::SetRefreshing { id, refreshing } => {
                     self.set_refreshing(*id, *refreshing);
                 }
-                // Overlay portals, image placeholders, and native gesture recognizers
-                // (long-press / swipe / pan) are compile-complete on Android; the iOS
-                // recognizer-trampoline wiring is tracked as a follow-up and intentionally
-                // no-ops here rather than shipping untested objc2 target-action glue.
-                MutationOp::PresentOverlay { .. }
-                | MutationOp::DismissOverlay { .. }
+                // In-tree overlays are laid out by taffy; here their dismiss tap is limited to
+                // the backdrop (whether the tap is bound before or after this op).
+                MutationOp::PresentOverlay { id, .. } => {
+                    self.overlays.insert(*id);
+                    if let Some(view) = self.views.get(id) {
+                        self.backdrop.install(view);
+                    }
+                }
+                // Image placeholders and native gesture recognizers (long-press / swipe / pan)
+                // are compile-complete on Android; the iOS recognizer-trampoline wiring is
+                // tracked as a follow-up and intentionally no-ops here.
+                MutationOp::DismissOverlay { .. }
                 | MutationOp::SetImagePlaceholder { .. } => {}
             }
         }
@@ -1086,6 +1103,8 @@ impl IosMounter {
         self.glass_content.remove(&id);
         self.glass_hairlines.remove(&id);
         self.liquid_glass.remove(&id);
+        self.hero_flights.remove(&id);
+        self.overlays.remove(&id);
         self.last_hidden.remove(&id);
         self.last_secure.remove(&id);
         self.scroll_delegates.remove(&id);
@@ -1803,6 +1822,9 @@ impl IosMounter {
                     )
                 };
                 recognizer.setCancelsTouchesInView(false);
+                if self.overlays.contains(&id) {
+                    recognizer.setDelegate(Some(ProtocolObject::from_ref(&*self.backdrop)));
+                }
                 view.setUserInteractionEnabled(true);
                 view.addGestureRecognizer(&recognizer);
                 self.targets.insert(handler_id, target);

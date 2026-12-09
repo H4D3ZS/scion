@@ -11,3 +11,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 scion-ui.workspace = true
+
+[dev-dependencies]
+scion-layout.workspace = true

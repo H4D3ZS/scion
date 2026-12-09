@@ -90,7 +90,8 @@ pub const OP_BIND_PLATFORM_VIEW: i32 = 32;
 /// [`MOTION_FLOATS`] floats. Kinds: 1 pop, 2 roll-text, 3 shake, 4 pulse, 5 stop-pulse,
 /// 6 animate, 7 entrance, 8 attach-swipe-row, 9 attach-parallax, 10 gradient-fill,
 /// 11 vector-path (`aux_hi` = point count; `2 * count` extra floats follow), 12 arc,
-/// 13 shader (`aux` = colors 0/1, `aux2` = color 2 + preset code; floats = speed, intensity).
+/// 13 shader (`aux` = colors 0/1, `aux2` = color 2 + preset code; floats = speed, intensity),
+/// 14 hero morph (`aux` = source node; floats = spring response, damping ratio).
 pub const OP_MOTION: i32 = 64;
 /// Fixed float payload width of an [`OP_MOTION`] record.
 pub const MOTION_FLOATS: usize = 7;
@@ -1751,6 +1752,12 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
                 f[1] = *intensity;
                 13
             }
+            MotionKind::Hero { from, spring } => {
+                aux = node_id_to_i32_pair(*from);
+                f[0] = spring.response;
+                f[1] = spring.damping_ratio;
+                14
+            }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 aux = node_id_to_i32_pair(*content);
                 f[0] = *actions_width;
@@ -2074,6 +2081,19 @@ mod motion_wire_tests {
         assert_eq!(batch.floats.len(), 4 * MOTION_FLOATS + 6);
         let decoded = unpack_batch(&batch).expect("decodes");
         assert_eq!(decoded, vec![MutationOp::PerformHaptic { style: HapticStyle::Light }]);
+    }
+
+    #[test]
+    fn hero_record_carries_source_and_spring() {
+        let (to, from) = (node_id_from_i32_pair(3, 5), node_id_from_i32_pair(7, 11));
+        let mut batch = PackedBatch::default();
+        pack_motions(
+            &mut batch,
+            &[MotionCommand { node: to, kind: MotionKind::Hero { from, spring: Spring::sheet() }, haptic: None }],
+        );
+        assert_eq!(batch.opcodes, vec![OP_MOTION, 3, 5, 14, -1, 7, 11, 0, 0]);
+        assert_eq!(&batch.floats[..2], &[Spring::sheet().response, Spring::sheet().damping_ratio]);
+        assert_eq!(unpack_batch(&batch).expect("decodes"), vec![]);
     }
 
     #[test]

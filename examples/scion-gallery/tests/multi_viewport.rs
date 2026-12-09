@@ -86,9 +86,66 @@ fn audit_preset(preset: Preset) -> Vec<String> {
                 violations.extend(h.audit(&what));
                 sig.set(false);
             }
+            // Hero destinations: the lightbox (on the Feed) and the product sheet (on the Store).
+            for (name, tab) in [("lightbox", 0), ("detail", 1)] {
+                h.handles.tab.set(tab);
+                if name == "lightbox" { h.handles.lightbox.show(3) } else { h.handles.detail.show(2) }
+                h.relayout();
+                let what = format!(
+                    "{}/{}/{}pt/overlay-{name}",
+                    preset.name(),
+                    if dark { "dark" } else { "light" },
+                    width
+                );
+                violations.extend(h.audit(&what));
+                if name == "lightbox" { h.handles.lightbox.close() } else { h.handles.detail.close() }
+                h.relayout();
+            }
+            h.handles.tab.set(0);
         }
     }
     violations
+}
+
+#[test]
+fn hero_transitions_pair_cards_with_their_destinations() {
+    use scion_ui::motion::MotionKind;
+    let mut h = Gallery::new(Preset::Editorial, viewport(375.0, false));
+    let _ = scion_layout::motion::drain();
+    for (tab, (open, close, src, dst)) in [0usize, 1].into_iter().zip([
+        (
+            Box::new(|h: &Gallery| h.handles.lightbox.show(4)) as Box<dyn Fn(&Gallery)>,
+            Box::new(|h: &Gallery| h.handles.lightbox.close()) as Box<dyn Fn(&Gallery)>,
+            Lightbox::tile_key(4),
+            Lightbox::page_key(4),
+        ),
+        (
+            Box::new(|h: &Gallery| h.handles.detail.show(1)),
+            Box::new(|h: &Gallery| h.handles.detail.close()),
+            ProductDetail::card_key(1),
+            ProductDetail::stage_key(1),
+        ),
+    ]) {
+        h.handles.tab.set(tab);
+        h.relayout();
+        let _ = scion_layout::motion::drain();
+        let (s, d) = (scion_ui::hero::node(&src).expect("src"), scion_ui::hero::node(&dst).expect("dst"));
+        open(&h);
+        h.relayout();
+        assert!(!h.hidden(d), "{dst} visible after open");
+        let flights = scion_layout::motion::drain();
+        assert!(flights.iter().any(|c| c.node == d && matches!(c.kind, MotionKind::Hero { from, .. } if from == s)));
+        // Source and destination have real, non-empty frames to morph between.
+        for id in [s, d] {
+            let f = h.layout.frame(id).expect("frame");
+            assert!(f.width >= 44.0 && f.height >= 44.0, "{f:?}");
+        }
+        close(&h);
+        h.relayout();
+        assert!(h.hidden(d) || h.layout.frame(d).is_none_or(|f| f.width == 0.0));
+        let back = scion_layout::motion::drain();
+        assert!(back.iter().any(|c| c.node == s && matches!(c.kind, MotionKind::Hero { from, .. } if from == d)));
+    }
 }
 
 fn assert_clean(preset: Preset) {
