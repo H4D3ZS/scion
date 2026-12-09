@@ -110,8 +110,23 @@ Reference app `scion-commerce` (commerce logic, indirect prompt injection, secre
   concierge confirmation card; the confirmation UI now renders only structured
   `ProposedToolAction` fields, never free text.
 
-<!-- FREEZE-FILL: framework trust boundaries (FFI bounds/callbacks, archive Zip-Slip, wasmi
-     fuel/re-entrancy, [ota.allowed_plugins] enforcement, OtaManager anti-downgrade persistence) -->
+Framework trust boundaries — 16 confirmed findings fixed, 12 probes clean:
+- **`wasmi` OTA sandbox** (`scion-ota`, `scion-wasm-abi`): host-import calls were unmetered
+  (fuel-ceiling bypass via re-entrant `host_emit_effect`); the pending-effects queue was unbounded;
+  a wasm table-cap bypass; an unbounded allocation decoding op batches (OOM); a NaN frame value
+  aborted the host. All now bounded/validated, with native-AOT fallback instead of a hang or panic.
+- **Plugin allowlist**: `[ota.allowed_plugins]` was not actually enforced on guest plugin calls — it
+  now refuses any plugin/method outside the allowlist.
+- **Anti-downgrade persistence** (`OtaManager`): a torn version-marker write, an unpersisted
+  installed version, and SemVer misordering each allowed a validly-signed older patch to replay;
+  plus a torn quarantine-list write. Persistence is now atomic and comparison is strict SemVer.
+- **Quarantined FFI**: negative JNI buffer indices in the Android packed-array codec and an
+  unbounded JNI string cache; both bounds-checked/capped.
+- **Path traversal & archive escape**: model-name path traversal in the `scion-ai` model manager,
+  a symlink-chain escape during archive extraction, and plugin cache-path traversal — all rejected
+  before any write under `~/.scion/cache/`.
+- **Dev server**: `scion web dev` invoked a Python helper vulnerable to module-import hijack from the
+  working directory; it now runs isolated (`python3 -I`), bound to loopback only.
 ### Flagship UI polish (M1 beautification branch)
 - iOS capsule controls, press states, synchronized haptics, SF Symbol icons (`scion-ui/icon.rs`),
   and card shadows (shadow-casting cards are never clipped; embedded `PlatformView`/`WebView`
