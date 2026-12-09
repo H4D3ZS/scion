@@ -28,7 +28,7 @@ pub const TABS: [(&str, &str); 5] = [
 ];
 
 /// Lab sub-pages, in segmented-control order.
-pub const LAB_PAGES: [&str; 5] = ["Themes", "Motion", "Components", "Shaders", "Lists"];
+pub const LAB_PAGES: [&str; 6] = ["Themes", "Motion", "Components", "Shaders", "Lists", "Physics"];
 
 /// Live appearance choice in the theme lab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,7 +112,7 @@ pub fn build_app(rt: &mut Runtime) {
     let mut state = gallery_state();
     #[cfg(debug_assertions)]
     if let Some(p) = std::env::var("SCION_GALLERY_PRESET").ok().and_then(|name| {
-        Preset::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(&name))
+        Preset::ALL.into_iter().find(|p| p.name().replace(' ', "").eq_ignore_ascii_case(&name.replace(' ', "")))
     }) {
         state.preset = p;
         STATE.with(|s| s.set(state));
@@ -135,7 +135,7 @@ pub fn build_app(rt: &mut Runtime) {
         }
         // Screenshot automation for the live rebuild path: switch preset after launch.
         if let Some(p) = std::env::var("SCION_GALLERY_DEMO_SWITCH").ok().and_then(|name| {
-            Preset::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(&name))
+            Preset::ALL.into_iter().find(|p| p.name().replace(' ', "").eq_ignore_ascii_case(&name.replace(' ', "")))
         }) && gallery_state().preset != p
         {
             rt.schedule_after(2_000, move || switch_theme(p, Appearance::System));
@@ -297,13 +297,15 @@ fn header(cx: &mut UiContext<'_>, eyebrow: &str, title: &str, theme: Theme) {
 // ---------------------------------------------------------------------------------------------
 
 fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
-    segmented_control(cx, &LAB_PAGES, h.catalog, theme);
-    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 5] = [
+    // Six sub-pages: a scrolling chip rail keeps every target 44pt on a 320pt phone.
+    filter_chip_rail(cx, &LAB_PAGES, h.catalog, theme);
+    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 6] = [
         |cx, t, _| themes_page(cx, t),
         motion_page,
         components_page,
         |cx, t, _| shaders_page(cx, t),
         |cx, t, _| lists_page(cx, t),
+        |cx, t, _| physics_page(cx, t),
     ];
     for (i, build) in pages.into_iter().enumerate() {
         cx.vstack(move |cx| build(cx, theme, h))
@@ -448,6 +450,135 @@ fn stress_row(cx: &mut UiContext<'_>, index: Signal<usize>, theme: Theme) {
     .corner_radius(theme.radius_card)
     .width(Dimension::Percent(100.0))
     .height(Dimension::Percent(100.0));
+}
+
+fn physics_page(cx: &mut UiContext<'_>, theme: Theme) {
+    use scion_ui::motion::animate_to;
+    header(cx, "Physics & ripples", "Feel", theme);
+
+    section(cx, "Spatial vs. effects springs", theme, move |cx| {
+        styled_text(cx, "Spatial (left) moves with a natural settle; effects (right) fades without overshoot. Tap repeatedly: both retarget mid-flight.", TextStyle::caption(theme));
+        let flipped = cx.create_signal(false);
+        let (mut spatial, mut effects) = (None, None);
+        cx.hstack(|cx| {
+            spatial = Some(cx.view(|_| {}).width(Dimension::Px(44.0)).height(Dimension::Px(44.0)).corner_radius(22.0).background(theme.accent).a11y_label("Spatial spring dot").id());
+            cx.view(|_| {}).flex_grow(1.0);
+            effects = Some(cx.view(|_| {}).width(Dimension::Px(44.0)).height(Dimension::Px(44.0)).corner_radius(22.0).background(theme.accent_alt).a11y_label("Effects spring dot").id());
+        })
+        .align_items(Align::Center)
+        .width(Dimension::Percent(100.0));
+        let (spatial, effects) = (spatial.expect("dot"), effects.expect("dot"));
+        button(cx, "Animate", ButtonVariant::Secondary, theme).on_tap(move || {
+            let on = !flipped.get_untracked();
+            flipped.set(on);
+            let shift = MotionTransform { translate_x: if on { 120.0 } else { 0.0 }, ..MotionTransform::IDENTITY };
+            animate_to(spatial, shift, Spring::spatial());
+            animate_to(effects, MotionTransform { opacity: if on { 0.2 } else { 1.0 }, ..MotionTransform::IDENTITY }, Spring::effects());
+        });
+    });
+
+    section(cx, "Touch-origin feedback", theme, move |cx| {
+        for (name, style, color) in [
+            ("Ripple (Material 3)", FeedbackStyle::Ripple, (theme.ink & 0xFFFF_FF00) | 0x29),
+            ("Press + ring (shadcn)", FeedbackStyle::Compress, theme.ink_secondary),
+            ("Bloom (glass)", FeedbackStyle::Bloom, (theme.accent & 0xFFFF_FF00) | 0x40),
+        ] {
+            cx.vstack(move |cx| {
+                styled_text(cx, name, TextStyle::body(theme).weight(600));
+                styled_text(cx, "Press anywhere: it starts under your finger", TextStyle::caption(theme));
+            })
+            .a11y_label(name)
+            .a11y_role(A11yRole::Button)
+            .gap(theme.xs)
+            .padding(Theme::inset(theme.l))
+            .background(theme.surface_elevated)
+            .border(theme.hairline_width, theme.hairline)
+            .corner_radius(theme.radius_card)
+            .width(Dimension::Percent(100.0))
+            .touch_feedback_style(style, color)
+            .on_tap(|| {});
+        }
+    });
+
+    section(cx, "Rubber-band drag", theme, move |cx| {
+        cx.vstack(|cx| {
+            Icon::system("hand.draw", 28.0, theme.accent_ink).mount(cx);
+        })
+        .a11y_label("Drag handle")
+        .justify_content(Justify::Center)
+        .align_items(Align::Center)
+        .width(Dimension::Px(88.0))
+        .height(Dimension::Px(88.0))
+        .corner_radius(theme.radius_card)
+        .background(theme.accent)
+        .align_self(Align::Center)
+        .rubber_band_drag(false, 40.0);
+    });
+
+    let palette = cx.create_signal(false);
+    let menu = cx.create_signal(false);
+    section(cx, "Command palette & menu", theme, move |cx| {
+        button(cx, "Open command palette", ButtonVariant::Secondary, theme).on_tap(move || palette.set(true));
+        let trigger = button(cx, "Options", ButtonVariant::Secondary, theme).on_tap(move || menu.set(true)).id();
+        dropdown_menu(
+            cx,
+            menu,
+            trigger,
+            &[
+                scion_ui::kit::popover::MenuItem::new("Edit").icon("pencil").shortcut("⌘E"),
+                scion_ui::kit::popover::MenuItem::new("Duplicate").icon("plus.square.on.square"),
+                scion_ui::kit::popover::MenuItem::new("Delete").icon("trash").destructive().separated(),
+            ],
+            theme,
+            |_| {},
+        );
+    });
+    command_palette(
+        cx,
+        palette,
+        &[
+            Command::new("new", "New project", "Projects").icon("plus").shortcut("⌘N").keywords(&["create"]),
+            Command::new("open", "Open recent", "Projects").icon("clock"),
+            Command::new("invite", "Invite teammate", "Team").icon("person.badge.plus"),
+            Command::new("billing", "Billing", "Settings").icon("creditcard").keywords(&["invoice", "plan"]),
+            Command::new("theme", "Toggle dark mode", "Settings").icon("moon").shortcut("⌘D"),
+        ],
+        theme,
+        |_| {},
+    );
+
+    let open = cx.create_signal(0b001u64);
+    section(cx, "Accordion", theme, move |cx| {
+        accordion(cx, &["What is Scion?", "Is it native?", "Can I eject components?"], open, true, theme, move |cx, i| {
+            let body = ["A Rust UI framework that drives real native views.", "Yes: UIKit and Android views, laid out by taffy.", "Yes: `scion ui eject <name>` copies the source into your app."][i];
+            styled_text(cx, body, TextStyle::body(theme).color(theme.ink_muted));
+        });
+    });
+
+    section(cx, "Data table", theme, move |cx| {
+        let rows: Vec<Vec<String>> = [
+            ("Acme Corp", "$12,400.00", "Paid", "Mar 2"),
+            ("Globex", "$980.50", "Pending", "Mar 4"),
+            ("Initech", "$4,215.00", "Paid", "Mar 7"),
+            ("Umbrella", "$18,900.00", "Overdue", "Feb 21"),
+            ("Hooli", "$2,050.00", "Paid", "Mar 9"),
+        ]
+        .iter()
+        .map(|(a, b, c, d)| vec![(*a).into(), (*b).into(), (*c).into(), (*d).into()])
+        .collect();
+        data_table(
+            cx,
+            &[Column::text("Customer"), Column::numeric("Amount"), Column::text("Status"), Column::text("Due")],
+            &rows,
+            theme,
+        );
+    });
+
+    section(cx, "Navigation & breadcrumbs", theme, move |cx| {
+        breadcrumb(cx, &["Home", "Workspace", "Projects", "Scion", "Settings"], theme, |_| {});
+        let tab = cx.create_signal(0usize);
+        navigation_bar(cx, &[("house", "Home"), ("magnifyingglass", "Search"), ("bell", "Inbox"), ("person", "Profile")], tab, theme, |_| {});
+    });
 }
 
 fn lists_page(cx: &mut UiContext<'_>, theme: Theme) {
@@ -1256,7 +1387,7 @@ fn themes_page(cx: &mut UiContext<'_>, theme: Theme) {
             .interactive_press()
             .on_tap(move || {
                 let appearance = [Appearance::System, Appearance::Light, Appearance::Dark][mode.get_untracked().min(2)];
-                switch_theme(Preset::ALL[picked.get_untracked().min(4)], appearance);
+                switch_theme(Preset::ALL[picked.get_untracked().min(Preset::ALL.len() - 1)], appearance);
             });
     });
     styled_text(

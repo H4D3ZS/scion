@@ -39,7 +39,7 @@ use objc2_ui_kit::{
     UIProgressView, UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollView,
     UIScrollViewDelegate, UISelectionFeedbackGenerator, UISemanticContentAttribute,
     UISheetPresentationControllerDetent, UITextBorderStyle, UITextField, UITextFieldViewMode,
-    UITextInputTraits, UITextView, UIView, UIViewAnimating, UIViewAnimationCurve,
+    UITextView, UIView, UIViewAnimating, UIViewAnimationCurve,
     UIViewAutoresizing, UIViewContentMode, UIViewController, UIViewPropertyAnimator,
     UIVisualEffectView,
 };
@@ -2102,7 +2102,18 @@ impl IosMounter {
                 ReturnKeyType::Search => UIReturnKeyType::Search,
                 ReturnKeyType::Send => UIReturnKeyType::Send,
             };
-            field.setReturnKeyType(ui_kind);
+            // UITextField answers `setReturnKeyType:` through message forwarding to a private
+            // traits object, so objc2's debug lookup of the method fails (launch-time panic)
+            // and KVC is rejected (NSUnknownKeyException). Swift's `returnKeyType = ...` is a
+            // plain forwarded objc_msgSend; do exactly that.
+            type SetInteger = unsafe extern "C-unwind" fn(*const AnyObject, objc2::runtime::Sel, isize);
+            // SAFETY: `objc_msgSend` called with the receiver, selector and one NSInteger
+            // argument matches `-[UITextField setReturnKeyType:(UIReturnKeyType)]`; the field is
+            // a live UITextField on the main thread.
+            unsafe {
+                let send: SetInteger = std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
+                send(any_ref(field), sel!(setReturnKeyType:), ui_kind.0);
+            }
         }
     }
 
