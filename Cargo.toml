@@ -55,7 +55,7 @@ scion-ota = { path = "crates/scion-ota" }
 scion-web = { path = "crates/scion-web" }
 scion-ui = { path = "crates/scion-ui" }
 scion = { path = "crates/scion" }
-scion-net = { path = "crates/scion-net" }
+scion-net = { path = "crates/scion-net", default-features = false }
 
 [profile.dev]
 opt-level = 0

@@ -103,6 +103,8 @@ pub fn sse(request: Request) -> SseStream {
 
 impl SseStream {
     /// The next event; `None` once the stream ended cleanly, `Some(Err)` on failure.
+    // `stream.next().await`, as with `StreamExt::next`; an `Iterator` would block the UI thread.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Next<'_> {
         Next { stream: self }
     }

@@ -7,8 +7,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     ABI_VERSION, EXPORT_ABI_VERSION, EXPORT_ADVANCE_CLOCK, EXPORT_ALLOC, EXPORT_DISPATCH_EVENT,
-    EXPORT_FREE, EXPORT_INIT, EXPORT_ON_LIFECYCLE, EXPORT_ON_VIEWPORT, HOST_MODULE, IMPORT_EMIT_EFFECT, IMPORT_LOG,
-    IMPORT_MEASURE_TEXT,
+    EXPORT_FREE, EXPORT_INIT, EXPORT_NET_DELIVER, EXPORT_ON_LIFECYCLE, EXPORT_ON_VIEWPORT, HOST_MODULE,
+    IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, IMPORT_NET,
 };
 
 /// Computes the deterministic lowercase 64-character SHA-256 hex digest of Project Scion's
@@ -33,6 +33,7 @@ pub fn native_abi_fingerprint() -> String {
         format!("export:{EXPORT_ADVANCE_CLOCK}:(u64)->u64"),
         format!("export:{EXPORT_ON_VIEWPORT}:(u32,u32)->u64"),
         format!("export:{EXPORT_ON_LIFECYCLE}:(u32)->u64"),
+        format!("export:{EXPORT_NET_DELIVER}:(u32,u32)->u64"),
     ] {
         hasher.update(sig.as_bytes());
         hasher.update(b"\n");
@@ -43,12 +44,14 @@ pub fn native_abi_fingerprint() -> String {
         format!("import:{IMPORT_MEASURE_TEXT}:(u32,u32,f32,u32,f32)->u64"),
         format!("import:{IMPORT_EMIT_EFFECT}:(u32,u32)->i32"),
         format!("import:{IMPORT_LOG}:(u32,u32,u32)->()"),
+        format!("import:{IMPORT_NET}:(u32,u32)->i32"),
     ] {
         hasher.update(sig.as_bytes());
         hasher.update(b"\n");
     }
 
     // Wire schema discriminants
+    hasher.update(b"net:bridge=1\n");
     hasher.update(
         b"widgets:Screen=0,View=1,Text=2,Button=3,TextInput=4,ScrollView=5,LazyList=6,MetalSurface=7,Image=8,ProgressBar=9,Shimmer=10,WebView=11,RichTextInput=12,PlatformView=13\n",
     );

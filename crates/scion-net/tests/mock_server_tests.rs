@@ -1,57 +1,13 @@
 //! `scion::net` against a local mock server, awaited on the Scion UI-thread executor.
 
-use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use scion_core::Runtime;
 use scion_net::{NetError, Request, fetch, sse};
 
-/// Serves `requests` connections, answering each with `respond(method, path, body)`.
-fn mock(requests: usize, respond: fn(&str, &str, &str) -> String) -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().take(requests).flatten() {
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let mut parts = line.split_whitespace();
-            let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
-            let mut len = 0;
-            loop {
-                let mut h = String::new();
-                reader.read_line(&mut h).unwrap();
-                if h.trim().is_empty() {
-                    break;
-                }
-                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
-                    len = v.trim().parse().unwrap_or(0);
-                }
-            }
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body).unwrap();
-            let mut out = stream;
-            let reply = respond(&method, &path, &String::from_utf8_lossy(&body));
-            let _ = out.write_all(reply.as_bytes());
-        }
-    });
-    port
-}
-
-fn json(status: u16, body: &str) -> String {
-    format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len())
-}
-
-/// Flushes until `done()` or a 5s deadline: what the platform main loop does on each wake.
-fn run_until(rt: &mut Runtime, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() && Instant::now() < deadline {
-        rt.flush_mutations();
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(done(), "timed out");
-}
+mod common;
+use common::{json, mock, run_until, ws_echo};
 
 #[derive(serde::Deserialize)]
 struct User {
@@ -171,4 +127,28 @@ fn timeouts_and_non_http_urls_fail_cleanly() {
     let errors = out.get_untracked();
     assert_eq!(errors[0], NetError::Timeout);
     assert!(matches!(errors[1], NetError::Unsupported(_)));
+}
+
+#[test]
+fn websocket_echo_round_trip() {
+    let port = ws_echo();
+    let mut rt = Runtime::new();
+    let got = rt.build(|cx| {
+        let got = cx.use_state(Vec::<String>::new());
+        cx.screen(|cx| {
+            cx.spawn(async move {
+                let mut socket = scion_net::ws::connect(&format!("ws://127.0.0.1:{port}/chat")).unwrap();
+                socket.send_text("hello");
+                socket.send_binary(vec![1, 2, 3]);
+                socket.send_text("bye");
+                while let Some(message) = socket.next().await {
+                    got.update(|v| v.push(format!("{:?}", message.unwrap())));
+                }
+                got.update(|v| v.push("closed".into()));
+            });
+        });
+        got
+    });
+    run_until(&mut rt, || got.with_untracked(|v| v.last().is_some_and(|l| l == "closed")));
+    assert_eq!(got.get_untracked(), vec![r#"Text("hello")"#, "Binary([1, 2, 3])", r#"Text("bye")"#, "closed"]);
 }

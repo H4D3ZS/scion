@@ -83,6 +83,12 @@ impl GuestRuntime {
         self.runtime.viewport()
     }
 
+    /// Flushes whatever changed since the last call (e.g. network results woke tasks) and
+    /// returns the encoded diff.
+    pub fn flush(&mut self, measurer: &mut impl TextMeasurer) -> Vec<u8> {
+        self.flush_encoded(measurer)
+    }
+
     fn flush_encoded(&mut self, measurer: &mut impl TextMeasurer) -> Vec<u8> {
         let mut ops: Vec<MutationOp> = self.runtime.flush_mutations();
         if self.runtime.is_layout_dirty() {
@@ -116,6 +122,18 @@ pub mod wasm_exports {
         ) -> u64;
         fn host_emit_effect(ptr: u32, len: u32) -> i32;
         fn host_log(level: u32, msg_ptr: u32, msg_len: u32);
+        fn host_net(ptr: u32, len: u32) -> i32;
+    }
+
+    /// Routes `scion::net` through the host app's transport (`scion_host::host_net`).
+    fn install_net_bridge() {
+        scion_net::set_transport(std::sync::Arc::new(scion_net::bridge::BridgeTransport::new(|bytes: &[u8]| {
+            // SAFETY: Passes a valid buffer slice in Wasm linear memory to the sandboxed host import.
+            let status = unsafe { host_net(bytes.as_ptr() as u32, bytes.len() as u32) };
+            if status != 0 {
+                log_to_host(3, &format!("host_net refused a request ({status})"));
+            }
+        })));
     }
 
     /// `TextMeasurer` delegating directly to the sandboxed `scion_host::host_measure_text` import.
@@ -196,6 +214,7 @@ pub mod wasm_exports {
     /// Entry point invoked by the `export_guest_app!` macro inside `scion_init`.
     pub fn run_init(vp_ptr: u32, vp_len: u32, builder: fn(&mut Runtime)) -> u64 {
         register_guest_app(builder);
+        install_net_bridge();
         scion_init_inner(vp_ptr, vp_len)
     }
 
@@ -306,6 +325,21 @@ pub mod wasm_exports {
                 }
                 _ => pack_ptr_len(0, 0),
             }
+        })
+    }
+
+    /// Exported network delivery: routes host results to pending `scion::net` futures, then
+    /// flushes so the tasks they woke render in the returned diff.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_net_deliver(ptr: u32, len: u32) -> u64 {
+        let batch = read_linear_slice(ptr, len);
+        if let Err(err) = scion_net::bridge::deliver(&batch) {
+            log_to_host(3, &format!("scion_net_deliver: {err}"));
+        }
+        let mut measurer = HostImportMeasurer;
+        GUEST_STATE.with(|slot| match slot.borrow_mut().as_mut() {
+            Some(guest) => alloc_and_write(&guest.flush(&mut measurer)),
+            None => pack_ptr_len(0, 0),
         })
     }
 

@@ -2909,7 +2909,9 @@ version = "0.3.0"
 dependencies = [
  "scion-core",
  "scion-layout",
+ "scion-net",
  "scion-ui",
+ "serde",
 ]
 
 [[package]]
@@ -2930,6 +2932,7 @@ dependencies = [
  "jni",
  "scion-core",
  "scion-layout",
+ "scion-net",
  "scion-ota",
 ]
 
@@ -2987,6 +2990,7 @@ dependencies = [
  "objc2-ui-kit",
  "scion-core",
  "scion-layout",
+ "scion-net",
  "scion-ota",
 ]
 
@@ -3017,6 +3021,7 @@ dependencies = [
  "getrandom 0.2.17",
  "scion-core",
  "scion-layout",
+ "scion-net",
  "scion-wasm-abi",
  "serde",
  "serde_json",
@@ -3072,6 +3077,7 @@ version = "0.3.0"
 dependencies = [
  "scion-core",
  "scion-layout",
+ "scion-net",
  "serde",
  "serde_json",
  "sha2",

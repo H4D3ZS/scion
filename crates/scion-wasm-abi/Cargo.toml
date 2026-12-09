@@ -9,7 +9,7 @@ default = []
 # Enables `extern "C"` Wasm guest exports (`scion_abi_version`, `scion_alloc`, `scion_free`,
 # `scion_init`, `scion_dispatch_event`, `scion_advance_clock`, `scion_on_viewport`) and
 # sandboxed `scion_host` imports on `wasm32-unknown-unknown`.
-guest-exports = ["dep:serde_json", "scion-core/serde"]
+guest-exports = ["dep:serde_json", "dep:scion-net", "scion-core/serde"]
 
 [dependencies]
 scion-core.workspace = true
@@ -23,3 +23,4 @@ serde = { workspace = true, optional = true }
 # and leave `serde_json` compiled-but-unused, tripping `cargo::unused_dependencies`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 serde_json = { workspace = true, optional = true }
+scion-net = { workspace = true, optional = true }

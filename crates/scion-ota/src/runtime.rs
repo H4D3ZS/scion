@@ -7,10 +7,11 @@ use scion_core::{EventPayload, HandlerId, LifecycleEvent, MutationOp, Viewport};
 use scion_layout::TextMeasurer;
 use scion_wasm_abi::{
     ABI_VERSION, CHANNEL_AI, EXPORT_ABI_VERSION, EXPORT_ADVANCE_CLOCK, EXPORT_ALLOC, EXPORT_DISPATCH_EVENT,
-    EXPORT_FREE, EXPORT_INIT, EXPORT_ON_LIFECYCLE, EXPORT_ON_VIEWPORT, GuestEvent, HOST_MODULE, HostEffectRequest,
-    IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, decode_host_effect, decode_mutation_ops_capped,
+    EXPORT_FREE, EXPORT_INIT, EXPORT_NET_DELIVER, EXPORT_ON_LIFECYCLE, EXPORT_ON_VIEWPORT, GuestEvent, HOST_MODULE,
+    HostEffectRequest, IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, IMPORT_NET, decode_host_effect, decode_mutation_ops_capped,
     encode_guest_event, encode_viewport, pack_size_f32, unpack_ptr_len,
 };
+use scion_net::bridge::HostBridge;
 use wasmi::{Caller, Engine, Linker, Memory, Module, Store, TrapCode, TypedFunc};
 
 use crate::{OtaError, OtaLimits};
@@ -27,6 +28,9 @@ const HOST_CALL_FUEL: u64 = 100;
 
 const LOG_ERROR: u32 = 3;
 
+/// Most network deliveries handed to a guest per [`OtaSession::pump_net`] call.
+const MAX_NET_BATCH_BYTES: usize = 4 << 20;
+
 struct HostState {
     limits: wasmi::StoreLimits,
     measurer: Box<dyn TextMeasurer>,
@@ -35,6 +39,8 @@ struct HostState {
     max_effect_bytes: usize,
     allowed_plugins: BTreeSet<String>,
     logs: Vec<(u32, String)>,
+    /// `scion::net` for the guest; `None` when networking is disabled.
+    net: Option<HostBridge>,
 }
 
 impl HostState {
@@ -85,6 +91,7 @@ pub struct OtaSession {
     advance_clock_fn: TypedFunc<u64, u64>,
     on_viewport_fn: TypedFunc<(u32, u32), u64>,
     on_lifecycle_fn: Option<TypedFunc<u32, u64>>,
+    net_deliver_fn: Option<TypedFunc<(u32, u32), u64>>,
 }
 
 impl OtaSession {
@@ -97,7 +104,8 @@ impl OtaSession {
     }
 
     /// Instantiates `wasm_bytes` inside `wasmi` (pure bytecode interpreter, zero JIT) with
-    /// strictly sandboxed `scion_host` imports (`host_measure_text`, `host_emit_effect`, `host_log`)
+    /// strictly sandboxed `scion_host` imports (`host_measure_text`, `host_emit_effect`, `host_log`,
+    /// `host_net`)
     /// and the given [`OtaLimits`] (fuel metering + linear-memory cap).
     pub fn instantiate_with_limits(
         wasm_bytes: &[u8],
@@ -221,6 +229,31 @@ impl OtaSession {
             )
             .map_err(|e| OtaError::WasmTrap(format!("failed binding host_log: {e}")))?;
 
+        // 4. `host_net(ptr, len) -> i32`: 0 accepted, -3 malformed, -4 networking disabled
+        linker
+            .func_wrap(
+                HOST_MODULE,
+                IMPORT_NET,
+                |mut caller: Caller<'_, HostState>, ptr: u32, len: u32| -> Result<i32, wasmi::Error> {
+                    charge_fuel(&mut caller, len.min(MAX_HOST_BYTES))?;
+                    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
+                        return Ok(-1);
+                    };
+                    if len > MAX_HOST_BYTES {
+                        return Ok(-2);
+                    }
+                    let mut buf = vec![0u8; len as usize];
+                    if mem.read(&caller, ptr as usize, &mut buf).is_err() {
+                        return Ok(-2);
+                    }
+                    Ok(match caller.data_mut().net.as_mut() {
+                        None => -4,
+                        Some(bridge) => bridge.execute(&buf).map_or(-3, |()| 0),
+                    })
+                },
+            )
+            .map_err(|e| OtaError::WasmTrap(format!("failed binding host_net: {e}")))?;
+
         let mut store = Store::new(
             &engine,
             HostState {
@@ -236,6 +269,7 @@ impl OtaSession {
                 max_effect_bytes: limits.memory_bytes(),
                 allowed_plugins: BTreeSet::new(),
                 logs: Vec::new(),
+                net: Some(HostBridge::new()),
             },
         );
 
@@ -281,6 +315,7 @@ impl OtaSession {
             .get_typed_func(&store, EXPORT_ON_VIEWPORT)
             .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ON_VIEWPORT}: {e}")))?;
         let on_lifecycle_fn = instance.get_typed_func(&store, EXPORT_ON_LIFECYCLE).ok();
+        let net_deliver_fn = instance.get_typed_func(&store, EXPORT_NET_DELIVER).ok();
 
         Ok(Self {
             store,
@@ -294,6 +329,7 @@ impl OtaSession {
             advance_clock_fn,
             on_viewport_fn,
             on_lifecycle_fn,
+            net_deliver_fn,
         })
     }
 
@@ -302,6 +338,49 @@ impl OtaSession {
     pub fn with_allowed_plugins(mut self, slugs: BTreeSet<String>) -> Self {
         self.store.data_mut().allowed_plugins = slugs;
         self
+    }
+
+    /// Turns the guest's `scion::net` access on (the default) or off. Off, `host_net` refuses every
+    /// command and open requests are cancelled.
+    pub fn with_network(mut self, enabled: bool) -> Self {
+        let net = &mut self.store.data_mut().net;
+        match (enabled, net.is_some()) {
+            (true, false) => *net = Some(HostBridge::new()),
+            (false, true) => *net = None,
+            _ => {}
+        }
+        self
+    }
+
+    /// Called, on any thread, when a network result for the guest arrives: wake the main loop
+    /// there and call [`Self::pump_net`].
+    pub fn set_net_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        if let Some(bridge) = self.store.data().net.as_ref() {
+            bridge.set_waker(wake);
+        }
+    }
+
+    /// Hands arrived network results to the guest (`scion_net_deliver`) and returns the diff of
+    /// what the woken tasks changed. Cheap when nothing arrived.
+    pub fn pump_net(&mut self) -> Result<Vec<MutationOp>, OtaError> {
+        let mut ops = Vec::new();
+        let budget = MAX_NET_BATCH_BYTES.min(self.limits.memory_bytes() / 4);
+        // A few batches per call, so a flood of chunks cannot stall a frame.
+        for _ in 0..8 {
+            let Some(batch) = self.store.data_mut().net.as_mut().and_then(|b| b.take_deliveries(budget)) else {
+                break;
+            };
+            let Some(deliver) = self.net_deliver_fn else {
+                continue;
+            };
+            ops.extend(self.call_bytes_to_ops(deliver, &batch)?);
+        }
+        Ok(ops)
+    }
+
+    /// Requests and sockets the guest has open.
+    pub fn open_net_requests(&self) -> usize {
+        self.store.data().net.as_ref().map_or(0, HostBridge::open)
     }
 
     /// Calls `scion_init` with `viewport` and returns the initial `Vec<MutationOp>` frame batch.

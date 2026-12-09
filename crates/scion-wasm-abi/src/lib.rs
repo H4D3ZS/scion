@@ -2,7 +2,8 @@
 //! and Browser Website View (`scion-web`).
 //!
 //! # Sandboxing Invariants
-//! - Host imports are strictly limited to `host_measure_text`, `host_emit_effect`, and `host_log`.
+//! - Host imports are strictly limited to `host_measure_text`, `host_emit_effect`, `host_log`, and
+//!   `host_net` (the app's own OS network transport, via `scion_net::bridge`).
 //! - NO raw `objc2`, NO `JNIEnv`, and NO `.with_native_view` escape hatch is exposed across the
 //!   Wasm boundary.
 //! - Binary encoding/decoding (`codec`) and `native_abi_fingerprint()` are 100% Safe Rust.
@@ -49,12 +50,20 @@ pub const EXPORT_ON_VIEWPORT: &str = "scion_on_viewport";
 /// [`scion_core::LifecycleEvent::code`]).
 pub const EXPORT_ON_LIFECYCLE: &str = "scion_on_lifecycle";
 
+/// Optional exported guest network delivery (`(ptr: u32, len: u32) -> u64`): routes a
+/// `scion_net::bridge::Delivery` batch to the guest's pending requests, flushes, and returns the
+/// encoded diff.
+pub const EXPORT_NET_DELIVER: &str = "scion_net_deliver";
+
 /// Sandboxed host import measuring native text bounds (`(ptr, len, font_size, weight, max_width) -> u64`).
 pub const IMPORT_MEASURE_TEXT: &str = "host_measure_text";
 /// Sandboxed host import emitting a [`HostEffectRequest`] (`(ptr, len) -> i32`).
 pub const IMPORT_EMIT_EFFECT: &str = "host_emit_effect";
 /// Sandboxed host import emitting a structured diagnostic log (`(level, ptr, len)`).
 pub const IMPORT_LOG: &str = "host_log";
+/// Sandboxed host import running a `scion_net::bridge::Command` on the host app's network
+/// transport (`(ptr, len) -> i32`: 0 accepted, -3 malformed, -4 network disabled for this guest).
+pub const IMPORT_NET: &str = "host_net";
 
 /// Packs a `(ptr, len)` pair into a single `u64` Wasm return value (`ptr << 32 | len`).
 #[inline]

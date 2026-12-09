@@ -9,6 +9,7 @@ ed25519-dalek.workspace = true
 getrandom.workspace = true
 scion-core.workspace = true
 scion-layout.workspace = true
+scion-net.workspace = true
 scion-wasm-abi.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -80,6 +80,8 @@ impl WebSocket {
     }
 
     /// The next message; `None` once the socket closed cleanly.
+    // `stream.next().await`, as with `StreamExt::next`; an `Iterator` would block the UI thread.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> NextMessage<'_> {
         NextMessage { socket: self }
     }

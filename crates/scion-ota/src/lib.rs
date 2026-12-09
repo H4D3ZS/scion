@@ -6,7 +6,8 @@
 //! - Uses `wasmi` (100% pure Rust bytecode interpreter; ZERO JIT / executable W^X memory pages).
 //! - Verifies `PatchManifest` Ed25519 signature, SHA-256 digest, `ABI_VERSION`, and
 //!   `native_abi_fingerprint()` BEFORE loading a single Wasm byte.
-//! - Sandboxed host imports expose ONLY `host_measure_text`, `host_emit_effect`, and `host_log`
+//! - Sandboxed host imports expose ONLY `host_measure_text`, `host_emit_effect`, `host_log`, and
+//!   `host_net` (`scion::net` over the app's own OS transport; see [`OtaSession::pump_net`])
 //!   (never raw `objc2`, `JNIEnv`, or `.with_native_view`).
 //! - Strictly opt-in via `scion-ui`'s `ota` Cargo feature.
 

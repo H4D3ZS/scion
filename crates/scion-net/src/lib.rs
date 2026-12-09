@@ -4,8 +4,9 @@
 //! awaited inside `cx.spawn` on the UI thread so results go straight into signals. The bytes move
 //! through a platform [`Transport`] registered at launch: `NSURLSession` (HTTP/2 and HTTP/3,
 //! system TLS) on iOS, the Android runner's network bridge, or the built-in std transport
-//! ([`host::HostTransport`], plain `http://`) for desktop previews and tests. Apps link no TLS
-//! stack of their own.
+//! ([`host::HostTransport`], plain `http://` / `ws://`) for desktop previews and tests. An OTA
+//! guest running in `wasmi` reaches the same platform transport through [`bridge`], so AOT and
+//! interpreted builds run identical networking code. Apps link no TLS stack of their own.
 //!
 //! ```no_run
 //! use scion_net::{Request, fetch};
@@ -15,6 +16,7 @@
 //! # Ok(()) }
 //! ```
 
+pub mod bridge;
 pub mod host;
 pub mod sse;
 pub mod ws;
@@ -67,7 +69,9 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     /// Body bytes.
     pub body: Vec<u8>,
-    /// Whole-request timeout.
+    /// Connect and idle timeout: the request fails with [`NetError::Timeout`] when connecting, or
+    /// waiting for the next bytes, takes longer. Long-lived streams (SSE) stay open while data
+    /// keeps arriving.
     pub timeout: Duration,
 }
 
