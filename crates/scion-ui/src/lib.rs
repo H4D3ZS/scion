@@ -30,6 +30,8 @@ pub mod motion;
 pub mod shader;
 pub mod hero;
 pub mod rich;
+pub mod tonal;
+pub mod physics;
 pub mod virtualize;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
@@ -81,6 +83,7 @@ pub mod prelude {
     pub use crate::presets::Preset;
     pub use crate::shader::{Shaded, Shader, ShaderPreset};
     pub use crate::hero::{HERO_SPRING, Heroic};
+    pub use crate::physics::{FeedbackStyle, SpringTracker, Tactile};
     pub use crate::rich::{RichText, Span, linkify, reactive_rich_text, rich_text, sale_price};
     pub use crate::virtualize::{virtual_grid, virtual_list};
     pub use crate::typography::{

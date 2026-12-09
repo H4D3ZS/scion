@@ -12,7 +12,8 @@
         android:label="Hello Lippie"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
-        android:extractNativeLibs="true">
+        android:extractNativeLibs="true"
+        android:enableOnBackInvokedCallback="true">
         <activity
             android:name="dev.scion.runner.ScionActivity"
             android:exported="true"

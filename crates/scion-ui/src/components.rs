@@ -11,6 +11,7 @@ use scion_core::{
     ProgressValue, ScrollAxis, Signal, SpringSpec, SwipeDirection, TransitionSpec, UiContext,
 };
 
+use crate::physics::{FeedbackStyle, Tactile};
 use crate::chrome::{GLASS_DOCK_TAG, SHEET_CONTENT_TAG};
 use crate::icon::Icon;
 use crate::theme::Theme;
@@ -55,6 +56,11 @@ pub fn button<'a>(
         ButtonVariant::Primary => HapticStyle::Medium,
         _ => HapticStyle::Light,
     };
+    // Filled buttons ripple / bloom in their on-accent ink, which reads on the accent fill.
+    let feedback = match (variant, theme.feedback) {
+        (ButtonVariant::Primary, FeedbackStyle::Ripple | FeedbackStyle::Bloom) => (theme.accent_ink & 0xFFFF_FF00) | 0x3D,
+        _ => theme.feedback_color(),
+    };
     cx.button(label)
         .font_size(theme.body)
         .font_weight(700)
@@ -67,6 +73,7 @@ pub fn button<'a>(
         .width(Dimension::Percent(100.0))
         .spring(SpringSpec::snappy())
         .haptic(haptic)
+        .touch_feedback_style(theme.feedback, feedback)
 }
 
 /// Fill and ink for a selectable [`chip`] in the given state (for reactive re-styling).
@@ -98,6 +105,7 @@ pub fn chip<'a>(
         .min_height(theme.min_hit)
         .padding(Theme::inset_vh(theme.s, theme.l))
         .haptic(HapticStyle::Light)
+        .touch_feedback(theme)
 }
 
 /// A pill search input. The placeholder carries the prompt (no duplicate label line).

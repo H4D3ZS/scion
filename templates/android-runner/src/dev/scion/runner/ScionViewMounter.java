@@ -158,6 +158,7 @@ public final class ScionViewMounter {
     private static final int EVENT_TEXT_CHANGED = 1;
     private static final int EVENT_SCROLL = 3;
     private static final int EVENT_SUBMIT = 4;
+    private static final int EVENT_SWIPE = 6;
     private static final int EVENT_LONG_PRESS = 5;
     private static final int EVENT_NAVIGATION = 9;
 
@@ -214,6 +215,16 @@ public final class ScionViewMounter {
 
     /** Handles Android system back gesture/button by dismissing active sheets or popping routes. */
     public boolean handleBackPress() {
+        // A visible predictive-back screen commits by delivering its Swipe handler.
+        View back = predictiveBackView();
+        if (back != null) {
+            Long handler = swipeHandlers.get(predictiveBackId);
+            resetPredictiveBack(back, true);
+            if (handler != null) {
+                activity.dispatchSwipe(handler, 1);
+                return true;
+            }
+        }
         if (activeSheetOverlay != null) {
             dismissSheet(true);
             return true;
@@ -638,6 +649,10 @@ public final class ScionViewMounter {
                     throw new IllegalStateException("Unknown Scion opcode: " + op);
             }
         }
+        if (!anchors.isEmpty()) {
+            // After layout lands this frame's frames, so anchors measure their final positions.
+            rootContainer.post(this::fitAnchors);
+        }
     }
 
     private void createView(long id, int kind) {
@@ -921,6 +936,24 @@ public final class ScionViewMounter {
                 hero(id, v, aux, f[0], f[1]);
                 break;
             }
+            case 15: { // touch feedback: raw = {style, color}
+                applyTouchFeedback(id, v, raw[0], raw[1]);
+                break;
+            }
+            case 16: { // rubber band: raw[0] = horizontal; f = {limit, response, damping}
+                attachRubberBand(v, raw[0] != 0, f[0] * density, f[1], f[2]);
+                break;
+            }
+            case 17: { // predictive back (system gesture progress drives the transform)
+                predictiveBackId = id;
+                break;
+            }
+            case 18: { // anchor: aux = anchor node, f[0] = gap
+                anchors.put(id, new long[] {aux});
+                anchorGaps.put(id, f[0] * density);
+                fitAnchor(id);
+                break;
+            }
             case 12: { // progress arc
                 if (Build.VERSION.SDK_INT < 23) {
                     break;
@@ -972,10 +1005,16 @@ public final class ScionViewMounter {
             return new float[] {x, dx};
         }
 
+        /** Last time the motion is outside 0.1% (mirrors Rust {@code spring_settle_time}). */
         static float settle(float response, float zeta) {
-            float w0 = (float) (2.0 * Math.PI / Math.max(0.05f, response));
-            float z = Math.max(0.05f, Math.min(0.999f, zeta));
-            return Math.max(0.1f, Math.min(4f, (float) (Math.log(1000.0) / (z * w0))));
+            final float dt = 1f / 240f;
+            float lastOut = 0f;
+            for (float t = 0f; t <= 4f; t += dt) {
+                if (Math.abs(state(response, zeta, 0f, t)[0]) >= 1e-3f) {
+                    lastOut = t;
+                }
+            }
+            return Math.max(0.1f, Math.min(4f, lastOut + dt));
         }
     }
 
@@ -1102,6 +1141,310 @@ public final class ScionViewMounter {
         flight.animator = anim;
         heroFlights.put(toId, flight);
         anim.start();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Touch feedback, rubber band, predictive back and anchored surfaces (mirrors
+    // scion-ios/src/mounter/feedback.rs and scion_layout::motion).
+    // ---------------------------------------------------------------------------------------
+
+    private final HashMap<Long, Long> swipeHandlers = new HashMap<>();
+    private final HashMap<Long, long[]> anchors = new HashMap<>();
+    private final HashMap<Long, Float> anchorGaps = new HashMap<>();
+    private long predictiveBackId;
+
+    /** scion_layout::motion::rubber_band. */
+    private static float rubberBand(float overshoot, float limit) {
+        if (limit <= 0f) {
+            return 0f;
+        }
+        float x = Math.abs(overshoot);
+        float banded = limit * (1f - 1f / (x * 0.55f / limit + 1f));
+        return Math.copySign(banded, overshoot);
+    }
+
+    /** Ripple = native RippleDrawable from the touch hotspot; compress / bloom = PressDrawable. */
+    private void applyTouchFeedback(long id, View v, int style, int rgba) {
+        if (Build.VERSION.SDK_INT < 23) {
+            return;
+        }
+        Float r = cornerRadii.get(id);
+        float radiusPx = r != null ? r * density : 0f;
+        int argb = rgbaToArgb(rgba);
+        if (style == 0) {
+            GradientDrawable mask = new GradientDrawable();
+            mask.setColor(Color.WHITE);
+            mask.setCornerRadius(radiusPx);
+            v.setForeground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(argb), null, mask));
+        } else {
+            v.setForeground(new PressDrawable(style, argb, radiusPx, density));
+        }
+    }
+
+    /**
+     * Compress (style 1): 1px active ring + 0.97 scale while pressed. Bloom (style 2): a soft
+     * radial highlight at the hotspot. Driven by the View's pressed state and touch hotspot.
+     */
+    private static final class PressDrawable extends Drawable {
+        private final int style;
+        private final int argb;
+        private final float radius;
+        private final float density;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float hx;
+        private float hy;
+        private boolean pressed;
+        private float level;
+        private ValueAnimator anim;
+
+        PressDrawable(int style, int argb, float radius, float density) {
+            this.style = style;
+            this.argb = argb;
+            this.radius = radius;
+            this.density = density;
+        }
+
+        @Override
+        public boolean isStateful() {
+            return true;
+        }
+
+        @Override
+        public void setHotspot(float x, float y) {
+            hx = x;
+            hy = y;
+        }
+
+        @Override
+        protected boolean onStateChange(int[] state) {
+            boolean now = false;
+            for (int s : state) {
+                if (s == android.R.attr.state_pressed) {
+                    now = true;
+                }
+            }
+            if (now == pressed) {
+                return false;
+            }
+            pressed = now;
+            Callback cb = getCallback();
+            if (style == 1 && cb instanceof View) {
+                ((View) cb).animate().scaleX(now ? 0.97f : 1f).scaleY(now ? 0.97f : 1f)
+                        .setDuration(now ? 120 : 260).setInterpolator(springInterpolator(now ? 1f : 0.8f)).start();
+            }
+            if (anim != null) {
+                anim.cancel();
+            }
+            anim = ValueAnimator.ofFloat(level, now ? 1f : 0f);
+            anim.setDuration(now ? 110 : 240);
+            anim.addUpdateListener(a -> {
+                level = (float) a.getAnimatedValue();
+                invalidateSelf();
+            });
+            anim.start();
+            return true;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            if (level <= 0.001f) {
+                return;
+            }
+            android.graphics.Rect b = getBounds();
+            int alpha = Math.round(Color.alpha(argb) * level);
+            int color = (argb & 0x00FFFFFF) | (alpha << 24);
+            if (style == 1) {
+                paint.setShader(null);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, density));
+                paint.setColor(color);
+                float inset = paint.getStrokeWidth() / 2f;
+                canvas.drawRoundRect(new RectF(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset),
+                        radius, radius, paint);
+            } else {
+                float reach = Math.max(24f * density, Math.min(b.width(), b.height()) * 0.75f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setShader(new android.graphics.RadialGradient(hx, hy, reach,
+                        new int[] {color, color & 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
+                canvas.save();
+                android.graphics.Path clip = new android.graphics.Path();
+                clip.addRoundRect(new RectF(b), radius, radius, android.graphics.Path.Direction.CW);
+                canvas.clipPath(clip);
+                canvas.drawRect(b, paint);
+                canvas.restore();
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter filter) {
+            paint.setColorFilter(filter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** One-axis drag with asymptotic resistance past `limitPx`; springs home with velocity. */
+    private void attachRubberBand(View v, boolean horizontal, float limitPx, float response, float damping) {
+        final float[] start = new float[2];
+        final android.view.VelocityTracker[] tracker = new android.view.VelocityTracker[1];
+        v.setOnTouchListener((view, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    start[0] = e.getRawX();
+                    start[1] = e.getRawY();
+                    view.animate().cancel();
+                    tracker[0] = android.view.VelocityTracker.obtain();
+                    tracker[0].addMovement(e);
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    if (tracker[0] != null) {
+                        tracker[0].addMovement(e);
+                    }
+                    float raw = horizontal ? e.getRawX() - start[0] : e.getRawY() - start[1];
+                    float d = Math.abs(raw) <= limitPx ? raw
+                            : Math.copySign(limitPx + rubberBand(Math.abs(raw) - limitPx, limitPx), raw);
+                    if (horizontal) {
+                        view.setTranslationX(d);
+                    } else {
+                        view.setTranslationY(d);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    float current = horizontal ? view.getTranslationX() : view.getTranslationY();
+                    float velocity = 0f;
+                    if (tracker[0] != null) {
+                        tracker[0].computeCurrentVelocity(1000);
+                        velocity = horizontal ? tracker[0].getXVelocity() : tracker[0].getYVelocity();
+                        tracker[0].recycle();
+                        tracker[0] = null;
+                    }
+                    final float launch = Math.abs(current) > 1f ? -velocity / current : 0f;
+                    final float settle = HeroFlight.settle(response, damping);
+                    ValueAnimator home = ValueAnimator.ofFloat(0f, 1f);
+                    home.setDuration((long) (settle * 1000f));
+                    home.setInterpolator(p -> 1f - HeroFlight.state(response, damping, launch, p * settle)[0]);
+                    home.addUpdateListener(a -> {
+                        float p = (float) a.getAnimatedValue();
+                        if (horizontal) {
+                            view.setTranslationX(current * (1f - p));
+                        } else {
+                            view.setTranslationY(current * (1f - p));
+                        }
+                    });
+                    home.start();
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        });
+    }
+
+    private View predictiveBackView() {
+        if (predictiveBackId == 0) {
+            return null;
+        }
+        View v = views.get(predictiveBackId);
+        return v != null && v.isShown() ? v : null;
+    }
+
+    /** Android 14 system back progress (0..1) applied to the visible predictive-back screen. */
+    public void predictiveBackProgress(float progress) {
+        View v = predictiveBackView();
+        if (v == null) {
+            return;
+        }
+        float p = Math.max(0f, Math.min(1f, progress));
+        float eased = 1f - (1f - p) * (1f - p);
+        float scale = 1f - 0.10f * eased;
+        final float radius = 32f * density * eased;
+        v.setScaleX(scale);
+        v.setScaleY(scale);
+        v.setTranslationX(p * 16f * density);
+        v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    /** Springs the predictive-back screen home (cancelled gesture, or after committing). */
+    public void predictiveBackCancelled() {
+        View v = predictiveBackView();
+        if (v != null) {
+            resetPredictiveBack(v, false);
+        }
+    }
+
+    private void resetPredictiveBack(View v, boolean committed) {
+        v.animate().scaleX(1f).scaleY(1f).translationX(0f)
+                .setDuration(committed ? 200 : 380).setInterpolator(springInterpolator(committed ? 1f : 0.8f))
+                .withEndAction(() -> {
+                    v.setClipToOutline(false);
+                    v.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+                })
+                .start();
+    }
+
+    /** Positions an anchored overlay surface next to its anchor (scion_layout::place_anchored). */
+    private void fitAnchor(long id) {
+        View surface = views.get(id);
+        long[] a = anchors.get(id);
+        View anchor = a == null ? null : views.get(a[0]);
+        if (surface == null || anchor == null || !surface.isShown()) {
+            return;
+        }
+        surface.setTranslationX(0f);
+        surface.setTranslationY(0f);
+        int[] al = new int[2];
+        int[] sl = new int[2];
+        anchor.getLocationInWindow(al);
+        surface.getLocationInWindow(sl);
+        View root = surface.getRootView();
+        float margin = 8f * density;
+        float bx = margin;
+        float by = margin;
+        float bw = root.getWidth() - 2f * margin;
+        float bh = root.getHeight() - 2f * margin;
+        if (Build.VERSION.SDK_INT >= 23 && root.getRootWindowInsets() != null) {
+            android.view.WindowInsets in = root.getRootWindowInsets();
+            by += in.getSystemWindowInsetTop();
+            bh -= in.getSystemWindowInsetTop() + in.getSystemWindowInsetBottom();
+        }
+        float gap = anchorGaps.containsKey(id) ? anchorGaps.get(id) : 0f;
+        float w = surface.getWidth();
+        float h = surface.getHeight();
+        float below = al[1] + anchor.getHeight() + gap;
+        float above = al[1] - gap - h;
+        boolean fitsBelow = below + h <= by + bh;
+        boolean fitsAbove = above >= by;
+        float y = (fitsBelow || !fitsAbove) ? Math.max(by, Math.min(below, by + bh - h)) : above;
+        float maxX = Math.max(bx, bx + bw - w);
+        float x = al[0] + w > bx + bw
+                ? Math.max(bx, Math.min(al[0] + anchor.getWidth() - w, maxX))
+                : Math.max(bx, Math.min(al[0], maxX));
+        surface.setTranslationX(x - sl[0]);
+        surface.setTranslationY(y - sl[1]);
+    }
+
+    /** Re-fits every anchored surface (called after each batch, once frames are applied). */
+    private void fitAnchors() {
+        for (Long id : anchors.keySet()) {
+            fitAnchor(id);
+        }
     }
 
     /** Shared AGSL prelude: uniforms (sizes in dp) and noise helpers for every shader preset. */
@@ -1502,6 +1845,12 @@ public final class ScionViewMounter {
         stopPulse(id);
         View view = views.remove(id);
         richTexts.remove(id);
+        swipeHandlers.remove(id);
+        anchors.remove(id);
+        anchorGaps.remove(id);
+        if (predictiveBackId == id) {
+            predictiveBackId = 0;
+        }
         wantedImages.remove(id);
         imageTokens.remove(id);
         scrollHandlers.remove(id);
@@ -2589,6 +2938,9 @@ public final class ScionViewMounter {
             // header attached later shares this listener via `scrollHandlers`.
             scrollHandlers.put(id, handlerId);
             view.setOnScrollChangeListener((v, x, y, ox, oy) -> dispatchScroll(id, x, y));
+        } else if (eventKind == EVENT_SWIPE) {
+            // Delivered by predictive back (handleBackPress) for the bound screen.
+            swipeHandlers.put(id, handlerId);
         } else if (eventKind == EVENT_LONG_PRESS) {
             view.setOnLongClickListener(
                     v -> {

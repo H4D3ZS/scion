@@ -86,6 +86,16 @@ pub struct Theme {
     pub hairline_width: f32,
     /// Minimum interactive hit target (44pt, per platform HIG).
     pub min_hit: f32,
+
+    /// Floating surface for popovers, dropdown menus and command palettes.
+    pub popover: u32,
+    /// Quieter border for inner dividers (table rows, accordion separators).
+    pub border_muted: u32,
+    /// Tonal container ramp, lowest to highest (Material 3 `surface_container_lowest`, `_low`,
+    /// `surface_container`, `_high`, `_highest`): elevation by tone instead of shadow.
+    pub surface_containers: [u32; 5],
+    /// How controls acknowledge touches (ripple / compress / bloom).
+    pub feedback: scion_layout::motion::FeedbackStyle,
 }
 
 impl Theme {
@@ -130,6 +140,10 @@ impl Theme {
             radius_pill: 24.0,
             hairline_width: 0.5,
             min_hit: 44.0,
+            popover: 0xFFFF_FFFF,
+            border_muted: 0xF3F4_F6FF,
+            surface_containers: [0xFFFF_FFFF, 0xF8F9_FAFF, 0xF3F4_F6FF, 0xECEE_F1FF, 0xE5E7_EBFF],
+            feedback: scion_layout::motion::FeedbackStyle::Compress,
         }
     }
 
@@ -160,6 +174,9 @@ impl Theme {
             overlay_strong: 0xFFFF_FF3D,
             transparent: 0x0000_0000,
             watermark: 0xF3F4_F60A,
+            popover: 0x161A_22FF,
+            border_muted: 0x1F24_2EFF,
+            surface_containers: [0x080A_0EFF, 0x1114_1AFF, 0x161A_22FF, 0x1D22_2BFF, 0x242A_35FF],
             ..Self::light()
         }
     }
@@ -206,6 +223,49 @@ impl Theme {
         }
     }
 
+    /// `surface_container_lowest` (Material 3 naming).
+    #[must_use]
+    pub const fn surface_container_lowest(&self) -> u32 {
+        self.surface_containers[0]
+    }
+
+    /// `surface_container_low`.
+    #[must_use]
+    pub const fn surface_container_low(&self) -> u32 {
+        self.surface_containers[1]
+    }
+
+    /// `surface_container`.
+    #[must_use]
+    pub const fn surface_container(&self) -> u32 {
+        self.surface_containers[2]
+    }
+
+    /// `surface_container_high`.
+    #[must_use]
+    pub const fn surface_container_high(&self) -> u32 {
+        self.surface_containers[3]
+    }
+
+    /// `surface_container_highest`.
+    #[must_use]
+    pub const fn surface_container_highest(&self) -> u32 {
+        self.surface_containers[4]
+    }
+
+    /// Color the touch-feedback layer draws in: translucent ink for ripples, the ink-secondary
+    /// ring for compression, a soft white (dark) / accent (light) highlight for bloom.
+    #[must_use]
+    pub const fn feedback_color(&self) -> u32 {
+        match self.feedback {
+            scion_layout::motion::FeedbackStyle::Ripple => (self.ink & 0xFFFF_FF00) | 0x29,
+            scion_layout::motion::FeedbackStyle::Compress => self.ink_secondary,
+            scion_layout::motion::FeedbackStyle::Bloom => {
+                if relative_luminance_const(self.surface) < 0.2 { 0xFFFF_FF4D } else { (self.accent & 0xFFFF_FF00) | 0x40 }
+            }
+        }
+    }
+
     /// Composites `fg_rgba` (using its alpha byte) over opaque `bg_rgba`, returning an opaque
     /// `0xRRGGBBFF` color. Used to derive solid tinted surfaces for status banners and badges
     /// whose WCAG contrast can be verified deterministically.
@@ -237,6 +297,14 @@ impl Default for Theme {
     fn default() -> Self {
         Self::light()
     }
+}
+
+/// Rough luminance usable in `const` contexts (Rec. 709 weights on gamma-encoded channels).
+const fn relative_luminance_const(rgba: u32) -> f32 {
+    let r = ((rgba >> 24) & 0xFF) as f32;
+    let g = ((rgba >> 16) & 0xFF) as f32;
+    let b = ((rgba >> 8) & 0xFF) as f32;
+    (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
 }
 
 /// WCAG 2.x relative luminance of a packed `0xRRGGBBAA` color (alpha ignored), `0.0..=1.0`.

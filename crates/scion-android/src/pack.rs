@@ -91,7 +91,9 @@ pub const OP_BIND_PLATFORM_VIEW: i32 = 32;
 /// 6 animate, 7 entrance, 8 attach-swipe-row, 9 attach-parallax, 10 gradient-fill,
 /// 11 vector-path (`aux_hi` = point count; `2 * count` extra floats follow), 12 arc,
 /// 13 shader (`aux` = colors 0/1, `aux2` = color 2 + preset code; floats = speed, intensity),
-/// 14 hero morph (`aux` = source node; floats = spring response, damping ratio).
+/// 14 hero morph (`aux` = source node; floats = spring response, damping ratio),
+/// 15 touch feedback (`aux` = style code, color), 16 rubber band (`aux_hi` = horizontal;
+/// floats = limit, response, damping), 17 predictive back, 18 anchor (`aux` = anchor; float = gap).
 pub const OP_MOTION: i32 = 64;
 /// Fixed float payload width of an [`OP_MOTION`] record.
 pub const MOTION_FLOATS: usize = 7;
@@ -1757,6 +1759,23 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
                 f[0] = spring.response;
                 f[1] = spring.damping_ratio;
                 14
+            }
+            MotionKind::TouchFeedback { style, color } => {
+                aux = (style.code(), *color as i32);
+                15
+            }
+            MotionKind::RubberBand { horizontal, limit, spring } => {
+                aux = (i32::from(*horizontal), 0);
+                f[0] = *limit;
+                f[1] = spring.response;
+                f[2] = spring.damping_ratio;
+                16
+            }
+            MotionKind::PredictiveBack => 17,
+            MotionKind::Anchor { anchor, gap } => {
+                aux = node_id_to_i32_pair(*anchor);
+                f[0] = *gap;
+                18
             }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 aux = node_id_to_i32_pair(*content);

@@ -161,6 +161,22 @@ fn editorial_passes_every_viewport() {
 }
 
 #[test]
+fn shadcn_passes_every_viewport() {
+    assert_clean(Preset::Shadcn);
+}
+
+#[test]
+fn material3_passes_every_viewport() {
+    assert_clean(Preset::Material3);
+}
+
+#[test]
+fn every_preset_has_an_audit() {
+    // Guards against adding a preset without auditing it.
+    assert_eq!(Preset::ALL.len(), 7, "add a *_passes_every_viewport test for the new preset");
+}
+
+#[test]
 fn social_passes_every_viewport() {
     assert_clean(Preset::Social);
 }

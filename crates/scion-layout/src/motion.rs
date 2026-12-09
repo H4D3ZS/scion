@@ -58,6 +58,24 @@ impl Spring {
         }
     }
 
+    /// **Spatial channel** (position, scale, size, sliding indicators): slightly underdamped so
+    /// moving things land with a natural hint of settle (`ζ = 0.8`, 0.42s).
+    pub const fn spatial() -> Self {
+        Self {
+            response: 0.42,
+            damping_ratio: 0.80,
+        }
+    }
+
+    /// **Effects channel** (opacity, tint, blur, color): critically damped, never overshoots,
+    /// so fades cannot flash past their target (`ζ = 1.0`, 0.30s).
+    pub const fn effects() -> Self {
+        Self {
+            response: 0.30,
+            damping_ratio: 1.0,
+        }
+    }
+
     /// Duration in milliseconds the platform animators run this spring for.
     #[must_use]
     pub fn duration_ms(&self) -> u32 {
@@ -120,6 +138,109 @@ impl Default for MotionTransform {
     fn default() -> Self {
         Self::IDENTITY
     }
+}
+
+/// How a control acknowledges a touch at the finger's exact `(x, y)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FeedbackStyle {
+    /// Material 3: a radial ink ripple expanding from the touch point with a soft edge fade.
+    Ripple,
+    /// shadcn / editorial: a crisp `0.97` compression plus a `1px` active ring.
+    #[default]
+    Compress,
+    /// Glass / midnight: a soft specular bloom centered on the touch point.
+    Bloom,
+}
+
+impl FeedbackStyle {
+    /// Stable wire code (`0..=2`).
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Ripple => 0,
+            Self::Compress => 1,
+            Self::Bloom => 2,
+        }
+    }
+
+    /// Decodes [`Self::code`].
+    #[must_use]
+    pub const fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ripple),
+            1 => Some(Self::Compress),
+            2 => Some(Self::Bloom),
+            _ => None,
+        }
+    }
+}
+
+/// Scale a pressed control compresses to in [`FeedbackStyle::Compress`].
+pub const PRESS_SCALE: f32 = 0.97;
+
+/// Scale the outgoing screen reaches at full [predictive back](MotionKind::PredictiveBack).
+pub const PREDICTIVE_BACK_MIN_SCALE: f32 = 0.90;
+
+/// Corner radius the outgoing screen reaches at full predictive back.
+pub const PREDICTIVE_BACK_RADIUS: f32 = 32.0;
+
+/// Predictive-back progress past which releasing commits the back navigation.
+pub const PREDICTIVE_BACK_COMMIT: f32 = 0.35;
+
+/// Asymptotic rubber-band resistance shared by every over-dragged surface (sheets, swipe rows,
+/// carousels, drag handles): `limit * (1 - 1 / (overshoot * c / limit + 1))` with `c = 0.55`,
+/// the curve native scroll views use. Displacement grows almost 1:1 at first and approaches
+/// `limit` but never reaches it, so a surface can be pulled but never torn away. Negative
+/// overshoots mirror.
+#[must_use]
+pub fn rubber_band(overshoot: f32, limit: f32) -> f32 {
+    if limit <= 0.0 || !overshoot.is_finite() {
+        return 0.0;
+    }
+    let x = overshoot.abs();
+    let banded = limit * (1.0 - 1.0 / (x * 0.55 / limit + 1.0));
+    banded.copysign(overshoot)
+}
+
+/// Predictive-back transform for edge-swipe `progress` (`0.0..=1.0`): `(scale, corner_radius)`,
+/// scaling `1.0 -> 0.90` and rounding `0 -> 32pt` along an ease-out curve.
+#[must_use]
+pub fn predictive_back(progress: f32) -> (f32, f32) {
+    let p = progress.clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - p) * (1.0 - p);
+    (
+        1.0 - (1.0 - PREDICTIVE_BACK_MIN_SCALE) * eased,
+        PREDICTIVE_BACK_RADIUS * eased,
+    )
+}
+
+/// Where an anchored surface (popover, dropdown) lands: below its anchor when it fits, flipped
+/// above when it would cross the bottom edge, and slid horizontally to stay inside `bounds`.
+/// Rects are `(x, y, width, height)` in one coordinate space; returns `(x, y, flipped_above)`.
+#[must_use]
+pub fn place_anchored(
+    anchor: (f32, f32, f32, f32),
+    size: (f32, f32),
+    bounds: (f32, f32, f32, f32),
+    gap: f32,
+) -> (f32, f32, bool) {
+    let (ax, ay, aw, ah) = anchor;
+    let (w, h) = size;
+    let (bx, by, bw, bh) = bounds;
+    let below = ay + ah + gap;
+    let above = ay - gap - h;
+    let fits_below = below + h <= by + bh;
+    let fits_above = above >= by;
+    let (y, flipped) = if fits_below || !fits_above {
+        // Below by default; if neither fits, keep below but pin inside the bottom edge.
+        (below.min(by + bh - h).max(by), false)
+    } else {
+        (above, true)
+    };
+    // Leading-aligned with the anchor, slid back inside the trailing / leading edges.
+    let max_x = (bx + bw - w).max(bx);
+    let x = if ax + w > bx + bw { (ax + aw - w).clamp(bx, max_x) } else { ax.clamp(bx, max_x) };
+    (x, y, flipped)
 }
 
 /// A built-in GPU fragment shader painted behind a node's content (Metal on iOS, AGSL
@@ -274,6 +395,38 @@ pub enum MotionKind {
         /// Spring curve.
         spring: Spring,
     },
+    /// Touch-origin feedback: every touch-down plays `style` from the finger's exact local
+    /// `(x, y)` in `color` (ripple ink, active ring, or bloom highlight). Attached once; runs
+    /// natively with no Rust round trip and never consumes the touch.
+    TouchFeedback {
+        /// Visual paradigm.
+        style: FeedbackStyle,
+        /// Ink / ring / bloom color (`0xRRGGBBAA`).
+        color: u32,
+    },
+    /// Makes the node draggable along one axis with [`rubber_band`] resistance past `limit`
+    /// points, springing home on release with the release velocity on `spring`.
+    RubberBand {
+        /// `true` = horizontal drag, `false` = vertical.
+        horizontal: bool,
+        /// Free travel before resistance builds, in points.
+        limit: f32,
+        /// Return spring.
+        spring: Spring,
+    },
+    /// Leading-edge predictive back on a screen node: the edge swipe scales it `1.0 -> 0.90` and
+    /// rounds its corners ([`predictive_back`]); releasing past [`PREDICTIVE_BACK_COMMIT`]
+    /// delivers the node's `Swipe` handler (direction `Right`), otherwise it springs back.
+    /// Android 14+ drives it from the system back gesture (`OnBackAnimationCallback`).
+    PredictiveBack,
+    /// Positions the node (an overlay surface sized by layout) next to `anchor` with
+    /// [`place_anchored`] against the window's live geometry, re-fitted every frame.
+    Anchor {
+        /// The trigger the surface hangs from.
+        anchor: NodeId,
+        /// Gap between anchor and surface in points.
+        gap: f32,
+    },
     /// Makes the node a swipe-to-reveal row: horizontal pans slide `content` left over the
     /// action pills behind it, with rubber-band resistance past `actions_width` and a haptic
     /// detent when the reveal crosses it.
@@ -325,12 +478,22 @@ pub fn spring_state(spring: Spring, initial_velocity: f32, t: f32) -> (f32, f32)
     (x, dx)
 }
 
-/// Seconds until a [`spring_state`] flight settles within `0.1%` of its distance.
+/// Seconds until a [`spring_state`] flight launched from rest stays within `0.1%` of its
+/// distance for good. Found by sampling the closed-form motion (240Hz, up to 4s): the
+/// exponential bound alone undershoots near-critical springs, whose `(1 + ωt)` term keeps
+/// them ~1% short at `ln(1000) / ζω`, which would end a native animation visibly early.
 #[must_use]
 pub fn spring_settle_time(spring: Spring) -> f32 {
-    let omega0 = std::f32::consts::TAU / spring.response.max(0.05);
-    let zeta = spring.damping_ratio.clamp(0.05, 0.999);
-    (1000.0f32.ln() / (zeta * omega0)).clamp(0.1, 4.0)
+    const DT: f32 = 1.0 / 240.0;
+    let mut last_out = 0.0f32;
+    let mut t = 0.0f32;
+    while t <= 4.0 {
+        if spring_state(spring, 0.0, t).0.abs() >= 1e-3 {
+            last_out = t;
+        }
+        t += DT;
+    }
+    (last_out + DT).clamp(0.1, 4.0)
 }
 
 /// One motion instruction for a node, optionally paired with a haptic.
@@ -412,6 +575,64 @@ mod tests {
         assert!(min(Spring::gentle()) > -0.01);
         let (k, c) = spring_coefficients(Spring::snappy());
         assert!((c / (2.0 * k.sqrt()) - 0.82).abs() < 1e-3);
+    }
+
+    #[test]
+    fn spatial_overshoots_slightly_and_effects_never_do() {
+        let min = |s: Spring| (0..800).map(|i| spring_state(s, 0.0, i as f32 / 400.0).0).fold(1.0, f32::min);
+        let spatial = min(Spring::spatial());
+        assert!(spatial < -0.005 && spatial > -0.05, "spatial settles past target a little: {spatial}");
+        assert!(min(Spring::effects()) >= -1e-3, "effects never overshoot");
+        // Interrupting with a velocity carries it: the launch slope equals the velocity.
+        let (_, v) = spring_state(Spring::effects(), 2.5, 0.0);
+        assert!((v + 2.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rubber_band_is_asymptotic_and_symmetric() {
+        assert_eq!(rubber_band(0.0, 120.0), 0.0);
+        let small = rubber_band(10.0, 120.0);
+        assert!(small > 4.0 && small < 10.0, "near 1:1 at first, resisting: {small}");
+        let huge = rubber_band(100_000.0, 120.0);
+        assert!(huge < 120.0 && huge > 119.0, "never reaches the limit: {huge}");
+        assert_eq!(rubber_band(-40.0, 120.0), -rubber_band(40.0, 120.0));
+        let mut prev = 0.0;
+        for i in 1..200 {
+            let v = rubber_band(i as f32 * 5.0, 120.0);
+            assert!(v > prev);
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn predictive_back_scales_and_rounds() {
+        assert_eq!(predictive_back(0.0), (1.0, 0.0));
+        let (s, r) = predictive_back(1.0);
+        assert!((s - 0.90).abs() < 1e-6 && (r - 32.0).abs() < 1e-6);
+        assert_eq!(predictive_back(3.0), predictive_back(1.0));
+    }
+
+    #[test]
+    fn anchored_surfaces_flip_and_stay_on_screen() {
+        let screen = (0.0, 0.0, 375.0, 812.0);
+        // Room below: hangs under the anchor, leading-aligned.
+        assert_eq!(place_anchored((20.0, 100.0, 80.0, 44.0), (200.0, 300.0), screen, 4.0), (20.0, 148.0, false));
+        // Near the bottom: flips above.
+        let (_, y, flipped) = place_anchored((20.0, 700.0, 80.0, 44.0), (200.0, 300.0), screen, 4.0);
+        assert!(flipped && (y - 396.0).abs() < 1e-3);
+        // Near the trailing edge: trailing-aligned with the anchor, inside the screen.
+        let (x, _, _) = place_anchored((330.0, 100.0, 40.0, 44.0), (200.0, 100.0), screen, 4.0);
+        assert!((x - 170.0).abs() < 1e-3);
+        // Taller than the screen: pinned inside, never off the top.
+        let (_, y, _) = place_anchored((20.0, 400.0, 80.0, 44.0), (200.0, 2000.0), screen, 4.0);
+        assert!(y >= 0.0);
+    }
+
+    #[test]
+    fn feedback_codes_round_trip() {
+        for s in [FeedbackStyle::Ripple, FeedbackStyle::Compress, FeedbackStyle::Bloom] {
+            assert_eq!(FeedbackStyle::from_code(s.code()), Some(s));
+        }
     }
 
     #[test]

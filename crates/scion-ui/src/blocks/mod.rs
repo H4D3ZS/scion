@@ -13,6 +13,7 @@
 
 use scion_core::{A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, UiContext};
 
+use crate::physics::Tactile;
 use crate::icon::Icon;
 use crate::theme::{Theme, contrast_ratio};
 use crate::typography::{TextStyle, Typography};
@@ -111,8 +112,10 @@ pub fn icon_button<'a>(
     .align_items(Align::Center)
     .width(Dimension::Px(theme.min_hit))
     .height(Dimension::Px(theme.min_hit))
+    .corner_radius(theme.min_hit / 2.0)
     .flex_shrink(0.0)
     .haptic(HapticStyle::Light)
+    .touch_feedback(theme)
 }
 
 /// Picks the more legible of white and near-black ink for text drawn on `fill`.

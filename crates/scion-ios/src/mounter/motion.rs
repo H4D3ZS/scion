@@ -222,6 +222,7 @@ impl IosMounter {
         for id in ids {
             self.fit_decoration(id);
         }
+        self.fit_anchors();
     }
 
     /// Re-fits a decoration's layers to its view's current bounds (no implicit animation).
@@ -504,6 +505,24 @@ impl IosMounter {
                 }
             }
             MotionKind::Hero { from, spring } => self.hero(id, from, spring),
+            MotionKind::TouchFeedback { style, color } => self.attach_feedback(id, style, color),
+            MotionKind::RubberBand { horizontal, limit, spring } => {
+                if let Some(view) = self.views.get(&id).cloned() {
+                    let controller =
+                        super::feedback::ScionRubberBandController::attach(&view, horizontal, limit, spring, self.mtm);
+                    self.rubber_bands.insert(id, controller);
+                }
+            }
+            MotionKind::PredictiveBack => {
+                if let Some(view) = self.views.get(&id).cloned() {
+                    let handler = self.swipe_handlers.get(&id).copied();
+                    let controller = super::feedback::ScionPredictiveBackController::attach(&view, handler, self.mtm);
+                    self.back_controllers.insert(id, controller);
+                }
+            }
+            MotionKind::Anchor { anchor, gap } => {
+                self.anchors.insert(id, (anchor, gap));
+            }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 let (Some(row), Some(content_view)) =
                     (self.views.get(&id).cloned(), self.views.get(&content).cloned())
@@ -595,9 +614,9 @@ impl ScionSwipeController {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Rubber-band: resistance grows with distance past the limit (`d * 0.55 / (1 + d / 180)`).
+    /// The shared asymptotic rubber band ([`scion_layout::motion::rubber_band`]).
     fn rubber(over: CGFloat) -> CGFloat {
-        over * 0.55 / (1.0 + over / 180.0)
+        CGFloat::from(scion_layout::motion::rubber_band(over as f32, 120.0))
     }
 
     fn on_pan(&self, pan: &UIPanGestureRecognizer) {

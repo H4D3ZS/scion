@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 
 mod backdrop;
+mod feedback;
 mod hero;
 mod motion;
 mod shader;
@@ -496,6 +497,16 @@ pub struct IosMounter {
     link_targets: HashMap<NodeId, Retained<crate::rich::ScionLinkTarget>>,
     /// Scroll views tagged [`TAG_LIVE_SCROLL`] (report every tick to a recycler).
     live_scrolls: HashSet<NodeId>,
+    /// Touch-origin feedback observers per node.
+    feedback: HashMap<NodeId, Retained<feedback::ScionFeedbackRecognizer>>,
+    /// Rubber-band drag controllers per node.
+    rubber_bands: HashMap<NodeId, Retained<feedback::ScionRubberBandController>>,
+    /// Predictive-back controllers per screen node.
+    back_controllers: HashMap<NodeId, Retained<feedback::ScionPredictiveBackController>>,
+    /// `Swipe` handlers (delivered by predictive back).
+    swipe_handlers: HashMap<NodeId, HandlerId>,
+    /// Anchored overlay surfaces: surface -> (anchor, gap).
+    anchors: HashMap<NodeId, (NodeId, f32)>,
     /// Last-applied `hidden` state per node, used to fire a one-shot scroll-offset reset
     /// when a route/tab subtree transitions from hidden to visible.
     last_hidden: HashMap<NodeId, bool>,
@@ -534,6 +545,10 @@ pub const TAG_SCROLL_RESET: &str = "scion:scroll-reset";
 /// Semantic `tag` convention marking a scroll view that reports its offset on every scroll tick
 /// (virtual list / grid recyclers), not only when it settles.
 pub const TAG_LIVE_SCROLL: &str = "scion:live-scroll";
+
+/// Semantic `tag` convention marking a container that clips its children to its bounds
+/// (height-animating accordion bodies reveal their content instead of spilling it).
+pub const TAG_CLIP: &str = "scion:clip";
 
 /// Records where a sheet-hosted content node came from so it can be reparented back into the
 /// base view tree (and re-hidden) when the native sheet is dismissed.
@@ -602,6 +617,11 @@ impl IosMounter {
             rich_texts: HashMap::new(),
             link_targets: HashMap::new(),
             live_scrolls: HashSet::new(),
+            feedback: HashMap::new(),
+            rubber_bands: HashMap::new(),
+            back_controllers: HashMap::new(),
+            swipe_handlers: HashMap::new(),
+            anchors: HashMap::new(),
             last_hidden: HashMap::new(),
             last_secure: HashMap::new(),
             sheet_host: None,
@@ -1053,6 +1073,10 @@ impl IosMounter {
             }
         };
 
+        if runtime.get_node(id).and_then(|n| n.tag.as_deref()) == Some(TAG_CLIP) {
+            view.setClipsToBounds(true);
+        }
+
         // Single geometry authority: disable Auto Layout constraint translation.
         view.setTranslatesAutoresizingMaskIntoConstraints(true);
         if runtime.viewport().direction.is_rtl() {
@@ -1143,6 +1167,11 @@ impl IosMounter {
         self.rich_texts.remove(&id);
         self.link_targets.remove(&id);
         self.live_scrolls.remove(&id);
+        self.feedback.remove(&id);
+        self.rubber_bands.remove(&id);
+        self.back_controllers.remove(&id);
+        self.swipe_handlers.remove(&id);
+        self.anchors.remove(&id);
         crate::images::forget(scion_core::node_id_to_u64(id));
         self.last_hidden.remove(&id);
         self.last_secure.remove(&id);
@@ -1886,6 +1915,14 @@ impl IosMounter {
             return;
         }
         if event == EventKind::TextChanged && self.bind_text_view(id, handler_id) {
+            return;
+        }
+        if event == EventKind::Swipe {
+            // Delivered by predictive back (and future native swipe recognizers).
+            self.swipe_handlers.insert(id, handler_id);
+            if let Some(controller) = self.back_controllers.get(&id) {
+                controller.set_handler(handler_id);
+            }
             return;
         }
         if event == EventKind::Refresh {

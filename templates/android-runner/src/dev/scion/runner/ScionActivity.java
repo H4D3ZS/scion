@@ -97,7 +97,34 @@ public class ScionActivity extends Activity {
 
         rootView.requestApplyInsets();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Predictive back: gesture progress scales / rounds the visible predictive screen.
+            getOnBackInvokedDispatcher()
+                    .registerOnBackInvokedCallback(
+                            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                            new android.window.OnBackAnimationCallback() {
+                                @Override
+                                public void onBackProgressed(android.window.BackEvent event) {
+                                    if (mounter != null) {
+                                        mounter.predictiveBackProgress(event.getProgress());
+                                    }
+                                }
+
+                                @Override
+                                public void onBackCancelled() {
+                                    if (mounter != null) {
+                                        mounter.predictiveBackCancelled();
+                                    }
+                                }
+
+                                @Override
+                                public void onBackInvoked() {
+                                    if (mounter == null || !mounter.handleBackPress()) {
+                                        finish();
+                                    }
+                                }
+                            });
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             getOnBackInvokedDispatcher()
                     .registerOnBackInvokedCallback(
                             OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -374,6 +401,11 @@ public class ScionActivity extends Activity {
         nativeDispatchText(handlerId, text);
     }
 
+    /** Called by {@link ScionViewMounter} for a recognized swipe (pack::SWIPE_* code). */
+    void dispatchSwipe(long handlerId, int directionCode) {
+        nativeDispatchSwipe(handlerId, directionCode);
+    }
+
     /** Called by {@link ScionViewMounter} on every scroll change (offsets in dp). */
     void dispatchScroll(long handlerId, float x, float y) {
         nativeDispatchScroll(handlerId, x, y);
@@ -443,6 +475,8 @@ public class ScionActivity extends Activity {
     public native void nativeDispatchSimple(long handlerId);
 
     public native void nativeDispatchScroll(long handlerId, float x, float y);
+
+    public native void nativeDispatchSwipe(long handlerId, int directionCode);
 
     public native void nativeDispatchNavigation(long handlerId, int phase, String url);
 

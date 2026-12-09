@@ -28,16 +28,25 @@ pub enum Preset {
     Warm,
     /// True-black OLED with glass layers.
     Midnight,
+    /// shadcn/ui: neutral zinc hierarchy, crisp 1px borders, 6-8pt radii, no heavy shadows.
+    Shadcn,
+    /// Material 3 Expressive from the baseline seed (`#6750A4`); see [`Theme::material3`].
+    Material3,
 }
+
+/// Material 3 baseline seed color.
+pub const MATERIAL3_BASELINE_SEED: u32 = 0x6750_A4FF;
 
 impl Preset {
     /// All presets in catalog order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Editorial,
         Self::Social,
         Self::Fintech,
         Self::Warm,
         Self::Midnight,
+        Self::Shadcn,
+        Self::Material3,
     ];
 
     /// Display name.
@@ -49,6 +58,8 @@ impl Preset {
             Self::Fintech => "Fintech",
             Self::Warm => "Warm",
             Self::Midnight => "Midnight",
+            Self::Shadcn => "Shadcn",
+            Self::Material3 => "Material 3",
         }
     }
 
@@ -74,7 +85,15 @@ impl Preset {
     /// The variant for `dark_mode` (pass `cx.viewport().dark_mode`).
     #[must_use]
     pub fn theme(self, dark_mode: bool) -> Theme {
-        match (self, dark_mode) {
+        use scion_layout::motion::FeedbackStyle;
+        let feedback = match self {
+            Self::Social | Self::Material3 => FeedbackStyle::Ripple,
+            Self::Midnight => FeedbackStyle::Bloom,
+            Self::Editorial | Self::Fintech | Self::Warm | Self::Shadcn => FeedbackStyle::Compress,
+        };
+        let theme = match (self, dark_mode) {
+            (Self::Shadcn, dark) => shadcn(dark),
+            (Self::Material3, dark) => material3(MATERIAL3_BASELINE_SEED, dark),
             (Self::Editorial, false) => editorial_light(),
             (Self::Editorial, true) => editorial_dark(),
             (Self::Social, false) => social_light(),
@@ -85,7 +104,8 @@ impl Preset {
             (Self::Warm, true) => warm_dark(),
             (Self::Midnight, false) => midnight_light(),
             (Self::Midnight, true) => midnight_dark(),
-        }
+        };
+        Theme { feedback, ..theme }
     }
 }
 
@@ -121,6 +141,32 @@ impl Theme {
         midnight_dark()
     }
 
+    /// shadcn/ui, light: zinc `#09090B` ink on white, `#E4E4E7` 1px borders, 6-8pt radii.
+    #[must_use]
+    pub fn shadcn() -> Self {
+        Preset::Shadcn.light()
+    }
+
+    /// shadcn/ui, dark: zinc `#FAFAFA` ink on `#09090B`, `#27272A` borders.
+    #[must_use]
+    pub fn shadcn_dark() -> Self {
+        Preset::Shadcn.dark()
+    }
+
+    /// Material 3 Expressive light scheme generated from any brand `seed` (`0xRRGGBBAA`): tonal
+    /// primary / secondary / tertiary / neutral palettes, a five-step `surface_container` ramp
+    /// (tonal elevation, no shadows), pill geometry, ripple feedback, and WCAG-AA `on_*` inks.
+    #[must_use]
+    pub fn material3(seed: u32) -> Self {
+        Theme { feedback: scion_layout::motion::FeedbackStyle::Ripple, ..material3(seed, false) }
+    }
+
+    /// The dark Material 3 scheme for `seed`.
+    #[must_use]
+    pub fn material3_dark(seed: u32) -> Self {
+        Theme { feedback: scion_layout::motion::FeedbackStyle::Ripple, ..material3(seed, true) }
+    }
+
     /// Resolves `preset` for `dark_mode`.
     #[must_use]
     pub fn preset(preset: Preset, dark_mode: bool) -> Self {
@@ -133,7 +179,151 @@ const fn finish(mut t: Theme) -> Theme {
     t.accent_soft = (t.accent & 0xFFFF_FF00) | 0x33;
     t.watermark = (t.ink & 0xFFFF_FF00) | 0x0A;
     t.transparent = 0x0000_0000;
+    t.popover = t.surface_elevated;
+    t.border_muted = Theme::blend_over((t.hairline & 0xFFFF_FF00) | 0x80, t.surface_elevated);
+    // Tonal elevation: ink washed over the canvas in growing steps.
+    let ink = t.ink & 0xFFFF_FF00;
+    t.surface_containers = [
+        t.surface_elevated,
+        Theme::blend_over(ink | 0x05, t.surface),
+        Theme::blend_over(ink | 0x0B, t.surface),
+        Theme::blend_over(ink | 0x12, t.surface),
+        Theme::blend_over(ink | 0x1A, t.surface),
+    ];
     t
+}
+
+/// shadcn/ui zinc scheme (new-york tokens).
+fn shadcn(dark: bool) -> Theme {
+    let base = if dark { Theme::dark() } else { Theme::light() };
+    let t = if dark {
+        Theme {
+            surface: 0x0909_0BFF,          // background
+            surface_elevated: 0x0C0C_0FFF, // card
+            stage: 0x2727_2AFF,            // muted
+            ink: 0xFAFA_FAFF,              // foreground
+            ink_muted: 0xD4D4_D8FF,
+            ink_secondary: 0xA1A1_AAFF,    // muted-foreground
+            accent: 0xFAFA_FAFF,           // primary
+            accent_ink: 0x1818_1BFF,       // primary-foreground
+            accent_alt: 0xA1A1_AAFF,
+            chip_bg: 0x2727_2AFF,          // secondary
+            chip_ink: 0xFAFA_FAFF,
+            star: 0xFACC_15FF,
+            info: 0x60A5_FAFF,
+            success: 0x4ADE_80FF,
+            warning: 0xFACC_15FF,
+            danger: 0xF871_71FF,           // destructive
+            hairline: 0x2727_2AFF,         // border
+            scrim: 0x0000_00B3,
+            ..base
+        }
+    } else {
+        Theme {
+            surface: 0xFFFF_FFFF,
+            surface_elevated: 0xFFFF_FFFF,
+            stage: 0xF4F4_F5FF,
+            ink: 0x0909_0BFF,
+            ink_muted: 0x3F3F_46FF,
+            // shadcn's zinc-500 muted-foreground (#71717A) is 4.40:1 on its muted fill, short of
+            // WCAG AA; one step darker passes (4.59:1) and is visually the same zinc.
+            ink_secondary: 0x6E6E_77FF,
+            accent: 0x1818_1BFF,
+            accent_ink: 0xFAFA_FAFF,
+            accent_alt: 0x71_717AFF,
+            chip_bg: 0xF4F4_F5FF,
+            chip_ink: 0x1818_1BFF,
+            star: 0xA162_07FF,
+            info: 0x1D4E_D8FF,
+            success: 0x1580_3DFF,
+            warning: 0xA162_07FF,
+            danger: 0xDC26_26FF,
+            hairline: 0xE4E4_E7FF,
+            scrim: 0x0000_0099,
+            ..base
+        }
+    };
+    let mut t = finish(Theme {
+        title: 28.0,
+        body: 15.0,
+        meta: 13.0,
+        caption: 11.0,
+        radius_card: 8.0,
+        radius_pill: 6.0,
+        hairline_width: 1.0,
+        ..t
+    });
+    // shadcn's popover equals the card; the quieter border is the muted fill.
+    t.border_muted = if dark { 0x1C1C_1FFF } else { 0xF4F4_F5FF };
+    t
+}
+
+/// Material 3 scheme from `seed` (see [`Theme::material3`]).
+fn material3(seed: u32, dark: bool) -> Theme {
+    use crate::tonal::{Palette, legible_tone, seed_chroma};
+    let primary = Palette::from_seed(seed, seed_chroma(seed).max(36.0));
+    let secondary = Palette::new(primary.hue, 16.0);
+    let tertiary = Palette::new((primary.hue + 60.0).rem_euclid(360.0), 24.0);
+    let neutral = Palette::new(primary.hue, 4.0);
+    let variant = Palette::new(primary.hue, 8.0);
+    let error = Palette::new(25.0, 84.0);
+    let blue = Palette::new(265.0, 48.0);
+    let green = Palette::new(145.0, 48.0);
+    let amber = Palette::new(75.0, 56.0);
+    let base = if dark { Theme::dark() } else { Theme::light() };
+    // (light tone, dark tone)
+    let pick = |light: f32, dk: f32| if dark { dk } else { light };
+    let surface = neutral.tone(pick(98.0, 6.0));
+    let containers = [
+        neutral.tone(pick(100.0, 4.0)),
+        neutral.tone(pick(96.0, 10.0)),
+        neutral.tone(pick(94.0, 12.0)),
+        neutral.tone(pick(92.0, 17.0)),
+        neutral.tone(pick(90.0, 22.0)),
+    ];
+    let elevated = containers[1];
+    let accent = legible_tone(primary, pick(40.0, 80.0), surface, 4.5);
+    let accent_ink = legible_tone(primary, pick(100.0, 20.0), accent, 4.5);
+    let secondary_container = secondary.tone(pick(90.0, 30.0));
+    let on_surface = legible_tone(neutral, pick(10.0, 90.0), containers[4], 7.0);
+    let on_variant = legible_tone(variant, pick(30.0, 80.0), containers[4], 4.5);
+    let role = |p: Palette| legible_tone(p, pick(40.0, 80.0), containers[4], 4.5);
+    Theme {
+        surface,
+        surface_elevated: elevated,
+        stage: containers[4],
+        ink: on_surface,
+        ink_muted: on_variant,
+        ink_secondary: on_variant,
+        accent,
+        accent_ink,
+        accent_soft: secondary_container,
+        accent_alt: tertiary.tone(pick(40.0, 80.0)),
+        chip_bg: secondary_container,
+        chip_ink: legible_tone(secondary, pick(10.0, 90.0), secondary_container, 4.5),
+        star: legible_tone(amber, pick(50.0, 80.0), containers[4], 3.0),
+        info: role(blue),
+        success: role(green),
+        warning: role(amber),
+        danger: role(error),
+        hairline: variant.tone(pick(80.0, 30.0)),
+        scrim: 0x0000_0085,
+        overlay_soft: base.overlay_soft,
+        overlay_strong: base.overlay_strong,
+        transparent: 0x0000_0000,
+        watermark: (on_surface & 0xFFFF_FF00) | 0x0A,
+        title: 28.0,
+        body: 16.0,
+        meta: 14.0,
+        caption: 12.0,
+        radius_card: 16.0,
+        radius_pill: 999.0,
+        hairline_width: 1.0,
+        popover: containers[2],
+        border_muted: containers[3],
+        surface_containers: containers,
+        ..base
+    }
 }
 
 fn editorial_light() -> Theme {
@@ -464,10 +654,59 @@ mod tests {
                 // Gradient ring stops read as UI graphics against the canvas.
                 check("accent_alt/surface (UI)", t.accent_alt, t.surface, 3.0);
                 check("chip_ink/chip_bg", t.chip_ink, t.chip_bg, 4.5);
+                // Placeholder / meta text sits on muted fills (composer, slot pickers).
+                check("ink_secondary/chip_bg", t.ink_secondary, t.chip_bg, 4.5);
                 check("ink_secondary/stage", t.ink_secondary, t.stage, 3.0);
             }
         }
         assert!(failures.is_empty(), "WCAG failures:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn material3_is_legible_for_any_seed() {
+        use crate::theme::contrast_ratio;
+        for seed in [
+            0x6750_A4FF, 0x0061_A4FF, 0xB3_261EFF, 0x006E_1CFF, 0xFFD6_0AFF, 0x00_0000FF, 0xFFFF_FFFF,
+            0xE91E_63FF, 0x0097_A7FF, 0x8D6E_63FF,
+        ] {
+            for dark in [false, true] {
+                let t = if dark { Theme::material3_dark(seed) } else { Theme::material3(seed) };
+                let what = format!("{seed:08X}/{}", if dark { "dark" } else { "light" });
+                for bg in t.surface_containers.iter().copied().chain([t.surface]) {
+                    assert!(contrast_ratio(t.ink, bg) >= 7.0, "{what}: on_surface {bg:08X}");
+                    assert!(contrast_ratio(t.ink_muted, bg) >= 4.5, "{what}: on_surface_variant {bg:08X}");
+                    assert!(contrast_ratio(t.danger, bg) >= 4.5, "{what}: error {bg:08X}");
+                }
+                assert!(contrast_ratio(t.accent_ink, t.accent) >= 4.5, "{what}: on_primary");
+                assert!(contrast_ratio(t.chip_ink, t.chip_bg) >= 4.5, "{what}: on_secondary_container");
+                assert!(contrast_ratio(t.accent, t.surface) >= 4.5, "{what}: primary/surface");
+            }
+        }
+    }
+
+    #[test]
+    fn material3_ramp_steps_monotonically_away_from_the_canvas() {
+        use crate::theme::relative_luminance;
+        let light = Theme::material3(0x6750_A4FF);
+        let l: Vec<f32> = light.surface_containers.iter().map(|c| relative_luminance(*c)).collect();
+        assert!(l.windows(2).all(|w| w[0] > w[1]), "light: lowest is brightest {l:?}");
+        let dark = Theme::material3_dark(0x6750_A4FF);
+        let d: Vec<f32> = dark.surface_containers.iter().map(|c| relative_luminance(*c)).collect();
+        assert!(d.windows(2).all(|w| w[0] < w[1]), "dark: highest is brightest {d:?}");
+        // Different seeds give different schemes; the same seed is deterministic.
+        assert_ne!(Theme::material3(0x0061_A4FF).accent, light.accent);
+        assert_eq!(Theme::material3(0x6750_A4FF), light);
+    }
+
+    #[test]
+    fn shadcn_is_crisp_and_flat() {
+        for t in [Theme::shadcn(), Theme::shadcn_dark()] {
+            assert!((t.hairline_width - 1.0).abs() < f32::EPSILON, "1px borders");
+            assert!((6.0..=8.0).contains(&t.radius_card) && (6.0..=8.0).contains(&t.radius_pill));
+            assert_eq!(t.feedback, scion_layout::motion::FeedbackStyle::Compress);
+        }
+        assert_eq!(Theme::shadcn().ink, 0x0909_0BFF);
+        assert_eq!(Theme::shadcn_dark().surface, 0x0909_0BFF);
     }
 
     #[test]
