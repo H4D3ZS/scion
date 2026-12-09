@@ -105,6 +105,8 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             id: child,
             label: Some("Profile picture".to_string()),
             role: A11yRole::Image,
+            hint: None,
+            disabled: false,
         },
         MutationOp::BindListTemplate {
             id: parent,
@@ -195,6 +197,42 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             id: child,
             value: scion_core::ProgressValue::Indeterminate,
         },
+        MutationOp::SetScrollAxis {
+            id: child,
+            axis: scion_core::ScrollAxis::Horizontal,
+        },
+        MutationOp::LoadWebView {
+            id: child,
+            config: scion_core::WebViewConfig::new(
+                "https://accounts.example.com/login",
+                scion_core::WebViewPolicy::new(["accounts.example.com", "*.stripe.com"])
+                    .unwrap()
+                    .with_callback("myapp://oauth")
+                    .unwrap(),
+            )
+            .unwrap(),
+        },
+        MutationOp::BindPlatformView {
+            id: child,
+            slot: "map".into(),
+        },
+        MutationOp::CreateView {
+            id: child,
+            kind: WidgetKind::WebView,
+        },
+        MutationOp::CreateView {
+            id: child,
+            kind: WidgetKind::RichTextInput,
+        },
+        MutationOp::CreateView {
+            id: child,
+            kind: WidgetKind::PlatformView,
+        },
+        MutationOp::BindEvent {
+            id: child,
+            event: EventKind::Navigation,
+            handler_id: 77,
+        },
         MutationOp::PerformHaptic {
             style: scion_core::HapticStyle::Selection,
         },
@@ -260,6 +298,7 @@ fn android_frame_packer_converts_screen_space_frames_to_parent_relative() {
             right: 0.0,
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     });
     let mut layout = LayoutEngine::new();
     let mut measurer = MockTextMeasurer::new();

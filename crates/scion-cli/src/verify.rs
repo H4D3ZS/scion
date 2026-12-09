@@ -2,16 +2,20 @@
 //! overlap/truncation, and iOS/Android parity conformance audit engine.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use scion_core::{
     Align, ContainerKind, Dimension, FRAME_BUDGET_P99_MS, Frame, Insets, Justify,
-    KEYBOARD_AVOIDANCE_MARGIN, MutationOp, NodeId, Orientation, Runtime, ScrollAxis, SizeClass,
+    KEYBOARD_AVOIDANCE_MARGIN, LayoutDirection, LifecycleEvent, MutationOp, NodeId, Orientation, Runtime,
+    ScrollAxis, SemanticsIssue, SizeClass,
     SizeTier, Transform, Viewport, WidgetKind, keyboard_avoidance_offset, node_id_to_u64,
 };
 use scion_layout::{
     AvailableSpace, HitShape, LayoutEngine, MockTextMeasurer, ScrollSnapAlign, ScrollSnapTarget,
     TaffySize, TextMeasurer, compute_scroll_snap, hit_test_shape,
 };
+use scion_ota::{DualTargetReport, OtaLimits, ParityStep, run_dual_target_parity, sha256_hex};
 use serde::{Deserialize, Serialize};
 
 /// Individual layout/visual defect detected during `scion verify`.
@@ -131,6 +135,10 @@ pub struct VerifyReport {
     pub interaction: InteractionReport,
     /// P99 frame-compute budget conformance for 120–200 FPS.
     pub perf: PerfReport,
+    /// Whether the app draws the same screens as a store build and as a `.wasm` OTA patch. `None`
+    /// when auditing an app other than the bundled one, or without the Scion source tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dual_target_parity: Option<DualTargetReport>,
     /// Deep-linked boot screen requested via `--screen <route>` (`None` for the default root).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub booted_screen: Option<String>,
@@ -382,17 +390,121 @@ pub fn device_matrix() -> Vec<(String, Viewport)> {
             dark_mode: entry.dark_mode,
             safe_insets: entry.safe_insets,
             keyboard_height: entry.keyboard_height,
+            ..Viewport::default()
         };
 
         (scenario_name, vp)
-    }).collect()
+    })
+    .chain([(
+        "pro-393x852-rtl-light-1.5x".to_string(),
+        Viewport {
+            font_scale: 1.5,
+            keyboard_height: 0.0,
+            direction: LayoutDirection::Rtl,
+            ..keyboard_phone_viewport()
+        },
+    )])
+    .collect()
 }
 
 /// Runs the complete `scion verify` audit against `examples/hello-lippie` (the workspace reference app).
 pub fn run_verify_hello_lippie() -> VerifyReport {
+    let mut report = audit_hello_lippie();
+    report.dual_target_parity = run_hello_lippie_parity(|rt| {
+        let _ = hello_lippie::build_hello_lippie(rt);
+    });
+    if let Some(parity) = &report.dual_target_parity {
+        report.passed &= parity.passed;
+    }
+    report
+}
+
+/// Like [`run_verify_hello_lippie`], without compiling the wasm guest to check dual-target parity.
+pub fn audit_hello_lippie() -> VerifyReport {
     run_verify_with_builder("hello-lippie", |rt| {
         let _ = hello_lippie::build_hello_lippie(rt);
     })
+}
+
+/// Compiles `examples/hello-lippie-wasm` and checks that it matches the app that `native` builds
+/// through a scripted session. Returns `None` when the CLI runs without the Scion source tree.
+pub fn run_hello_lippie_parity(native: impl FnOnce(&mut Runtime)) -> Option<DualTargetReport> {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2)?;
+    if !workspace.join("examples/hello-lippie-wasm").is_dir() {
+        return None;
+    }
+    let wasm = match build_wasm_fixture(workspace) {
+        Ok(wasm) => wasm,
+        Err(e) => return Some(DualTargetReport::not_run(e)),
+    };
+
+    let phone = Viewport {
+        keyboard_height: 0.0,
+        ..keyboard_phone_viewport()
+    };
+    let tap = |tag: &str| ParityStep::Tap(tag.to_string());
+    let script = [
+        tap("increment_button"),
+        tap("increment_button"),
+        ParityStep::Type {
+            tag: "name_input".to_string(),
+            text: "Scion \u{1f331}".to_string(),
+        },
+        ParityStep::AdvanceClock(250),
+        ParityStep::Lifecycle(LifecycleEvent::Background),
+        ParityStep::Lifecycle(LifecycleEvent::Foreground),
+        ParityStep::SetViewport(keyboard_phone_viewport()),
+        ParityStep::SetViewport(Viewport {
+            direction: LayoutDirection::Rtl,
+            font_scale: 1.5,
+            ..phone
+        }),
+        ParityStep::SetViewport(Viewport {
+            width: 834.0,
+            height: 1194.0,
+            scale_factor: 2.0,
+            dark_mode: true,
+            ..phone
+        }),
+        tap("reset_button"),
+        tap("increment_button"),
+    ];
+    let report = run_dual_target_parity(
+        &wasm,
+        OtaLimits::default(),
+        phone,
+        native,
+        &script,
+    );
+    Some(report.unwrap_or_else(|e| DualTargetReport::not_run(e.to_string())))
+}
+
+/// Compiles the OTA guest the way `scion ota build` does, under `~/.scion/cache/wasm-fixture` so the
+/// nested build never waits for the lock of the `cargo` that may be running this one.
+///
+/// Each checkout gets its own directory. Cargo identifies workspace members by their path inside the
+/// workspace, so in a shared one it would take another checkout's newer guest for this one's.
+fn build_wasm_fixture(workspace: &Path) -> Result<Vec<u8>, String> {
+    const TARGET: &str = "wasm32-unknown-unknown";
+    let target_dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(".scion/cache/wasm-fixture"))
+        .unwrap_or_else(|| workspace.join("target/wasm-fixture"))
+        .join(&sha256_hex(workspace.to_string_lossy().as_bytes())[..16]);
+    let output = Command::new("cargo")
+        .args(["build", "--release", "--target", TARGET, "-p", "hello-lippie-wasm"])
+        .current_dir(workspace)
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .map_err(|e| format!("cannot run cargo to build the wasm guest: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot build the wasm guest (is the target installed? `rustup target add {TARGET}`): {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let path = target_dir.join(TARGET).join("release/hello_lippie_wasm.wasm");
+    std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 /// Runs the complete `scion verify` Universal Device Matrix audit against any `scion-core`
@@ -461,6 +573,7 @@ pub fn run_verify_with_builder(
         parity,
         interaction,
         perf,
+        dual_target_parity: None,
         booted_screen: None,
     }
 }
@@ -557,6 +670,7 @@ fn keyboard_phone_viewport() -> Viewport {
             right: 0.0,
         },
         keyboard_height: 336.0,
+        ..Viewport::default()
     }
 }
 
@@ -730,7 +844,12 @@ fn audit_runtime_tree(
         // 1. Zero-area check for visible leaf widgets.
         if matches!(
             node.kind,
-            WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput
+            WidgetKind::Text
+                | WidgetKind::Button
+                | WidgetKind::TextInput
+                | WidgetKind::RichTextInput
+                | WidgetKind::WebView
+                | WidgetKind::PlatformView
         ) && (frame.width <= 0.0 || frame.height <= 0.0)
         {
             out.push(AuditViolation {
@@ -784,7 +903,7 @@ fn audit_runtime_tree(
         }
 
         // 3. Minimum 44x44pt interactive touch target check.
-        if matches!(node.kind, WidgetKind::Button | WidgetKind::TextInput)
+        if node.is_interactive()
             && (frame.width + 0.5 < 44.0 || frame.height + 0.5 < 44.0)
         {
             out.push(AuditViolation {
@@ -799,26 +918,25 @@ fn audit_runtime_tree(
             });
         }
 
-        // 3b. Accessibility label enforcement on interactive controls (VoiceOver / TalkBack).
-        if matches!(node.kind, WidgetKind::Button | WidgetKind::TextInput) {
-            let has_explicit_a11y = node
-                .a11y_label
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
-            let has_button_text = node.kind == WidgetKind::Button
-                && node.text.as_deref().is_some_and(|s| !s.trim().is_empty());
-            if !has_explicit_a11y && !has_button_text {
-                out.push(AuditViolation {
-                    scenario: scenario.to_string(),
-                    kind: "missing_a11y_label".to_string(),
-                    node_id: node_id_to_u64(id),
-                    tag: node.tag.clone(),
-                    message: format!(
-                        "{:?} interactive control is missing an accessible label (.a11y_label(...))",
-                        node.kind
-                    ),
-                });
-            }
+        // 3b. Accessibility semantics (VoiceOver / TalkBack).
+        if let Err(issue) = node.semantics().validate(node.is_interactive()) {
+            let (kind, message) = match issue {
+                SemanticsIssue::MissingLabel => (
+                    "missing_a11y_label",
+                    "interactive control is missing an accessible label (.a11y_label(...))",
+                ),
+                SemanticsIssue::HintRepeatsLabel => (
+                    "redundant_a11y_hint",
+                    "accessibility hint repeats the label, so it is read twice",
+                ),
+            };
+            out.push(AuditViolation {
+                scenario: scenario.to_string(),
+                kind: kind.to_string(),
+                node_id: node_id_to_u64(id),
+                tag: node.tag.clone(),
+                message: format!("{:?} {message}", node.kind),
+            });
         }
 
         // 4. Dynamic Type text truncation check (using resolved fluid/responsive font size).
@@ -887,7 +1005,14 @@ fn audit_runtime_tree(
         }
 
         // Collect interactive nodes for global pairwise overlap checking.
-        if matches!(node.kind, WidgetKind::Button | WidgetKind::TextInput) {
+        // Only controls that cannot hold others, or a card would overlap its own buttons.
+        if matches!(
+            node.kind,
+            WidgetKind::Button
+                | WidgetKind::TextInput
+                | WidgetKind::RichTextInput
+                | WidgetKind::WebView
+        ) {
             interactive_frames.push((id, node.tag.clone(), frame));
         }
     }
@@ -1179,6 +1304,7 @@ fn verify_flex_case(case: &FlexCase, failures: &mut Vec<String>) -> bool {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(vp);
     let mut engine = LayoutEngine::new();

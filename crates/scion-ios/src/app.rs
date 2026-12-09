@@ -16,8 +16,8 @@ use objc2_ui_kit::{
     UISceneDelegate, UISceneSession, UITraitCollection, UIView, UIViewController, UIWindow,
     UIWindowScene, UIWindowSceneDelegate,
 };
-use scion_core::{EventPayload, HandlerId, Runtime};
-use scion_layout::LayoutEngine;
+use scion_core::{EventPayload, HandlerId, LifecycleEvent, Runtime};
+use scion_layout::{GlyphRunCache, LayoutEngine};
 
 use crate::common::EventQueue;
 use crate::measure::IosTextMeasurer;
@@ -45,6 +45,7 @@ struct IosAppState {
     runtime: Runtime,
     layout: LayoutEngine,
     measurer: IosTextMeasurer,
+    glyphs: GlyphRunCache,
     mounter: IosMounter,
     events: EventQueue,
     window: Retained<UIWindow>,
@@ -78,7 +79,12 @@ impl IosAppState {
         let t_after_dispatch = Instant::now();
 
         if self.runtime.is_layout_dirty() || !ops.is_empty() {
-            let layout_ops = self.layout.compute(&mut self.runtime, &mut self.measurer);
+            self.glyphs
+                .set_font_scale(self.runtime.viewport().font_scale);
+            let layout_ops = self.layout.compute(
+                &mut self.runtime,
+                &mut self.glyphs.wrap(&mut self.measurer),
+            );
             ops.extend(layout_ops);
         }
 
@@ -171,6 +177,30 @@ pub(crate) fn handle_content_size_change(font_scale: f32) {
                 let mut vp = state.runtime.viewport();
                 vp.font_scale = font_scale;
                 state.runtime.set_viewport(vp);
+                state.flush_all(false);
+            }
+        }
+    });
+}
+
+/// Delivers an application lifecycle event to the runtime and flushes.
+pub(crate) fn handle_lifecycle(event: LifecycleEvent) {
+    APP_STATE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(state) = guard.as_mut()
+        {
+            if event == LifecycleEvent::LowMemory {
+                state.glyphs.clear();
+            }
+            #[cfg(feature = "ota")]
+            if let Some(guest) = state.guest.as_mut() {
+                if let Ok(ops) = guest.on_lifecycle(event) {
+                    let viewport = state.runtime.viewport();
+                    state.mounter.apply_guest_frame(&ops, viewport);
+                }
+                return;
+            }
+            if state.runtime.dispatch_lifecycle(event) {
                 state.flush_all(false);
             }
         }
@@ -282,6 +312,21 @@ define_class!(
                 });
             }
         }
+
+        #[unsafe(method(sceneDidBecomeActive:))]
+        fn scene_did_become_active(&self, _scene: &UIScene) {
+            handle_lifecycle(LifecycleEvent::Foreground);
+        }
+
+        #[unsafe(method(sceneWillResignActive:))]
+        fn scene_will_resign_active(&self, _scene: &UIScene) {
+            handle_lifecycle(LifecycleEvent::Inactive);
+        }
+
+        #[unsafe(method(sceneDidEnterBackground:))]
+        fn scene_did_enter_background(&self, _scene: &UIScene) {
+            handle_lifecycle(LifecycleEvent::Background);
+        }
     }
 
     unsafe impl UIWindowSceneDelegate for ScionSceneDelegate {
@@ -386,6 +431,7 @@ fn bootstrap_window_for_scene(
         runtime,
         layout,
         measurer,
+        glyphs: GlyphRunCache::default(),
         mounter,
         events: EventQueue::new(),
         window: window.clone(),

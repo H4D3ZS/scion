@@ -43,6 +43,7 @@ fn phone_viewport() -> Viewport {
             right: 0.0,
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     }
 }
 
@@ -327,6 +328,7 @@ fn real_compiled_wasm32_hello_lippie_executes_in_wasmi_and_handles_tap_event() {
             right: 0.0,
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let resize_diff = session
         .on_viewport(&tablet_vp)

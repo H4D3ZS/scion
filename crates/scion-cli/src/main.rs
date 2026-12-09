@@ -5,14 +5,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use scion_cli::check::run_check;
+use scion_cli::check::{run_check, run_check_strict};
 use scion_cli::dev::{DevOptions, run_dev, run_gc};
 use scion_cli::device::{boot_device, list_devices, screenshot_device, tap_device};
 use scion_cli::docs::{
     TOPICS, generate_llms_index, generate_llms_txt, generate_topic_reference,
 };
-use scion_cli::doctor::run_doctor;
+use scion_cli::doctor::run_doctor_in;
 use scion_cli::mcp::McpServer;
+use scion_cli::project_docs::write_project_docs;
 use scion_cli::paths::shared_target_dir;
 use scion_cli::scaffold::scaffold_project;
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
@@ -88,13 +89,16 @@ COMMANDS:
     ai init|test                        Set up native AI, or run AI tests (--with-local-ai adds GGUF)
     new <name> [--dir <path>] [--with-skills]
                                         Scaffold a minimal Safe Rust app + .mcp.json
-    doctor [--json]                     Verify iOS/Android toolchains and print fix commands
-    check [path] [--static-only] [--json]
+    doctor [--dir <path>] [--json]      Verify toolchains, and audit the app against store rules
+                                        (16 KB pages, manifests, privacy; also gates `ship`)
+    check [path] [--strict] [--static-only] [--json]
                                         Run fast static guardrail diagnostics and cargo check
+                                        (--strict adds the docs-sync check, for CI)
     docs --llms [--index | --topic <name>]
                                         Emit llms.txt reference, root index, or a topic-scoped
                                         (layout|state|navigation|data|ai|security|ota|shipping|plugins)
                                         guide
+    docs --write [--dir <path>]         Regenerate ARCHITECTURE.md and llms.txt from the code
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
     dev --platform <ios|android> [--package <name>] [--screen <route>] [--once]
                                         Incremental build/package loop using the shared cache
@@ -264,7 +268,10 @@ fn cmd_skills(args: &[String]) -> ExitCode {
 }
 
 fn cmd_doctor(args: &[String]) -> ExitCode {
-    let report = run_doctor();
+    let project_root = flag_value(args, "--dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let report = run_doctor_in(&project_root);
     if has_flag(args, "--json") {
         println!(
             "{}",
@@ -277,6 +284,8 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
                 "OK"
             } else if check.optional {
                 "OPT"
+            } else if check.name.starts_with("store:") {
+                "FAIL"
             } else {
                 "MISSING"
             };
@@ -285,6 +294,7 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
                 println!("            fix: {fix}");
             }
         }
+        println!("scion doctor: {}", if report.all_ok { "PASS" } else { "FAIL" });
     }
     if report.all_ok {
         ExitCode::SUCCESS
@@ -303,7 +313,11 @@ fn cmd_check(args: &[String]) -> ExitCode {
     if let Some(backend) = resolve_dev_backend(args) {
         eprintln!("scion check: codegen backend -> {}", backend.label());
     }
-    let report = run_check(&project_root, !static_only);
+    let report = if has_flag(args, "--strict") {
+        run_check_strict(&project_root, !static_only)
+    } else {
+        run_check(&project_root, !static_only)
+    };
 
     if has_flag(args, "--json") {
         println!(
@@ -330,8 +344,29 @@ fn cmd_check(args: &[String]) -> ExitCode {
 }
 
 fn cmd_docs(args: &[String]) -> ExitCode {
+    if has_flag(args, "--write") {
+        let project_root = flag_value(args, "--dir")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        return match write_project_docs(&project_root) {
+            Ok(written) if written.is_empty() => {
+                println!("scion docs: up to date");
+                ExitCode::SUCCESS
+            }
+            Ok(written) => {
+                for path in written {
+                    println!("wrote {}", path.display());
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !(has_flag(args, "--llms") || args.is_empty()) {
-        eprintln!("usage: scion docs --llms [--index | --topic <name>]");
+        eprintln!("usage: scion docs --llms [--index | --topic <name>] | --write [--dir <path>]");
         return ExitCode::FAILURE;
     }
     if let Some(topic) = flag_value(args, "--topic") {

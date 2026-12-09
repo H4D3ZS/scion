@@ -229,6 +229,7 @@ fn conformance_flex_cases() {
             dark_mode: false,
             safe_insets: Insets::ZERO,
             keyboard_height: 0.0,
+            ..Viewport::default()
         };
         let mut rt = Runtime::with_viewport(vp);
         let mut engine = LayoutEngine::new();

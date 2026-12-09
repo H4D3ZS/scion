@@ -15,16 +15,17 @@ pub mod jni_bridge;
 pub mod measure;
 
 #[cfg(target_os = "android")]
-pub use crate::jni_bridge::{on_load_register_app, register_android_app};
+pub use crate::jni_bridge::{on_load_register_app, register_android_app, register_platform_view};
 #[cfg(target_os = "android")]
 pub use crate::measure::AndroidTextMeasurer;
 pub use crate::pack::{
     AndroidFramePacker, EventQueue, FrameResolver, OP_ATTACH_CHILD, OP_BIND_EVENT, OP_CREATE_VIEW,
     OP_DESTROY_VIEW, OP_DETACH_CHILD, OP_SET_BACKGROUND, OP_SET_CONTENT_SIZE, OP_SET_FRAME,
     OP_SET_TEXT, OP_SET_TEXT_STYLE, OP_SET_VISIBILITY, PAN_BEGAN, PAN_CHANGED, PAN_ENDED, PackError,
-    PackedBatch, PendingEvent, SWIPE_DOWN, SWIPE_LEFT, SWIPE_RIGHT, SWIPE_UP, StringInterner,
+    PackedBatch, PendingEvent, SWIPE_DOWN, SWIPE_LEFT, SWIPE_RIGHT, SWIPE_UP, StringInterner, WebPolicies,
     android_argb_to_rgba, code_to_event_kind, code_to_widget_kind, event_kind_to_code,
-    flush_frame_batch, handler_id_from_i32_pair, handler_id_to_i32_pair, normalize_viewport,
+    flush_frame_batch, handler_id_from_i32_pair, handler_id_to_i32_pair,
+    navigation_event_from_wire, normalize_viewport,
     pack_raw, pan_event_from_wire, rgba_to_android_argb, swipe_direction_from_code,
     swipe_direction_to_code, unpack_batch, widget_kind_to_code,
 };

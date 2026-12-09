@@ -170,6 +170,7 @@ pub fn generate_web_loader_js(wasm_filename: &str, include_dev_bridge: bool) -> 
     } else {
         ""
     };
+    let abi_version = scion_wasm_abi::ABI_VERSION;
     format!(
         r#"// Project Scion Website View thin zero-npm DOM mounter & AI agent bridge
 // Loads `{wasm_filename}`, binds sandboxed `scion_host` imports, mounts `SCOP` MutationOps.
@@ -205,7 +206,8 @@ function encodeViewport(vp) {{
   dv.setFloat32(29, vp.left, true);
   dv.setFloat32(33, vp.right, true);
   dv.setFloat32(37, vp.keyboardHeight ?? 0, true);
-  return new Uint8Array(buf, 0, 41);
+  dv.setUint8(41, vp.rtl ? 1 : 0);
+  return new Uint8Array(buf, 0, 42);
 }}
 
 function encodeGuestEvent(handlerId, kind, text = "") {{
@@ -253,18 +255,33 @@ function decodeMutationOps(bytes) {{
       case 5: ops.push({{ op: "SetFrame", id: readU64(), x: readF32(), y: readF32(), width: readF32(), height: readF32(), transition: readTransition() }}); break;
       case 6: ops.push({{ op: "SetContentSize", id: readU64(), width: readF32(), height: readF32() }}); break;
       case 7: ops.push({{ op: "SetText", id: readU64(), text: readStr() }}); break;
-      case 8: {{ const id = readU64(); const fontSize = readF32(); const weight = dv.getUint16(pos, true); pos += 2; const colorRgba = readU32(); ops.push({{ op: "SetTextStyle", id, fontSize, weight, colorRgba }}); break; }}
+      case 8: {{ const id = readU64(); const fontSize = readF32(); const weight = dv.getUint16(pos, true); pos += 2; const colorRgba = readU32(); const fontFamily = readOptStr(); ops.push({{ op: "SetTextStyle", id, fontSize, weight, colorRgba, fontFamily }}); break; }}
       case 9: ops.push({{ op: "SetBackground", id: readU64(), colorRgba: readU32(), cornerRadius: readF32(), borderWidth: readF32(), borderRgba: readU32() }}); break;
       case 10: ops.push({{ op: "SetVisibility", id: readU64(), hidden: bytes[pos++] === 1, opacity: readF32(), transition: readTransition() }}); break;
       case 11: ops.push({{ op: "BindEvent", id: readU64(), event: bytes[pos++], handlerId: readU64() }}); break;
       case 12: {{ const id = readU64(); const contentMode = bytes[pos++]; const srcKind = bytes[pos++]; const src = srcKind === 0 ? readBytes() : readStr(); ops.push({{ op: "SetImage", id, contentMode, srcKind, src }}); break; }}
-      case 13: ops.push({{ op: "SetAccessibility", id: readU64(), role: bytes[pos++], label: readOptStr() }}); break;
+      case 13: ops.push({{ op: "SetAccessibility", id: readU64(), role: bytes[pos++], label: readOptStr(), hint: readOptStr(), disabled: bytes[pos++] === 1 }}); break;
       case 14: ops.push({{ op: "BindListTemplate", id: readU64(), templateId: readU32(), itemCount: readU32() }}); break;
       case 15: ops.push({{ op: "UpdateListItem", id: readU64(), templateId: readU32(), slotIndex: readU32(), itemIndex: readU32() }}); break;
       case 16: ops.push({{ op: "PushRoute", routeId: readStr(), title: readOptStr(), animated: bytes[pos++] === 1 }}); break;
       case 17: ops.push({{ op: "PopRoute", animated: bytes[pos++] === 1 }}); break;
       case 18: {{ const sheetId = readStr(); const n = readU32(); const detents = []; for (let j = 0; j < n; j++) detents.push(readF32()); ops.push({{ op: "PresentSheet", sheetId, detents, animated: bytes[pos++] === 1 }}); break; }}
       case 19: ops.push({{ op: "DismissSheet", animated: bytes[pos++] === 1 }}); break;
+      // Ops without a browser equivalent are read only to reach the next one.
+      case 20: readStr(); pos++; readBytes(); break; // RegisterFont
+      case 21: readU64(); readU32(); break; // SetImagePlaceholder
+      case 22: if (bytes[pos++] === 1) readU64(); break; // SetFocus
+      case 23: readU64(); pos++; break; // SetReturnKeyType
+      case 24: readU64(); pos++; break; // SetRefreshing
+      case 25: readU64(); pos++; break; // PresentOverlay
+      case 26: readU64(); break; // DismissOverlay
+      case 27: readU64(); pos += 24; break; // SetTransform
+      case 28: readU64(); if (bytes[pos++] === 0) readF32(); break; // SetProgress
+      case 29: pos++; break; // PerformHaptic
+      case 30: ops.push({{ op: "SetScrollAxis", id: readU64(), axis: bytes[pos++] }}); break;
+      case 31: {{ const id = readU64(); const url = readStr(); for (let list = 0; list < 2; list++) {{ for (let n = readU32(); n > 0; n--) readStr(); }} ops.push({{ op: "LoadWebView", id, url }}); break; }}
+      case 32: readU64(); readStr(); break; // BindPlatformView
+      default: throw new Error(`Unknown Scion mutation op ${{tag}}`);
     }}
   }}
   return ops;
@@ -311,7 +328,7 @@ async function bootScionWeb() {{
   const wasmBytes = await resp.arrayBuffer();
   const {{ instance }} = await WebAssembly.instantiate(wasmBytes, imports);
   wasmExports = instance.exports;
-  if (wasmExports.scion_abi_version() !== 1) throw new Error("Unsupported Scion ABI version");
+  if (wasmExports.scion_abi_version() !== {abi_version}) throw new Error("Unsupported Scion ABI version");
 
   const callBytes = (fn, inputBytes) => {{
     const ptr = wasmExports.scion_alloc(inputBytes.length);
@@ -329,11 +346,13 @@ async function bootScionWeb() {{
   const applyOps = (ops) => {{
     for (const op of ops) {{
       if (op.op === "CreateView") {{
-        const tag = op.kind === 2 ? "span" : op.kind === 3 ? "button" : op.kind === 4 ? "input" : op.kind === 8 ? "img" : "div";
+        const tag = op.kind === 2 ? "span" : op.kind === 3 ? "button" : op.kind === 4 ? "input" : op.kind === 8 ? "img" : op.kind === 11 ? "iframe" : op.kind === 12 ? "textarea" : "div";
         const el = document.createElement(tag);
         el.dataset.nodeId = op.id;
         el.style.position = "absolute";
         if (op.kind === 5 || op.kind === 6) el.style.overflowY = "auto";
+        // Embedded pages cannot navigate this one, and never share its origin.
+        if (op.kind === 11) {{ el.setAttribute("sandbox", "allow-scripts allow-forms"); el.style.border = "none"; }}
         if (op.kind === 3) {{ el.style.border = "none"; el.style.cursor = "pointer"; }}
         if (op.kind === 4) {{ el.style.padding = "0 10px"; }}
         views.set(op.id, el);
@@ -366,7 +385,7 @@ async function bootScionWeb() {{
       }} else if (op.op === "SetText") {{
         const el = views.get(op.id);
         if (el) {{
-          if (el.tagName === "INPUT") el.value = op.text;
+          if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") el.value = op.text;
           else el.textContent = op.text;
         }}
       }} else if (op.op === "SetTextStyle") {{
@@ -392,6 +411,17 @@ async function bootScionWeb() {{
       }} else if (op.op === "SetAccessibility") {{
         const el = views.get(op.id);
         if (el && op.label) el.setAttribute("aria-label", op.label);
+        if (el && op.hint) el.setAttribute("aria-description", op.hint);
+        if (el) el.setAttribute("aria-disabled", String(op.disabled));
+      }} else if (op.op === "SetScrollAxis") {{
+        const el = views.get(op.id);
+        if (el) {{
+          el.style.overflowX = "auto";
+          if (op.axis === 1) el.style.overflowY = "hidden";
+        }}
+      }} else if (op.op === "LoadWebView") {{
+        const el = views.get(op.id);
+        if (el) el.src = op.url;
       }} else if (op.op === "SetImage") {{
         const el = views.get(op.id);
         if (el && el.tagName === "IMG") {{

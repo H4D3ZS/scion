@@ -840,6 +840,31 @@ pub(crate) fn with_state_on_registry<B: Bloc, R>(
     f(typed)
 }
 
+/// Replaces a store's state outside `Bloc::reduce` and refreshes its selectors.
+/// Returns `false` when the store is gone or is mid-reduce.
+pub(crate) fn replace_state_on_registry<B: Bloc>(
+    registry: &Rc<RefCell<StoreRegistry>>,
+    id: StoreId,
+    state: B::State,
+) -> bool {
+    let mut reg = registry.borrow_mut();
+    let Some(slot) = reg.slots.get_mut(id).and_then(|entry| entry.state.as_mut()) else {
+        return false;
+    };
+    *slot = Box::new(state);
+    drop(reg);
+
+    let reg = registry.borrow();
+    if let Some(entry) = reg.slots.get(id)
+        && let Some(state) = entry.state.as_ref()
+    {
+        for updater in &entry.selectors {
+            updater(state.as_ref(), &reg.signals);
+        }
+    }
+    true
+}
+
 pub(crate) fn select_on_registry<B: Bloc, T: PartialEq + Clone + 'static>(
     registry: &Rc<RefCell<StoreRegistry>>,
     id: StoreId,

@@ -1,0 +1,166 @@
+//! Keeps the Java runner in step with the Rust that drives it. Nothing else does: the two are
+//! compiled apart, and meet only when an app launches.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use scion_android::{AndroidFramePacker, navigation_event_from_wire};
+use scion_core::{
+    LifecycleEvent, MutationOp, NavigationDecision, NavigationPhase, NodeId, WebViewConfig,
+    WebViewPolicy,
+};
+
+fn repo_file(path: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(path);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn java(class: &str) -> String {
+    repo_file(&format!("templates/android-runner/src/dev/scion/runner/{class}.java"))
+}
+
+/// `NAME = value;` integer constants on lines that start with `prefix`.
+fn constants(source: &str, prefix: &str) -> BTreeMap<String, i32> {
+    source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(prefix))
+        .filter_map(|rest| rest.split_once(" = "))
+        .filter_map(|(name, value)| {
+            let name = name.trim_end_matches(": i32");
+            let value = value.trim_end_matches(';').parse().ok()?;
+            name.starts_with("OP_").then(|| (name.to_string(), value))
+        })
+        .collect()
+}
+
+#[test]
+fn java_knows_every_opcode_rust_sends() {
+    let rust = constants(&repo_file("crates/scion-android/src/pack.rs"), "pub const ");
+    let mounter = java("ScionViewMounter");
+    assert_eq!(constants(&mounter, "private static final int "), rust);
+    assert_eq!(rust.len(), 32);
+    for name in rust.keys() {
+        assert!(mounter.contains(&format!("case {name}: {{")), "{name} is not handled");
+    }
+}
+
+#[test]
+fn java_declares_every_native_method_rust_exports() {
+    let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
+    let activity = java("ScionActivity");
+    let exported: Vec<&str> = bridge
+        .split("fn Java_dev_scion_runner_ScionActivity_")
+        .skip(1)
+        .filter_map(|rest| rest.split('<').next())
+        .collect();
+    assert!(exported.len() >= 10, "{exported:?}");
+    let declared: Vec<&str> = activity
+        .split("public native ")
+        .skip(1)
+        .filter_map(|rest| rest.split('(').next()?.split(' ').nth(1))
+        .collect();
+    for method in &declared {
+        assert!(exported.contains(method), "Java calls {method}, which Rust does not export");
+    }
+    for method in exported {
+        // The runner has no swipe or pan recognizers yet.
+        let unused = ["nativeDispatchSwipe", "nativeDispatchPan"].contains(&method);
+        assert!(unused || declared.contains(&method), "Java never calls {method}");
+    }
+}
+
+#[test]
+fn java_defines_every_method_rust_calls_with_the_same_signature() {
+    let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
+    let measure = repo_file("crates/scion-android/src/measure.rs");
+    let (mounter, activity) = (java("ScionViewMounter"), java("ScionActivity"));
+    let flat = |source: &str| source.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (rust, signature, java, declaration) in [
+        (
+            &bridge,
+            "([I[F[I[Ljava/lang/String;[[B)V",
+            &mounter,
+            "public void applyBatch( int[] opcodes, float[] floats, int[] stringIds, String[] newStrings, byte[][] blobs)",
+        ),
+        (&bridge, "()V", &activity, "public void postToMainThread()"),
+        (
+            &measure,
+            "(Ljava/lang/String;FIF)J",
+            &mounter,
+            "public long measureText( String text, float scaledFontSizeSp, int weight, float maxWidthDp)",
+        ),
+    ] {
+        assert!(rust.contains(&format!("jni_sig!(\"{signature}\")")), "{signature}");
+        assert!(flat(java).contains(declaration), "{declaration}");
+    }
+}
+
+#[test]
+fn bundled_dex_was_built_from_these_sources() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../templates/android-runner/classes.dex");
+    let dex = fs::read(path).expect("classes.dex");
+    let contains = |name: &str| dex.windows(name.len()).any(|window| window == name.as_bytes());
+    for name in [
+        "postToMainThread",
+        "nativeOnLifecycle",
+        "nativeDecideNavigation",
+        "nativeCreatePlatformView",
+        "shouldInterceptRequest",
+        "resolveStrings",
+        "[[B",
+    ] {
+        assert!(contains(name), "{name} missing; run scripts/build-android-runner.sh");
+    }
+}
+
+#[test]
+fn wire_codes_decode_to_events() {
+    let activity = java("ScionActivity");
+    for (name, event) in [
+        ("FOREGROUND", LifecycleEvent::Foreground),
+        ("INACTIVE", LifecycleEvent::Inactive),
+        ("BACKGROUND", LifecycleEvent::Background),
+        ("LOW_MEMORY", LifecycleEvent::LowMemory),
+    ] {
+        assert!(activity.contains(&format!("int LIFECYCLE_{name} = {};", event.code())));
+        assert_eq!(LifecycleEvent::from_code(event.code()), Some(event));
+    }
+    assert_eq!(LifecycleEvent::from_code(4), None);
+    let phases: Vec<_> = (0..6)
+        .map(|code| navigation_event_from_wire(code, String::new()).phase)
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            NavigationPhase::Started,
+            NavigationPhase::Finished,
+            NavigationPhase::Failed,
+            NavigationPhase::Blocked,
+            NavigationPhase::Callback,
+            NavigationPhase::Failed,
+        ]
+    );
+}
+
+#[test]
+fn packer_enforces_a_web_view_policy_for_as_long_as_the_view_lives() {
+    let id = NodeId::default();
+    let allowed = "https://example.com/";
+    let policy = WebViewPolicy::new(["example.com"])
+        .and_then(|p| p.with_callback("myapp://done"))
+        .expect("policy");
+    let config = WebViewConfig::new(allowed, policy).expect("config");
+    let blocked = |d: NavigationDecision| matches!(d, NavigationDecision::Block(_));
+
+    let mut packer = AndroidFramePacker::new();
+    let policies = packer.web_policies();
+    assert!(blocked(policies.decide(id, allowed)), "nothing loaded");
+    packer.pack_frame(&[MutationOp::LoadWebView { id, config }]);
+    assert_eq!(policies.decide(id, allowed), NavigationDecision::Allow);
+    assert_eq!(policies.decide(id, "myapp://done"), NavigationDecision::Callback);
+    assert!(blocked(policies.decide(id, "https://evil.com/")));
+    packer.pack_frame(&[MutationOp::DestroyView { id }]);
+    assert!(blocked(policies.decide(id, allowed)), "view is gone");
+}

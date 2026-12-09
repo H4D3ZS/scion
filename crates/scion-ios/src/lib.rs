@@ -13,6 +13,8 @@ pub mod common;
 #[cfg(target_os = "ios")]
 pub mod app;
 #[cfg(target_os = "ios")]
+pub mod embed;
+#[cfg(target_os = "ios")]
 pub mod fonts;
 #[cfg(target_os = "ios")]
 pub mod measure;
@@ -28,9 +30,11 @@ pub use crate::common::{
     css_weight_to_uikit_weight, flush_frame_cycle, normalize_viewport, rgba_u32_to_components,
 };
 #[cfg(target_os = "ios")]
+pub use crate::embed::register_platform_view;
+#[cfg(target_os = "ios")]
 pub use crate::fonts::FontRegistry;
 #[cfg(target_os = "ios")]
-pub use crate::measure::IosTextMeasurer;
+pub use crate::measure::{CoreTextMeasurer, IosTextMeasurer};
 #[cfg(target_os = "ios")]
 pub use crate::mounter::{IosMounter, ScionActionTarget, ScionMetalView};
 #[cfg(target_os = "ios")]

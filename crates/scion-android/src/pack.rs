@@ -5,12 +5,14 @@
 //! variant and frame-packing edge case is covered by unit tests without an Android device.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
-    ImageSource, Insets, MutationOp, NodeId, PanEvent, ProgressValue, ReturnKeyType, Runtime,
-    SwipeDirection, TransitionSpec, Viewport, WidgetKind, node_id_from_i32_pair,
-    node_id_to_i32_pair,
+    ImageSource, Insets, MutationOp, NativeViewSlot, NavigationDecision, NavigationEvent,
+    NavigationPhase, NodeId, PanEvent, ProgressValue, ReturnKeyType, Runtime, ScrollAxis,
+    SwipeDirection, TransitionSpec, Viewport, WebViewConfig, WebViewError, WebViewPolicy, WidgetKind,
+    node_id_from_i32_pair, node_id_to_i32_pair,
 };
 use scion_layout::{LayoutEngine, TextMeasurer};
 
@@ -72,6 +74,12 @@ pub const OP_SET_TRANSFORM: i32 = 27;
 pub const OP_SET_PROGRESS: i32 = 28;
 /// Opcode tag for [`MutationOp::PerformHaptic`].
 pub const OP_PERFORM_HAPTIC: i32 = 29;
+/// Opcode tag for [`MutationOp::SetScrollAxis`].
+pub const OP_SET_SCROLL_AXIS: i32 = 30;
+/// Opcode tag for [`MutationOp::LoadWebView`].
+pub const OP_LOAD_WEB_VIEW: i32 = 31;
+/// Opcode tag for [`MutationOp::BindPlatformView`].
+pub const OP_BIND_PLATFORM_VIEW: i32 = 32;
 
 /// Three flat primitive buffers representing an entire frame's [`MutationOp`] delta,
 /// flushed across the Android JNI boundary in a single `applyBatch(int[], float[], String[])` call.
@@ -134,6 +142,10 @@ pub enum PackError {
     UnknownProgressValue(i32),
     /// A length/count prefix was negative or otherwise invalid for an array field.
     InvalidLength(i32),
+    /// Unknown [`ScrollAxis`] discriminant encountered.
+    UnknownScrollAxis(i32),
+    /// A web view's URL or host allowlist failed validation.
+    InvalidWebView,
 }
 
 /// Encodes a [`WidgetKind`] into its compact wire `i32` code.
@@ -151,6 +163,9 @@ pub const fn widget_kind_to_code(kind: WidgetKind) -> i32 {
         WidgetKind::Image => 8,
         WidgetKind::ProgressBar => 9,
         WidgetKind::Shimmer => 10,
+        WidgetKind::WebView => 11,
+        WidgetKind::RichTextInput => 12,
+        WidgetKind::PlatformView => 13,
     }
 }
 
@@ -169,6 +184,9 @@ pub const fn code_to_widget_kind(code: i32) -> Result<WidgetKind, PackError> {
         8 => Ok(WidgetKind::Image),
         9 => Ok(WidgetKind::ProgressBar),
         10 => Ok(WidgetKind::Shimmer),
+        11 => Ok(WidgetKind::WebView),
+        12 => Ok(WidgetKind::RichTextInput),
+        13 => Ok(WidgetKind::PlatformView),
         other => Err(PackError::UnknownWidgetKind(other)),
     }
 }
@@ -186,6 +204,7 @@ pub const fn event_kind_to_code(event: EventKind) -> i32 {
         EventKind::Swipe => 6,
         EventKind::Refresh => 7,
         EventKind::Pan => 8,
+        EventKind::Navigation => 9,
     }
 }
 
@@ -202,6 +221,7 @@ pub const fn code_to_event_kind(code: i32) -> Result<EventKind, PackError> {
         6 => Ok(EventKind::Swipe),
         7 => Ok(EventKind::Refresh),
         8 => Ok(EventKind::Pan),
+        9 => Ok(EventKind::Navigation),
         other => Err(PackError::UnknownEventKind(other)),
     }
 }
@@ -462,6 +482,40 @@ pub const fn pan_event_from_wire(phase: i32, dx: f32, dy: f32, vx: f32, vy: f32)
     }
 }
 
+/// Encodes a [`ScrollAxis`] into its compact wire `i32` code.
+#[inline]
+pub const fn scroll_axis_to_code(axis: ScrollAxis) -> i32 {
+    match axis {
+        ScrollAxis::Vertical => 0,
+        ScrollAxis::Horizontal => 1,
+        ScrollAxis::Both => 2,
+    }
+}
+
+/// Decodes a wire `i32` code back into a [`ScrollAxis`].
+#[inline]
+pub const fn code_to_scroll_axis(code: i32) -> Result<ScrollAxis, PackError> {
+    match code {
+        0 => Ok(ScrollAxis::Vertical),
+        1 => Ok(ScrollAxis::Horizontal),
+        2 => Ok(ScrollAxis::Both),
+        other => Err(PackError::UnknownScrollAxis(other)),
+    }
+}
+
+/// Rebuilds a [`NavigationEvent`] from `ScionActivity`'s wire form. An unknown phase is treated as
+/// [`NavigationPhase::Failed`], so the app never mistakes it for a completed navigation.
+pub fn navigation_event_from_wire(phase: i32, url: String) -> NavigationEvent {
+    let phase = match phase {
+        0 => NavigationPhase::Started,
+        1 => NavigationPhase::Finished,
+        3 => NavigationPhase::Blocked,
+        4 => NavigationPhase::Callback,
+        _ => NavigationPhase::Failed,
+    };
+    NavigationEvent { phase, url }
+}
+
 fn encode_transition(transition: Option<TransitionSpec>, batch: &mut PackedBatch) {
     match transition {
         None => {
@@ -645,19 +699,24 @@ fn encode_op(
                 content_mode_to_code(*content_mode),
             ]);
         }
-        MutationOp::SetAccessibility { id, label, role } => {
+        MutationOp::SetAccessibility {
+            id,
+            label,
+            role,
+            hint,
+            disabled,
+        } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
-            let (has_label, sidx) = match label {
-                Some(text) => (1, intern_string(text, batch, string_table)),
-                None => (0, -1),
-            };
+            let label_idx = intern_opt_string(label.as_deref(), batch, string_table);
+            let hint_idx = intern_opt_string(hint.as_deref(), batch, string_table);
             batch.opcodes.extend_from_slice(&[
                 OP_SET_ACCESSIBILITY,
                 hi,
                 lo,
-                has_label,
-                sidx,
+                label_idx,
                 a11y_role_to_code(*role),
+                hint_idx,
+                i32::from(*disabled),
             ]);
         }
         MutationOp::BindListTemplate {
@@ -834,6 +893,31 @@ fn encode_op(
                 .opcodes
                 .extend_from_slice(&[OP_PERFORM_HAPTIC, haptic_style_to_code(*style)]);
         }
+        MutationOp::SetScrollAxis { id, axis } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_SET_SCROLL_AXIS, hi, lo, scroll_axis_to_code(*axis)]);
+        }
+        MutationOp::LoadWebView { id, config } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let url = intern_string(config.url(), batch, string_table);
+            batch.opcodes.extend_from_slice(&[OP_LOAD_WEB_VIEW, hi, lo, url]);
+            for list in [config.policy().allowed_hosts(), config.policy().callbacks()] {
+                batch.opcodes.push(list.len() as i32);
+                for item in list {
+                    let idx = intern_string(item, batch, string_table);
+                    batch.opcodes.push(idx);
+                }
+            }
+        }
+        MutationOp::BindPlatformView { id, slot } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let slot = intern_string(slot.name(), batch, string_table);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_BIND_PLATFORM_VIEW, hi, lo, slot]);
+        }
     }
 }
 
@@ -865,6 +949,13 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             .and_then(|i| batch.strings.get(i))
             .cloned()
             .ok_or(PackError::InvalidStringIndex(sidx))
+    };
+    let read_opt_string = |sidx: i32| -> Result<Option<String>, PackError> {
+        if sidx < 0 {
+            Ok(None)
+        } else {
+            read_string(sidx).map(Some)
+        }
     };
     let read_transition =
         |oi: &mut usize, fi: &mut usize| -> Result<Option<TransitionSpec>, PackError> {
@@ -1010,15 +1101,17 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             }
             OP_SET_ACCESSIBILITY => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
-                let has_label = next_i32(&mut oi)? != 0;
-                let sidx = next_i32(&mut oi)?;
-                let label = if has_label {
-                    Some(read_string(sidx)?)
-                } else {
-                    None
-                };
+                let label = read_opt_string(next_i32(&mut oi)?)?;
                 let role = code_to_a11y_role(next_i32(&mut oi)?)?;
-                ops.push(MutationOp::SetAccessibility { id, label, role });
+                let hint = read_opt_string(next_i32(&mut oi)?)?;
+                let disabled = next_i32(&mut oi)? != 0;
+                ops.push(MutationOp::SetAccessibility {
+                    id,
+                    label,
+                    role,
+                    hint,
+                    disabled,
+                });
             }
             OP_BIND_LIST_TEMPLATE => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
@@ -1170,6 +1263,37 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                 let style = code_to_haptic_style(next_i32(&mut oi)?)?;
                 ops.push(MutationOp::PerformHaptic { style });
             }
+            OP_SET_SCROLL_AXIS => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let axis = code_to_scroll_axis(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::SetScrollAxis { id, axis });
+            }
+            OP_LOAD_WEB_VIEW => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let url = read_string(next_i32(&mut oi)?)?;
+                let mut lists = [Vec::new(), Vec::new()];
+                for list in &mut lists {
+                    for _ in 0..next_i32(&mut oi)? {
+                        list.push(read_string(next_i32(&mut oi)?)?);
+                    }
+                }
+                let [hosts, callbacks] = lists;
+                let mut policy =
+                    WebViewPolicy::new(hosts).map_err(|_| PackError::InvalidWebView)?;
+                for callback in callbacks {
+                    policy = policy
+                        .with_callback(callback)
+                        .map_err(|_| PackError::InvalidWebView)?;
+                }
+                let config =
+                    WebViewConfig::new(url, policy).map_err(|_| PackError::InvalidWebView)?;
+                ops.push(MutationOp::LoadWebView { id, config });
+            }
+            OP_BIND_PLATFORM_VIEW => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let slot = NativeViewSlot::new(read_string(next_i32(&mut oi)?)?);
+                ops.push(MutationOp::BindPlatformView { id, slot });
+            }
             other => return Err(PackError::UnknownOpcode(other)),
         }
     }
@@ -1318,12 +1442,42 @@ impl FrameResolver {
 #[derive(Clone, Debug, Default)]
 pub struct AndroidFramePacker {
     resolver: FrameResolver,
+    web_policies: WebPolicies,
+}
+
+/// Navigation policies of the mounted web views, readable from the threads that load their pages.
+#[derive(Clone, Debug, Default)]
+pub struct WebPolicies(Arc<Mutex<HashMap<NodeId, WebViewPolicy>>>);
+
+impl WebPolicies {
+    /// Decides a navigation in web view `id`. One that is not mounted may not go anywhere.
+    pub fn decide(&self, id: NodeId, url: &str) -> NavigationDecision {
+        let policies = self.0.lock().ok();
+        policies.as_ref().and_then(|policies| policies.get(&id)).map_or(
+            NavigationDecision::Block(WebViewError::NotHttps),
+            |policy| policy.decide(url),
+        )
+    }
+
+    fn set(&self, id: NodeId, policy: Option<WebViewPolicy>) {
+        if let Ok(mut policies) = self.0.lock() {
+            match policy {
+                Some(policy) => policies.insert(id, policy),
+                None => policies.remove(&id),
+            };
+        }
+    }
 }
 
 impl AndroidFramePacker {
     /// Creates a new [`AndroidFramePacker`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Navigation policies of the web views this packer has mounted, kept up to date as it packs.
+    pub fn web_policies(&self) -> WebPolicies {
+        self.web_policies.clone()
     }
 
     /// Resolves screen-space frames into parent-relative Android dp coordinates and encodes
@@ -1359,6 +1513,7 @@ impl AndroidFramePacker {
                 }
                 MutationOp::DestroyView { id } => {
                     self.resolver.remove(*id);
+                    self.web_policies.set(*id, None);
                     resolved.push(op.clone());
                 }
                 MutationOp::SetFrame {
@@ -1397,6 +1552,10 @@ impl AndroidFramePacker {
                         });
                     }
                 }
+                MutationOp::LoadWebView { id, config } => {
+                    self.web_policies.set(*id, Some(config.policy().clone()));
+                    resolved.push(op.clone());
+                }
                 other => resolved.push(other.clone()),
             }
         }
@@ -1433,6 +1592,7 @@ pub fn normalize_viewport(
             right: clean_non_neg(safe_insets.right),
         },
         keyboard_height: clean_non_neg(keyboard_height),
+        ..Viewport::default()
     }
 }
 

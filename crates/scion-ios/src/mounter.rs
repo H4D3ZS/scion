@@ -4,11 +4,11 @@
 //! execution on the UIKit main thread.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use block2::StackBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject};
+use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
@@ -18,25 +18,29 @@ use objc2_quartz_core::{
     CABasicAnimation, CAGradientLayer, CAMediaTiming, CAMetalLayer, CATransaction,
 };
 use objc2_ui_kit::{
-    NSLineBreakMode, NSObjectUIAccessibility, UIAccessibilityTraitButton,
+    NSLineBreakMode, NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
+    UIAccessibilityPostNotification, UIAccessibilityTraitButton,
     UIAccessibilityTraitHeader, UIAccessibilityTraitImage, UIAccessibilityTraitLink,
-    UIAccessibilityTraitNone, UIAccessibilityTraitStaticText, UIButton, UIButtonType, UIColor,
-    UIControl, UIControlEvents, UIControlState, UIFont, UIImage, UIImageView,
+    UIAccessibilityTraitNotEnabled, UIAccessibilityTraitStaticText, UIButton, UIButtonType, UIColor,
+    UIControl, UIControlEvents, UIControlState, UIEdgeInsets, UIFont, UIImage, UIImageView,
     UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel, UINavigationController,
     UINotificationFeedbackGenerator, UINotificationFeedbackType, UIProgressView,
     UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollView,
-    UISelectionFeedbackGenerator, UITextBorderStyle, UITextField, UITextFieldViewMode,
-    UITextInputTraits, UIView, UIViewAnimating, UIViewAnimationCurve, UIViewContentMode,
+    UISelectionFeedbackGenerator, UISemanticContentAttribute, UITextBorderStyle, UITextField, UITextFieldViewMode,
+    UITextInputTraits, UITextView, UIView, UIViewAnimating, UIViewAnimationCurve, UIViewContentMode,
     UIViewController, UIViewPropertyAnimator,
 };
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
-    ImageSource, MutationOp, NodeId, ProgressValue, ReturnKeyType, Runtime, TransitionSpec,
-    WidgetKind,
+    ImageSource, MutationOp, NodeId, ProgressValue, ReturnKeyType, Runtime, ScrollAxis,
+    TransitionSpec, WebViewConfig, WidgetKind,
 };
 
 use crate::app::enqueue_event_and_flush;
 use crate::common::{FrameResolver, css_weight_to_uikit_weight, rgba_u32_to_components};
+use crate::embed::{
+    ScionTextViewDelegate, ScionWebViewDelegate, mount_platform_view, new_web_view,
+};
 use crate::fonts::FontRegistry;
 
 define_class!(
@@ -211,6 +215,11 @@ pub struct IosMounter {
     targets: HashMap<HandlerId, Retained<ScionActionTarget>>,
     template_pools: HashMap<u32, Vec<Retained<UIView>>>,
     list_slots: HashMap<NodeId, HashMap<usize, Retained<UIView>>>,
+    web_views: HashMap<NodeId, Retained<ScionWebViewDelegate>>,
+    text_views: HashMap<NodeId, Retained<ScionTextViewDelegate>>,
+    scroll_axes: HashMap<NodeId, ScrollAxis>,
+    /// Alerts with no label of their own, which announce their text.
+    text_alerts: HashSet<NodeId>,
     frames: FrameResolver,
     fonts: FontRegistry,
 }
@@ -232,6 +241,10 @@ impl IosMounter {
             targets: HashMap::new(),
             template_pools: HashMap::new(),
             list_slots: HashMap::new(),
+            web_views: HashMap::new(),
+            text_views: HashMap::new(),
+            scroll_axes: HashMap::new(),
+            text_alerts: HashSet::new(),
             frames: FrameResolver::new(),
             fonts: FontRegistry::new(),
         }
@@ -344,7 +357,7 @@ impl IosMounter {
                     );
                 }
                 MutationOp::SetContentSize { id, width, height } => {
-                    self.set_content_size(*id, *width, *height);
+                    self.set_content_size(*id, *width, *height, runtime);
                 }
                 MutationOp::SetText { id, text } => {
                     self.set_text(*id, text);
@@ -406,8 +419,31 @@ impl IosMounter {
                 } => {
                     self.set_image(*id, source, *content_mode);
                 }
-                MutationOp::SetAccessibility { id, label, role } => {
-                    self.set_accessibility(*id, label.as_deref(), *role);
+                MutationOp::SetAccessibility {
+                    id,
+                    label,
+                    role,
+                    hint,
+                    disabled,
+                } => {
+                    self.set_accessibility(
+                        *id,
+                        label.as_deref(),
+                        *role,
+                        hint.as_deref(),
+                        *disabled,
+                    );
+                }
+                MutationOp::SetScrollAxis { id, axis } => {
+                    self.set_scroll_axis(*id, *axis);
+                }
+                MutationOp::LoadWebView { id, config } => {
+                    self.load_web_view(*id, config);
+                }
+                MutationOp::BindPlatformView { id, slot } => {
+                    if let Some(container) = self.views.get(id) {
+                        mount_platform_view(container, slot, self.mtm);
+                    }
                 }
                 MutationOp::BindListTemplate {
                     id,
@@ -539,6 +575,8 @@ impl IosMounter {
                 scroll.setScrollEnabled(true);
                 scroll.setAlwaysBounceVertical(true);
                 scroll.setDelaysContentTouches(false);
+                // Commit a drag to one axis, as `scion_core::ScrollAxisLock` does.
+                scroll.setDirectionalLockEnabled(true);
                 scroll.into_super()
             }
             WidgetKind::MetalSurface => ScionMetalView::new(self.mtm).into_super(),
@@ -556,10 +594,34 @@ impl IosMounter {
                 progress.into_super()
             }
             WidgetKind::Shimmer => ScionShimmerView::new(self.mtm).into_super(),
+            WidgetKind::WebView => {
+                self.web_views.insert(id, ScionWebViewDelegate::new(self.mtm));
+                new_web_view(self.mtm)
+            }
+            WidgetKind::RichTextInput => {
+                let text_view = UITextView::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
+                // With UIKit's own 5pt line padding, an even 8pt on every side.
+                text_view.setTextContainerInset(UIEdgeInsets {
+                    top: 8.0,
+                    left: 3.0,
+                    bottom: 8.0,
+                    right: 3.0,
+                });
+                text_view.into_super().into_super()
+            }
+            WidgetKind::PlatformView => {
+                let container = UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
+                container.setClipsToBounds(true);
+                container
+            }
         };
 
         // Single geometry authority: disable Auto Layout constraint translation.
         view.setTranslatesAutoresizingMaskIntoConstraints(true);
+        if runtime.viewport().direction.is_rtl() {
+            // Aligns text and mirrors controls. Frames are set explicitly, so they do not move.
+            view.setSemanticContentAttribute(UISemanticContentAttribute::ForceRightToLeft);
+        }
 
         if runtime.root() == Some(id) || kind == WidgetKind::Screen {
             self.root_container.addSubview(&view);
@@ -580,6 +642,10 @@ impl IosMounter {
         }
         self.kinds.remove(&id);
         self.list_slots.remove(&id);
+        self.web_views.remove(&id);
+        self.text_views.remove(&id);
+        self.scroll_axes.remove(&id);
+        self.text_alerts.remove(&id);
         self.frames.remove(id);
     }
 
@@ -696,12 +762,40 @@ impl IosMounter {
         animator.startAnimation();
     }
 
-    fn set_content_size(&self, id: NodeId, width: f32, height: f32) {
+    fn set_content_size(&self, id: NodeId, width: f32, height: f32, runtime: &Runtime) {
         let Some(view) = self.views.get(&id) else {
             return;
         };
         if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
-            scroll.setContentSize(CGSize::new(width as CGFloat, height as CGFloat));
+            let size = CGSize::new(width as CGFloat, height as CGFloat);
+            let offset = scroll.contentOffset();
+            let previous_width = scroll.contentSize().width.max(scroll.bounds().size.width);
+            scroll.setContentSize(size);
+            // Right-to-left content starts at its right edge, so keep the distance from there.
+            if runtime.viewport().direction.is_rtl() && self.scroll_axes.contains_key(&id) {
+                scroll.setContentOffset(CGPoint::new(
+                    (offset.x + size.width - previous_width).max(0.0),
+                    offset.y,
+                ));
+            }
+        }
+    }
+
+    fn set_scroll_axis(&mut self, id: NodeId, axis: ScrollAxis) {
+        if let Some(scroll) = self
+            .views
+            .get(&id)
+            .and_then(|view| view.downcast_ref::<UIScrollView>())
+        {
+            scroll.setAlwaysBounceVertical(axis != ScrollAxis::Horizontal);
+            scroll.setAlwaysBounceHorizontal(axis != ScrollAxis::Vertical);
+        }
+        self.scroll_axes.insert(id, axis);
+    }
+
+    fn load_web_view(&self, id: NodeId, config: &WebViewConfig) {
+        if let (Some(view), Some(delegate)) = (self.views.get(&id), self.web_views.get(&id)) {
+            delegate.load(view, config);
         }
     }
 
@@ -715,6 +809,9 @@ impl IosMounter {
                 if let Some(label) = view.downcast_ref::<UILabel>() {
                     label.setText(Some(&ns_text));
                 }
+                if self.text_alerts.contains(&id) {
+                    announce(&ns_text);
+                }
             }
             Some(WidgetKind::Button) => {
                 if let Some(button) = view.downcast_ref::<UIButton>() {
@@ -727,6 +824,13 @@ impl IosMounter {
                     if current != text {
                         field.setText(Some(&ns_text));
                     }
+                }
+            }
+            Some(WidgetKind::RichTextInput) => {
+                if let Some(text_view) = view.downcast_ref::<UITextView>()
+                    && text_view.text().to_string() != text
+                {
+                    text_view.setText(Some(&ns_text));
                 }
             }
             _ => {}
@@ -761,7 +865,14 @@ impl IosMounter {
         img_view.setImage(image.as_deref());
     }
 
-    fn set_accessibility(&self, id: NodeId, label: Option<&str>, role: A11yRole) {
+    fn set_accessibility(
+        &mut self,
+        id: NodeId,
+        label: Option<&str>,
+        role: A11yRole,
+        hint: Option<&str>,
+        disabled: bool,
+    ) {
         let Some(view) = self.views.get(&id) else {
             return;
         };
@@ -769,19 +880,41 @@ impl IosMounter {
             let ns_label = NSString::from_str(text);
             view.setIsAccessibilityElement(true, self.mtm);
             view.setAccessibilityLabel(Some(&ns_label), self.mtm);
+            if role == A11yRole::Alert {
+                announce(&ns_label);
+            }
+        } else if role == A11yRole::Alert {
+            let text = view.downcast_ref::<UILabel>().and_then(|label| label.text());
+            if let Some(text) = text.filter(|_| !self.text_alerts.contains(&id)) {
+                announce(&text);
+            }
+            self.text_alerts.insert(id);
         }
+        if label.is_some() || role != A11yRole::Alert {
+            self.text_alerts.remove(&id);
+        }
+        view.setAccessibilityHint(hint.map(NSString::from_str).as_deref(), self.mtm);
         // SAFETY: Reading static UIKit accessibility trait bitflags on the main thread.
-        let traits = unsafe {
-            match role {
+        unsafe {
+            let traits = match role {
                 A11yRole::Button | A11yRole::Tab => UIAccessibilityTraitButton,
                 A11yRole::Header => UIAccessibilityTraitHeader,
                 A11yRole::Text => UIAccessibilityTraitStaticText,
                 A11yRole::Image => UIAccessibilityTraitImage,
                 A11yRole::Link => UIAccessibilityTraitLink,
-                _ => UIAccessibilityTraitNone,
-            }
-        };
-        view.setAccessibilityTraits(traits, self.mtm);
+                // No trait of their own, so keep what UIKit set. Clearing it would stop VoiceOver
+                // announcing a text field as one.
+                A11yRole::None | A11yRole::Input | A11yRole::List | A11yRole::Alert => {
+                    view.accessibilityTraits(self.mtm)
+                }
+            };
+            let traits = if disabled {
+                traits | UIAccessibilityTraitNotEnabled
+            } else {
+                traits & !UIAccessibilityTraitNotEnabled
+            };
+            view.setAccessibilityTraits(traits, self.mtm);
+        }
     }
 
     fn push_route(&self, title: Option<&str>, animated: bool) {
@@ -870,6 +1003,12 @@ impl IosMounter {
                     field.setTextColor(Some(&color));
                 }
             }
+            Some(WidgetKind::RichTextInput) => {
+                if let Some(text_view) = view.downcast_ref::<UITextView>() {
+                    text_view.setFont(Some(&font));
+                    text_view.setTextColor(Some(&color));
+                }
+            }
             _ => {}
         }
     }
@@ -901,7 +1040,11 @@ impl IosMounter {
                 layer.setBorderColor(None);
             }
         }
-        view.setClipsToBounds(corner_radius > 0.0);
+        let embeds_content = matches!(
+            self.kinds.get(&id),
+            Some(WidgetKind::PlatformView | WidgetKind::WebView)
+        );
+        view.setClipsToBounds(corner_radius > 0.0 || embeds_content);
     }
 
     fn set_visibility(&self, id: NodeId, hidden: bool, opacity: f32) {
@@ -916,6 +1059,24 @@ impl IosMounter {
         let Some(view) = self.views.get(&id) else {
             return;
         };
+        if event == EventKind::Navigation {
+            if let Some(delegate) = self.web_views.get(&id) {
+                delegate.set_handler(handler_id);
+            }
+            return;
+        }
+        if let Some(text_view) = view.downcast_ref::<UITextView>() {
+            if event == EventKind::TextChanged {
+                let delegate = ScionTextViewDelegate::new(handler_id, self.mtm);
+                // SAFETY: UIKit holds delegates weakly; `self.text_views` keeps this one alive as
+                // long as the view.
+                unsafe {
+                    text_view.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                }
+                self.text_views.insert(id, delegate);
+            }
+            return;
+        }
         let Some(control) = view.downcast_ref::<UIControl>() else {
             return;
         };
@@ -1063,6 +1224,17 @@ impl IosMounter {
                 control.endRefreshing();
             }
         }
+    }
+}
+
+/// Has VoiceOver speak `text` now.
+fn announce(text: &NSString) {
+    // SAFETY: the argument of an announcement is an `NSString`.
+    unsafe {
+        UIAccessibilityPostNotification(
+            UIAccessibilityAnnouncementNotification,
+            Some(any_ref(text)),
+        );
     }
 }
 

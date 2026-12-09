@@ -26,7 +26,7 @@ pub use fingerprint::native_abi_fingerprint;
 pub use guest::GuestRuntime;
 
 /// Current binary wire protocol version shared between host and `wasm32-unknown-unknown` guests.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// WebAssembly import module name providing strictly sandboxed Scion host functions.
 pub const HOST_MODULE: &str = "scion_host";
@@ -45,6 +45,9 @@ pub const EXPORT_DISPATCH_EVENT: &str = "scion_dispatch_event";
 pub const EXPORT_ADVANCE_CLOCK: &str = "scion_advance_clock";
 /// Exported guest viewport update handler (`(ptr: u32, vp_len: u32) -> u64`).
 pub const EXPORT_ON_VIEWPORT: &str = "scion_on_viewport";
+/// Optional exported guest lifecycle handler (`(code: u32) -> u64`, see
+/// [`scion_core::LifecycleEvent::code`]).
+pub const EXPORT_ON_LIFECYCLE: &str = "scion_on_lifecycle";
 
 /// Sandboxed host import measuring native text bounds (`(ptr, len, font_size, weight, max_width) -> u64`).
 pub const IMPORT_MEASURE_TEXT: &str = "host_measure_text";

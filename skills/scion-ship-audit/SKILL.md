@@ -9,9 +9,12 @@ Read before cutting a release build or TestFlight/Play upload. Work top to botto
 every item must be green before `scion ship`.
 
 ## 1. Static & behavioral gates
-- `scion check` → `PASS`, 0 diagnostics (SCION001–SCION012). No raw hex in UI
-  (SCION009), no float money/domain floats (SCION010), 4-state Query + pooled
-  LazyList (SCION011), pure domain crates (SCION012).
+- `scion check --strict` → `PASS`, 0 diagnostics (SCION001–SCION015). No raw hex in
+  UI (SCION009), no float money/domain floats (SCION010), 4-state Query + pooled
+  LazyList (SCION011), pure domain crates (SCION012), generated docs up to date
+  (SCION013).
+- `scion doctor` → `PASS`. Besides toolchains, it audits the app against App Store
+  and Google Play rules; `scion ship` runs it too.
 - `scion verify` → `"passed": true`, 0 violations, **P99 frame compute < 2.0 ms**
   across the device matrix, light/dark, and font scales. Investigate any
   truncation/overflow/overlap/zero-area/44x44 violations before shipping.

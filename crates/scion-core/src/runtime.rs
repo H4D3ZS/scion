@@ -11,8 +11,10 @@ use std::sync::Arc;
 use slotmap::SlotMap;
 
 use crate::clock::VirtualClock;
+use crate::embed::{NativeViewSlot, NavigationEvent, PlatformViewState, WebViewConfig, intersect};
 use crate::focus::FocusManager;
 use crate::id::{HandlerId, NodeId, SignalId, TimerId};
+use crate::lifecycle::{LifecycleEvent, StateSnapshot};
 use crate::media::{ImageFetcher, ImageLoader};
 use crate::media::Rgba;
 use crate::mutation::{
@@ -27,12 +29,14 @@ use crate::node::{
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
     TextStyle, UiNode, VisibilityStyle,
 };
+use crate::semantics::SemanticsNode;
 use crate::signal::{Signal, SignalStore, SignalStoreExt, enter_store, install_default_store};
 #[cfg(debug_assertions)]
 use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
 use crate::store::{
     Bloc, ClockHub, EffectDispatcher, MainThreadWaker, Store, StoreObserver, StoreRegistry,
     TaskHandle, TaskSpawner, enter_store_registry, install_default_store_registry,
+    replace_state_on_registry, with_state_on_registry,
 };
 use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
 
@@ -40,7 +44,17 @@ type ReactiveUpdater = Box<dyn Fn(&mut NodePatch<'_>)>;
 type EventCallback = Box<dyn Fn(EventPayload)>;
 type OnAppearHook = Box<dyn Fn()>;
 type NativeViewHook = Box<dyn Fn(&mut dyn Any)>;
+type LifecycleHandler = Box<dyn Fn(LifecycleEvent)>;
+type SnapshotSink = Box<dyn Fn(StateSnapshot)>;
+type DisposeHook = Box<dyn FnOnce()>;
 type LazyItemBuilder = Box<dyn Fn(&mut UiContext<'_>, usize) -> NodeId>;
+
+/// A store whose state survives process death through a [`StateSnapshot`].
+struct PersistedStore {
+    key: String,
+    encode: Box<dyn Fn() -> String>,
+    restore: Box<dyn Fn(&str) -> bool>,
+}
 
 /// Snapshot of the last state flushed to the native platform view for a mounted [`NodeId`].
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +63,9 @@ struct MountedSnapshot {
     image: Option<(ImageSource, ContentMode)>,
     a11y_label: Option<String>,
     a11y_role: A11yRole,
+    a11y_hint: Option<String>,
+    a11y_disabled: bool,
+    web_view: Option<WebViewConfig>,
     lazy_template: Option<(u32, usize)>,
     text_style: TextStyle,
     background: BackgroundStyle,
@@ -84,6 +101,11 @@ pub struct Runtime {
     focus: FocusManager,
     image_loader: Option<ImageLoader>,
     on_appear_hooks: HashMap<NodeId, OnAppearHook>,
+    dispose_hooks: HashMap<NodeId, Vec<DisposeHook>>,
+    lifecycle_state: Option<LifecycleEvent>,
+    lifecycle_handlers: Vec<LifecycleHandler>,
+    persisted_stores: Vec<PersistedStore>,
+    snapshot_sink: Option<SnapshotSink>,
 }
 
 impl Default for Runtime {
@@ -128,6 +150,11 @@ impl Runtime {
             focus: FocusManager::new(),
             image_loader: None,
             on_appear_hooks: HashMap::new(),
+            dispose_hooks: HashMap::new(),
+            lifecycle_state: None,
+            lifecycle_handlers: Vec::new(),
+            persisted_stores: Vec::new(),
+            snapshot_sink: None,
         }
     }
 
@@ -189,6 +216,140 @@ impl Runtime {
     /// platform events (`PushToken`, `DeepLinks`, webhooks, sensors) directly into a BLoC store.
     pub fn store_dispatcher<B: Bloc>(&self, store: Store<B>) -> EffectDispatcher<B::Event> {
         crate::store::make_store_dispatcher::<B>(&self.stores, store.id())
+    }
+
+    /// Turns application lifecycle events into events on `store`. `map` returns `None` for the ones
+    /// the store ignores.
+    pub fn on_lifecycle<B: Bloc>(
+        &mut self,
+        store: Store<B>,
+        map: impl Fn(LifecycleEvent) -> Option<B::Event> + 'static,
+    ) {
+        self.lifecycle_handlers.push(Box::new(move |event| {
+            if let Some(event) = map(event) {
+                store.dispatch(event);
+            }
+        }));
+    }
+
+    /// The last foreground, inactive or background event received, or `None` before the first.
+    #[inline]
+    pub fn lifecycle_state(&self) -> Option<LifecycleEvent> {
+        self.lifecycle_state
+    }
+
+    /// Delivers an application lifecycle event from the platform host to every
+    /// [`Self::on_lifecycle`] store, then hands a fresh [`StateSnapshot`] to the
+    /// [`Self::set_snapshot_sink`] callback when the app is backgrounded.
+    ///
+    /// Returns `false` without delivering anything when the app is already in that state, because
+    /// hosts can report the same transition twice. Memory warnings are always delivered.
+    pub fn dispatch_lifecycle(&mut self, event: LifecycleEvent) -> bool {
+        if event == LifecycleEvent::LowMemory {
+            if let Some(loader) = self.image_loader.as_mut() {
+                loader.clear_cache();
+            }
+        } else if self.lifecycle_state.replace(event) == Some(event) {
+            return false;
+        }
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
+        for handler in &self.lifecycle_handlers {
+            handler(event);
+        }
+        if event == LifecycleEvent::Background
+            && let Some(sink) = &self.snapshot_sink
+        {
+            sink(self.snapshot_state());
+        }
+        true
+    }
+
+    /// Includes `store` in [`Self::snapshot_state`] under `key`. `decode` returns `None` for state
+    /// it cannot read, such as state saved by an older version of the app.
+    ///
+    /// Snapshots are written to disk unencrypted. Keep tokens and passwords in `SecureStorage`.
+    pub fn persist_store<B: Bloc>(
+        &mut self,
+        key: impl Into<String>,
+        store: Store<B>,
+        encode: impl Fn(&B::State) -> String + 'static,
+        decode: impl Fn(&str) -> Option<B::State> + 'static,
+    ) {
+        let key = key.into();
+        self.persisted_stores.retain(|entry| entry.key != key);
+        let save_registry = Rc::clone(&self.stores);
+        let load_registry = Rc::clone(&self.stores);
+        self.persisted_stores.push(PersistedStore {
+            key,
+            encode: Box::new(move || {
+                with_state_on_registry::<B, _>(&save_registry, store.id(), &encode)
+            }),
+            restore: Box::new(move |raw| {
+                decode(raw).is_some_and(|state| {
+                    replace_state_on_registry::<B>(&load_registry, store.id(), state)
+                })
+            }),
+        });
+    }
+
+    /// Encodes the state of every [`Self::persist_store`] store.
+    pub fn snapshot_state(&self) -> StateSnapshot {
+        let mut snapshot = StateSnapshot::new();
+        for entry in &self.persisted_stores {
+            snapshot.insert(entry.key.clone(), (entry.encode)());
+        }
+        snapshot
+    }
+
+    /// Restores every [`Self::persist_store`] store that `snapshot` covers and whose state still
+    /// decodes, updating the nodes that read it. Returns the number restored.
+    pub fn restore_state(&mut self, snapshot: &StateSnapshot) -> usize {
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
+        self.persisted_stores
+            .iter()
+            .filter(|entry| {
+                snapshot
+                    .get(&entry.key)
+                    .is_some_and(|raw| (entry.restore)(raw))
+            })
+            .count()
+    }
+
+    /// Sets the callback that saves the [`StateSnapshot`] taken each time the app is backgrounded.
+    pub fn set_snapshot_sink(&mut self, sink: impl Fn(StateSnapshot) + 'static) {
+        self.snapshot_sink = Some(Box::new(sink));
+    }
+
+    /// Where the native view mounted at `id` sits on screen, or `None` when `id` is not a laid-out
+    /// [`WidgetKind::PlatformView`].
+    pub fn platform_view_state(&self, id: NodeId) -> Option<PlatformViewState> {
+        let node = self.nodes.get(id)?;
+        let slot = node.platform_slot.clone()?;
+        let bounds = node.frame?;
+
+        let mut clip = bounds;
+        let mut hidden = false;
+        let mut scrolls = false;
+        let mut cursor = Some(node);
+        while let Some(current) = cursor {
+            hidden |= current.resolved_visibility(&self.viewport).hidden;
+            scrolls |= matches!(current.kind, WidgetKind::ScrollView | WidgetKind::LazyList);
+            if current.kind == WidgetKind::Screen
+                && !scrolls
+                && let Some(frame) = current.frame
+            {
+                clip = intersect(clip, frame);
+            }
+            cursor = current.parent.and_then(|parent| self.nodes.get(parent));
+        }
+        Some(PlatformViewState {
+            slot,
+            bounds,
+            clip,
+            visible: !hidden && clip.width > 0.0 && clip.height > 0.0,
+        })
     }
 
     /// Moves native input focus to `node`, emitting [`MutationOp::SetFocus`].
@@ -791,6 +952,9 @@ impl Runtime {
         self.native_view_hooks.remove(&id);
         self.lazy_item_builders.remove(&id);
         self.focus.remove(id);
+        for hook in self.dispose_hooks.remove(&id).unwrap_or_default() {
+            self.enter(hook);
+        }
         if let Some(loader) = self.image_loader.as_mut() {
             loader.unmount(id);
         }
@@ -929,6 +1093,15 @@ impl Runtime {
             kind: node.kind,
         });
 
+        if matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList)
+            && node.layout.scroll_axis != ScrollAxis::Vertical
+        {
+            ops.push(MutationOp::SetScrollAxis {
+                id,
+                axis: node.layout.scroll_axis,
+            });
+        }
+
         if let Some(parent_id) = node.parent
             && let Some(parent_node) = self.nodes.get(parent_id) {
                 let index = parent_node
@@ -965,7 +1138,21 @@ impl Runtime {
             });
         }
 
-        if node.kind == WidgetKind::TextInput {
+        if let Some(ref config) = node.web_view {
+            ops.push(MutationOp::LoadWebView {
+                id,
+                config: config.clone(),
+            });
+        }
+
+        if let Some(ref slot) = node.platform_slot {
+            ops.push(MutationOp::BindPlatformView {
+                id,
+                slot: slot.clone(),
+            });
+        }
+
+        if matches!(node.kind, WidgetKind::TextInput | WidgetKind::RichTextInput) {
             self.focus.register(id);
             if let Some(kind) = node.return_key_type {
                 ops.push(MutationOp::SetReturnKeyType { id, kind });
@@ -1004,11 +1191,17 @@ impl Runtime {
             });
         }
 
-        if node.a11y_label.is_some() || node.a11y_role != A11yRole::None {
+        if node.a11y_label.is_some()
+            || node.a11y_role != A11yRole::None
+            || node.a11y_hint.is_some()
+            || node.a11y_disabled
+        {
             ops.push(MutationOp::SetAccessibility {
                 id,
                 label: node.a11y_label.clone(),
                 role: node.a11y_role,
+                hint: node.a11y_hint.clone(),
+                disabled: node.a11y_disabled,
             });
         }
 
@@ -1091,6 +1284,9 @@ impl Runtime {
                 image: node.image,
                 a11y_label: node.a11y_label,
                 a11y_role: node.a11y_role,
+                a11y_hint: node.a11y_hint,
+                a11y_disabled: node.a11y_disabled,
+                web_view: node.web_view,
                 lazy_template,
                 text_style: resolved_text_style,
                 background: node.background,
@@ -1162,14 +1358,32 @@ impl Runtime {
             snapshot.image = node.image.clone();
         }
 
-        if node.a11y_label != snapshot.a11y_label || node.a11y_role != snapshot.a11y_role {
+        if node.a11y_label != snapshot.a11y_label
+            || node.a11y_role != snapshot.a11y_role
+            || node.a11y_hint != snapshot.a11y_hint
+            || node.a11y_disabled != snapshot.a11y_disabled
+        {
             ops.push(MutationOp::SetAccessibility {
                 id,
                 label: node.a11y_label.clone(),
                 role: node.a11y_role,
+                hint: node.a11y_hint.clone(),
+                disabled: node.a11y_disabled,
             });
             snapshot.a11y_label = node.a11y_label.clone();
             snapshot.a11y_role = node.a11y_role;
+            snapshot.a11y_hint = node.a11y_hint.clone();
+            snapshot.a11y_disabled = node.a11y_disabled;
+        }
+
+        if node.web_view != snapshot.web_view {
+            if let Some(ref config) = node.web_view {
+                ops.push(MutationOp::LoadWebView {
+                    id,
+                    config: config.clone(),
+                });
+            }
+            snapshot.web_view = node.web_view.clone();
         }
 
         let lazy_template = if node.kind == WidgetKind::LazyList {
@@ -1573,6 +1787,64 @@ impl<'a> UiContext<'a> {
         })
     }
 
+    /// Creates a multi-line [`WidgetKind::RichTextInput`] with two-way [`Signal<String>`] binding.
+    /// It shows three lines at first; change that with [`NodeBuilder::min_lines`].
+    pub fn rich_text_input(&mut self, binding: Signal<String>) -> NodeBuilder<'_> {
+        let id = self
+            .runtime
+            .alloc_node(WidgetKind::RichTextInput, self.current_parent);
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+        .min_lines(3)
+        .reactive(move |patch| {
+            patch.set_text(binding.get());
+        })
+        .on_text_changed(move |next| {
+            binding.set_if_changed(next);
+        })
+    }
+
+    /// Creates a sandboxed [`WidgetKind::WebView`] that loads only what `config` allows. Give it a
+    /// size: web content has no intrinsic one.
+    pub fn web_view(&mut self, config: WebViewConfig) -> NodeBuilder<'_> {
+        let id = self
+            .runtime
+            .alloc_node(WidgetKind::WebView, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.web_view = Some(config);
+        }
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Mounts the native view that the platform host registered for `slot`, sized and clipped to
+    /// the bounds `taffy` computes. Give it a size: the runtime cannot measure it.
+    pub fn platform_view(&mut self, slot: impl Into<NativeViewSlot>) -> NodeBuilder<'_> {
+        let id = self
+            .runtime
+            .alloc_node(WidgetKind::PlatformView, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.platform_slot = Some(slot.into());
+        }
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Turns application lifecycle events into events on `store`.
+    pub fn on_lifecycle<B: Bloc>(
+        &mut self,
+        store: Store<B>,
+        map: impl Fn(LifecycleEvent) -> Option<B::Event> + 'static,
+    ) {
+        self.runtime.on_lifecycle(store, map);
+    }
+
     /// Creates a virtualized [`WidgetKind::LazyList`] backed by an item count and item builder.
     pub fn lazy_list(
         &mut self,
@@ -1687,6 +1959,39 @@ impl<'a> NodeBuilder<'a> {
     /// Sets uniform inner padding on all four sides in logical points.
     pub fn padding_all(self, value: f32) -> Self {
         self.padding(Insets::all(value))
+    }
+
+    /// Sets padding on the edge where reading starts (left in LTR, right in RTL).
+    pub fn padding_start(self, value: f32) -> Self {
+        self.edit_layout(|layout| layout.padding_logical.start = Some(value))
+    }
+
+    /// Sets padding on the edge where reading ends (right in LTR, left in RTL).
+    pub fn padding_end(self, value: f32) -> Self {
+        self.edit_layout(|layout| layout.padding_logical.end = Some(value))
+    }
+
+    /// Sets outer margin insets in logical points.
+    pub fn margin(self, margin: Insets) -> Self {
+        self.edit_layout(|layout| layout.margin = margin)
+    }
+
+    /// Sets margin on the edge where reading starts (left in LTR, right in RTL).
+    pub fn margin_start(self, value: f32) -> Self {
+        self.edit_layout(|layout| layout.margin_logical.start = Some(value))
+    }
+
+    /// Sets margin on the edge where reading ends (right in LTR, left in RTL).
+    pub fn margin_end(self, value: f32) -> Self {
+        self.edit_layout(|layout| layout.margin_logical.end = Some(value))
+    }
+
+    fn edit_layout(self, edit: impl FnOnce(&mut LayoutStyle)) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            edit(&mut node.layout);
+            self.runtime.layout_dirty = true;
+        }
+        self
     }
 
     /// Sets gap spacing between children in logical points.
@@ -2090,6 +2395,54 @@ impl<'a> NodeBuilder<'a> {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.a11y_role = role;
         }
+        self
+    }
+
+    /// Sets the spoken accessibility hint, describing what activating the node does.
+    pub fn a11y_hint(self, hint: impl Into<String>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.a11y_hint = Some(hint.into());
+        }
+        self
+    }
+
+    /// Sets this node's accessibility role, label, hint and disabled state together.
+    pub fn semantics(self, semantics: SemanticsNode) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.a11y_role = semantics.role.map_or(A11yRole::None, A11yRole::from);
+            node.a11y_label = semantics.label;
+            node.a11y_hint = semantics.hint;
+            node.a11y_disabled = semantics.disabled;
+        }
+        self
+    }
+
+    /// Sets how many lines a [`WidgetKind::RichTextInput`] shows before its content grows it.
+    pub fn min_lines(self, lines: u16) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.min_lines = lines.max(1);
+            self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Binds a navigation callback to a [`WidgetKind::WebView`], including the OAuth and 3-D Secure
+    /// callbacks its policy intercepts.
+    pub fn on_navigation(self, callback: impl Fn(NavigationEvent) + 'static) -> Self {
+        self.on_event(EventKind::Navigation, move |payload| {
+            if let EventPayload::Navigation(event) = payload {
+                callback(event);
+            }
+        })
+    }
+
+    /// Runs `hook` when this node is removed, to release what a native view holds.
+    pub fn on_dispose(self, hook: impl FnOnce() + 'static) -> Self {
+        self.runtime
+            .dispose_hooks
+            .entry(self.id)
+            .or_default()
+            .push(Box::new(hook));
         self
     }
 
