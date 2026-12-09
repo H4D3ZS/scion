@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
@@ -239,8 +240,11 @@ public final class ScionViewMounter {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     int weight = opcodes[oi++];
                     int colorRgba = opcodes[oi++];
+                    // Rust packs the interned font-family index (-1 = none) after the color.
+                    int familyIdx = opcodes[oi++];
+                    String family = familyIdx >= 0 ? safeString(strings, familyIdx) : null;
                     float fontSize = floats[fi++];
-                    setTextStyle(id, fontSize, weight, colorRgba);
+                    setTextStyle(id, fontSize, weight, colorRgba, family);
                     break;
                 }
                 case OP_SET_BACKGROUND: {
@@ -543,15 +547,47 @@ public final class ScionViewMounter {
         }
     }
 
-    private void setTextStyle(long id, float fontSize, int weight, int colorRgba) {
+    private void setTextStyle(long id, float fontSize, int weight, int colorRgba, String family) {
         View view = views.get(id);
         if (!(view instanceof TextView)) {
             return;
         }
         TextView tv = (TextView) view;
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, Math.max(1f, fontSize * fontScale));
+        // `scion:` families are a text-traits list shared with scion-layout:
+        // tnum (tabular numerals), cap=<x> (Dynamic Type cap), secure (password masking).
+        boolean tnum = false;
+        boolean secure = false;
+        float cap = -1f;
+        if (family != null && family.startsWith("scion:")) {
+            for (String raw : family.substring(6).split(",")) {
+                String t = raw.trim();
+                if (t.equals("tnum")) {
+                    tnum = true;
+                } else if (t.equals("secure")) {
+                    secure = true;
+                } else if (t.startsWith("cap=")) {
+                    try {
+                        cap = Float.parseFloat(t.substring(4));
+                    } catch (NumberFormatException ignored) {
+                        cap = -1f;
+                    }
+                }
+            }
+        }
+        float scale = cap >= 1f ? Math.min(fontScale, cap) : fontScale;
+        if (tv instanceof EditText) {
+            int password = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            int current = tv.getInputType();
+            if (secure && current != password) {
+                tv.setInputType(password);
+            } else if (!secure && current == password) {
+                tv.setInputType(InputType.TYPE_CLASS_TEXT);
+            }
+        }
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, Math.max(1f, fontSize * scale));
         tv.setTextColor(rgbaToArgb(colorRgba));
         tv.setTypeface(typefaceForWeight(weight));
+        tv.setFontFeatureSettings(tnum ? "tnum" : null);
     }
 
     private void setBackground(

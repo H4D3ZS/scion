@@ -30,8 +30,10 @@ pub(crate) fn to_taffy_style(
     viewport: &Viewport,
     parent_kind: Option<WidgetKind>,
     parent_container: Option<ContainerKind>,
+    parent_tag: Option<&str>,
 ) -> Style {
     let layout = node.resolved_layout(viewport);
+    let parent_grid_columns = crate::traits::GridColumns::parse(parent_tag).is_some();
     let mut style = Style {
         size: Size {
             width: map_dimension(layout.width),
@@ -99,6 +101,18 @@ pub(crate) fn to_taffy_style(
         }
     }
 
+    // Equal-column responsive grid (`scion:grid-cols=c/m/e` tag): exactly N `minmax(0, 1fr)`
+    // tracks for the live size class, so each cell is `(available - gaps) / N` with a zero
+    // minimum and content can never push a column past the container edge.
+    if let Some(columns) = crate::traits::GridColumns::parse(node.tag.as_deref()) {
+        let count = columns.for_viewport(viewport);
+        style.display = Display::Grid;
+        style.grid_template_columns = vec![repeat(
+            RepetitionCount::Count(count),
+            vec![minmax(length(0.0), fr(1.0))],
+        )];
+    }
+
     // Hidden nodes leave the flow entirely (`display: none`): a filtered-out grid tile must not
     // keep its cell, and a hidden screen must not contribute to scroll content size. Visibility
     // changes are flushed as ops, which already triggers a relayout pass before the next mount.
@@ -148,6 +162,27 @@ pub(crate) fn to_taffy_style(
         && (matches!(node.kind, WidgetKind::Text | WidgetKind::TextInput)
             || layout.flex_grow > 0.0)
         && layout.min_width == Dimension::Auto
+    {
+        style.min_size.width = length(0.0);
+    }
+
+    // Equal-column flex distribution: when a row child explicitly sets `min_width = 0` and
+    // `flex_grow > 0` with `width = Auto` (used by `ResponsiveGrid`, `SegmentedControl`, and
+    // `MasterDetail`), use `flex_basis = 0` so columns divide available width strictly by
+    // `flex_grow` ratio regardless of intrinsic text/content width and never overflow.
+    if parent_is_row
+        && layout.flex_grow > 0.0
+        && layout.min_width == Dimension::Px(0.0)
+        && layout.width == Dimension::Auto
+    {
+        style.flex_basis = length(0.0);
+    }
+
+    // Grid items default to `min_width = 0` so long titles or wide artwork inside a card
+    // never expand a CSS Grid `1fr` track past the container's right edge.
+    let parent_is_grid = matches!(parent_container, Some(ContainerKind::AutoGrid { .. }))
+        || parent_grid_columns;
+    if parent_is_grid && layout.min_width == Dimension::Auto
     {
         style.min_size.width = length(0.0);
     }

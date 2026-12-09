@@ -310,6 +310,11 @@ pub const TAG_GLASS: &str = "scion:glass";
 /// when [`MutationOp::PresentSheet`] fires (drag-to-dismiss product detail).
 pub const TAG_SHEET: &str = "scion:sheet";
 
+/// Semantic `tag` convention marking a scroll container whose offset resets to `(0, 0)` every
+/// time it receives a visible `SetVisibility` (emitted by `scion_ui::PageScaffold` when its
+/// reset key — root tab or active filter — changes).
+pub const TAG_SCROLL_RESET: &str = "scion:scroll-reset";
+
 /// Records where a sheet-hosted content node came from so it can be reparented back into the
 /// base view tree (and re-hidden) when the native sheet is dismissed.
 struct SheetHost {
@@ -512,7 +517,13 @@ impl IosMounter {
                     // Reset scroll position to the top the moment a route/tab subtree is revealed
                     // (hidden -> visible), so switching tabs/filters always opens at (0, 0).
                     let was_hidden = self.last_hidden.insert(*id, *hidden);
-                    if !*hidden && was_hidden != Some(false) {
+                    // A `scion:scroll-reset` container re-emits visibility whenever its owner's
+                    // reset key changes (root tab / filter switch): scroll it back to (0, 0) too.
+                    let keyed_reset = !*hidden
+                        && runtime
+                            .get_node(*id)
+                            .is_some_and(|n| n.tag.as_deref() == Some(TAG_SCROLL_RESET));
+                    if keyed_reset || (!*hidden && was_hidden != Some(false)) {
                         self.reset_scroll_offsets(*id, runtime);
                     }
                     if let Some(spec) = *transition {
@@ -1145,13 +1156,24 @@ impl IosMounter {
         let Some(view) = self.views.get(&id) else {
             return;
         };
-        let scaled_size = (font_size * runtime.viewport().font_scale).max(1.0) as CGFloat;
+        // `scion:` families are a text-traits list (tabular numerals, Dynamic Type cap, secure
+        // entry) shared with the layout engine so measurement and rendering always agree.
+        let traits = scion_layout::TextTraits::parse(font_family);
+        let font_scale = traits.effective_font_scale(runtime.viewport().font_scale);
+        let scaled_size = (font_size * font_scale).max(1.0) as CGFloat;
         let ui_weight = css_weight_to_uikit_weight(weight) as CGFloat;
         // Resolve a registered bundled font by family + weight; otherwise use the system font.
         let font = font_family
+            .filter(|family| !scion_layout::is_text_traits(Some(family)))
             .and_then(|family| self.fonts.resolve(family, FontWeight::from_numeric(weight)))
             .and_then(|name| UIFont::fontWithName_size(&NSString::from_str(&name), scaled_size))
-            .unwrap_or_else(|| UIFont::systemFontOfSize_weight(scaled_size, ui_weight));
+            .unwrap_or_else(|| {
+                if traits.tabular_numerals {
+                    UIFont::monospacedDigitSystemFontOfSize_weight(scaled_size, ui_weight)
+                } else {
+                    UIFont::systemFontOfSize_weight(scaled_size, ui_weight)
+                }
+            });
         let color = uicolor_from_rgba(color_rgba);
 
         match self.kinds.get(&id).copied() {
@@ -1188,6 +1210,11 @@ impl IosMounter {
                 if let Some(field) = view.downcast_ref::<UITextField>() {
                     field.setFont(Some(&font));
                     field.setTextColor(Some(&color));
+                    // Password masking rides the reactive traits channel, so a "show password"
+                    // toggle flips it live without any new mutation op.
+                    if field.isSecureTextEntry() != traits.secure {
+                        field.setSecureTextEntry(traits.secure);
+                    }
                 }
             }
             _ => {}

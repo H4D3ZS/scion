@@ -125,6 +125,7 @@ impl LayoutEngine {
                 &viewport,
                 parent_node.map(|p| p.kind),
                 parent_node.map(|p| p.resolved_layout(&viewport).container),
+                parent_node.and_then(|p| p.tag.as_deref()),
             );
 
             if let Some(&taffy_id) = self.scion_to_taffy.get(&scion_id) {
@@ -230,11 +231,19 @@ impl LayoutEngine {
                 let pad_v = pad.top + pad.bottom;
                 let max_width = resolve_max_width(layout_input).map(|w| (w - pad_h).max(0.0));
 
+                let traits = crate::TextTraits::parse(node.text_style.font_family.as_deref());
+                let font_scale = traits.effective_font_scale(viewport.font_scale);
                 let measured = match node.kind {
                     WidgetKind::Text | WidgetKind::Button => {
                         let text = node.text.as_deref().unwrap_or("");
-                        let scaled_font = node.resolved_font_size(&viewport) * viewport.font_scale;
-                        measurer.measure(text, scaled_font, node.text_style.weight, max_width)
+                        let scaled_font = node.resolved_font_size(&viewport) * font_scale;
+                        measurer.measure_with_traits(
+                            text,
+                            scaled_font,
+                            node.text_style.weight,
+                            traits,
+                            max_width,
+                        )
                     }
                     WidgetKind::TextInput => {
                         let sample = node
@@ -243,8 +252,14 @@ impl LayoutEngine {
                             .filter(|s| !s.is_empty())
                             .or(node.placeholder.as_deref())
                             .unwrap_or(" ");
-                        let scaled_font = node.resolved_font_size(&viewport) * viewport.font_scale;
-                        measurer.measure(sample, scaled_font, node.text_style.weight, max_width)
+                        let scaled_font = node.resolved_font_size(&viewport) * font_scale;
+                        measurer.measure_with_traits(
+                            sample,
+                            scaled_font,
+                            node.text_style.weight,
+                            traits,
+                            max_width,
+                        )
                     }
                     WidgetKind::Image => {
                         let aspect = node.resolved_layout(&viewport).aspect_ratio;

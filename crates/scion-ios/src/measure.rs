@@ -5,7 +5,7 @@ use objc2::rc::Retained;
 use objc2_core_foundation::{CGFloat, CGRect, CGSize};
 use objc2_foundation::NSString;
 use objc2_ui_kit::{NSLineBreakMode, UIFont, UILabel};
-use scion_layout::TextMeasurer;
+use scion_layout::{TextMeasurer, TextTraits};
 
 use crate::common::css_weight_to_uikit_weight;
 
@@ -35,14 +35,38 @@ impl TextMeasurer for IosTextMeasurer {
         weight: u16,
         max_width: Option<f32>,
     ) -> (f32, f32) {
-        let sample = if text.is_empty() { " " } else { text };
-        let ns_text = NSString::from_str(sample);
         let ui_weight = css_weight_to_uikit_weight(weight) as CGFloat;
         let font = UIFont::systemFontOfSize_weight(font_size.max(1.0) as CGFloat, ui_weight);
+        self.measure_with_font(text, &font, max_width)
+    }
 
+    fn measure_with_traits(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        traits: TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        if !traits.tabular_numerals {
+            return self.measure(text, font_size, weight, max_width);
+        }
+        // Tabular digits are wider than proportional ones: measure with the exact font the
+        // mounter renders so prices and metrics never truncate.
+        let ui_weight = css_weight_to_uikit_weight(weight) as CGFloat;
+        let font =
+            UIFont::monospacedDigitSystemFontOfSize_weight(font_size.max(1.0) as CGFloat, ui_weight);
+        self.measure_with_font(text, &font, max_width)
+    }
+}
+
+impl IosTextMeasurer {
+    fn measure_with_font(&mut self, text: &str, font: &UIFont, max_width: Option<f32>) -> (f32, f32) {
+        let sample = if text.is_empty() { " " } else { text };
+        let ns_text = NSString::from_str(sample);
         // SAFETY: `font` is a valid retained `UIFont` on the main thread.
         unsafe {
-            self.label.setFont(Some(&font));
+            self.label.setFont(Some(font));
         }
         self.label.setText(Some(&ns_text));
 

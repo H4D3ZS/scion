@@ -14,10 +14,14 @@ mod hit;
 mod measure;
 mod snap;
 mod style;
+mod traits;
 
 pub use crate::engine::LayoutEngine;
 pub use crate::hit::{HitShape, MIN_TOUCH_TARGET, hit_test_frame, hit_test_shape};
 pub use crate::measure::{MockTextMeasurer, TextMeasurer};
+pub use crate::traits::{
+    GRID_COLUMNS_TAG_PREFIX, GridColumns, TEXT_TRAITS_PREFIX, TextTraits, is_text_traits,
+};
 pub use crate::snap::{
     ScrollSnapAlign, ScrollSnapTarget, compute_scroll_snap, snap_frame, snap_pixel, snap_size,
 };

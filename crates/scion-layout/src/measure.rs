@@ -18,6 +18,21 @@ pub trait TextMeasurer {
         weight: u16,
         max_width: Option<f32>,
     ) -> (f32, f32);
+
+    /// Measures text honoring decoded [`crate::TextTraits`] (e.g. tabular numerals). `font_size`
+    /// is already scaled by the trait-capped Dynamic Type multiplier. Defaults to [`Self::measure`];
+    /// native measurers override it so fixed-width digits are measured with the font they render.
+    fn measure_with_traits(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        traits: crate::TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let _ = traits;
+        self.measure(text, font_size, weight, max_width)
+    }
 }
 
 /// Deterministic headless [`TextMeasurer`] used for unit tests, `scion verify`, and benchmarks.
