@@ -83,7 +83,7 @@ Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grain
 
 A11yRole, Align, BackgroundStyle, Bloc, ContainerKind, ContentMode, DEFAULT_IMAGE_CACHE_BYTES, Dimension, DirtyKind, Effect, EffectContext, EffectDispatcher, ElementFrame, EventKind, EventPayload, FRAME_BUDGET_P99_MS, FluidValue, FocusManager, FontAsset, FontWeight, Frame, HandlerId, HapticStyle, IdentityReport, IdentityViolation, ImageCache, ImageCompletionSink, ImageDelivery, ImageFetcher, ImageLoadState, ImageLoader, ImageSource, Insets, IntoFontWeight, Justify, KEYBOARD_AVOIDANCE_MARGIN, KeyboardBehavior, LayoutDirection, LayoutStyle, LifecycleEvent, LocaleStore, LogicalInsets, MIN_TOUCH_TARGET, MainThreadWaker, MockImageFetcher, MutationOp, NativeViewSlot, NavigationDecision, NavigationEvent, NavigationPhase, NodeBuilder, NodePatch, Orientation, PanAxis, PanEvent, PlatformFrames, PlatformViewState, ProgressValue, Query, QueryState, REDACTION_PLACEHOLDER, Redacted, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ReturnKeyType, Rgba, Runtime, ScrollAxis, ScrollAxisLock, ScrollOwner, Selector, SemanticsIssue, SemanticsNode, SemanticsRole, SharedElementDelta, Signal, Size, SizeClass, SizeTier, SnapshotError, SpringSpec, StateSnapshot, Store, StoreDebugSnapshot, StoreObserver, StoreTransitionRecord, SwipeDirection, TaskHandle, TaskSpawner, TextStyle, ThemeStyle, TimerId, Transform, TransitionSpec, UiContext, UiNode, Viewport, VirtualClock, VisibilityStyle, WebViewConfig, WebViewError, WebViewPolicy, WidgetKind, audit_identity, current_locale, keyboard_avoidance_offset, keyboard_docked_offset, lock_pan_axis, node_id_from_i32_pair, node_id_from_u64, node_id_to_i32_pair, node_id_to_u64, register_translations, set_locale, shared_element_delta, signal_id_from_u64, signal_id_to_u64, store_id_from_u64, store_id_to_u64, tr, tr_lookup, with_active_locale
 
-### scion-ios (API 7bfd0768ef64)
+### scion-ios (API c40779d68afb)
 Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`.
 
 ActionTargetIvars, CoreTextMeasurer, EventQueue, FontRegistry, FrameResolver, IosMounter, IosTextMeasurer, PendingEvent, RgbaColor, TextViewDelegateIvars, WebViewDelegateIvars, content_size_category_to_font_scale, css_weight_to_uikit_weight, flush_frame_cycle, normalize_viewport, register_platform_view, rgba_u32_to_components, run_ios_app
@@ -113,10 +113,10 @@ Native Stack, Tabs & Bottom Sheet Router for Project Scion.
 
 DeepLinkTable, FromSegment, GatePredicate, Route, Router, RouterBloc, RouterEvent, RouterState, SheetPresentation
 
-### scion-ui (API bd94272d585d)
+### scion-ui (API 240dc583351c)
 Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`).
 
-android_entry, run_app
+Icon, SYSTEM_SYMBOL_PREFIX, android_entry, run_app
 
 ### scion-wasm-abi (API a9e751a3ef7e)
 Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`).
