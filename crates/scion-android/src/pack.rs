@@ -89,7 +89,8 @@ pub const OP_BIND_PLATFORM_VIEW: i32 = 32;
 /// Layout: `[OP_MOTION, hi, lo, kind, haptic_or_-1, aux_hi, aux_lo, aux2_hi, aux2_lo]` +
 /// [`MOTION_FLOATS`] floats. Kinds: 1 pop, 2 roll-text, 3 shake, 4 pulse, 5 stop-pulse,
 /// 6 animate, 7 entrance, 8 attach-swipe-row, 9 attach-parallax, 10 gradient-fill,
-/// 11 vector-path (`aux_hi` = point count; `2 * count` extra floats follow), 12 arc.
+/// 11 vector-path (`aux_hi` = point count; `2 * count` extra floats follow), 12 arc,
+/// 13 shader (`aux` = colors 0/1, `aux2` = color 2 + preset code; floats = speed, intensity).
 pub const OP_MOTION: i32 = 64;
 /// Fixed float payload width of an [`OP_MOTION`] record.
 pub const MOTION_FLOATS: usize = 7;
@@ -1743,6 +1744,13 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
                 f[1] = *width;
                 12
             }
+            MotionKind::Shader { preset, colors, speed, intensity } => {
+                aux = (colors[0] as i32, colors[1] as i32);
+                aux2 = (colors[2] as i32, preset.code());
+                f[0] = *speed;
+                f[1] = *intensity;
+                13
+            }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 aux = node_id_to_i32_pair(*content);
                 f[0] = *actions_width;
@@ -2066,6 +2074,44 @@ mod motion_wire_tests {
         assert_eq!(batch.floats.len(), 4 * MOTION_FLOATS + 6);
         let decoded = unpack_batch(&batch).expect("decodes");
         assert_eq!(decoded, vec![MutationOp::PerformHaptic { style: HapticStyle::Light }]);
+    }
+
+    #[test]
+    fn shader_record_carries_full_palette_and_preset() {
+        use scion_layout::motion::ShaderPreset;
+        let id = node_id_from_i32_pair(3, 9);
+        let mut batch = PackedBatch::default();
+        pack_motions(
+            &mut batch,
+            &[MotionCommand {
+                node: id,
+                kind: MotionKind::Shader {
+                    preset: ShaderPreset::SpecularFoil,
+                    colors: [0xFF00_80FF, 0x1020_30FF, 0xFFFF_FF80],
+                    speed: 0.5,
+                    intensity: 0.8,
+                },
+                haptic: None,
+            }],
+        );
+        // [OP_MOTION, hi, lo, kind, haptic, c0, c1, c2, preset]
+        assert_eq!(
+            batch.opcodes,
+            vec![
+                OP_MOTION,
+                3,
+                9,
+                13,
+                -1,
+                0xFF00_80FF_u32 as i32,
+                0x1020_30FF,
+                0xFFFF_FF80_u32 as i32,
+                ShaderPreset::SpecularFoil.code(),
+            ]
+        );
+        assert_eq!(&batch.floats[..2], &[0.5, 0.8]);
+        assert_eq!(batch.floats.len(), MOTION_FLOATS);
+        assert_eq!(unpack_batch(&batch).expect("decodes"), vec![]);
     }
 }
 

@@ -122,6 +122,54 @@ impl Default for MotionTransform {
     }
 }
 
+/// A built-in GPU fragment shader painted behind a node's content (Metal on iOS, AGSL
+/// `RuntimeShader` on Android 13+, a static two-stop gradient elsewhere).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShaderPreset {
+    /// Slow domain-warped flow between the three colors (hero washes, onboarding).
+    AuroraMesh,
+    /// Calm `c0 -> c1` wash; every touch-down sends a soft `c2` ring outward from the finger.
+    TouchRipple,
+    /// Holographic foil: iridescent diagonal bands sweeping across a `c0 -> c1` base, tinted by
+    /// `c2` (premium cards, badges).
+    SpecularFoil,
+    /// Animated film grain in `c0` over a transparent base (texture on flat surfaces).
+    NoiseGrain,
+}
+
+impl ShaderPreset {
+    /// Every preset, in wire-code order.
+    pub const ALL: [Self; 4] = [
+        Self::AuroraMesh,
+        Self::TouchRipple,
+        Self::SpecularFoil,
+        Self::NoiseGrain,
+    ];
+
+    /// Stable wire code shared with the native renderers (`0..=3`).
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::AuroraMesh => 0,
+            Self::TouchRipple => 1,
+            Self::SpecularFoil => 2,
+            Self::NoiseGrain => 3,
+        }
+    }
+
+    /// Decodes a wire code from [`Self::code`].
+    #[must_use]
+    pub const fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::AuroraMesh),
+            1 => Some(Self::TouchRipple),
+            2 => Some(Self::SpecularFoil),
+            3 => Some(Self::NoiseGrain),
+            _ => None,
+        }
+    }
+}
+
 /// What a [`MotionCommand`] does to its node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MotionKind {
@@ -202,6 +250,20 @@ pub enum MotionKind {
         /// Stroke width in points.
         width: f32,
     },
+    /// Native decoration: a live GPU shader painted behind the node's content, clipped to its
+    /// corner radius and re-fitted to its bounds every frame. It animates on the display link
+    /// with no per-frame Rust work, and holds a single still frame when the OS Reduce Motion
+    /// setting is on. Re-issuing it replaces the previous shader.
+    Shader {
+        /// Which built-in shader to run.
+        preset: ShaderPreset,
+        /// Palette (`0xRRGGBBAA`); see each [`ShaderPreset`] for how the three are used.
+        colors: [u32; 3],
+        /// Animation speed multiplier (`1.0` = designed pace, `0.0` = frozen).
+        speed: f32,
+        /// Effect strength `0.0..=1.0` (ripple/foil/grain contrast).
+        intensity: f32,
+    },
     /// Makes the node a swipe-to-reveal row: horizontal pans slide `content` left over the
     /// action pills behind it, with rubber-band resistance past `actions_width` and a haptic
     /// detent when the reveal crosses it.
@@ -269,6 +331,16 @@ mod tests {
         let derived_ratio = p.damping / (2.0 * (p.stiffness * p.mass).sqrt());
         assert!((derived_ratio - 0.82).abs() < 1e-3);
         assert_eq!(Spring::sheet().duration_ms(), 500);
+    }
+
+    #[test]
+    fn shader_preset_codes_round_trip() {
+        for (i, preset) in ShaderPreset::ALL.into_iter().enumerate() {
+            assert_eq!(preset.code(), i as i32);
+            assert_eq!(ShaderPreset::from_code(preset.code()), Some(preset));
+        }
+        assert_eq!(ShaderPreset::from_code(4), None);
+        assert_eq!(ShaderPreset::from_code(-1), None);
     }
 
     #[test]

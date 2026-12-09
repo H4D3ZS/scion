@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 
 mod motion;
+mod shader;
 mod textview;
 use std::collections::{HashMap, HashSet};
 
@@ -1664,6 +1665,19 @@ impl IosMounter {
                         )
                     };
                     view.setCornerConfiguration(&config);
+                    // The node's background tints the glass (at 65% so it stays translucent),
+                    // keeping labels on it as legible as the contrast audit assumes.
+                    if let Some(effect_view) = view.downcast_ref::<UIVisualEffectView>() {
+                        let glass =
+                            UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Regular, self.mtm);
+                        glass.setInteractive(true);
+                        let alpha = (color_rgba & 0xFF) * 65 / 100;
+                        if alpha > 0 {
+                            let tint = uicolor_from_rgba((color_rgba & !0xFF) | alpha);
+                            glass.setTintColor(Some(&tint));
+                        }
+                        effect_view.setEffect(Some(&glass));
+                    }
                 } else {
                     let bounds = view.bounds().size;
                     let radius =

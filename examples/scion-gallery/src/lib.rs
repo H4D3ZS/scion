@@ -28,7 +28,7 @@ pub const TABS: [(&str, &str); 5] = [
 ];
 
 /// Lab sub-pages, in segmented-control order.
-pub const LAB_PAGES: [&str; 3] = ["Themes", "Motion", "Components"];
+pub const LAB_PAGES: [&str; 4] = ["Themes", "Motion", "Components", "Shaders"];
 
 /// Live appearance choice in the theme lab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -274,8 +274,8 @@ fn header(cx: &mut UiContext<'_>, eyebrow: &str, title: &str, theme: Theme) {
 
 fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
     segmented_control(cx, &LAB_PAGES, h.catalog, theme);
-    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 3] =
-        [|cx, t, _| themes_page(cx, t), motion_page, components_page];
+    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 4] =
+        [|cx, t, _| themes_page(cx, t), motion_page, components_page, |cx, t, _| shaders_page(cx, t)];
     for (i, build) in pages.into_iter().enumerate() {
         cx.vstack(move |cx| build(cx, theme, h))
             .gap(theme.xl)
@@ -292,6 +292,73 @@ fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
                 }
             });
     }
+}
+
+/// One captioned shader panel: `height` tall, rounded, painted by `shader`.
+/// `base` is the solid background under the shader: the first-frame / no-GPU fallback, and what
+/// the contrast audit measures `ink` against.
+#[allow(clippy::too_many_arguments)]
+fn shader_panel(
+    cx: &mut UiContext<'_>,
+    title: &str,
+    caption: &str,
+    height: f32,
+    shader: Shader,
+    base: u32,
+    ink: u32,
+    theme: Theme,
+) {
+    let (title, caption) = (title.to_string(), caption.to_string());
+    cx.vstack(move |cx| {
+        styled_text(cx, title, TextStyle::title(theme).color(ink));
+        styled_text(cx, caption, TextStyle::caption(theme).color(ink));
+    })
+    .justify_content(Justify::End)
+    .gap(theme.xs)
+    .padding(Insets::all(theme.l))
+    .corner_radius(theme.radius_card)
+    .background(base)
+    .height(Dimension::Px(height))
+    .width(Dimension::Percent(100.0))
+    .shader(shader);
+}
+
+fn shaders_page(cx: &mut UiContext<'_>, theme: Theme) {
+    header(cx, "Graphics", "Shaders & Glass", theme);
+    section(cx, "Aurora mesh + Liquid Glass", theme, move |cx| {
+        cx.vstack(move |cx| {
+            cx.hstack(move |cx| {
+                Icon::system("sparkles", 18.0, theme.ink).mount(cx);
+                styled_text(cx, "Floating on glass", TextStyle::label(theme).weight(700).color(theme.ink));
+            })
+            .glass()
+            // Tints the iOS 26 glass; Android's translucent surface; what the audit measures.
+            .background(theme.surface)
+            .align_items(Align::Center)
+            .gap(theme.s)
+            .padding(Insets::symmetric(theme.l, theme.m))
+            .corner_radius(theme.radius_pill);
+        })
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .background(theme.accent)
+        .corner_radius(theme.radius_card)
+        .height(Dimension::Px(220.0))
+        .width(Dimension::Percent(100.0))
+        .shader(Shader::aurora_from(&theme));
+    });
+    section(cx, "Touch ripple", theme, move |cx| {
+        shader_panel(cx, "Tap anywhere", "Each touch-down sends a ring from your finger", 150.0,
+            Shader::touch_ripple_from(&theme).intensity(0.8), theme.surface_elevated, theme.ink, theme);
+    });
+    section(cx, "Specular foil", theme, move |cx| {
+        shader_panel(cx, "Scion Black", "Iridescent foil sweeping across a premium card", 200.0,
+            Shader::specular_foil(0x1B1B_1FFF, 0x3A3A_44FF, theme.accent), 0x1B1B_1FFF, 0xFFFF_FFFF, theme);
+    });
+    section(cx, "Noise grain", theme, move |cx| {
+        shader_panel(cx, "Film grain", "Animated texture over a flat surface", 130.0,
+            Shader::noise_grain_from(&theme), theme.stage, theme.ink, theme)
+    });
 }
 
 fn motion_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {

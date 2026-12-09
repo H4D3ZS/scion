@@ -27,6 +27,7 @@ pub mod adaptive;
 pub mod controls;
 pub mod blocks;
 pub mod motion;
+pub mod shader;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
@@ -73,6 +74,7 @@ pub mod prelude {
         swipe_action_row,
     };
     pub use crate::presets::Preset;
+    pub use crate::shader::{Shaded, Shader, ShaderPreset};
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
     };

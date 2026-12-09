@@ -150,7 +150,23 @@ fn navigation_morphs_live_between_dock_and_rail() {
         h.rt.nodes().find(|(_, n)| n.tag.as_deref() == Some(tag)).map(|(id, _)| id).expect(tag)
     };
     let rail = find(&h, "nav-rail");
-    let dock = find(&h, GLASS_DOCK_TAG);
+    // Other glass surfaces (the Lab's floating pill) share the tag; the dock is the largest.
+    let subtree = |h: &Gallery, id| {
+        let mut stack = vec![id];
+        let mut count = 0;
+        while let Some(n) = stack.pop() {
+            count += 1;
+            stack.extend(h.rt.get_node(n).map(|n| n.children.clone()).unwrap_or_default());
+        }
+        count
+    };
+    let dock = h
+        .rt
+        .nodes()
+        .filter(|(_, n)| n.tag.as_deref() == Some(GLASS_DOCK_TAG))
+        .map(|(id, _)| id)
+        .max_by_key(|&id| subtree(&h, id))
+        .expect(GLASS_DOCK_TAG);
     assert!(h.hidden(rail) && !h.hidden(dock), "phone: dock, no rail");
     let mut wide = viewport(768.0, false);
     wide.width = 1024.0;

@@ -13,7 +13,7 @@ use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, 
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect};
 use objc2_foundation::{NSArray, NSNumber, NSObject, NSObjectProtocol, NSString};
 use objc2_quartz_core::{
-    CABasicAnimation, CACurrentMediaTime, CAGradientLayer, CAKeyframeAnimation,
+    CABasicAnimation, CACurrentMediaTime, CAGradientLayer, CAMetalLayer, CAKeyframeAnimation,
     CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction, CATransition,
     kCAAnimationCubic, kCAFillModeBackwards, kCALineCapRound, kCALineJoinRound,
     kCAMediaTimingFunctionEaseOut, kCATransitionFromBottom, kCATransitionFromTop, kCATransitionPush,
@@ -44,6 +44,8 @@ pub(super) enum Decoration {
         points: Vec<(f32, f32)>,
         width: f32,
     },
+    /// Live GPU shader layer (see [`super::shader`]).
+    Shader { layer: Retained<CAMetalLayer> },
     /// Circular progress arc.
     Arc {
         track: Retained<CAShapeLayer>,
@@ -267,6 +269,9 @@ impl IosMounter {
                     a.setPath(Some(&fill_path.CGPath()));
                 }
             }
+            Decoration::Shader { layer } => {
+                super::shader::fit(layer, bounds, &view.layer());
+            }
             Decoration::Arc { track, bar, width, .. } => {
                 let center = CGPoint::new(w / 2.0, h / 2.0);
                 let radius = (w.min(h) - CGFloat::from(*width)) / 2.0;
@@ -477,6 +482,26 @@ impl IosMounter {
                     kind: MotionKind::Arc { progress, track, color, width },
                     haptic: None,
                 });
+            }
+            MotionKind::Shader { preset, colors, speed, intensity } => {
+                let Some(view) = self.views.get(&id).cloned() else {
+                    return;
+                };
+                if let Some(Decoration::Shader { layer }) = self.decorations.remove(&id) {
+                    layer.removeFromSuperlayer();
+                }
+                match super::shader::attach(id, &view, preset, colors, speed, intensity, self.mtm) {
+                    Some(layer) => {
+                        self.decorations.insert(id, Decoration::Shader { layer });
+                        self.fit_decoration(id);
+                    }
+                    // No usable Metal device: a static two-stop wash keeps the design intact.
+                    None => self.play(MotionCommand {
+                        node: id,
+                        kind: MotionKind::GradientFill { start: colors[0], end: colors[1], angle_deg: 35.0 },
+                        haptic: None,
+                    }),
+                }
             }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 let (Some(row), Some(content_view)) =

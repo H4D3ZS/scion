@@ -22,6 +22,12 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.LinearGradient;
+import android.graphics.Outline;
+import android.graphics.Rect;
+import android.graphics.RuntimeShader;
+import android.graphics.Shader;
+import android.os.SystemClock;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
@@ -886,6 +892,22 @@ public final class ScionViewMounter {
                 }
                 break;
             }
+            case 13: { // live shader: raw = {c0, c1, c2, preset}, f = {speed, intensity}
+                Drawable base = v.getBackground();
+                if (base instanceof ShaderDrawable) {
+                    base = ((ShaderDrawable) base).base;
+                }
+                Float radius = cornerRadii.get(id);
+                float radiusPx = radius != null ? radius * density : 0f;
+                ShaderDrawable shader = new ShaderDrawable(base, raw[3],
+                        new int[] {raw[0], raw[1], raw[2]}, f[0], f[1], density, radiusPx);
+                v.setBackground(shader);
+                v.setClipToOutline(radiusPx > 0f);
+                if (v instanceof ScionFrameLayout) {
+                    ((ScionFrameLayout) v).ripple = raw[3] == 1 ? shader : null;
+                }
+                break;
+            }
             case 12: { // progress arc
                 if (Build.VERSION.SDK_INT < 23) {
                     break;
@@ -906,6 +928,177 @@ public final class ScionViewMounter {
             }
             default:
                 break;
+        }
+    }
+
+    /** Shared AGSL prelude: uniforms (sizes in dp) and noise helpers for every shader preset. */
+    private static final String AGSL_PRELUDE =
+            "uniform float2 size; uniform float time; uniform float intensity; uniform float density;\n"
+            + "uniform float4 c0; uniform float4 c1; uniform float4 c2;\n"
+            + "uniform float2 touch; uniform float touchAge;\n"
+            + "float hash21(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32);"
+            + " return fract(p.x * p.y); }\n"
+            + "float vnoise(float2 p) { float2 i = floor(p); float2 f = fract(p);"
+            + " float2 w = f * f * (3.0 - 2.0 * f);"
+            + " return mix(mix(hash21(i), hash21(i + float2(1.0, 0.0)), w.x),"
+            + " mix(hash21(i + float2(0.0, 1.0)), hash21(i + float2(1.0, 1.0)), w.x), w.y); }\n"
+            + "float fbm(float2 p) { float v = 0.0; float a = 0.5;"
+            + " for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + 17.0; a *= 0.5; }"
+            + " return v; }\n"
+            + "half4 pm(float3 rgb, float a) { return half4(half3(rgb * a), half(a)); }\n"
+            + "float sq(float x) { return x * x; }\n";
+
+    /** Fragment bodies per preset code (aurora, ripple, foil, grain); mirror scion-ios's MSL. */
+    private static final String[] AGSL_MAIN = {
+        "half4 main(float2 fc) { float2 uv = fc / density / size;"
+            + " float2 p = uv * float2(size.x / max(size.y, 1.0), 1.0) * 1.6; float t = time * 0.12;"
+            + " float2 q = float2(fbm(p + t), fbm(p + float2(5.2, 1.3) - t));"
+            + " float n = fbm(p + 2.5 * q + float2(t * 0.7, -t * 0.4)); float m = smoothstep(0.25, 0.85, n);"
+            + " float3 col = mix(c0.rgb, c1.rgb, m);"
+            + " col = mix(col, c2.rgb, smoothstep(0.5, 0.95, q.x) * intensity);"
+            + " return pm(col, mix(c0.a, c1.a, m)); }",
+        "half4 main(float2 fc) { float2 uv = fc / density / size;"
+            + " float drift = 0.08 * sin(time * 0.6 + uv.x * 3.0);"
+            + " float3 col = mix(c0.rgb, c1.rgb, clamp(uv.y * 0.85 + drift, 0.0, 1.0));"
+            + " float d = distance(fc / density, touch); float reach = max(size.x, size.y);"
+            + " float r = touchAge * reach * 1.4;"
+            + " float ring = exp(-sq((d - r) / 22.0)) * exp(-touchAge * 2.4);"
+            + " float glow = exp(-sq(d / (reach * 0.35))) * exp(-touchAge * 5.0) * 0.5;"
+            + " col = mix(col, c2.rgb, clamp((ring + glow) * intensity, 0.0, 1.0));"
+            + " return pm(col, max(c0.a, c1.a)); }",
+        "half4 main(float2 fc) { float2 uv = fc / density / size; float3 base = mix(c0.rgb, c1.rgb, uv.y);"
+            + " float band = uv.x * 1.3 + uv.y * 0.9 - time * 0.25;"
+            + " float3 irid = 0.5 + 0.5 * cos(6.28318 * (band + float3(0.0, 0.33, 0.67)));"
+            + " irid = mix(irid, c2.rgb, 0.35); float grain = vnoise(uv * size * 0.025) * 0.12;"
+            + " float spec = pow(max(0.0, sin(band * 3.14159)), 24.0);"
+            + " float3 col = mix(base, irid, (0.35 + grain) * intensity) + spec * intensity * 0.6;"
+            + " return pm(min(col, float3(1.0)), mix(c0.a, c1.a, uv.y)); }",
+        "half4 main(float2 fc) { float2 cell = floor(fc / density);"
+            + " float n = hash21(cell + floor(time * 24.0) * 17.13) * 2.0 - 1.0;"
+            + " float a = abs(n) * intensity * 0.18 * c0.a;"
+            + " return pm(n > 0.0 ? float3(1.0) : c0.rgb, a); }",
+    };
+
+    /**
+     * Live GPU shader background: AGSL {@code RuntimeShader} on API 33+ (redrawn every frame while
+     * attached and visible, a still frame when animations are disabled), a static two-stop
+     * gradient below that. Draws the view's previous background underneath.
+     */
+    private static final class ShaderDrawable extends Drawable {
+        final Drawable base;
+        private final int preset;
+        private final float[][] colors = new float[3][];
+        private final float speed;
+        private final float intensity;
+        private final float density;
+        private final float radiusPx;
+        private final long start = SystemClock.uptimeMillis();
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Object runtime;
+        private float touchX;
+        private float touchY;
+        private long touchAt = -1;
+
+        ShaderDrawable(Drawable base, int preset, int[] rgba, float speed, float intensity,
+                float density, float radiusPx) {
+            this.base = base;
+            this.preset = Math.max(0, Math.min(AGSL_MAIN.length - 1, preset));
+            for (int i = 0; i < 3; i++) {
+                int c = rgba[i];
+                colors[i] = new float[] {((c >>> 24) & 0xFF) / 255f, ((c >>> 16) & 0xFF) / 255f,
+                        ((c >>> 8) & 0xFF) / 255f, (c & 0xFF) / 255f};
+            }
+            this.speed = Math.max(0f, speed);
+            this.intensity = Math.max(0f, Math.min(1f, intensity));
+            this.density = Math.max(0.5f, density);
+            this.radiusPx = radiusPx;
+            Object shader = null;
+            if (Build.VERSION.SDK_INT >= 33) {
+                try {
+                    RuntimeShader rs = new RuntimeShader(AGSL_PRELUDE + AGSL_MAIN[this.preset]);
+                    paint.setShader(rs);
+                    shader = rs;
+                } catch (IllegalArgumentException e) {
+                    Log.w("Scion", "AGSL compile failed; using gradient fallback", e);
+                }
+            }
+            runtime = shader;
+        }
+
+        void touch(float x, float y) {
+            touchX = x;
+            touchY = y;
+            touchAt = SystemClock.uptimeMillis();
+            invalidateSelf();
+        }
+
+        private static void uniform(RuntimeShader s, String name, float... v) {
+            try {
+                s.setFloatUniform(name, v);
+            } catch (IllegalArgumentException ignored) {
+                // Uniform optimized out of this preset.
+            }
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (base != null) {
+                base.setBounds(b);
+                base.draw(canvas);
+            }
+            if (b.isEmpty()) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 33 && runtime != null) {
+                RuntimeShader s = (RuntimeShader) runtime;
+                boolean still = !ValueAnimator.areAnimatorsEnabled();
+                long now = SystemClock.uptimeMillis();
+                float t = still ? 3f : (now - start) / 1000f * speed + 3f;
+                float age = (touchAt < 0 || still) ? 1000f : (now - touchAt) / 1000f;
+                uniform(s, "size", b.width() / density, b.height() / density);
+                uniform(s, "time", t);
+                uniform(s, "intensity", intensity);
+                uniform(s, "density", density);
+                uniform(s, "c0", colors[0]);
+                uniform(s, "c1", colors[1]);
+                uniform(s, "c2", colors[2]);
+                uniform(s, "touch", touchX / density, touchY / density);
+                uniform(s, "touchAge", age);
+                canvas.drawRect(b, paint);
+                if (!still && (speed > 0f || age < 1.6f)) {
+                    invalidateSelf();
+                }
+            } else if (preset != 3) {
+                paint.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom,
+                        argb(colors[0]), argb(colors[1]), Shader.TileMode.CLAMP));
+                canvas.drawRect(b, paint);
+            }
+        }
+
+        private static int argb(float[] c) {
+            return Color.argb(Math.round(c[3] * 255f), Math.round(c[0] * 255f),
+                    Math.round(c[1] * 255f), Math.round(c[2] * 255f));
+        }
+
+        @Override
+        public void getOutline(Outline outline) {
+            outline.setRoundRect(getBounds(), radiusPx);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter filter) {
+            paint.setColorFilter(filter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
         }
     }
 
@@ -1100,6 +1293,8 @@ public final class ScionViewMounter {
     /** Container that can host a native swipe-row gesture. */
     private final class ScionFrameLayout extends FrameLayout {
         SwipeTracker swipe;
+        /** Touch-ripple shader fed every touch-down (observed here; never consumed). */
+        ShaderDrawable ripple;
 
         ScionFrameLayout(android.content.Context context) {
             super(context);
@@ -1107,6 +1302,9 @@ public final class ScionViewMounter {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
+            if (ripple != null && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                ripple.touch(e.getX(), e.getY());
+            }
             return (swipe != null && swipe.intercept(this, e)) || super.onInterceptTouchEvent(e);
         }
 
