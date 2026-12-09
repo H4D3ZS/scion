@@ -38,10 +38,11 @@ pub mod prelude {
     };
 }
 
-/// Registers the Android `cdylib` entry point (`JNI_OnLoad`) for a Project Scion app
-/// without introducing any proc-macros, Gradle files, or Java/Kotlin boilerplate into user code.
+/// Registers the entry point of a Project Scion app's library without introducing any proc-macros,
+/// Gradle files, or Java/Kotlin boilerplate into user code: `JNI_OnLoad` on Android, and the
+/// `scion_app_main` that the Xcode host project of `scion open ios` calls on iOS.
 ///
-/// Expands to a no-op on non-Android targets.
+/// Expands to a no-op on other targets.
 #[macro_export]
 macro_rules! android_entry {
     ($builder:expr) => {
@@ -53,6 +54,15 @@ macro_rules! android_entry {
             reserved: *mut ::std::ffi::c_void,
         ) -> i32 {
             $crate::__android::on_load_register_app(vm.cast(), reserved, |rt| {
+                let _ = ($builder)(rt);
+            })
+        }
+
+        #[cfg(target_os = "ios")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn scion_app_main() {
+            $crate::run_app(|rt| {
                 let _ = ($builder)(rt);
             })
         }

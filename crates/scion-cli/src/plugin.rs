@@ -408,7 +408,7 @@ fn extend_plist_array(plist: &mut String, key_tag: &str, items: &[String]) {
     plist.insert_str(close, &missing);
 }
 
-fn strip_toml_comment(line: &str) -> &str {
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut in_double = false;
     let mut in_single = false;
     let mut escaped = false;
@@ -439,7 +439,7 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-fn unquote_toml_key(raw: &str) -> String {
+pub(crate) fn unquote_toml_key(raw: &str) -> String {
     if (raw.starts_with('"') && raw.ends_with('"'))
         || (raw.starts_with('\'') && raw.ends_with('\''))
     {
@@ -449,7 +449,7 @@ fn unquote_toml_key(raw: &str) -> String {
     }
 }
 
-fn parse_toml_scalar(raw: &str) -> Result<String, String> {
+pub(crate) fn parse_toml_scalar(raw: &str) -> Result<String, String> {
     if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
         let inner = &raw[1..raw.len() - 1];
         let mut out = String::with_capacity(inner.len());
@@ -481,7 +481,7 @@ fn parse_toml_scalar(raw: &str) -> Result<String, String> {
     }
 }
 
-fn parse_toml_string_array(raw: &str) -> Result<Vec<String>, String> {
+pub(crate) fn parse_toml_string_array(raw: &str) -> Result<Vec<String>, String> {
     let trimmed = raw.trim();
     if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
         return Err(format!("expected TOML array, got: {raw}"));
@@ -757,7 +757,7 @@ fn parse_registered_plugins(src: &str) -> Result<Vec<RegisteredPlugin>, String> 
 }
 
 /// Returns the name inside a `[table]` header line, or `[name]` for a `[[name]]` line.
-fn table_header(line: &str) -> Option<&str> {
+pub(crate) fn table_header(line: &str) -> Option<&str> {
     let line = strip_toml_comment(line).trim();
     Some(line.strip_prefix('[')?.strip_suffix(']')?.trim())
 }
