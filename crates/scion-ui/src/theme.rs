@@ -33,12 +33,22 @@ pub struct Theme {
     pub chip_ink: u32,
     /// Rating / star amber.
     pub star: u32,
-    /// Positive / confirmation.
+    /// Informational accent (AA-legible on surfaces).
+    pub info: u32,
+    /// Positive / confirmation (AA-legible on surfaces).
     pub success: u32,
-    /// Error / destructive.
+    /// Warning / caution (AA-legible on surfaces).
+    pub warning: u32,
+    /// Error / destructive (AA-legible on surfaces).
     pub danger: u32,
     /// Hairline borders and dividers.
     pub hairline: u32,
+    /// Modal / sheet dimming backdrop scrim.
+    pub scrim: u32,
+    /// Translucent wash for decorative layers on accent surfaces (~10%).
+    pub overlay_soft: u32,
+    /// Stronger translucent highlight for decorative layers on accent surfaces (~28%).
+    pub overlay_strong: u32,
     /// Fully transparent (invisible hit areas, ghost buttons).
     pub transparent: u32,
     /// Oversized monogram watermark on stages (ink at ~4% alpha).
@@ -93,9 +103,14 @@ impl Theme {
             chip_bg: 0xF3F4_F6FF,
             chip_ink: 0x4B55_63FF,
             star: 0xD977_06FF,
+            info: 0x1D4E_D8FF,
             success: 0x0478_57FF,
-            danger: 0xDC26_26FF,
+            warning: 0x9240_0EFF,
+            danger: 0xB91C_1CFF,
             hairline: 0xE5E7_EBFF,
+            scrim: 0x0000_0066,
+            overlay_soft: 0xFFFF_FF1A,
+            overlay_strong: 0xFFFF_FF47,
             transparent: 0x0000_0000,
             watermark: 0x1118_270A,
             title: 26.0,
@@ -131,9 +146,14 @@ impl Theme {
             chip_bg: 0x262B_35FF,
             chip_ink: 0xB5B8_BFFF,
             star: 0xFBBF_24FF,
+            info: 0x60A5_FAFF,
             success: 0x34D3_99FF,
+            warning: 0xFBBF_24FF,
             danger: 0xF871_71FF,
             hairline: 0x2A30_3BFF,
+            scrim: 0x0000_0099,
+            overlay_soft: 0xFFFF_FF14,
+            overlay_strong: 0xFFFF_FF3D,
             transparent: 0x0000_0000,
             watermark: 0xF3F4_F60A,
             ..Self::light()
@@ -180,6 +200,32 @@ impl Theme {
             left: horizontal,
             right: horizontal,
         }
+    }
+
+    /// Composites `fg_rgba` (using its alpha byte) over opaque `bg_rgba`, returning an opaque
+    /// `0xRRGGBBFF` color. Used to derive solid tinted surfaces for status banners and badges
+    /// whose WCAG contrast can be verified deterministically.
+    #[must_use]
+    pub const fn blend_over(fg_rgba: u32, bg_rgba: u32) -> u32 {
+        let a = fg_rgba & 0xFF;
+        let inv = 255 - a;
+        let fr = (fg_rgba >> 24) & 0xFF;
+        let fg = (fg_rgba >> 16) & 0xFF;
+        let fb = (fg_rgba >> 8) & 0xFF;
+        let br = (bg_rgba >> 24) & 0xFF;
+        let bg = (bg_rgba >> 16) & 0xFF;
+        let bb = (bg_rgba >> 8) & 0xFF;
+        let r = (fr * a + br * inv + 127) / 255;
+        let g = (fg * a + bg * inv + 127) / 255;
+        let b = (fb * a + bb * inv + 127) / 255;
+        (r << 24) | (g << 16) | (b << 8) | 0xFF
+    }
+
+    /// Produces an opaque tinted surface by blending `color` at `alpha` (`0..=255`) over
+    /// `self.surface_elevated`.
+    #[must_use]
+    pub const fn tint_on_surface(self, color: u32, alpha: u8) -> u32 {
+        Self::blend_over((color & 0xFFFF_FF00) | (alpha as u32), self.surface_elevated)
     }
 }
 

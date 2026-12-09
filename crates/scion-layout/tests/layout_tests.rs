@@ -651,3 +651,100 @@ fn image_aspect_ratio_and_transition_spec_propagate_on_set_frame() {
         MutationOp::SetFrame { id, transition, .. } if *id == img_id && *transition == Some(spring)
     )));
 }
+
+#[test]
+fn equal_column_row_uses_zero_flex_basis_regardless_of_text_length() {
+    let vp = Viewport {
+        width: 320.0,
+        height: 568.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+    let mut rt = Runtime::with_viewport(vp);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut left_id = NodeId::default();
+    let mut right_id = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.hstack(|cx| {
+                left_id = cx
+                    .vstack(|cx| {
+                        cx.text("A").font_size(16.0);
+                    })
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .id();
+                right_id = cx
+                    .vstack(|cx| {
+                        cx.text("An extraordinarily long product title that would otherwise dominate flex-basis: auto")
+                            .font_size(16.0);
+                    })
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .id();
+            })
+            .gap(12.0)
+            .width(Dimension::Percent(100.0));
+        })
+        .padding_all(16.0);
+    });
+
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let left = engine.frame(left_id).expect("left column");
+    let right = engine.frame(right_id).expect("right column");
+    // Inner width = 320 - 32 = 288; two equal columns with 12pt gap = 138pt each.
+    assert!((left.width - 138.0).abs() <= 0.5, "left={left:?}");
+    assert!((right.width - 138.0).abs() <= 0.5, "right={right:?}");
+    assert!(right.x + right.width <= 320.0 + 0.5, "right overflow: {right:?}");
+}
+
+#[test]
+fn auto_grid_children_never_overflow_narrow_320pt_viewport() {
+    let vp = Viewport {
+        width: 320.0,
+        height: 568.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    };
+    let mut rt = Runtime::with_viewport(vp);
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+
+    let mut cards = Vec::new();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.auto_grid(130.0, |cx| {
+                for _ in 0..4 {
+                    let id = cx
+                        .vstack(|cx| {
+                            cx.text("SuperLongUnbrokenProductIdentifierWithoutSpaces1234567890")
+                                .font_size(16.0);
+                        })
+                        .width(Dimension::Percent(100.0))
+                        .id();
+                    cards.push(id);
+                }
+            })
+            .gap(12.0)
+            .width(Dimension::Percent(100.0));
+        })
+        .padding_all(16.0);
+    });
+
+    let _ = engine.compute(&mut rt, &mut measurer);
+    for id in cards {
+        let f = engine.frame(id).expect("card frame");
+        assert!(
+            f.x >= -0.5 && f.x + f.width <= 320.0 + 0.5,
+            "card overflowed 320pt viewport: {f:?}"
+        );
+    }
+}

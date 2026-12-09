@@ -1,83 +1,327 @@
-//! The first-party design system mounts every component on real primitives and lays out
-//! cleanly at phone width: no node overflows `[0, 375]`, every interactive control is at least
-//! 44pt, and every control exposes a VoiceOver name. Also pins the theme's contrast guarantees.
+//! Multi-viewport automated design-system gate for `scion-ui`.
+//!
+//! Mounts every premade component and responsive layout primitive at **`320pt` (SE)**,
+//! **`375pt` (XR)**, **`430pt` (Pro Max)**, **`768pt` (iPad)** (plus `1024pt` Expanded) and
+//! asserts:
+//! - Zero horizontal overflow (`[0, viewport.width]` within `0.75pt`; horizontal scroller
+//!   descendants such as carousel slides and chip strips are exempt by design).
+//! - Every interactive tap target is at least `44pt x 44pt`.
+//! - Every interactive control exposes a non-empty VoiceOver accessibility name.
+//! - Every light/dark theme token pair, branded accent derivation, and `StatusBanner` tone
+//!   satisfies WCAG contrast guarantees.
+//! - Responsive primitives (`Breakpoint`, `cx.responsive`, `ResponsiveGrid`, `PageScaffold`,
+//!   `MasterDetail`) adapt accurately across breakpoints.
+
+use std::collections::{HashMap, HashSet};
 
 use scion_ui::prelude::*;
 
-const W: f32 = 375.0;
-const H: f32 = 812.0;
+#[derive(Clone, Copy)]
+struct TestViewport {
+    name: &'static str,
+    width: f32,
+    height: f32,
+    scale: f32,
+}
 
-fn build_showcase(rt: &mut Runtime) {
+const VIEWPORTS: &[TestViewport] = &[
+    TestViewport { name: "SE 320", width: 320.0, height: 568.0, scale: 2.0 },
+    TestViewport { name: "XR 375", width: 375.0, height: 812.0, scale: 3.0 },
+    TestViewport { name: "ProMax 430", width: 430.0, height: 932.0, scale: 3.0 },
+    TestViewport { name: "iPad 768", width: 768.0, height: 1024.0, scale: 2.0 },
+];
+
+fn make_viewport(vp: TestViewport) -> Viewport {
+    Viewport {
+        width: vp.width,
+        height: vp.height,
+        scale_factor: vp.scale,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets {
+            top: 47.0,
+            bottom: 34.0,
+            left: 0.0,
+            right: 0.0,
+        },
+        keyboard_height: 0.0,
+    }
+}
+
+fn build_showcase(rt: &mut Runtime, show_sheet: bool, show_dialog: bool) {
     let theme = Theme::light().with_accent(0xEA58_0CFF);
     let query = rt.create_signal(String::new());
     let email = rt.create_signal(String::new());
+    let password = rt.create_signal(String::new());
+    let bio = rt.create_signal(String::new());
+    let email_err = rt.create_signal(Some("Enter a valid email address.".to_string()));
     let qty = rt.create_signal(1u8);
-    let active = rt.create_signal(0usize);
-    rt.build(|cx| {
-        cx.screen(|cx| {
-        cx.vstack(|cx| {
-            app_bar(cx, "Showcase", theme, Some(|| {}));
-            search_field(cx, "Search for sneakers, brands...", query, theme);
-            text_field(cx, "Email", "you@example.com", email, theme);
-            button(cx, "Primary", ButtonVariant::Primary, theme).on_tap(|| {});
-            button(cx, "Secondary", ButtonVariant::Secondary, theme).on_tap(|| {});
-            button(cx, "Ghost", ButtonVariant::Ghost, theme).on_tap(|| {});
-            button(cx, "Sign Out", ButtonVariant::Destructive, theme).on_tap(|| {});
-            cx.hstack(|cx| {
-                chip(cx, "All", true, theme).on_tap(|| {});
-                chip(cx, "Running", false, theme).on_tap(|| {});
-            })
-            .gap(theme.s);
-            card(cx, theme, |cx| {
-                cx.text("Card body").font_size(theme.body).text_color(theme.ink);
-                badge(cx, "DROP 04", theme.ink, theme.accent_ink, theme);
-            });
-            cx.hstack(|cx| {
-                swatch(cx, "White", 0xFFFF_FFFF, true, theme).on_tap(|| {});
-                swatch(cx, "Black", 0x1118_27FF, false, theme).on_tap(|| {});
-            })
-            .gap(theme.s);
-            stepper(cx, qty, 1, 99, theme);
-            avatar(cx, "G", 56.0, theme);
-            list_row(cx, "shippingbox", "My Orders", theme).on_tap(|| {});
-            divider(cx, theme);
-            divider_labeled(cx, "or", theme);
-            skeleton(cx, Dimension::Percent(100.0), 120.0, theme);
-            empty_state(cx, "bag", "Your bag is empty", "Browse the drops.", theme, |cx| {
-                button(cx, "Browse", ButtonVariant::Primary, theme).on_tap(|| {});
-            });
-            sticky_bar(cx, theme, |cx| {
-                cx.text("$115.00")
-                    .font_size(theme.title)
-                    .font_weight(700)
-                    .text_color(theme.ink)
-                    .flex_grow(1.0);
-                button(cx, "Add to Bag", ButtonVariant::Primary, theme).on_tap(|| {});
-            });
-            tab_dock(
+    let active_tab = rt.create_signal(0usize);
+    let segment = rt.create_signal(0usize);
+    let slide = rt.create_signal(0usize);
+    let notifications = rt.create_signal(true);
+    let terms = rt.create_signal(false);
+    let toast_open = rt.create_signal(true);
+    let sheet_open = rt.create_signal(show_sheet);
+    let dialog_open = rt.create_signal(show_dialog);
+    let upload_progress = rt.create_signal(0.68f32);
+
+    let products = [
+        ("Air Velocity Pro", "$165.00", Some("$210.00"), "4.9"),
+        ("Court Classic Low", "$115.00", None, "4.7"),
+        ("Aero Glide Runner", "$140.00", Some("$175.00"), "4.8"),
+        ("Street Pulse High", "$189.00", None, "4.6"),
+    ];
+
+    let vp = rt.viewport();
+    rt.build(move |cx| {
+        cx.zstack(move |cx| {
+            PageScaffold::new(theme).mount_with_footer(
                 cx,
-                &[("house.fill", "Home"), ("magnifyingglass", "Search"), ("bag.fill", "Cart")],
+                move |cx| {
+                    app_bar(cx, "Showcase", theme, Some(|| {}));
+                    search_field(cx, "Search for sneakers, brands...", query, theme);
+                    text_field(cx, "Email", "you@example.com", email, theme);
+                    password_field(cx, "Password", "Enter password", password, theme);
+                    text_area(cx, "Bio", "Tell us about your rotation...", bio, theme);
+                    form_field(cx, "Account Email", email_err, theme, |cx| {
+                        cx.text_input(email)
+                            .placeholder("you@example.com")
+                            .placeholder_color(theme.ink_secondary)
+                            .font_size(theme.body)
+                            .text_color(theme.ink)
+                            .background(theme.surface_elevated)
+                            .border(theme.hairline_width, theme.hairline)
+                            .corner_radius(theme.radius_card)
+                            .min_height(theme.min_hit)
+                            .padding(Theme::inset(theme.m))
+                            .width(Dimension::Percent(100.0));
+                    });
+
+                    // Navigation & controls.
+                    segmented_control(cx, &["Drops", "Popular", "Saved"], segment, theme);
+                    carousel(cx, 3, 140.0, slide, theme, |cx| {
+                        for label in ["DROP 04", "DROP 05", "DROP 06"] {
+                            cx.vstack(|cx| {
+                                badge(cx, label, theme.overlay_strong, theme.accent_ink, theme);
+                                cx.text("Limited Edition")
+                                    .font_size(theme.body)
+                                    .font_weight(700)
+                                    .text_color(theme.accent_ink);
+                            })
+                            .width(Dimension::Percent(100.0))
+                            .min_width(Dimension::Percent(100.0))
+                            .flex_shrink(0.0)
+                            .height(Dimension::Px(140.0))
+                            .padding(Theme::inset(theme.l))
+                            .gap(theme.s)
+                            .background(theme.accent)
+                            .corner_radius(theme.radius_card);
+                        }
+                    });
+                    toggle_switch(cx, "Drop alerts & notifications", notifications, theme);
+                    checkbox(cx, "I agree to the terms of service", terms, theme);
+
+                    // Feedback banners & toast.
+                    StatusBanner::info("New drop opens at 10:00 AM.", theme)
+                        .title("Heads up")
+                        .mount_dismissible(cx, || {});
+                    status_banner(cx, StatusKind::Success, "Added to bag.", theme);
+                    status_banner(cx, StatusKind::Warning, "Only 2 pairs left in your size.", theme);
+                    status_banner(cx, StatusKind::Danger, "Payment authorization failed.", theme);
+                    toast(cx, StatusKind::Success, "Saved to wishlist", toast_open, theme);
+
+                    // Buttons & chips.
+                    button(cx, "Primary", ButtonVariant::Primary, theme).on_tap(|| {});
+                    button(cx, "Secondary", ButtonVariant::Secondary, theme).on_tap(|| {});
+                    button(cx, "Ghost", ButtonVariant::Ghost, theme).on_tap(|| {});
+                    button(cx, "Sign Out", ButtonVariant::Destructive, theme).on_tap(|| {});
+                    cx.scroll_view(ScrollAxis::Horizontal, |cx| {
+                        chip(cx, "All", true, theme).on_tap(|| {});
+                        chip(cx, "Running", false, theme).on_tap(|| {});
+                        chip(cx, "Basketball", false, theme).on_tap(|| {});
+                    })
+                    .gap(theme.s)
+                    .width(Dimension::Percent(100.0));
+
+                    // Commerce & content cards inside ResponsiveGrid.
+                    ResponsiveGrid::new().gap(theme.m).mount_items(
+                        cx,
+                        &products,
+                        |cx, idx, (title, price, orig, rating)| {
+                            let mut pc = ProductCard::new(*title, *price, theme)
+                                .rating(*rating)
+                                .monogram("SCION")
+                                .artwork_symbol("shoe.fill", theme.ink)
+                                .badge(format!("DROP {:02}", idx + 1), theme.ink, theme.accent_ink)
+                                .badge("VERIFIED", theme.chip_bg, theme.chip_ink)
+                                .swatches([0x1118_27FF, 0xEA58_0CFF, 0xFFFF_FFFF]);
+                            if let Some(o) = orig {
+                                pc = pc.original_price(*o);
+                            }
+                            pc.mount(
+                                cx,
+                                || {},
+                                |cx| {
+                                    cx.vstack(|cx| {
+                                        Icon::system("heart", 20.0, theme.ink_muted).mount(cx);
+                                    })
+                                    .a11y_label("Save product")
+                                    .a11y_role(A11yRole::Button)
+                                    .width(Dimension::Px(theme.min_hit))
+                                    .height(Dimension::Px(theme.min_hit))
+                                    .align_items(Align::Center)
+                                    .justify_content(Justify::Center)
+                                    .on_tap(|| {});
+                                },
+                                |cx| {
+                                    cx.vstack(|cx| {
+                                        Icon::system("plus", 16.0, theme.accent_ink).mount(cx);
+                                    })
+                                    .a11y_label("Quick add")
+                                    .a11y_role(A11yRole::Button)
+                                    .width(Dimension::Px(theme.min_hit))
+                                    .height(Dimension::Px(theme.min_hit))
+                                    .align_items(Align::Center)
+                                    .justify_content(Justify::Center)
+                                    .background(theme.accent)
+                                    .corner_radius(theme.radius_pill)
+                                    .on_tap(|| {});
+                                },
+                            );
+                        },
+                    );
+
+                    // MediaCard, StatTile, ProgressBar, MasterDetail.
+                    media_card(
+                        cx,
+                        theme,
+                        |cx| {
+                            cx.vstack(|cx| {
+                                Icon::system("photo", 36.0, theme.ink_secondary).mount(cx);
+                            })
+                            .width(Dimension::Percent(100.0))
+                            .height(Dimension::Percent(100.0))
+                            .align_items(Align::Center)
+                            .justify_content(Justify::Center);
+                        },
+                        |cx| {
+                            cx.vstack(|cx| {
+                                Icon::system("bookmark", 18.0, theme.ink).mount(cx);
+                            })
+                            .a11y_label("Bookmark story")
+                            .a11y_role(A11yRole::Button)
+                            .width(Dimension::Px(theme.min_hit))
+                            .height(Dimension::Px(theme.min_hit))
+                            .align_items(Align::Center)
+                            .justify_content(Justify::Center)
+                            .on_tap(|| {});
+                        },
+                        |cx| {
+                            cx.text("Editorial Lookbook")
+                                .font_size(theme.body)
+                                .font_weight(700)
+                                .text_color(theme.ink);
+                        },
+                    );
+
+                    ResponsiveGrid::columns(1, 2, 3).gap(theme.m).mount_items(
+                        cx,
+                        &[("Revenue", "$48.2K", "+12.4%"), ("Conversion", "4.8%", "+0.6%")],
+                        |cx, _, (label, val, delta)| {
+                            StatTile::new(*label, *val, theme)
+                                .icon("chart.bar.fill")
+                                .delta_positive(*delta)
+                                .mount(cx);
+                        },
+                    );
+
+                    ProgressBar::determinate(0.72, theme)
+                        .label("Order fulfillment")
+                        .show_percent(true)
+                        .mount(cx);
+                    ProgressBar::mount_reactive(cx, "Syncing catalog", upload_progress, theme);
+
+                    MasterDetail::new(theme).mount(
+                        cx,
+                        |cx| {
+                            list_row(cx, "shippingbox", "Order #1042", theme).on_tap(|| {});
+                        },
+                        |cx| {
+                            card(cx, theme, |cx| {
+                                cx.text("Order #1042 Details")
+                                    .font_size(theme.body)
+                                    .font_weight(700)
+                                    .text_color(theme.ink);
+                            });
+                        },
+                    );
+
+                    // Original core set.
+                    card(cx, theme, |cx| {
+                        cx.text("Card body").font_size(theme.body).text_color(theme.ink);
+                        badge(cx, "DROP 04", theme.ink, theme.accent_ink, theme);
+                    });
+                    cx.hstack(|cx| {
+                        swatch(cx, "White", 0xFFFF_FFFF, true, theme).on_tap(|| {});
+                        swatch(cx, "Black", 0x1118_27FF, false, theme).on_tap(|| {});
+                    })
+                    .gap(theme.s);
+                    stepper(cx, qty, 1, 99, theme);
+                    avatar(cx, "G", 56.0, theme);
+                    list_row(cx, "shippingbox", "My Orders", theme).on_tap(|| {});
+                    divider(cx, theme);
+                    divider_labeled(cx, "or", theme);
+                    skeleton(cx, Dimension::Percent(100.0), 80.0, theme);
+                    empty_state(cx, "bag", "Your bag is empty", "Browse the drops.", theme, |cx| {
+                        button(cx, "Browse", ButtonVariant::Primary, theme).on_tap(|| {});
+                    });
+                    sticky_bar(cx, theme, |cx| {
+                        cx.text("$115.00")
+                            .font_size(theme.title)
+                            .font_weight(700)
+                            .text_color(theme.ink)
+                            .flex_grow(1.0);
+                        button(cx, "Add to Bag", ButtonVariant::Primary, theme)
+                            .width(Dimension::Auto)
+                            .on_tap(|| {});
+                    });
+                },
+                move |cx| {
+                    TabDock::new(
+                        &[
+                            ("house.fill", "Home"),
+                            ("magnifyingglass", "Search"),
+                            ("bag.fill", "Cart"),
+                        ],
+                        theme,
+                    )
+                    .mount(cx, move |i| active_tab.get() == i, move |i| active_tab.set(i));
+                },
+            );
+
+            // Modal overlays (BottomSheet + AlertDialog).
+            bottom_sheet(cx, "Filter & Sort", sheet_open, theme, |cx| {
+                button(cx, "Apply Filters", ButtonVariant::Primary, theme).on_tap(|| {});
+            });
+            alert_dialog(
+                cx,
+                "Remove item?",
+                "This pair will be removed from your shopping bag.",
+                "Remove",
+                dialog_open,
                 theme,
-                move |i| active.get() == i,
-                move |i| active.set(i),
+                || {},
             );
         })
-        .width(Dimension::Percent(100.0));
-        });
+        .width(Dimension::Px(vp.width))
+        .height(Dimension::Px(vp.height));
     });
 }
 
-fn laid_out() -> (Runtime, LayoutEngine) {
-    let mut rt = Runtime::with_viewport(Viewport {
-        width: W,
-        height: H,
-        scale_factor: 3.0,
-        font_scale: 1.0,
-        dark_mode: false,
-        safe_insets: Insets { top: 47.0, bottom: 34.0, left: 0.0, right: 0.0 },
-        keyboard_height: 0.0,
-    });
-    build_showcase(&mut rt);
+fn laid_out(vp: TestViewport, show_sheet: bool, show_dialog: bool) -> (Runtime, LayoutEngine) {
+    let mut rt = Runtime::with_viewport(make_viewport(vp));
+    build_showcase(&mut rt, show_sheet, show_dialog);
     let _ = rt.flush_mutations();
     let mut layout = LayoutEngine::new();
     let mut measurer = MockTextMeasurer::new();
@@ -85,61 +329,168 @@ fn laid_out() -> (Runtime, LayoutEngine) {
     (rt, layout)
 }
 
-#[test]
-fn every_component_fits_phone_width() {
-    let (rt, layout) = laid_out();
-    let mut overflow = Vec::new();
-    for (id, n) in rt.nodes() {
-        if let Some(f) = layout
-            .frame(id)
-            .or(n.frame)
-            .filter(|f| f.x < -0.75 || f.x + f.width > W + 0.75)
-        {
-            overflow.push(format!("{:?} tag={:?} right={}", n.kind, n.tag, f.x + f.width));
+fn visible_set(rt: &Runtime) -> HashSet<NodeId> {
+    let parent: HashMap<NodeId, Option<NodeId>> =
+        rt.nodes().map(|(id, n)| (id, n.parent)).collect();
+    let hidden: HashMap<NodeId, bool> =
+        rt.nodes().map(|(id, n)| (id, n.visibility.hidden)).collect();
+    let mut out = HashSet::new();
+    for (id, _) in rt.nodes() {
+        let mut cur = Some(id);
+        let mut vis = true;
+        while let Some(c) = cur {
+            if *hidden.get(&c).unwrap_or(&false) {
+                vis = false;
+                break;
+            }
+            cur = parent.get(&c).copied().flatten();
+        }
+        if vis {
+            out.insert(id);
         }
     }
-    assert!(overflow.is_empty(), "overflow: {overflow:?}");
-    assert!(rt.node_count() > 40, "showcase should mount the full component set");
+    out
+}
+
+fn horizontal_scroller_descendants(rt: &Runtime) -> HashSet<NodeId> {
+    let children: HashMap<NodeId, Vec<NodeId>> =
+        rt.nodes().map(|(id, n)| (id, n.children.clone())).collect();
+    let mut out = HashSet::new();
+    let mut stack = Vec::new();
+    for (id, n) in rt.nodes() {
+        if matches!(n.kind, WidgetKind::ScrollView | WidgetKind::LazyList)
+            && n.layout.scroll_axis == ScrollAxis::Horizontal
+        {
+            stack.extend(children.get(&id).into_iter().flatten().copied());
+        }
+    }
+    while let Some(id) = stack.pop() {
+        if out.insert(id) {
+            stack.extend(children.get(&id).into_iter().flatten().copied());
+        }
+    }
+    out
+}
+
+fn has_accessible_name(rt: &Runtime, id: NodeId) -> bool {
+    let Some(n) = rt.get_node(id) else {
+        return false;
+    };
+    if n.a11y_label.as_deref().is_some_and(|s| !s.is_empty())
+        || n.text.as_deref().is_some_and(|s| !s.is_empty())
+    {
+        return true;
+    }
+    n.children.iter().any(|&c| has_accessible_name(rt, c))
 }
 
 #[test]
-fn every_control_is_44pt_and_named() {
-    let (rt, layout) = laid_out();
-    let mut small = Vec::new();
-    let mut silent = Vec::new();
-    for (id, n) in rt.nodes() {
-        if !n.event_handlers.contains_key(&EventKind::Tap) || n.kind == WidgetKind::Text {
-            continue;
-        }
-        if let Some(f) = layout
-            .frame(id)
-            .or(n.frame)
-            .filter(|f| f.width < 43.5 || f.height < 43.5)
-        {
-            small.push(format!("{:?} {}x{}", n.kind, f.width, f.height));
-        }
-        let named = n.a11y_label.as_deref().is_some_and(|s| !s.is_empty())
-            || n.text.as_deref().is_some_and(|s| !s.is_empty())
-            || n.children.iter().any(|c| {
-                rt.get_node(*c)
-                    .and_then(|k| k.text.clone())
-                    .is_some_and(|t| !t.is_empty())
-            });
-        if !named {
-            silent.push(format!("{:?} tag={:?}", n.kind, n.tag));
+fn every_component_fits_all_four_viewports_with_zero_overflow() {
+    for &vp in VIEWPORTS {
+        for (mode, sheet, dialog) in [
+            ("base", false, false),
+            ("bottom_sheet", true, false),
+            ("alert_dialog", false, true),
+        ] {
+            let (rt, layout) = laid_out(vp, sheet, dialog);
+            let visible = visible_set(&rt);
+            let h_scroll_items = horizontal_scroller_descendants(&rt);
+            let mut overflow = Vec::new();
+            for (id, n) in rt.nodes() {
+                if !visible.contains(&id) || h_scroll_items.contains(&id) {
+                    continue;
+                }
+                if let Some(f) = layout
+                    .frame(id)
+                    .or(n.frame)
+                    .filter(|f| f.width > 0.0 || f.height > 0.0)
+                    .filter(|f| f.x < -0.75 || f.x + f.width > vp.width + 0.75)
+                {
+                    overflow.push(format!(
+                        "[{}|{mode}] {:?} tag={:?} text={:?} frame=({:.1},{:.1},{:.1},{:.1}) right={:.1} > {}",
+                        vp.name, n.kind, n.tag, n.text, f.x, f.y, f.width, f.height, f.x + f.width, vp.width
+                    ));
+                }
+            }
+            assert!(overflow.is_empty(), "overflow: {overflow:?}");
+            assert!(rt.node_count() > 100, "showcase should mount the full component set");
         }
     }
-    assert!(small.is_empty(), "sub-44pt controls: {small:?}");
-    assert!(silent.is_empty(), "controls with no VoiceOver name: {silent:?}");
 }
 
 #[test]
-fn theme_contrast_guarantees() {
-    let light = Theme::light();
-    assert!(contrast_ratio(light.ink, light.surface) >= 7.0);
-    assert!(contrast_ratio(light.ink_secondary, light.surface) >= 4.5);
-    assert!(contrast_ratio(light.success, light.surface) >= 4.5);
-    assert!(contrast_ratio(light.danger, light.surface) >= 4.5);
+fn every_control_is_44pt_and_voiceover_named_across_all_four_viewports() {
+    for &vp in VIEWPORTS {
+        for (mode, sheet, dialog) in [
+            ("base", false, false),
+            ("bottom_sheet", true, false),
+            ("alert_dialog", false, true),
+        ] {
+            let (rt, layout) = laid_out(vp, sheet, dialog);
+            let visible = visible_set(&rt);
+            let mut small = Vec::new();
+            let mut silent = Vec::new();
+            for (id, n) in rt.nodes() {
+                if !visible.contains(&id)
+                    || !n.event_handlers.contains_key(&EventKind::Tap)
+                    || n.kind == WidgetKind::Text
+                {
+                    continue;
+                }
+                if let Some(f) = layout
+                    .frame(id)
+                    .or(n.frame)
+                    .filter(|f| f.width < 43.5 || f.height < 43.5)
+                {
+                    small.push(format!(
+                        "[{}|{mode}] {:?} tag={:?} a11y={:?} {:.1}x{:.1}",
+                        vp.name, n.kind, n.tag, n.a11y_label, f.width, f.height
+                    ));
+                }
+                if !has_accessible_name(&rt, id) {
+                    silent.push(format!(
+                        "[{}|{mode}] {:?} tag={:?}",
+                        vp.name, n.kind, n.tag
+                    ));
+                }
+            }
+            assert!(small.is_empty(), "sub-44pt controls: {small:?}");
+            assert!(silent.is_empty(), "controls with no VoiceOver name: {silent:?}");
+        }
+    }
+}
+
+#[test]
+fn theme_and_status_banner_wcag_contrast_guarantees() {
+    for theme in [Theme::light(), Theme::dark()] {
+        assert!(contrast_ratio(theme.ink, theme.surface) >= 7.0);
+        assert!(contrast_ratio(theme.ink_secondary, theme.surface) >= 4.5);
+        assert!(contrast_ratio(theme.info, theme.surface) >= 4.5);
+        assert!(contrast_ratio(theme.success, theme.surface) >= 4.5);
+        assert!(contrast_ratio(theme.warning, theme.surface) >= 4.5);
+        assert!(contrast_ratio(theme.danger, theme.surface) >= 4.5);
+        assert!(contrast_ratio(theme.accent_ink, theme.accent) >= 7.0);
+
+        for kind in [
+            StatusKind::Info,
+            StatusKind::Success,
+            StatusKind::Warning,
+            StatusKind::Danger,
+        ] {
+            let (bg, accent, ink) = kind.colors(theme);
+            assert!(
+                contrast_ratio(ink, bg) >= 7.0,
+                "{kind:?} body ink contrast {} < 7.0",
+                contrast_ratio(ink, bg)
+            );
+            assert!(
+                contrast_ratio(accent, bg) >= 4.5,
+                "{kind:?} accent contrast {} < 4.5",
+                contrast_ratio(accent, bg)
+            );
+        }
+    }
+
     // Branding derives a legible on-accent ink for both dark and light accents.
     let orange = Theme::light().with_accent(0xEA58_0CFF);
     assert_eq!(orange.accent_ink, 0xFFFF_FFFF);
@@ -147,7 +498,92 @@ fn theme_contrast_guarantees() {
     let pale = Theme::light().with_accent(0xFDE0_47FF);
     assert_eq!(pale.accent_ink, 0x1118_27FF);
     assert!(contrast_ratio(pale.accent_ink, pale.accent) >= 4.5);
-    let dark = Theme::dark();
-    assert!(contrast_ratio(dark.ink, dark.surface) >= 7.0);
-    assert!(contrast_ratio(dark.accent_ink, dark.accent) >= 7.0);
+}
+
+#[test]
+fn responsive_primitives_adapt_across_compact_medium_and_expanded() {
+    assert_eq!(Breakpoint::from_width(320.0), Breakpoint::Compact);
+    assert_eq!(Breakpoint::from_width(599.0), Breakpoint::Compact);
+    assert_eq!(Breakpoint::from_width(600.0), Breakpoint::Medium);
+    assert_eq!(Breakpoint::from_width(839.0), Breakpoint::Medium);
+    assert_eq!(Breakpoint::from_width(840.0), Breakpoint::Expanded);
+    assert_eq!(Breakpoint::Compact.gutter(), 16.0);
+    assert_eq!(Breakpoint::Medium.gutter(), 20.0);
+    assert_eq!(Breakpoint::Expanded.gutter(), 32.0);
+
+    // cx.responsive selects by active breakpoint.
+    let mut rt_compact = Runtime::with_viewport(make_viewport(VIEWPORTS[0]));
+    let mut picked_compact = 0;
+    rt_compact.build(|cx| {
+        picked_compact = cx.responsive(1, 2, 3);
+    });
+    assert_eq!(picked_compact, 1);
+
+    let mut rt_medium = Runtime::with_viewport(make_viewport(VIEWPORTS[3]));
+    let mut picked_medium = 0;
+    rt_medium.build(|cx| {
+        picked_medium = cx.responsive(1, 2, 3);
+    });
+    assert_eq!(picked_medium, 2);
+
+    // MasterDetail stacks on Compact (375pt) and splits side-by-side on Expanded (1024pt).
+    let theme = Theme::light();
+    let mut rt = Runtime::with_viewport(make_viewport(VIEWPORTS[1]));
+    let mut master_id = NodeId::default();
+    let mut detail_id = NodeId::default();
+    let mut content_id = NodeId::default();
+    rt.build(|cx| {
+        PageScaffold::new(theme).max_content_width(840.0).mount(cx, |cx| {
+            content_id = cx
+                .vstack(|cx| {
+                    MasterDetail::new(theme).master_width(300.0).mount(
+                        cx,
+                        |cx| {
+                            master_id = cx
+                                .text("Master pane")
+                                .font_size(theme.body)
+                                .id();
+                        },
+                        |cx| {
+                            detail_id = cx
+                                .text("Detail pane")
+                                .font_size(theme.body)
+                                .id();
+                        },
+                    );
+                })
+                .width(Dimension::Percent(100.0))
+                .id();
+        });
+    });
+
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+    let _ = engine.compute(&mut rt, &mut measurer);
+
+    // Compact (375pt): 16pt gutters -> content starts at x=16, master sits ABOVE detail.
+    let c_compact = engine.frame(content_id).expect("compact content");
+    let m_compact = engine.frame(master_id).expect("compact master");
+    let d_compact = engine.frame(detail_id).expect("compact detail");
+    assert!((c_compact.x - 16.0).abs() <= 0.5, "compact gutter: {c_compact:?}");
+    assert!(d_compact.y > m_compact.y, "Compact MasterDetail should stack vertically");
+
+    // Expanded (1024pt): max_width 840 centered -> content width <= 840 - 64, master LEFT of detail.
+    rt.set_viewport(Viewport {
+        width: 1024.0,
+        height: 768.0,
+        scale_factor: 2.0,
+        font_scale: 1.0,
+        dark_mode: false,
+        safe_insets: Insets::ZERO,
+        keyboard_height: 0.0,
+    });
+    let _ = engine.compute(&mut rt, &mut measurer);
+    let c_exp = engine.frame(content_id).expect("expanded content");
+    let m_exp = engine.frame(master_id).expect("expanded master");
+    let d_exp = engine.frame(detail_id).expect("expanded detail");
+    // 1024 wide, max_width=840 -> left outer margin = (1024 - 840) / 2 = 92; + 32pt gutter = 124.
+    assert!((c_exp.x - 124.0).abs() <= 1.0, "expanded centered gutter: {c_exp:?}");
+    assert!(d_exp.x > m_exp.x + 250.0, "Expanded MasterDetail should split side-by-side: m={m_exp:?} d={d_exp:?}");
+    assert!((d_exp.y - m_exp.y).abs() <= 1.0, "Expanded split panes should align vertically");
 }

@@ -19,6 +19,7 @@ pub use scion_android as __android;
 pub mod icon;
 pub mod chrome;
 pub mod theme;
+pub mod responsive;
 pub mod components;
 pub mod typography;
 pub mod adaptive;
@@ -27,9 +28,14 @@ pub mod adaptive;
 pub mod prelude {
     pub use crate::chrome::{GLASS_DOCK_TAG, NativeChrome, SHEET_CONTENT_TAG};
     pub use crate::components::{
-        ButtonVariant, app_bar, avatar, badge, button, card, chip, chip_colors, divider,
-        divider_labeled, empty_state, list_row, search_field, skeleton, stepper, sticky_bar,
-        swatch, swatch_style, tab_dock, text_field,
+        AlertDialog, BottomSheet, ButtonVariant, Carousel, Checkbox, FormField, MediaCard,
+        PasswordField, ProductCard, ProgressBar, SegmentedControl, StatTile, StatusBanner,
+        StatusKind, TabDock, TextArea, Toast, ToggleSwitch, alert_dialog, app_bar, avatar,
+        avatar_reactive, badge, bottom_sheet, button, card, carousel, checkbox, chip, chip_colors,
+        divider, divider_labeled, empty_state, form_field, list_row, media_card, password_field,
+        product_card, progress_bar, search_field, segmented_control, skeleton, stat_tile,
+        status_banner, stepper, sticky_bar, swatch, swatch_style, tab_dock, text_area, text_field,
+        toast, toggle_switch,
     };
     pub use crate::icon::Icon;
     pub use crate::adaptive::{
@@ -37,6 +43,9 @@ pub mod prelude {
     };
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
+    };
+    pub use crate::responsive::{
+        Breakpoint, MasterDetail, PageScaffold, ResponsiveExt, ResponsiveGrid,
     };
     pub use crate::theme::{Theme, contrast_ratio, relative_luminance};
     pub use crate::run_app;
