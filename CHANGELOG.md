@@ -1,0 +1,178 @@
+# Changelog
+
+All notable changes to Project Scion. This project follows [Semantic Versioning](https://semver.org).
+
+## [0.3.0] — 2026-12-09 — Open-Core Framework Freeze
+
+The first open-core release: a frozen, audited, dual-licensed (`MIT OR Apache-2.0`) framework
+surface that user apps (e.g. `scion-commerce`) build against as path/pinned dependencies.
+
+### Core runtime & layout (`scion-core`, `scion-layout`)
+- Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` with fine-grained dependency tracking,
+  BLoC `Store<B>` / `Selector<T>` / `Effect`, seekable `VirtualClock`, and minimal-delta `MutationOp`
+  frame diff queue.
+- 120–200 FPS engine: `DirtyKind::PaintOnly` + `MutationOp::SetTransform` GPU fast path,
+  velocity-retaining `SpringSpec`, `.on_pan` with deterministic axis lock, `.shared_element` hero
+  transitions, `.keyboard_docked()`, `Shimmer`, `entrance_stagger`, haptics; 2.0 ms P99 frame budget gate.
+- `Store::then_if(event, predicate, callback)` post-mutation conditional dispatch.
+- Cross-platform layout-identity & accessibility engine (`audit_identity`): parity/spacing/alignment
+  drift + `44×44` touch-target detection (`scion identity`).
+- `Query<T>` declarative async data (`Idle/Loading/Ready/Stale/Error`, stale-while-revalidate).
+- `MainThreadWaker` + `Effect::task` executor-agnostic async; `FocusManager` + keyboard avoidance;
+  `FontAsset`/`register_font`; bounded LRU `ImageCache`; `Redacted<T>` secret masking; `tr!`/`LocaleStore`.
+
+### Navigation (`scion-router`)
+- `Router<R>` native stack/tabs/bottom-sheet router over `Store<RouterBloc<R>>`.
+- `Router::gate(predicate_fn, fallback)` auth gate with primary-stack save/restore (`refresh_gate`, `is_gated`).
+- Macro-free typed `DeepLinkTable` (`.link0/.link1/.link2` over `FromSegment` for `String`/`i64`/`u64`/`bool`).
+
+### Platform & networking (`scion-platform`)
+- OS-native `http::Api` (NSURLSession / HttpURLConnection — zero `rustls` bloat) with `HttpRequest`/
+  `HttpResponse` builders and a deterministic `MockHttp`.
+- Tier-A capability traits + mocks: `SecureStorage`, `Clipboard`, `Haptics`, `WebAuth`, `Location`,
+  `CameraCapture`, `Biometrics`, `PushToken`, `DeepLinks`, `QrScanner`, `PhotoPicker`, `ShareSheet`.
+- `storage::kv()` typed key-value + `storage::open_db` versioned WAL SQLite (feature `sqlite`).
+
+### Native AI (`scion-ai`)
+- Zero-bridge `LlmEngine` + `AiEffect::stream_chat` + `HybridRouterEngine` (Apple FM → local llama →
+  remote) with `thinking_budget`, `CancelToken`, `ModelManager` (atomic SHA-256-verified GGUF),
+  `DeviceMemoryGuard` quant/context sizing. Heavy backends (`local-llama`, `local-candle`) opt-in only.
+
+### Plugins (`scion-plugin`)
+- 150-plugin curated catalog (`plugins/catalog.toml`, 12 categories) with typed `PluginCatalog` search.
+- Deterministic Tier A (pure-Rust `http::Api`) / Tier B (built-in OS framework bridge) / Tier C
+  (external artifact manifest) crate generator with `MockPlugin` doubles.
+- `scion plugin search | info | add` (wires `Cargo.toml`, `scion.toml`, `[ota.allowed_plugins]`).
+
+### OTA & Web (`scion-ota`, `scion-wasm-abi`, `scion-web`)
+- Ed25519 + SHA-256 + ABI-fingerprint-verified `.wasm` hotfixes in the `wasmi` pure interpreter;
+  monotonic anti-downgrade; `OtaLimits` fuel/memory/op-cap sandbox with native AOT fallback.
+- Browser/wasm preview bundles; release builds strip the `window.scionAgent` bridge.
+
+### Security hardening
+- MCP loopback lock + `SCION_MCP_TOKEN` bearer auth; HTTPS-only + SHA-256 + Ed25519 supply-chain
+  artifacts; Zip-Slip-safe archive extraction; bounds-checked decoders with adversarial tests;
+  `SCION008` forbids secrets in plaintext `storage::kv()`.
+
+### Tooling (`scion-cli`)
+- `scion new | doctor | check | docs | device | dev | mcp | verify | identity | ship | sdk | skills |
+  plugin | cache | clean | go | gc`.
+- `scion check` guardrails `SCION001–SCION012` incl. anti-slop/DDD lints: `SCION009` no raw hex in
+  UI, `SCION010` no float money / domain floats, `SCION011` 4-state `Query<T>` + pooled `LazyList`,
+  `SCION012` pure `domain-*` crates.
+- `scion verify` Universal Device Matrix audit (21 scenarios, light/dark, font scales, 44×44, overlap,
+  truncation) + 42 parity cases + interaction + P99 frame-budget report.
+- `scion go` live device preview (tokenized LAN QR + `adb reverse` / `iproxy` USB forwarding, no
+  `.ipa`/`.apk` rebuild). `scion dev` / `scion verify` `--screen <route>` deep-launch.
+- `scion docs --llms [--index | --topic <name>]` structured `llms.txt` (API/Rules/Parity/Migration topics).
+- Progressive-disclosure agent skills (`scion-ui-craft`, `scion-rust-ddd`, `scion-ai-patterns`,
+  `scion-ship-audit`, + React Native / Flutter migration) and a lean `<100`-line `AGENTS.md`
+  (`scion skills list | install`, `scion new --with-skills`).
+- Build acceleration: zero-bloat `[profile.*]`, `ScionCargoRunner` shared versioned
+  `~/.scion/cache/target`, isolated `wasm-target`, `sccache`/`lld`/`mold` auto-detect,
+  `scion cache status | prune` with an 8 GB LRU ceiling.
+- `scion ship` pure-Rust iOS/Android signing, auto `PrivacyInfo.xcprivacy`, 16 KB Android ELF
+  alignment, `[links]` → `CFBundleURLTypes` / `<intent-filter>`.
+
+### Preventative hardening (layout/OS parity, native escape hatches, preflight, OTA parity, docs)
+- Injectable `TextMeasurer` with an LRU glyph-run cache and Dynamic Type; `LayoutDirection::{Ltr,Rtl}`
+  auto-resolves start/end margins/padding and horizontal `Row` direction.
+- First-class accessibility: `SemanticsNode` + `SemanticsRole::{Button,TextInput,Heading,Image,List,Alert}`
+  with label/hint/disabled mapped to `UIAccessibilityElement` / `AccessibilityNodeInfo`; `scion verify`
+  flags interactive nodes missing an accessible label.
+- `LifecycleEvent::{Foreground,Inactive,Background,LowMemory}` into `Store<B>` and serializable
+  `StateSnapshot` persistence for clean recovery after OEM background termination.
+- `PlatformView`/`NativeViewSlot` (any native view in taffy bounds with synced visibility/clipping/
+  cleanup), sandboxed `WebView` (HTTPS-only allowlist + navigation events for OAuth/3DS2), multi-line
+  `RichTextInput`, and cooperative nested `ScrollAxisLock`.
+- `scion doctor` store-submission preflight (auto-run in `scion ship`): pure-Rust ELF64 `PT_LOAD`
+  16 KB page-alignment verifier, `android:exported` + SDK-bounds manifest audit, iOS
+  `PrivacyInfo.xcprivacy` / `MinimumOSVersion` / entitlements / Mach-O `LC_BUILD_VERSION` audit.
+- `dual_target_parity` in `scion verify`: identical `ViewTree`/`RenderCommand` output from the native
+  AOT `Store<B>` and the `wasm32` guest under `OtaManager` (`wasmi`), with `OtaLimits` headroom.
+- Self-enforcing docs: `scion docs --write` regenerates `ARCHITECTURE.md` + `llms.txt` from live crate
+  metadata, the `PluginCatalog`, and `SCION*` lint definitions; `SCION013` docs-sync drift guard under
+  `scion check --strict` (cargo-check infra codes moved to `SCION014`/`SCION015`; `--strict` spans
+  `SCION001–SCION015`).
+### Staged release pipeline on a content-addressed native shell cache (`scion-cli`)
+- `scion ship --stage dev|post-dev|production --platform ios|android`: each signed app shell is cached
+  under `~/.scion/cache/ship/<stage>/<platform>/<native_fingerprint>/`. A cache **hit** swaps in the
+  new `app.wasm` (and version), re-signs, and finishes in seconds with no Xcode or Gradle; a **miss**
+  materializes an ephemeral Xcode project / Gradle wrapper inside the cache (never in the repo),
+  builds, audits the result with `scion doctor`, and stores the shell. `--force-rebuild` bypasses it.
+- `native_fingerprint` (SHA-256) covers `scion.toml` metadata/links/permissions, active Tier B/C plugin
+  manifests + digests, native dependency versions from `Cargo.lock`, `PrivacyInfo.xcprivacy`, the
+  signing identity — and the app's own Rust code unless `[ship] guest` declares it ships as `app.wasm`,
+  so editing native code can never hit the cache and ship a stale binary.
+- `scion ship --status [--json]` lists cached shells; `scion cache prune` evicts old ones, keeping the
+  newest per stage/platform.
+- `scion ota publish --stage post-dev|production --version <v> [--push]` signs an `opt-level = "z"`
+  `.wasm` patch onto the stage's OTA channel with no Xcode/Gradle involvement.
+- `scion open ios [--package <name>] [--no-open]` generates `.scion/ios/App.xcodeproj` — a thin host
+  around `libscion_app.a` (built by `cargo rustc --crate-type staticlib` in a Run Script phase) — and
+  opens it in Xcode. `.scion/*` is gitignored (except `.scion/plugins/`, which `Cargo.toml` depends
+  on) and `scion check` skips `.scion/ios`.
+- Re-signing preserves entitlements (the pure-Rust signer now embeds them too). Without Xcode + a team
+  ID, or without Gradle, a miss falls back to Scion's own packager.
+
+**Known limits in 0.3.0:** `xcodebuild archive` / `-exportArchive` with real App Store distribution
+signing has not been exercised end-to-end — the generated project builds unsigned under Xcode 27.2,
+while the Gradle `.aab`/`.apk` and ad-hoc `.ipa` paths ran for real. The runtime does not yet download
+from an OTA channel; a stage carries only its channel name and URL.
+### Security audit — adversarial pentest (failing-then-passing regression per finding)
+Reference app `scion-commerce` (commerce logic, indirect prompt injection, secret redaction) —
+4 confirmed findings fixed, 9 probes clean:
+- **Stripe lost-reply double charge**: a payment whose gateway reply was lost could be re-submitted
+  and charged twice; the `IdempotencyKey` is now honored across the lost-reply path.
+- **Stale price on same-variant merge**: merging a cart line for an already-present variant kept
+  the old unit price; totals now re-derive from the current catalog price.
+- **Negative stored prices/totals accepted**: negative `Money` could enter via stored/offline
+  catalog data and drive a negative charge; domain constructors now refuse negative minor units
+  and the gateway refuses non-positive amounts.
+- **Confirm-card spoofing via product name**: untrusted product text could impersonate the
+  concierge confirmation card; the confirmation UI now renders only structured
+  `ProposedToolAction` fields, never free text.
+
+Framework trust boundaries — 16 confirmed findings fixed, 12 probes clean:
+- **`wasmi` OTA sandbox** (`scion-ota`, `scion-wasm-abi`): host-import calls were unmetered
+  (fuel-ceiling bypass via re-entrant `host_emit_effect`); the pending-effects queue was unbounded;
+  a wasm table-cap bypass; an unbounded allocation decoding op batches (OOM); a NaN frame value
+  aborted the host. All now bounded/validated, with native-AOT fallback instead of a hang or panic.
+- **Plugin allowlist**: `[ota.allowed_plugins]` was not actually enforced on guest plugin calls — it
+  now refuses any plugin/method outside the allowlist.
+- **Anti-downgrade persistence** (`OtaManager`): a torn version-marker write, an unpersisted
+  installed version, and SemVer misordering each allowed a validly-signed older patch to replay;
+  plus a torn quarantine-list write. Persistence is now atomic and comparison is strict SemVer.
+- **Quarantined FFI**: negative JNI buffer indices in the Android packed-array codec and an
+  unbounded JNI string cache; both bounds-checked/capped.
+- **Path traversal & archive escape**: model-name path traversal in the `scion-ai` model manager,
+  a symlink-chain escape during archive extraction, and plugin cache-path traversal — all rejected
+  before any write under `~/.scion/cache/`.
+- **Dev server**: `scion web dev` invoked a Python helper vulnerable to module-import hijack from the
+  working directory; it now runs isolated (`python3 -I`), bound to loopback only.
+### Flagship UI polish (M1 beautification branch)
+- iOS capsule controls, press states, synchronized haptics, SF Symbol icons (`scion-ui/icon.rs`),
+  and card shadows (shadow-casting cards are never clipped; embedded `PlatformView`/`WebView`
+  content always is).
+- Responsive `ZStack` fill + editorial storefront motion; hidden nodes become `display:none` so
+  filtered grid tiles / hidden screens leave the layout flow.
+- Scroll fidelity: horizontal scroll tracks hidden; strict 1D scroll-axis lock — a scroller's
+  content never exceeds its bounds on the locked axis (axis-aware clamp) with
+  `directionalLockEnabled`, composed with RTL right-edge content anchoring.
+### Measured benchmarks (hello-lippie reference app, `main` @ `1690a92`)
+- `scion verify` P99 frame compute (layout + diff, 100 frames): **0.262 ms** against a 2.0 ms budget
+  (21/21 device-matrix scenarios, 0 violations; 42/42 parity cases).
+- Release artifact sizes (`[profile.release]`: `opt-level = "z"`, thin LTO, 1 codegen unit, stripped):
+  - browser / OTA guest `app.wasm`: **536,754 B raw / 191,138 B gzip** (0.51 MiB / 0.18 MiB)
+  - iOS (`aarch64-apple-ios-sim`) release binary: **1,125,536 B** (1.07 MiB)
+  - Android (`aarch64-linux-android`) release `libhello_lippie.so`: **1,010,032 B** (0.96 MiB)
+
+  Native figures are the bare binaries before `.ipa` / `.apk` packaging; all land well under the
+  sub-2 MB release target.
+
+### Verification
+- Every release passes: `cargo clippy --workspace --all-targets --no-deps -- -D warnings` (0),
+  `cargo nextest run --workspace` (green), `scion check --strict` (0 diagnostics), `scion verify`
+  (`passed`, P99 < 2.0 ms), `scion doctor` (PASS).
+
+[0.3.0]: https://github.com/H4D3ZS/scion/releases/tag/v0.3.0
