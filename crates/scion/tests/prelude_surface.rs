@@ -52,3 +52,25 @@ fn module_namespaces_are_reexported() {
     let _ = scion::kit::popover::MenuItem::new("Edit");
     let _ = scion::components::ButtonVariant::Ghost;
 }
+
+/// `scion::net` and `cx.spawn` come with the default prelude.
+#[cfg(feature = "net")]
+#[test]
+fn networking_is_in_the_prelude() {
+    let request = Request::new(Method::Put, "https://api.example.com/x").header("Accept", "application/json");
+    assert_eq!(request.method.as_str(), "PUT");
+    let _: fn(Request) -> net::Fetch = fetch;
+    let _: fn(Request) -> net::SseStream = sse;
+    let _: fn(&str) -> Result<ws::WebSocket, NetError> = ws::connect;
+    let _ = (Response::default().ok(), SseEvent::default());
+    let mut rt = Runtime::new();
+    let done = rt.build(|cx| {
+        let done = cx.use_state(false);
+        cx.screen(|cx| {
+            cx.spawn(async move { done.set(true) });
+        });
+        done
+    });
+    rt.flush_mutations();
+    assert!(done.get_untracked());
+}

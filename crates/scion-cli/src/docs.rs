@@ -184,6 +184,7 @@ const DATA_TOPIC: &str = r#"# Project Scion — Topic: data
 - `QueryState<T>::{Idle, Loading, Ready(T), Stale(T), Error(String)}` with `.value()`, `.is_fetching()`.
 - `q.begin_load()/.refetch()` keep a prior `Ready(v)` as `Stale(v)` (stale-while-revalidate); `q.resolve(v)` -> Ready; `q.fail(msg)` keeps cache as Stale else Error; `q.invalidate()`.
 - Drive completions from an `Effect::task` feeding `handle.dispatch(..)` back onto the UI thread via `MainThreadWaker`.
+- Or `cx.spawn(async move { .. })`: runs on the UI thread (writes signals directly), cancelled when its container is removed. Await `scion::net::{fetch(Request::get(url)), sse(req).next(), ws::connect(url)?.next()}` in it; `res.json::<T>()`, `NetError::{Timeout, Cancelled, Transport, ..}`.
 
 ## Rules (scion check)
 - Async screens render all four states: Loading (Shimmer), Empty, Error (non-destructive retry preserving stale items), Populated (pooled `LazyList` with explicit `template_id`).
@@ -611,6 +612,12 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `http::Api` trait (`fn send(&self, HttpRequest) -> Result<HttpResponse, PlatformError>`) is backed by `NSURLSession` (iOS) and `HttpURLConnection` (Android) — zero `rustls`/TLS binary bloat; the OS provides transport + trust evaluation. `send` is blocking: native adapters run it inside an `Effect::task` so decoded responses flow back into `Store<B>` via the `MainThreadWaker`. `MockHttp::new().with_response(url, status, body)/.with_failure(url, err)` scripts deterministic responses and records requests for host tests / `scion verify`.
 - `HttpRequest::get(url)/.post(url, body)/.header(k, v)` builders; `HttpMethod::{Get,Post,Put,Patch,Delete,Head}`; `HttpResponse { status, headers, body }.is_success()`.
 - Tier-A device capabilities (traits + deterministic `Mock*`): `QrScanner::scan()` (iOS `AVCaptureMetadataOutput` / Android ML Kit), `PhotoPicker::pick_image()` (iOS `PHPickerViewController` / Android Photo Picker), `ShareSheet::share(text, url)` (iOS `UIActivityViewController` / Android `ACTION_SEND`).
+
+## Networking (`scion::net`, default `net` feature)
+- `cx.spawn(fut)` runs `fut` on the UI-thread executor (`Runtime::spawn_local` / `cancel_task` / `live_tasks`); a task spawned in a container is dropped, cancelling its in-flight requests, when that container is removed. Wakeups go through `MainThreadWaker` (main dispatch queue / `Looper`), never the display link.
+- `fetch(Request::get|post|put|patch|delete(url).header(k, v).json(&v)?.timeout(d)).await -> Result<Response, NetError>`; `Response { status, headers, body }.ok()/.header()/.text()/.json::<T>()`. `timeout` is a connect/idle limit.
+- `sse(request)` -> `SseStream`; `stream.next().await -> Option<Result<SseEvent { event, data, id }, NetError>>`. `ws::connect(url)? -> WebSocket` with `send_text/send_binary` and `next().await -> Option<Result<Message, NetError>>`; dropping a stream or socket closes it.
+- Transports: iOS `NSURLSession` (HTTP/2, HTTP/3 via Alt-Svc, `URLSessionWebSocketTask`), Android `ScionNet` (`HttpURLConnection` + RFC 6455 over the platform `SSLSocket`), host `http://`/`ws://` for previews and tests. OTA guests reach the same transport through `scion_net::bridge` (`host_net` / `scion_net_deliver`), so AOT and `wasmi` builds run identical code; `OtaSession::with_network(false)` turns it off.
 
 ## Scion Go — Live Device Preview (`scion go`)
 - `scion go [package] [--host <ip>] [--port <n>]` builds the browser/wasm preview bundle (with the dev agent bridge) and prints a camera-scannable Unicode QR of a tokenized LAN preview URL plus USB-forwarding commands — `adb reverse tcp:P tcp:P` (Android) / `iproxy P P` (iOS) — so a physical device previews over Wi-Fi or a USB cable with zero `.ipa`/`.apk` rebuilds. `GoSession { host, port, token }` exposes `preview_url()`, `usb_preview_url()`, `qr_string()`, `android_usb_commands()`, `ios_usb_commands()`.

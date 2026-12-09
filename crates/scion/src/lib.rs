@@ -31,9 +31,9 @@
 //!
 //! ## Features
 //!
-//! `default = ["full"]` turns everything on. `default-features = false` keeps only the arena,
-//! signals, hooks and layout engine ([`scion_core`], [`scion_layout`]); add `ui` for the widget
-//! facade, or any of `components`, `presets`, `motion`, `physics`, `glass`, `shaders`, `social`,
+//! `default = ["full", "net"]` turns everything on. `default-features = false` keeps only the
+//! arena, signals, hooks and layout engine ([`scion_core`], [`scion_layout`]); add `ui` for the
+//! widget facade, `net` for [`net`], or any of `components`, `presets`, `motion`, `physics`, `glass`, `shaders`, `social`,
 //! `commerce`, `chat`, `dashboard`, `kit` to re-export that module at `scion::<name>`. `ota` adds
 //! the opt-in hotfix engine and is never on by default.
 
@@ -104,6 +104,37 @@ pub use scion_ui::blocks::dashboard;
 #[cfg(feature = "kit")]
 pub use scion_ui::kit;
 
+/// `async` HTTP, Server-Sent Events and WebSockets over the OS network stack. Await them in
+/// `cx.spawn`, which runs on the UI thread, so results go straight into signals; a task (and its
+/// requests) is cancelled when the view that spawned it is removed.
+///
+/// ```no_run
+/// use scion::prelude::*;
+///
+/// #[derive(serde::Deserialize)]
+/// struct User {
+///     name: String,
+/// }
+///
+/// # fn demo(rt: &mut Runtime) {
+/// rt.build(|cx| {
+///     let name = cx.use_state(String::from("Loading…"));
+///     cx.screen(|cx| {
+///         cx.spawn(async move {
+///             let user = fetch(Request::get("https://api.example.com/me")).await;
+///             match user.and_then(|res| res.json::<User>()) {
+///                 Ok(user) => name.set(user.name),
+///                 Err(e) => name.set(format!("Offline: {e}")),
+///             }
+///         });
+///         cx.reactive_text(move || name.get());
+///     });
+/// });
+/// # }
+/// ```
+#[cfg(feature = "net")]
+pub use scion_net as net;
+
 #[cfg(feature = "ui")]
 pub mod cookbook;
 
@@ -116,6 +147,9 @@ pub mod prelude {
     pub use scion_core::*;
     #[cfg(not(feature = "ui"))]
     pub use scion_layout::{GridColumns, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits};
+
+    #[cfg(feature = "net")]
+    pub use crate::net::{self, Method, NetError, Request, Response, SseEvent, fetch, sse, ws};
 }
 
 /// Compiles every Rust snippet in `docs/MIGRATION.md` as a doctest.

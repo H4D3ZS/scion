@@ -6,8 +6,9 @@ license.workspace = true
 description = "Project Scion, batteries included: native iOS/Android UI in 100% Safe Rust. `use scion::prelude::*;`"
 
 [features]
-# Everything: every widget, domain block, preset, animation, shader and glass surface.
-default = ["full"]
+# Everything: every widget, domain block, preset, animation, shader and glass surface, plus
+# `scion::net`.
+default = ["full", "net"]
 full = [
     "components", "presets", "motion", "physics", "glass", "shaders",
     "social", "commerce", "chat", "dashboard", "kit",
@@ -28,6 +29,9 @@ commerce = ["ui"]
 chat = ["ui"]
 dashboard = ["ui"]
 kit = ["ui"]
+# `scion::net`: async fetch, Server-Sent Events and WebSockets over the OS network stack
+# (`NSURLSession` / the Android runner), with JSON helpers. Adds no TLS stack.
+net = ["dep:scion-net", "scion-net/json"]
 # Opt-in interpreted hotfix engine; off by default for App Store guideline 2.5.2.
 ota = ["ui", "scion-ui/ota"]
 # Profiler, ScionPerfOverlay and DevTools in optimized builds (`scion bench`); always on in debug.
@@ -37,3 +41,7 @@ devtools = ["scion-core/devtools", "scion-ui?/devtools"]
 scion-core.workspace = true
 scion-layout.workspace = true
 scion-ui = { workspace = true, optional = true }
+scion-net = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde.workspace = true
