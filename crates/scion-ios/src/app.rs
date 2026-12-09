@@ -119,10 +119,9 @@ impl IosAppState {
         if self.runtime.is_layout_dirty() || !ops.is_empty() {
             self.glyphs
                 .set_font_scale(self.runtime.viewport().font_scale);
-            let layout_ops = self.layout.compute(
-                &mut self.runtime,
-                &mut self.glyphs.wrap(&mut self.measurer),
-            );
+            let layout_ops = self
+                .layout
+                .compute(&mut self.runtime, &mut self.glyphs.wrap(&mut self.measurer));
             ops.extend(layout_ops);
         }
 
@@ -174,7 +173,9 @@ impl IosAppState {
             return;
         }
         let dt_ms = if self.last_vsync_s > 0.0 {
-            ((timestamp_s - self.last_vsync_s) * 1000.0).round().clamp(0.0, 100.0) as u64
+            ((timestamp_s - self.last_vsync_s) * 1000.0)
+                .round()
+                .clamp(0.0, 100.0) as u64
         } else {
             0
         };
@@ -198,11 +199,12 @@ impl IosAppState {
         };
         let mut next =
             read_viewport_from_window(&self.window, &root_view, self.keyboard_height, mtm);
-        if let Some((w, h)) = override_size {
-            if w > 0.0 && h > 0.0 {
-                next.width = w;
-                next.height = h;
-            }
+        if let Some((w, h)) = override_size
+            && w > 0.0
+            && h > 0.0
+        {
+            next.width = w;
+            next.height = h;
         }
         if next != self.runtime.viewport() {
             self.runtime.set_viewport(next);
@@ -221,11 +223,11 @@ thread_local! {
 /// reactive + layout + UIKit flush on the main thread.
 pub(crate) fn enqueue_event_and_flush(handler_id: HandlerId, payload: EventPayload) {
     APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            if let Some(state) = guard.as_mut() {
-                state.events.push(handler_id, payload);
-                state.flush_all(true);
-            }
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(state) = guard.as_mut()
+        {
+            state.events.push(handler_id, payload);
+            state.flush_all(true);
         }
     });
 }
@@ -233,10 +235,10 @@ pub(crate) fn enqueue_event_and_flush(handler_id: HandlerId, payload: EventPaylo
 /// Pumps the reactive virtual clock once per `CADisplayLink` vsync (ProMotion-paced).
 pub(crate) fn pump_display_link(timestamp_s: f64) {
     APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            if let Some(state) = guard.as_mut() {
-                state.on_vsync(timestamp_s);
-            }
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(state) = guard.as_mut()
+        {
+            state.on_vsync(timestamp_s);
         }
     });
 }
@@ -276,8 +278,7 @@ fn install_display_link(
     let any_target: &AnyObject =
         unsafe { &*(target.as_ref() as *const ScionDisplayLinkTarget as *const AnyObject) };
     // SAFETY: `any_target` is a live object responding to `step:` on the main thread.
-    let link =
-        unsafe { CADisplayLink::displayLinkWithTarget_selector(any_target, sel!(step:)) };
+    let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(any_target, sel!(step:)) };
     link.setPreferredFrameRateRange(CAFrameRateRange {
         minimum: 80.0,
         maximum: 120.0,
@@ -293,14 +294,14 @@ fn install_display_link(
 /// Updates live `Viewport.keyboard_height` from `UIKeyboardWillChangeFrameNotification` and flushes.
 pub(crate) fn handle_keyboard_height_change(keyboard_height: f32) {
     APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            if let Some(state) = guard.as_mut() {
-                state.keyboard_height = keyboard_height;
-                let mut vp = state.runtime.viewport();
-                vp.keyboard_height = keyboard_height;
-                state.runtime.set_viewport(vp);
-                state.flush_all(false);
-            }
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(state) = guard.as_mut()
+        {
+            state.keyboard_height = keyboard_height;
+            let mut vp = state.runtime.viewport();
+            vp.keyboard_height = keyboard_height;
+            state.runtime.set_viewport(vp);
+            state.flush_all(false);
         }
     });
 }
@@ -308,13 +309,13 @@ pub(crate) fn handle_keyboard_height_change(keyboard_height: f32) {
 /// Updates live `Viewport.font_scale` from `UIContentSizeCategoryDidChangeNotification` and flushes.
 pub(crate) fn handle_content_size_change(font_scale: f32) {
     APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            if let Some(state) = guard.as_mut() {
-                let mut vp = state.runtime.viewport();
-                vp.font_scale = font_scale;
-                state.runtime.set_viewport(vp);
-                state.flush_all(false);
-            }
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(state) = guard.as_mut()
+        {
+            let mut vp = state.runtime.viewport();
+            vp.font_scale = font_scale;
+            state.runtime.set_viewport(vp);
+            state.flush_all(false);
         }
     });
 }
@@ -348,10 +349,10 @@ fn handle_view_controller_viewport_change(
     override_size: Option<(f32, f32)>,
 ) {
     APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            if let Some(state) = guard.as_mut() {
-                state.sync_viewport_and_flush(mtm, override_size);
-            }
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(state) = guard.as_mut()
+        {
+            state.sync_viewport_and_flush(mtm, override_size);
         }
     });
 }
@@ -557,10 +558,8 @@ fn bootstrap_window_for_scene(
     #[cfg(feature = "ota")]
     let use_native = guest.is_none();
     let builder = PENDING_BUILDER.with(|cell| cell.borrow_mut().take());
-    if use_native {
-        if let Some(builder) = &builder {
-            builder(&mut runtime);
-        }
+    if use_native && let Some(builder) = &builder {
+        builder(&mut runtime);
     }
     let (display_link, display_target) = install_display_link(mtm);
     let mut state = IosAppState {

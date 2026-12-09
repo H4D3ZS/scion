@@ -21,14 +21,15 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::{
     CABasicAnimation, CAGradientLayer, CALayer, CAMediaTiming, CAMetalLayer, CATransaction,
+    kCACornerCurveContinuous,
 };
 use objc2_ui_kit::{
     NSLineBreakMode, NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
-    UIAccessibilityPostNotification, UIAccessibilityTraitButton,
-    UIAccessibilityTraitHeader, UIAccessibilityTraitImage, UIAccessibilityTraitLink,
-    UIAccessibilityTraitNotEnabled, UIAccessibilityTraitStaticText,
-    UIBlurEffect, UIBlurEffectStyle, UIButton, UIButtonType, UIColor, UIControl,
-    UIControlEvents, UIControlState, UIEdgeInsets, UIFont, UIImage, UIImageView,
+    UIAccessibilityPostNotification, UIAccessibilityTraitButton, UIAccessibilityTraitHeader,
+    UIAccessibilityTraitImage, UIAccessibilityTraitLink, UIAccessibilityTraitNotEnabled,
+    UIAccessibilityTraitStaticText, UIBlurEffect, UIBlurEffectStyle, UIButton, UIButtonType,
+    UIColor, UIControl, UIControlEvents, UIControlState, UICornerConfiguration, UICornerRadius,
+    UIEdgeInsets, UIFont, UIGlassEffect, UIGlassEffectStyle, UIImage, UIImageView,
     UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel, UIModalPresentationStyle,
     UINavigationController, UINotificationFeedbackGenerator, UINotificationFeedbackType,
     UIProgressView, UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollView,
@@ -96,7 +97,8 @@ impl ScionShimmerView {
     /// Allocates a new shimmer view and starts its looping highlight sweep.
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
         // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; this subclass has `()` ivars.
-        let this: Retained<Self> = unsafe { msg_send![mtm.alloc::<Self>(), initWithFrame: CGRect::ZERO] };
+        let this: Retained<Self> =
+            unsafe { msg_send![mtm.alloc::<Self>(), initWithFrame: CGRect::ZERO] };
         this.start_shimmer();
         this
     }
@@ -158,8 +160,10 @@ fn any_ref<T: Message>(obj: &T) -> &AnyObject {
 
 /// Builds an `NSArray<NSNumber>` of `f64` values for CoreAnimation keyframe/locations payloads.
 fn number_array(values: &[f64]) -> Retained<NSArray<NSNumber>> {
-    let numbers: Vec<Retained<NSNumber>> =
-        values.iter().map(|v| NSNumber::numberWithDouble(*v)).collect();
+    let numbers: Vec<Retained<NSNumber>> = values
+        .iter()
+        .map(|v| NSNumber::numberWithDouble(*v))
+        .collect();
     NSArray::from_retained_slice(&numbers)
 }
 
@@ -291,7 +295,11 @@ define_class!(
 
 impl ScionActionTarget {
     /// Allocates a new target-action trampoline bound to `handler_id`.
-    pub fn new(handler_id: HandlerId, haptic: Option<HapticStyle>, mtm: MainThreadMarker) -> Retained<Self> {
+    pub fn new(
+        handler_id: HandlerId,
+        haptic: Option<HapticStyle>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(ActionTargetIvars {
             handler_id: Cell::new(handler_id),
             haptic: Cell::new(haptic),
@@ -391,9 +399,23 @@ impl ScionScrollDelegate {
         if let Some(header) = self.ivars().header.borrow().as_ref() {
             let t = if y < 0.0 {
                 let s = (h - y) / h;
-                CGAffineTransform { a: s, b: 0.0, c: 0.0, d: s, tx: 0.0, ty: y / 2.0 }
+                CGAffineTransform {
+                    a: s,
+                    b: 0.0,
+                    c: 0.0,
+                    d: s,
+                    tx: 0.0,
+                    ty: y / 2.0,
+                }
             } else {
-                CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: y * 0.45 }
+                CGAffineTransform {
+                    a: 1.0,
+                    b: 0.0,
+                    c: 0.0,
+                    d: 1.0,
+                    tx: 0.0,
+                    ty: y * 0.45,
+                }
             };
             header.setTransform(t);
         }
@@ -426,7 +448,13 @@ pub struct IosMounter {
     /// Nodes whose staggered entrance has already played (replays on hidden -> visible).
     entered: std::collections::HashSet<NodeId>,
     /// Multi-line `TextInput` views: their delegate and placeholder label.
-    multiline_views: HashMap<NodeId, (Retained<textview::ScionMultilineDelegate>, Retained<UILabel>)>,
+    multiline_views: HashMap<
+        NodeId,
+        (
+            Retained<textview::ScionMultilineDelegate>,
+            Retained<UILabel>,
+        ),
+    >,
     /// Native decoration layers (gradients, vector paths, arcs) per node.
     decorations: HashMap<NodeId, motion::Decoration>,
     /// Nodes whose entrance plays after the current frame's ops.
@@ -438,6 +466,9 @@ pub struct IosMounter {
     glass_content: HashMap<NodeId, Retained<UIView>>,
     /// Per-glass-node `0.5pt` hairline top-border layer, re-sized on every frame change.
     glass_hairlines: HashMap<NodeId, Retained<CALayer>>,
+    /// Glass nodes backed by the iOS 26 `UIGlassEffect` material (corners via
+    /// `UICornerConfiguration` rather than layer clipping).
+    liquid_glass: HashSet<NodeId>,
     /// Last-applied `hidden` state per node, used to fire a one-shot scroll-offset reset
     /// when a route/tab subtree transitions from hidden to visible.
     last_hidden: HashMap<NodeId, bool>,
@@ -491,6 +522,20 @@ fn clamp_corner_radius(wanted: f32, width: f32, height: f32) -> f32 {
     wanted.min(shorter / 2.0)
 }
 
+/// Applies a corner radius with Apple's continuous ("squircle") curvature, so rounded cards,
+/// buttons and capsules match the system's own corner shape instead of a plain circular arc.
+fn set_continuous_corner(layer: &CALayer, radius: f32) {
+    layer.setCornerRadius(radius as CGFloat);
+    // SAFETY: `kCACornerCurveContinuous` is an immutable QuartzCore constant (iOS 13+).
+    layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+}
+
+/// Whether the iOS 26 Liquid Glass material (`UIGlassEffect`) exists at runtime. Older systems
+/// fall back to the `systemChromeMaterial` blur.
+fn liquid_glass_available() -> bool {
+    AnyClass::get(c"UIGlassEffect").is_some()
+}
+
 impl IosMounter {
     /// Mounts an interpreted frame using its viewport and an isolated runtime with no native hooks.
     pub fn apply_guest_frame(&mut self, ops: &[MutationOp], viewport: scion_core::Viewport) {
@@ -518,6 +563,7 @@ impl IosMounter {
             cards: HashMap::new(),
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
+            liquid_glass: HashSet::new(),
             last_hidden: HashMap::new(),
             last_secure: HashMap::new(),
             sheet_host: None,
@@ -773,8 +819,9 @@ impl IosMounter {
                     let pool = self.template_pools.entry(*template_id).or_default();
                     let slots = self.list_slots.entry(*id).or_default();
                     slots.entry(*slot_index).or_insert_with(|| {
-                        pool.pop()
-                            .unwrap_or_else(|| UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO))
+                        pool.pop().unwrap_or_else(|| {
+                            UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO)
+                        })
                     });
                 }
                 MutationOp::PushRoute {
@@ -932,7 +979,8 @@ impl IosMounter {
             }
             WidgetKind::Shimmer => ScionShimmerView::new(self.mtm).into_super(),
             WidgetKind::WebView => {
-                self.web_views.insert(id, ScionWebViewDelegate::new(self.mtm));
+                self.web_views
+                    .insert(id, ScionWebViewDelegate::new(self.mtm));
                 new_web_view(self.mtm)
             }
             WidgetKind::RichTextInput => {
@@ -977,6 +1025,16 @@ impl IosMounter {
     /// the live `systemChromeMaterial` blur, with a `0.5pt` hairline top border. Children attached
     /// to this node are routed into the effect view's `contentView` so they sit *in* the blur.
     fn create_glass_view(&mut self, id: NodeId) -> Retained<UIView> {
+        if liquid_glass_available() {
+            // iOS 26: the system Liquid Glass material draws its own edge highlight, so no
+            // hairline. Interactive glass reacts to touches with the native shimmer/scale.
+            let glass = UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Regular, self.mtm);
+            glass.setInteractive(true);
+            let view = UIVisualEffectView::initWithEffect(self.mtm.alloc(), Some(&glass));
+            self.glass_content.insert(id, view.contentView());
+            self.liquid_glass.insert(id);
+            return view.into_super();
+        }
         let effect =
             UIBlurEffect::effectWithStyle(UIBlurEffectStyle::SystemChromeMaterial, self.mtm);
         let blur = UIVisualEffectView::initWithEffect(self.mtm.alloc(), Some(&effect));
@@ -997,10 +1055,10 @@ impl IosMounter {
     /// fired once when a route/tab subtree transitions from hidden to visible so screens always
     /// open at `(0, 0)` instead of inheriting a previous scroll position.
     fn reset_scroll_offsets(&self, id: NodeId, runtime: &Runtime) {
-        if let Some(view) = self.views.get(&id) {
-            if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
-                scroll.setContentOffset(CGPoint::new(0.0, 0.0));
-            }
+        if let Some(view) = self.views.get(&id)
+            && let Some(scroll) = view.downcast_ref::<UIScrollView>()
+        {
+            scroll.setContentOffset(CGPoint::new(0.0, 0.0));
         }
         if let Some(node) = runtime.get_node(id) {
             for &child in &node.children {
@@ -1026,6 +1084,7 @@ impl IosMounter {
         self.list_slots.remove(&id);
         self.glass_content.remove(&id);
         self.glass_hairlines.remove(&id);
+        self.liquid_glass.remove(&id);
         self.last_hidden.remove(&id);
         self.last_secure.remove(&id);
         self.scroll_delegates.remove(&id);
@@ -1101,7 +1160,9 @@ impl IosMounter {
             // True capsule: never let the radius exceed half the shorter side.
             if let Some(&wanted) = self.corner_radii.get(&id) {
                 let clamped = clamp_corner_radius(wanted, frame.width, frame.height);
-                view.layer().setCornerRadius(clamped as CGFloat);
+                if !self.liquid_glass.contains(&id) {
+                    set_continuous_corner(&view.layer(), clamped);
+                }
                 // Keep the card shadow path in sync with the live bounds.
                 if self.cards.contains_key(&id) {
                     let bounds = CGRect::new(
@@ -1315,10 +1376,11 @@ impl IosMounter {
                     550..=699 => objc2_ui_kit::UIImageSymbolWeight::Semibold,
                     _ => objc2_ui_kit::UIImageSymbolWeight::Bold,
                 };
-                let config = objc2_ui_kit::UIImageSymbolConfiguration::configurationWithPointSize_weight(
-                    point_size.max(1.0) as CGFloat,
-                    sym_weight,
-                );
+                let config =
+                    objc2_ui_kit::UIImageSymbolConfiguration::configurationWithPointSize_weight(
+                        point_size.max(1.0) as CGFloat,
+                        sym_weight,
+                    );
                 UIImage::systemImageNamed_withConfiguration(&symbol, Some(&config)).map(|img| {
                     img.imageWithRenderingMode(objc2_ui_kit::UIImageRenderingMode::AlwaysTemplate)
                 })
@@ -1351,7 +1413,9 @@ impl IosMounter {
                 announce(&ns_label);
             }
         } else if role == A11yRole::Alert {
-            let text = view.downcast_ref::<UILabel>().and_then(|label| label.text());
+            let text = view
+                .downcast_ref::<UILabel>()
+                .and_then(|label| label.text());
             if let Some(text) = text.filter(|_| !self.text_alerts.contains(&id)) {
                 announce(&text);
             }
@@ -1438,19 +1502,19 @@ impl IosMounter {
             sheet_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
             // Host the tagged content subtree inside the sheet; it fills the sheet via autoresize
             // (its own child layout stays relative, so inner frames remain correct).
-            if let Some(node) = self.find_tagged(TAG_SHEET, runtime) {
-                if let Some(content) = self.views.get(&node).cloned() {
-                    content.setHidden(false);
-                    content.setFrame(sheet_view.bounds());
-                    content.setAutoresizingMask(
-                        UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
-                    );
-                    sheet_view.addSubview(&content);
-                    self.sheet_host = Some(SheetHost {
-                        node,
-                        presenter: sheet_vc.clone(),
-                    });
-                }
+            if let Some(node) = self.find_tagged(TAG_SHEET, runtime)
+                && let Some(content) = self.views.get(&node).cloned()
+            {
+                content.setHidden(false);
+                content.setFrame(sheet_view.bounds());
+                content.setAutoresizingMask(
+                    UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+                );
+                sheet_view.addSubview(&content);
+                self.sheet_host = Some(SheetHost {
+                    node,
+                    presenter: sheet_vc.clone(),
+                });
             }
         }
         nav.presentViewController_animated_completion(&sheet_vc, animated, None);
@@ -1555,7 +1619,10 @@ impl IosMounter {
                         // SAFETY: `secureTextEntry` is a KVC-compliant BOOL property of
                         // UITextField; `flag` is a valid NSNumber; main thread.
                         unsafe {
-                            field.setValue_forKey(Some(&flag), &NSString::from_str("secureTextEntry"));
+                            field.setValue_forKey(
+                                Some(&flag),
+                                &NSString::from_str("secureTextEntry"),
+                            );
                         }
                     }
                 }
@@ -1585,10 +1652,25 @@ impl IosMounter {
         if self.glass_content.contains_key(&id) {
             self.cards.remove(&id);
             if let Some(view) = self.views.get(&id) {
-                let bounds = view.bounds().size;
-                let radius = clamp_corner_radius(wanted, bounds.width as f32, bounds.height as f32);
-                view.layer().setCornerRadius(radius as CGFloat);
-                view.setClipsToBounds(wanted > 0.0);
+                if self.liquid_glass.contains(&id) {
+                    // Liquid Glass shapes itself from the corner configuration; a radius of at
+                    // least half the height is authored as a capsule (floating docks/pills).
+                    let bounds = view.bounds().size;
+                    let config = if wanted > 0.0 && wanted * 2.0 >= bounds.height as f32 {
+                        UICornerConfiguration::capsuleConfiguration()
+                    } else {
+                        UICornerConfiguration::configurationWithUniformRadius(
+                            &UICornerRadius::fixedRadius(wanted as CGFloat),
+                        )
+                    };
+                    view.setCornerConfiguration(&config);
+                } else {
+                    let bounds = view.bounds().size;
+                    let radius =
+                        clamp_corner_radius(wanted, bounds.width as f32, bounds.height as f32);
+                    set_continuous_corner(&view.layer(), radius);
+                    view.setClipsToBounds(wanted > 0.0);
+                }
             }
             return;
         }
@@ -1614,7 +1696,7 @@ impl IosMounter {
         // SAFETY: `bg_color` and `border_color` are alive for the duration of `CGColor()` borrow.
         unsafe {
             layer.setBackgroundColor(Some(&bg_color.CGColor()));
-            layer.setCornerRadius(radius as CGFloat);
+            set_continuous_corner(&layer, radius);
             // Hairlines: 0.5pt renders crisp on 2x/3x displays.
             layer.setBorderWidth(border_width.max(0.0) as CGFloat);
             if border_width > 0.0 {
@@ -1745,6 +1827,7 @@ impl IosMounter {
 
     /// GPU compositor fast path: applies a 2D affine transform (`CGAffineTransform`) + opacity to a
     /// view's layer with no layout pass. Composition order: scale, then rotate, then translate.
+    #[allow(clippy::too_many_arguments)] // mirrors the `SetTransform` op fields 1:1
     fn set_transform(
         &self,
         id: NodeId,
