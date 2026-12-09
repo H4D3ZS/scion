@@ -94,8 +94,31 @@ surface that user apps (e.g. `scion-commerce`) build against as path/pinned depe
   metadata, the `PluginCatalog`, and `SCION*` lint definitions; `SCION013` docs-sync drift guard under
   `scion check --strict` (cargo-check infra codes moved to `SCION014`/`SCION015`; `--strict` spans
   `SCION001–SCION015`).
-<!-- FREEZE-FILL: release-pipeline (--stage dev|post-dev|production, content-addressed native shell
-     cache, cache-hit .wasm re-sign, scion ota publish, scion open ios, scion ship --status) -->
+### Staged release pipeline on a content-addressed native shell cache (`scion-cli`)
+- `scion ship --stage dev|post-dev|production --platform ios|android`: each signed app shell is cached
+  under `~/.scion/cache/ship/<stage>/<platform>/<native_fingerprint>/`. A cache **hit** swaps in the
+  new `app.wasm` (and version), re-signs, and finishes in seconds with no Xcode or Gradle; a **miss**
+  materializes an ephemeral Xcode project / Gradle wrapper inside the cache (never in the repo),
+  builds, audits the result with `scion doctor`, and stores the shell. `--force-rebuild` bypasses it.
+- `native_fingerprint` (SHA-256) covers `scion.toml` metadata/links/permissions, active Tier B/C plugin
+  manifests + digests, native dependency versions from `Cargo.lock`, `PrivacyInfo.xcprivacy`, the
+  signing identity — and the app's own Rust code unless `[ship] guest` declares it ships as `app.wasm`,
+  so editing native code can never hit the cache and ship a stale binary.
+- `scion ship --status [--json]` lists cached shells; `scion cache prune` evicts old ones, keeping the
+  newest per stage/platform.
+- `scion ota publish --stage post-dev|production --version <v> [--push]` signs an `opt-level = "z"`
+  `.wasm` patch onto the stage's OTA channel with no Xcode/Gradle involvement.
+- `scion open ios [--package <name>] [--no-open]` generates `.scion/ios/App.xcodeproj` — a thin host
+  around `libscion_app.a` (built by `cargo rustc --crate-type staticlib` in a Run Script phase) — and
+  opens it in Xcode. `.scion/*` is gitignored (except `.scion/plugins/`, which `Cargo.toml` depends
+  on) and `scion check` skips `.scion/ios`.
+- Re-signing preserves entitlements (the pure-Rust signer now embeds them too). Without Xcode + a team
+  ID, or without Gradle, a miss falls back to Scion's own packager.
+
+**Known limits in 0.3.0:** `xcodebuild archive` / `-exportArchive` with real App Store distribution
+signing has not been exercised end-to-end — the generated project builds unsigned under Xcode 27.2,
+while the Gradle `.aab`/`.apk` and ad-hoc `.ipa` paths ran for real. The runtime does not yet download
+from an OTA channel; a stage carries only its channel name and URL.
 ### Security audit — adversarial pentest (failing-then-passing regression per finding)
 Reference app `scion-commerce` (commerce logic, indirect prompt injection, secret redaction) —
 4 confirmed findings fixed, 9 probes clean:
