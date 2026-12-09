@@ -9,16 +9,21 @@ use std::{
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn guest(package: &str) -> Result<Vec<u8>> {
-    guest_in(package, &wasm_runner())
+    guest_at(Path::new("."), package)
+}
+
+/// Compiles the wasm guest `package` of the project at `root`.
+pub(crate) fn guest_at(root: &Path, package: &str) -> Result<Vec<u8>> {
+    guest_in(root, package, &ScionCargoRunner::detect(BuildKind::Wasm, root))
 }
 
 fn wasm_runner() -> ScionCargoRunner {
     ScionCargoRunner::detect(BuildKind::Wasm, Path::new("."))
 }
 
-fn guest_in(package: &str, runner: &ScionCargoRunner) -> Result<Vec<u8>> {
+fn guest_in(root: &Path, package: &str, runner: &ScionCargoRunner) -> Result<Vec<u8>> {
     let mut cmd = runner.command();
-    cmd.args([
+    cmd.current_dir(root).args([
         "build",
         "--release",
         "--lib",
@@ -63,7 +68,7 @@ pub fn build(package: &str, dir: &Path, dev_bridge: bool) -> Result<()> {
 }
 
 fn build_in(package: &str, dir: &Path, runner: &ScionCargoRunner, dev_bridge: bool) -> Result<()> {
-    let wasm = guest_in(package, runner)?;
+    let wasm = guest_in(Path::new("."), package, runner)?;
     fs::create_dir_all(dir)?;
     fs::write(dir.join("app.wasm"), wasm)?;
     fs::write(

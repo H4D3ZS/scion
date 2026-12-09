@@ -256,6 +256,11 @@ fn scan_directory(
             .display()
             .to_string();
 
+        // The host project `scion open ios` generates is not part of the app.
+        if name == "ios" && dir.file_name().is_some_and(|parent| parent == ".scion") {
+            continue;
+        }
+
         if path.is_dir() {
             if name.ends_with(".xcodeproj") || name.ends_with(".xcworkspace") {
                 diagnostics.push(CheckDiagnostic {
