@@ -3,8 +3,8 @@
 //! | Preset | Character | Reference |
 //! |---|---|---|
 //! | [`Theme::editorial`] | high-contrast monochrome ink `#0F172A`, `0.5pt` hairlines, sharp CTAs | SNKRS / GOAT / luxury travel |
-//! | [`Theme::social`] | high-legibility feed surfaces, pill geometry, subtle dividers | Facebook / Instagram / Threads |
-//! | [`Theme::fintech`] | calm slate surfaces, semantic green/amber/crimson, dense numerics | banking / trading / SaaS |
+//! | [`Theme::social`] | airy feed surfaces, pill geometry, vivid story gradient rings | Instagram / Threads / Facebook |
+//! | [`Theme::fintech`] | calm slate, emerald/amber/crimson status, elevated trust cards | Stripe / Revolut / Mercury |
 //! | [`Theme::warm`] | soft stone/cream `#FAF8F5`, organic radii, warm charcoal ink | marketplaces / hospitality |
 //! | [`Theme::midnight`] | true OLED `#000000` canvas, layered `#141416` / `#1E1E22` glass surfaces | media / pro tools |
 //!
@@ -62,6 +62,13 @@ impl Preset {
     #[must_use]
     pub fn dark(self) -> Theme {
         self.theme(true)
+    }
+
+    /// One-line skin: the variant matching the live viewport's appearance
+    /// (`let theme = Preset::Social.resolve(cx);`).
+    #[must_use]
+    pub fn resolve(self, cx: &scion_core::UiContext<'_>) -> Theme {
+        self.theme(cx.viewport().dark_mode)
     }
 
     /// The variant for `dark_mode` (pass `cx.viewport().dark_mode`).
@@ -139,6 +146,7 @@ fn editorial_light() -> Theme {
         ink_secondary: 0x4755_69FF,
         accent: 0x0F17_2AFF,
         accent_ink: 0xFFFF_FFFF,
+        accent_alt: 0x6366_F1FF,
         chip_bg: 0xF1F5_F9FF,
         chip_ink: 0x3341_55FF,
         star: 0xB453_09FF,
@@ -169,6 +177,7 @@ fn editorial_dark() -> Theme {
         ink_secondary: 0x9AA6_B8FF,
         accent: 0xF8FA_FCFF,
         accent_ink: 0x0F17_2AFF,
+        accent_alt: 0xA5B4_FCFF,
         chip_bg: 0x1E29_3BFF,
         chip_ink: 0xCBD5_E1FF,
         star: 0xFBBF_24FF,
@@ -206,6 +215,7 @@ fn social_light() -> Theme {
         ink_secondary: 0x5F61_65FF,
         accent: 0x0064_E0FF,
         accent_ink: 0xFFFF_FFFF,
+        accent_alt: 0xE11D_74FF,
         chip_bg: 0xE4E6_EBFF,
         chip_ink: 0x0505_05FF,
         star: 0xB453_09FF,
@@ -232,6 +242,7 @@ fn social_dark() -> Theme {
         ink_secondary: 0xB0B3_B8FF,
         accent: 0x4599_FFFF,
         accent_ink: 0x0505_05FF,
+        accent_alt: 0xF472_B6FF,
         chip_bg: 0x3A3B_3CFF,
         chip_ink: 0xE4E6_EBFF,
         star: 0xFBBF_24FF,
@@ -258,6 +269,7 @@ fn fintech_light() -> Theme {
         ink_secondary: 0x5162_75FF,
         accent: 0x0F76_6EFF,
         accent_ink: 0xFFFF_FFFF,
+        accent_alt: 0x2563_EBFF,
         chip_bg: 0xEEF2_F6FF,
         chip_ink: 0x3341_55FF,
         star: 0xB453_09FF,
@@ -288,6 +300,7 @@ fn fintech_dark() -> Theme {
         ink_secondary: 0x9AA8_BCFF,
         accent: 0x2DD4_BFFF,
         accent_ink: 0x0B12_20FF,
+        accent_alt: 0x60A5_FAFF,
         chip_bg: 0x1A25_40FF,
         chip_ink: 0xCBD5_E1FF,
         star: 0xFBBF_24FF,
@@ -318,6 +331,7 @@ fn warm_light() -> Theme {
         ink_secondary: 0x655D_55FF,
         accent: 0xC241_0CFF,
         accent_ink: 0xFFFF_FFFF,
+        accent_alt: 0xBE12_3CFF,
         chip_bg: 0xF3EE_E7FF,
         chip_ink: 0x4440_3CFF,
         star: 0xB453_09FF,
@@ -344,6 +358,7 @@ fn warm_dark() -> Theme {
         ink_secondary: 0xB0A8_A0FF,
         accent: 0xFB92_3CFF,
         accent_ink: 0x1C19_17FF,
+        accent_alt: 0xFDA4_AFFF,
         chip_bg: 0x312C_29FF,
         chip_ink: 0xD6CF_C7FF,
         star: 0xFCD3_4DFF,
@@ -370,6 +385,7 @@ fn midnight_light() -> Theme {
         ink_secondary: 0x6366_6BFF,
         accent: 0x0066_CCFF,
         accent_ink: 0xFFFF_FFFF,
+        accent_alt: 0x8B5C_F6FF,
         chip_bg: 0xE8E8_EDFF,
         chip_ink: 0x1D1D_1FFF,
         star: 0xB453_09FF,
@@ -396,6 +412,7 @@ fn midnight_dark() -> Theme {
         ink_secondary: 0xA1A1_AAFF,
         accent: 0x64D2_FFFF,
         accent_ink: 0x0000_00FF,
+        accent_alt: 0xBF5A_F2FF,
         chip_bg: 0x1E1E_22FF,
         chip_ink: 0xD1D1_D6FF,
         star: 0xFFD6_0AFF,
@@ -444,6 +461,8 @@ mod tests {
                     check(&format!("star/{bg_name} (UI)"), t.star, bg, 3.0);
                 }
                 check("accent_ink/accent", t.accent_ink, t.accent, 4.5);
+                // Gradient ring stops read as UI graphics against the canvas.
+                check("accent_alt/surface (UI)", t.accent_alt, t.surface, 3.0);
                 check("chip_ink/chip_bg", t.chip_ink, t.chip_bg, 4.5);
                 check("ink_secondary/stage", t.ink_secondary, t.stage, 3.0);
             }

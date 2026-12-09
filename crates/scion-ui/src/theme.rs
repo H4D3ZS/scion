@@ -27,6 +27,8 @@ pub struct Theme {
     pub accent_ink: u32,
     /// Soft accent tint (selected rings, badges, washes).
     pub accent_soft: u32,
+    /// Secondary brand hue paired with `accent` in gradients (story rings, hero washes).
+    pub accent_alt: u32,
     /// Inactive chip fill.
     pub chip_bg: u32,
     /// Inactive chip text.
@@ -100,6 +102,7 @@ impl Theme {
             accent: 0x1118_27FF,
             accent_ink: 0xFFFF_FFFF,
             accent_soft: 0x1118_2733,
+            accent_alt: 0x4755_69FF,
             chip_bg: 0xF3F4_F6FF,
             chip_ink: 0x4B55_63FF,
             star: 0xD977_06FF,
@@ -143,6 +146,7 @@ impl Theme {
             accent: 0xF3F4_F6FF,
             accent_ink: 0x1118_27FF,
             accent_soft: 0xF3F4_F633,
+            accent_alt: 0x9CA3_AFFF,
             chip_bg: 0x262B_35FF,
             chip_ink: 0xB5B8_BFFF,
             star: 0xFBBF_24FF,
