@@ -441,6 +441,21 @@ fn is_newer(a: &str, b: &str) -> bool {
     }
 }
 
+/// Compares two SemVer version strings in precedence order (`major.minor.patch[-pre][+build]`).
+///
+/// Build metadata is ignored and a release outranks every pre-release of the same core. A
+/// malformed version sorts below any well-formed one (and two malformed versions compare equal),
+/// so an `is_le()` publish/install guard refuses it rather than letting it through.
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (Version::parse(a), Version::parse(b)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 /// Reads the plugins set to exactly `true` in the `[ota.allowed_plugins]` table of a `scion.toml`.
 fn parse_allowed_plugins(scion_toml: &str) -> BTreeSet<String> {
     let mut in_table = false;

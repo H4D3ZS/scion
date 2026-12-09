@@ -3,7 +3,7 @@
 //!
 //! The eviction granularity is one Cargo *unit* (one crate compiled one way): its fingerprint and
 //! its artifacts are removed together, so Cargo rebuilds it cleanly if it is ever needed again.
-//! Only unit artifacts and incremental data are evicted; finished binaries, plugins, the pinned
+//! Only unit artifacts, incremental data and old `scion ship` shells are evicted; finished binaries, plugins, the pinned
 //! SDK and the debug keystore are left alone.
 
 #![forbid(unsafe_code)]
@@ -20,6 +20,7 @@ use serde::Serialize;
 
 use crate::build_cache::{BuildKind, FastLinker, ScionCargoRunner};
 use crate::paths::scion_home;
+use crate::shell_cache;
 use crate::ship::format_bytes;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -103,6 +104,8 @@ pub struct PruneReport {
     pub evicted_units: usize,
     /// Units kept.
     pub retained_units: usize,
+    /// Native shells of `scion ship --stage` evicted (or that would be evicted in dry-run mode).
+    pub evicted_shells: usize,
     /// Build directories skipped because Cargo is using them.
     pub skipped_busy: Vec<String>,
     /// Paths that could not be deleted.
@@ -121,6 +124,7 @@ pub fn cache_status(scion_home: &Path, project_root: &Path) -> CacheStatus {
         cache.join("target"),
         cache.join("wasm-target"),
         cache.join("plugins"),
+        cache.join("ship"),
         scion_home.join("sdk"),
     ];
     for root in cargo_roots(&cache) {
@@ -154,7 +158,26 @@ pub fn cache_status(scion_home: &Path, project_root: &Path) -> CacheStatus {
 
 /// Evicts Cargo artifacts under `cache` (normally `~/.scion/cache`) according to `opts`.
 pub fn prune_cache(cache: &Path, opts: &PruneOptions) -> PruneReport {
-    prune(cache, &cargo_roots(cache), opts)
+    let mut report = prune(cache, &cargo_roots(cache), opts);
+    prune_shells(cache, opts, &mut report);
+    report
+}
+
+/// Evicts the native shells of `scion ship --stage`, except the newest per stage and platform.
+fn prune_shells(cache: &Path, opts: &PruneOptions, report: &mut PruneReport) {
+    let rows = shell_cache::shells_in(&cache.join("ship"));
+    let max_age = opts.max_age_days.map(|days| Duration::from_secs(days.saturating_mul(86_400)));
+    let excess = opts.max_bytes.map_or(0, |max| report.after_bytes.saturating_sub(max));
+    for row in shell_cache::plan_prune(&rows, max_age, opts.all, excess) {
+        if !opts.dry_run
+            && let Err(err) = shell_cache::remove(&row)
+        {
+            report.errors.push(err);
+            continue;
+        }
+        report.evicted_shells += 1;
+        report.after_bytes = report.after_bytes.saturating_sub(row.bytes);
+    }
 }
 
 /// Evicts units unused for `max_age_days` from one Cargo target directory (`scion gc`).
@@ -697,11 +720,12 @@ fn run_prune(args: &[String]) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!(
-            "scion cache prune: {}{} -> {} ({} units evicted, {} kept)",
+            "scion cache prune: {}{} -> {} ({} units and {} native shells evicted, {} units kept)",
             if report.dry_run { "[dry run] " } else { "" },
             human(report.before_bytes),
             human(report.after_bytes),
             report.evicted_units,
+            report.evicted_shells,
             report.retained_units
         );
         for dir in &report.skipped_busy {
@@ -728,7 +752,7 @@ pub fn run_clean(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn human(bytes: u64) -> String {
+pub(crate) fn human(bytes: u64) -> String {
     if bytes as f64 >= GIB {
         format!("{:.2} GB", bytes as f64 / GIB)
     } else {
@@ -737,22 +761,22 @@ fn human(bytes: u64) -> String {
 }
 
 /// Directory entries of `dir`, or nothing if it cannot be read.
-fn children(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn children(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir)
         .map(|entries| entries.flatten().map(|e| e.path()).collect())
         .unwrap_or_default()
 }
 
-fn file_name(path: &Path) -> &str {
+pub(crate) fn file_name(path: &Path) -> &str {
     path.file_name().and_then(OsStr::to_str).unwrap_or("")
 }
 
 /// Whether `path` is a directory and not a symlink to one.
-fn is_real_dir(path: &Path) -> bool {
+pub(crate) fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-fn remove_path(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_path(path: &Path) -> std::io::Result<()> {
     if is_real_dir(path) {
         fs::remove_dir_all(path)
     } else {
@@ -775,7 +799,7 @@ fn walk(path: &Path, visit: &mut dyn FnMut(&fs::Metadata)) {
 }
 
 /// Bytes used under `path`, counting hard-linked files (Cargo's uplifted artifacts) once.
-fn disk_usage(path: &Path) -> u64 {
+pub(crate) fn disk_usage(path: &Path) -> u64 {
     let mut seen = HashSet::new();
     let mut total = 0u64;
     if let Ok(path) = fs::canonicalize(path) {
@@ -1023,6 +1047,7 @@ mod tests {
         t.file("home/cache/target/v0/debug/x", 100, Duration::ZERO);
         t.file("home/cache/wasm-target/x", 20, Duration::ZERO);
         t.file("home/cache/plugins/x", 3, Duration::ZERO);
+        t.file("home/cache/ship/post-dev/ios/abc/x", 4, Duration::ZERO);
         t.file("home/sdk/0.1.0/x", 7, Duration::ZERO);
         t.file("project/app/target/.rustc_info.json", 50, Duration::ZERO);
         t.file("project/other/target/not-cargo", 50, Duration::ZERO);
@@ -1032,9 +1057,9 @@ mod tests {
         let dirs: Vec<_> = status.dirs.iter().map(|d| (d.name.as_str(), d.bytes)).collect();
         assert_eq!(
             dirs,
-            [("target", 100), ("wasm-target", 20), ("plugins", 3), ("sdk", 7)]
+            [("target", 100), ("wasm-target", 20), ("plugins", 3), ("ship", 4), ("sdk", 7)]
         );
-        assert_eq!(status.total_bytes, 123);
+        assert_eq!(status.total_bytes, 127);
         assert_eq!(status.local_targets.len(), 1, "{:?}", status.local_targets);
         assert_eq!(status.local_targets[0].bytes, 50);
         assert!(status.local_targets[0].stale);

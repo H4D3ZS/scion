@@ -20,6 +20,7 @@ use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile
 use scion_cli::skills::{
     BUNDLED_SKILLS, SkillTarget, find_skill, install_selected, install_skills, write_agents_md,
 };
+use scion_cli::release::{BuildStage, run_release};
 use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
 use scion_cli::verify::{run_verify_hello_lippie, run_verify_hello_lippie_on_screen};
 
@@ -63,6 +64,13 @@ fn main() -> ExitCode {
         "verify" => cmd_verify(&args[1..]),
         "identity" => cmd_identity(&args[1..]),
         "ship" => cmd_ship(&args[1..]),
+        "open" => match scion_cli::xcode::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "sdk" => cmd_sdk(&args[1..]),
         "skills" => cmd_skills(&args[1..]),
         "gc" => cmd_gc(&args[1..]),
@@ -86,6 +94,9 @@ COMMANDS:
     go [PACKAGE] [--host <ip>] [--port <n>]
                                         Live device preview: QR + USB forwarding, no .ipa/.apk
     ota keygen|build|verify              Sign and validate interpreted updates
+    ota publish --stage <post-dev|production> --version <v> [--package <name>|--wasm <file>] [--push]
+                                        Sign a .wasm patch onto the stage's OTA channel, without
+                                        Xcode or Gradle
     ai init|test                        Set up native AI, or run AI tests (--with-local-ai adds GGUF)
     new <name> [--dir <path>] [--with-skills]
                                         Scaffold a minimal Safe Rust app + .mcp.json
@@ -111,6 +122,13 @@ COMMANDS:
                                         Cross-platform frame-identity & 44x44 touch-target audit
     ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload] [--with-local-ai]
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
+    ship --stage <dev|post-dev|production> --platform <ios|android> [--go] [--guest <pkg>|--wasm <file>] [--force-rebuild]
+                                        Staged release: local build, TestFlight/Play Internal, or
+                                        store. Reuses the cached native shell when nothing native
+                                        changed
+    ship --status [--json]              List the cached native shells
+    open ios [--package <name>] [--no-open]
+                                        Generate .scion/ios/App.xcodeproj and open it in Xcode
     sdk <status|verify|pin> [--dir <path>] [--json]
                                         Inspect, pin, and verify scion.lock runner SHA-256 checksums
     plugin search [query] [--category <cat>] [--tier a|b|c] [--json]
@@ -598,7 +616,55 @@ fn cmd_identity(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_ship_status(args: &[String]) -> ExitCode {
+    let rows = scion_cli::shell_cache::ship_status(&scion_cli::paths::scion_home());
+    if has_flag(args, "--json") {
+        println!("{}", serde_json::to_string_pretty(&rows).unwrap_or_default());
+        return ExitCode::SUCCESS;
+    }
+    if rows.is_empty() {
+        println!("No native shells cached. `scion ship --stage post-dev` caches one.");
+    }
+    for row in rows {
+        println!(
+            "{:<10} {:<7} {:<12} {:>10} {:>5}h  {} {}",
+            row.stage,
+            row.platform,
+            row.fingerprint.get(..12).unwrap_or(&row.fingerprint),
+            scion_cli::ship::format_bytes(row.bytes),
+            row.age_secs / 3600,
+            row.package.as_deref().unwrap_or("(unfinished)"),
+            row.version.unwrap_or_default(),
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 fn cmd_ship(args: &[String]) -> ExitCode {
+    if has_flag(args, "--status") {
+        return cmd_ship_status(args);
+    }
+    let stage = match flag_value(args, "--stage").map(|raw| BuildStage::parse(&raw)).transpose() {
+        Ok(stage) if stage.is_some() || !has_flag(args, "--stage") => stage,
+        Ok(_) => {
+            eprintln!("error: --stage expects dev, post-dev or production");
+            return ExitCode::FAILURE;
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if stage == Some(BuildStage::Dev) && has_flag(args, "--go") {
+        let package = flag_value(args, "--guest").into_iter().collect::<Vec<_>>();
+        return match scion_cli::go::run(&package) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let platform_raw = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
     let platform = match ShipPlatform::parse(&platform_raw) {
         Ok(p) => p,
@@ -663,9 +729,25 @@ fn cmd_ship(args: &[String]) -> ExitCode {
     opts.keystore_pass = flag_value(args, "--ks-pass");
     opts.key_pass = flag_value(args, "--key-pass");
 
-    match run_ship(&opts) {
-        Ok(report) => {
-            if report.ok && !opts.dry_run
+    opts.stage = stage;
+    opts.force_rebuild = has_flag(args, "--force-rebuild");
+    opts.signing_identity = flag_value(args, "--identity");
+    opts.team_id = flag_value(args, "--team-id");
+    opts.guest = flag_value(args, "--guest");
+    opts.wasm = flag_value(args, "--wasm").map(PathBuf::from);
+    if stage.is_some() && !has_flag(args, "--format") {
+        opts.android_format = AndroidFormat::Aab;
+    }
+
+    let shipped = match stage {
+        Some(_) => run_release(&opts).map(|report| (report.ok, serde_json::to_string_pretty(&report))),
+        None => run_ship(&opts).map(|report| (report.ok, serde_json::to_string_pretty(&report))),
+    };
+    // A dev build does not reach users, so patches need not match it.
+    let releases = !opts.dry_run && stage != Some(BuildStage::Dev);
+    match shipped {
+        Ok((ok, report)) => {
+            if ok && releases
                 && let Err(err) = std::fs::write(
                     opts.project_root.join("scion-abi.lock"),
                     scion_wasm_abi::native_abi_fingerprint(),
@@ -673,14 +755,11 @@ fn cmd_ship(args: &[String]) -> ExitCode {
                     eprintln!("{err}");
                     return ExitCode::FAILURE;
                 }
-            if report.ok && !opts.dry_run {
+            if ok && releases {
                 scion_cli::cache::spawn_background_eviction(Some(&opts.package));
             }
 
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report).unwrap_or_default()
-            );
+            println!("{}", report.unwrap_or_default());
             ExitCode::SUCCESS
         }
         Err(err) => {

@@ -23,7 +23,7 @@ pub use crypto::{
     generate_keypair, public_key_from_secret, random_hex_32, sha256_hex, sign_detached, sign_patch,
     verify_detached, verify_patch_manifest,
 };
-pub use manager::{OtaBootOutcome, OtaManager};
+pub use manager::{OtaBootOutcome, OtaManager, compare_versions};
 pub use parity::{DualTargetReport, ParityStep, ViewTree, run_dual_target_parity};
 pub use runtime::OtaSession;
 
