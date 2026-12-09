@@ -32,7 +32,10 @@ pub mod prelude {
     };
     pub use scion_router::{Route, Router, RouterBloc, RouterEvent, RouterState, SheetPresentation};
     #[cfg(feature = "ota")]
-    pub use scion_ota::{OtaBootOutcome, OtaError, OtaManager, OtaSession, PatchManifest, configure_patch};
+    pub use scion_ota::{
+        OtaBootOutcome, OtaError, OtaManager, OtaSession, PatchManifest, configure_manager,
+        configure_patch,
+    };
 }
 
 /// Registers the Android `cdylib` entry point (`JNI_OnLoad`) for a Project Scion app

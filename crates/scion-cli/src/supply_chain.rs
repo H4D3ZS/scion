@@ -166,25 +166,43 @@ pub fn safe_extract_path(target_dir: &Path, entry_name: &str) -> Result<PathBuf,
 }
 
 /// Returns `true` if a symlink whose stored `link_target` is extracted at `link_path` (inside
-/// `target_dir`) would point outside `target_dir`. Such entries must be rejected.
+/// `target_dir`) could point outside `target_dir`. Such entries must be rejected.
+///
+/// Links already extracted are followed on the way to `link_path`. One extracted later could change
+/// where a `..` after a named component leads, so that is rejected too.
 pub fn symlink_escapes_target(target_dir: &Path, link_path: &Path, link_target: &str) -> bool {
     // Absolute symlink target always escapes a sandboxed extraction root.
     if link_target.starts_with('/') || link_target.starts_with('\\') {
         return true;
     }
-    let mut resolved = link_path.parent().unwrap_or(target_dir).to_path_buf();
+    let root = resolve_existing(target_dir);
+    let mut resolved = resolve_existing(link_path.parent().unwrap_or(target_dir));
+    let mut descended = false;
     for raw in link_target.split(['/', '\\']) {
         match raw {
             "" | "." => continue,
             ".." => {
-                if !resolved.pop() {
+                if descended || !resolved.pop() || !resolved.starts_with(&root) {
                     return true;
                 }
             }
-            segment => resolved.push(segment),
+            segment => {
+                resolved.push(segment);
+                descended = true;
+            }
         }
     }
-    !resolved.starts_with(target_dir)
+    !resolved.starts_with(&root)
+}
+
+/// Follows the symlinks in as much of `path` as exists.
+fn resolve_existing(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|existing| {
+            let rest = path.strip_prefix(existing).ok()?;
+            Some(existing.canonicalize().ok()?.join(rest))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 fn is_windows_drive_or_unc(name: &str) -> bool {

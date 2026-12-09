@@ -37,6 +37,15 @@ pub enum AbiError {
     TrailingBytes(usize),
     /// A web view's URL or host allowlist failed validation.
     InvalidWebView,
+    /// A mutation op carried a NaN or infinite number, which native views abort on.
+    NonFinite,
+    /// A batch declared more mutation ops than the decoder was told to accept.
+    TooManyOps {
+        /// Number of ops the batch declared.
+        count: usize,
+        /// Most the decoder accepts.
+        max: usize,
+    },
 }
 
 impl fmt::Display for AbiError {
@@ -52,6 +61,10 @@ impl fmt::Display for AbiError {
                 write!(f, "unexpected {n} trailing bytes in Scion Wasm ABI buffer")
             }
             Self::InvalidWebView => write!(f, "invalid web view in Scion Wasm ABI payload"),
+            Self::NonFinite => write!(f, "non-finite number in Scion Wasm ABI payload"),
+            Self::TooManyOps { count, max } => {
+                write!(f, "{count} mutation ops exceed the per-frame cap {max}")
+            }
         }
     }
 }
@@ -290,6 +303,11 @@ impl<'a> Reader<'a> {
         Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
+    fn finite(&mut self) -> Result<f32, AbiError> {
+        let v = self.f32()?;
+        if v.is_finite() { Ok(v) } else { Err(AbiError::NonFinite) }
+    }
+
     fn node_id(&mut self) -> Result<NodeId, AbiError> {
         Ok(node_id_from_u64(self.u64()?))
     }
@@ -330,8 +348,8 @@ impl<'a> Reader<'a> {
             1 => Ok(Some(TransitionSpec::ease(self.u32()?))),
             2 => {
                 let duration_ms = self.u32()?;
-                let damping = self.f32()?;
-                let response = self.f32()?;
+                let damping = self.finite()?;
+                let response = self.finite()?;
                 Ok(Some(TransitionSpec::spring(duration_ms, damping, response)))
             }
             tag => Err(AbiError::InvalidTag {
@@ -1155,8 +1173,17 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
 
 /// Decodes a `Vec<MutationOp>` batch encoded by [`encode_mutation_ops`].
 pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
+    decode_mutation_ops_capped(bytes, usize::MAX)
+}
+
+/// Decodes a batch as [`decode_mutation_ops`] does, refusing one of more than `max` ops before
+/// decoding any. A decoded op is many times larger than its wire form.
+pub fn decode_mutation_ops_capped(bytes: &[u8], max: usize) -> Result<Vec<MutationOp>, AbiError> {
     let mut r = Reader::new(bytes, MAGIC_OPS)?;
     let count = r.u32()? as usize;
+    if count > max {
+        return Err(AbiError::TooManyOps { count, max });
+    }
     let mut ops = Vec::with_capacity(count.min(4096));
 
     for _ in 0..count {
@@ -1177,16 +1204,16 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             },
             5 => MutationOp::SetFrame {
                 id: r.node_id()?,
-                x: r.f32()?,
-                y: r.f32()?,
-                width: r.f32()?,
-                height: r.f32()?,
+                x: r.finite()?,
+                y: r.finite()?,
+                width: r.finite()?,
+                height: r.finite()?,
                 transition: r.transition()?,
             },
             6 => MutationOp::SetContentSize {
                 id: r.node_id()?,
-                width: r.f32()?,
-                height: r.f32()?,
+                width: r.finite()?,
+                height: r.finite()?,
             },
             7 => MutationOp::SetText {
                 id: r.node_id()?,
@@ -1194,7 +1221,7 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             },
             8 => MutationOp::SetTextStyle {
                 id: r.node_id()?,
-                font_size: r.f32()?,
+                font_size: r.finite()?,
                 weight: r.u16()?,
                 color_rgba: r.u32()?,
                 font_family: r.opt_str()?,
@@ -1202,14 +1229,14 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             9 => MutationOp::SetBackground {
                 id: r.node_id()?,
                 color_rgba: r.u32()?,
-                corner_radius: r.f32()?,
-                border_width: r.f32()?,
+                corner_radius: r.finite()?,
+                border_width: r.finite()?,
                 border_rgba: r.u32()?,
             },
             10 => MutationOp::SetVisibility {
                 id: r.node_id()?,
                 hidden: r.bool()?,
-                opacity: r.f32()?,
+                opacity: r.finite()?,
                 transition: r.transition()?,
             },
             11 => MutationOp::BindEvent {
@@ -1275,7 +1302,7 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
                 let detent_count = r.u32()? as usize;
                 let mut detents = Vec::with_capacity(detent_count.min(32));
                 for _ in 0..detent_count {
-                    detents.push(r.f32()?);
+                    detents.push(r.finite()?);
                 }
                 let animated = r.bool()?;
                 MutationOp::PresentSheet {
@@ -1318,17 +1345,17 @@ pub fn decode_mutation_ops(bytes: &[u8]) -> Result<Vec<MutationOp>, AbiError> {
             26 => MutationOp::DismissOverlay { id: r.node_id()? },
             27 => MutationOp::SetTransform {
                 id: r.node_id()?,
-                translate_x: r.f32()?,
-                translate_y: r.f32()?,
-                scale_x: r.f32()?,
-                scale_y: r.f32()?,
-                rotation_rad: r.f32()?,
-                opacity: r.f32()?,
+                translate_x: r.finite()?,
+                translate_y: r.finite()?,
+                scale_x: r.finite()?,
+                scale_y: r.finite()?,
+                rotation_rad: r.finite()?,
+                opacity: r.finite()?,
             },
             28 => {
                 let id = r.node_id()?;
                 let value = match r.u8()? {
-                    0 => ProgressValue::Determinate(r.f32()?),
+                    0 => ProgressValue::Determinate(r.finite()?),
                     1 => ProgressValue::Indeterminate,
                     tag => {
                         return Err(AbiError::InvalidTag {

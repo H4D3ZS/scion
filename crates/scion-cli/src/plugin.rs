@@ -15,6 +15,7 @@ use scion_plugin::{Category, PluginCatalog, PluginEntry, PluginTier};
 use serde::Serialize;
 
 use crate::paths::cached_plugins_dir;
+use crate::supply_chain::safe_extract_path;
 
 /// Parsed iOS section from a `scion-plugin.toml` manifest.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -200,10 +201,14 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), S
 }
 
 /// Returns the deterministic local cache path under `~/.scion/cache/plugins/` for a plugin archive.
-pub fn cached_plugin_artifact_path(plugin_name: &str, version: &str, filename: &str) -> PathBuf {
-    cached_plugins_dir()
-        .join(format!("{plugin_name}-{version}"))
-        .join(filename)
+/// Fails if a name a manifest chose would put it anywhere else.
+pub fn cached_plugin_artifact_path(
+    plugin_name: &str,
+    version: &str,
+    filename: &str,
+) -> Result<PathBuf, String> {
+    let dir = safe_extract_path(&cached_plugins_dir(), &format!("{plugin_name}-{version}"))?;
+    safe_extract_path(&dir, filename)
 }
 
 /// Verifies a cached plugin archive against its pinned lowercase SHA-256 hex digest.
