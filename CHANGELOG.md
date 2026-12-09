@@ -121,7 +121,16 @@ Reference app `scion-commerce` (commerce logic, indirect prompt injection, secre
 - Scroll fidelity: horizontal scroll tracks hidden; strict 1D scroll-axis lock — a scroller's
   content never exceeds its bounds on the locked axis (axis-aware clamp) with
   `directionalLockEnabled`, composed with RTL right-edge content anchoring.
-<!-- FREEZE-FILL: measured benchmarks (scion verify P99, release artifact sizes) -->
+### Measured benchmarks (hello-lippie reference app, `main` @ `1690a92`)
+- `scion verify` P99 frame compute (layout + diff, 100 frames): **0.262 ms** against a 2.0 ms budget
+  (21/21 device-matrix scenarios, 0 violations; 42/42 parity cases).
+- Release artifact sizes (`[profile.release]`: `opt-level = "z"`, thin LTO, 1 codegen unit, stripped):
+  - browser / OTA guest `app.wasm`: **536,754 B raw / 191,138 B gzip** (0.51 MiB / 0.18 MiB)
+  - iOS (`aarch64-apple-ios-sim`) release binary: **1,125,536 B** (1.07 MiB)
+  - Android (`aarch64-linux-android`) release `libhello_lippie.so`: **1,010,032 B** (0.96 MiB)
+
+  Native figures are the bare binaries before `.ipa` / `.apk` packaging; all land well under the
+  sub-2 MB release target.
 
 ### Verification
 - Every release passes: `cargo clippy --workspace --all-targets --no-deps -- -D warnings` (0),

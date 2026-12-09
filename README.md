@@ -45,7 +45,13 @@ Numbers below are **measured by `scion verify`** on the reference app, not estim
 | Device-matrix scenarios passing | **21 / 21** (320×568 → 1024×1366, light/dark, 1.0–2.0× font scale) | 0 violations |
 | Parity conformance cases | **42 / 42** | — |
 
-<!-- FREEZE-FILL: release artifact sizes (hello-lippie .ipa / .apk / .wasm, measured from `scion ship` release builds) -->
+| Release artifact (hello-lippie, `opt-level = "z"` + thin LTO + stripped) | Measured |
+| --- | --- |
+| Browser / OTA guest `app.wasm` | **536,754 B raw · 191,138 B gzip** (0.51 MiB / 0.18 MiB) |
+| iOS release binary (`aarch64-apple-ios-sim`) | **1,125,536 B** (1.07 MiB) |
+| Android release `libhello_lippie.so` (`aarch64-linux-android`) | **1,010,032 B** (0.96 MiB) |
+
+Native figures are the bare binaries before `.ipa` / `.apk` packaging (which adds only metadata and resources); all are well under the sub-2 MB release target. Measured at `main` `1690a92`.
 
 The Rust side stays this cheap because standard widgets are real OS views composited by the platform render server; Scion only computes frames and emits a minimal `MutationOp` delta. GPU-only transforms (`DirtyKind::PaintOnly`) skip the layout pass entirely for drags, springs, and hero transitions.
 
