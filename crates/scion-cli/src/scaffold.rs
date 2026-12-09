@@ -12,12 +12,87 @@ pub struct ScaffoldResult {
     pub files: Vec<String>,
 }
 
+/// The canonical public repository for Project Scion.
+pub const SCION_REPO_URL: &str = "https://github.com/H4D3ZS/scion";
+
+/// Where a scaffolded app gets the Project Scion crates from.
+///
+/// Scion is not published to crates.io, so a bare version requirement can never resolve, and its
+/// repository uses git's SHA-256 object format, which cargo (libgit2) cannot fetch as a git
+/// dependency even with `net.git-fetch-with-cli`. The only form that resolves today is a path
+/// dependency on a local framework checkout; `scion new` resolves one from `--scion-path`, then the
+/// `SCION_SRC` environment variable, then [`ScionSource::built_from`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScionSource {
+    /// A git repository pinned to a tag. Not usable against the SHA-256 repository with current
+    /// cargo; kept for when the crates are published or the history is SHA-1.
+    GitTag {
+        /// Repository URL.
+        repo: String,
+        /// Tag name.
+        tag: String,
+    },
+    /// A local framework checkout: the absolute path of its root directory, under which
+    /// `crates/scion-ui` is resolved.
+    LocalPath(PathBuf),
+}
+
+impl ScionSource {
+    /// The framework checkout this `scion` binary was built from — `CARGO_MANIFEST_DIR` of
+    /// `scion-cli` is `<checkout>/crates/scion-cli` — validated to still contain `crates/scion-ui`.
+    pub fn built_from() -> Result<Self, String> {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| "cannot locate the framework checkout this scion was built from".to_string())?;
+        Self::local_checkout(checkout)
+    }
+
+    /// A local framework checkout at `dir`, canonicalized and validated to contain
+    /// `crates/scion-ui/Cargo.toml` (what `--scion-path` and `SCION_SRC` resolve through).
+    pub fn local_checkout(dir: &Path) -> Result<Self, String> {
+        let abs = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !abs.join("crates").join("scion-ui").join("Cargo.toml").is_file() {
+            return Err(format!(
+                "{} is not a Project Scion checkout (no crates/scion-ui/Cargo.toml)",
+                abs.display()
+            ));
+        }
+        Ok(Self::LocalPath(abs))
+    }
+
+    /// The `[dependencies]` line declaring `scion-ui` from this source.
+    pub fn scion_ui_dependency(&self) -> String {
+        match self {
+            Self::GitTag { repo, tag } => {
+                format!(r#"scion-ui = {{ git = "{repo}", tag = "{tag}" }}"#)
+            }
+            Self::LocalPath(root) => format!(
+                r#"scion-ui = {{ path = "{}" }}"#,
+                root.join("crates").join("scion-ui").display()
+            ),
+        }
+    }
+}
+
 /// Scaffolds a minimal 3-file Safe Rust Project Scion application (`Cargo.toml`,
-/// `src/lib.rs`, `src/main.rs`) plus `.cargo/config.toml` and `.mcp.json` pre-wired to `scion mcp`.
+/// `src/lib.rs`, `src/main.rs`) plus `.cargo/config.toml` and `.mcp.json` pre-wired to `scion mcp`,
+/// depending on the framework checkout this `scion` was built from ([`ScionSource::built_from`]).
 ///
 /// Generates zero Xcode, Gradle, Swift, or Kotlin files.
 pub fn scaffold_project(parent_dir: &Path, name: &str) -> Result<ScaffoldResult, String> {
+    scaffold_project_with(parent_dir, name, &ScionSource::built_from()?)
+}
+
+/// Like [`scaffold_project`], taking the framework from an explicit [`ScionSource`]
+/// (`scion new --scion-path <dir>` uses [`ScionSource::LocalPath`]).
+pub fn scaffold_project_with(
+    parent_dir: &Path,
+    name: &str,
+    source: &ScionSource,
+) -> Result<ScaffoldResult, String> {
     validate_package_name(name)?;
+    let scion_ui_dep = source.scion_ui_dependency();
 
     let root = parent_dir.join(name);
     if root.exists() {
@@ -40,7 +115,7 @@ name = "{lib_ident}"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-scion-ui = "0.1"
+{scion_ui_dep}
 
 [profile.dev]
 debug = "line-tables-only"

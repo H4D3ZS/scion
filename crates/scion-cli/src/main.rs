@@ -15,7 +15,7 @@ use scion_cli::doctor::run_doctor_in;
 use scion_cli::mcp::McpServer;
 use scion_cli::project_docs::write_project_docs;
 use scion_cli::paths::shared_target_dir;
-use scion_cli::scaffold::scaffold_project;
+use scion_cli::scaffold::{ScionSource, scaffold_project_with};
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::skills::{
     BUNDLED_SKILLS, SkillTarget, find_skill, install_selected, install_skills, write_agents_md,
@@ -98,7 +98,7 @@ COMMANDS:
                                         Sign a .wasm patch onto the stage's OTA channel, without
                                         Xcode or Gradle
     ai init|test                        Set up native AI, or run AI tests (--with-local-ai adds GGUF)
-    new <name> [--dir <path>] [--with-skills]
+    new <name> [--dir <path>] [--scion-path <framework-dir>] [--with-skills]
                                         Scaffold a minimal Safe Rust app + .mcp.json
     doctor [--dir <path>] [--json]      Verify toolchains, and audit the app against store rules
                                         (16 KB pages, manifests, privacy; also gates `ship`)
@@ -160,14 +160,33 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn cmd_new(args: &[String]) -> ExitCode {
     let Some(name) = args.first().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: scion new <name> [--dir <parent>]");
+        eprintln!("usage: scion new <name> [--dir <parent>] [--scion-path <framework-dir>] [--with-skills]");
         return ExitCode::FAILURE;
     };
     let parent = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    // Scion is not on crates.io and cargo cannot fetch its SHA-256 git repository, so a new app
+    // needs a path dependency on a local checkout: --scion-path, then $SCION_SRC, then the checkout
+    // this binary was built from. Never emit a dependency that cannot resolve.
+    let source = match flag_value(args, "--scion-path") {
+        Some(raw) => ScionSource::local_checkout(std::path::Path::new(&raw)),
+        None => match std::env::var("SCION_SRC") {
+            Ok(env_src) => ScionSource::local_checkout(std::path::Path::new(&env_src)),
+            Err(_) => ScionSource::built_from(),
+        },
+    };
+    let source = match source {
+        Ok(source) => source,
+        Err(err) => {
+            eprintln!(
+                "error: {err}\n  Scion is not published to crates.io and cargo cannot fetch its SHA-256 git repository,\n  so `scion new` depends on a local framework checkout: pass --scion-path <dir> or set SCION_SRC."
+            );
+            return ExitCode::FAILURE;
+        }
+    };
 
-    match scaffold_project(&parent, name) {
+    match scaffold_project_with(&parent, name, &source) {
         Ok(res) => {
             println!("Created Scion project at {}", res.root.display());
             for f in &res.files {

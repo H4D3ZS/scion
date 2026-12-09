@@ -1028,3 +1028,44 @@ fn run_check_passes_compliant_ddd_and_ui_fixtures() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+// ---- fix: scaffold framework source (crates.io/git can never resolve for this framework) ----
+
+#[test]
+fn scion_new_depends_on_the_framework_checkout_it_was_built_from_by_default() {
+    use scion_cli::scaffold::{ScionSource, scaffold_project, scaffold_project_with};
+
+    let tmp = unique_temp_dir("scaffold_source");
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("checkout from CARGO_MANIFEST_DIR");
+    let checkout = fs::canonicalize(checkout).expect("canonical checkout");
+    let expected = format!(
+        "scion-ui = {{ path = \"{}\" }}",
+        checkout.join("crates").join("scion-ui").display()
+    );
+
+    // Default: a path dependency on the checkout this scion was built from — never crates.io/git.
+    let fresh = scaffold_project(&tmp, "fresh-app").expect("scaffold fresh-app");
+    let cargo = fs::read_to_string(fresh.root.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(cargo.contains(&expected), "expected `{expected}` in:\n{cargo}");
+    assert!(!cargo.contains("scion-ui = \"0."), "must not reference crates.io:\n{cargo}");
+    assert!(
+        !cargo.contains("git = "),
+        "must not emit a git dependency (cargo cannot fetch this SHA-256 repository):\n{cargo}"
+    );
+    let config = fs::read_to_string(fresh.root.join(".cargo/config.toml")).expect("read config");
+    assert!(!config.contains("git-fetch-with-cli"), "misleading, does not help cargo:\n{config}");
+
+    // Explicit checkout (what --scion-path / SCION_SRC resolve through).
+    let src = ScionSource::local_checkout(&checkout).expect("valid checkout");
+    let local = scaffold_project_with(&tmp, "local-app", &src).expect("scaffold local-app");
+    assert!(fs::read_to_string(local.root.join("Cargo.toml")).expect("read").contains(&expected));
+
+    // A directory that is not a checkout is rejected with guidance, never emitted.
+    let err = ScionSource::local_checkout(&tmp).expect_err("temp dir is not a checkout");
+    assert!(err.contains("crates/scion-ui"), "{err}");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
