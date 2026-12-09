@@ -64,7 +64,7 @@ pub(crate) fn to_taffy_style(
             width: length(layout.gap),
             height: length(layout.gap),
         },
-        padding: compute_padding(node.kind, &layout, viewport),
+        padding: compute_padding(node.kind, &layout, viewport, node.tag.as_deref()),
         margin: Rect {
             left: length(layout.margin.left),
             right: length(layout.margin.right),
@@ -113,6 +113,13 @@ pub(crate) fn to_taffy_style(
                 vec![minmax(length(track_min), fr(1.0))],
             )];
         }
+    }
+
+    // Safe-area spacers: sized to the live inset at every layout pass (rotation, first mount).
+    match node.tag.as_deref() {
+        Some(SAFE_TOP_TAG) => style.size.height = length(viewport.safe_insets.top),
+        Some(SAFE_BOTTOM_TAG) => style.size.height = length(viewport.safe_insets.bottom),
+        _ => {}
     }
 
     // Equal-column responsive grid (`scion:grid-cols=c/m/e` tag): exactly N `minmax(0, 1fr)`
@@ -242,10 +249,20 @@ pub(crate) fn leaf_padding(
     base
 }
 
+/// `Screen` tag: inject only the left / right safe-area edges (the page owns top and bottom).
+pub const SAFE_SIDES_TAG: &str = "scion:safe-sides";
+/// `Screen` tag: inject top / left / right; a bottom bar (tab dock) owns the bottom inset.
+pub const SAFE_NO_BOTTOM_TAG: &str = "scion:safe-no-bottom";
+/// Spacer tag sized to the live top safe-area inset (status bar / notch / Dynamic Island).
+pub const SAFE_TOP_TAG: &str = "scion:safe-top";
+/// Spacer tag sized to the live bottom safe-area inset (home indicator).
+pub const SAFE_BOTTOM_TAG: &str = "scion:safe-bottom";
+
 fn compute_padding(
     kind: WidgetKind,
     layout: &LayoutStyle,
     viewport: &Viewport,
+    tag: Option<&str>,
 ) -> Rect<taffy::LengthPercentage> {
     let base = leaf_padding(kind, layout, viewport);
     if kind != WidgetKind::Screen {
@@ -257,7 +274,9 @@ fn compute_padding(
         };
     }
 
-    let safe_top = if layout.ignore_safe_area {
+    let owns_top = tag != Some(SAFE_SIDES_TAG);
+    let owns_bottom = !matches!(tag, Some(SAFE_SIDES_TAG | SAFE_NO_BOTTOM_TAG));
+    let safe_top = if layout.ignore_safe_area || !owns_top {
         0.0
     } else {
         viewport.safe_insets.top
@@ -275,10 +294,13 @@ fn compute_padding(
     let safe_bottom = match (layout.ignore_safe_area, layout.avoid_keyboard) {
         (true, KeyboardBehavior::None) => 0.0,
         (true, KeyboardBehavior::PadBottom) => viewport.keyboard_height,
-        (false, KeyboardBehavior::None) => viewport.safe_insets.bottom,
-        (false, KeyboardBehavior::PadBottom) => {
+        (false, KeyboardBehavior::None) if owns_bottom => viewport.safe_insets.bottom,
+        (false, KeyboardBehavior::None) => 0.0,
+        (false, KeyboardBehavior::PadBottom) if owns_bottom => {
             viewport.safe_insets.bottom.max(viewport.keyboard_height)
         }
+        // The bottom bar owns the inset; only the keyboard still lifts the content.
+        (false, KeyboardBehavior::PadBottom) => viewport.keyboard_height,
     };
 
     Rect {

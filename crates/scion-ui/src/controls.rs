@@ -136,6 +136,9 @@ pub fn action_sheet<'a>(
     .height(Dimension::Percent(100.0))
 }
 
+/// Gap between a [`progress_ring`]'s stroke and its inner text column.
+pub const RING_LABEL_GAP: f32 = 8.0;
+
 /// A circular progress ring (`progress` in `0.0..=1.0`): a native vector arc (track + sweep
 /// from 12 o'clock) that animates smoothly to every new value, with a rolling tabular
 /// percentage and an optional caption in the center.
@@ -158,12 +161,21 @@ pub fn progress_ring<'a>(
                 TextStyle::title(theme).size((size * 0.24).round()),
             );
             if !label.is_empty() {
+                // Scaled to the ring and capped for Dynamic Type; may shrink / wrap, never
+                // reaching the stroke.
                 cx.text(label)
-                    .text_style(TextStyle::caption(theme).size((size * 0.12).round().max(9.0)));
+                    .text_style(TextStyle::caption(theme).size((size * 0.1).round().clamp(9.0, 13.0)).capped(1.2))
+                    .tag("progress-ring-label")
+                    .flex_shrink(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .max_width(Dimension::Percent(100.0));
             }
         })
+        .tag("progress-ring-inner")
         .align_items(Align::Center)
         .justify_content(Justify::Center)
+        // Inset by the stroke plus 8pt on every side so text clears the arc.
+        .padding(Theme::inset(stroke + RING_LABEL_GAP))
         .width(Dimension::Percent(100.0))
         .height(Dimension::Percent(100.0));
     })

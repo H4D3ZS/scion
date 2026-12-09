@@ -354,3 +354,107 @@ fn audit_checks_each_rich_span_contrast() {
     assert!(found.iter().any(|v| v.contains("span \"faint\"")), "{found:?}");
     assert!(!found.iter().any(|v| v.contains("span \"Fine \"")), "{found:?}");
 }
+
+/// Frame of the first node carrying `tag`.
+fn tagged(h: &common::Harness, tag: &str) -> Option<(NodeId, scion_ui::prelude::Frame)> {
+    h.rt.nodes()
+        .filter(|(id, n)| n.tag.as_deref() == Some(tag) && !h.hidden(*id))
+        .find_map(|(id, _)| h.layout.frame(id).map(|f| (id, f)))
+}
+
+#[test]
+fn tab_dock_geometry_and_top_clearance_across_viewports() {
+    use scion_ui::components::{TAB_DOCK_ROW_HEIGHT, TAB_DOCK_ROW_TAG};
+    let mut docks_checked = 0;
+    for width in WIDTHS {
+        let vp = viewport(width, false);
+        let mut h = Gallery::new(Preset::Material3, vp);
+        for tab in 0..TABS.len() {
+            h.handles.tab.set(tab);
+            h.relayout();
+            // Topmost visible text never collides with the status bar / notch.
+            let top_text = h
+                .rt
+                .nodes()
+                .filter(|(id, n)| matches!(n.kind, WidgetKind::Text | WidgetKind::Button) && !h.hidden(*id))
+                .filter_map(|(id, _)| h.layout.frame(id))
+                .filter(|f| f.height > 0.0)
+                .map(|f| f.y)
+                .fold(f32::MAX, f32::min);
+            assert!(top_text >= vp.safe_insets.top + 8.0, "{width}pt tab {tab}: top text at {top_text}");
+            assert!(top_text < 2.0 * vp.safe_insets.top + 24.0, "{width}pt tab {tab}: top inset double-counted ({top_text})");
+        }
+        // Dock: edge-to-edge glass, a 52pt row, safe area underneath, pill clear of the border.
+        let Some((dock_id, dock)) = tagged(&h, GLASS_DOCK_TAG).filter(|(_, f)| f.width >= width - 1.0) else {
+            continue; // wide layouts use the side rail
+        };
+        let (row_id, row) = tagged(&h, TAB_DOCK_ROW_TAG).expect("row");
+        assert!((dock.y + dock.height - vp.height).abs() < 0.5, "{width}pt: dock reaches the bottom edge {dock:?}");
+        assert!((dock.height - (TAB_DOCK_ROW_HEIGHT + vp.safe_insets.bottom)).abs() < 0.5, "{width}pt: dock = 52 + safe.bottom, got {}", dock.height);
+        assert!((row.height - TAB_DOCK_ROW_HEIGHT).abs() < 0.5);
+        assert!(row.width <= 520.5, "items capped at 520pt");
+        let item = h.rt.get_node(row_id).unwrap().children[0];
+        let pill = h.layout.frame(h.rt.get_node(item).unwrap().children[0]).unwrap();
+        assert!(pill.y - dock.y >= 6.0, "{width}pt: pill clears the top border by {}", pill.y - dock.y);
+        let label = h.layout.frame(*h.rt.get_node(item).unwrap().children.last().unwrap()).unwrap();
+        assert!(label.y + label.height <= row.y + row.height + 0.5, "{width}pt: label inside the row");
+        assert!(row.y + row.height - (label.y + label.height) <= 12.0, "{width}pt: no excess space under labels");
+        let _ = dock_id;
+        docks_checked += 1;
+    }
+    assert!(docks_checked >= 3, "dock geometry verified on the phone widths ({docks_checked})");
+}
+
+#[test]
+fn page_scaffold_owns_the_top_inset_once() {
+    let theme = Preset::Shadcn.theme(false);
+    for (with_bar, expected) in [(true, 8.0), (false, 12.0)] {
+        let vp = viewport(375.0, false);
+        let mut h = common::Harness::mount(vp, theme.surface, |rt| {
+            rt.build(|cx| {
+                let scaffold = PageScaffold::new(theme);
+                if with_bar {
+                    scaffold.mount_with_chrome(
+                        cx,
+                        |cx| {
+                            app_bar(cx, "Title", theme, None::<fn()>).tag("probe");
+                        },
+                        |cx| {
+                            styled_text(cx, "Body", TextStyle::body(theme));
+                        },
+                        |cx| {
+                            styled_text(cx, "Footer", TextStyle::body(theme));
+                        },
+                    );
+                } else {
+                    scaffold.mount(cx, |cx| {
+                        styled_text(cx, "Heading", TextStyle::display(theme)).tag("probe");
+                    });
+                }
+            });
+        });
+        h.relayout();
+        let y = h.rt.nodes().find(|(_, n)| n.tag.as_deref() == Some("probe")).and_then(|(id, _)| h.layout.frame(id)).unwrap().y;
+        assert!((y - (vp.safe_insets.top + expected)).abs() < 0.5, "app bar {with_bar}: y {y}");
+    }
+}
+
+#[test]
+fn progress_ring_label_clears_the_stroke() {
+    let theme = Preset::Fintech.theme(false);
+    let mut vp = viewport(375.0, false);
+    vp.font_scale = 2.0;
+    let mut h = common::Harness::mount(vp, theme.surface, |rt| {
+        let p = rt.create_signal(0.6f32);
+        rt.build(|cx| {
+            cx.screen(move |cx| {
+                progress_ring(cx, p, 120.0, "Weekly goal", theme);
+            });
+        });
+    });
+    h.relayout();
+    let ring = tagged(&h, "progress-ring").unwrap().1;
+    let label = tagged(&h, "progress-ring-label").unwrap().1;
+    let inset = (120.0f32 * 0.1).clamp(4.0, 12.0) + scion_ui::controls::RING_LABEL_GAP;
+    assert!(label.x >= ring.x + inset - 0.5 && label.x + label.width <= ring.x + ring.width - inset + 0.5, "{label:?} in {ring:?}");
+}

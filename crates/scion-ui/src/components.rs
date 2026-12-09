@@ -239,6 +239,29 @@ pub fn app_bar<'a>(
     .width(Dimension::Percent(100.0))
 }
 
+thread_local! {
+    static SAFE_BOTTOM_CLAIMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Clears the "bottom inset already owned" flag before a scaffold builds its footer.
+pub(crate) fn reset_safe_bottom_claim() {
+    SAFE_BOTTOM_CLAIMED.with(|c| c.set(false));
+}
+
+/// Whether a component built since the last reset (a tab dock) owns the bottom inset.
+pub(crate) fn safe_bottom_claimed() -> bool {
+    SAFE_BOTTOM_CLAIMED.with(std::cell::Cell::get)
+}
+
+/// Height of the interactive tab-dock row (the bottom safe area is added beneath it).
+pub const TAB_DOCK_ROW_HEIGHT: f32 = 52.0;
+/// Top padding of the tab-dock row, between the dock's top border and the indicator pill.
+pub const TAB_DOCK_TOP_PADDING: f32 = 8.0;
+/// Maximum width of the tab items on wide viewports (centered; the glass stays edge-to-edge).
+pub const TAB_DOCK_MAX_WIDTH: f32 = 520.0;
+/// Semantic tag of the tab-dock item row.
+pub const TAB_DOCK_ROW_TAG: &str = "tab-dock-row";
+
 /// A frosted-glass bottom tab dock with an animated active indicator.
 ///
 /// `items` are `(symbol, label)` pairs. `is_active(i)` is evaluated inside reactive closures,
@@ -298,20 +321,28 @@ pub fn tab_dock<'a>(
                 .a11y_role(A11yRole::Tab)
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
-                .gap(theme.xs)
+                .gap(2.0)
                 .min_height(theme.min_hit)
+                .min_width(Dimension::Px(0.0))
                 .flex_grow(1.0)
                 .haptic(HapticStyle::Light)
                 .on_tap(move || select(i));
             }
         })
-        .padding(scion_core::Insets {
-            top: theme.s,
-            bottom: theme.xs,
-            left: theme.s,
-            right: theme.s,
-        })
-        .width(Dimension::Percent(100.0));
+        .tag(TAB_DOCK_ROW_TAG)
+        // The interactive row: exactly 52pt with 8pt of air under the top border, items
+        // centered, capped at 520pt (centered) so tabs never spread across an iPad.
+        .align_items(Align::Center)
+        .padding(scion_core::Insets { top: TAB_DOCK_TOP_PADDING, bottom: 0.0, left: theme.s, right: theme.s })
+        .height(Dimension::Px(TAB_DOCK_ROW_HEIGHT))
+        .width(Dimension::Percent(100.0))
+        .max_width(Dimension::Px(TAB_DOCK_MAX_WIDTH))
+        .align_self(Align::Center);
+        // The home-indicator inset lives *inside* the glass, under the row, sized live.
+        SAFE_BOTTOM_CLAIMED.with(|c| c.set(true));
+        cx.view(|_| {})
+            .tag(scion_layout::SAFE_BOTTOM_TAG)
+            .width(Dimension::Percent(100.0));
     })
     .tag(GLASS_DOCK_TAG)
     .background(theme.surface_elevated)

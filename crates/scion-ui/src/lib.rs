@@ -106,6 +106,7 @@ pub mod prelude {
     pub use crate::run_app;
     pub use scion_layout::lifecycle::request_rebuild;
     pub use scion_core::*;
+    pub use scion_layout::{SAFE_BOTTOM_TAG, SAFE_NO_BOTTOM_TAG, SAFE_SIDES_TAG, SAFE_TOP_TAG};
     pub use scion_layout::{
         GridColumns, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits,
     };

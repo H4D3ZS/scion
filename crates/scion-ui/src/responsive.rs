@@ -460,11 +460,16 @@ impl PageScaffold {
             Breakpoint::COMPACT_GUTTER
         };
         let initial_gutter = if bp.is_compact() { compact_gutter } else { bp.gutter() };
-        let initial_v_top = if bp.is_compact() { theme.m } else { theme.l };
+        let has_header = header.is_some();
+        // Top inset is owned once, by the safe-top spacer above the column: an app bar sits
+        // `safe.top + 8`, a bare page starts its first heading at `safe.top + 12` (16 wide).
+        let top_for = move |wide: f32| if has_header { 8.0 } else { wide };
+        let initial_v_top = top_for(if bp.is_compact() { theme.m } else { theme.l });
         let initial_v_bottom = if has_footer { 0.0 } else { initial_v_top };
 
         cx.screen(move |cx| {
             cx.vstack(move |cx| {
+                cx.view(|_| {}).tag(scion_layout::SAFE_TOP_TAG).width(Dimension::Percent(100.0));
                 // Responsive centered content column: 16pt / 20pt / 32pt gutters and centered
                 // max-width on Expanded viewports.
                 let mut column = cx.vstack(move |cx| {
@@ -517,7 +522,7 @@ impl PageScaffold {
                 })
                 .on_compact(move |s| {
                     s.padding(Insets {
-                        top: theme.m,
+                        top: top_for(theme.m),
                         bottom: if has_footer { 0.0 } else { theme.m },
                         left: compact_gutter,
                         right: compact_gutter,
@@ -525,7 +530,7 @@ impl PageScaffold {
                 })
                 .on_medium(move |s| {
                     s.padding(Insets {
-                        top: theme.l,
+                        top: top_for(theme.l),
                         bottom: if has_footer { 0.0 } else { theme.l },
                         left: Breakpoint::MEDIUM_GUTTER,
                         right: Breakpoint::MEDIUM_GUTTER,
@@ -533,7 +538,7 @@ impl PageScaffold {
                 })
                 .on_expanded(move |s| {
                     s.padding(Insets {
-                        top: theme.l,
+                        top: top_for(theme.l),
                         bottom: if has_footer { 0.0 } else { theme.l },
                         left: Breakpoint::EXPANDED_GUTTER,
                         right: Breakpoint::EXPANDED_GUTTER,
@@ -545,16 +550,23 @@ impl PageScaffold {
                 }
                 let _ = column;
 
+                // Bottom inset, exactly once: a tab dock claims it inside its glass; any other
+                // footer (or none) gets a spacer underneath.
+                crate::components::reset_safe_bottom_claim();
                 if let Some(render_footer) = footer {
                     cx.vstack(render_footer)
                         .width(Dimension::Percent(100.0))
                         .min_width(Dimension::Px(0.0));
+                }
+                if !crate::components::safe_bottom_claimed() {
+                    cx.view(|_| {}).tag(scion_layout::SAFE_BOTTOM_TAG).width(Dimension::Percent(100.0));
                 }
             })
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0))
             .height(Dimension::Percent(100.0));
         })
+        .tag(scion_layout::SAFE_SIDES_TAG)
         .background(theme.surface)
         .width(Dimension::Percent(100.0))
         .height(Dimension::Percent(100.0))

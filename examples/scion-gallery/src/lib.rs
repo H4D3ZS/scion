@@ -200,6 +200,8 @@ pub fn build_gallery(rt: &mut Runtime, preset: Preset) -> GalleryHandles {
                     },
                 );
             })
+            // Screen owns top/left/right; the tab dock owns the home-indicator inset.
+            .tag(SAFE_NO_BOTTOM_TAG)
             .background(theme.surface)
             .avoid_keyboard(KeyboardBehavior::PadBottom)
             .width(Dimension::Percent(100.0))

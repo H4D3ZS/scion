@@ -18,6 +18,7 @@ pub mod motion;
 pub mod rich;
 mod snap;
 mod style;
+pub use crate::style::{SAFE_BOTTOM_TAG, SAFE_NO_BOTTOM_TAG, SAFE_SIDES_TAG, SAFE_TOP_TAG};
 mod traits;
 
 pub use crate::engine::LayoutEngine;

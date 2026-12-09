@@ -760,3 +760,42 @@ fn auto_grid_children_never_overflow_narrow_320pt_viewport() {
         );
     }
 }
+
+#[test]
+fn safe_area_ownership_tags() {
+    use scion_layout::{SAFE_BOTTOM_TAG, SAFE_NO_BOTTOM_TAG, SAFE_TOP_TAG};
+    let vp = Viewport {
+        width: 375.0,
+        height: 812.0,
+        safe_insets: Insets { top: 47.0, bottom: 34.0, left: 0.0, right: 0.0 },
+        ..Viewport::default()
+    };
+    let mut rt = Runtime::with_viewport(vp);
+    let (top, bottom, dock) = rt.build(|cx| {
+        let mut ids = (None, None, None);
+        cx.screen(|cx| {
+            ids.0 = Some(cx.view(|_| {}).tag(SAFE_TOP_TAG).width(Dimension::Percent(100.0)).id());
+            cx.view(|_| {}).flex_grow(1.0);
+            ids.2 = Some(
+                cx.vstack(|cx| {
+                    ids.1 = Some(cx.view(|_| {}).tag(SAFE_BOTTOM_TAG).width(Dimension::Percent(100.0)).id());
+                })
+                .width(Dimension::Percent(100.0))
+                .id(),
+            );
+        })
+        .tag(SAFE_NO_BOTTOM_TAG)
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Percent(100.0));
+        (ids.0.unwrap(), ids.1.unwrap(), ids.2.unwrap())
+    });
+    let mut layout = LayoutEngine::new();
+    let _ = rt.flush_mutations();
+    let _ = layout.compute(&mut rt, &mut MockTextMeasurer::new());
+    let f = |id| layout.frame(id).expect("frame");
+    assert_eq!(f(top).height, 47.0, "top spacer = live inset");
+    assert_eq!(f(top).y, 47.0, "screen still owns top with safe-no-bottom");
+    assert_eq!(f(bottom).height, 34.0);
+    // The bottom bar reaches the physical bottom edge: the screen did not pad the bottom.
+    assert!((f(dock).y + f(dock).height - 812.0).abs() < 0.5, "{:?}", f(dock));
+}
