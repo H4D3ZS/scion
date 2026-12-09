@@ -18,11 +18,19 @@ pub use scion_android as __android;
 
 pub mod icon;
 pub mod chrome;
+pub mod theme;
+pub mod components;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
     pub use crate::chrome::{GLASS_DOCK_TAG, NativeChrome, SHEET_CONTENT_TAG};
+    pub use crate::components::{
+        ButtonVariant, app_bar, avatar, badge, button, card, chip, chip_colors, divider,
+        divider_labeled, empty_state, list_row, search_field, skeleton, stepper, sticky_bar,
+        swatch, swatch_style, tab_dock, text_field,
+    };
     pub use crate::icon::Icon;
+    pub use crate::theme::{Theme, contrast_ratio, relative_luminance};
     pub use crate::run_app;
     pub use scion_core::*;
     pub use scion_layout::{LayoutEngine, MockTextMeasurer, TextMeasurer};
