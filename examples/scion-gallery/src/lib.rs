@@ -522,9 +522,13 @@ fn shaders_page(cx: &mut UiContext<'_>, theme: Theme) {
         cx.vstack(move |cx| {
             cx.hstack(move |cx| {
                 Icon::system("sparkles", 18.0, theme.ink).mount(cx);
-                styled_text(cx, "Floating on glass", TextStyle::label(theme).weight(700).color(theme.ink));
+                // Shrinks and wraps instead of pushing the pill off-screen at large Dynamic Type.
+                styled_text(cx, "Floating on glass", TextStyle::label(theme).weight(700).color(theme.ink))
+                    .flex_shrink(1.0)
+                    .min_width(Dimension::Px(0.0));
             })
             .glass()
+            .max_width(Dimension::Percent(100.0))
             // Tints the iOS 26 glass; Android's translucent surface; what the audit measures.
             .background(theme.surface)
             .align_items(Align::Center)

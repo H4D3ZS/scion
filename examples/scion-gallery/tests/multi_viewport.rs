@@ -261,19 +261,35 @@ fn expanded_content_is_centered_and_capped() {
 #[test]
 fn dynamic_type_never_overflows() {
     let mut problems = Vec::new();
+    // Every tab, every Lab sub-page and both hero destinations, at 1.5x and 2x, light and dark,
+    // across all four audit widths.
     for scale in [1.5f32, 2.0] {
-        for width in [320.0f32, 375.0] {
-            let mut vp = viewport(width, false);
-            vp.font_scale = scale;
-            let mut h = Gallery::new(Preset::Editorial, vp);
-            for (i, (_, name)) in TABS.iter().enumerate() {
-                h.handles.tab.set(i);
-                h.relayout();
-                problems.extend(
-                    h.audit(&format!("{scale}x/{width}pt/{name}"))
-                        .into_iter()
-                        .filter(|v| v.contains("overflow")),
-                );
+        for width in common::WIDTHS {
+            for dark in [false, true] {
+                let mut vp = viewport(width, dark);
+                vp.font_scale = scale;
+                let mut h = Gallery::new(Preset::Editorial, vp);
+                let mode = if dark { "dark" } else { "light" };
+                let mut check = |h: &mut Gallery, what: String| {
+                    h.relayout();
+                    problems.extend(h.audit(&what).into_iter().filter(|v| v.contains("overflow")));
+                };
+                for (i, (_, name)) in TABS.iter().enumerate() {
+                    h.handles.tab.set(i);
+                    let subpages = if *name == "Lab" { scion_gallery::LAB_PAGES.len() } else { 1 };
+                    for sub in 0..subpages {
+                        h.handles.catalog.set(sub);
+                        check(&mut h, format!("{scale}x/{width}pt/{mode}/{name}/{sub}"));
+                    }
+                }
+                h.handles.tab.set(0);
+                h.handles.lightbox.show(3);
+                check(&mut h, format!("{scale}x/{width}pt/{mode}/lightbox"));
+                h.handles.lightbox.close();
+                h.handles.tab.set(1);
+                h.handles.detail.show(2);
+                check(&mut h, format!("{scale}x/{width}pt/{mode}/detail"));
+                h.handles.detail.close();
             }
         }
     }
