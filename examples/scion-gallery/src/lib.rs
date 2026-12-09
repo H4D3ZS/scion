@@ -109,6 +109,12 @@ pub struct GalleryHandles {
 /// Debug builds honor `SCION_GALLERY_PRESET=<editorial|social|fintech|warm|midnight>` and
 /// `SCION_GALLERY_TAB=<0..4>` / `SCION_GALLERY_THEMES=1` for screenshot automation.
 pub fn build_app(rt: &mut Runtime) {
+    // `scion bench` launches the gallery with `SCION_BENCH=<scenario>`.
+    if scion_ui::bench::mount_from_env(rt) {
+        return;
+    }
+    // Reassigned only by the debug screenshot automation below.
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut state = gallery_state();
     #[cfg(debug_assertions)]
     if let Some(p) = std::env::var("SCION_GALLERY_PRESET").ok().and_then(|name| {
@@ -128,6 +134,14 @@ pub fn build_app(rt: &mut Runtime) {
     let handles = build_gallery(rt, state.preset);
     handles.tab.set(state.tab);
     handles.catalog.set(state.lab);
+    // Live FPS / jank HUD in debug builds (a no-op in release); `SCION_PERF_OVERLAY=0` hides it.
+    if std::env::var("SCION_PERF_OVERLAY").is_ok_and(|v| v == "0") {
+        ScionPerfOverlay::hide();
+    } else {
+        ScionPerfOverlay::show();
+    }
+    let tab = handles.tab;
+    rt.build(|cx| cx.use_effect(move || ScionPerfOverlay::set_route(TABS[tab.get().min(TABS.len() - 1)].1)));
     #[cfg(debug_assertions)]
     {
         if let Some(tab) = std::env::var("SCION_GALLERY_TAB").ok().and_then(|t| t.parse::<usize>().ok()) {

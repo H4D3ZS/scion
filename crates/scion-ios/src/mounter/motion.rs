@@ -523,6 +523,13 @@ impl IosMounter {
             MotionKind::Anchor { anchor, gap } => {
                 self.anchors.insert(id, (anchor, gap));
             }
+            MotionKind::ScrollTo { y, animated } => {
+                if let Some(scroll) = self.views.get(&id).and_then(|v| v.downcast_ref::<UIScrollView>()) {
+                    let max = (scroll.contentSize().height - scroll.bounds().size.height).max(0.0);
+                    let offset = CGPoint { x: scroll.contentOffset().x, y: CGFloat::from(y).clamp(0.0, max) };
+                    scroll.setContentOffset_animated(offset, animated);
+                }
+            }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 let (Some(row), Some(content_view)) =
                     (self.views.get(&id).cloned(), self.views.get(&content).cloned())

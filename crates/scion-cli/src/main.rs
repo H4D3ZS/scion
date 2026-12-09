@@ -60,6 +60,8 @@ fn main() -> ExitCode {
         "check" => cmd_check(&args[1..]),
         "docs" => cmd_docs(&args[1..]),
         "ui" => ExitCode::from(u8::try_from(scion_cli::eject::run(&args[1..])).unwrap_or(1)),
+        "devtools" => ExitCode::from(u8::try_from(scion_cli::devtools::run(&args[1..])).unwrap_or(1)),
+        "bench" => ExitCode::from(u8::try_from(scion_cli::bench::main(&args[1..])).unwrap_or(1)),
         "device" => cmd_device(&args[1..]),
         "dev" => cmd_dev(&args[1..]),
         "mcp" => cmd_mcp(&args[1..]),
@@ -120,6 +122,15 @@ COMMANDS:
                                         HTTP when --host is set; non-loopback hosts require a
                                         printed SCION_MCP_TOKEN bearer token)
     verify [--screen <route>]           Autonomous multi-viewport + parity layout audit (JSON)
+    devtools [--port 9339] [--http-port 9340] [--tui | --json [--seconds N]] [--no-open]
+                                        Live profiler + inspector for a running debug app (browser
+                                        dashboard; adb forward for Android, direct for Simulator)
+    devtools --snapshot | --inspect <node> | --inspect-mode on|off | --overlay on|off
+                                        One-shot inspector commands, printed as JSON
+    bench [SCENARIO...] [--platform <ios|android|host>] [--seconds N] [--max-p99-ms 8.33] [--json]
+                                        Frame-time benchmark: P50/P95/P99/P99.9, dropped vsyncs,
+                                        peak RSS; scenarios virtual_list_1000, theme_rebuild,
+                                        hero_morph, glass_shader_scroll
     identity [--tolerance 0.5] [--width 360.0] [--json]
                                         Cross-platform frame-identity & 44x44 touch-target audit
     ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload] [--with-local-ai]

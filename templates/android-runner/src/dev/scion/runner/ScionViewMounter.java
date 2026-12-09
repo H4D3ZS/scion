@@ -236,6 +236,36 @@ public final class ScionViewMounter {
         return false;
     }
 
+    /** The mounted view for {@code nodeId}, or {@code null} (DevTools inspection). */
+    View viewForNode(long nodeId) {
+        return views.get(nodeId);
+    }
+
+    /**
+     * The node whose visible view is the smallest one containing the screen point
+     * ({@code rawX}, {@code rawY}), i.e. the deepest hit; {@code 0} when none (tap-to-inspect).
+     */
+    long nodeAt(float rawX, float rawY) {
+        long best = 0;
+        long bestArea = Long.MAX_VALUE;
+        int[] at = new int[2];
+        for (java.util.Map.Entry<Long, View> entry : views.entrySet()) {
+            View v = entry.getValue();
+            if (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0) {
+                continue;
+            }
+            v.getLocationOnScreen(at);
+            if (rawX >= at[0] && rawX < at[0] + v.getWidth() && rawY >= at[1] && rawY < at[1] + v.getHeight()) {
+                long area = (long) v.getWidth() * v.getHeight();
+                if (area < bestArea) {
+                    bestArea = area;
+                    best = entry.getKey();
+                }
+            }
+        }
+        return best;
+    }
+
     private static long unpackId(int hi, int lo) {
         return (((long) hi) << 32) | (lo & 0xFFFFFFFFL);
     }
@@ -946,6 +976,18 @@ public final class ScionViewMounter {
             }
             case 17: { // predictive back (system gesture progress drives the transform)
                 predictiveBackId = id;
+                break;
+            }
+            case 19: { // scroll to: f[0] = y (dp), f[1] = animated
+                if (v instanceof android.widget.ScrollView) {
+                    android.widget.ScrollView scroll = (android.widget.ScrollView) v;
+                    int y = Math.round(f[0] * density);
+                    if (f[1] > 0.5f) {
+                        scroll.smoothScrollTo(scroll.getScrollX(), y);
+                    } else {
+                        scroll.scrollTo(scroll.getScrollX(), y);
+                    }
+                }
                 break;
             }
             case 18: { // anchor: aux = anchor node, f[0] = gap

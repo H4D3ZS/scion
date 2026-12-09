@@ -6,6 +6,8 @@ license.workspace = true
 
 [features]
 ota = ["dep:scion-ota"]
+# Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
+devtools = ["scion-core/devtools"]
 
 [dependencies]
 scion-core.workspace = true

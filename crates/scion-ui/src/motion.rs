@@ -83,6 +83,13 @@ pub fn pulse(node: NodeId, period_ms: u32, delay_ms: u32) {
     );
 }
 
+/// Scrolls `node`'s native scroll view to vertical offset `y` (clamped to its content). It goes
+/// through the real `UIScrollView` / `ScrollView`, so delegates, live-scroll recycling and
+/// parallax react exactly as they do to a finger.
+pub fn scroll_to(node: NodeId, y: f32, animated: bool) {
+    play(node, MotionKind::ScrollTo { y, animated });
+}
+
 /// Springs `node`'s compositor transform to `to`.
 pub fn animate_to(node: NodeId, to: MotionTransform, spring: Spring) {
     play(node, MotionKind::Animate { to, spring });

@@ -58,7 +58,7 @@ impl TextMeasurer for AndroidTextMeasurer<'_, '_> {
                 (width.max(0.0), height.max(0.0))
             }
             Err(_) => {
-                let _ = self.env.exception_clear();
+                self.env.exception_clear();
                 (0.0, (font_size * 1.25).max(1.0))
             }
         }

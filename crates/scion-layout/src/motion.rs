@@ -427,6 +427,14 @@ pub enum MotionKind {
         /// Gap between anchor and surface in points.
         gap: f32,
     },
+    /// Scrolls the node's native scroll view to vertical offset `y` (clamped to its content),
+    /// through the real scroll view so delegates, live-scroll recycling and parallax all run.
+    ScrollTo {
+        /// Target vertical content offset in points.
+        y: f32,
+        /// Animate with the platform's scroll animation instead of jumping.
+        animated: bool,
+    },
     /// Makes the node a swipe-to-reveal row: horizontal pans slide `content` left over the
     /// action pills behind it, with rubber-band resistance past `actions_width` and a haptic
     /// detent when the reveal crosses it.

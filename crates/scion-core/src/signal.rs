@@ -335,6 +335,11 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
 }
 
 impl SignalStore {
+    /// Signals the reactive closure of `node` read on its last evaluation.
+    pub(crate) fn node_signals(&self, node: NodeId) -> Vec<SignalId> {
+        self.node_subscriptions.get(&node).map(|set| set.iter().copied().collect()).unwrap_or_default()
+    }
+
     fn record_read(&mut self, signal_id: SignalId) {
         let Some(&subscriber) = self.tracking_stack.last() else {
             return;
@@ -349,6 +354,8 @@ impl SignalStore {
     }
 
     fn mark_subscribers_dirty(&mut self, signal_id: SignalId) {
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        crate::devtools::frame::note_signal_write(signal_id);
         if let Some(slot) = self.slots.get(signal_id) {
             for &node_id in &slot.subscribers {
                 self.dirty_nodes.insert(node_id);

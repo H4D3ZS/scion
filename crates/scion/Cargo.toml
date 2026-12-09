@@ -30,6 +30,8 @@ dashboard = ["ui"]
 kit = ["ui"]
 # Opt-in interpreted hotfix engine; off by default for App Store guideline 2.5.2.
 ota = ["ui", "scion-ui/ota"]
+# Profiler, ScionPerfOverlay and DevTools in optimized builds (`scion bench`); always on in debug.
+devtools = ["scion-core/devtools", "scion-ui?/devtools"]
 
 [dependencies]
 scion-core.workspace = true

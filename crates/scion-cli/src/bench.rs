@@ -1,0 +1,452 @@
+//! `scion bench`: deterministic frame-time benchmarks with budget assertions.
+//!
+//! Each scenario (see `scion_ui::bench`) drives itself from the virtual clock, so every run does
+//! the same work:
+//!
+//! - `--platform ios` (default on macOS): builds the package for the booted Simulator in release
+//!   with the `devtools` feature, launches it with `SCION_BENCH=<scenario>`, and reads real vsync
+//!   telemetry over `DevTools` after a warm-up.
+//! - `--platform android`: builds and installs the debug APK, launches it with the
+//!   `scion.bench` extra, and reads telemetry through `adb forward`.
+//! - `--platform host`: runs the scenario in-process with the mock text measurer and times the
+//!   Rust work per frame (state + layout); no display, so frame time is Rust work. Deterministic
+//!   enough for CI.
+//!
+//! Output: P50 / P95 / P99 / P99.9 frame times, dropped vsyncs and peak RSS per scenario, plus
+//! a pass / fail against `--max-p99-ms` (and optional `--max-dropped`).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use scion_core::devtools::{FrameSample, FrameStats, json};
+use scion_core::{EventKind, EventPayload, Runtime, Viewport};
+use scion_layout::motion::MotionKind;
+use scion_layout::{LayoutEngine, MockTextMeasurer};
+use scion_ui::bench::{Scenario, TICK_MS};
+
+use crate::devtools::{Client, DEVICE_PORT, collect_frames, forward_android};
+
+/// Where a benchmark runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BenchPlatform {
+    /// In-process, no display.
+    Host,
+    /// Booted iOS Simulator.
+    Ios,
+    /// Attached Android device / emulator.
+    Android,
+}
+
+/// Benchmark options.
+#[derive(Clone, Debug)]
+pub struct BenchOptions {
+    /// Scenarios to run.
+    pub scenarios: Vec<Scenario>,
+    /// Target.
+    pub platform: BenchPlatform,
+    /// Measured seconds per scenario (after warm-up).
+    pub seconds: f64,
+    /// Fail when a scenario's P99 frame time exceeds this.
+    pub max_p99_ms: Option<f64>,
+    /// Fail when a scenario drops more frames than this.
+    pub max_dropped: Option<usize>,
+    /// App package that calls `scion_ui::bench::mount_from_env` (device runs).
+    pub package: String,
+    /// Workspace root.
+    pub project_root: PathBuf,
+    /// Use a debug build on device instead of release + `devtools`.
+    pub debug: bool,
+}
+
+/// One scenario's result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScenarioReport {
+    /// Scenario.
+    pub scenario: Scenario,
+    /// Statistics over the measured frames.
+    pub stats: FrameStats,
+    /// Failed budgets, empty when it passed.
+    pub failures: Vec<String>,
+}
+
+impl ScenarioReport {
+    /// Checks `stats` against the budgets in `opts`.
+    #[must_use]
+    pub fn judge(scenario: Scenario, stats: FrameStats, opts: &BenchOptions) -> Self {
+        let mut failures = Vec::new();
+        if stats.frames == 0 {
+            failures.push("no frames recorded".to_string());
+        }
+        if let Some(max) = opts.max_p99_ms
+            && stats.p99_ms > max
+        {
+            failures.push(format!("p99 {:.2}ms > {max:.2}ms", stats.p99_ms));
+        }
+        if let Some(max) = opts.max_dropped
+            && stats.dropped > max
+        {
+            failures.push(format!("{} dropped > {max}", stats.dropped));
+        }
+        Self { scenario, stats, failures }
+    }
+
+    /// JSON object for `--json`.
+    #[must_use]
+    pub fn json(&self) -> String {
+        let failures: Vec<String> = self.failures.iter().map(|f| json::string(f)).collect();
+        format!(
+            "{{\"scenario\":{},\"passed\":{},\"failures\":[{}],\"stats\":{}}}",
+            json::string(self.scenario.name()),
+            self.failures.is_empty(),
+            failures.join(","),
+            json::stats(&self.stats)
+        )
+    }
+}
+
+/// A phone-sized viewport for host runs (iPhone 16 Pro points at 3x).
+#[must_use]
+pub fn host_viewport() -> Viewport {
+    Viewport { width: 402.0, height: 874.0, scale_factor: 3.0, ..Viewport::default() }
+}
+
+/// Runs `scenario` in-process for `frames` virtual 16ms frames and times the Rust work of each.
+#[must_use]
+pub fn run_host(scenario: Scenario, frames: usize) -> Vec<FrameSample> {
+    let _ = scion_layout::motion::drain();
+    let fresh = || {
+        let mut rt = Runtime::with_viewport(host_viewport());
+        scenario.mount(&mut rt);
+        rt
+    };
+    let mut rt = fresh();
+    let mut layout = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+    let _ = rt.flush_mutations();
+    let _ = layout.compute(&mut rt, &mut measurer);
+    let mut out = Vec::with_capacity(frames);
+    for frame in 1..=frames {
+        let start = Instant::now();
+        if scion_layout::lifecycle::take_rebuild_request() {
+            rt = fresh();
+            layout = LayoutEngine::new();
+        }
+        rt.advance_clock(TICK_MS);
+        // Stand in for the native scroll view: a programmatic scroll comes back as a scroll event.
+        for command in scion_layout::motion::drain() {
+            if let MotionKind::ScrollTo { y, .. } = command.kind
+                && let Some(&handler) = rt.get_node(command.node).and_then(|n| n.event_handlers.get(&EventKind::Scroll))
+            {
+                rt.dispatch_event(handler, EventPayload::Scroll { x: 0.0, y });
+            }
+        }
+        let ops = rt.flush_mutations();
+        let state_us = start.elapsed().as_micros();
+        let layout_start = Instant::now();
+        if rt.is_layout_dirty() || !ops.is_empty() {
+            let _ = layout.compute(&mut rt, &mut measurer);
+        }
+        let layout_us = layout_start.elapsed().as_micros();
+        out.push(FrameSample {
+            frame: frame as u64,
+            budget_us: 16_667,
+            rust_state_us: u32::try_from(state_us).unwrap_or(u32::MAX),
+            taffy_layout_us: u32::try_from(layout_us).unwrap_or(u32::MAX),
+            mutation_ops: ops.len() as u32,
+            native_views: rt.node_count() as u32,
+            rss_bytes: current_rss_bytes(),
+            ..FrameSample::default()
+        });
+    }
+    out
+}
+
+/// This process's resident set size via `ps` (host runs), `0` if unavailable.
+#[must_use]
+pub fn current_rss_bytes() -> u64 {
+    thread_local! {
+        static LAST: std::cell::Cell<(u64, Option<Instant>)> = const { std::cell::Cell::new((0, None)) };
+    }
+    LAST.with(|last| {
+        let (value, at) = last.get();
+        if at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return value;
+        }
+        let value = Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+            .map_or(0, |kib| kib * 1024);
+        last.set((value, Some(Instant::now())));
+        value
+    })
+}
+
+fn package_dir(root: &Path, package: &str) -> Option<PathBuf> {
+    let out = Command::new("cargo").args(["metadata", "--no-deps", "--format-version", "1"]).current_dir(root).output().ok()?;
+    let meta: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    meta["packages"].as_array()?.iter().find(|p| p["name"] == package).and_then(|p| {
+        Path::new(p["manifest_path"].as_str()?).parent().map(Path::to_path_buf)
+    })
+}
+
+/// The `--features` that turn on `DevTools` for `package`: its own `devtools` feature, else the
+/// umbrella `scion` or `scion-ui` dependency's.
+fn devtools_feature(root: &Path, package: &str) -> String {
+    let manifest = package_dir(root, package).and_then(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok()).unwrap_or_default();
+    if manifest.lines().any(|l| l.trim_start().starts_with("devtools")) {
+        "devtools".to_string()
+    } else if manifest.lines().any(|l| l.trim_start().starts_with("scion =") || l.trim_start().starts_with("scion.")) {
+        "scion/devtools".to_string()
+    } else {
+        "scion-ui/devtools".to_string()
+    }
+}
+
+fn wait_for_devtools(port: u16, timeout: Duration) -> Result<Client, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match Client::connect(port) {
+            Ok(client) => return Ok(client),
+            Err(e) if Instant::now() >= deadline => return Err(format!("the app's DevTools server never came up on {port}: {e}")),
+            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+}
+
+fn run_ios(opts: &BenchOptions, scenario: Scenario) -> Result<Vec<FrameSample>, String> {
+    let profile = if opts.debug { "debug" } else { "release" };
+    let bin = crate::build_cache::ScionCargoRunner::detect(crate::build_cache::BuildKind::Cross, &opts.project_root)
+        .target_dir()
+        .join("aarch64-apple-ios-sim")
+        .join(profile)
+        .join(&opts.package);
+    let bundle_id = format!("com.scion.{}", opts.package);
+    let _ = Command::new("xcrun").args(["simctl", "terminate", "booted", &bundle_id]).stderr(std::process::Stdio::null()).status();
+    // The Simulator shares the Mac's network stack: give this launch its own free port so a
+    // stale app holding the default port can never answer instead.
+    let port = free_port().unwrap_or(DEVICE_PORT);
+    let out = Command::new("xcrun")
+        .args(["simctl", "launch", "booted", &bundle_id])
+        .env("SIMCTL_CHILD_SCION_BENCH", scenario.name())
+        .env("SIMCTL_CHILD_SCION_PERF_OVERLAY", "0")
+        .env("SIMCTL_CHILD_SCION_DEVTOOLS_PORT", port.to_string())
+        .output()
+        .map_err(|e| format!("simctl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("could not launch {bundle_id} on the booted Simulator (is it installed?) [{}]", bin.display()));
+    }
+    // `simctl launch` prints `<bundle id>: <pid>`.
+    let pid = String::from_utf8_lossy(&out.stdout).rsplit(':').next().and_then(|p| p.trim().parse::<u64>().ok());
+    let frames = measure(opts, port, pid)?;
+    let _ = Command::new("xcrun").args(["simctl", "terminate", "booted", &bundle_id]).stderr(std::process::Stdio::null()).status();
+    Ok(frames)
+}
+
+fn build_ios(opts: &BenchOptions) -> Result<(), String> {
+    let runner = crate::build_cache::ScionCargoRunner::detect(crate::build_cache::BuildKind::Cross, &opts.project_root);
+    let mut cmd = runner.command();
+    cmd.args(["build", "--target", "aarch64-apple-ios-sim", "-p", &opts.package]).current_dir(&opts.project_root);
+    if !opts.debug {
+        cmd.args(["--release", "--features", &devtools_feature(&opts.project_root, &opts.package)]);
+    }
+    if !cmd.status().map_err(|e| format!("cargo: {e}"))?.success() {
+        return Err("iOS Simulator build failed".to_string());
+    }
+    let profile = if opts.debug { "debug" } else { "release" };
+    let bin = runner.target_dir().join("aarch64-apple-ios-sim").join(profile).join(&opts.package);
+    let bundle = crate::dev::stage_ios_app(&opts.project_root, &opts.package, &bin)?;
+    let installed = Command::new("xcrun")
+        .args(["simctl", "install", "booted", &bundle.display().to_string()])
+        .status()
+        .is_ok_and(|s| s.success());
+    if installed { Ok(()) } else { Err("simctl install failed (boot a Simulator first)".to_string()) }
+}
+
+fn android_app_id(root: &Path) -> String {
+    std::fs::read_to_string(root.join("templates/android-runner/AndroidManifest.xml"))
+        .ok()
+        .and_then(|m| m.split("package=\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string))
+        .unwrap_or_else(|| "com.scion.hello_lippie".to_string())
+}
+
+fn run_android(opts: &BenchOptions, scenario: Scenario) -> Result<Vec<FrameSample>, String> {
+    let app_id = android_app_id(&opts.project_root);
+    let _ = Command::new("adb").args(["shell", "am", "force-stop", &app_id]).status();
+    let started = Command::new("adb")
+        .args(["shell", "am", "start", "-n", &format!("{app_id}/dev.scion.runner.ScionActivity"), "--es", "scion.bench", scenario.name()])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !started {
+        return Err(format!("could not start {app_id} (is it installed? `scion dev --platform android --once`)"));
+    }
+    if !forward_android(DEVICE_PORT) {
+        return Err("adb forward failed".to_string());
+    }
+    let frames = measure(opts, DEVICE_PORT, None)?;
+    let _ = Command::new("adb").args(["shell", "am", "force-stop", &app_id]).status();
+    Ok(frames)
+}
+
+fn free_port() -> Option<u16> {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).ok()?.local_addr().ok().map(|a| a.port())
+}
+
+/// Connects (checking the app's pid when known), discards a 1.5s warm-up, then records
+/// `opts.seconds` of frames.
+fn measure(opts: &BenchOptions, port: u16, pid: Option<u64>) -> Result<Vec<FrameSample>, String> {
+    let client = wait_for_devtools(port, Duration::from_secs(20))?;
+    if let Some(pid) = pid
+        && json::get_u64(&client.hello, "pid") != Some(pid)
+    {
+        return Err(format!("connected to the wrong app on port {port}: {}", client.hello));
+    }
+    let _ = collect_frames(&client, Duration::from_millis(1_500));
+    let frames = collect_frames(&client, Duration::from_secs_f64(opts.seconds));
+    if frames.is_empty() { Err("no frames streamed".to_string()) } else { Ok(frames) }
+}
+
+/// Runs every requested scenario.
+///
+/// # Errors
+/// Build, install, launch or connection failures.
+pub fn run(opts: &BenchOptions) -> Result<Vec<ScenarioReport>, String> {
+    match opts.platform {
+        BenchPlatform::Ios => build_ios(opts)?,
+        BenchPlatform::Android => {
+            crate::dev::run_dev(&crate::dev::DevOptions {
+                platform: "android".to_string(),
+                package: opts.package.clone(),
+                project_root: opts.project_root.clone(),
+                once: true,
+                initial_screen: None,
+            })?;
+            let apk = crate::build_cache::ScionCargoRunner::detect(crate::build_cache::BuildKind::Cross, &opts.project_root)
+                .target_dir()
+                .join("android")
+                .join(format!("{}.apk", opts.package));
+            let ok = Command::new("adb").args(["install", "-r", &apk.display().to_string()]).status().is_ok_and(|s| s.success());
+            if !ok {
+                return Err(format!("adb install {} failed", apk.display()));
+            }
+        }
+        BenchPlatform::Host => {}
+    }
+    let mut reports = Vec::new();
+    for &scenario in &opts.scenarios {
+        let frames = match opts.platform {
+            BenchPlatform::Host => run_host(scenario, (opts.seconds * 60.0).round().max(1.0) as usize),
+            BenchPlatform::Ios => run_ios(opts, scenario)?,
+            BenchPlatform::Android => run_android(opts, scenario)?,
+        };
+        let mut stats = FrameStats::from_samples(&frames);
+        if opts.platform == BenchPlatform::Host {
+            // No display: a frame whose Rust work alone overruns the budget would have dropped.
+            stats.dropped = frames
+                .iter()
+                .filter(|f| f64::from(f.work_us()) > f64::from(f.budget_us) * scion_core::devtools::JANK_FACTOR)
+                .count();
+        }
+        reports.push(ScenarioReport::judge(scenario, stats, opts));
+    }
+    Ok(reports)
+}
+
+/// A table of reports for the terminal.
+#[must_use]
+pub fn table(reports: &[ScenarioReport]) -> String {
+    let mut out = format!(
+        "{:<20} {:>7} {:>8} {:>8} {:>8} {:>8} {:>7} {:>9}  result\n",
+        "scenario", "frames", "p50 ms", "p95 ms", "p99 ms", "p99.9", "dropped", "peak MB"
+    );
+    for r in reports {
+        let s = &r.stats;
+        out.push_str(&format!(
+            "{:<20} {:>7} {:>8.2} {:>8.2} {:>8.2} {:>8.2} {:>7} {:>9.1}  {}\n",
+            r.scenario.name(), s.frames, s.p50_ms, s.p95_ms, s.p99_ms, s.p999_ms, s.dropped,
+            s.peak_rss_bytes as f64 / 1_048_576.0,
+            if r.failures.is_empty() { "PASS".to_string() } else { format!("FAIL ({})", r.failures.join("; ")) }
+        ));
+    }
+    out
+}
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// Parses `scion bench` arguments.
+///
+/// # Errors
+/// Unknown scenario or platform.
+pub fn parse_args(args: &[String], project_root: PathBuf) -> Result<BenchOptions, String> {
+    let value_flags = ["--platform", "--seconds", "--max-p99-ms", "--max-dropped", "--package"];
+    let mut scenarios = Vec::new();
+    let mut skip = false;
+    for arg in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if value_flags.contains(&arg.as_str()) {
+            skip = true;
+            continue;
+        }
+        if arg.starts_with("--") {
+            continue;
+        }
+        scenarios.push(Scenario::parse(arg).ok_or_else(|| {
+            format!("unknown scenario '{arg}' (expected: {})", Scenario::ALL.map(Scenario::name).join(", "))
+        })?);
+    }
+    if scenarios.is_empty() {
+        scenarios = Scenario::ALL.to_vec();
+    }
+    let platform = match flag(args, "--platform").as_deref() {
+        Some("host") => BenchPlatform::Host,
+        Some("ios") => BenchPlatform::Ios,
+        Some("android") => BenchPlatform::Android,
+        None if cfg!(target_os = "macos") => BenchPlatform::Ios,
+        None => BenchPlatform::Host,
+        Some(other) => return Err(format!("unknown platform '{other}' (expected ios, android or host)")),
+    };
+    Ok(BenchOptions {
+        scenarios,
+        platform,
+        seconds: flag(args, "--seconds").and_then(|s| s.parse().ok()).unwrap_or(5.0),
+        max_p99_ms: flag(args, "--max-p99-ms").and_then(|s| s.parse().ok()),
+        max_dropped: flag(args, "--max-dropped").and_then(|s| s.parse().ok()),
+        package: flag(args, "--package").unwrap_or_else(|| "scion-gallery".to_string()),
+        project_root,
+        debug: args.iter().any(|a| a == "--debug"),
+    })
+}
+
+/// `scion bench` entry point; exit code 1 when any scenario misses its budget.
+pub fn main(args: &[String]) -> i32 {
+    let root = std::env::current_dir().unwrap_or_default();
+    let opts = match parse_args(args, root) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("scion bench: {e}");
+            return 2;
+        }
+    };
+    match run(&opts) {
+        Ok(reports) => {
+            if args.iter().any(|a| a == "--json") {
+                let body: Vec<String> = reports.iter().map(ScenarioReport::json).collect();
+                println!("{{\"platform\":\"{:?}\",\"seconds\":{},\"scenarios\":[{}]}}", opts.platform, opts.seconds, body.join(","));
+            } else {
+                print!("{}", table(&reports));
+            }
+            i32::from(reports.iter().any(|r| !r.failures.is_empty()))
+        }
+        Err(e) => {
+            eprintln!("scion bench: {e}");
+            1
+        }
+    }
+}

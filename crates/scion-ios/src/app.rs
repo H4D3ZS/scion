@@ -62,6 +62,9 @@ struct IosAppState {
     _display_target: Option<Retained<ScionDisplayLinkTarget>>,
     /// Root builder, kept so `scion_layout::lifecycle::request_rebuild` can re-run it.
     builder: Option<AppBuilder>,
+    /// Frame telemetry, perf HUD and tap-to-inspect (debug / `devtools` builds).
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    devtools: crate::devtools::IosDevtools,
 }
 
 impl IosAppState {
@@ -92,6 +95,8 @@ impl IosAppState {
 
         #[cfg(feature = "ota")]
         if let Some(guest) = self.guest.as_mut() {
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            scion_core::devtools::record_wasm(guest.memory_bytes() as u64, guest.peak_fuel_used());
             let vp = self.runtime.viewport();
             if let Ok(ops) = guest.on_viewport(&vp) {
                 self.mounter.apply_guest_frame(&ops, vp);
@@ -103,6 +108,8 @@ impl IosAppState {
             }
             return;
         }
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let state_timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::RustState);
         if scion_layout::lifecycle::take_rebuild_request() {
             self.rebuild();
         }
@@ -115,6 +122,10 @@ impl IosAppState {
 
         #[cfg(debug_assertions)]
         let t_after_dispatch = Instant::now();
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let _ = state_timer.stop();
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let layout_timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::TaffyLayout);
 
         if self.runtime.is_layout_dirty() || !ops.is_empty() {
             self.glyphs
@@ -127,6 +138,10 @@ impl IosAppState {
 
         #[cfg(debug_assertions)]
         let t_after_layout = Instant::now();
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let _ = layout_timer.stop();
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let mount_timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::NativeMount);
 
         if !ops.is_empty() {
             self.mounter.apply_ops(&ops, &self.runtime);
@@ -134,6 +149,12 @@ impl IosAppState {
         // Kinetic motion (pops, rolls, entrances, swipe / parallax attachments) plays after the
         // frame's ops, outside the animation-disabled mount transaction.
         self.mounter.apply_motions(&self.runtime);
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        {
+            let _ = mount_timer.stop();
+            scion_core::devtools::record_ops(&ops, self.mounter.mounted_view_count());
+            scion_core::devtools::stream_ops(scion_core::devtools::FRAMES.latest_frame() + 1, &ops);
+        }
 
         #[cfg(debug_assertions)]
         if log_tap_timing {
@@ -156,7 +177,24 @@ impl IosAppState {
     /// transition clocks from the ProMotion `CADisplayLink`. Advances deterministic virtual time
     /// by the real inter-frame delta only when timers are pending, so an idle UI stays at zero
     /// per-frame Rust cost (no wasted flush when nothing is scheduled).
-    fn on_vsync(&mut self, timestamp_s: f64) {
+    fn on_vsync(&mut self, timestamp_s: f64, target_s: f64) {
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        self.devtools.on_vsync(timestamp_s, target_s);
+        #[cfg(not(any(debug_assertions, feature = "devtools")))]
+        let _ = target_s;
+        self.advance_vsync(timestamp_s);
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        self.devtools.after_vsync(&self.runtime, &self.mounter, timestamp_s);
+    }
+
+    fn advance_vsync(&mut self, timestamp_s: f64) {
+        let deferred = DEFERRED_EVENTS.with(|d| std::mem::take(&mut *d.borrow_mut()));
+        if !deferred.is_empty() {
+            for (handler, payload) in deferred {
+                self.events.push(handler, payload);
+            }
+            self.flush_all(false);
+        }
         #[cfg(feature = "ota")]
         if self.guest.is_some() {
             self.last_vsync_s = timestamp_s;
@@ -217,28 +255,45 @@ thread_local! {
     static PENDING_BUILDER: RefCell<Option<AppBuilder>> = const { RefCell::new(None) };
     static SCENE_WINDOW: RefCell<Option<Retained<UIWindow>>> = const { RefCell::new(None) };
     static APP_STATE: RefCell<Option<IosAppState>> = const { RefCell::new(None) };
+    /// Native events raised while a flush holds [`APP_STATE`] (a programmatic `setContentOffset`
+    /// calling `scrollViewDidScroll:` synchronously, for one); replayed on the next vsync.
+    static DEFERRED_EVENTS: RefCell<Vec<(HandlerId, EventPayload)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Queues a native UIKit control event and triggers an immediate synchronous 0-tick
 /// reactive + layout + UIKit flush on the main thread.
 pub(crate) fn enqueue_event_and_flush(handler_id: HandlerId, payload: EventPayload) {
-    APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut()
-            && let Some(state) = guard.as_mut()
-        {
-            state.events.push(handler_id, payload);
-            state.flush_all(true);
+    APP_STATE.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut guard) => {
+            if let Some(state) = guard.as_mut() {
+                state.events.push(handler_id, payload);
+                state.flush_all(true);
+            }
         }
+        // Raised from inside a flush: keep it for the next vsync instead of dropping it.
+        Err(_) => DEFERRED_EVENTS.with(|d| d.borrow_mut().push((handler_id, payload))),
     });
 }
 
 /// Pumps the reactive virtual clock once per `CADisplayLink` vsync (ProMotion-paced).
-pub(crate) fn pump_display_link(timestamp_s: f64) {
+pub(crate) fn pump_display_link(timestamp_s: f64, target_s: f64) {
     APP_STATE.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut()
             && let Some(state) = guard.as_mut()
         {
-            state.on_vsync(timestamp_s);
+            state.on_vsync(timestamp_s, target_s);
+        }
+    });
+}
+
+/// Shake gesture: toggles the perf HUD (debug / `devtools` builds).
+#[cfg(any(debug_assertions, feature = "devtools"))]
+fn handle_shake() {
+    APP_STATE.with(|cell| {
+        if let Ok(guard) = cell.try_borrow()
+            && let Some(state) = guard.as_ref()
+        {
+            state.devtools.shake();
         }
     });
 }
@@ -255,7 +310,7 @@ define_class!(
     impl ScionDisplayLinkTarget {
         #[unsafe(method(step:))]
         fn step(&self, link: &CADisplayLink) {
-            pump_display_link(link.timestamp());
+            pump_display_link(link.timestamp(), link.targetTimestamp());
         }
     }
 );
@@ -412,6 +467,39 @@ define_class!(
                 let _: () = msg_send![super(self), traitCollectionDidChange: previous];
             }
             handle_view_controller_viewport_change(MainThreadMarker::from(self), None);
+        }
+
+        /// Debug builds take first responder so shake reaches this controller (text fields
+        /// still take it while editing; their motion events bubble up here).
+        #[unsafe(method(canBecomeFirstResponder))]
+        fn can_become_first_responder(&self) -> bool {
+            cfg!(any(debug_assertions, feature = "devtools"))
+        }
+
+        #[unsafe(method(viewDidAppear:))]
+        fn view_did_appear(&self, animated: bool) {
+            // SAFETY: Calling superclass `viewDidAppear:` on the main thread.
+            unsafe {
+                let _: () = msg_send![super(self), viewDidAppear: animated];
+            }
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            {
+                // SAFETY: plain UIResponder message on the main thread.
+                let _: bool = unsafe { msg_send![self, becomeFirstResponder] };
+            }
+        }
+
+        #[unsafe(method(motionEnded:withEvent:))]
+        fn motion_ended(&self, motion: isize, event: Option<&AnyObject>) {
+            // SAFETY: forwarding to `UIResponder` on the main thread.
+            unsafe {
+                let _: () = msg_send![super(self), motionEnded: motion, withEvent: event];
+            }
+            // UIEventSubtypeMotionShake
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            if motion == 1 {
+                handle_shake();
+            }
         }
     }
 );
@@ -579,6 +667,8 @@ fn bootstrap_window_for_scene(
         _display_link: Some(display_link),
         _display_target: Some(display_target),
         builder,
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        devtools: crate::devtools::IosDevtools::install(window.clone(), mtm),
     };
     state.flush_all(false);
 

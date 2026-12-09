@@ -7,6 +7,8 @@ license.workspace = true
 [features]
 default = []
 serde = ["dep:serde"]
+# Frame telemetry, the perf HUD and the DevTools server in optimized builds (always on in debug).
+devtools = []
 
 [dependencies]
 slotmap.workspace = true

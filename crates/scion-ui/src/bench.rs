@@ -1,0 +1,273 @@
+//! Deterministic stress scenarios for `scion bench`.
+//!
+//! An app opts in by calling [`mount_from_env`] at the top of its `build_app`: when the
+//! `SCION_BENCH` environment variable names a scenario, the scenario replaces the app's UI and
+//! drives itself from the virtual clock, so every run does the same work. `scion bench` then
+//! reads frame telemetry over `DevTools` (device) or times frames in-process (`--platform host`).
+//!
+//! | Scenario | Work per frame |
+//! |---|---|
+//! | `virtual_list_1000` | 1,000-row recycled list scrolled through its native scroll view at ~2,000pt/s |
+//! | `theme_rebuild` | full rebuild of a product page in the next of the seven presets every 400ms |
+//! | `hero_morph` | lightbox hero flight open / close every 700ms |
+//! | `glass_shader_scroll` | recycled list of glass + live-shader cards, scrolled like `virtual_list_1000` |
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use scion_core::{Align, Dimension, NodeId, Runtime};
+
+use crate::blocks::social::{Lightbox, MediaTile, media_collage_with_lightbox, media_lightbox};
+use crate::chrome::{GlassBlur, NativeChrome};
+use crate::components::{ButtonVariant, button, card};
+use crate::ergonomics::VirtualList;
+use crate::motion::scroll_to;
+use crate::perf::ScionPerfOverlay;
+use crate::presets::Preset;
+use crate::responsive::{PageScaffold, ResponsiveGrid};
+use crate::shader::{Shaded, Shader};
+use crate::theme::Theme;
+use crate::typography::{TextStyle, Typography};
+
+/// Environment variable naming the scenario to run.
+pub const BENCH_ENV: &str = "SCION_BENCH";
+/// Virtual-clock tick that drives scenarios (one 60Hz frame).
+pub const TICK_MS: u64 = 16;
+/// Scroll distance per tick in the scroll scenarios (~2,000pt/s).
+pub const SCROLL_STEP: f32 = 34.0;
+
+/// A benchmark scenario.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scenario {
+    /// 1,000-row recycled list under continuous scrolling.
+    VirtualList1000,
+    /// Full rebuilds cycling through every preset.
+    ThemeRebuild,
+    /// Repeated lightbox hero flights.
+    HeroMorph,
+    /// Glass and live-shader cards under continuous scrolling.
+    GlassShaderScroll,
+}
+
+thread_local! {
+    /// Preset index for `theme_rebuild`, surviving the rebuilds it triggers.
+    static THEME_STEP: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Scenario {
+    /// Every scenario.
+    pub const ALL: [Self; 4] = [Self::VirtualList1000, Self::ThemeRebuild, Self::HeroMorph, Self::GlassShaderScroll];
+
+    /// CLI / environment name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::VirtualList1000 => "virtual_list_1000",
+            Self::ThemeRebuild => "theme_rebuild",
+            Self::HeroMorph => "hero_morph",
+            Self::GlassShaderScroll => "glass_shader_scroll",
+        }
+    }
+
+    /// Parses a scenario name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name.trim())
+    }
+
+    /// The scenario named by `SCION_BENCH`, if any. Always `None` in release builds without the
+    /// `devtools` feature, so shipped apps never read it and the scenarios are linked out.
+    #[must_use]
+    pub fn from_env() -> Option<Self> {
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        return std::env::var(BENCH_ENV).ok().as_deref().and_then(Self::parse);
+        #[cfg(not(any(debug_assertions, feature = "devtools")))]
+        None
+    }
+
+    /// Builds the scenario into `rt` and schedules its driver; returns the scrolled node for the
+    /// scroll scenarios.
+    pub fn mount(self, rt: &mut Runtime) -> Option<NodeId> {
+        ScionPerfOverlay::set_route(self.name());
+        match self {
+            Self::VirtualList1000 => mount_scroll(rt, 1_000, false),
+            Self::GlassShaderScroll => mount_scroll(rt, 400, true),
+            Self::ThemeRebuild => {
+                mount_theme_rebuild(rt);
+                None
+            }
+            Self::HeroMorph => {
+                mount_hero(rt);
+                None
+            }
+        }
+    }
+}
+
+/// Mounts the `SCION_BENCH` scenario instead of the app when one is requested. Call it first
+/// in `build_app` and return when it reports `true`.
+pub fn mount_from_env(rt: &mut Runtime) -> bool {
+    match Scenario::from_env() {
+        Some(scenario) => {
+            scenario.mount(rt);
+            true
+        }
+        None => false,
+    }
+}
+
+const ROW: f32 = 64.0;
+const GAP: f32 = 1.0;
+
+fn mount_scroll(rt: &mut Runtime, rows: usize, glass: bool) -> Option<NodeId> {
+    let vp = rt.viewport();
+    let theme = Theme::preset(Preset::Midnight, vp.dark_mode);
+    let height = vp.height;
+    let list = rt.build(|cx| {
+        let mut list = None;
+        cx.screen(|cx| {
+            list = Some(
+                VirtualList::builder(move || rows, ROW)
+                    .gap(GAP)
+                    .viewport_height(height)
+                    .build(cx, move |cx, index| {
+                        let row = cx.hstack(move |cx| {
+                            cx.view(|_| {})
+                                .width(Dimension::Px(40.0))
+                                .height(Dimension::Px(40.0))
+                                .corner_radius(20.0)
+                                .background(theme.accent);
+                            cx.reactive_text(move || format!("Row {}", index.get() + 1))
+                                .text_style(TextStyle::body(theme))
+                                .flex_grow(1.0);
+                            cx.reactive_text(move || format!("${}.00", (index.get() * 37) % 500))
+                                .text_style(TextStyle::label(theme).tabular());
+                        })
+                        .align_items(Align::Center)
+                        .gap(theme.m)
+                        .padding(Theme::inset(theme.s))
+                        .height(Dimension::Px(ROW))
+                        .width(Dimension::Percent(100.0));
+                        if glass {
+                            row.corner_radius(18.0).glass_blur(GlassBlur::Regular).shader(Shader::aurora_from(&theme));
+                        }
+                    })
+                    .id(),
+            );
+        })
+        .background(theme.surface);
+        list
+    })?;
+    let max = (rows as f32 * (ROW + GAP) - height).max(0.0);
+    let y = Rc::new(Cell::new(0.0f32));
+    let dir = Rc::new(Cell::new(1.0f32));
+    rt.schedule_interval(TICK_MS, move || {
+        let mut next = y.get() + SCROLL_STEP * dir.get();
+        if next >= max || next <= 0.0 {
+            dir.set(-dir.get());
+            next = next.clamp(0.0, max);
+        }
+        y.set(next);
+        scroll_to(list, next, false);
+    });
+    Some(list)
+}
+
+fn mount_theme_rebuild(rt: &mut Runtime) {
+    let step = THEME_STEP.with(Cell::get);
+    let preset = Preset::ALL[step % Preset::ALL.len()];
+    let theme = Theme::preset(preset, rt.viewport().dark_mode);
+    rt.build(|cx| {
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.text(preset.name()).text_style(TextStyle::display(theme));
+            ResponsiveGrid::with_min_width(150.0).mount(cx, move |cx| {
+                for i in 0..24 {
+                    card(cx, theme, move |cx| {
+                        cx.text(format!("Product {i}")).text_style(TextStyle::title(theme));
+                        cx.text(format!("${}.00", 20 + i * 7)).text_style(TextStyle::body(theme).tabular());
+                        button(cx, "Add", ButtonVariant::Primary, theme);
+                    });
+                }
+            });
+        });
+    });
+    rt.schedule_after(400, move || {
+        THEME_STEP.with(|s| s.set(step + 1));
+        scion_layout::lifecycle::request_rebuild();
+    });
+}
+
+fn mount_hero(rt: &mut Runtime) {
+    let theme = Theme::preset(Preset::Social, rt.viewport().dark_mode);
+    let tiles: Vec<MediaTile> = (0..4)
+        .map(|i| MediaTile::new([0x1E3A_8AFF, 0x7C3A_EDFF, 0x0F76_6EFF, 0xB45F_06FF][i], "photo", format!("Photo {}", i + 1)))
+        .collect();
+    let lightbox = rt.build(|cx| {
+        let lightbox = Lightbox::new(cx, tiles.len());
+        let for_page = tiles.clone();
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.text("Hero morph").text_style(TextStyle::display(theme));
+            media_collage_with_lightbox(cx, &for_page, lightbox, 0, theme);
+        });
+        media_lightbox(cx, lightbox, &tiles, theme);
+        lightbox
+    });
+    let open = Rc::new(Cell::new(false));
+    let photo = Rc::new(Cell::new(0usize));
+    rt.schedule_interval(700, move || {
+        if open.get() {
+            lightbox.close();
+        } else {
+            photo.set((photo.get() + 1) % 4);
+            lightbox.show(photo.get());
+        }
+        open.set(!open.get());
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_round_trip() {
+        for s in Scenario::ALL {
+            assert_eq!(Scenario::parse(s.name()), Some(s));
+        }
+        assert_eq!(Scenario::parse("nope"), None);
+    }
+
+    #[test]
+    fn scroll_scenarios_drive_their_list_from_the_clock() {
+        for scenario in [Scenario::VirtualList1000, Scenario::GlassShaderScroll] {
+            let _ = scion_layout::motion::drain();
+            let mut rt = Runtime::new();
+            let list = scenario.mount(&mut rt).expect("list");
+            rt.flush_mutations();
+            rt.advance_clock(TICK_MS * 3);
+            let scrolls: Vec<f32> = scion_layout::motion::drain()
+                .into_iter()
+                .filter(|c| c.node == list)
+                .filter_map(|c| match c.kind {
+                    scion_layout::motion::MotionKind::ScrollTo { y, .. } => Some(y),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(scrolls, vec![SCROLL_STEP, SCROLL_STEP * 2.0, SCROLL_STEP * 3.0], "{scenario:?}");
+        }
+    }
+
+    #[test]
+    fn theme_rebuild_cycles_presets_and_hero_toggles() {
+        let mut rt = Runtime::new();
+        Scenario::ThemeRebuild.mount(&mut rt);
+        assert!(rt.node_count() > 100);
+        rt.advance_clock(400);
+        assert!(scion_layout::lifecycle::take_rebuild_request());
+        let mut rt = Runtime::new();
+        Scenario::HeroMorph.mount(&mut rt);
+        rt.flush_mutations();
+        rt.advance_clock(700);
+        assert!(rt.nodes().any(|(_, n)| n.a11y_label.as_deref() == Some("Close photo")));
+    }
+}

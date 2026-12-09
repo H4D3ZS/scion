@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scion DevTools</title>
+<style>
+  :root { --bg:#0b0b0f; --panel:#15151c; --line:#26262f; --ink:#ececf1; --muted:#8b8b99;
+          --good:#34c759; --warn:#ff9f0a; --jank:#ff453a; --accent:#0a84ff; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:10px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:2; }
+  header h1 { font-size:14px; margin:0; font-weight:650; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--jank); display:inline-block; margin-right:6px; }
+  .dot.on { background:var(--good); }
+  .kpis { display:flex; gap:18px; font-family:var(--mono); }
+  .kpi b { display:block; font-size:16px; } .kpi span { color:var(--muted); font-size:11px; }
+  .toggles { margin-left:auto; display:flex; gap:8px; }
+  button, .toggle { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:7px; padding:5px 10px; font:inherit; cursor:pointer; }
+  button:hover { border-color:#3a3a46; } .toggle.active { border-color:var(--accent); color:#fff; background:#0a84ff22; }
+  main { display:grid; grid-template-columns: minmax(0,1.6fr) minmax(320px,1fr); gap:12px; padding:12px 16px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; min-width:0; }
+  section h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 8px; font-weight:600; }
+  canvas { width:100%; display:block; }
+  .legend { display:flex; gap:12px; color:var(--muted); font-size:11px; margin-top:6px; }
+  .sw { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  pre, .mono { font-family:var(--mono); font-size:11.5px; }
+  pre { white-space:pre-wrap; word-break:break-all; margin:0; max-height:260px; overflow:auto; color:#cfcfd8; }
+  .tree { max-height:420px; overflow:auto; font-family:var(--mono); font-size:11.5px; }
+  .tree div { padding:1px 4px; border-radius:4px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tree div:hover { background:#ffffff0d; } .tree div.sel { background:#0a84ff33; }
+  .muted { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-family:var(--mono); font-size:11.5px; }
+  td { padding:2px 4px; border-bottom:1px solid var(--line); vertical-align:top; } td:first-child { color:var(--muted); width:38%; }
+  .box { position:relative; margin:8px 0; font-family:var(--mono); font-size:10.5px; text-align:center; }
+  .box div { border:1.5px solid; padding:16px 18px 8px; border-radius:4px; }
+  .box .m { border-color:var(--warn); } .box .b { border-color:var(--accent); } .box .p { border-color:var(--good); } .box .c { border:1px dashed #555; padding:6px; }
+  .box label { position:absolute; margin-top:-14px; font-size:10px; color:var(--muted); }
+  .span2 { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span id="dot" class="dot"></span>Scion DevTools</h1>
+  <span id="status" class="muted mono">connecting to 127.0.0.1:__SCION_DEVTOOLS_PORT__…</span>
+  <div class="kpis">
+    <div class="kpi"><b id="fps">–</b><span>FPS</span></div>
+    <div class="kpi"><b id="dropped">–</b><span>dropped</span></div>
+    <div class="kpi"><b id="p95">–</b><span>p95 ms</span></div>
+    <div class="kpi"><b id="p99">–</b><span>p99 ms</span></div>
+    <div class="kpi"><b id="rt">–</b><span>Rust+Taffy µs</span></div>
+    <div class="kpi"><b id="mount">–</b><span>mount ms</span></div>
+    <div class="kpi"><b id="rss">–</b><span>RAM MB</span></div>
+  </div>
+  <div class="toggles">
+    <button class="toggle" id="t-overlay">HUD</button>
+    <button class="toggle" id="t-inspect">Tap to inspect</button>
+    <button class="toggle" id="t-ops">Stream ops</button>
+  </div>
+</header>
+<main>
+  <section class="span2">
+    <h2>Frame timeline · last 300 frames (click a red frame)</h2>
+    <canvas id="timeline" height="150"></canvas>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--good)"></i>on time</span>
+      <span><i class="sw" style="background:var(--warn)"></i>tight (work &gt; ½ budget)</span>
+      <span><i class="sw" style="background:var(--jank)"></i>dropped (&gt; budget × 1.15)</span>
+      <span class="mono" id="budget"></span>
+    </div>
+    <h2 style="margin-top:12px">Stages per frame · Rust state · taffy · wire encode · native mount</h2>
+    <canvas id="stages" height="90"></canvas>
+  </section>
+  <section>
+    <h2>Slow-frame drilldown</h2>
+    <div id="jank" class="muted">Click a red frame in the timeline.</div>
+  </section>
+  <section>
+    <h2>Activity</h2>
+    <table id="activity"></table>
+  </section>
+  <section>
+    <h2>Arena <button id="snap" style="float:right;margin-top:-4px">Snapshot</button></h2>
+    <div id="tree" class="tree muted">Take a snapshot to browse the node tree.</div>
+  </section>
+  <section>
+    <h2>Inspector</h2>
+    <div id="node" class="muted">Select a node here, or turn on “Tap to inspect” and tap the device.</div>
+  </section>
+  <section class="span2">
+    <h2>MutationOps <span class="muted" id="wire"></span></h2>
+    <pre id="ops" class="muted">Turn on “Stream ops” to watch op batches.</pre>
+  </section>
+</main>
+<script>
+"use strict";
+const PORT = "__SCION_DEVTOOLS_PORT__";
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+const COLORS = { good:"#34c759", warn:"#ff9f0a", jank:"#ff453a" };
+let ws = null, frames = [], selected = null, flags = { overlay:false, inspect_mode:false, stream_ops:false };
+let eventRates = {}, lastActivityAt = performance.now();
+
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+function connect() {
+  ws = new WebSocket("ws://127.0.0.1:" + PORT + "/");
+  ws.onopen = () => { $("dot").classList.add("on"); };
+  ws.onclose = () => { $("dot").classList.remove("on"); $("status").textContent = "disconnected, retrying…"; setTimeout(connect, 1000); };
+  ws.onmessage = ev => { let m; try { m = JSON.parse(ev.data); } catch { return; } handle(m); };
+}
+
+function handle(m) {
+  switch (m.type) {
+    case "hello": $("status").textContent = m.os + " · pid " + m.pid + " · wire v" + m.wire_version; $("wire").textContent = "wire v" + m.wire_version; break;
+    case "frames": frames.push(...m.frames); if (frames.length > 300) frames = frames.slice(-300); draw(); quickKpis(); break;
+    case "activity": activity(m); break;
+    case "jank": jank(m); break;
+    case "tree": tree(m); break;
+    case "node": node(m); break;
+    case "ops": ops(m); break;
+  }
+}
+
+function kpis(s) {
+  $("fps").textContent = s.fps.toFixed(1); $("dropped").textContent = s.dropped;
+  $("p95").textContent = s.p95_ms.toFixed(2); $("p99").textContent = s.p99_ms.toFixed(2);
+  $("rt").textContent = s.busy_frames ? s.rust_taffy_us.toFixed(0) : "idle";
+  $("mount").textContent = s.busy_frames ? s.native_mount_ms.toFixed(2) : "idle";
+  $("rss").textContent = (s.rss / 1048576).toFixed(0);
+}
+
+// Live KPIs from the frame stream between the half-second activity summaries.
+function quickKpis() {
+  const w = frames.slice(-120); if (!w.length) return;
+  const ms = w.map(frameMs).sort((a, b) => a - b), pick = q => ms[Math.max(0, Math.ceil(q * ms.length) - 1)];
+  const mean = ms.reduce((a, b) => a + b, 0) / ms.length;
+  $("fps").textContent = mean > 0 ? (1000 / mean).toFixed(1) : "–";
+  $("dropped").textContent = w.filter(f => f.dropped).length;
+  $("p95").textContent = pick(0.95).toFixed(2); $("p99").textContent = pick(0.99).toFixed(2);
+  $("rss").textContent = (w[w.length - 1].rss / 1048576).toFixed(0);
+}
+
+function fit(c) { const r = c.getBoundingClientRect(); const d = devicePixelRatio || 1; if (c.width !== r.width * d) { c.width = r.width * d; c.height = c.getAttribute("height") * d; } const g = c.getContext("2d"); g.setTransform(d,0,0,d,0,0); return [g, r.width, +c.getAttribute("height")]; }
+
+function frameMs(f) { return (f.dt_us > 0 ? f.dt_us : (f.rust_us + f.taffy_us + f.encode_us + f.mount_us)) / 1000; }
+
+function draw() {
+  const [g, w, h] = fit($("timeline"));
+  g.clearRect(0, 0, w, h);
+  const budget = (frames.length ? frames[frames.length - 1].budget_us : 16667) / 1000 || 16.67;
+  const top = budget * 3, slot = w / 300;
+  const y = ms => h - Math.min(ms / top, 1) * (h - 6);
+  g.strokeStyle = "#ffffff30"; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, y(budget)); g.lineTo(w, y(budget)); g.stroke(); g.setLineDash([]);
+  frames.forEach((f, i) => { const x = (300 - frames.length + i) * slot; const ms = frameMs(f); g.fillStyle = COLORS[f.health]; g.fillRect(x, y(ms), Math.max(slot - 1, 1), h - y(ms)); });
+  $("budget").textContent = "budget " + budget.toFixed(2) + "ms (dashed)";
+  const [s, sw, sh] = fit($("stages"));
+  s.clearRect(0, 0, sw, sh);
+  const parts = [["rust_us", "#bf5af2"], ["taffy_us", "#0a84ff"], ["encode_us", "#64d2ff"], ["mount_us", "#ffd60a"]];
+  const sy = us => Math.min(us / (budget * 1000), 1) * (sh - 4);
+  frames.forEach((f, i) => { let base = sh; const x = (300 - frames.length + i) * slot;
+    parts.forEach(([k, c]) => { const hh = sy(f[k]); if (hh > 0) { s.fillStyle = c; s.fillRect(x, base - hh, Math.max(slot - 1, 1), hh); base -= hh; } }); });
+}
+
+$("timeline").addEventListener("click", ev => {
+  const r = ev.target.getBoundingClientRect(); const i = Math.floor((ev.clientX - r.left) / (r.width / 300)) - (300 - frames.length);
+  const f = frames[i]; if (!f) return;
+  if (f.dropped) send({ cmd: "jank", frame: f.frame });
+  else { $("jank").replaceChildren(el("div", "Frame " + f.frame + " was on time (" + frameMs(f).toFixed(2) + "ms of " + (f.budget_us/1000).toFixed(2) + "ms).", "muted")); }
+});
+
+function rows(target, pairs) { target.replaceChildren(...pairs.map(([k, v]) => { const tr = el("tr"); tr.append(el("td", k), el("td", String(v))); return tr; })); }
+
+function activity(m) {
+  kpis(m.stats);
+  const now = performance.now(), secs = Math.max((now - lastActivityAt) / 1000, 0.001); lastActivityAt = now;
+  const ev = m.events.map(([k, n]) => [k + " events (last frame)", n]);
+  const sig = m.signals.slice(0, 8).map(([k, n]) => [k, n + " writes"]);
+  const pairs = [["frames in window", m.stats.frames], ["busy frames", m.stats.busy_frames], ["p50 / p99.9", m.stats.p50_ms.toFixed(2) + " / " + m.stats.p999_ms.toFixed(2) + " ms"], ["peak RAM", (m.stats.peak_rss / 1048576).toFixed(1) + " MB"], ...ev, ...sig];
+  if (m.wasm) pairs.push(["wasmi linear memory", (m.wasm.memory / 1024).toFixed(0) + " KiB"], ["wasmi peak fuel / dispatch", m.wasm.fuel]);
+  rows($("activity"), pairs);
+}
+
+function jank(m) {
+  const box = $("jank");
+  if (m.missing) { box.replaceChildren(el("div", "That frame is no longer retained (64 most recent dropped frames are kept).", "muted")); return; }
+  const s = m.sample, kids = [];
+  kids.push(el("div", "Frame " + s.frame + " · " + (s.dt_us/1000).toFixed(2) + "ms vs " + (s.budget_us/1000).toFixed(2) + "ms budget · route “" + (m.route || "–") + "”"));
+  const t = el("table"); rows(t, [["Rust state", s.rust_us + " µs"], ["taffy layout", s.taffy_us + " µs"], ["wire encode", s.encode_us + " µs"], ["native mount", s.mount_us + " µs"], ["ops applied", m.ops_total], ["native views", s.views], ...m.spans.map(([n, us]) => [n, us + " µs"]), ...m.histogram.map(([n, c]) => ["op " + n, c]), ["dirty subtrees", m.dirty_roots.join(", ") || "–"]]);
+  kids.push(t, el("h2", "Op batch (head)"), el("pre", m.ops.slice(0, 60).join("\n") || "no ops (work happened outside the mount)"));
+  box.replaceChildren(...kids); box.classList.remove("muted");
+}
+
+function tree(m) {
+  const box = $("tree"); box.classList.remove("muted");
+  const head = el("div", m.count + " of " + m.total + " nodes", "muted");
+  box.replaceChildren(head, ...m.nodes.map(n => {
+    const d = el("div", "  ".repeat(n.depth) + n.kind + (n.tag ? " #" + n.tag : "") + (n.label ? "  “" + n.label + "”" : "") + (n.hidden ? "  (hidden)" : ""));
+    d.style.paddingLeft = (4 + n.depth * 10) + "px"; d.textContent = n.kind + (n.tag ? " #" + n.tag : "") + (n.label ? "  “" + n.label + "”" : "") + (n.hidden ? "  (hidden)" : "");
+    d.onclick = () => { document.querySelectorAll(".tree div.sel").forEach(x => x.classList.remove("sel")); d.classList.add("sel"); send({ cmd: "inspect", node: n.id }); };
+    return d; }));
+}
+
+function node(m) {
+  const box = $("node"); box.classList.remove("muted");
+  const fr = f => f ? f.map(v => v.toFixed(1)).join(", ") : "–";
+  const ins = i => "t " + i[0] + " · r " + i[1] + " · b " + i[2] + " · l " + i[3];
+  const t = el("table");
+  rows(t, [["kind", m.kind], ["tag", m.tag || "–"], ["native class", m.native_class], ["frame (x, y, w, h)", fr(m.frame)], ["screen frame", fr(m.screen_frame)], ["padding", ins(m.padding)], ["margin", ins(m.margin)], ["safe area", ins(m.safe_area) + (m.owns_safe_area ? " (applied here)" : "")], ["signals", m.signals.join(", ") || "none"], ["text", m.text || "–"], ["a11y label", m.a11y_label || "–"], ["children", m.children], ["hidden", m.hidden], ["path", m.path.join(" › ")]]);
+  const boxm = el("div", undefined, "box"); const mm = el("div", undefined, "m"), bb = el("div", undefined, "b"), pp = el("div", undefined, "p"), cc = el("div", m.screen_frame ? m.screen_frame[2].toFixed(0) + " × " + m.screen_frame[3].toFixed(0) : "content", "c");
+  mm.append(el("label", "margin"), bb); bb.append(el("label", "border"), pp); pp.append(el("label", "padding"), cc); boxm.append(mm);
+  box.replaceChildren(boxm, t);
+}
+
+function ops(m) {
+  const lines = ["frame " + m.frame + " · " + m.count + " ops · " + m.histogram.map(([k, n]) => k + "×" + n).join("  "), ...m.head, ""];
+  const pre = $("ops"); pre.classList.remove("muted");
+  pre.textContent = (lines.join("\n") + "\n" + pre.textContent).slice(0, 20000);
+}
+
+[["t-overlay", "overlay"], ["t-inspect", "inspect_mode"], ["t-ops", "stream_ops"]].forEach(([id, cmd]) => {
+  $(id).onclick = () => { flags[cmd] = !flags[cmd]; $(id).classList.toggle("active", flags[cmd]); send({ cmd, on: flags[cmd] }); };
+});
+$("snap").onclick = () => send({ cmd: "snapshot" });
+addEventListener("resize", draw);
+connect();
+</script>
+</body>
+</html>

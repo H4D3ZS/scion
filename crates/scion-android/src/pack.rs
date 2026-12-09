@@ -1777,6 +1777,11 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
                 f[0] = *gap;
                 18
             }
+            MotionKind::ScrollTo { y, animated } => {
+                f[0] = *y;
+                f[1] = if *animated { 1.0 } else { 0.0 };
+                19
+            }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 aux = node_id_to_i32_pair(*content);
                 f[0] = *actions_width;
@@ -1843,17 +1848,35 @@ pub fn flush_frame_batch(
     events: &mut EventQueue,
     packer: &mut AndroidFramePacker,
 ) -> PackedBatch {
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    use scion_core::devtools::{Stage, StageTimer};
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    let timer = StageTimer::start(Stage::RustState);
     events.flush_into(runtime);
     let mut ops = runtime.flush_mutations();
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    let _ = timer.stop();
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    let timer = StageTimer::start(Stage::TaffyLayout);
     if runtime.is_layout_dirty() || !ops.is_empty() {
         let layout_ops = layout.compute(runtime, measurer);
         ops.extend(layout_ops);
     }
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    let _ = timer.stop();
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    let timer = StageTimer::start(Stage::WireEncode);
     let mut batch = packer.pack_frame(&ops);
     // Kinetic motion rides the same single JNI crossing, after the frame's ops.
     let mut motions = packer.entrance_motions(&ops, runtime);
     motions.extend(scion_layout::motion::drain());
     pack_motions(&mut batch, &motions);
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    {
+        let _ = timer.stop();
+        scion_core::devtools::record_ops(&ops, runtime.node_count());
+        scion_core::devtools::stream_ops(scion_core::devtools::FRAMES.latest_frame() + 1, &ops);
+    }
     batch
 }
 

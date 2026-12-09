@@ -37,6 +37,8 @@ pub mod tonal;
 pub mod physics;
 pub mod kit;
 pub mod ergonomics;
+pub mod perf;
+pub mod bench;
 pub mod virtualize;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
@@ -82,7 +84,7 @@ pub mod prelude {
     pub use crate::blocks::{Tone, icon_button, ink_on, status_pill};
     pub use crate::motion::{
         DEFAULT_STAGGER_MS, Kinetic, MotionKind, MotionTransform, Spring, SwipeAction,
-        animate_to, animated_counter, like_burst, parallax_scroll_header, pull_to_refresh, staggered_entrance,
+        animate_to, animated_counter, scroll_to, like_burst, parallax_scroll_header, pull_to_refresh, staggered_entrance,
         swipe_action_row,
     };
     pub use crate::presets::Preset;
@@ -92,6 +94,7 @@ pub mod prelude {
     pub use crate::ergonomics::{
         Column, Modal, Pressable, Row, ScrollView, Spacer, Stack, VirtualGrid, VirtualList,
     };
+    pub use crate::perf::ScionPerfOverlay;
     pub use crate::kit::accordion::accordion;
     pub use crate::kit::breadcrumb::breadcrumb;
     pub use crate::kit::command_palette::{Command, command_palette};

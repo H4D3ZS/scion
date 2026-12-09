@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 mod clock;
+pub mod devtools;
 mod embed;
 mod focus;
 mod id;
@@ -60,7 +61,7 @@ pub use crate::id::{
 pub use crate::mutation::{
     A11yRole, ContentMode, EventKind, EventPayload, FontAsset, FontWeight, HapticStyle,
     ImageSource, IntoFontWeight, MutationOp, PanEvent, ProgressValue, ReturnKeyType, SpringSpec,
-    SwipeDirection, TransitionSpec, WidgetKind,
+    SwipeDirection, TransitionSpec, WIRE_VERSION, WidgetKind,
 };
 pub use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,

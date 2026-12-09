@@ -399,6 +399,9 @@ pub enum EventPayload {
     Navigation(NavigationEvent),
 }
 
+/// Version of the `MutationOp` wire encoding shared by the mounters and reported by `DevTools`.
+pub const WIRE_VERSION: u32 = 1;
+
 /// Flat frame-diff instruction emitted by `scion-core`, `scion-layout`, and `scion-router`
 /// and consumed by `scion-ios` (direct `objc2` FFI) and `scion-android` (batched packed-array JNI).
 #[derive(Clone, Debug, PartialEq)]

@@ -148,56 +148,30 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
                 return Err("iOS simulator build failed".to_string());
             }
 
-            // Copy directly into ~/.scion/cache/ios-shell.app (zero DerivedData!).
             let bin = target_dir
                 .join("aarch64-apple-ios-sim")
                 .join("debug")
                 .join(&opts.package);
-            let app_bundle = cached_ios_shell_app();
-            fs::create_dir_all(&app_bundle)
-                .map_err(|e| format!("failed to create {}: {e}", app_bundle.display()))?;
-            fs::copy(&bin, app_bundle.join(&opts.package))
-                .map_err(|e| format!("failed to copy binary {}: {e}", bin.display()))?;
-
-            let template_plist = opts
-                .project_root
-                .join("templates")
-                .join("ios-shell.app")
-                .join("Info.plist");
-            if template_plist.is_file() {
-                let raw = fs::read_to_string(&template_plist)
-                    .map_err(|e| format!("failed to read Info.plist template: {e}"))?;
-                let patched = raw
-                    .replace("<string>scion-app</string>", &format!("<string>{}</string>", opts.package))
-                    .replace(
-                        "<string>com.scion.app</string>",
-                        &format!("<string>com.scion.{}</string>", opts.package),
-                    );
-                let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
-                let merged = merge_ios_plist(&patched, &plugins);
-                fs::write(app_bundle.join("Info.plist"), merged)
-                    .map_err(|e| format!("failed to write Info.plist: {e}"))?;
-            }
-
-            let sign = Command::new("codesign")
-                .args(["--force", "--sign", "-", &app_bundle.display().to_string()])
-                .status()
-                .map_err(|e| format!("failed to run codesign: {e}"))?;
-            if !sign.success() {
-                return Err("ad-hoc codesign failed".to_string());
-            }
+            let app_bundle = stage_ios_app(&opts.project_root, &opts.package, &bin)?;
 
             let _ = Command::new("xcrun")
                 .args(["simctl", "install", "booted", &app_bundle.display().to_string()])
                 .status();
 
-            // Deep-launch directly into a single screen, bypassing login/onboarding.
-            if let Some(screen) = opts.initial_screen.as_deref() {
+            // Deep-launch directly into a single screen, bypassing login/onboarding, and/or with
+            // the perf HUD on (`scion.toml` `[dev] perf_overlay = true`).
+            let overlay = perf_overlay_requested(&opts.project_root);
+            if opts.initial_screen.is_some() || overlay {
                 let bundle_id = format!("com.scion.{}", opts.package);
-                let _ = Command::new("xcrun")
-                    .args(["simctl", "launch", "booted", &bundle_id])
-                    .env("SIMCTL_CHILD_SCION_INITIAL_SCREEN", screen)
-                    .status();
+                let mut launch = Command::new("xcrun");
+                launch.args(["simctl", "launch", "booted", &bundle_id]);
+                if let Some(screen) = opts.initial_screen.as_deref() {
+                    launch.env("SIMCTL_CHILD_SCION_INITIAL_SCREEN", screen);
+                }
+                if overlay {
+                    launch.env("SIMCTL_CHILD_SCION_PERF_OVERLAY", "1");
+                }
+                let _ = launch.status();
             }
             Ok(())
         }
@@ -285,4 +259,55 @@ fn visit_rs_mtimes(dir: &Path, newest: &mut SystemTime) {
                     *newest = modified;
                 }
     }
+}
+
+/// Copies the simulator binary `bin` of `package` into the cached iOS shell bundle with a patched
+/// `Info.plist` (bundle id `com.scion.<package>`) and ad-hoc signs it; returns the bundle path.
+///
+/// # Errors
+/// When copying, plist patching or `codesign` fails.
+pub fn stage_ios_app(project_root: &Path, package: &str, bin: &Path) -> Result<PathBuf, String> {
+    // Copy directly into ~/.scion/cache/ios-shell.app (zero DerivedData!).
+    let app_bundle = cached_ios_shell_app();
+    fs::create_dir_all(&app_bundle)
+        .map_err(|e| format!("failed to create {}: {e}", app_bundle.display()))?;
+    fs::copy(bin, app_bundle.join(package))
+        .map_err(|e| format!("failed to copy binary {}: {e}", bin.display()))?;
+
+    let template_plist = project_root
+        .join("templates")
+        .join("ios-shell.app")
+        .join("Info.plist");
+    if template_plist.is_file() {
+        let raw = fs::read_to_string(&template_plist)
+            .map_err(|e| format!("failed to read Info.plist template: {e}"))?;
+        let patched = raw
+            .replace("<string>scion-app</string>", &format!("<string>{package}</string>"))
+            .replace(
+                "<string>com.scion.app</string>",
+                &format!("<string>com.scion.{package}</string>"),
+            );
+        let plugins = discover_app_plugins(project_root, package)?;
+        let merged = merge_ios_plist(&patched, &plugins);
+        fs::write(app_bundle.join("Info.plist"), merged)
+            .map_err(|e| format!("failed to write Info.plist: {e}"))?;
+    }
+
+    let sign = Command::new("codesign")
+        .args(["--force", "--sign", "-", &app_bundle.display().to_string()])
+        .status()
+        .map_err(|e| format!("failed to run codesign: {e}"))?;
+    if !sign.success() {
+        return Err("ad-hoc codesign failed".to_string());
+    }
+    Ok(app_bundle)
+}
+
+/// Whether `scion.toml` asks for the in-app perf HUD at launch (`[dev] perf_overlay = true`).
+#[must_use]
+pub fn perf_overlay_requested(project_root: &Path) -> bool {
+    crate::scion_toml::ScionToml::load(project_root)
+        .ok()
+        .and_then(|t| t.get("dev.perf_overlay"))
+        .is_some_and(|v| v == "true")
 }

@@ -9,12 +9,14 @@
 pub mod ai;
 pub mod android_version;
 pub mod backend;
+pub mod bench;
 pub mod build_cache;
 pub mod cache;
 pub mod check;
 pub mod dev;
 pub mod go;
 pub mod device;
+pub mod devtools;
 pub mod docs;
 pub mod eject;
 pub mod identity;

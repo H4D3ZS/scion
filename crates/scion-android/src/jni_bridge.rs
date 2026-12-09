@@ -1,5 +1,9 @@
 //! Quarantined JNI entry points and single-call 3-buffer packed-array flusher for Android.
 
+// clippy 1.98 flags this module's `thread_local!` even where the initializer is already
+// `const { .. }`; `STRING_INTERNER` cannot be const (it builds a `HashMap`).
+#![allow(clippy::missing_const_for_thread_local)]
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::collections::HashMap;
@@ -223,6 +227,8 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
         let mounter_local = env.new_local_ref(state.mounter.as_obj())?;
         #[cfg(feature = "ota")]
         if let Some(guest) = state.guest.as_mut() {
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            scion_core::devtools::record_wasm(guest.memory_bytes() as u64, guest.peak_fuel_used());
             let mut ops = guest
                 .on_viewport(&state.runtime.viewport())
                 .unwrap_or_default();
@@ -250,7 +256,7 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
                 fresh.set_waker(waker);
             }
             fresh.set_task_spawner(Arc::new(|task: Box<dyn FnOnce() + Send>| {
-                std::thread::spawn(move || task());
+                std::thread::spawn(task);
             }));
             builder(&mut fresh);
             state.runtime = fresh;
@@ -274,7 +280,11 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
                 &mut state.packer,
             )
         };
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::NativeMount);
         push_batch_to_java(env, &mounter_local, &batch)?;
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let _ = timer.stop();
         Ok(())
     })
 }
@@ -299,6 +309,8 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
     keyboard_height: jfloat,
     rtl: jboolean,
 ) {
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    scion_core::devtools::launch();
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         let mounter_global = env.new_global_ref(&mounter)?;
         // A fresh activity means a fresh `ScionViewMounter` with an empty string/bitmap cache;
@@ -331,7 +343,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
         // runs off the UI thread and completions bounce back through `postToMainThread`.
         runtime.set_waker(waker.clone());
         runtime.set_task_spawner(Arc::new(|task: Box<dyn FnOnce() + Send>| {
-            std::thread::spawn(move || task());
+            std::thread::spawn(task);
         }));
         let packer = AndroidFramePacker::new();
         if let Ok(mut policies) = WEB_POLICIES.lock() {
@@ -350,10 +362,8 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
         let use_native = true;
         #[cfg(feature = "ota")]
         let use_native = guest.is_none();
-        if use_native {
-            if let Some(builder) = APP_BUILDER.get() {
-                builder(&mut runtime);
-            }
+        if use_native && let Some(builder) = APP_BUILDER.get() {
+            builder(&mut runtime);
         }
         APP_STATE.with(|cell| {
             *cell.borrow_mut() = Some(AndroidAppState {
@@ -415,11 +425,11 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnViewportChang
 
         let changed = APP_STATE.with(|cell| {
             let mut guard = cell.borrow_mut();
-            if let Some(state) = guard.as_mut() {
-                if state.runtime.viewport() != next {
-                    state.runtime.set_viewport(next);
-                    return true;
-                }
+            if let Some(state) = guard.as_mut()
+                && state.runtime.viewport() != next
+            {
+                state.runtime.set_viewport(next);
+                return true;
             }
             false
         });
@@ -755,5 +765,180 @@ impl scion_layout::TextMeasurer for GuestMeasurer {
                     .measure(text, font_size, weight, max_width))
             })
             .unwrap_or((0.0, font_size))
+    }
+}
+
+/// Whether this library was built with frame telemetry, the perf HUD and `DevTools` (debug
+/// builds, or the `devtools` feature). The runner only installs its hooks when it is.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDevtoolsEnabled<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+) -> jboolean {
+    cfg!(any(debug_assertions, feature = "devtools"))
+}
+
+#[cfg(any(debug_assertions, feature = "devtools"))]
+mod devtools_jni {
+    //! `Choreographer` / `FrameMetrics` telemetry, the HUD snapshot and tap-to-inspect.
+
+    use jni::errors::ThrowRuntimeExAndDefault;
+    use jni::objects::{JFloatArray, JObject, JString};
+    use jni::sys::{jboolean, jlong};
+    use jni::EnvUnowned;
+    use scion_core::devtools::{self, FRAMES, FrameHealth, FrameStats};
+    use scion_core::{WidgetKind, node_id_from_u64, node_id_to_u64};
+
+    use super::APP_STATE;
+
+    /// Bars in the HUD sparkline.
+    const BARS: usize = 60;
+
+    fn android_class(kind: Option<WidgetKind>) -> String {
+        match kind {
+            Some(WidgetKind::Text) => "android.widget.TextView",
+            Some(WidgetKind::Button) => "android.widget.Button",
+            Some(WidgetKind::TextInput) => "android.widget.EditText",
+            Some(WidgetKind::ScrollView) => "android.widget.ScrollView",
+            Some(WidgetKind::LazyList) => "androidx.recyclerview.widget.RecyclerView",
+            Some(WidgetKind::Image) => "android.widget.ImageView",
+            Some(_) => "android.widget.FrameLayout",
+            None => "unmounted",
+        }
+        .to_string()
+    }
+
+    /// Closes one frame at a `Choreographer` vsync: `budget_nanos` is the display's refresh
+    /// period, `rss_bytes` the process's native + Java heap. Then answers `DevTools` commands.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFrameTelemetry<'caller>(
+        _unowned_env: EnvUnowned<'caller>,
+        _activity: JObject<'caller>,
+        frame_time_nanos: jlong,
+        dt_nanos: jlong,
+        budget_nanos: jlong,
+        rss_bytes: jlong,
+    ) {
+        let us = |ns: jlong| u32::try_from(ns.max(0) / 1_000).unwrap_or(u32::MAX);
+        devtools::commit_vsync(
+            (frame_time_nanos.max(0) / 1_000) as u64,
+            us(budget_nanos),
+            us(dt_nanos),
+            rss_bytes.max(0) as u64,
+        );
+        APP_STATE.with(|cell| {
+            if let Ok(guard) = cell.try_borrow()
+                && let Some(state) = guard.as_ref()
+            {
+                let rt = &state.runtime;
+                devtools::pump(rt, &|id| android_class(rt.get_node(id).map(|n| n.kind)));
+            }
+        });
+    }
+
+    /// `Window.OnFrameMetricsAvailableListener` (API 24+) durations for the latest frame.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFrameMetrics<'caller>(
+        _unowned_env: EnvUnowned<'caller>,
+        _activity: JObject<'caller>,
+        total_nanos: jlong,
+        layout_measure_nanos: jlong,
+        draw_nanos: jlong,
+    ) {
+        let us = |ns: jlong| u32::try_from(ns.max(0) / 1_000).unwrap_or(u32::MAX);
+        devtools::record_hw_metrics(us(total_nanos), us(layout_measure_nanos), us(draw_nanos));
+    }
+
+    /// Flips the HUD (shake, three-finger tap).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeToggleOverlay<'caller>(
+        _unowned_env: EnvUnowned<'caller>,
+        _activity: JObject<'caller>,
+    ) {
+        devtools::toggle_overlay();
+    }
+
+    /// HUD state: `[visible, inspect_mode, fps, dropped, busy_frames, rust_taffy_us, mount_ms,
+    /// rss_mb, bars, heights[bars]..., health[bars]...]` (heights in `0..=1`, health 0 / 1 / 2).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeHudSnapshot<'caller>(
+        mut unowned_env: EnvUnowned<'caller>,
+        _activity: JObject<'caller>,
+    ) -> JFloatArray<'caller> {
+        let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JFloatArray<'caller>> {
+            let stats = FrameStats::from_samples(&FRAMES.recent(120));
+            let recent = FRAMES.recent(BARS);
+            let flag = |b: bool| if b { 1.0 } else { 0.0 };
+            let mut out = vec![
+                flag(devtools::overlay_visible()),
+                flag(devtools::inspect_mode()),
+                stats.fps as f32,
+                stats.dropped as f32,
+                stats.busy_frames as f32,
+                stats.rust_taffy_us as f32,
+                stats.native_mount_ms as f32,
+                (stats.rss_bytes as f64 / 1_048_576.0) as f32,
+                recent.len() as f32,
+            ];
+            out.extend(recent.iter().map(|s| {
+                let budget = f64::from(s.budget_us.max(1));
+                (s.frame_ms() * 1000.0 / (budget * 2.0)).clamp(0.08, 1.0) as f32
+            }));
+            out.extend(recent.iter().map(|s| match FrameHealth::of(s) {
+                FrameHealth::Good => 0.0,
+                FrameHealth::Warn => 1.0,
+                FrameHealth::Jank => 2.0,
+            }));
+            let array = JFloatArray::new(env, out.len())?;
+            array.set_region(env, 0, &out)?;
+            Ok(array)
+        });
+        outcome.resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// Tap-to-inspect: selects `node_id` (found by hit-testing the real view hierarchy), sends it
+    /// to `DevTools`, and returns `[padding t r b l, margin t r b l]` for the highlight.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInspectNode<'caller>(
+        mut unowned_env: EnvUnowned<'caller>,
+        _activity: JObject<'caller>,
+        node_id: jlong,
+        class_name: JString<'caller>,
+    ) -> JFloatArray<'caller> {
+        let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JFloatArray<'caller>> {
+            let class_name = class_name.try_to_string(env)?;
+            let node = node_id_from_u64(node_id as u64);
+            let boxes = APP_STATE.with(|cell| {
+                let guard = cell.try_borrow().ok()?;
+                let state = guard.as_ref()?;
+                devtools::select_node(&state.runtime, node, &class_name);
+                let n = state.runtime.get_node(node)?;
+                let (p, m) = (n.layout.padding, n.layout.margin);
+                Some(vec![p.top, p.right, p.bottom, p.left, m.top, m.right, m.bottom, m.left])
+            });
+            let boxes = boxes.unwrap_or_else(|| vec![0.0; 8]);
+            let array = JFloatArray::new(env, boxes.len())?;
+            array.set_region(env, 0, &boxes)?;
+            Ok(array)
+        });
+        outcome.resolve::<ThrowRuntimeExAndDefault>()
+    }
+
+    /// The node selected in `DevTools` (`0` for none), so the runner can highlight it.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeSelectedNode<'caller>(
+        _unowned_env: EnvUnowned<'caller>,
+        _activity: JObject<'caller>,
+    ) -> jlong {
+        devtools::selected_node().map_or(0, |id| node_id_to_u64(id) as jlong)
+    }
+
+    /// Whether tap-to-inspect is on.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInspectMode<'caller>(
+        _unowned_env: EnvUnowned<'caller>,
+        _activity: JObject<'caller>,
+    ) -> jboolean {
+        devtools::inspect_mode()
     }
 }

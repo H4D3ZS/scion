@@ -672,6 +672,27 @@ impl IosMounter {
         self.views.get(&id).map(Retained::as_ref)
     }
 
+    /// The `NodeId` whose mounted view is `view` or its nearest ancestor (tap-to-inspect).
+    pub fn node_for_view(&self, view: &UIView) -> Option<NodeId> {
+        let mut cursor: Option<Retained<UIView>> = Some(view.retain());
+        while let Some(v) = cursor {
+            let ptr: *const UIView = &*v;
+            if let Some((&id, _)) = self.views.iter().find(|(_, mounted)| std::ptr::eq(&***mounted, ptr)) {
+                return Some(id);
+            }
+            if let Some((&id, _)) = self.glass_content.iter().find(|(_, content)| std::ptr::eq(&***content, ptr)) {
+                return Some(id);
+            }
+            cursor = v.superview();
+        }
+        None
+    }
+
+    /// The Objective-C class backing `id` (`UILabel`, `UIVisualEffectView`, ...).
+    pub fn native_class(&self, id: NodeId) -> String {
+        self.views.get(&id).map_or_else(|| "unmounted".to_string(), |v| v.class().name().to_string_lossy().into_owned())
+    }
+
     /// Clears per-node tracking after a full rebuild (node ids are reused by the new runtime).
     pub fn forget_tracking(&mut self) {
         self.last_hidden.clear();

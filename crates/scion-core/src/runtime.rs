@@ -607,7 +607,12 @@ impl Runtime {
         self.signals.borrow().signal_count()
     }
 
-    /// Returns the list of [`NodeId`]s currently subscribed to `signal_id`.
+    /// Returns the signals `node`'s reactive closure read on its last evaluation.
+    pub fn node_signals(&self, node: NodeId) -> Vec<SignalId> {
+        self.signals.borrow().node_signals(node)
+    }
+
+    /// Returns every [`NodeId`] currently subscribed to `signal_id`.
     pub fn signal_subscribers(&self, signal_id: SignalId) -> Vec<NodeId> {
         self.signals.borrow().subscribers_of(signal_id)
     }
@@ -974,6 +979,8 @@ impl Runtime {
     ///
     /// Returns `true` if `handler_id` was found and invoked.
     pub fn dispatch_event(&mut self, handler_id: HandlerId, payload: EventPayload) -> bool {
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        crate::devtools::frame::note_event(&payload);
         let Some(callback) = self.event_handlers.remove(&handler_id) else {
             return false;
         };

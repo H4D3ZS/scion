@@ -26,6 +26,8 @@ pub mod observers;
 pub(crate) mod rich;
 #[cfg(target_os = "ios")]
 pub(crate) mod images;
+#[cfg(all(target_os = "ios", any(debug_assertions, feature = "devtools")))]
+pub(crate) mod devtools;
 
 #[cfg(target_os = "ios")]
 pub use crate::app::run_ios_app;

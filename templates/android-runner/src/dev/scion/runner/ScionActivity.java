@@ -14,6 +14,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.util.DisplayMetrics;
 import android.view.Choreographer;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -49,6 +50,9 @@ public class ScionActivity extends Activity {
     private Choreographer.FrameCallback vsyncCallback;
     private boolean vsyncRunning = false;
 
+    /** Frame telemetry, perf HUD and tap-to-inspect; {@code null} in release builds. */
+    private ScionDevtools devtools;
+
     private float insetTopDp = 0f;
     private float insetBottomDp = 0f;
     private float insetLeftDp = 0f;
@@ -65,6 +69,20 @@ public class ScionActivity extends Activity {
         } catch (ErrnoException ignored) {
             // Storage calls will report the missing directory.
         }
+        // `scion dev` / `scion bench` launch extras become the env the Rust DevTools reads.
+        if (getIntent() != null) {
+            try {
+                if (getIntent().getBooleanExtra("scion.perf_overlay", false)) {
+                    Os.setenv("SCION_PERF_OVERLAY", "1", true);
+                }
+                String bench = getIntent().getStringExtra("scion.bench");
+                if (bench != null) {
+                    Os.setenv("SCION_BENCH", bench, true);
+                }
+            } catch (ErrnoException ignored) {
+                // DevTools defaults apply.
+            }
+        }
         loadAppNativeLibrary();
 
         rootView = new FrameLayout(this);
@@ -77,6 +95,9 @@ public class ScionActivity extends Activity {
         DisplayMetrics dm = getResources().getDisplayMetrics();
         float fontScale = getResources().getConfiguration().fontScale;
         mounter = new ScionViewMounter(this, rootView, dm.density, fontScale);
+        if (nativeDevtoolsEnabled()) {
+            devtools = new ScionDevtools(this, mounter, mainThread);
+        }
         // Rust positions every view from the left edge, in right-to-left languages too.
         rootView.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
 
@@ -140,6 +161,9 @@ public class ScionActivity extends Activity {
     protected void onResume() {
         super.onResume();
         startVsyncPump();
+        if (devtools != null) {
+            devtools.resume();
+        }
         setLifecycle(LIFECYCLE_FOREGROUND);
     }
 
@@ -148,6 +172,9 @@ public class ScionActivity extends Activity {
         setLifecycle(LIFECYCLE_INACTIVE);
         super.onPause();
         stopVsyncPump();
+        if (devtools != null) {
+            devtools.pause();
+        }
     }
 
     @Override
@@ -203,6 +230,9 @@ public class ScionActivity extends Activity {
                                 return;
                             }
                             if (initialized) {
+                                if (devtools != null) {
+                                    devtools.onFrame(frameTimeNanos);
+                                }
                                 nativeOnVsync(frameTimeNanos);
                             }
                             Choreographer.getInstance().postFrameCallback(this);
@@ -219,6 +249,14 @@ public class ScionActivity extends Activity {
         if (vsyncCallback != null) {
             Choreographer.getInstance().removeFrameCallback(vsyncCallback);
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (devtools != null && devtools.interceptTouch(ev)) {
+            return true;
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     @Override
@@ -469,6 +507,23 @@ public class ScionActivity extends Activity {
             boolean rtl);
 
     public native void nativeDispatchClick(long handlerId);
+
+    /** Whether the Rust library carries DevTools (debug builds or the `devtools` feature). */
+    public native boolean nativeDevtoolsEnabled();
+
+    public native void nativeFrameTelemetry(long frameTimeNanos, long dtNanos, long budgetNanos, long rssBytes);
+
+    public native void nativeFrameMetrics(long totalNanos, long layoutMeasureNanos, long drawNanos);
+
+    public native void nativeToggleOverlay();
+
+    public native float[] nativeHudSnapshot();
+
+    public native float[] nativeInspectNode(long nodeId, String className);
+
+    public native long nativeSelectedNode();
+
+    public native boolean nativeInspectMode();
 
     public native void nativeDispatchText(long handlerId, String text);
 

@@ -35,7 +35,8 @@ mkdir -p "$TMP_OUT/classes" "$TMP_OUT/aar"
     -classpath "$PLATFORM_JAR" \
     -d "$TMP_OUT/classes" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionActivity.java" \
-    "$RUNNER_DIR/src/dev/scion/runner/ScionViewMounter.java"
+    "$RUNNER_DIR/src/dev/scion/runner/ScionViewMounter.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionDevtools.java"
 
 # Package classes.jar + ScionActivity.aar
 "$JAR" cf "$TMP_OUT/aar/classes.jar" -C "$TMP_OUT/classes" .

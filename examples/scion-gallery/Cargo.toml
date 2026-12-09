@@ -9,6 +9,10 @@ description = "Showcase for the Scion first-party design system: every component
 name = "scion_gallery"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Release builds with the profiler, ScionPerfOverlay and DevTools (`scion bench`).
+devtools = ["scion-ui/devtools"]
+
 [dependencies]
 scion-ui.workspace = true
 
