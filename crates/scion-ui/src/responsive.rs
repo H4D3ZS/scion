@@ -461,7 +461,14 @@ impl PageScaffold {
             .dock_clearance
             .unwrap_or(if has_footer { theme.l } else { 0.0 });
         let bp = cx.breakpoint();
-        let initial_gutter = bp.gutter();
+        // Compact phones: 16pt below 390pt (SE, mini), 20pt from 390pt (Pro, Pro Max, landscape).
+        let width = cx.viewport().width;
+        let compact_gutter = if width >= 390.0 {
+            Breakpoint::MEDIUM_GUTTER
+        } else {
+            Breakpoint::COMPACT_GUTTER
+        };
+        let initial_gutter = if bp.is_compact() { compact_gutter } else { bp.gutter() };
         let initial_v_top = if bp.is_compact() { theme.m } else { theme.l };
         let initial_v_bottom = if has_footer { 0.0 } else { initial_v_top };
 
@@ -521,8 +528,8 @@ impl PageScaffold {
                     s.padding(Insets {
                         top: theme.m,
                         bottom: if has_footer { 0.0 } else { theme.m },
-                        left: Breakpoint::COMPACT_GUTTER,
-                        right: Breakpoint::COMPACT_GUTTER,
+                        left: compact_gutter,
+                        right: compact_gutter,
                     })
                 })
                 .on_medium(move |s| {

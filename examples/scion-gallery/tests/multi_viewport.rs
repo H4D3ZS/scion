@@ -11,198 +11,37 @@
 //! 3. Every rendered text node meets WCAG contrast against its actual composited background:
 //!    `>= 4.5:1` for body text, `>= 3:1` for large text (`>= 18pt`, or `>= 14pt` bold).
 
-use scion_gallery::{TABS, build_gallery};
+mod common;
+
+use common::{Harness, WIDTHS, viewport};
+use scion_gallery::{GalleryHandles, TABS, build_gallery};
 use scion_ui::prelude::*;
 
-const WIDTHS: [f32; 4] = [320.0, 375.0, 430.0, 768.0];
-const EPS: f32 = 0.75;
+struct Gallery {
+    h: Harness,
+    handles: GalleryHandles,
+}
 
-fn viewport(width: f32, dark: bool) -> Viewport {
-    let tablet = width >= 600.0;
-    Viewport {
-        width,
-        height: if tablet { 1024.0 } else if width < 350.0 { 568.0 } else { 812.0 },
-        scale_factor: if tablet { 2.0 } else { 3.0 },
-        font_scale: 1.0,
-        dark_mode: dark,
-        safe_insets: if tablet {
-            Insets { top: 24.0, bottom: 20.0, left: 0.0, right: 0.0 }
-        } else if width < 350.0 {
-            Insets { top: 20.0, bottom: 0.0, left: 0.0, right: 0.0 }
-        } else {
-            Insets { top: 47.0, bottom: 34.0, left: 0.0, right: 0.0 }
-        },
-        keyboard_height: 0.0,
+impl std::ops::Deref for Gallery {
+    type Target = Harness;
+    fn deref(&self) -> &Harness {
+        &self.h
     }
 }
 
-struct Harness {
-    rt: Runtime,
-    layout: LayoutEngine,
-    measurer: MockTextMeasurer,
-    handles: scion_gallery::GalleryHandles,
-    theme: Theme,
+impl std::ops::DerefMut for Gallery {
+    fn deref_mut(&mut self) -> &mut Harness {
+        &mut self.h
+    }
 }
 
-impl Harness {
+impl Gallery {
     fn new(preset: Preset, vp: Viewport) -> Self {
-        let mut rt = Runtime::with_viewport(vp);
-        let handles = build_gallery(&mut rt, preset);
-        let mut h = Self {
-            rt,
-            layout: LayoutEngine::new(),
-            measurer: MockTextMeasurer::new(),
-            handles,
-            theme: preset.theme(vp.dark_mode),
-        };
-        h.relayout();
-        h
-    }
-
-    fn relayout(&mut self) {
-        let _ = self.rt.flush_mutations();
-        let _ = self.layout.compute(&mut self.rt, &mut self.measurer);
-        // A second pass settles anything a reactive flush changed during layout.
-        let _ = self.rt.flush_mutations();
-        let _ = self.layout.compute(&mut self.rt, &mut self.measurer);
-    }
-
-    fn hidden(&self, id: NodeId) -> bool {
-        let vp = self.rt.viewport();
-        let mut cur = Some(id);
-        while let Some(c) = cur {
-            let Some(n) = self.rt.get_node(c) else { return true };
-            if n.resolved_visibility(&vp).hidden {
-                return true;
-            }
-            cur = n.parent;
-        }
-        false
-    }
-
-    fn in_horizontal_scroller(&self, id: NodeId) -> bool {
-        let mut cur = self.rt.get_node(id).and_then(|n| n.parent);
-        while let Some(c) = cur {
-            let Some(n) = self.rt.get_node(c) else { return false };
-            if n.kind == WidgetKind::ScrollView && n.layout.scroll_axis != ScrollAxis::Vertical {
-                return true;
-            }
-            cur = n.parent;
-        }
-        false
-    }
-
-    fn label(&self, id: NodeId) -> String {
-        let n = self.rt.get_node(id).expect("node");
-        let mut tag = n.tag.clone();
-        let mut cur = n.parent;
-        while tag.is_none() {
-            let Some(c) = cur else { break };
-            let p = self.rt.get_node(c).expect("parent");
-            tag = p.tag.clone();
-            cur = p.parent;
-        }
-        format!(
-            "{:?} text={:?} a11y={:?} near-tag={:?}",
-            n.kind,
-            n.text.as_deref().map(|t| t.chars().take(24).collect::<String>()),
-            n.a11y_label,
-            tag
-        )
-    }
-
-    /// Opaque background behind `id`, compositing translucent fills over their ancestors.
-    fn backdrop(&self, id: NodeId) -> u32 {
-        let mut layers = Vec::new();
-        let mut cur = Some(id);
-        let mut base = self.theme.surface;
-        while let Some(c) = cur {
-            let Some(n) = self.rt.get_node(c) else { break };
-            let bg = n.background.color_rgba;
-            if bg & 0xFF == 0xFF {
-                base = bg;
-                break;
-            }
-            if bg & 0xFF != 0 {
-                layers.push(bg);
-            }
-            cur = n.parent;
-        }
-        for layer in layers.into_iter().rev() {
-            base = Theme::blend_over(layer, base);
-        }
-        base
-    }
-
-    /// Runs every check for the current state; returns human-readable violations.
-    fn audit(&self, what: &str) -> Vec<String> {
-        let vp = self.rt.viewport();
-        let mut out = Vec::new();
-        for (id, n) in self.rt.nodes() {
-            if self.hidden(id) {
-                continue;
-            }
-            let Some(f) = self.layout.frame(id) else { continue };
-            if f.width <= 0.0 && f.height <= 0.0 {
-                continue;
-            }
-            // 1. Horizontal overflow.
-            if !self.in_horizontal_scroller(id) && (f.x < -EPS || f.x + f.width > vp.width + EPS) {
-                out.push(format!(
-                    "{what}: overflow x={:.1} right={:.1} > {} :: {}",
-                    f.x,
-                    f.x + f.width,
-                    vp.width,
-                    self.label(id)
-                ));
-            }
-            // 2. Interactive controls: 44pt + VoiceOver name.
-            let tappable = n.event_handlers.contains_key(&EventKind::Tap) && n.kind != WidgetKind::Text;
-            let input = n.kind == WidgetKind::TextInput;
-            if tappable || input {
-                if f.width < 44.0 - 0.5 || f.height < 44.0 - 0.5 {
-                    out.push(format!(
-                        "{what}: small target {:.1}x{:.1} :: {}",
-                        f.width,
-                        f.height,
-                        self.label(id)
-                    ));
-                }
-                let named = n.a11y_label.as_deref().is_some_and(|s| !s.trim().is_empty())
-                    || n.text.as_deref().is_some_and(|s| !s.trim().is_empty())
-                    || n.placeholder.as_deref().is_some_and(|s| !s.trim().is_empty())
-                    || n.children.iter().any(|c| {
-                        self.rt
-                            .get_node(*c)
-                            .and_then(|k| k.text.clone())
-                            .is_some_and(|t| !t.trim().is_empty())
-                    });
-                if !named {
-                    out.push(format!("{what}: unnamed control :: {}", self.label(id)));
-                }
-            }
-            // 3. Text contrast.
-            if matches!(n.kind, WidgetKind::Text | WidgetKind::Button)
-                && n.text.as_deref().is_some_and(|t| !t.trim().is_empty())
-            {
-                let ink = n.text_style.color_rgba;
-                if ink & 0xFF < 0xF0 {
-                    continue;
-                }
-                let bg = self.backdrop(id);
-                let size = n.resolved_font_size(&vp);
-                let large = size >= 18.0 || (size >= 14.0 && n.text_style.weight >= 700);
-                let min = if large { 3.0 } else { 4.5 };
-                let ratio = contrast_ratio(ink, bg);
-                if ratio < min {
-                    out.push(format!(
-                        "{what}: contrast {ratio:.2} < {min} (ink {ink:08X} on {bg:08X}) :: {}",
-                        self.label(id)
-                    ));
-                }
-            }
-        }
-        out
+        let mut handles = None;
+        let h = Harness::mount(vp, preset.theme(vp.dark_mode).surface, |rt| {
+            handles = Some(build_gallery(rt, preset));
+        });
+        Self { h, handles: handles.expect("gallery handles") }
     }
 }
 
@@ -210,7 +49,7 @@ fn audit_preset(preset: Preset) -> Vec<String> {
     let mut violations = Vec::new();
     for dark in [false, true] {
         for width in WIDTHS {
-            let mut h = Harness::new(preset, viewport(width, dark));
+            let mut h = Gallery::new(preset, viewport(width, dark));
             for (i, (_, tab_name)) in TABS.iter().enumerate() {
                 h.handles.tab.set(i);
                 let subpages = if i == 0 { 2 } else { 1 };
@@ -286,7 +125,7 @@ fn midnight_passes_every_viewport() {
 
 #[test]
 fn gallery_mounts_the_full_catalog() {
-    let h = Harness::new(Preset::Editorial, viewport(375.0, false));
+    let h = Gallery::new(Preset::Editorial, viewport(375.0, false));
     let tags: std::collections::BTreeSet<String> = h.rt.nodes().filter_map(|(_, n)| n.tag.clone()).collect();
     for expected in [
         "adaptive-nav", "nav-rail", "story-rail", "post-card", "media-collage", "comment-thread",
@@ -304,8 +143,8 @@ fn gallery_mounts_the_full_catalog() {
 
 #[test]
 fn navigation_morphs_live_between_dock_and_rail() {
-    let mut h = Harness::new(Preset::Editorial, viewport(375.0, false));
-    let find = |h: &Harness, tag: &str| {
+    let mut h = Gallery::new(Preset::Editorial, viewport(375.0, false));
+    let find = |h: &Gallery, tag: &str| {
         h.rt.nodes().find(|(_, n)| n.tag.as_deref() == Some(tag)).map(|(id, _)| id).expect(tag)
     };
     let rail = find(&h, "nav-rail");
@@ -329,7 +168,7 @@ fn navigation_morphs_live_between_dock_and_rail() {
 fn expanded_content_is_centered_and_capped() {
     let mut vp = viewport(768.0, false);
     vp.width = 1366.0;
-    let mut h = Harness::new(Preset::Editorial, vp);
+    let mut h = Gallery::new(Preset::Editorial, vp);
     h.relayout();
     let widest = h
         .rt
@@ -351,7 +190,7 @@ fn dynamic_type_never_overflows() {
         for width in [320.0f32, 375.0] {
             let mut vp = viewport(width, false);
             vp.font_scale = scale;
-            let mut h = Harness::new(Preset::Editorial, vp);
+            let mut h = Gallery::new(Preset::Editorial, vp);
             for (i, (_, name)) in TABS.iter().enumerate() {
                 h.handles.tab.set(i);
                 h.relayout();
@@ -373,7 +212,7 @@ fn display_text_caps_dynamic_type() {
     let display = |scale: f32| {
         let mut vp = viewport(375.0, false);
         vp.font_scale = scale;
-        let h = Harness::new(Preset::Editorial, vp);
+        let h = Gallery::new(Preset::Editorial, vp);
         let (id, _) = h
             .rt
             .nodes()

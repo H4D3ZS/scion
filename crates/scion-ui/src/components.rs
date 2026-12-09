@@ -1203,10 +1203,12 @@ impl<'s> SegmentedControl<'s> {
                                 theme.transparent
                             },
                         });
+                        // Inactive labels sit on the chip track, where secondary ink can dip
+                        // under 4.5:1; muted ink stays legible in every theme.
                         patch.set_text_color(if active {
                             theme.ink
                         } else {
-                            theme.ink_secondary
+                            theme.ink_muted
                         });
                     })
                     .on_tap(move || selected.set(i));

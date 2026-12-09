@@ -19,6 +19,7 @@ pub mod mcp;
 pub mod paths;
 pub mod plugin;
 pub mod scaffold;
+pub mod templates;
 pub mod sdk;
 pub mod skills;
 pub mod ship;

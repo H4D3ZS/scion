@@ -14,7 +14,8 @@ use scion_cli::docs::{
 use scion_cli::doctor::run_doctor;
 use scion_cli::mcp::McpServer;
 use scion_cli::paths::shared_target_dir;
-use scion_cli::scaffold::scaffold_project;
+use scion_cli::scaffold::scaffold_project_with_template;
+use scion_cli::templates::Template;
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::skills::{
     BUNDLED_SKILLS, SkillTarget, find_skill, install_selected, install_skills, write_agents_md,
@@ -124,16 +125,29 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn cmd_new(args: &[String]) -> ExitCode {
     let Some(name) = args.first().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: scion new <name> [--dir <parent>]");
+        eprintln!(
+            "usage: scion new <name> [--dir <parent>] [--template <blank|commerce|social|dashboard>]"
+        );
         return ExitCode::FAILURE;
     };
     let parent = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-    match scaffold_project(&parent, name) {
+    let template = match flag_value(args, "--template").as_deref().map(Template::parse).transpose() {
+        Ok(t) => t.unwrap_or_default(),
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match scaffold_project_with_template(&parent, name, template) {
         Ok(res) => {
-            println!("Created Scion project at {}", res.root.display());
+            println!(
+                "Created Scion project at {} (template: {})",
+                res.root.display(),
+                template.name()
+            );
             for f in &res.files {
                 println!("  + {f}");
             }
