@@ -1028,3 +1028,37 @@ fn run_check_passes_compliant_ddd_and_ui_fixtures() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+// ---- fix: scaffold framework source (crates.io is never valid for an unpublished framework) ----
+
+#[test]
+fn scion_new_pins_framework_to_git_release_tag_by_default_and_local_path_on_request() {
+    use scion_cli::scaffold::{SCION_REPO_URL, ScionSource, scaffold_project, scaffold_project_with};
+
+    let tmp = unique_temp_dir("scaffold_source");
+
+    // Default: the public repo at this CLI's own release tag — never a crates.io version.
+    let fresh = scaffold_project(&tmp, "fresh-app").expect("scaffold fresh-app");
+    let cargo = fs::read_to_string(fresh.root.join("Cargo.toml")).expect("read Cargo.toml");
+    let expected = format!(
+        "scion-ui = {{ git = \"{SCION_REPO_URL}\", tag = \"v{}\" }}",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(cargo.contains(&expected), "expected `{expected}` in:\n{cargo}");
+    assert!(
+        !cargo.contains("scion-ui = \"0."),
+        "scaffold must not reference crates.io:\n{cargo}"
+    );
+
+    // --scion-path: an absolute path dependency into the checkout's crates/scion-ui.
+    let framework = std::path::PathBuf::from("/opt/scion-src");
+    let local = scaffold_project_with(&tmp, "local-app", &ScionSource::LocalPath(framework))
+        .expect("scaffold local-app");
+    let cargo = fs::read_to_string(local.root.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(
+        cargo.contains("scion-ui = { path = \"/opt/scion-src/crates/scion-ui\" }"),
+        "{cargo}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
