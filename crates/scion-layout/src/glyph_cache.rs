@@ -11,6 +11,10 @@ struct RunStyle {
     font_size: u32,
     weight: u16,
     max_width: Option<u32>,
+    /// Tabular digits measure differently from proportional ones.
+    tabular: bool,
+    /// Dynamic Type cap of the run (`TextTraits::max_font_scale`).
+    max_font_scale: Option<u32>,
 }
 
 struct Run {
@@ -160,6 +164,8 @@ impl<M: TextMeasurer> TextMeasurer for CachedTextMeasurer<'_, M> {
             font_size: font_size.to_bits(),
             weight,
             max_width: max_width.map(f32::to_bits),
+            tabular: false,
+            max_font_scale: None,
         };
         if let Some(size) = self.cache.get(style, text) {
             return size;
@@ -169,8 +175,8 @@ impl<M: TextMeasurer> TextMeasurer for CachedTextMeasurer<'_, M> {
         size
     }
 
-    // Trait-styled and rich runs go to the native measurer: the cache key has no traits, and
-    // falling back to the trait-less default measured tabular digits with proportional ones.
+    // Tabular and capped runs are cached under their traits (prices, counters); secure,
+    // multiline and rich runs always go to the native measurer.
     fn measure_with_traits(
         &mut self,
         text: &str,
@@ -179,10 +185,25 @@ impl<M: TextMeasurer> TextMeasurer for CachedTextMeasurer<'_, M> {
         traits: crate::TextTraits,
         max_width: Option<f32>,
     ) -> (f32, f32) {
-        if !traits.tabular_numerals {
+        if !traits.tabular_numerals && traits.max_font_scale.is_none() {
             return self.measure(text, font_size, weight, max_width);
         }
-        self.inner.measure_with_traits(text, font_size, weight, traits, max_width)
+        if traits.secure || traits.multiline || traits.rich || text.len() > GlyphRunCache::MAX_TEXT_LEN {
+            return self.inner.measure_with_traits(text, font_size, weight, traits, max_width);
+        }
+        let style = RunStyle {
+            font_size: font_size.to_bits(),
+            weight,
+            max_width: max_width.map(f32::to_bits),
+            tabular: traits.tabular_numerals,
+            max_font_scale: traits.max_font_scale.map(f32::to_bits),
+        };
+        if let Some(size) = self.cache.get(style, text) {
+            return size;
+        }
+        let size = self.inner.measure_with_traits(text, font_size, weight, traits, max_width);
+        self.cache.insert(style, text, size);
+        size
     }
 
     fn measure_rich(

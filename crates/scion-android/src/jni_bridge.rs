@@ -244,13 +244,6 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
         if scion_layout::lifecycle::take_rebuild_request()
             && let Some(builder) = APP_BUILDER.get()
         {
-            let destroy: Vec<scion_core::MutationOp> = state
-                .runtime
-                .nodes()
-                .map(|(id, _)| scion_core::MutationOp::DestroyView { id })
-                .collect();
-            let batch = state.packer.pack_frame(&destroy);
-            push_batch_to_java(env, &mounter_local, &batch)?;
             let mut fresh = Runtime::with_viewport(state.runtime.viewport());
             if let Some(waker) = state.waker.clone() {
                 fresh.set_waker(waker);
@@ -259,10 +252,25 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
                 std::thread::spawn(task);
             }));
             builder(&mut fresh);
-            state.runtime = fresh;
-            state.layout = LayoutEngine::new();
-            state.events = EventQueue::new();
-            state.packer = AndroidFramePacker::new();
+            if fresh.adopt_mounted_from(&state.runtime) {
+                // Same tree (a theme switch): keep every view, the layout engine and the packer;
+                // the flush below sends only the changed styles.
+                scion_layout::motion::retain_restyles();
+                state.runtime = fresh;
+                state.events = EventQueue::new();
+            } else {
+                let destroy: Vec<scion_core::MutationOp> = state
+                    .runtime
+                    .nodes()
+                    .map(|(id, _)| scion_core::MutationOp::DestroyView { id })
+                    .collect();
+                let batch = state.packer.pack_frame(&destroy);
+                push_batch_to_java(env, &mounter_local, &batch)?;
+                state.runtime = fresh;
+                state.layout = LayoutEngine::new();
+                state.events = EventQueue::new();
+                state.packer = AndroidFramePacker::new();
+            }
         }
         // Deliver any background-task events the registered waker scheduled onto this UI thread
         // before computing the frame, so async results (fetches, timers) land in the same flush.
@@ -711,6 +719,9 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnVsync<'caller
             if state.guest.is_some() {
                 return false;
             }
+            if state.runtime.pending_restyles() > 0 {
+                return true;
+            }
             if state.runtime.clock().pending_count() == 0 || dt_ms == 0 {
                 return false;
             }
@@ -961,7 +972,9 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFrameDemand<'ca
     let demand = APP_STATE.with(|cell| {
         let guard = cell.try_borrow().ok()?;
         let state = guard.as_ref()?;
-        let busy = state.runtime.clock().pending_count() > 0 || state.runtime.pending_tasks() > 0;
+        let busy = state.runtime.clock().pending_count() > 0
+            || state.runtime.pending_tasks() > 0
+            || state.runtime.pending_restyles() > 0;
         Some(if busy { Demand::Interactive } else { Demand::Idle })
     });
     #[allow(unused_mut)]

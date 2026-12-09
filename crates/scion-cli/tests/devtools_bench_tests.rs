@@ -96,7 +96,10 @@ fn host_runs_exercise_each_scenario() {
     assert!((20..=40).contains(&busy_240), "{busy_240} of 240 frames rebound rows at 240Hz");
     assert!(list.iter().all(|f| f.native_views < 400), "the pool stays bounded");
     let rebuild = run_host(Scenario::ThemeRebuild, 60, 120.0);
-    assert!(rebuild.iter().any(|f| f.mutation_ops > 100), "a rebuild remounts the page");
+    // A preset switch reconciles onto the mounted page: it restyles (and re-lays out) in place
+    // instead of tearing down and recreating ~200 views.
+    let busiest = rebuild.iter().map(|f| f.mutation_ops).max().unwrap_or(0);
+    assert!((20..200).contains(&busiest), "a rebuild patches in place ({busiest} ops at most)");
     assert_eq!(run_host(Scenario::HeroMorph, 50, 165.0).len(), 50);
 }
 

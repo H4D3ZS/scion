@@ -27,6 +27,12 @@ pub struct LayoutEngine {
     last_frames: HashMap<NodeId, Frame>,
     last_relative_frames: HashMap<NodeId, Frame>,
     last_content_sizes: HashMap<NodeId, Size>,
+    /// Style last given to taffy per node: unchanged styles are not re-set, so taffy's caches
+    /// keep every untouched subtree (a theme switch or one changed label lays out only what moved).
+    last_styles: HashMap<NodeId, taffy::Style>,
+    /// Hash of each text leaf's measurement inputs (text, size, weight, family, font scale; never
+    /// color): a leaf is re-measured only when one of them changes.
+    last_measure_keys: HashMap<NodeId, u64>,
 }
 
 impl Default for LayoutEngine {
@@ -48,6 +54,8 @@ impl LayoutEngine {
             last_frames: HashMap::new(),
             last_relative_frames: HashMap::new(),
             last_content_sizes: HashMap::new(),
+            last_styles: HashMap::new(),
+            last_measure_keys: HashMap::new(),
         }
     }
 
@@ -108,6 +116,8 @@ impl LayoutEngine {
             self.last_frames.remove(&scion_id);
             self.last_relative_frames.remove(&scion_id);
             self.last_content_sizes.remove(&scion_id);
+            self.last_styles.remove(&scion_id);
+            self.last_measure_keys.remove(&scion_id);
         }
 
         // Collect live node IDs in deterministic order.
@@ -132,11 +142,20 @@ impl LayoutEngine {
                 parent_node.and_then(|p| p.tag.as_deref()),
             );
 
+            let measure_key = measure_key(node, viewport.font_scale);
             if let Some(&taffy_id) = self.scion_to_taffy.get(&scion_id) {
-                let _ = self.taffy.set_style(taffy_id, style);
-            } else if let Ok(taffy_id) = self.taffy.new_leaf_with_context(style, scion_id) {
+                if self.last_styles.get(&scion_id) != Some(&style) {
+                    let _ = self.taffy.set_style(taffy_id, style.clone());
+                    self.last_styles.insert(scion_id, style);
+                }
+                if self.last_measure_keys.insert(scion_id, measure_key) != Some(measure_key) {
+                    let _ = self.taffy.mark_dirty(taffy_id);
+                }
+            } else if let Ok(taffy_id) = self.taffy.new_leaf_with_context(style.clone(), scion_id) {
                 self.scion_to_taffy.insert(scion_id, taffy_id);
                 self.taffy_to_scion.insert(taffy_id, scion_id);
+                self.last_styles.insert(scion_id, style);
+                self.last_measure_keys.insert(scion_id, measure_key);
             }
         }
 
@@ -542,4 +561,23 @@ fn resolve_max_width(layout_input: LayoutInput) -> Option<f32> {
         AvailableSpace::MinContent => Some(0.0),
         AvailableSpace::MaxContent => None,
     }
+}
+
+/// Hash of everything a node's intrinsic size depends on besides its taffy style.
+fn measure_key(node: &scion_core::UiNode, font_scale: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    node.kind.hash(&mut h);
+    node.text.hash(&mut h);
+    node.placeholder.hash(&mut h);
+    node.tag.hash(&mut h);
+    node.min_lines.hash(&mut h);
+    node.text_style.font_size.to_bits().hash(&mut h);
+    node.text_style.weight.hash(&mut h);
+    node.text_style.font_family.hash(&mut h);
+    font_scale.to_bits().hash(&mut h);
+    if let Some((src, _)) = &node.image {
+        format!("{src:?}").hash(&mut h);
+    }
+    h.finish()
 }

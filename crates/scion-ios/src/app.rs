@@ -77,19 +77,31 @@ impl IosAppState {
         let Some(builder) = self.builder.clone() else {
             return;
         };
+        let viewport = self.runtime.viewport();
+        let mut fresh = Runtime::with_viewport(viewport);
+        fresh.set_waker(std::sync::Arc::new(IosWaker));
+        builder(&mut fresh);
+        // Same tree (a theme switch): keep every native view, the layout engine and the mounter's
+        // tracking, and let the next flush patch only what changed.
+        if fresh.adopt_mounted_from(&self.runtime) {
+            scion_layout::motion::retain_restyles();
+            self.runtime = fresh;
+            self.events = EventQueue::new();
+            return;
+        }
         let destroy: Vec<scion_core::MutationOp> = self
             .runtime
             .nodes()
             .map(|(id, _)| scion_core::MutationOp::DestroyView { id })
             .collect();
         self.mounter.apply_ops(&destroy, &self.runtime);
+        // The new tree's motions (entrances, shaders) were queued by the build above.
+        let queued = scion_layout::motion::drain();
         self.mounter.forget_tracking();
-        let viewport = self.runtime.viewport();
-        self.runtime = Runtime::with_viewport(viewport);
-        self.runtime.set_waker(std::sync::Arc::new(IosWaker));
+        queued.into_iter().for_each(scion_layout::motion::enqueue);
+        self.runtime = fresh;
         self.layout = LayoutEngine::new();
         self.events = EventQueue::new();
-        builder(&mut self.runtime);
     }
 
     fn flush_all(&mut self, log_tap_timing: bool) {
@@ -200,7 +212,12 @@ impl IosAppState {
         use scion_core::display::Demand;
         let input_recent = objc2_quartz_core::CACurrentMediaTime() - self.last_input_s < INPUT_GRACE_S;
         let deferred = DEFERRED_EVENTS.with(|d| !d.borrow().is_empty());
-        if self.runtime.clock().pending_count() > 0 || self.runtime.pending_tasks() > 0 || deferred || input_recent {
+        if self.runtime.clock().pending_count() > 0
+            || self.runtime.pending_tasks() > 0
+            || self.runtime.pending_restyles() > 0
+            || deferred
+            || input_recent
+        {
             return Demand::Interactive;
         }
         #[cfg(any(debug_assertions, feature = "devtools"))]
@@ -249,6 +266,9 @@ impl IosAppState {
         // Async completions (product/order loads) render within one frame of arriving, instead of
         // sitting on "Loading…" until an unrelated tap happens to trigger a flush.
         if self.runtime.pending_tasks() > 0 {
+            self.flush_all(false);
+        }
+        if self.runtime.pending_restyles() > 0 {
             self.flush_all(false);
         }
         if self.runtime.clock().pending_count() == 0 || dt_ms == 0 {

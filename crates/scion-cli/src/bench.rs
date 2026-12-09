@@ -144,8 +144,14 @@ pub fn run_host(scenario: Scenario, frames: usize, hz: f32) -> Vec<FrameSample> 
     for frame in 1..=frames {
         let start = Instant::now();
         if scion_layout::lifecycle::take_rebuild_request() {
-            rt = fresh();
-            layout = LayoutEngine::new();
+            // As the platforms do: reconcile onto what is mounted, remount only if the tree changed.
+            let mut next = fresh();
+            if next.adopt_mounted_from(&rt) {
+                scion_layout::motion::retain_restyles();
+            } else {
+                layout = LayoutEngine::new();
+            }
+            rt = next;
         }
         rt.advance_clock(frame_clock.advance((frame as f64 * frame_ns) as u64));
         // Stand in for the native scroll view: a programmatic scroll comes back as a scroll event.

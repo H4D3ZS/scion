@@ -1753,13 +1753,21 @@ impl IosMounter {
                 }
             });
         let color = uicolor_from_rgba(color_rgba);
+        // A color-only change (a theme switch) must not touch the font: `setFont` invalidates the
+        // label's text layout and forces a full re-render even when the font is identical.
+        let same_font = font_family.is_none()
+            && self.text_styles.get(&id).is_some_and(|prev| {
+                prev.size == scaled_size && prev.weight == weight && prev.tabular == traits.tabular_numerals
+            });
 
         match self.kinds.get(&id).copied() {
             Some(WidgetKind::Text) => {
                 if let Some(label) = view.downcast_ref::<UILabel>() {
                     // SAFETY: `font` and `color` are valid retained UIKit objects on the main thread.
                     unsafe {
-                        label.setFont(Some(&font));
+                        if !same_font {
+                            label.setFont(Some(&font));
+                        }
                         label.setTextColor(Some(&color));
                     }
                 }
@@ -1779,13 +1787,17 @@ impl IosMounter {
             Some(WidgetKind::Button) => {
                 if let Some(button) = view.downcast_ref::<UIButton>() {
                     button.setTitleColor_forState(Some(&color), UIControlState::Normal);
-                    if let Some(title_label) = button.titleLabel() {
+                    if let Some(title_label) = button.titleLabel().filter(|_| !same_font) {
                         // SAFETY: `font` is a valid retained `UIFont` on the main thread.
                         unsafe {
                             title_label.setFont(Some(&font));
                         }
                     }
                 }
+                self.text_styles.insert(
+                    id,
+                    crate::rich::BaseStyle { size: scaled_size, weight, color: color_rgba, tabular: traits.tabular_numerals },
+                );
             }
             Some(WidgetKind::Image) => {
                 // Template images (SF Symbol icons) take the text color as their tint.

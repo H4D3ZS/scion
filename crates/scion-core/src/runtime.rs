@@ -95,6 +95,12 @@ pub struct Runtime {
     native_view_hooks: HashMap<NodeId, Vec<NativeViewHook>>,
     lazy_item_builders: HashMap<NodeId, LazyItemBuilder>,
     mounted: HashMap<NodeId, MountedSnapshot>,
+    /// Set by [`Runtime::adopt_mounted_from`]: the next flush diffs every visible node.
+    full_diff_pending: bool,
+    /// Hidden subtrees whose diff is deferred until they are shown.
+    deferred_diff: std::collections::HashSet<NodeId>,
+    /// Off-screen subtrees restyled a few per frame after an adopted rebuild.
+    offscreen_restyle: std::collections::VecDeque<NodeId>,
     pending_structural_ops: Vec<MutationOp>,
     next_handler_id: HandlerId,
     layout_dirty: bool,
@@ -144,6 +150,9 @@ impl Runtime {
             native_view_hooks: HashMap::new(),
             lazy_item_builders: HashMap::new(),
             mounted: HashMap::new(),
+            full_diff_pending: false,
+            deferred_diff: std::collections::HashSet::new(),
+            offscreen_restyle: std::collections::VecDeque::new(),
             pending_structural_ops: Vec::new(),
             next_handler_id: 0,
             layout_dirty: true,
@@ -1077,6 +1086,20 @@ impl Runtime {
             self.emit_mount_ops(id, &mut ops);
         }
 
+        // 1b. After an adopted rebuild, diff every visible node against what is mounted; hidden
+        // subtrees (inactive tabs, closed sheets) wait until they are shown.
+        let switch_frame = std::mem::take(&mut self.full_diff_pending);
+        if switch_frame && let Some(root) = self.root {
+            self.diff_subtree(root, &mut ops);
+        }
+        // 1c. Then a bounded slice of the off-screen backlog per frame, so a theme switch never
+        // restyles (and re-rasterizes) a whole long page in one frame.
+        let mut budget = if switch_frame { 0 } else { RESTYLE_NODES_PER_FRAME };
+        while budget > 0 {
+            let Some(next) = self.offscreen_restyle.pop_front() else { break };
+            budget = budget.saturating_sub(self.restyle_now(next, &mut ops));
+        }
+
         // 2. Re-evaluate only dirty nodes and emit minimal property deltas.
         // Loop with a small safety cap in case a reactive updater writes a derived signal.
         for _ in 0..64 {
@@ -1090,6 +1113,12 @@ impl Runtime {
                 }
                 self.re_evaluate_reactive_node(id);
                 self.emit_diff_ops(id, &mut ops);
+                if !self.deferred_diff.is_empty()
+                    && self.nodes.get(id).is_some_and(|n| !n.visibility.hidden)
+                    && self.deferred_diff.remove(&id)
+                {
+                    self.diff_subtree(id, &mut ops);
+                }
             }
         }
 
@@ -1387,6 +1416,103 @@ impl Runtime {
         self.reactive_updaters.insert(id, updater);
     }
 
+    /// Diffs `id` and its visible descendants against their mounted snapshots, deferring hidden
+    /// subtrees to when they are shown.
+    fn diff_subtree(&mut self, id: NodeId, ops: &mut Vec<MutationOp>) {
+        let height = self.viewport.height;
+        let mut stack = vec![id];
+        while let Some(next) = stack.pop() {
+            let Some(node) = self.nodes.get(next) else { continue };
+            // Entirely below or above the first screen: restyle over the next frames.
+            if next != id && node.frame.is_some_and(|f| f.y >= height || f.y + f.height <= 0.0) {
+                self.offscreen_restyle.push_back(next);
+                continue;
+            }
+            self.emit_diff_ops(next, ops);
+            let Some(node) = self.nodes.get(next) else { continue };
+            if next != id && node.visibility.hidden {
+                // Its own visibility was diffed above; the content waits.
+                self.deferred_diff.insert(next);
+                continue;
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+    }
+
+    /// Diffs one off-screen subtree now (hidden parts stay deferred); returns nodes visited.
+    fn restyle_now(&mut self, id: NodeId, ops: &mut Vec<MutationOp>) -> usize {
+        let mut visited = 0;
+        let mut stack = vec![id];
+        while let Some(next) = stack.pop() {
+            visited += 1;
+            self.emit_diff_ops(next, ops);
+            let Some(node) = self.nodes.get(next) else { continue };
+            if node.visibility.hidden {
+                self.deferred_diff.insert(next);
+                continue;
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+        visited
+    }
+
+    /// Off-screen subtrees still waiting to be restyled after a reconciled rebuild. Mounters keep
+    /// the display ticking while this is non-zero.
+    #[must_use]
+    pub fn pending_restyles(&self) -> usize {
+        self.offscreen_restyle.len()
+    }
+
+    /// Reconciles a rebuild: when this freshly built runtime has the same tree as `old` (same
+    /// `NodeId`s, kinds, tags, parents, children and event bindings, which a rebuild that builds
+    /// the same screen in the same order produces), it takes over `old`'s native views instead
+    /// of destroying and recreating them. The next flush then emits only the properties that
+    /// changed (colors, borders, text styles: a theme switch), and `taffy` is skipped entirely
+    /// when no geometry changed. Returns `false`, changing nothing, when the trees differ; the
+    /// caller then tears down and remounts as before.
+    pub fn adopt_mounted_from(&mut self, old: &Runtime) -> bool {
+        if self.nodes.len() != old.nodes.len() || self.root != old.root {
+            return false;
+        }
+        let mut geometry_same = true;
+        for (id, n) in &self.nodes {
+            let Some(o) = old.nodes.get(id) else { return false };
+            if !old.mounted.contains_key(&id)
+                || n.kind != o.kind
+                || n.tag != o.tag
+                || n.parent != o.parent
+                || n.children != o.children
+                || n.event_handlers != o.event_handlers
+                || n.is_overlay != o.is_overlay
+                || n.web_view != o.web_view
+                || n.platform_slot != o.platform_slot
+                || n.layout.scroll_axis != o.layout.scroll_axis
+            {
+                return false;
+            }
+            let strip = |t: &TextStyle| TextStyle { color_rgba: 0, ..t.clone() };
+            geometry_same &= n.layout == o.layout
+                && n.text == o.text
+                && n.image == o.image
+                && n.responsive_rules == o.responsive_rules
+                && n.visibility.hidden == o.visibility.hidden
+                && strip(&n.text_style) == strip(&o.text_style)
+                && n.background.border_width == o.background.border_width;
+        }
+        self.mounted = old.mounted.clone();
+        let frames: Vec<(NodeId, Option<Frame>, Option<Size>)> =
+            old.nodes.iter().map(|(id, o)| (id, o.frame, o.content_size)).collect();
+        for (id, frame, content) in frames {
+            if let Some(n) = self.nodes.get_mut(id) {
+                n.frame = frame;
+                n.content_size = content;
+            }
+        }
+        self.layout_dirty = !geometry_same;
+        self.full_diff_pending = true;
+        true
+    }
+
     fn emit_diff_ops(&mut self, id: NodeId, ops: &mut Vec<MutationOp>) {
         let Some(node) = self.nodes.get(id) else {
             return;
@@ -1591,6 +1717,9 @@ impl Runtime {
 }
 
 type FrameLoop = Box<dyn FnMut(u64) -> bool>;
+
+/// Nodes restyled per frame from the off-screen backlog of a reconciled rebuild.
+pub const RESTYLE_NODES_PER_FRAME: usize = 48;
 
 thread_local! {
     static FRAME_LOOPS: RefCell<Vec<FrameLoop>> = const { RefCell::new(Vec::new()) };

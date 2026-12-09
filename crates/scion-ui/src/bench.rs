@@ -277,4 +277,25 @@ mod tests {
         rt.advance_clock(700);
         assert!(rt.nodes().any(|(_, n)| n.a11y_label.as_deref() == Some("Close photo")));
     }
+
+    #[test]
+    fn theme_rebuilds_reconcile_across_every_preset() {
+        let mut old = Runtime::new();
+        Scenario::ThemeRebuild.mount(&mut old);
+        old.flush_mutations();
+        for step in 1..=Preset::ALL.len() {
+            THEME_STEP.with(|s| s.set(step));
+            let mut fresh = Runtime::new();
+            Scenario::ThemeRebuild.mount(&mut fresh);
+            let diverged = fresh
+                .nodes()
+                .find(|(id, n)| old.get_node(*id).is_none_or(|o| o.kind != n.kind || o.tag != n.tag || o.children != n.children || o.event_handlers != n.event_handlers))
+                .map(|(id, n)| (id, n.kind, n.tag.clone(), old.get_node(id).map(|o| (o.kind, o.tag.clone(), o.event_handlers.clone(), n.event_handlers.clone()))));
+            assert!(fresh.adopt_mounted_from(&old), "step {step}: {} vs {} nodes, first divergence {diverged:?}", fresh.node_count(), old.node_count());
+            let ops = fresh.flush_mutations();
+            assert!(!ops.iter().any(|op| matches!(op, scion_core::MutationOp::CreateView { .. } | scion_core::MutationOp::DestroyView { .. })));
+            old = fresh;
+        }
+        THEME_STEP.with(|s| s.set(0));
+    }
 }

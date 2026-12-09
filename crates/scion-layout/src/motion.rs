@@ -531,6 +531,20 @@ pub fn drain() -> Vec<MotionCommand> {
     QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
 
+/// Keeps only the queued commands that restyle an existing view (gradient, vector path, arc and
+/// shader colors), dropping the ones that would replay entrances or re-attach gestures. Used
+/// when a rebuild is reconciled onto the views already mounted (a theme switch).
+pub fn retain_restyles() {
+    QUEUE.with(|q| {
+        q.borrow_mut().retain(|c| {
+            matches!(
+                c.kind,
+                MotionKind::GradientFill { .. } | MotionKind::VectorPath { .. } | MotionKind::Arc { .. } | MotionKind::Shader { .. }
+            )
+        });
+    });
+}
+
 /// Number of pending commands.
 #[must_use]
 pub fn pending() -> usize {
