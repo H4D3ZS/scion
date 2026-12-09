@@ -6,7 +6,9 @@ use scion_cli::dev::run_gc;
 use scion_cli::docs::generate_llms_txt;
 use scion_cli::mcp::McpServer;
 use scion_cli::scaffold::scaffold_project;
-use scion_cli::verify::{run_verify_hello_lippie, run_verify_with_builder};
+use scion_cli::verify::{
+    run_hello_lippie_parity, run_verify_hello_lippie, run_verify_with_builder,
+};
 use serde_json::{Value, json};
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
@@ -155,7 +157,14 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
         "verify failed with violations: {:?}, parity failures: {:?}",
         report.violations, report.parity.failures
     );
-    assert_eq!(report.total_scenarios, 21);
+    let parity = report.dual_target_parity.as_ref().expect("source tree is present");
+    assert!(parity.passed, "AOT and wasm diverged: {:?}", parity.failures);
+    assert_eq!(parity.frames_compared, 12);
+    assert!(parity.peak_fuel > 0 && parity.peak_fuel < parity.fuel_budget);
+    assert!(parity.memory_bytes > 0 && parity.memory_bytes < parity.memory_budget_bytes);
+    assert!(report.perf.p99_frame_ms < 2.0, "{:?}", report.perf);
+
+    assert_eq!(report.total_scenarios, 22);
     assert_eq!(report.total_violations, 0);
     assert_eq!(report.parity.flex_passed, 18);
     assert_eq!(report.parity.hit_passed, 12);
@@ -167,6 +176,7 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
         "android-360x800",
         "se-375x667",
         "pro-393x852-ime",
+        "pro-393x852-rtl",
         "promax-430x932",
         "landscape-852x393",
         "foldable-673x841",
@@ -224,6 +234,54 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
         "expected missing_a11y_label on unlabeled text input: {:?}",
         bad.violations
     );
+}
+
+#[test]
+fn dual_target_parity_catches_a_native_build_that_drifted_from_its_patch() {
+    let report = run_hello_lippie_parity(|rt| {
+        let handles = hello_lippie::build_hello_lippie(rt);
+        rt.remove_node(handles.cards[0]);
+    })
+    .expect("source tree is present");
+    assert!(!report.passed);
+    assert!(
+        report.failures.iter().any(|f| f.contains("wasm-only")),
+        "{:?}",
+        report.failures
+    );
+}
+
+#[test]
+fn scion_verify_flags_every_kind_of_unlabeled_control() {
+    let report = run_verify_with_builder("unlabeled", |rt| {
+        let text = rt.create_signal(String::new());
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.vstack(|cx| {
+                    cx.text("Card");
+                })
+                .min_height(60.0)
+                .on_tap(|| {})
+                .tag("card");
+                cx.rich_text_input(text).tag("editor");
+                cx.button("Send")
+                    .a11y_hint("Send")
+                    .min_height(48.0)
+                    .tag("echo");
+                cx.vstack(|_| {})
+                    .min_height(60.0)
+                    .on_tap(|| {})
+                    .a11y_label("Open")
+                    .tag("labeled");
+            });
+        });
+    });
+    let found = |kind: &str| -> std::collections::BTreeSet<&str> {
+        let matching = report.violations.iter().filter(|v| v.kind == kind);
+        matching.filter_map(|v| v.tag.as_deref()).collect()
+    };
+    assert_eq!(found("missing_a11y_label"), ["card", "editor"].into());
+    assert_eq!(found("redundant_a11y_hint"), ["echo"].into());
 }
 
 #[test]

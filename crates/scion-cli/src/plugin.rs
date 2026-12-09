@@ -25,6 +25,9 @@ pub struct IosPluginConfig {
     /// Additional iOS entitlement key/value pairs (e.g. `aps-environment`), with array values held
     /// as JSON arrays of strings.
     pub entitlements: BTreeMap<String, String>,
+    /// Required-reason APIs the plugin uses, as `NSPrivacyAccessedAPICategory...=REASON`, declared
+    /// in the app's `PrivacyInfo.xcprivacy`.
+    pub privacy_api_types: Vec<String>,
     /// Optional download URL for a prebuilt versioned `.xcframework` archive.
     pub xcframework_url: Option<String>,
     /// Required lowercase hex SHA-256 digest pinning the `.xcframework` archive.
@@ -312,6 +315,7 @@ fn assign_array(manifest: &mut PluginManifest, section: &str, key: &str, items: 
     match (section, key) {
         ("android", "permissions") => manifest.android.permissions.extend(items),
         ("android", "activities") => manifest.android.activities.extend(items),
+        ("ios", "privacy_api_types") => manifest.ios.privacy_api_types.extend(items),
         ("ios.info_plist", _) => {
             manifest.ios.info_plist.insert(key.to_string(), encode_list(&items));
         }

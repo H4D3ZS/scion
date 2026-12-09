@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::embed::{NativeViewSlot, WebViewConfig};
 use crate::id::{HandlerId, NodeId};
 use crate::media::Rgba;
 use crate::mutation::{
@@ -46,7 +47,7 @@ impl Transform {
         opacity: 1.0,
     };
 }
-use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, Viewport};
+use crate::viewport::{FluidValue, Insets, LogicalInsets, Orientation, SizeClass, SizeTier, Viewport};
 
 /// Concrete layout container strategy mapped 1:1 to `taffy::Style` in `scion-layout`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -538,6 +539,12 @@ pub struct LayoutStyle {
     pub container: ContainerKind,
     /// Inner padding in logical points.
     pub padding: Insets,
+    /// Reading-direction-relative padding, overriding `padding`'s left and right.
+    pub padding_logical: LogicalInsets,
+    /// Outer margin in logical points.
+    pub margin: Insets,
+    /// Reading-direction-relative margin, overriding `margin`'s left and right.
+    pub margin_logical: LogicalInsets,
     /// Gap between flex or grid children in logical points.
     pub gap: f32,
     /// Explicit or automatic width.
@@ -589,6 +596,9 @@ impl Default for LayoutStyle {
         Self {
             container: ContainerKind::Box,
             padding: Insets::ZERO,
+            padding_logical: LogicalInsets::default(),
+            margin: Insets::ZERO,
+            margin_logical: LogicalInsets::default(),
             gap: 0.0,
             width: Dimension::Auto,
             height: Dimension::Auto,
@@ -669,6 +679,10 @@ pub struct UiNode {
     pub a11y_label: Option<String>,
     /// Semantic accessibility role.
     pub a11y_role: A11yRole,
+    /// Spoken accessibility hint.
+    pub a11y_hint: Option<String>,
+    /// Whether assistive technology announces this node as unavailable.
+    pub a11y_disabled: bool,
     /// Typography settings.
     pub text_style: TextStyle,
     /// Background color, corner radius, and border settings.
@@ -687,6 +701,12 @@ pub struct UiNode {
     pub lazy_item_count: Option<usize>,
     /// Reuse pool template identifier for `WidgetKind::LazyList`.
     pub lazy_template_id: Option<u32>,
+    /// Starting URL and navigation policy for `WidgetKind::WebView`.
+    pub web_view: Option<WebViewConfig>,
+    /// Native view mounted by `WidgetKind::PlatformView`.
+    pub platform_slot: Option<NativeViewSlot>,
+    /// Text lines a `WidgetKind::RichTextInput` shows before its content grows it.
+    pub min_lines: u16,
     /// Registered native event handlers keyed by [`EventKind`].
     pub event_handlers: BTreeMap<EventKind, HandlerId>,
 }
@@ -725,6 +745,8 @@ impl UiNode {
             transition: None,
             a11y_label: None,
             a11y_role: A11yRole::None,
+            a11y_hint: None,
+            a11y_disabled: false,
             text_style: TextStyle::default(),
             background: BackgroundStyle::default(),
             visibility: VisibilityStyle::default(),
@@ -734,6 +756,9 @@ impl UiNode {
             content_size: None,
             lazy_item_count: None,
             lazy_template_id: None,
+            web_view: None,
+            platform_slot: None,
+            min_lines: 1,
             event_handlers: BTreeMap::new(),
         }
     }
@@ -743,7 +768,10 @@ impl UiNode {
     pub fn is_text_bearing(&self) -> bool {
         matches!(
             self.kind,
-            WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput
+            WidgetKind::Text
+                | WidgetKind::Button
+                | WidgetKind::TextInput
+                | WidgetKind::RichTextInput
         )
     }
 
@@ -780,6 +808,9 @@ impl UiNode {
         if let Some(fluid_gap) = resolved.fluid_gap {
             resolved.gap = fluid_gap.resolve(viewport);
         }
+        let direction = viewport.direction;
+        resolved.padding = resolved.padding_logical.resolve(resolved.padding, direction);
+        resolved.margin = resolved.margin_logical.resolve(resolved.margin, direction);
         resolved
     }
 
@@ -834,6 +865,7 @@ fn apply_responsive_layout(target: &mut LayoutStyle, style: &ResponsiveStyle) {
     }
     if let Some(padding) = style.padding {
         target.padding = padding;
+        target.padding_logical = LogicalInsets::default();
         target.fluid_padding = None;
     }
     if let Some(gap) = style.gap {
@@ -945,6 +977,21 @@ impl<'a> NodePatch<'a> {
             }
             self.node.text_style = style;
         }
+    }
+
+    /// Sets the spoken accessibility label.
+    pub fn set_a11y_label(&mut self, label: impl Into<String>) {
+        self.node.a11y_label = Some(label.into());
+    }
+
+    /// Sets whether assistive technology announces the node as unavailable.
+    pub fn set_a11y_disabled(&mut self, disabled: bool) {
+        self.node.a11y_disabled = disabled;
+    }
+
+    /// Navigates a `WebView` node to a new URL and policy.
+    pub fn set_web_view(&mut self, config: WebViewConfig) {
+        self.node.web_view = Some(config);
     }
 
     /// Sets the pull-to-refresh spinner state on a `ScrollView` / `LazyList`.

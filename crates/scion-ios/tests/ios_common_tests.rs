@@ -142,6 +142,7 @@ fn event_queue_and_frame_cycle_drive_reactive_tap_and_text_input() {
         dark_mode: false,
         safe_insets: Insets::ZERO,
         keyboard_height: 0.0,
+        ..Viewport::default()
     });
     let mut layout = LayoutEngine::new();
     let mut measurer = MockTextMeasurer::new();

@@ -9,7 +9,7 @@ use taffy::prelude::{
     Rect, RepetitionCount, Size, Style, auto, fr, length, line, min_content, minmax, percent,
     repeat,
 };
-use taffy::{Overflow, Point};
+use taffy::{Direction, Overflow, Point};
 
 /// Translates a `scion-core` [`UiNode`] and live [`Viewport`] into a `taffy::Style`.
 ///
@@ -26,6 +26,8 @@ use taffy::{Overflow, Point};
 /// - `Text`, `TextInput`, and flex-growing children inside horizontal rows default to
 ///   `min_width = 0.0` and `flex_shrink = 1.0` so narrow viewports (`320pt`–`360pt`) wrap/shrink
 ///   cleanly without pushing sibling controls off-screen.
+/// - [`scion_core::LayoutDirection::Rtl`] mirrors rows, grids, and start/end alignment. Safe-area
+///   insets stay physical.
 pub(crate) fn to_taffy_style(
     node: &UiNode,
     viewport: &Viewport,
@@ -62,6 +64,18 @@ pub(crate) fn to_taffy_style(
             height: length(layout.gap),
         },
         padding: compute_padding(node.kind, &layout, viewport),
+        margin: Rect {
+            left: length(layout.margin.left),
+            right: length(layout.margin.right),
+            top: length(layout.margin.top),
+            bottom: length(layout.margin.bottom),
+        },
+        // Not inherited by `taffy`, so every node carries it.
+        direction: if viewport.direction.is_rtl() {
+            Direction::Rtl
+        } else {
+            Direction::Ltr
+        },
         ..Style::default()
     };
 
@@ -136,8 +150,10 @@ pub(crate) fn to_taffy_style(
         _ => false,
     };
     if parent_is_row
-        && (matches!(node.kind, WidgetKind::Text | WidgetKind::TextInput)
-            || layout.flex_grow > 0.0)
+        && (matches!(
+            node.kind,
+            WidgetKind::Text | WidgetKind::TextInput | WidgetKind::RichTextInput
+        ) || layout.flex_grow > 0.0)
         && layout.min_width == Dimension::Auto
     {
         style.min_size.width = length(0.0);

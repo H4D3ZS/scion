@@ -15,6 +15,7 @@
 
 pub mod crypto;
 pub mod manager;
+pub mod parity;
 pub mod runtime;
 
 pub use crypto::{
@@ -23,6 +24,7 @@ pub use crypto::{
     verify_detached, verify_patch_manifest,
 };
 pub use manager::{OtaBootOutcome, OtaManager};
+pub use parity::{DualTargetReport, ParityStep, ViewTree, run_dual_target_parity};
 pub use runtime::OtaSession;
 
 use std::fmt;

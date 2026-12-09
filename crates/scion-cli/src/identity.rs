@@ -34,6 +34,7 @@ fn collect_frames(width: f32) -> Vec<ElementFrame> {
             right: 0.0,
         },
         keyboard_height: 0.0,
+        ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(vp);
     let _ = hello_lippie::build_hello_lippie(&mut rt);
@@ -55,7 +56,10 @@ fn collect_frames(width: f32) -> Vec<ElementFrame> {
             .tag
             .clone()
             .unwrap_or_else(|| format!("{:?}#{}", node.kind, node_id_to_u64(id)));
-        let interactive = matches!(node.kind, WidgetKind::Button | WidgetKind::TextInput);
+        let interactive = matches!(
+            node.kind,
+            WidgetKind::Button | WidgetKind::TextInput | WidgetKind::RichTextInput
+        );
         out.push(ElementFrame {
             label,
             x: frame.x,
