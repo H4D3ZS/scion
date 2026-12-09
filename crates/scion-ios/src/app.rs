@@ -80,6 +80,10 @@ impl IosAppState {
             return;
         }
         self.events.flush_into(&mut self.runtime);
+        // Deliver any background-task completions (async catalog/order loads) queued in the
+        // thread-safe inbox before computing the frame, so their results land in this same flush
+        // — parity with the Android bridge, which drains before every batch.
+        let _ = self.runtime.drain_inbox();
         let mut ops = self.runtime.flush_mutations();
 
         #[cfg(debug_assertions)]
@@ -123,6 +127,11 @@ impl IosAppState {
         if self.guest.is_some() {
             self.last_vsync_s = timestamp_s;
             return;
+        }
+        // Async completions (product/order loads) render within one frame of arriving, instead of
+        // sitting on "Loading…" until an unrelated tap happens to trigger a flush.
+        if self.runtime.pending_tasks() > 0 {
+            self.flush_all(false);
         }
         let pending = self.runtime.clock().pending_count();
         if pending == 0 {
