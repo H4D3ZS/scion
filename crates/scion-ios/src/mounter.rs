@@ -432,7 +432,10 @@ impl IosMounter {
                     );
                 }
                 MutationOp::SetContentSize { id, width, height } => {
-                    self.set_content_size(*id, *width, *height);
+                    let vertical_only = runtime
+                        .get_node(*id)
+                        .is_some_and(|n| n.layout.scroll_axis == scion_core::ScrollAxis::Vertical);
+                    self.set_content_size(*id, *width, *height, vertical_only);
                 }
                 MutationOp::SetText { id, text } => {
                     self.set_text(*id, text);
@@ -629,6 +632,8 @@ impl IosMounter {
             }
             WidgetKind::ScrollView | WidgetKind::LazyList => {
                 let scroll = UIScrollView::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
+                // Carousels/chip strips never show a horizontal track; vertical lists keep theirs.
+                scroll.setShowsHorizontalScrollIndicator(false);
                 scroll.setScrollEnabled(true);
                 scroll.setAlwaysBounceVertical(true);
                 scroll.setDelaysContentTouches(false);
@@ -806,12 +811,16 @@ impl IosMounter {
         animator.startAnimation();
     }
 
-    fn set_content_size(&self, id: NodeId, width: f32, height: f32) {
+    fn set_content_size(&self, id: NodeId, width: f32, height: f32, vertical_only: bool) {
         let Some(view) = self.views.get(&id) else {
             return;
         };
         if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
-            scroll.setContentSize(CGSize::new(width as CGFloat, height as CGFloat));
+            // A vertical scroller's content can never be wider than its bounds, so stray child
+            // overflow cannot turn it into a sideways-panning page.
+            let bounds_w = scroll.bounds().size.width as f32;
+            let w = if vertical_only && bounds_w > 0.0 { width.min(bounds_w) } else { width };
+            scroll.setContentSize(CGSize::new(w as CGFloat, height as CGFloat));
         }
     }
 
