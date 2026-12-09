@@ -15,6 +15,7 @@ members = [
     "crates/scion-cli",
     "examples/hello-lippie",
     "examples/hello-lippie-wasm",
+    "examples/scion-gallery",
 ]
 
 [workspace.package]

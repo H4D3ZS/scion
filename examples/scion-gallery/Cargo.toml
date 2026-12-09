@@ -1,0 +1,13 @@
+[package]
+name = "scion-gallery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Showcase for the Scion first-party design system: every component and block, all five theme presets (light + dark), and four flagship screens (SocialFeed, Storefront, ChatRoom, Dashboard)."
+
+[lib]
+name = "scion_gallery"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion-ui.workspace = true
