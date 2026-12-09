@@ -1050,6 +1050,11 @@ fn scion_new_pins_framework_to_git_release_tag_by_default_and_local_path_on_requ
         "scaffold must not reference crates.io:\n{cargo}"
     );
 
+    // The repo is SHA-256; cargo's libgit2 fetch cannot clone it, so the scaffold must opt into
+    // the system git CLI or the git dependency above can never be fetched.
+    let config = fs::read_to_string(fresh.root.join(".cargo/config.toml")).expect("read config");
+    assert!(config.contains("git-fetch-with-cli = true"), "{config}");
+
     // --scion-path: an absolute path dependency into the checkout's crates/scion-ui.
     let framework = std::path::PathBuf::from("/opt/scion-src");
     let local = scaffold_project_with(&tmp, "local-app", &ScionSource::LocalPath(framework))

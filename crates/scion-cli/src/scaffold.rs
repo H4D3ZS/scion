@@ -193,6 +193,12 @@ fn main() {{
     let cargo_config = r#"# Leave macOS debug info in the object files so incremental links skip `dsymutil`.
 [profile.dev]
 split-debuginfo = "unpacked"
+
+# Project Scion's repository uses git's SHA-256 object format, which cargo's built-in (libgit2)
+# fetch cannot clone ("unknown remote object format 'sha256'"). Fetching with the system `git`
+# CLI works, so the `scion-ui` git dependency above resolves.
+[net]
+git-fetch-with-cli = true
 "#;
 
     let files = [

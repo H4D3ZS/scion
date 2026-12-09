@@ -19,6 +19,8 @@ scion go                                       # live preview on a real phone: s
 scion check && scion verify && scion identity  # static guardrails · device-matrix audit · layout parity
 ```
 
+> **Git dependency note:** Scion is not on crates.io; `scion new` pins `scion-ui = { git = "https://github.com/H4D3ZS/scion", tag = "v0.3.0" }`. The repository uses git's SHA-256 object format, which cargo's built-in fetch cannot clone, so `scion new` also writes `[net] git-fetch-with-cli = true` into `.cargo/config.toml` — add that line yourself if you declare the dependency by hand.
+
 Write screens in plain Rust:
 
 ```rust
