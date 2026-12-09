@@ -1,0 +1,37 @@
+[package]
+name = "scion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Project Scion, batteries included: native iOS/Android UI in 100% Safe Rust. `use scion::prelude::*;`"
+
+[features]
+# Everything: every widget, domain block, preset, animation, shader and glass surface.
+default = ["full"]
+full = [
+    "components", "presets", "motion", "physics", "glass", "shaders",
+    "social", "commerce", "chat", "dashboard", "kit",
+]
+# The scion-ui facade (widgets, themes, `run_app`, `android_entry!`). Without it (`default-features
+# = false`) you get the arena, signals, hooks and layout engine only.
+ui = ["dep:scion-ui"]
+# Module namespaces re-exported at `scion::<name>`; each pulls in `ui`. Unused code is dropped by
+# the linker either way, so these shape the API surface, not the binary.
+components = ["ui"]
+presets = ["ui"]
+motion = ["ui"]
+physics = ["ui"]
+glass = ["ui"]
+shaders = ["ui"]
+social = ["ui"]
+commerce = ["ui"]
+chat = ["ui"]
+dashboard = ["ui"]
+kit = ["ui"]
+# Opt-in interpreted hotfix engine; off by default for App Store guideline 2.5.2.
+ota = ["ui", "scion-ui/ota"]
+
+[dependencies]
+scion-core.workspace = true
+scion-layout.workspace = true
+scion-ui = { workspace = true, optional = true }

@@ -482,7 +482,7 @@ pub struct IosMounter {
     glass_hairlines: HashMap<NodeId, Retained<CALayer>>,
     /// Glass nodes backed by the iOS 26 `UIGlassEffect` material (corners via
     /// `UICornerConfiguration` rather than layer clipping).
-    liquid_glass: HashSet<NodeId>,
+    liquid_glass: HashMap<NodeId, UIGlassEffectStyle>,
     /// In-flight shared-element morphs keyed by the flying (destination) node.
     hero_flights: HashMap<NodeId, hero::HeroFlight>,
     /// Overlay (scrim) nodes whose dismiss tap only fires on the backdrop.
@@ -528,6 +528,26 @@ pub struct IosMounter {
 /// Semantic `tag` convention marking a container that should mount as a frosted-glass
 /// `UIVisualEffectView` (floating dock / translucent chrome) instead of a plain `UIView`.
 pub const TAG_GLASS: &str = "scion:glass";
+
+/// Glass material named by a `scion:glass[:clear|:thin|:thick]` tag (`GlassBlur` in `scion-ui`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlassMaterial {
+    Regular,
+    Clear,
+    Thin,
+    Thick,
+}
+
+/// Parses a glass tag; `None` for every other tag.
+pub(crate) fn glass_material(tag: &str) -> Option<GlassMaterial> {
+    match tag.strip_prefix(TAG_GLASS)? {
+        "" => Some(GlassMaterial::Regular),
+        ":clear" => Some(GlassMaterial::Clear),
+        ":thin" => Some(GlassMaterial::Thin),
+        ":thick" => Some(GlassMaterial::Thick),
+        _ => None,
+    }
+}
 
 /// Semantic `tag` convention marking the subtree hosted inside a native detented sheet
 /// when [`MutationOp::PresentSheet`] fires (drag-to-dismiss product detail).
@@ -609,7 +629,7 @@ impl IosMounter {
             cards: HashMap::new(),
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
-            liquid_glass: HashSet::new(),
+            liquid_glass: HashMap::new(),
             hero_flights: HashMap::new(),
             overlays: HashSet::new(),
             backdrop: backdrop::ScionBackdropDelegate::new(mtm),
@@ -962,13 +982,15 @@ impl IosMounter {
     }
 
     fn create_view(&mut self, id: NodeId, kind: WidgetKind, runtime: &Runtime) {
-        let is_glass = kind == WidgetKind::View
-            && runtime
-                .get_node(id)
-                .and_then(|n| n.tag.as_deref())
-                .is_some_and(|t| t == TAG_GLASS);
+        let glass = if kind == WidgetKind::View {
+            runtime.get_node(id).and_then(|n| n.tag.as_deref()).and_then(glass_material)
+        } else {
+            None
+        };
         let view: Retained<UIView> = match kind {
-            WidgetKind::View if is_glass => self.create_glass_view(id),
+            WidgetKind::View if glass.is_some() => {
+                self.create_glass_view(id, glass.unwrap_or(GlassMaterial::Regular))
+            }
             WidgetKind::Screen | WidgetKind::View => {
                 UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO)
             }
@@ -1100,19 +1122,29 @@ impl IosMounter {
     /// Builds a frosted-glass `UIVisualEffectView` (floating dock / translucent chrome) backed by
     /// the live `systemChromeMaterial` blur, with a `0.5pt` hairline top border. Children attached
     /// to this node are routed into the effect view's `contentView` so they sit *in* the blur.
-    fn create_glass_view(&mut self, id: NodeId) -> Retained<UIView> {
+    fn create_glass_view(&mut self, id: NodeId, material: GlassMaterial) -> Retained<UIView> {
         if liquid_glass_available() {
             // iOS 26: the system Liquid Glass material draws its own edge highlight, so no
             // hairline. Interactive glass reacts to touches with the native shimmer/scale.
-            let glass = UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Regular, self.mtm);
+            let style = if material == GlassMaterial::Clear {
+                UIGlassEffectStyle::Clear
+            } else {
+                UIGlassEffectStyle::Regular
+            };
+            let glass = UIGlassEffect::effectWithStyle(style, self.mtm);
             glass.setInteractive(true);
             let view = UIVisualEffectView::initWithEffect(self.mtm.alloc(), Some(&glass));
             self.glass_content.insert(id, view.contentView());
-            self.liquid_glass.insert(id);
+            self.liquid_glass.insert(id, style);
             return view.into_super();
         }
-        let effect =
-            UIBlurEffect::effectWithStyle(UIBlurEffectStyle::SystemChromeMaterial, self.mtm);
+        let style = match material {
+            GlassMaterial::Regular => UIBlurEffectStyle::SystemChromeMaterial,
+            GlassMaterial::Clear => UIBlurEffectStyle::SystemUltraThinMaterial,
+            GlassMaterial::Thin => UIBlurEffectStyle::SystemThinMaterial,
+            GlassMaterial::Thick => UIBlurEffectStyle::SystemThickMaterial,
+        };
+        let effect = UIBlurEffect::effectWithStyle(style, self.mtm);
         let blur = UIVisualEffectView::initWithEffect(self.mtm.alloc(), Some(&effect));
         // 0.5pt top hairline, crisp on 2x/3x; sized to the live width in `apply_cg_frame`.
         let hairline = CALayer::new();
@@ -1256,7 +1288,7 @@ impl IosMounter {
             // True capsule: never let the radius exceed half the shorter side.
             if let Some(&wanted) = self.corner_radii.get(&id) {
                 let clamped = clamp_corner_radius(wanted, frame.width, frame.height);
-                if !self.liquid_glass.contains(&id) {
+                if !self.liquid_glass.contains_key(&id) {
                     set_continuous_corner(&view.layer(), clamped);
                 }
                 // Keep the card shadow path in sync with the live bounds.
@@ -1793,7 +1825,7 @@ impl IosMounter {
         if self.glass_content.contains_key(&id) {
             self.cards.remove(&id);
             if let Some(view) = self.views.get(&id) {
-                if self.liquid_glass.contains(&id) {
+                if let Some(&style) = self.liquid_glass.get(&id) {
                     // Liquid Glass shapes itself from the corner configuration; a radius of at
                     // least half the height is authored as a capsule (floating docks/pills).
                     let bounds = view.bounds().size;
@@ -1808,8 +1840,7 @@ impl IosMounter {
                     // The node's background tints the glass (at 65% so it stays translucent),
                     // keeping labels on it as legible as the contrast audit assumes.
                     if let Some(effect_view) = view.downcast_ref::<UIVisualEffectView>() {
-                        let glass =
-                            UIGlassEffect::effectWithStyle(UIGlassEffectStyle::Regular, self.mtm);
+                        let glass = UIGlassEffect::effectWithStyle(style, self.mtm);
                         glass.setInteractive(true);
                         let alpha = (color_rgba & 0xFF) * 65 / 100;
                         if alpha > 0 {

@@ -1532,6 +1532,9 @@ impl Runtime {
     }
 }
 
+/// Tag on the hidden nodes backing [`UiContext::use_derived`] and [`UiContext::use_effect`].
+pub const HOOK_TAG: &str = "scion:hook";
+
 /// Scoped UI builder context used inside [`Runtime::build`] and container closures.
 ///
 /// All builder methods return a concrete [`NodeBuilder<'_>`] — zero nested generic widget types.
@@ -1566,6 +1569,93 @@ impl<'a> UiContext<'a> {
     /// Creates and registers a new BLoC [`Store<B>`] inside the runtime.
     pub fn create_store<B: Bloc>(&self, initial_state: B::State) -> Store<B> {
         self.runtime.create_store::<B>(initial_state)
+    }
+
+    /// React's `useState` / Flutter's `setState` field: a `Copy` [`Signal<T>`] owned by the
+    /// runtime. Builders run once; reading the signal inside a `reactive` closure, a
+    /// [`UiContext::use_derived`] or a [`UiContext::use_effect`] re-runs only that code on `set`.
+    ///
+    /// ```
+    /// use scion_core::Runtime;
+    /// let mut rt = Runtime::new();
+    /// rt.build(|cx| {
+    ///     let count = cx.use_state(0);
+    ///     cx.button("+1").on_tap(move || count.update(|n| *n += 1));
+    ///     cx.reactive_text(move || format!("Count: {}", count.get()));
+    /// });
+    /// ```
+    pub fn use_state<T: 'static>(&self, initial: T) -> Signal<T> {
+        self.runtime.create_signal(initial)
+    }
+
+    /// React's `useMemo` / a Flutter computed getter: a signal holding `compute()`, recomputed
+    /// whenever a signal `compute` reads changes. Dependents update only when the value differs.
+    ///
+    /// ```
+    /// use scion_core::Runtime;
+    /// let mut rt = Runtime::new();
+    /// let (price, total) = rt.build(|cx| {
+    ///     let price = cx.use_state(20);
+    ///     let total = cx.use_derived(move || price.get() * 3);
+    ///     (price, total)
+    /// });
+    /// price.set(25);
+    /// rt.flush_mutations();
+    /// assert_eq!(total.get_untracked(), 75);
+    /// ```
+    pub fn use_derived<T: Clone + PartialEq + 'static>(
+        &mut self,
+        compute: impl Fn() -> T + 'static,
+    ) -> Signal<T> {
+        let derived = self.runtime.create_signal(compute());
+        self.hook_node(move || {
+            derived.set_if_changed(compute());
+        });
+        derived
+    }
+
+    /// React's `useEffect` / Flutter's `didUpdateWidget`: runs `effect` now and again whenever a
+    /// signal it reads changes (the dependency list is tracked automatically). The effect lives
+    /// as long as the enclosing container; writing a signal it also reads re-runs it, capped per
+    /// frame.
+    ///
+    /// ```
+    /// use scion_core::Runtime;
+    /// let mut rt = Runtime::new();
+    /// let (query, runs) = rt.build(|cx| {
+    ///     let query = cx.use_state(String::new());
+    ///     let runs = cx.use_state(0);
+    ///     cx.vstack(|cx| {
+    ///         cx.use_effect(move || {
+    ///             let _ = query.get();
+    ///             runs.update(|n| *n += 1);
+    ///         });
+    ///     });
+    ///     (query, runs)
+    /// });
+    /// query.set("shoes".into());
+    /// rt.flush_mutations();
+    /// assert_eq!(runs.get_untracked(), 2);
+    /// ```
+    pub fn use_effect(&mut self, effect: impl Fn() + 'static) {
+        self.hook_node(effect);
+    }
+
+    /// A hidden, layout-free node ([`HOOK_TAG`]) whose reactive closure is `run`, so hooks reuse
+    /// the node dependency tracking and are disposed with their parent's subtree.
+    fn hook_node(&mut self, run: impl Fn() + 'static) {
+        let id = match self.current_parent {
+            Some(parent) => self.runtime.alloc_node(WidgetKind::View, Some(parent)),
+            // Top-level hook: keep it detached so it never becomes the root.
+            None => {
+                self.runtime.layout_dirty = true;
+                self.runtime.nodes.insert_with_key(|id| UiNode::new(id, WidgetKind::View, None))
+            }
+        };
+        NodeBuilder { runtime: self.runtime, id }
+            .tag(HOOK_TAG)
+            .hidden(true)
+            .reactive(move |_| run());
     }
 
     /// Creates and registers a new debug-inspectable BLoC [`Store<B>`] inside the runtime.

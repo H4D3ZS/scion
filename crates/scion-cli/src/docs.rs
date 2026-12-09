@@ -109,6 +109,8 @@ const LAYOUT_TOPIC: &str = r#"# Project Scion — Topic: layout
 - `scion identity --tolerance 0.5` fails on cross-platform frame drift, spacing drift, near-miss misalignment, and interactive controls below 44x44.
 
 ## Parity
+- Hooks: `cx.use_state(v)` (useState) / `cx.use_derived(|| ..)` (useMemo) / `cx.use_effect(|| ..)` (useEffect, dependencies tracked automatically).
+- Familiar names (`scion_ui::ergonomics`): `Row`/`Column`/`Stack`/`Spacer`, `Pressable`, `ScrollView::vertical`, `VirtualList::builder` (FlatList / ListView.builder), `VirtualGrid::builder`, `Modal`, `BottomSheet`. Full guide: `docs/MIGRATION.md`.
 - React Native: `View`+Flexbox -> `cx.vstack/.hstack` + taffy; `Dimensions`/`useWindowDimensions` -> `Viewport`; `SafeAreaView` -> automatic `Screen` safe-area injection.
 - Flutter: `Column`/`Row`/`Expanded` -> `vstack`/`hstack`/`.flex_grow`; `MediaQuery` -> `Viewport`; `LayoutBuilder` -> `.on_compact/.on_expanded`.
 
@@ -466,7 +468,8 @@ pub fn generate_llms_txt() -> String {
     r#"# Project Scion — Machine-Readable API Reference (llms.txt)
 
 ## Architecture Invariants (Non-Negotiable)
-- 100% standard Safe Rust user code (`use scion_ui::prelude::*;`). Full Rust syntax (`format!`, closures, iterators, traits, arbitrary Cargo crates).
+- 100% standard Safe Rust user code: one dependency (`scion`, `default = ["full"]`) and one import (`use scion::prelude::*;`; the `scion-ui` facade's `scion_ui::prelude` is the same set). Full Rust syntax (`format!`, closures, iterators, traits, arbitrary Cargo crates).
+- Hooks on `UiContext`: `cx.use_state(v)` (useState), `cx.use_derived(|| ..)` (useMemo), `cx.use_effect(|| ..)` (useEffect; dependencies tracked automatically). Familiar names: `Row`/`Column`/`Stack`/`Spacer`/`Pressable`/`ScrollView`/`Modal`, `VirtualList::builder` (FlatList / ListView.builder), `VirtualGrid::builder`. See `docs/MIGRATION.md`.
 - ZERO Swift/Kotlin transpilation, ZERO `.swift`/`.kt`/`.xcodeproj`/`build.gradle` files in user repos, ZERO proc-macros (`syn`/`quote`) in user code, ZERO nested generic widget types.
 - Flat `SlotMap<NodeId, UiNode>` arena in `scion-core`; concrete `NodeBuilder<'_>` returned by every builder method.
 - Single geometry authority: `scion-layout` (`taffy 0.16.1`) with physical DPI pixel snapping (`(v * scale_factor).round() / scale_factor`).
@@ -474,7 +477,7 @@ pub fn generate_llms_txt() -> String {
 
 ## Entry Points
 ```rust
-use scion_ui::prelude::*;
+use scion::prelude::*;
 
 pub fn build_app(rt: &mut Runtime) {
     let count = rt.create_signal(0i32);

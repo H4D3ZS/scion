@@ -1,0 +1,124 @@
+//! # Scion, batteries included
+//!
+//! Native iOS and Android apps in 100% Safe Rust: authentic `UIKit` / Android views, laid out by
+//! `taffy`, driven by `Copy` signals. One dependency, one import:
+//!
+//! ```toml
+//! [dependencies]
+//! scion = { path = "../scion/crates/scion" }   # every widget, preset, animation and shader
+//! ```
+//!
+//! ```
+//! use scion::prelude::*;
+//!
+//! pub fn build_app(rt: &mut Runtime) {
+//!     rt.build(|cx| {
+//!         let theme = Preset::Shadcn.resolve(cx);
+//!         let count = cx.use_state(0);
+//!         PageScaffold::new(theme).mount(cx, move |cx| {
+//!             cx.reactive_text(move || format!("Tapped {} times", count.get()))
+//!                 .text_style(TextStyle::title(theme));
+//!             button(cx, "Tap me", ButtonVariant::Primary, theme)
+//!                 .on_tap(move || count.update(|n| *n += 1));
+//!         });
+//!     });
+//! }
+//! # build_app(&mut Runtime::new());
+//! ```
+//!
+//! The [`cookbook`] has a short copy-paste example for every major widget and domain block, and
+//! `docs/MIGRATION.md` maps React Native and Flutter concepts to Scion.
+//!
+//! ## Features
+//!
+//! `default = ["full"]` turns everything on. `default-features = false` keeps only the arena,
+//! signals, hooks and layout engine ([`scion_core`], [`scion_layout`]); add `ui` for the widget
+//! facade, or any of `components`, `presets`, `motion`, `physics`, `glass`, `shaders`, `social`,
+//! `commerce`, `chat`, `dashboard`, `kit` to re-export that module at `scion::<name>`. `ota` adds
+//! the opt-in hotfix engine and is never on by default.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub use scion_core;
+pub use scion_layout;
+
+#[cfg(feature = "ui")]
+pub use scion_ui;
+#[cfg(feature = "ui")]
+pub use scion_ui::{android_entry, run_app};
+
+/// Familiar React Native / Flutter names (`Row`, `Column`, `Pressable`, `VirtualList`, `Modal`).
+#[cfg(feature = "ui")]
+pub use scion_ui::ergonomics;
+/// `Theme`: color, type, spacing and radius tokens, plus contrast helpers.
+#[cfg(feature = "ui")]
+pub use scion_ui::theme;
+/// Type scale and `TextStyle`.
+#[cfg(feature = "ui")]
+pub use scion_ui::typography;
+/// `PageScaffold`, breakpoints and responsive grids.
+#[cfg(feature = "ui")]
+pub use scion_ui::responsive;
+/// Recycled `virtual_list` / `virtual_grid`.
+#[cfg(feature = "ui")]
+pub use scion_ui::virtualize;
+/// Styled, tappable runs of text.
+#[cfg(feature = "ui")]
+pub use scion_ui::rich;
+/// Shared-element hero morphs.
+#[cfg(feature = "ui")]
+pub use scion_ui::hero;
+
+/// Core widgets: buttons, fields, cards, sheets, dialogs, tab docks.
+#[cfg(feature = "components")]
+pub use scion_ui::components;
+/// The seven curated design systems (`Preset`) and their themes.
+#[cfg(feature = "presets")]
+pub use scion_ui::presets;
+/// Springs, entrances, staggering, swipe actions, counters.
+#[cfg(feature = "motion")]
+pub use scion_ui::motion;
+/// Touch-origin feedback, rubber banding, predictive back, `SpringTracker`.
+#[cfg(feature = "physics")]
+pub use scion_ui::physics;
+/// Frosted and Liquid Glass surfaces (`GlassBlur`, `NativeChrome`).
+#[cfg(feature = "glass")]
+pub use scion_ui::chrome as glass;
+/// Live GPU shader surfaces (Metal / AGSL).
+#[cfg(feature = "shaders")]
+pub use scion_ui::shader as shaders;
+/// Feeds, stories, posts, comments, profiles.
+#[cfg(feature = "social")]
+pub use scion_ui::blocks::social;
+/// Listings, carousels, checkout, order tracking.
+#[cfg(feature = "commerce")]
+pub use scion_ui::blocks::commerce;
+/// Conversations, bubbles, typing indicators, composer.
+#[cfg(feature = "chat")]
+pub use scion_ui::blocks::chat;
+/// Metric cards, ledgers, key-value rows.
+#[cfg(feature = "dashboard")]
+pub use scion_ui::blocks::dashboard;
+/// shadcn-style kit: command palette, popovers, accordion, data table, breadcrumbs.
+#[cfg(feature = "kit")]
+pub use scion_ui::kit;
+
+#[cfg(feature = "ui")]
+pub mod cookbook;
+
+/// `use scion::prelude::*;` — every widget, block, preset, animation, shader and hook.
+pub mod prelude {
+    #[cfg(feature = "ui")]
+    pub use scion_ui::prelude::*;
+
+    #[cfg(not(feature = "ui"))]
+    pub use scion_core::*;
+    #[cfg(not(feature = "ui"))]
+    pub use scion_layout::{GridColumns, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits};
+}
+
+/// Compiles every Rust snippet in `docs/MIGRATION.md` as a doctest.
+#[cfg(all(doctest, feature = "full"))]
+#[doc = include_str!("../../../docs/MIGRATION.md")]
+pub struct MigrationGuide;

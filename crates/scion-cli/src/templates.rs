@@ -1,7 +1,7 @@
 //! `scion new --template <blank|commerce|social|dashboard>` starter templates.
 //!
 //! Each template is a plain, compile-checked Rust source file under `crates/scion-cli/templates/`
-//! wired to `Theme` presets, `PageScaffold`, adaptive navigation, and premade `scion_ui` blocks.
+//! wired to `Theme` presets, `PageScaffold`, adaptive navigation, and premade `scion` blocks.
 //! The gallery's multi-viewport audit mounts every template at phone and tablet widths, so a
 //! freshly scaffolded app is overflow-free, 44pt-accessible, and WCAG-legible on day one.
 
@@ -69,7 +69,7 @@ impl Template {
              //! Scaffolded from the `{template}` template.\n\n\
              #![deny(unsafe_code)]\n\n\
              {body}\n\
-             scion_ui::android_entry!(build_app);\n",
+             scion::android_entry!(build_app);\n",
             template = self.name(),
             body = self.source().replace(APP_NAME_PLACEHOLDER, name),
         )

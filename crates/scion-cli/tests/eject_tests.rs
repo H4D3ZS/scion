@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use scion_cli::eject::{COMPONENTS, EjectError, eject, ejected_source, resolve};
+use scion_cli::eject::{COMPONENTS, EjectError, app_facade, eject, ejected_source, resolve};
 
 // Compile gate: these are the exact template sources `scion ui eject` copies. An ejected file is
 // its template minus the `#[cfg(test)]` module, so each compiling here (tests included) means
@@ -71,7 +71,8 @@ fn eject_writes_registers_and_hints() {
     assert_eq!(done.component, "command_palette");
     let source = std::fs::read_to_string(&done.file).unwrap();
     assert!(source.starts_with("//! `CommandPalette`"));
-    assert!(source.contains("Ejected from scion-ui"));
+    assert!(source.contains("Ejected from scion "));
+    assert!(source.contains("use scion::prelude::*;"), "apps without a manifest get the umbrella crate");
     assert!(source.contains("pub fn command_palette<'a>("));
     assert!(!source.contains("#[cfg(test)]"), "test module stripped");
     assert!(done.registered && done.needs_mod_ui);
@@ -106,7 +107,25 @@ fn names_and_aliases_resolve() {
     assert_eq!(resolve("ProductCard"), Some("product_card"));
     assert_eq!(resolve("navigation-bar"), Some("navigation_bar"));
     assert_eq!(resolve("nope"), None);
-    let out = ejected_source("x", "//! Title.\n//! Body.\n\nfn a() {}\n\n#[cfg(test)]\nmod tests {}\n");
+    let src = "//! Title.\n//! Body.\n\nuse scion_ui::prelude::*;\nfn a() {}\n\n#[cfg(test)]\nmod tests {}\n";
+    let out = ejected_source("x", src, "scion");
     assert!(out.starts_with("//! Title.\n//!\n//! Ejected"));
     assert!(out.contains("fn a() {}") && !out.contains("mod tests"));
+    assert!(out.contains("use scion::prelude::*;") && !out.contains("scion_ui::"));
+    assert!(ejected_source("x", src, "scion_ui").contains("use scion_ui::prelude::*;"));
+}
+
+#[test]
+fn ejected_code_imports_through_the_apps_own_scion_dependency() {
+    let root = std::env::temp_dir().join(format!("scion-eject-facade-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[dependencies]\nscion = { path = \"../scion/crates/scion\" }\n").unwrap();
+    assert_eq!(app_facade(&root), "scion");
+    let done = eject(&root, "accordion", false).expect("eject");
+    let code = std::fs::read_to_string(done.file).unwrap();
+    assert!(code.contains("use scion::prelude::*;"), "{code}");
+    std::fs::write(root.join("Cargo.toml"), "[dependencies]\nscion-ui = { path = \"x\" }\n").unwrap();
+    assert_eq!(app_facade(&root), "scion_ui");
+    let _ = std::fs::remove_dir_all(root);
 }

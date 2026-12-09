@@ -81,18 +81,30 @@ pub fn resolve(name: &str) -> Option<&'static str> {
 }
 
 /// The ejected source for `component`: the template without its test module, with an
-/// ownership note after the title line.
+/// ownership note after the title line, importing from `facade` (`"scion"` or `"scion_ui"`).
 #[must_use]
-pub fn ejected_source(component: &str, source: &str) -> String {
+pub fn ejected_source(component: &str, source: &str, facade: &str) -> String {
     let body = source.find("\n#[cfg(test)]").map_or(source, |i| &source[..=i]);
     let mut lines = body.lines();
     let title = lines.next().unwrap_or_default();
-    let rest: Vec<&str> = lines.collect();
+    let rest = lines.collect::<Vec<_>>().join("\n").replace("scion_ui::", &format!("{facade}::"));
     format!(
-        "{title}\n//!\n//! Ejected from scion-ui {} by `scion ui eject {component}`: this file is yours now; edit it\n//! freely. It only uses the public `scion_ui` API, so library upgrades will not overwrite it.\n{}\n",
+        "{title}\n//!\n//! Ejected from scion {} by `scion ui eject {component}`: this file is yours now; edit it\n//! freely. It only uses the public `{facade}` API, so library upgrades will not overwrite it.\n{}\n",
         env!("CARGO_PKG_VERSION"),
-        rest.join("\n").trim_end()
+        rest.trim_end()
     )
+}
+
+/// The crate an app at `root` imports Scion through: the umbrella `scion` crate unless its
+/// manifest only names the `scion-ui` facade.
+#[must_use]
+pub fn app_facade(root: &Path) -> &'static str {
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    let umbrella = manifest.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("scion =") || l.starts_with("scion.") || l == "[dependencies.scion]"
+    });
+    if !umbrella && manifest.contains("scion-ui") { "scion_ui" } else { "scion" }
 }
 
 /// Ejects `name` into the Cargo project at `root`.
@@ -109,7 +121,7 @@ pub fn eject(root: &Path, name: &str, force: bool) -> Result<Ejected, EjectError
     }
     let io = |e: std::io::Error| EjectError::Io(e.to_string());
     std::fs::create_dir_all(&ui_dir).map_err(io)?;
-    std::fs::write(&file, ejected_source(component, source)).map_err(io)?;
+    std::fs::write(&file, ejected_source(component, source, app_facade(root))).map_err(io)?;
     let mod_rs = ui_dir.join("mod.rs");
     let existing = std::fs::read_to_string(&mod_rs).unwrap_or_else(|_| "//! App-owned UI components (`scion ui eject`).\n".to_string());
     let line = format!("pub mod {component};");

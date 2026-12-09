@@ -34,14 +34,14 @@ pub enum ScionSource {
         /// Tag name.
         tag: String,
     },
-    /// A local framework checkout: the absolute path of its root directory, under which
-    /// `crates/scion-ui` is resolved.
+    /// A local framework checkout: the absolute path of its root directory, under which the
+    /// umbrella `crates/scion` crate is resolved.
     LocalPath(PathBuf),
 }
 
 impl ScionSource {
     /// The framework checkout this `scion` binary was built from — `CARGO_MANIFEST_DIR` of
-    /// `scion-cli` is `<checkout>/crates/scion-cli` — validated to still contain `crates/scion-ui`.
+    /// `scion-cli` is `<checkout>/crates/scion-cli` — validated to still contain `crates/scion`.
     pub fn built_from() -> Result<Self, String> {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -51,34 +51,36 @@ impl ScionSource {
     }
 
     /// A local framework checkout at `dir`, canonicalized and validated to contain
-    /// `crates/scion-ui/Cargo.toml` (what `--scion-path` and `SCION_SRC` resolve through).
+    /// `crates/scion/Cargo.toml` (what `--scion-path` and `SCION_SRC` resolve through).
     pub fn local_checkout(dir: &Path) -> Result<Self, String> {
         let abs = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        if !abs.join("crates").join("scion-ui").join("Cargo.toml").is_file() {
+        if !abs.join("crates").join("scion").join("Cargo.toml").is_file() {
             return Err(format!(
-                "{} is not a Project Scion checkout (no crates/scion-ui/Cargo.toml)",
+                "{} is not a Project Scion checkout (no crates/scion/Cargo.toml)",
                 abs.display()
             ));
         }
         Ok(Self::LocalPath(abs))
     }
 
-    /// The `[dependencies]` line declaring `scion-ui` from this source.
-    pub fn scion_ui_dependency(&self) -> String {
+    /// The `[dependencies]` line declaring the batteries-included `scion` crate from this source.
+    pub fn scion_dependency(&self) -> String {
         match self {
             Self::GitTag { repo, tag } => {
-                format!(r#"scion-ui = {{ git = "{repo}", tag = "{tag}" }}"#)
+                format!(r#"scion = {{ git = "{repo}", tag = "{tag}" }}"#)
             }
             Self::LocalPath(root) => format!(
-                r#"scion-ui = {{ path = "{}" }}"#,
-                root.join("crates").join("scion-ui").display()
+                r#"scion = {{ path = "{}" }}"#,
+                root.join("crates").join("scion").display()
             ),
         }
     }
 }
 
 /// Scaffolds a minimal 3-file Safe Rust Project Scion application (`Cargo.toml`,
-/// `src/lib.rs`, `src/main.rs`) plus `.cargo/config.toml` and `.mcp.json` pre-wired to `scion mcp`,
+/// `src/lib.rs`, `src/main.rs`) plus `.cargo/config.toml`, a `README.md` quick reference and
+/// `.mcp.json` pre-wired to `scion mcp`. The app depends only on `scion` and imports
+/// `use scion::prelude::*;`,
 /// from the default flagship [`Template::Blank`] starter, depending on the framework checkout this
 /// `scion` was built from ([`ScionSource::built_from`]).
 ///
@@ -105,7 +107,7 @@ pub fn scaffold_project_with_template(
     template: Template,
 ) -> Result<ScaffoldResult, String> {
     validate_package_name(name)?;
-    let scion_ui_dep = source.scion_ui_dependency();
+    let scion_dep = source.scion_dependency();
 
     let root = parent_dir.join(name);
     if root.exists() {
@@ -128,7 +130,7 @@ name = "{lib_ident}"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-{scion_ui_dep}
+{scion_dep}
 
 [profile.dev]
 debug = "line-tables-only"
@@ -155,7 +157,7 @@ panic = "abort"
 #![forbid(unsafe_code)]
 
 use {lib_ident}::build_app;
-use scion_ui::prelude::*;
+use scion::prelude::*;
 
 fn main() {{
     run_app(build_app);
@@ -173,6 +175,8 @@ fn main() {{
 }
 "#;
 
+    let readme = readme(name, template);
+
     let cargo_config = r#"# Leave macOS debug info in the object files so incremental links skip `dsymutil`.
 [profile.dev]
 split-debuginfo = "unpacked"
@@ -183,6 +187,7 @@ split-debuginfo = "unpacked"
         (".cargo/config.toml", cargo_config.to_string()),
         ("src/lib.rs", lib_rs),
         ("src/main.rs", main_rs),
+        ("README.md", readme),
         (".mcp.json", mcp_json.to_string()),
     ];
 
@@ -198,6 +203,48 @@ split-debuginfo = "unpacked"
         root,
         files: created,
     })
+}
+
+/// The scaffolded `README.md`: a one-screen quick reference.
+fn readme(name: &str, template: Template) -> String {
+    format!(
+        r#"# {name}
+
+A [Project Scion](https://github.com/H4D3ZS/scion) app (`{template}` template): native iOS and
+Android UI in 100% Safe Rust. Everything comes from one dependency and one import:
+
+```rust
+use scion::prelude::*;
+```
+
+## Run it
+
+| Command | What it does |
+|---------|--------------|
+| `scion dev` | Builds for the booted iOS Simulator / Android emulator with hot reload |
+| `cargo run` | Headless layout preview on your Mac |
+| `scion check` | Lints for Scion rules (0 diagnostics expected) |
+| `scion verify` | Phone + tablet, light + dark, 1.5x text audit as JSON |
+| `scion ship` | Signed `.ipa` / `.aab` |
+
+## Quick reference
+
+```rust
+let theme = Preset::Shadcn.resolve(cx);          // Editorial, Social, Fintech, Warm, Midnight, Shadcn, Material3
+let count = cx.use_state(0);                     // useState
+let label = cx.use_derived(move || count.get()); // useMemo
+cx.use_effect(move || {{ let _ = count.get(); }});   // useEffect
+Row::new(cx, |cx| {{ /* ... */ }});                 // Row / Column / Stack / Spacer
+Pressable::new(cx, |cx| {{ /* ... */ }}).on_tap(|| {{}});
+VirtualList::builder(|| 1_000, 56.0).build(cx, |cx, i| {{ /* ... */ }});
+```
+
+- **Copy a widget into your app to restyle it:** `scion ui list`, then `scion ui eject <component>`.
+- **See every widget and preset live:** run `examples/scion-gallery` from the Scion checkout.
+- **Coming from React Native or Flutter:** read `docs/MIGRATION.md` in the Scion checkout.
+"#,
+        template = template.name(),
+    )
 }
 
 fn validate_package_name(name: &str) -> Result<(), String> {

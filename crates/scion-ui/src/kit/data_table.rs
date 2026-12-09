@@ -14,7 +14,7 @@ use scion_ui::prelude::*;
 
 /// One column of a [`data_table`].
 #[derive(Clone, Debug, PartialEq)]
-pub struct Column {
+pub struct TableColumn {
     /// Header title (also the key label in compact cards).
     pub title: String,
     /// Right-aligned, tabular, sorted numerically.
@@ -23,7 +23,7 @@ pub struct Column {
     pub weight: f32,
 }
 
-impl Column {
+impl TableColumn {
     /// A text column.
     pub fn text(title: impl Into<String>) -> Self {
         Self { title: title.into(), numeric: false, weight: 2.0 }
@@ -43,7 +43,7 @@ fn number(cell: &str) -> Option<f64> {
 /// Row order for `rows` filtered by `filter` (any cell, case-insensitive) and sorted by
 /// `sort = Some((column, ascending))`. Stable; numeric columns compare as numbers.
 #[must_use]
-pub fn row_order(columns: &[Column], rows: &[Vec<String>], sort: Option<(usize, bool)>, filter: &str) -> Vec<usize> {
+pub fn row_order(columns: &[TableColumn], rows: &[Vec<String>], sort: Option<(usize, bool)>, filter: &str) -> Vec<usize> {
     let needle = filter.trim().to_lowercase();
     let mut order: Vec<usize> = (0..rows.len())
         .filter(|&r| needle.is_empty() || rows[r].iter().any(|c| c.to_lowercase().contains(&needle)))
@@ -63,7 +63,7 @@ pub fn row_order(columns: &[Column], rows: &[Vec<String>], sort: Option<(usize, 
 }
 
 /// A responsive data table over `columns` / `rows` (`rows[r][c]` is a cell).
-pub fn data_table<'a>(cx: &'a mut UiContext<'_>, columns: &[Column], rows: &[Vec<String>], theme: Theme) -> NodeBuilder<'a> {
+pub fn data_table<'a>(cx: &'a mut UiContext<'_>, columns: &[TableColumn], rows: &[Vec<String>], theme: Theme) -> NodeBuilder<'a> {
     let columns = Rc::new(columns.to_vec());
     let rows = Rc::new(rows.to_vec());
     let sort = cx.create_signal(None::<(usize, bool)>);
@@ -200,8 +200,8 @@ pub fn data_table<'a>(cx: &'a mut UiContext<'_>, columns: &[Column], rows: &[Vec
 mod tests {
     use super::*;
 
-    fn data() -> (Vec<Column>, Vec<Vec<String>>) {
-        let cols = vec![Column::text("Customer"), Column::numeric("Amount"), Column::text("Status")];
+    fn data() -> (Vec<TableColumn>, Vec<Vec<String>>) {
+        let cols = vec![TableColumn::text("Customer"), TableColumn::numeric("Amount"), TableColumn::text("Status")];
         let rows = [["Ava", "$1,284.50", "Paid"], ["Noah", "$99.00", "Pending"], ["Mia", "$12,000.00", "Paid"]]
             .iter()
             .map(|r| r.iter().map(|c| (*c).to_string()).collect())

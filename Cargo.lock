@@ -2904,6 +2904,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion"
+version = "0.3.0"
+dependencies = [
+ "scion-core",
+ "scion-layout",
+ "scion-ui",
+]
+
+[[package]]
 name = "scion-ai"
 version = "0.3.0"
 dependencies = [
@@ -2957,6 +2966,7 @@ dependencies = [
 name = "scion-gallery"
 version = "0.3.0"
 dependencies = [
+ "scion",
  "scion-layout",
  "scion-ui",
 ]

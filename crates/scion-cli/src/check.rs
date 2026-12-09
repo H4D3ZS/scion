@@ -61,7 +61,7 @@ pub const LINTS: &[LintDef] = &[
     },
     LintDef {
         code: "SCION002",
-        summary: "`Cargo.toml` depends on `scion-ui` or is a workspace (warning)",
+        summary: "`Cargo.toml` depends on `scion` / `scion-ui` or is a workspace (warning)",
     },
     LintDef {
         code: "SCION003",
@@ -151,12 +151,12 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
             message: "Cargo.toml not found in project root".to_string(),
         });
     } else if let Ok(toml) = fs::read_to_string(&manifest)
-        && !toml.contains("scion-ui") && !toml.contains("[workspace]") {
+        && !depends_on_scion(&toml) && !toml.contains("[workspace]") {
             diagnostics.push(CheckDiagnostic {
                 severity: Severity::Warning,
                 code: "SCION002".to_string(),
                 file: "Cargo.toml".to_string(),
-                message: "Cargo.toml does not reference `scion-ui`".to_string(),
+                message: "Cargo.toml does not reference `scion` (or `scion-ui`)".to_string(),
             });
         }
 
@@ -734,6 +734,7 @@ fn flag_query_and_lazylist(content: &str, rel: &str, diagnostics: &mut Vec<Check
 
 /// Framework crate identifiers a pure domain crate must never depend on.
 const DOMAIN_FORBIDDEN_CRATES: &[&str] = &[
+    "scion::",
     "scion_core",
     "scion_ui",
     "scion_platform",
@@ -742,6 +743,15 @@ const DOMAIN_FORBIDDEN_CRATES: &[&str] = &[
     "scion_web",
     "scion_ai",
 ];
+
+/// Whether a manifest depends on the umbrella `scion` crate or the `scion-ui` facade.
+fn depends_on_scion(toml: &str) -> bool {
+    toml.contains("scion-ui")
+        || toml.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("scion =") || line.starts_with("scion.") || line == "[dependencies.scion]"
+        })
+}
 
 /// SCION012 — flags a `crates/domain-*` file importing any Scion framework / IO crate, violating
 /// the Clean Architecture inward-only dependency rule.

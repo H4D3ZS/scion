@@ -1,4 +1,4 @@
-use scion_ui::prelude::*;
+use scion::prelude::*;
 
 /// Constructs the root UI tree for `__SCION_APP_NAME__` using `Theme`, `PageScaffold`, `TabDock`, and
 /// responsive first-party components.

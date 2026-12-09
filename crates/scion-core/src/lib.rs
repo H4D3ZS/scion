@@ -67,7 +67,7 @@ pub use crate::node::{
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
     TextStyle, Transform, UiNode, VisibilityStyle,
 };
-pub use crate::runtime::{NodeBuilder, Runtime, UiContext};
+pub use crate::runtime::{HOOK_TAG, NodeBuilder, Runtime, UiContext};
 pub use crate::semantics::{SemanticsIssue, SemanticsNode, SemanticsRole};
 pub use crate::signal::Signal;
 pub use crate::store::{

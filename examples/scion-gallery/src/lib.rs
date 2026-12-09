@@ -570,7 +570,7 @@ fn physics_page(cx: &mut UiContext<'_>, theme: Theme) {
         .collect();
         data_table(
             cx,
-            &[Column::text("Customer"), Column::numeric("Amount"), Column::text("Status"), Column::text("Due")],
+            &[TableColumn::text("Customer"), TableColumn::numeric("Amount"), TableColumn::text("Status"), TableColumn::text("Due")],
             &rows,
             theme,
         );

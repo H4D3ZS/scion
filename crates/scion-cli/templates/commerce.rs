@@ -1,4 +1,4 @@
-use scion_ui::prelude::*;
+use scion::prelude::*;
 
 /// Navigation destinations: `(symbol, label)`.
 const TABS: [(&str, &str); 4] = [

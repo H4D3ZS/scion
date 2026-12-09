@@ -338,7 +338,9 @@ fn generated_crates_copy_how_the_app_depends_on_scion() {
     ));
 
     let unknown = App::new("unknown", "serde = \"1\"");
-    assert!(add_plugins(&unknown.0, &["haptics"], false).unwrap_err().contains("scion-ui"));
+    assert!(add_plugins(&unknown.0, &["haptics"], false).unwrap_err().contains("add `scion`"));
+    let umbrella = App::new("umbrella", "scion = \"0.1\"");
+    assert!(generated(&umbrella, "").contains("scion-plugin = { version = \"0.1\" }"));
     let broken = App::new("broken", "scion-ui = { path = \"../nowhere/scion-ui\" }");
     assert!(add_plugins(&broken.0, &["haptics"], false).is_err());
 }

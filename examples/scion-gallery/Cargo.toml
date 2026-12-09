@@ -14,3 +14,5 @@ scion-ui.workspace = true
 
 [dev-dependencies]
 scion-layout.workspace = true
+# The `scion new` templates import `use scion::prelude::*;`.
+scion.workspace = true

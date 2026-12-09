@@ -25,7 +25,7 @@ fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
 fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check() {
     let tmp = unique_temp_dir("new");
     let res = scaffold_project(&tmp, "demo-app").expect("scaffold project");
-    assert_eq!(res.files.len(), 5);
+    assert_eq!(res.files.len(), 6);
     assert!(res.root.join("Cargo.toml").is_file());
     assert!(res.root.join("src/lib.rs").is_file());
     assert!(res.root.join("src/main.rs").is_file());
@@ -91,6 +91,9 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
     let docs = generate_llms_txt();
     for required in [
         "scion_ui::prelude",
+        "scion::prelude",
+        "use_derived",
+        "VirtualList::builder",
         "AutoGrid",
         "ScrollView",
         "TextInput",
@@ -1059,15 +1062,22 @@ fn scion_new_depends_on_the_framework_checkout_it_was_built_from_by_default() {
         .expect("checkout from CARGO_MANIFEST_DIR");
     let checkout = fs::canonicalize(checkout).expect("canonical checkout");
     let expected = format!(
-        "scion-ui = {{ path = \"{}\" }}",
-        checkout.join("crates").join("scion-ui").display()
+        "scion = {{ path = \"{}\" }}",
+        checkout.join("crates").join("scion").display()
     );
 
     // Default: a path dependency on the checkout this scion was built from — never crates.io/git.
     let fresh = scaffold_project(&tmp, "fresh-app").expect("scaffold fresh-app");
     let cargo = fs::read_to_string(fresh.root.join("Cargo.toml")).expect("read Cargo.toml");
     assert!(cargo.contains(&expected), "expected `{expected}` in:\n{cargo}");
-    assert!(!cargo.contains("scion-ui = \"0."), "must not reference crates.io:\n{cargo}");
+    assert!(!cargo.contains("scion = \"0."), "must not reference crates.io:\n{cargo}");
+    assert!(!cargo.contains("scion-ui"), "depends solely on the umbrella crate:\n{cargo}");
+    let main_rs = fs::read_to_string(fresh.root.join("src/main.rs")).expect("read main.rs");
+    assert!(main_rs.contains("use scion::prelude::*;"), "{main_rs}");
+    let readme = fs::read_to_string(fresh.root.join("README.md")).expect("read README.md");
+    for hint in ["scion ui eject", "scion-gallery", "use scion::prelude::*;", "MIGRATION.md"] {
+        assert!(readme.contains(hint), "README misses `{hint}`:\n{readme}");
+    }
     assert!(
         !cargo.contains("git = "),
         "must not emit a git dependency (cargo cannot fetch this SHA-256 repository):\n{cargo}"
@@ -1082,7 +1092,7 @@ fn scion_new_depends_on_the_framework_checkout_it_was_built_from_by_default() {
 
     // A directory that is not a checkout is rejected with guidance, never emitted.
     let err = ScionSource::local_checkout(&tmp).expect_err("temp dir is not a checkout");
-    assert!(err.contains("crates/scion-ui"), "{err}");
+    assert!(err.contains("crates/scion/Cargo.toml"), "{err}");
 
     let _ = fs::remove_dir_all(&tmp);
 }
