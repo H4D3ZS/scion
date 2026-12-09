@@ -6,8 +6,7 @@ use scion_core::{
 };
 use taffy::prelude::{
     AlignItems, AlignSelf, Display, FlexDirection, FlexWrap, JustifyContent, LengthPercentageAuto,
-    Rect, RepetitionCount, Size, Style, auto, fr, length, line, min_content, minmax, percent,
-    repeat,
+    Rect, RepetitionCount, Size, Style, auto, fr, length, line, minmax, percent, repeat,
 };
 use taffy::{Overflow, Point};
 
@@ -84,8 +83,11 @@ pub(crate) fn to_taffy_style(
         }
         ContainerKind::ZStack => {
             style.display = Display::Grid;
-            style.grid_template_columns = vec![minmax(min_content(), fr(1.0))];
-            style.grid_template_rows = vec![minmax(min_content(), fr(1.0))];
+            // A single `minmax(0, 1fr)` cell fills a definite container (so percent-sized
+            // children resolve against the ZStack, not its tallest child — the basis for live
+            // responsive screens) and still sizes to content when the container is auto.
+            style.grid_template_columns = vec![minmax(length(0.0), fr(1.0))];
+            style.grid_template_rows = vec![minmax(length(0.0), fr(1.0))];
         }
         ContainerKind::AutoGrid { min_item_width } => {
             style.display = Display::Grid;
