@@ -121,6 +121,12 @@ impl IosAppState {
                     self.mounter.apply_guest_frame(&ops, vp);
                 }
             }
+            // Network results for the guest's `scion::net` requests.
+            if let Ok(ops) = guest.pump_net()
+                && !ops.is_empty()
+            {
+                self.mounter.apply_guest_frame(&ops, vp);
+            }
             return;
         }
         #[cfg(any(debug_assertions, feature = "devtools"))]
@@ -718,6 +724,8 @@ fn bootstrap_window_for_scene(
     window.setRootViewController(Some(nav_vc.as_ref()));
     window.makeKeyAndVisible();
 
+    // Before any app or OTA guest code can start a request.
+    crate::net::install();
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
     let mut runtime = Runtime::with_viewport(viewport);
 
@@ -764,6 +772,10 @@ fn bootstrap_window_for_scene(
         devtools: crate::devtools::IosDevtools::install(window.clone(), mtm),
     };
     state.runtime.set_waker(std::sync::Arc::new(IosWaker));
+    #[cfg(feature = "ota")]
+    if let Some(guest) = state.guest.as_mut() {
+        guest.set_net_waker(|| scion_core::MainThreadWaker::wake(&IosWaker));
+    }
     state.flush_all(false);
 
     APP_STATE.with(|cell| {
