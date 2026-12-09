@@ -20,6 +20,8 @@ pub mod icon;
 pub mod chrome;
 pub mod theme;
 pub mod components;
+pub mod typography;
+pub mod adaptive;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
@@ -30,6 +32,12 @@ pub mod prelude {
         swatch, swatch_style, tab_dock, text_field,
     };
     pub use crate::icon::Icon;
+    pub use crate::adaptive::{
+        Density, NAV_RAIL_WIDTH, SCROLL_RESET_TAG, adaptive_nav, nav_rail, reset_scroll_on,
+    };
+    pub use crate::typography::{
+        DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
+    };
     pub use crate::theme::{Theme, contrast_ratio, relative_luminance};
     pub use crate::run_app;
     pub use scion_core::*;
