@@ -154,6 +154,51 @@ fn number_array(values: &[f64]) -> Retained<NSArray<NSNumber>> {
 /// Instance variables stored inside [`ScionActionTarget`].
 pub struct ActionTargetIvars {
     handler_id: Cell<HandlerId>,
+    /// Micro-haptic fired on tap (`.haptic(style)` on the node), if any.
+    haptic: Cell<Option<HapticStyle>>,
+}
+
+/// Tactile press feedback: a subtle scale (0.96) + opacity (0.85) on touch-down, restored on
+/// release. Applied to `UIControl`s via touch events and pulsed on gesture-tapped views.
+fn animate_press(view: &UIView, down: bool, mtm: MainThreadMarker) {
+    let target = view.retain();
+    let block = StackBlock::new(move || {
+        if down {
+            target.setTransform(CGAffineTransform {
+                a: 0.96,
+                b: 0.0,
+                c: 0.0,
+                d: 0.96,
+                tx: 0.0,
+                ty: 0.0,
+            });
+            target.setAlpha(0.85);
+        } else {
+            target.setTransform(CGAffineTransform {
+                a: 1.0,
+                b: 0.0,
+                c: 0.0,
+                d: 1.0,
+                tx: 0.0,
+                ty: 0.0,
+            });
+            target.setAlpha(1.0);
+        }
+    });
+    UIView::animateWithDuration_animations(0.12, &block, mtm);
+}
+
+/// Fires an impact haptic for a tapped node that opted in with `.haptic(style)`.
+#[allow(deprecated)]
+fn fire_haptic(style: HapticStyle, mtm: MainThreadMarker) {
+    let ui_style = match style {
+        HapticStyle::Light => UIImpactFeedbackStyle::Light,
+        HapticStyle::Medium => UIImpactFeedbackStyle::Medium,
+        HapticStyle::Heavy => UIImpactFeedbackStyle::Heavy,
+        _ => UIImpactFeedbackStyle::Light,
+    };
+    let generator = UIImpactFeedbackGenerator::initWithStyle(mtm.alloc(), ui_style);
+    generator.impactOccurred();
 }
 
 define_class!(
@@ -169,9 +214,34 @@ define_class!(
 
     impl ScionActionTarget {
         #[unsafe(method(handleTap:))]
-        fn handle_tap(&self, _sender: Option<&AnyObject>) {
+        fn handle_tap(&self, sender: Option<&AnyObject>) {
+            // Gesture-tapped plain views get a quick press pulse (controls animate on touch-down).
+            if let Some(recognizer) = sender.and_then(|s| s.downcast_ref::<objc2_ui_kit::UIGestureRecognizer>())
+                && let Some(view) = recognizer.view()
+            {
+                let mtm = MainThreadMarker::from(self);
+                animate_press(&view, true, mtm);
+                animate_press(&view, false, mtm);
+            }
+            if let Some(style) = self.ivars().haptic.get() {
+                fire_haptic(style, MainThreadMarker::from(self));
+            }
             let handler_id = self.ivars().handler_id.get();
             enqueue_event_and_flush(handler_id, EventPayload::Click);
+        }
+
+        #[unsafe(method(handleTouchDown:))]
+        fn handle_touch_down(&self, sender: Option<&AnyObject>) {
+            if let Some(view) = sender.and_then(|s| s.downcast_ref::<UIView>()) {
+                animate_press(view, true, MainThreadMarker::from(self));
+            }
+        }
+
+        #[unsafe(method(handleTouchUp:))]
+        fn handle_touch_up(&self, sender: Option<&AnyObject>) {
+            if let Some(view) = sender.and_then(|s| s.downcast_ref::<UIView>()) {
+                animate_press(view, false, MainThreadMarker::from(self));
+            }
         }
 
         #[unsafe(method(handleTextChanged:))]
@@ -189,9 +259,10 @@ define_class!(
 
 impl ScionActionTarget {
     /// Allocates a new target-action trampoline bound to `handler_id`.
-    pub fn new(handler_id: HandlerId, mtm: MainThreadMarker) -> Retained<Self> {
+    pub fn new(handler_id: HandlerId, haptic: Option<HapticStyle>, mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(ActionTargetIvars {
             handler_id: Cell::new(handler_id),
+            haptic: Cell::new(haptic),
         });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         unsafe { msg_send![super(this), init] }
@@ -204,6 +275,10 @@ impl ScionActionTarget {
 /// (`taffy 0.16.1`) remains the sole geometry authority.
 pub struct IosMounter {
     mtm: MainThreadMarker,
+    /// Authored corner radius per node, re-clamped to a true capsule on every frame change.
+    corner_radii: HashMap<NodeId, f32>,
+    /// Nodes rendered as soft-shadow cards (rounded + bordered containers); value = radius.
+    cards: HashMap<NodeId, f32>,
     root_container: Retained<UIView>,
     nav_controller: Option<Retained<UINavigationController>>,
     views: HashMap<NodeId, Retained<UIView>>,
@@ -213,6 +288,17 @@ pub struct IosMounter {
     list_slots: HashMap<NodeId, HashMap<usize, Retained<UIView>>>,
     frames: FrameResolver,
     fonts: FontRegistry,
+}
+
+/// Clamps a corner radius so pills/capsules get true semicircular ends: a radius larger than half
+/// the shorter side renders as a pinched "football" on `CALayer`, so cap it at `min(w, h) / 2`.
+/// A zero-sized view (not yet laid out) keeps the authored radius; it is re-clamped on first frame.
+fn clamp_corner_radius(wanted: f32, width: f32, height: f32) -> f32 {
+    let shorter = width.min(height);
+    if shorter <= 0.0 {
+        return wanted;
+    }
+    wanted.min(shorter / 2.0)
 }
 
 impl IosMounter {
@@ -232,6 +318,8 @@ impl IosMounter {
             targets: HashMap::new(),
             template_pools: HashMap::new(),
             list_slots: HashMap::new(),
+            corner_radii: HashMap::new(),
+            cards: HashMap::new(),
             frames: FrameResolver::new(),
             fonts: FontRegistry::new(),
         }
@@ -397,14 +485,19 @@ impl IosMounter {
                     event,
                     handler_id,
                 } => {
-                    self.bind_event(*id, *event, *handler_id);
+                    let haptic = runtime.get_node(*id).and_then(|n| n.haptic);
+                    self.bind_event(*id, *event, *handler_id, haptic);
                 }
                 MutationOp::SetImage {
                     id,
                     source,
                     content_mode,
                 } => {
-                    self.set_image(*id, source, *content_mode);
+                    let (point_size, weight) = runtime
+                        .get_node(*id)
+                        .map(|n| (n.text_style.font_size, n.text_style.weight))
+                        .unwrap_or((17.0, 400));
+                    self.set_image(*id, source, *content_mode, point_size, weight);
                 }
                 MutationOp::SetAccessibility { id, label, role } => {
                     self.set_accessibility(*id, label.as_deref(), *role);
@@ -626,6 +719,23 @@ impl IosMounter {
                 CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
             );
             view.setFrame(rect);
+            // True capsule: never let the radius exceed half the shorter side.
+            if let Some(&wanted) = self.corner_radii.get(&id) {
+                let clamped = clamp_corner_radius(wanted, frame.width, frame.height);
+                view.layer().setCornerRadius(clamped as CGFloat);
+                // Keep the card shadow path in sync with the live bounds.
+                if self.cards.contains_key(&id) {
+                    let bounds = CGRect::new(
+                        CGPoint::new(0.0, 0.0),
+                        CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
+                    );
+                    let path = objc2_ui_kit::UIBezierPath::bezierPathWithRoundedRect_cornerRadius(
+                        bounds,
+                        clamped as CGFloat,
+                    );
+                    view.layer().setShadowPath(Some(&path.CGPath()));
+                }
+            }
         }
     }
 
@@ -733,7 +843,14 @@ impl IosMounter {
         }
     }
 
-    fn set_image(&self, id: NodeId, source: &ImageSource, content_mode: ContentMode) {
+    fn set_image(
+        &self,
+        id: NodeId,
+        source: &ImageSource,
+        content_mode: ContentMode,
+        point_size: f32,
+        weight: u16,
+    ) {
         let Some(view) = self.views.get(&id) else {
             return;
         };
@@ -751,6 +868,24 @@ impl IosMounter {
             ImageSource::Bytes(bytes) => {
                 let data = NSData::with_bytes(bytes);
                 UIImage::imageWithData(&data)
+            }
+            // `sf:<symbol>` assets resolve to SF Symbols rendered as templates (tinted by the
+            // node's text color) with the node's font size / weight as the symbol configuration.
+            ImageSource::Asset(name) if name.starts_with("sf:") => {
+                let symbol = NSString::from_str(&name[3..]);
+                let sym_weight = match weight {
+                    0..=399 => objc2_ui_kit::UIImageSymbolWeight::Regular,
+                    400..=549 => objc2_ui_kit::UIImageSymbolWeight::Medium,
+                    550..=699 => objc2_ui_kit::UIImageSymbolWeight::Semibold,
+                    _ => objc2_ui_kit::UIImageSymbolWeight::Bold,
+                };
+                let config = objc2_ui_kit::UIImageSymbolConfiguration::configurationWithPointSize_weight(
+                    point_size.max(1.0) as CGFloat,
+                    sym_weight,
+                );
+                UIImage::systemImageNamed_withConfiguration(&symbol, Some(&config)).map(|img| {
+                    img.imageWithRenderingMode(objc2_ui_kit::UIImageRenderingMode::AlwaysTemplate)
+                })
             }
             ImageSource::Asset(name) => {
                 let ns_name = NSString::from_str(name);
@@ -864,6 +999,15 @@ impl IosMounter {
                     }
                 }
             }
+            Some(WidgetKind::Image) => {
+                // Template images (SF Symbol icons) take the text color as their tint.
+                if let Some(img_view) = view.downcast_ref::<UIImageView>() {
+                    // SAFETY: `color` is a valid retained `UIColor`; main thread.
+                    unsafe {
+                        img_view.setTintColor(Some(&color));
+                    }
+                }
+            }
             Some(WidgetKind::TextInput) => {
                 if let Some(field) = view.downcast_ref::<UITextField>() {
                     field.setFont(Some(&font));
@@ -875,13 +1019,25 @@ impl IosMounter {
     }
 
     fn set_background(
-        &self,
+        &mut self,
         id: NodeId,
         color_rgba: u32,
         corner_radius: f32,
         border_width: f32,
         border_rgba: u32,
     ) {
+        let wanted = corner_radius.max(0.0);
+        self.corner_radii.insert(id, wanted);
+        // Rounded + bordered plain containers render as soft cards: a diffused shadow
+        // (opacity 0.06, radius 12, offset (0, 4)) and no bounds clipping so it can show.
+        let is_card = matches!(self.kinds.get(&id), Some(WidgetKind::View))
+            && wanted > 0.0
+            && border_width > 0.0;
+        if is_card {
+            self.cards.insert(id, wanted);
+        } else {
+            self.cards.remove(&id);
+        }
         let Some(view) = self.views.get(&id) else {
             return;
         };
@@ -889,10 +1045,13 @@ impl IosMounter {
         view.setBackgroundColor(Some(&bg_color));
 
         let layer = view.layer();
+        let bounds = view.bounds().size;
+        let radius = clamp_corner_radius(wanted, bounds.width as f32, bounds.height as f32);
         // SAFETY: `bg_color` and `border_color` are alive for the duration of `CGColor()` borrow.
         unsafe {
             layer.setBackgroundColor(Some(&bg_color.CGColor()));
-            layer.setCornerRadius(corner_radius.max(0.0) as CGFloat);
+            layer.setCornerRadius(radius as CGFloat);
+            // Hairlines: 0.5pt renders crisp on 2x/3x displays.
             layer.setBorderWidth(border_width.max(0.0) as CGFloat);
             if border_width > 0.0 {
                 let border_color = uicolor_from_rgba(border_rgba);
@@ -900,8 +1059,17 @@ impl IosMounter {
             } else {
                 layer.setBorderColor(None);
             }
+            if is_card {
+                let shadow = uicolor_from_rgba(0x0000_00FF);
+                layer.setShadowColor(Some(&shadow.CGColor()));
+                layer.setShadowOpacity(0.06);
+                layer.setShadowRadius(12.0);
+                layer.setShadowOffset(CGSize::new(0.0, 4.0));
+            } else {
+                layer.setShadowOpacity(0.0);
+            }
         }
-        view.setClipsToBounds(corner_radius > 0.0);
+        view.setClipsToBounds(wanted > 0.0 && !is_card);
     }
 
     fn set_visibility(&self, id: NodeId, hidden: bool, opacity: f32) {
@@ -912,15 +1080,40 @@ impl IosMounter {
         view.setAlpha(opacity.clamp(0.0, 1.0) as CGFloat);
     }
 
-    fn bind_event(&mut self, id: NodeId, event: EventKind, handler_id: HandlerId) {
+    fn bind_event(
+        &mut self,
+        id: NodeId,
+        event: EventKind,
+        handler_id: HandlerId,
+        haptic: Option<HapticStyle>,
+    ) {
         let Some(view) = self.views.get(&id) else {
             return;
         };
         let Some(control) = view.downcast_ref::<UIControl>() else {
+            // Plain views (cards, chips built from stacks, icon hit areas) get a tap gesture so
+            // `.on_tap` works on any node — parity with RN `Touchable*` / Flutter
+            // `GestureDetector`. It does not cancel touches, so scroll views keep panning.
+            if event == EventKind::Tap {
+                let target = ScionActionTarget::new(handler_id, haptic, self.mtm);
+                // SAFETY: `target` is retained in `self.targets` for the view's lifetime and
+                // implements `handleTap:`; all calls are on the main thread.
+                let recognizer = unsafe {
+                    objc2_ui_kit::UITapGestureRecognizer::initWithTarget_action(
+                        self.mtm.alloc(),
+                        Some(target.as_ref()),
+                        Some(sel!(handleTap:)),
+                    )
+                };
+                recognizer.setCancelsTouchesInView(false);
+                view.setUserInteractionEnabled(true);
+                view.addGestureRecognizer(&recognizer);
+                self.targets.insert(handler_id, target);
+            }
             return;
         };
 
-        let target = ScionActionTarget::new(handler_id, self.mtm);
+        let target = ScionActionTarget::new(handler_id, haptic, self.mtm);
         let (selector, events) = match event {
             EventKind::Tap => (sel!(handleTap:), UIControlEvents::TouchUpInside),
             EventKind::TextChanged => (sel!(handleTextChanged:), UIControlEvents::EditingChanged),
@@ -930,6 +1123,21 @@ impl IosMounter {
         // SAFETY: `target` is retained in `self.targets` and implements `selector` on the main thread.
         unsafe {
             control.addTarget_action_forControlEvents(Some(target.as_ref()), selector, events);
+            if event == EventKind::Tap {
+                // Tactile press state on real controls: down on touch, restore on any release.
+                control.addTarget_action_forControlEvents(
+                    Some(target.as_ref()),
+                    sel!(handleTouchDown:),
+                    UIControlEvents::TouchDown,
+                );
+                control.addTarget_action_forControlEvents(
+                    Some(target.as_ref()),
+                    sel!(handleTouchUp:),
+                    UIControlEvents::TouchUpInside
+                        | UIControlEvents::TouchUpOutside
+                        | UIControlEvents::TouchCancel,
+                );
+            }
         }
         self.targets.insert(handler_id, target);
     }

@@ -16,8 +16,11 @@ use scion_layout::{LayoutEngine, MockTextMeasurer};
 #[doc(hidden)]
 pub use scion_android as __android;
 
+pub mod icon;
+
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
+    pub use crate::icon::Icon;
     pub use crate::run_app;
     pub use scion_core::*;
     pub use scion_layout::{LayoutEngine, MockTextMeasurer, TextMeasurer};

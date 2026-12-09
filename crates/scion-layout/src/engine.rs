@@ -217,7 +217,18 @@ impl LayoutEngine {
                     return LayoutOutput::from_outer_size(TaffySize::ZERO);
                 };
 
-                let max_width = resolve_max_width(layout_input);
+                // Leaf padding is laid out *around* the measured text: wrap within the content
+                // box, then report the padded outer size. taffy's measure contract treats the
+                // returned size as the final border box, so padding must be added here or it
+                // silently vanishes from every pill, chip, and label.
+                let pad = crate::style::leaf_padding(
+                    node.kind,
+                    &node.resolved_layout(&viewport),
+                    &viewport,
+                );
+                let pad_h = pad.left + pad.right;
+                let pad_v = pad.top + pad.bottom;
+                let max_width = resolve_max_width(layout_input).map(|w| (w - pad_h).max(0.0));
 
                 let measured = match node.kind {
                     WidgetKind::Text | WidgetKind::Button => {
@@ -257,8 +268,17 @@ impl LayoutEngine {
                     _ => (0.0, 0.0),
                 };
 
-                let width = layout_input.known_dimensions.width.unwrap_or(measured.0);
-                let height = layout_input.known_dimensions.height.unwrap_or(measured.1);
+                let is_text_leaf = matches!(
+                    node.kind,
+                    WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput
+                );
+                let (outer_w, outer_h) = if is_text_leaf {
+                    (measured.0 + pad_h, measured.1 + pad_v)
+                } else {
+                    measured
+                };
+                let width = layout_input.known_dimensions.width.unwrap_or(outer_w);
+                let height = layout_input.known_dimensions.height.unwrap_or(outer_h);
                 LayoutOutput::from_outer_size(TaffySize { width, height })
             },
         );
