@@ -24,6 +24,8 @@ pub mod components;
 pub mod typography;
 pub mod presets;
 pub mod adaptive;
+pub mod controls;
+pub mod blocks;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
@@ -42,6 +44,27 @@ pub mod prelude {
     pub use crate::adaptive::{
         Density, NAV_RAIL_WIDTH, SCROLL_RESET_TAG, adaptive_nav, nav_rail, reset_scroll_on,
     };
+    pub use crate::controls::{
+        CalendarDate, PROGRESS_RING_TICKS, SheetAction, action_sheet, avatar_stack,
+        date_picker_row, otp_pin_input, progress_ring, radio_group, select_picker,
+    };
+    pub use crate::blocks::chat::{
+        Conversation, GroupPosition, MessageDirection, Receipt, chat_input_dock,
+        conversation_row, message_bubble, typing_indicator,
+    };
+    pub use crate::blocks::commerce::{
+        HeroSlide, Listing, PriceLine, ReviewStats, Slot, TimelineStep, booking_slot_picker,
+        filter_chip_rail, hero_carousel, listing_card, order_timeline, price_breakdown_card,
+        review_summary, sticky_checkout_bar,
+    };
+    pub use crate::blocks::dashboard::{
+        LedgerItem, Metric, Trend, activity_ledger_row, data_list_card, key_value_row, metric_card,
+    };
+    pub use crate::blocks::social::{
+        Comment, MediaTile, Post, Profile, StoryItem, comment_thread, composer_bar,
+        media_collage, post_card, profile_header, reaction_pill_bar, story_rail,
+    };
+    pub use crate::blocks::{Tone, icon_button, ink_on, status_pill};
     pub use crate::presets::Preset;
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
@@ -52,7 +75,9 @@ pub mod prelude {
     pub use crate::theme::{Theme, contrast_ratio, relative_luminance};
     pub use crate::run_app;
     pub use scion_core::*;
-    pub use scion_layout::{LayoutEngine, MockTextMeasurer, TextMeasurer};
+    pub use scion_layout::{
+        GridColumns, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits,
+    };
     pub use scion_platform::{
         BiometricKind, Biometrics, CameraCapture, CapturedPhoto, Clipboard, Coordinates, DeepLinks,
         HapticStyle, Haptics, LifecycleEvent, Location, MockBiometrics, MockCameraCapture,
