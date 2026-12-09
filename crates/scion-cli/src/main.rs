@@ -166,26 +166,24 @@ fn cmd_new(args: &[String]) -> ExitCode {
     let parent = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    // Default: the public repo pinned to this CLI's release tag. `--scion-path` points a local
-    // framework checkout instead (framework developers / offline).
+    // Scion is not on crates.io and cargo cannot fetch its SHA-256 git repository, so a new app
+    // needs a path dependency on a local checkout: --scion-path, then $SCION_SRC, then the checkout
+    // this binary was built from. Never emit a dependency that cannot resolve.
     let source = match flag_value(args, "--scion-path") {
-        None => ScionSource::default(),
-        Some(raw) => match std::fs::canonicalize(&raw) {
-            Ok(abs) if abs.join("crates").join("scion-ui").join("Cargo.toml").is_file() => {
-                ScionSource::LocalPath(abs)
-            }
-            Ok(abs) => {
-                eprintln!(
-                    "error: --scion-path {} is not a Project Scion checkout (no crates/scion-ui/Cargo.toml)",
-                    abs.display()
-                );
-                return ExitCode::FAILURE;
-            }
-            Err(err) => {
-                eprintln!("error: --scion-path {raw}: {err}");
-                return ExitCode::FAILURE;
-            }
+        Some(raw) => ScionSource::local_checkout(std::path::Path::new(&raw)),
+        None => match std::env::var("SCION_SRC") {
+            Ok(env_src) => ScionSource::local_checkout(std::path::Path::new(&env_src)),
+            Err(_) => ScionSource::built_from(),
         },
+    };
+    let source = match source {
+        Ok(source) => source,
+        Err(err) => {
+            eprintln!(
+                "error: {err}\n  Scion is not published to crates.io and cargo cannot fetch its SHA-256 git repository,\n  so `scion new` depends on a local framework checkout: pass --scion-path <dir> or set SCION_SRC."
+            );
+            return ExitCode::FAILURE;
+        }
     };
 
     match scaffold_project_with(&parent, name, &source) {
