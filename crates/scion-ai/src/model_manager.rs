@@ -2,7 +2,7 @@
 //! RAM / Jetsam guard ([`DeviceMemoryGuard`]) recommending safe context + quantization tiers and
 //! reacting to OS memory-pressure callbacks.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -93,6 +93,16 @@ impl ModelManager {
         bytes: &[u8],
         expected_sha256_hex: &str,
     ) -> Result<PathBuf, DownloadError> {
+        let mut parts = Path::new(name).components();
+        // A bare file name: anything else could leave the cache directory.
+        if !matches!((parts.next(), parts.next()), (Some(Component::Normal(part)), None) if part == name)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("model name {name:?} is not a file name"),
+            )
+            .into());
+        }
         std::fs::create_dir_all(&self.cache_dir)?;
         let part = self.part_path(name);
         std::fs::write(&part, bytes)?;
