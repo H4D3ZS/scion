@@ -31,6 +31,18 @@ pub enum HapticStyle {
     Selection,
 }
 
+/// Lets either `HapticStyle` in `scion_ui::prelude` feed `NodeBuilder::haptic`.
+impl From<HapticStyle> for scion_core::HapticStyle {
+    fn from(style: HapticStyle) -> Self {
+        match style {
+            HapticStyle::Light => Self::Light,
+            HapticStyle::Medium => Self::Medium,
+            HapticStyle::Heavy => Self::Heavy,
+            HapticStyle::Selection => Self::Selection,
+        }
+    }
+}
+
 /// Cross-platform runtime permission state returned by OS capability APIs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PermissionStatus {

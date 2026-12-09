@@ -67,7 +67,7 @@ The API digest changes with any public declaration.
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 28 | `d30835691bdb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 83 | `4b0757c2c727` |
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 266 | `6df72972aa16` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 123 | `df64f56e36a8` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 123 | `248fadd1335d` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 13 | `7fd7c6f50ab7` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 27 | `5a9299d0e85e` |
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 49 | `f3550abc1c9b` |
@@ -75,7 +75,7 @@ The API digest changes with any public declaration.
 | `scion-platform` | Unified cross-platform entry, secure storage, clipboard, haptics, lifecycle, and Tier-A native capability traits (`WebAuth`, `Location`, `CameraCapture`, `Biometrics`, `PushToken`, `DeepLinks`) with mockable host implementations. | 39 | `506dc56d6ac9` |
 | `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 35 | `5c444da1baec` |
 | `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 9 | `127186666a4e` |
-| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 204 | `8301f0036068` |
+| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 221 | `f5960190dcb8` |
 | `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 36 | `a9e751a3ef7e` |
 | `scion-web` | Browser "Website View" DOM mounter, responsive mobile device preview shell (`375x812`, `393x852`, `834x1194`, light/dark toggle), and `scion mcp`-compatible browser AI agent bridge. | 5 | `0914b53da209` |
 

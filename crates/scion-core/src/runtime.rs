@@ -2552,9 +2552,9 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Fires native [`HapticStyle`] feedback when this node is tapped.
-    pub fn haptic(self, style: HapticStyle) -> Self {
+    pub fn haptic(self, style: impl Into<HapticStyle>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.haptic = Some(style);
+            node.haptic = Some(style.into());
         }
         self
     }

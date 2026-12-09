@@ -12,6 +12,9 @@ use scion_core::{Insets, Viewport};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 
+// Lets kit modules (also the `scion ui eject` templates) use `scion_ui::...` paths.
+extern crate self as scion_ui;
+
 #[cfg(target_os = "android")]
 #[doc(hidden)]
 pub use scion_android as __android;
@@ -32,6 +35,7 @@ pub mod hero;
 pub mod rich;
 pub mod tonal;
 pub mod physics;
+pub mod kit;
 pub mod virtualize;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
@@ -84,6 +88,12 @@ pub mod prelude {
     pub use crate::shader::{Shaded, Shader, ShaderPreset};
     pub use crate::hero::{HERO_SPRING, Heroic};
     pub use crate::physics::{FeedbackStyle, SpringTracker, Tactile};
+    pub use crate::kit::accordion::accordion;
+    pub use crate::kit::breadcrumb::breadcrumb;
+    pub use crate::kit::command_palette::{Command, command_palette};
+    pub use crate::kit::data_table::{Column, data_table};
+    pub use crate::kit::navigation_bar::navigation_bar;
+    pub use crate::kit::popover::{MenuItem, dropdown_menu, popover};
     pub use crate::rich::{RichText, Span, linkify, reactive_rich_text, rich_text, sale_price};
     pub use crate::virtualize::{virtual_grid, virtual_list};
     pub use crate::typography::{
