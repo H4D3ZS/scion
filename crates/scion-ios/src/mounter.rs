@@ -432,10 +432,11 @@ impl IosMounter {
                     );
                 }
                 MutationOp::SetContentSize { id, width, height } => {
-                    let vertical_only = runtime
+                    let axis = runtime
                         .get_node(*id)
-                        .is_some_and(|n| n.layout.scroll_axis == scion_core::ScrollAxis::Vertical);
-                    self.set_content_size(*id, *width, *height, vertical_only);
+                        .map(|n| n.layout.scroll_axis)
+                        .unwrap_or(scion_core::ScrollAxis::Both);
+                    self.set_content_size(*id, *width, *height, axis);
                 }
                 MutationOp::SetText { id, text } => {
                     self.set_text(*id, text);
@@ -811,16 +812,24 @@ impl IosMounter {
         animator.startAnimation();
     }
 
-    fn set_content_size(&self, id: NodeId, width: f32, height: f32, vertical_only: bool) {
+    fn set_content_size(&self, id: NodeId, width: f32, height: f32, axis: scion_core::ScrollAxis) {
         let Some(view) = self.views.get(&id) else {
             return;
         };
         if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
             // A vertical scroller's content can never be wider than its bounds, so stray child
             // overflow cannot turn it into a sideways-panning page.
-            let bounds_w = scroll.bounds().size.width as f32;
-            let w = if vertical_only && bounds_w > 0.0 { width.min(bounds_w) } else { width };
-            scroll.setContentSize(CGSize::new(w as CGFloat, height as CGFloat));
+            // Strict 1D axis lock: a scroller's content never exceeds its bounds on the locked
+            // axis, so stray child overflow can't turn a list into a 2D-panning page.
+            let bounds = scroll.bounds().size;
+            let (bw, bh) = (bounds.width as f32, bounds.height as f32);
+            let (w, h) = match axis {
+                scion_core::ScrollAxis::Vertical if bw > 0.0 => (width.min(bw), height),
+                scion_core::ScrollAxis::Horizontal if bh > 0.0 => (width, height.min(bh)),
+                _ => (width, height),
+            };
+            scroll.setDirectionalLockEnabled(true);
+            scroll.setContentSize(CGSize::new(w as CGFloat, h as CGFloat));
         }
     }
 
