@@ -6,8 +6,7 @@ use scion_core::{
 };
 use taffy::prelude::{
     AlignItems, AlignSelf, Display, FlexDirection, FlexWrap, JustifyContent, LengthPercentageAuto,
-    Rect, RepetitionCount, Size, Style, auto, fr, length, line, min_content, minmax, percent,
-    repeat,
+    Rect, RepetitionCount, Size, Style, auto, fr, length, line, minmax, percent, repeat,
 };
 use taffy::{Direction, Overflow, Point};
 
@@ -98,8 +97,11 @@ pub(crate) fn to_taffy_style(
         }
         ContainerKind::ZStack => {
             style.display = Display::Grid;
-            style.grid_template_columns = vec![minmax(min_content(), fr(1.0))];
-            style.grid_template_rows = vec![minmax(min_content(), fr(1.0))];
+            // A single `minmax(0, 1fr)` cell fills a definite container (so percent-sized
+            // children resolve against the ZStack, not its tallest child — the basis for live
+            // responsive screens) and still sizes to content when the container is auto.
+            style.grid_template_columns = vec![minmax(length(0.0), fr(1.0))];
+            style.grid_template_rows = vec![minmax(length(0.0), fr(1.0))];
         }
         ContainerKind::AutoGrid { min_item_width } => {
             style.display = Display::Grid;
@@ -109,6 +111,13 @@ pub(crate) fn to_taffy_style(
                 vec![minmax(length(track_min), fr(1.0))],
             )];
         }
+    }
+
+    // Hidden nodes leave the flow entirely (`display: none`): a filtered-out grid tile must not
+    // keep its cell, and a hidden screen must not contribute to scroll content size. Visibility
+    // changes are flushed as ops, which already triggers a relayout pass before the next mount.
+    if node.resolved_visibility(viewport).hidden {
+        style.display = Display::None;
     }
 
     if matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList) {
@@ -171,12 +180,39 @@ pub(crate) fn to_taffy_style(
     style
 }
 
+/// Effective padding for a non-`Screen` node: the authored padding, except that a `Button` with no
+/// padding at all gets default content insets (16pt horizontal / 8pt vertical, scaled with Dynamic
+/// Type) so a label never touches a pill's rounded edge. Shared by the taffy style mapping and by
+/// the leaf text-measurement path, which must lay this padding out *around* the measured text.
+pub(crate) fn leaf_padding(
+    kind: WidgetKind,
+    layout: &LayoutStyle,
+    viewport: &Viewport,
+) -> scion_core::Insets {
+    let base = layout.padding;
+    if kind == WidgetKind::Button
+        && base.left == 0.0
+        && base.right == 0.0
+        && base.top == 0.0
+        && base.bottom == 0.0
+    {
+        let scale = viewport.font_scale.max(0.0);
+        return scion_core::Insets {
+            top: 8.0 * scale,
+            bottom: 8.0 * scale,
+            left: 16.0 * scale,
+            right: 16.0 * scale,
+        };
+    }
+    base
+}
+
 fn compute_padding(
     kind: WidgetKind,
     layout: &LayoutStyle,
     viewport: &Viewport,
 ) -> Rect<taffy::LengthPercentage> {
-    let base = layout.padding;
+    let base = leaf_padding(kind, layout, viewport);
     if kind != WidgetKind::Screen {
         return Rect {
             left: length(base.left),
