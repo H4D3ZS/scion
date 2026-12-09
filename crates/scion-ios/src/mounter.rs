@@ -881,12 +881,21 @@ impl IosMounter {
         if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
             // A vertical scroller's content can never be wider than its bounds, so stray child
             // overflow cannot turn it into a sideways-panning page.
-            let vertical_only = runtime
+            // Strict 1D axis lock: a scroller's content never exceeds its bounds on the locked
+            // axis, so stray child overflow can't turn a list into a 2D-panning page.
+            let axis = runtime
                 .get_node(id)
-                .is_some_and(|n| n.layout.scroll_axis == ScrollAxis::Vertical);
-            let bounds_w = scroll.bounds().size.width as f32;
-            let w = if vertical_only && bounds_w > 0.0 { width.min(bounds_w) } else { width };
-            let size = CGSize::new(w as CGFloat, height as CGFloat);
+                .map(|n| n.layout.scroll_axis)
+                .unwrap_or(ScrollAxis::Both);
+            let bounds = scroll.bounds().size;
+            let (bw, bh) = (bounds.width as f32, bounds.height as f32);
+            let (w, h) = match axis {
+                ScrollAxis::Vertical if bw > 0.0 => (width.min(bw), height),
+                ScrollAxis::Horizontal if bh > 0.0 => (width, height.min(bh)),
+                _ => (width, height),
+            };
+            scroll.setDirectionalLockEnabled(true);
+            let size = CGSize::new(w as CGFloat, h as CGFloat);
             let offset = scroll.contentOffset();
             let previous_width = scroll.contentSize().width.max(scroll.bounds().size.width);
             scroll.setContentSize(size);
