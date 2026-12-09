@@ -2938,6 +2938,7 @@ dependencies = [
  "scion-layout",
  "scion-ota",
  "scion-plugin",
+ "scion-ui",
  "scion-wasm-abi",
  "scion-web",
  "serde",

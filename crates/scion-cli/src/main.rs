@@ -59,6 +59,7 @@ fn main() -> ExitCode {
         "doctor" => cmd_doctor(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "docs" => cmd_docs(&args[1..]),
+        "ui" => ExitCode::from(u8::try_from(scion_cli::eject::run(&args[1..])).unwrap_or(1)),
         "device" => cmd_device(&args[1..]),
         "dev" => cmd_dev(&args[1..]),
         "mcp" => cmd_mcp(&args[1..]),

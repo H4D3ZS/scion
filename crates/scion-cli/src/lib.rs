@@ -16,6 +16,7 @@ pub mod dev;
 pub mod go;
 pub mod device;
 pub mod docs;
+pub mod eject;
 pub mod identity;
 pub mod links;
 pub mod doctor;

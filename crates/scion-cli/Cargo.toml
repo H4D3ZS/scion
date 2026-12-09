@@ -27,3 +27,7 @@ plist = "1"
 quick-xml = "0.42"
 qrcode = { version = "0.14", default-features = false }
 getrandom.workspace = true
+
+[dev-dependencies]
+scion-ui.workspace = true
+scion-layout.workspace = true
