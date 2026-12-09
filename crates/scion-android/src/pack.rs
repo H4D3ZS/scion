@@ -935,6 +935,10 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
         *oi += 1;
         Ok(v)
     };
+    let next_len = |oi: &mut usize| -> Result<usize, PackError> {
+        let v = next_i32(oi)?;
+        usize::try_from(v).map_err(|_| PackError::InvalidLength(v))
+    };
     let next_f32 = |fi: &mut usize| -> Result<f32, PackError> {
         let v = *batch
             .floats
@@ -988,7 +992,7 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_ATTACH_CHILD => {
                 let parent = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let child = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
-                let index = next_i32(&mut oi)? as usize;
+                let index = next_len(&mut oi)?;
                 ops.push(MutationOp::AttachChild {
                     parent,
                     child,
@@ -1116,7 +1120,7 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_BIND_LIST_TEMPLATE => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let template_id = next_i32(&mut oi)? as u32;
-                let item_count = next_i32(&mut oi)? as usize;
+                let item_count = next_len(&mut oi)?;
                 ops.push(MutationOp::BindListTemplate {
                     id,
                     template_id,
@@ -1126,8 +1130,8 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_UPDATE_LIST_ITEM => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let template_id = next_i32(&mut oi)? as u32;
-                let slot_index = next_i32(&mut oi)? as usize;
-                let item_index = next_i32(&mut oi)? as usize;
+                let slot_index = next_len(&mut oi)?;
+                let item_index = next_len(&mut oi)?;
                 ops.push(MutationOp::UpdateListItem {
                     id,
                     template_id,
@@ -1158,12 +1162,9 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_PRESENT_SHEET => {
                 let sheet_id = read_string(next_i32(&mut oi)?)?;
                 let animated = next_i32(&mut oi)? != 0;
-                let raw_count = next_i32(&mut oi)?;
-                // Reject negative counts and never pre-allocate more than the floats actually
-                // present: a malicious `count` (e.g. `i32::MAX`) must not trigger a multi-GiB
-                // allocation. Truncated buffers still error cleanly via `next_f32`.
-                let count =
-                    usize::try_from(raw_count).map_err(|_| PackError::InvalidLength(raw_count))?;
+                // Never pre-allocate more than the floats actually present: a malicious `count`
+                // (e.g. `i32::MAX`) must not trigger a multi-GiB allocation. Truncated buffers still error cleanly via `next_f32`.
+                let count = next_len(&mut oi)?;
                 let remaining_floats = batch.floats.len().saturating_sub(fi);
                 let mut detents = Vec::with_capacity(count.min(remaining_floats));
                 for _ in 0..count {
@@ -1273,7 +1274,7 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                 let url = read_string(next_i32(&mut oi)?)?;
                 let mut lists = [Vec::new(), Vec::new()];
                 for list in &mut lists {
-                    for _ in 0..next_i32(&mut oi)? {
+                    for _ in 0..next_len(&mut oi)? {
                         list.push(read_string(next_i32(&mut oi)?)?);
                     }
                 }
@@ -1670,6 +1671,12 @@ pub fn flush_frame_batch(
     packer.pack_frame(&ops)
 }
 
+/// Most text [`StringInterner`] remembers, so that text which is never repeated does not pile up.
+const MAX_INTERNED_BYTES: usize = 16 << 20;
+
+/// Rough cost of remembering a string, besides its text.
+const INTERNED_OVERHEAD: usize = 64;
+
 /// Monotonic, persistent string-interning table for the Android JNI flusher (zero-GC string path).
 ///
 /// `scion-core` emits a fresh per-frame [`PackedBatch::strings`] table whose entries are referenced
@@ -1688,15 +1695,15 @@ pub fn flush_frame_batch(
 ///
 /// The Android `ScionViewMounter` keeps the mirror `id -> String` cache (plus an `id -> Bitmap`
 /// cache for decoded images keyed by the same id), so a given string — including a base64 image
-/// payload — crosses the JNI boundary at most once per activity launch and each image decodes once.
+/// payload — rarely crosses the JNI boundary twice.
 ///
-/// Ids occupy 31 bits (the sign bit is the sentinel), ceiling unique strings per launch at ~2.1
-/// billion — far beyond any real session. [`StringInterner::reset`] clears the table when a new
+/// Ids occupy 31 bits (the sign bit is the sentinel). [`StringInterner::reset`] clears the table when a new
 /// `ScionActivity` / `ScionViewMounter` pair is created so both sides start empty together.
 #[derive(Clone, Debug, Default)]
 pub struct StringInterner {
     ids: HashMap<String, u32>,
     next: u32,
+    bytes: usize,
 }
 
 impl StringInterner {
@@ -1710,6 +1717,7 @@ impl StringInterner {
     pub fn reset(&mut self) {
         self.ids.clear();
         self.next = 0;
+        self.bytes = 0;
     }
 
     /// Returns the number of distinct strings currently interned.
@@ -1731,6 +1739,7 @@ impl StringInterner {
         }
         let id = self.next;
         self.next = self.next.wrapping_add(1);
+        self.bytes += text.len() + INTERNED_OVERHEAD;
         self.ids.insert(text.to_owned(), id);
         (id, true)
     }
@@ -1738,7 +1747,13 @@ impl StringInterner {
     /// Encodes a per-frame local string table into a parallel `string_ids` stream (see the type
     /// docs for the sentinel contract). Result index `i` corresponds to local slot `i` of
     /// `strings`; a non-negative entry marks a slot whose value must be marshaled this frame.
+    ///
+    /// A table past [`MAX_INTERNED_BYTES`] starts over. The ids it hands out again arrive marked as
+    /// new, so the Kotlin side overwrites the strings they used to name.
     pub fn encode_table(&mut self, strings: &[String]) -> Vec<i32> {
+        if self.bytes > MAX_INTERNED_BYTES {
+            self.reset();
+        }
         strings
             .iter()
             .map(|s| {

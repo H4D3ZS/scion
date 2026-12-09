@@ -104,16 +104,19 @@ pub fn run(args: &[String]) -> Result<()> {
     // Ship the agent bridge only when explicitly requested or in a non-release debug build.
     let dev_bridge = has_dev_bridge || (cfg!(debug_assertions) && !has_release);
     build(package, &dir, dev_bridge)?;
-    if mode.as_str() == "dev"
-        && !Command::new("python3")
-            .args(["-m", "http.server", "8000", "--bind", "127.0.0.1"])
-            .current_dir(dir)
-            .status()?
-            .success()
-    {
+    if mode.as_str() == "dev" && !preview_server(&dir).status()?.success() {
         return Err("preview server failed".into());
     }
     Ok(())
+}
+
+/// Serves `dir` to this machine. Isolated (`-I`) so Python does not import modules out of it.
+pub fn preview_server(dir: &Path) -> Command {
+    let mut cmd = Command::new("python3");
+    cmd.args(["-I", "-m", "http.server", "8000", "--bind", "127.0.0.1"])
+        .arg("--directory")
+        .arg(dir);
+    cmd
 }
 
 #[cfg(test)]
