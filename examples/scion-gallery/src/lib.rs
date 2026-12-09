@@ -1394,7 +1394,7 @@ fn themes_page(cx: &mut UiContext<'_>, theme: Theme) {
     });
     styled_text(
         cx,
-        "Five curated presets, each WCAG-checked in light and dark. Brand any of them with Theme::with_accent.",
+        "Seven curated presets, each WCAG-checked in light and dark. Brand any of them with Theme::with_accent.",
         TextStyle::body(theme).color(theme.ink_secondary),
     );
     cx.vstack(|cx| {

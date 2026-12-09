@@ -139,12 +139,15 @@ pub(crate) fn read_viewport_from_window(
             }
         });
     let font_scale = read_current_font_scale(mtm);
-    let insets = root_view.safeAreaInsets();
+    // The root view reports zero insets until it is attached and laid out (first mount, mid
+    // rotation); the window always knows the live device insets, so take the larger per edge.
+    let view = root_view.safeAreaInsets();
+    let win = window.safeAreaInsets();
     let safe_insets = Insets {
-        top: insets.top as f32,
-        bottom: insets.bottom as f32,
-        left: insets.left as f32,
-        right: insets.right as f32,
+        top: view.top.max(win.top) as f32,
+        bottom: view.bottom.max(win.bottom) as f32,
+        left: view.left.max(win.left) as f32,
+        right: view.right.max(win.right) as f32,
     };
 
     // SAFETY: Reading `userInterfaceStyle` on the main thread from `traitCollection` is safe.
