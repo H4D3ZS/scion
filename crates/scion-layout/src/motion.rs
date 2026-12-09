@@ -1,0 +1,253 @@
+//! Shared motion vocabulary between `scion_ui::motion` and the native mounters.
+//!
+//! Motion never runs on a Rust timer. `scion_ui` enqueues a [`MotionCommand`] (from a tap
+//! handler, a reactive closure, or at build time) and each platform mounter drains the queue
+//! right after applying the frame's mutation ops, then plays the effect on the OS compositor:
+//! Core Animation / `UIViewPropertyAnimator` on iOS, `ViewPropertyAnimator` / `ObjectAnimator`
+//! on Android. Continuous gesture-driven behaviours ([`MotionKind::AttachSwipeRow`],
+//! [`MotionKind::AttachParallax`]) are attached once and then track touches and scroll offsets
+//! natively at display rate with zero Rust round-trips.
+//!
+//! The queue is per-thread (the UI thread) and lives here because every mounter and the facade
+//! already depend on `scion-layout`; no `scion-core` protocol change is involved.
+
+use std::cell::RefCell;
+
+use scion_core::{HapticStyle, NodeId, SpringSpec, TransitionSpec};
+
+/// A critically-tuned spring described the way designers specify it: a `response` (seconds to
+/// settle, roughly) and a `damping_ratio` (`1.0` = no overshoot, `< 1.0` = bounce).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    /// Approximate settle time in seconds.
+    pub response: f32,
+    /// Damping ratio (`0.1..=1.0`).
+    pub damping_ratio: f32,
+}
+
+impl Spring {
+    /// Buttons, chips, toggles: quick and nearly overshoot-free.
+    pub const fn snappy() -> Self {
+        Self {
+            response: 0.28,
+            damping_ratio: 0.82,
+        }
+    }
+
+    /// Like bursts, badge pops, checkmarks: lively overshoot.
+    pub const fn bouncy() -> Self {
+        Self {
+            response: 0.42,
+            damping_ratio: 0.55,
+        }
+    }
+
+    /// Cards, parallax headers, theme transitions: soft and unhurried.
+    pub const fn gentle() -> Self {
+        Self {
+            response: 0.60,
+            damping_ratio: 0.92,
+        }
+    }
+
+    /// Bottom sheets and modals: weighty with a hint of settle.
+    pub const fn sheet() -> Self {
+        Self {
+            response: 0.50,
+            damping_ratio: 0.86,
+        }
+    }
+
+    /// Duration in milliseconds the platform animators run this spring for.
+    #[must_use]
+    pub fn duration_ms(&self) -> u32 {
+        (self.response.max(0.05) * 1000.0).round() as u32
+    }
+
+    /// The equivalent declarative [`TransitionSpec`] for frame / visibility transitions.
+    #[must_use]
+    pub fn transition(&self) -> TransitionSpec {
+        TransitionSpec::spring(self.duration_ms(), self.damping_ratio.clamp(0.1, 1.0), self.response)
+    }
+
+    /// The equivalent physical [`SpringSpec`] (unit mass): stiffness `(2π / response)^2` and
+    /// damping `4π · ζ / response`.
+    #[must_use]
+    pub fn physical(&self) -> SpringSpec {
+        let omega = std::f32::consts::TAU / self.response.max(0.05);
+        SpringSpec {
+            mass: 1.0,
+            stiffness: omega * omega,
+            damping: 2.0 * self.damping_ratio.clamp(0.1, 1.0) * omega,
+            initial_velocity: 0.0,
+        }
+    }
+}
+
+impl Default for Spring {
+    fn default() -> Self {
+        Self::snappy()
+    }
+}
+
+/// A target compositor transform for [`MotionKind::Animate`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionTransform {
+    /// Horizontal translation in points.
+    pub translate_x: f32,
+    /// Vertical translation in points.
+    pub translate_y: f32,
+    /// Uniform scale.
+    pub scale: f32,
+    /// Rotation in radians.
+    pub rotation_rad: f32,
+    /// Opacity `0.0..=1.0`.
+    pub opacity: f32,
+}
+
+impl MotionTransform {
+    /// The identity transform at full opacity.
+    pub const IDENTITY: Self = Self {
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale: 1.0,
+        rotation_rad: 0.0,
+        opacity: 1.0,
+    };
+}
+
+impl Default for MotionTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// What a [`MotionCommand`] does to its node.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MotionKind {
+    /// Keyframed scale pop `1.0 -> peak -> 0.96 -> 1.0` (like bursts, badge pops).
+    Pop {
+        /// Peak scale (e.g. `1.32`).
+        peak: f32,
+    },
+    /// Rolls the node's next text change in like an odometer (up = value increased).
+    RollText {
+        /// `true` when the new value is larger (new digits enter from below).
+        up: bool,
+    },
+    /// A short horizontal error shake.
+    Shake,
+    /// A repeating opacity + scale pulse (typing dots, live status dots).
+    Pulse {
+        /// Full cycle in milliseconds.
+        period_ms: u32,
+        /// Phase delay in milliseconds (for staggered waves).
+        delay_ms: u32,
+        /// Lowest opacity reached.
+        min_opacity: f32,
+    },
+    /// Stops a running [`MotionKind::Pulse`].
+    StopPulse,
+    /// Springs the node's compositor transform to `to`.
+    Animate {
+        /// Target transform.
+        to: MotionTransform,
+        /// Spring curve.
+        spring: Spring,
+    },
+    /// Cascading entrance: starts `offset_y` lower at `from_scale` and transparent, then
+    /// springs to rest after `delay_ms`.
+    Entrance {
+        /// Delay before the node starts moving.
+        delay_ms: u32,
+        /// Starting vertical offset in points.
+        offset_y: f32,
+        /// Starting scale.
+        from_scale: f32,
+        /// Spring curve.
+        spring: Spring,
+    },
+    /// Makes the node a swipe-to-reveal row: horizontal pans slide `content` left over the
+    /// action pills behind it, with rubber-band resistance past `actions_width` and a haptic
+    /// detent when the reveal crosses it.
+    AttachSwipeRow {
+        /// The sliding foreground node.
+        content: NodeId,
+        /// Width of the revealed action area in points.
+        actions_width: f32,
+    },
+    /// Makes the node (a vertical scroll view) drive a parallax header: pulling down scales
+    /// `header` from its top edge, scrolling up moves it at half speed and fades `title` in.
+    AttachParallax {
+        /// The header / cover node at the top of the scroll content.
+        header: NodeId,
+        /// Collapsed-bar title faded in as the header scrolls away.
+        title: Option<NodeId>,
+        /// Header height in points.
+        header_height: f32,
+    },
+}
+
+/// One motion instruction for a node, optionally paired with a haptic.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionCommand {
+    /// Target node.
+    pub node: NodeId,
+    /// Effect.
+    pub kind: MotionKind,
+    /// Haptic fired as the effect starts.
+    pub haptic: Option<HapticStyle>,
+}
+
+thread_local! {
+    static QUEUE: RefCell<Vec<MotionCommand>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Enqueues a motion command for the mounter's next drain.
+pub fn enqueue(command: MotionCommand) {
+    QUEUE.with(|q| q.borrow_mut().push(command));
+}
+
+/// Takes every pending motion command (called by mounters after applying a frame's ops, and by
+/// headless tests to assert what would play).
+#[must_use]
+pub fn drain() -> Vec<MotionCommand> {
+    QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+/// Number of pending commands.
+#[must_use]
+pub fn pending() -> usize {
+    QUEUE.with(|q| q.borrow().len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_order_by_feel() {
+        assert!(Spring::snappy().response < Spring::gentle().response);
+        assert!(Spring::bouncy().damping_ratio < Spring::snappy().damping_ratio);
+        assert!(Spring::gentle().damping_ratio > Spring::sheet().damping_ratio);
+        let p = Spring::snappy().physical();
+        let derived_ratio = p.damping / (2.0 * (p.stiffness * p.mass).sqrt());
+        assert!((derived_ratio - 0.82).abs() < 1e-3);
+        assert_eq!(Spring::sheet().duration_ms(), 500);
+    }
+
+    #[test]
+    fn queue_round_trips() {
+        let _ = drain();
+        let id = scion_core::node_id_from_u64(1 << 32 | 1);
+        enqueue(MotionCommand {
+            node: id,
+            kind: MotionKind::Pop { peak: 1.32 },
+            haptic: Some(HapticStyle::Medium),
+        });
+        assert_eq!(pending(), 1);
+        let cmds = drain();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(pending(), 0);
+    }
+}

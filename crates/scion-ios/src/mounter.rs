@@ -4,6 +4,8 @@
 //! execution on the UIKit main thread.
 
 use std::cell::{Cell, RefCell};
+
+mod motion;
 use std::collections::HashMap;
 
 use block2::StackBlock;
@@ -188,7 +190,19 @@ fn animate_press(view: &UIView, down: bool, mtm: MainThreadMarker) {
             target.setAlpha(1.0);
         }
     });
-    UIView::animateWithDuration_animations(0.12, &block, mtm);
+    if down {
+        UIView::animateWithDuration_animations(0.1, &block, mtm);
+    } else {
+        // Release springs back with a hint of overshoot (snappy spring, damping 0.62).
+        let animator = UIViewPropertyAnimator::initWithDuration_dampingRatio_animations(
+            mtm.alloc(),
+            0.34,
+            0.62,
+            Some(&block),
+        );
+        animator.setUserInteractionEnabled(true);
+        animator.startAnimation();
+    }
 }
 
 /// Fires an impact haptic for a tapped node that opted in with `.haptic(style)`.
@@ -247,6 +261,14 @@ define_class!(
             }
         }
 
+        #[unsafe(method(handleRefresh:))]
+        fn handle_refresh(&self, _sender: Option<&AnyObject>) {
+            if let Some(style) = self.ivars().haptic.get() {
+                fire_haptic(style, MainThreadMarker::from(self));
+            }
+            enqueue_event_and_flush(self.ivars().handler_id.get(), EventPayload::Empty);
+        }
+
         #[unsafe(method(handleTextChanged:))]
         fn handle_text_changed(&self, sender: Option<&AnyObject>) {
             let handler_id = self.ivars().handler_id.get();
@@ -274,13 +296,21 @@ impl ScionActionTarget {
 
 /// Instance variables stored inside [`ScionScrollDelegate`].
 pub struct ScrollDelegateIvars {
-    handler_id: Cell<HandlerId>,
+    /// Settled-scroll event handler, when the node bound `on_event(Scroll)`.
+    handler_id: Cell<Option<HandlerId>>,
+    /// Parallax header view driven by the scroll offset, if attached.
+    header: RefCell<Option<Retained<UIView>>>,
+    /// Collapsed bar faded in as the header scrolls away, if attached.
+    title: RefCell<Option<Retained<UIView>>>,
+    /// Parallax header height in points.
+    header_h: Cell<CGFloat>,
 }
 
 define_class!(
-    /// `UIScrollViewDelegate` forwarding settled scroll offsets (after a drag or deceleration
-    /// ends) into Rust as [`EventPayload::Scroll`], so carousels can track their active page
-    /// without per-frame event traffic.
+    /// `UIScrollViewDelegate` for one scroll view: forwards settled offsets (after a drag or
+    /// deceleration ends) into Rust as [`EventPayload::Scroll`] for carousels, and drives an
+    /// attached parallax header natively on every scroll tick (stretch on pull-down, half-speed
+    /// parallax and bar fade on scroll up) with zero Rust round-trips.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "ScionScrollDelegate"]
@@ -290,6 +320,11 @@ define_class!(
     unsafe impl NSObjectProtocol for ScionScrollDelegate {}
 
     unsafe impl UIScrollViewDelegate for ScionScrollDelegate {
+        #[unsafe(method(scrollViewDidScroll:))]
+        fn did_scroll(&self, scroll_view: &UIScrollView) {
+            self.apply_parallax(scroll_view.contentOffset().y);
+        }
+
         #[unsafe(method(scrollViewDidEndDecelerating:))]
         fn did_end_decelerating(&self, scroll_view: &UIScrollView) {
             self.emit(scroll_view);
@@ -305,24 +340,60 @@ define_class!(
 );
 
 impl ScionScrollDelegate {
-    /// Allocates a scroll delegate bound to `handler_id`.
-    pub fn new(handler_id: HandlerId, mtm: MainThreadMarker) -> Retained<Self> {
+    /// Allocates an idle scroll delegate (no handler, no parallax).
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(ScrollDelegateIvars {
-            handler_id: Cell::new(handler_id),
+            handler_id: Cell::new(None),
+            header: RefCell::new(None),
+            title: RefCell::new(None),
+            header_h: Cell::new(0.0),
         });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         unsafe { msg_send![super(this), init] }
     }
 
+    fn set_handler(&self, handler_id: HandlerId) {
+        self.ivars().handler_id.set(Some(handler_id));
+    }
+
+    fn set_parallax(&self, header: Retained<UIView>, title: Option<Retained<UIView>>, height: f32) {
+        *self.ivars().header.borrow_mut() = Some(header);
+        *self.ivars().title.borrow_mut() = title;
+        self.ivars().header_h.set(CGFloat::from(height.max(1.0)));
+    }
+
     fn emit(&self, scroll_view: &UIScrollView) {
+        let Some(handler) = self.ivars().handler_id.get() else {
+            return;
+        };
         let offset = scroll_view.contentOffset();
         enqueue_event_and_flush(
-            self.ivars().handler_id.get(),
+            handler,
             EventPayload::Scroll {
                 x: offset.x as f32,
                 y: offset.y as f32,
             },
         );
+    }
+
+    /// Stretchy / parallax header math. Pulled down (`y < 0`): scale `(h - y) / h` anchored at the
+    /// visible top edge (translate `y / 2`). Scrolled up: translate `y * 0.45` and fade the bar in
+    /// across the header's last 45%.
+    fn apply_parallax(&self, y: CGFloat) {
+        let h = self.ivars().header_h.get();
+        if let Some(header) = self.ivars().header.borrow().as_ref() {
+            let t = if y < 0.0 {
+                let s = (h - y) / h;
+                CGAffineTransform { a: s, b: 0.0, c: 0.0, d: s, tx: 0.0, ty: y / 2.0 }
+            } else {
+                CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: y * 0.45 }
+            };
+            header.setTransform(t);
+        }
+        if let Some(title) = self.ivars().title.borrow().as_ref() {
+            let alpha = ((y - h * 0.55) / (h * 0.3)).clamp(0.0, 1.0);
+            title.setAlpha(alpha);
+        }
     }
 }
 
@@ -341,8 +412,14 @@ pub struct IosMounter {
     views: HashMap<NodeId, Retained<UIView>>,
     kinds: HashMap<NodeId, WidgetKind>,
     targets: HashMap<HandlerId, Retained<ScionActionTarget>>,
-    /// Retained scroll delegates (UIScrollView's `delegate` is weak).
-    scroll_delegates: HashMap<HandlerId, Retained<ScionScrollDelegate>>,
+    /// Retained scroll delegates per scroll view (UIScrollView's `delegate` is weak).
+    scroll_delegates: HashMap<NodeId, Retained<ScionScrollDelegate>>,
+    /// Retained native swipe-row controllers per row node.
+    swipe_rows: HashMap<NodeId, Retained<motion::ScionSwipeController>>,
+    /// Nodes whose staggered entrance has already played (replays on hidden -> visible).
+    entered: std::collections::HashSet<NodeId>,
+    /// Nodes whose entrance plays after the current frame's ops.
+    pending_entrances: Vec<NodeId>,
     template_pools: HashMap<u32, Vec<Retained<UIView>>>,
     list_slots: HashMap<NodeId, HashMap<usize, Retained<UIView>>>,
     /// Frosted-glass dock nodes (tagged [`TAG_GLASS`]): maps the node to the `contentView`
@@ -414,6 +491,9 @@ impl IosMounter {
             kinds: HashMap::new(),
             targets: HashMap::new(),
             scroll_delegates: HashMap::new(),
+            swipe_rows: HashMap::new(),
+            entered: std::collections::HashSet::new(),
+            pending_entrances: Vec::new(),
             template_pools: HashMap::new(),
             list_slots: HashMap::new(),
             corner_radii: HashMap::new(),
@@ -522,6 +602,7 @@ impl IosMounter {
                     height,
                     transition,
                 } => {
+                    self.note_entrance(*id, runtime);
                     self.set_frame(
                         *id,
                         Frame {
@@ -590,6 +671,11 @@ impl IosMounter {
                         && runtime
                             .get_node(*id)
                             .is_some_and(|n| n.tag.as_deref() == Some(TAG_SCROLL_RESET));
+                    if !*hidden && was_hidden == Some(true) {
+                        // Re-shown (e.g. a filter brought a tile back): replay its entrance.
+                        self.reset_entrance(*id);
+                        self.note_entrance(*id, runtime);
+                    }
                     if keyed_reset || (!*hidden && was_hidden != Some(false)) {
                         self.reset_scroll_offsets(*id, runtime);
                     }
@@ -1392,16 +1478,13 @@ impl IosMounter {
             return;
         };
         if event == EventKind::Scroll {
-            if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
-                let delegate = ScionScrollDelegate::new(handler_id, self.mtm);
-                // UIScrollView holds its delegate weakly: keep it alive in the registry.
-                // SAFETY: `delegate` is retained in `self.scroll_delegates` for the view's
-                // lifetime and implements only optional `UIScrollViewDelegate` methods.
-                unsafe {
-                    scroll.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate)));
-                }
-                self.scroll_delegates.insert(handler_id, delegate);
+            if let Some(delegate) = self.scroll_delegate(id) {
+                delegate.set_handler(handler_id);
             }
+            return;
+        }
+        if event == EventKind::Refresh {
+            self.bind_refresh(id, handler_id);
             return;
         }
         let Some(control) = view.downcast_ref::<UIControl>() else {

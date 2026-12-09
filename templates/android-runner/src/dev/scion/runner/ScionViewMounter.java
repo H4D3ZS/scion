@@ -1,5 +1,14 @@
 package dev.scion.runner;
 
+import android.animation.Animator;
+import android.animation.ObjectAnimator;
+import android.animation.TimeInterpolator;
+import android.animation.ValueAnimator;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
+import android.view.inputmethod.EditorInfo;
+import android.widget.ProgressBar;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -56,6 +65,17 @@ public final class ScionViewMounter {
     private static final int OP_POP_ROUTE = 17;
     private static final int OP_PRESENT_SHEET = 18;
     private static final int OP_DISMISS_SHEET = 19;
+    private static final int OP_REGISTER_FONT = 20;
+    private static final int OP_SET_IMAGE_PLACEHOLDER = 21;
+    private static final int OP_SET_FOCUS = 22;
+    private static final int OP_SET_RETURN_KEY_TYPE = 23;
+    private static final int OP_SET_REFRESHING = 24;
+    private static final int OP_PRESENT_OVERLAY = 25;
+    private static final int OP_DISMISS_OVERLAY = 26;
+    private static final int OP_SET_TRANSFORM = 27;
+    private static final int OP_SET_PROGRESS = 28;
+    private static final int OP_PERFORM_HAPTIC = 29;
+    private static final int OP_MOTION = 30;
 
     private static final int KIND_SCREEN = 0;
     private static final int KIND_VIEW = 1;
@@ -79,6 +99,7 @@ public final class ScionViewMounter {
     private final HashMap<Long, HashMap<Integer, View>> boundListSlots = new HashMap<>();
     private final ArrayDeque<String> routeStack = new ArrayDeque<>();
     private final TextPaint measurePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
+    private final HashMap<Long, Animator[]> pulses = new HashMap<>();
 
     private FrameLayout activeSheetOverlay = null;
     private float density;
@@ -342,6 +363,113 @@ public final class ScionViewMounter {
                     dismissSheet(animated);
                     break;
                 }
+                case OP_REGISTER_FONT: {
+                    oi += 3; // family, weight, blob — bundled fonts are iOS-only for now.
+                    break;
+                }
+                case OP_SET_IMAGE_PLACEHOLDER: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int rgba = opcodes[oi++];
+                    View v = views.get(id);
+                    if (v instanceof ImageView) {
+                        v.setBackgroundColor(rgbaToArgb(rgba));
+                    }
+                    break;
+                }
+                case OP_SET_FOCUS: {
+                    boolean has = opcodes[oi++] != 0;
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    View v = has ? views.get(id) : null;
+                    if (v != null) {
+                        v.requestFocus();
+                    } else if (activity.getCurrentFocus() != null) {
+                        activity.getCurrentFocus().clearFocus();
+                    }
+                    break;
+                }
+                case OP_SET_RETURN_KEY_TYPE: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int code = opcodes[oi++];
+                    View v = views.get(id);
+                    if (v instanceof EditText) {
+                        int[] actions = {
+                            EditorInfo.IME_ACTION_DONE, EditorInfo.IME_ACTION_NEXT,
+                            EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_SEND
+                        };
+                        ((EditText) v).setImeOptions(
+                                code >= 0 && code < actions.length ? actions[code] : EditorInfo.IME_ACTION_DONE);
+                    }
+                    break;
+                }
+                case OP_SET_REFRESHING: {
+                    oi += 3; // id + flag: platform ScrollView has no refresh control (no AndroidX).
+                    break;
+                }
+                case OP_PRESENT_OVERLAY: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    oi++; // dismiss-on-backdrop is handled by the overlay's own tap binding.
+                    View v = views.get(id);
+                    if (v != null) {
+                        v.bringToFront();
+                    }
+                    break;
+                }
+                case OP_DISMISS_OVERLAY: {
+                    oi += 2;
+                    break;
+                }
+                case OP_SET_TRANSFORM: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    float tx = floats[fi++];
+                    float ty = floats[fi++];
+                    float sx = floats[fi++];
+                    float sy = floats[fi++];
+                    float rot = floats[fi++];
+                    float alpha = floats[fi++];
+                    View v = views.get(id);
+                    if (v != null) {
+                        v.setTranslationX(tx * density);
+                        v.setTranslationY(ty * density);
+                        v.setScaleX(sx);
+                        v.setScaleY(sy);
+                        v.setRotation((float) Math.toDegrees(rot));
+                        v.setAlpha(Math.max(0f, Math.min(1f, alpha)));
+                    }
+                    break;
+                }
+                case OP_SET_PROGRESS: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    boolean indeterminate = opcodes[oi++] != 0;
+                    float fraction = indeterminate ? 0f : floats[fi++];
+                    View v = views.get(id);
+                    if (v instanceof ProgressBar) {
+                        ProgressBar bar = (ProgressBar) v;
+                        bar.setIndeterminate(indeterminate);
+                        bar.setMax(1000);
+                        bar.setProgress(Math.round(fraction * 1000f));
+                    }
+                    break;
+                }
+                case OP_PERFORM_HAPTIC: {
+                    performHaptic(opcodes[oi++]);
+                    break;
+                }
+                case OP_MOTION: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int kind = opcodes[oi++];
+                    int haptic = opcodes[oi++];
+                    long aux = unpackId(opcodes[oi++], opcodes[oi++]);
+                    long aux2 = unpackId(opcodes[oi++], opcodes[oi++]);
+                    float[] f = new float[7];
+                    for (int k = 0; k < 7; k++) {
+                        f[k] = floats[fi++];
+                    }
+                    if (haptic >= 0) {
+                        performHaptic(haptic);
+                    }
+                    playMotion(id, kind, aux, aux2, f);
+                    break;
+                }
                 default:
                     throw new IllegalStateException("Unknown Scion opcode: " + op);
             }
@@ -353,7 +481,7 @@ public final class ScionViewMounter {
         switch (kind) {
             case KIND_SCREEN:
             case KIND_VIEW: {
-                FrameLayout frame = new FrameLayout(activity);
+                FrameLayout frame = new ScionFrameLayout(activity);
                 frame.setClipChildren(false);
                 frame.setClipToPadding(false);
                 childHosts.put(id, frame);
@@ -430,7 +558,235 @@ public final class ScionViewMounter {
         views.put(id, view);
     }
 
+    private void performHaptic(int code) {
+        int[] constants = {
+            HapticFeedbackConstants.CLOCK_TICK, HapticFeedbackConstants.VIRTUAL_KEY,
+            HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.CLOCK_TICK,
+            HapticFeedbackConstants.CONFIRM, HapticFeedbackConstants.REJECT
+        };
+        int c = code >= 0 && code < constants.length ? constants[code] : HapticFeedbackConstants.CLOCK_TICK;
+        if (Build.VERSION.SDK_INT < 30 && (code == 4 || code == 5)) {
+            c = HapticFeedbackConstants.VIRTUAL_KEY;
+        }
+        rootContainer.performHapticFeedback(c);
+    }
+
+    private static TimeInterpolator springInterpolator(float damping) {
+        return damping >= 0.95f
+                ? new DecelerateInterpolator(1.6f)
+                : new OvershootInterpolator(Math.max(0.3f, (1f - damping) * 4f));
+    }
+
+    /** Plays one kinetic motion record (see scion-android OP_MOTION). */
+    private void playMotion(long id, int kind, long aux, long aux2, float[] f) {
+        final View v = views.get(id);
+        if (v == null) {
+            return;
+        }
+        switch (kind) {
+            case 1: { // pop
+                final float peak = f[0];
+                v.animate().cancel();
+                v.animate().scaleX(peak).scaleY(peak).setDuration(130)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(300)
+                                .setInterpolator(new OvershootInterpolator(2.2f)).start())
+                        .start();
+                break;
+            }
+            case 2: { // roll text
+                float h = Math.max(v.getHeight(), dpToPx(16f));
+                v.setTranslationY(f[0] > 0.5f ? h * 0.6f : -h * 0.6f);
+                v.setAlpha(0f);
+                v.animate().translationY(0f).alpha(1f).setDuration(280)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+                break;
+            }
+            case 3: { // shake
+                float d = density;
+                ObjectAnimator.ofFloat(v, "translationX", 0f, -9f * d, 8f * d, -6f * d, 5f * d, -2f * d, 0f)
+                        .setDuration(420).start();
+                break;
+            }
+            case 4: { // pulse
+                stopPulse(id);
+                long half = Math.max(60L, (long) (f[0] / 2f));
+                ObjectAnimator alpha = ObjectAnimator.ofFloat(v, "alpha", 1f, Math.max(0f, Math.min(1f, f[2])));
+                ObjectAnimator sx = ObjectAnimator.ofFloat(v, "scaleX", 1f, 0.82f);
+                ObjectAnimator sy = ObjectAnimator.ofFloat(v, "scaleY", 1f, 0.82f);
+                Animator[] set = {alpha, sx, sy};
+                for (Animator a : set) {
+                    ObjectAnimator o = (ObjectAnimator) a;
+                    o.setDuration(half);
+                    o.setStartDelay((long) f[1]);
+                    o.setRepeatCount(ValueAnimator.INFINITE);
+                    o.setRepeatMode(ValueAnimator.REVERSE);
+                    o.start();
+                }
+                pulses.put(id, set);
+                break;
+            }
+            case 5: { // stop pulse
+                stopPulse(id);
+                v.setAlpha(1f);
+                v.setScaleX(1f);
+                v.setScaleY(1f);
+                break;
+            }
+            case 6: { // animate transform
+                v.animate().cancel();
+                v.animate().translationX(f[0] * density).translationY(f[1] * density)
+                        .scaleX(f[2]).scaleY(f[2]).rotation((float) Math.toDegrees(f[3]))
+                        .alpha(Math.max(0f, Math.min(1f, f[4])))
+                        .setDuration((long) (Math.max(0.05f, f[5]) * 1000f))
+                        .setInterpolator(springInterpolator(f[6])).start();
+                break;
+            }
+            case 7: { // entrance
+                final float target = v.getAlpha() > 0f ? v.getAlpha() : 1f;
+                v.setAlpha(0f);
+                v.setTranslationY(f[1] * density);
+                v.setScaleX(f[2]);
+                v.setScaleY(f[2]);
+                v.animate().alpha(target).translationY(0f).scaleX(1f).scaleY(1f)
+                        .setStartDelay((long) f[0])
+                        .setDuration((long) (Math.max(0.05f, f[3]) * 1000f))
+                        .setInterpolator(springInterpolator(f[4])).start();
+                break;
+            }
+            case 8: { // attach swipe row
+                View content = views.get(aux);
+                if (v instanceof ScionFrameLayout && content != null) {
+                    ((ScionFrameLayout) v).swipe = new SwipeTracker(content, f[0] * density);
+                }
+                break;
+            }
+            case 9: { // attach parallax (scroll offset driven; Android has no pull-down overscroll)
+                final View header = views.get(aux);
+                final View title = f[1] > 0.5f ? views.get(aux2) : null;
+                final float hPx = Math.max(1f, f[0] * density);
+                if (v instanceof ScrollView && header != null && Build.VERSION.SDK_INT >= 23) {
+                    v.setOnScrollChangeListener((sv, x, y, ox, oy) -> {
+                        header.setTranslationY(y * 0.45f);
+                        if (title != null) {
+                            float a = (y - hPx * 0.55f) / (hPx * 0.3f);
+                            title.setAlpha(Math.max(0f, Math.min(1f, a)));
+                        }
+                    });
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    private void stopPulse(long id) {
+        Animator[] running = pulses.remove(id);
+        if (running != null) {
+            for (Animator a : running) {
+                a.cancel();
+            }
+        }
+    }
+
+    /** Native swipe-to-reveal tracking with rubber-band resistance and a haptic detent. */
+    private final class SwipeTracker {
+        final View content;
+        final float reveal;
+        final int slop;
+        float downX;
+        float downY;
+        float startTranslation;
+        boolean dragging;
+        boolean pastDetent;
+
+        SwipeTracker(View content, float reveal) {
+            this.content = content;
+            this.reveal = Math.max(1f, reveal);
+            this.slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        }
+
+        boolean intercept(ViewGroup row, MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    startTranslation = content.getTranslationX();
+                    pastDetent = startTranslation <= -reveal;
+                    dragging = false;
+                    return false;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = e.getX() - downX;
+                    float dy = e.getY() - downY;
+                    if (!dragging && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
+                        dragging = true;
+                        row.getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    return dragging;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        private float rubber(float over) {
+            return over * 0.55f / (1f + over / (180f * density));
+        }
+
+        boolean touch(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE: {
+                    float raw = startTranslation + (e.getX() - downX);
+                    float x = raw > 0f ? rubber(raw) : raw < -reveal ? -reveal - rubber(-reveal - raw) : raw;
+                    content.setTranslationX(x);
+                    boolean past = x <= -reveal;
+                    if (past != pastDetent) {
+                        pastDetent = past;
+                        if (past) {
+                            content.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        }
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    boolean open = content.getTranslationX() < -reveal * 0.5f;
+                    content.animate().translationX(open ? -reveal : 0f).setDuration(280)
+                            .setInterpolator(new OvershootInterpolator(0.8f)).start();
+                    dragging = false;
+                    return true;
+                }
+                default:
+                    return dragging;
+            }
+        }
+    }
+
+    /** Container that can host a native swipe-row gesture. */
+    private final class ScionFrameLayout extends FrameLayout {
+        SwipeTracker swipe;
+
+        ScionFrameLayout(android.content.Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            return (swipe != null && swipe.intercept(this, e)) || super.onInterceptTouchEvent(e);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (swipe != null && swipe.dragging) {
+                return swipe.touch(e);
+            }
+            return super.onTouchEvent(e);
+        }
+    }
+
     private void destroyView(long id) {
+        stopPulse(id);
         View view = views.remove(id);
         childHosts.remove(id);
         textWatchers.remove(id);

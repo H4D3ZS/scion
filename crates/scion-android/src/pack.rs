@@ -12,6 +12,7 @@ use scion_core::{
     SwipeDirection, TransitionSpec, Viewport, WidgetKind, node_id_from_i32_pair,
     node_id_to_i32_pair,
 };
+use scion_layout::motion::{MotionCommand, MotionKind, Spring};
 use scion_layout::{LayoutEngine, TextMeasurer};
 
 /// Opcode tag for [`MutationOp::CreateView`].
@@ -72,6 +73,14 @@ pub const OP_SET_TRANSFORM: i32 = 27;
 pub const OP_SET_PROGRESS: i32 = 28;
 /// Opcode tag for [`MutationOp::PerformHaptic`].
 pub const OP_PERFORM_HAPTIC: i32 = 29;
+/// Opcode tag for a `scion_layout::motion::MotionCommand` (kinetic motion, not a `MutationOp`).
+///
+/// Layout: `[OP_MOTION, hi, lo, kind, haptic_or_-1, aux_hi, aux_lo, aux2_hi, aux2_lo]` +
+/// [`MOTION_FLOATS`] floats. Kinds: 1 pop, 2 roll-text, 3 shake, 4 pulse, 5 stop-pulse,
+/// 6 animate, 7 entrance, 8 attach-swipe-row, 9 attach-parallax.
+pub const OP_MOTION: i32 = 30;
+/// Fixed float payload width of an [`OP_MOTION`] record.
+pub const MOTION_FLOATS: usize = 7;
 
 /// Three flat primitive buffers representing an entire frame's [`MutationOp`] delta,
 /// flushed across the Android JNI boundary in a single `applyBatch(int[], float[], String[])` call.
@@ -1170,6 +1179,15 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                 let style = code_to_haptic_style(next_i32(&mut oi)?)?;
                 ops.push(MutationOp::PerformHaptic { style });
             }
+            OP_MOTION => {
+                // Motion records ride the same batch but are not mutation ops: skip them.
+                for _ in 0..8 {
+                    next_i32(&mut oi)?;
+                }
+                for _ in 0..MOTION_FLOATS {
+                    next_f32(&mut fi)?;
+                }
+            }
             other => return Err(PackError::UnknownOpcode(other)),
         }
     }
@@ -1318,6 +1336,8 @@ impl FrameResolver {
 #[derive(Clone, Debug, Default)]
 pub struct AndroidFramePacker {
     resolver: FrameResolver,
+    /// Nodes whose staggered entrance already played (replayed when re-shown).
+    entered: std::collections::HashSet<NodeId>,
 }
 
 impl AndroidFramePacker {
@@ -1492,6 +1512,107 @@ impl EventQueue {
     }
 }
 
+/// Appends one [`OP_MOTION`] record per command to `batch`.
+pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
+    for cmd in commands {
+        let (hi, lo) = node_id_to_i32_pair(cmd.node);
+        let haptic = cmd.haptic.map_or(-1, haptic_style_to_code);
+        let mut aux = (0, 0);
+        let mut aux2 = (0, 0);
+        let mut f = [0.0f32; MOTION_FLOATS];
+        let kind = match &cmd.kind {
+            MotionKind::Pop { peak } => {
+                f[0] = *peak;
+                1
+            }
+            MotionKind::RollText { up } => {
+                f[0] = if *up { 1.0 } else { 0.0 };
+                2
+            }
+            MotionKind::Shake => 3,
+            MotionKind::Pulse { period_ms, delay_ms, min_opacity } => {
+                f[0] = *period_ms as f32;
+                f[1] = *delay_ms as f32;
+                f[2] = *min_opacity;
+                4
+            }
+            MotionKind::StopPulse => 5,
+            MotionKind::Animate { to, spring } => {
+                f = [
+                    to.translate_x,
+                    to.translate_y,
+                    to.scale,
+                    to.rotation_rad,
+                    to.opacity,
+                    spring.response,
+                    spring.damping_ratio,
+                ];
+                6
+            }
+            MotionKind::Entrance { delay_ms, offset_y, from_scale, spring } => {
+                f[0] = *delay_ms as f32;
+                f[1] = *offset_y;
+                f[2] = *from_scale;
+                f[3] = spring.response;
+                f[4] = spring.damping_ratio;
+                7
+            }
+            MotionKind::AttachSwipeRow { content, actions_width } => {
+                aux = node_id_to_i32_pair(*content);
+                f[0] = *actions_width;
+                8
+            }
+            MotionKind::AttachParallax { header, title, header_height } => {
+                aux = node_id_to_i32_pair(*header);
+                if let Some(t) = title {
+                    aux2 = node_id_to_i32_pair(*t);
+                    f[1] = 1.0;
+                }
+                f[0] = *header_height;
+                9
+            }
+        };
+        batch
+            .opcodes
+            .extend_from_slice(&[OP_MOTION, hi, lo, kind, haptic, aux.0, aux.1, aux2.0, aux2.1]);
+        batch.floats.extend_from_slice(&f);
+    }
+}
+
+impl AndroidFramePacker {
+    /// Entrance commands for nodes that opted into `entrance_stagger` and were just framed for
+    /// the first time or re-shown in `ops` (fade + 12pt rise + `0.97 -> 1.0`, gentle spring).
+    pub fn entrance_motions(&mut self, ops: &[MutationOp], runtime: &Runtime) -> Vec<MotionCommand> {
+        let mut out = Vec::new();
+        for op in ops {
+            let id = match op {
+                MutationOp::SetVisibility { id, hidden: false, .. } => {
+                    self.entered.remove(id);
+                    *id
+                }
+                MutationOp::SetFrame { id, .. } => *id,
+                _ => continue,
+            };
+            let Some((index, delay)) = runtime.get_node(id).and_then(|n| n.entrance_stagger) else {
+                continue;
+            };
+            if self.entered.insert(id) {
+                out.push(MotionCommand {
+                    node: id,
+                    kind: MotionKind::Entrance {
+                        delay_ms: (index as u32).min(24) * delay,
+                        offset_y: 12.0,
+                        from_scale: 0.97,
+                        spring: Spring::gentle(),
+                    },
+                    haptic: None,
+                });
+            }
+        }
+        out
+    }
+}
+
 /// Runs one complete deterministic Android frame pass (drain events -> flush core ops ->
 /// recompute `taffy` geometry -> pack into 3 primitive arrays).
 pub fn flush_frame_batch(
@@ -1507,7 +1628,12 @@ pub fn flush_frame_batch(
         let layout_ops = layout.compute(runtime, measurer);
         ops.extend(layout_ops);
     }
-    packer.pack_frame(&ops)
+    let mut batch = packer.pack_frame(&ops);
+    // Kinetic motion rides the same single JNI crossing, after the frame's ops.
+    let mut motions = packer.entrance_motions(&ops, runtime);
+    motions.extend(scion_layout::motion::drain());
+    pack_motions(&mut batch, &motions);
+    batch
 }
 
 /// Monotonic, persistent string-interning table for the Android JNI flusher (zero-GC string path).
@@ -1698,5 +1824,37 @@ mod adversarial_tests {
     #[test]
     fn empty_batch_decodes_to_no_ops() {
         assert_eq!(unpack_batch(&batch(vec![], vec![], vec![])), Ok(Vec::new()));
+    }
+}
+
+#[cfg(test)]
+mod motion_wire_tests {
+    use super::*;
+    use scion_layout::motion::MotionTransform;
+
+    #[test]
+    fn motion_records_have_fixed_width_and_are_skipped_by_unpack() {
+        let id = node_id_from_i32_pair(1, 7);
+        let mut batch = pack_raw(&[MutationOp::PerformHaptic { style: HapticStyle::Light }]);
+        pack_motions(
+            &mut batch,
+            &[
+                MotionCommand { node: id, kind: MotionKind::Pop { peak: 1.32 }, haptic: Some(HapticStyle::Medium) },
+                MotionCommand {
+                    node: id,
+                    kind: MotionKind::Animate { to: MotionTransform::IDENTITY, spring: Spring::bouncy() },
+                    haptic: None,
+                },
+                MotionCommand {
+                    node: id,
+                    kind: MotionKind::AttachParallax { header: id, title: Some(id), header_height: 220.0 },
+                    haptic: None,
+                },
+            ],
+        );
+        assert_eq!(batch.opcodes.iter().filter(|o| **o == OP_MOTION).count(), 3);
+        assert_eq!(batch.floats.len(), 3 * MOTION_FLOATS);
+        let decoded = unpack_batch(&batch).expect("decodes");
+        assert_eq!(decoded, vec![MutationOp::PerformHaptic { style: HapticStyle::Light }]);
     }
 }

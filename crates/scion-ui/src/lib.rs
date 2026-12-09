@@ -26,6 +26,7 @@ pub mod presets;
 pub mod adaptive;
 pub mod controls;
 pub mod blocks;
+pub mod motion;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
@@ -65,6 +66,11 @@ pub mod prelude {
         media_collage, post_card, profile_header, reaction_pill_bar, story_rail,
     };
     pub use crate::blocks::{Tone, icon_button, ink_on, status_pill};
+    pub use crate::motion::{
+        DEFAULT_STAGGER_MS, Kinetic, MotionKind, MotionTransform, Spring, SwipeAction,
+        animated_counter, like_burst, parallax_scroll_header, pull_to_refresh, staggered_entrance,
+        swipe_action_row,
+    };
     pub use crate::presets::Preset;
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,

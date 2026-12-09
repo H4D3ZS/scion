@@ -12,6 +12,7 @@
 mod engine;
 mod hit;
 mod measure;
+pub mod motion;
 mod snap;
 mod style;
 mod traits;

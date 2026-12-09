@@ -100,6 +100,9 @@ impl IosAppState {
         if !ops.is_empty() {
             self.mounter.apply_ops(&ops, &self.runtime);
         }
+        // Kinetic motion (pops, rolls, entrances, swipe / parallax attachments) plays after the
+        // frame's ops, outside the animation-disabled mount transaction.
+        self.mounter.apply_motions(&self.runtime);
 
         #[cfg(debug_assertions)]
         if log_tap_timing {
