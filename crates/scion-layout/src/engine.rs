@@ -15,6 +15,11 @@ use crate::style::to_taffy_style;
 /// and applied as padding on Android.
 const TEXT_AREA_INSET: f32 = 8.0;
 
+/// Engine-internal maps keyed by arena / taffy ids, hashed with [`KeyHasher`]: the keys are
+/// generational indices, so SipHash buys nothing, and it is a large share of an OTA guest's
+/// first-frame fuel.
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
+
 /// Single geometry authority wrapping `taffy 0.16.1` synchronized 1:1 with `scion-core`'s
 /// flat `SlotMap<NodeId, UiNode>` arena.
 ///
@@ -22,17 +27,14 @@ const TEXT_AREA_INSET: f32 = 8.0;
 /// content sizes, and deterministic hit-testing results.
 pub struct LayoutEngine {
     taffy: TaffyTree<NodeId>,
-    scion_to_taffy: HashMap<NodeId, taffy::NodeId>,
-    taffy_to_scion: HashMap<taffy::NodeId, NodeId>,
-    last_frames: HashMap<NodeId, Frame>,
-    last_relative_frames: HashMap<NodeId, Frame>,
-    last_content_sizes: HashMap<NodeId, Size>,
-    /// Style last given to taffy per node: unchanged styles are not re-set, so taffy's caches
-    /// keep every untouched subtree (a theme switch or one changed label lays out only what moved).
-    last_styles: HashMap<NodeId, taffy::Style>,
+    scion_to_taffy: FastMap<NodeId, taffy::NodeId>,
+    taffy_to_scion: FastMap<taffy::NodeId, NodeId>,
+    last_frames: FastMap<NodeId, Frame>,
+    last_relative_frames: FastMap<NodeId, Frame>,
+    last_content_sizes: FastMap<NodeId, Size>,
     /// Hash of each text leaf's measurement inputs (text, size, weight, family, font scale; never
     /// color): a leaf is re-measured only when one of them changes.
-    last_measure_keys: HashMap<NodeId, u64>,
+    last_measure_keys: FastMap<NodeId, u64>,
 }
 
 impl Default for LayoutEngine {
@@ -49,13 +51,12 @@ impl LayoutEngine {
         taffy.disable_rounding();
         Self {
             taffy,
-            scion_to_taffy: HashMap::new(),
-            taffy_to_scion: HashMap::new(),
-            last_frames: HashMap::new(),
-            last_relative_frames: HashMap::new(),
-            last_content_sizes: HashMap::new(),
-            last_styles: HashMap::new(),
-            last_measure_keys: HashMap::new(),
+            scion_to_taffy: FastMap::default(),
+            taffy_to_scion: FastMap::default(),
+            last_frames: FastMap::default(),
+            last_relative_frames: FastMap::default(),
+            last_content_sizes: FastMap::default(),
+            last_measure_keys: FastMap::default(),
         }
     }
 
@@ -116,7 +117,6 @@ impl LayoutEngine {
             self.last_frames.remove(&scion_id);
             self.last_relative_frames.remove(&scion_id);
             self.last_content_sizes.remove(&scion_id);
-            self.last_styles.remove(&scion_id);
             self.last_measure_keys.remove(&scion_id);
         }
 
@@ -144,17 +144,17 @@ impl LayoutEngine {
 
             let measure_key = measure_key(node, viewport.font_scale);
             if let Some(&taffy_id) = self.scion_to_taffy.get(&scion_id) {
-                if self.last_styles.get(&scion_id) != Some(&style) {
-                    let _ = self.taffy.set_style(taffy_id, style.clone());
-                    self.last_styles.insert(scion_id, style);
+                // An unchanged style is not re-set, so taffy's caches keep every untouched subtree
+                // (a theme switch or one changed label lays out only what moved).
+                if self.taffy.style(taffy_id).ok() != Some(&style) {
+                    let _ = self.taffy.set_style(taffy_id, style);
                 }
                 if self.last_measure_keys.insert(scion_id, measure_key) != Some(measure_key) {
                     let _ = self.taffy.mark_dirty(taffy_id);
                 }
-            } else if let Ok(taffy_id) = self.taffy.new_leaf_with_context(style.clone(), scion_id) {
+            } else if let Ok(taffy_id) = self.taffy.new_leaf_with_context(style, scion_id) {
                 self.scion_to_taffy.insert(scion_id, taffy_id);
                 self.taffy_to_scion.insert(taffy_id, scion_id);
-                self.last_styles.insert(scion_id, style);
                 self.last_measure_keys.insert(scion_id, measure_key);
             }
         }
@@ -563,10 +563,43 @@ fn resolve_max_width(layout_input: LayoutInput) -> Option<f32> {
     }
 }
 
+/// Fx-style multiply-rotate hasher for [`measure_key`] and [`FastMap`]: change-detection keys
+/// and arena ids need no DoS resistance.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u16(&mut self, n: u16) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// Hash of everything a node's intrinsic size depends on besides its taffy style.
 fn measure_key(node: &scion_core::UiNode, font_scale: f32) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = KeyHasher::default();
     node.kind.hash(&mut h);
     node.text.hash(&mut h);
     node.placeholder.hash(&mut h);
