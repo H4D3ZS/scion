@@ -83,7 +83,7 @@ fn run_store_checks(project_root: &Path) -> Vec<DoctorCheck> {
 }
 
 /// The `[package]` name in `project_root`'s `Cargo.toml`. A workspace root has none.
-fn package_name(project_root: &Path) -> Option<String> {
+pub(crate) fn package_name(project_root: &Path) -> Option<String> {
     let manifest = std::fs::read_to_string(project_root.join("Cargo.toml")).ok()?;
     let mut lines = manifest
         .lines()

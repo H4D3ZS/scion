@@ -254,6 +254,7 @@ const OTA_TOPIC: &str = r#"# Project Scion — Topic: ota
 
 ## API
 - `scion ota keygen` (Ed25519 keypair), `scion ota build PACKAGE VERSION DIR` (signs a `.wasm` screen hotfix against `scion-abi.lock`), `scion ota verify DIR`.
+- `scion ota publish --stage post-dev|production --version <v> [--package <name> | --wasm <file>] [--push]` signs a patch onto the stage's channel (`staging` / `production`) without Xcode or Gradle.
 - Runtime: `OtaManager` loads a signed patch into the `wasmi` pure interpreter behind three host imports (`host_measure_text`, `host_emit_effect`, `host_log`).
 
 ## Rules (scion check / ship)
@@ -270,6 +271,7 @@ const OTA_TOPIC: &str = r#"# Project Scion — Topic: ota
 ```sh
 scion ota keygen
 scion ota build my-app 2 ./dist   # version MUST exceed last installed (anti-downgrade)
+scion ota publish --stage post-dev --version 1.0.1 --package my-app-wasm
 ```
 "#;
 
@@ -277,11 +279,18 @@ const SHIPPING_TOPIC: &str = r#"# Project Scion — Topic: shipping
 
 ## API
 - `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud] [--upload]`.
+- `scion ship --stage dev` builds with `[profile.dev]` and installs on a simulator (`--go`: Scion Go preview). `--stage post-dev` makes a TestFlight `.ipa` or Play Internal Testing `.aab`/`.apk` on the `staging` OTA channel. `--stage production` makes the App Store `.ipa` (keeping the `.xcarchive` with its `.dSYM`) or Play `.aab` on the `production` channel.
+- `scion ship --status [--json]` lists the cached native shells; `--force-rebuild` ignores them; `scion cache prune` evicts old ones, keeping the newest per stage and platform.
+- `scion ota publish --stage post-dev|production --version <v>` releases a signed `.wasm` patch without packaging.
+- `scion open ios [--package <name>] [--no-open]` generates `.scion/ios/App.xcodeproj`, a thin host around `libscion_app.a`, and opens it. Edit `scion.toml`, never the project: it is regenerated.
 - Pure-Rust iOS `.ipa` signing via `apple-codesign`; zero-Gradle `.apk`/`.aab` via aapt2 + apksigner.
 - `scion sdk <status|verify|pin>` validates `scion.lock` SHA-256 digests.
 
 ## Rules (scion check / ship)
 - Pre-flight runs `cargo audit` + `scion check`; iOS auto-injects `PrivacyInfo.xcprivacy`.
+- Staged ships cache the signed app in `~/.scion/cache/ship/<stage>/<platform>/<native_fingerprint>/`. The fingerprint covers `scion.toml`, plugins, `Cargo.lock`, the privacy manifest, the signing identity and the app's Rust code. On a hit only `app.wasm` and the version change, and the app is signed again.
+- With `[ship] guest`, app code ships as a signed `app.wasm` and is left out of the fingerprint, so editing it keeps hitting the cache. Raise `--version` with each guest change (anti-downgrade), set `SCION_SIGNING_KEY_FILE`, and call `configure_patch` in the app, or the device runs the old native code.
+- A miss builds with Xcode if `[ios] team_id` is set, or Gradle if it is installed, inside the cache; otherwise with Scion's own packager.
 - Android verifies 16 KB ELF `PT_LOAD` page alignment.
 - `[links]` in `scion.toml` auto-emit `CFBundleURLTypes` (Info.plist) + `<intent-filter>` (AndroidManifest.xml).
 - Supply chain: artifact URLs must be https with a lowercase SHA-256; archive extraction rejects Zip-Slip.
@@ -296,6 +305,23 @@ const SHIPPING_TOPIC: &str = r#"# Project Scion — Topic: shipping
 [links]
 scheme = "lippie"
 hosts = ["app.lippie.com"]   # -> CFBundleURLTypes + <intent-filter> on ship
+
+[app]
+bundle_id = "com.example.lippie"
+icon = "icon.png"            # 1024x1024
+
+[ios]
+team_id = "ABCDE12345"
+signing_identity = "Apple Distribution: Example (ABCDE12345)"
+frameworks = ["StoreKit"]    # beyond the ones Scion links
+xcframeworks = ["vendor/Scan.xcframework"]
+
+[ship]
+guest = "lippie-wasm"        # optional
+
+[ota.channels]               # a directory, or the https:// location `--push` uploads to
+staging = "dist/ota/staging"
+production = "https://cdn.example.com/lippie"
 ```
 "#;
 
@@ -641,6 +667,9 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion dev --platform <ios|android> [--once]` — shared-cache incremental build, package & hot-reload
 - `scion verify [path]` — Universal Device Matrix audit (`320×568` Mini/Split View, `360×800`, `375×667`, `393×852` + IME `336pt`, `430×932`, `852×393` landscape with `59pt` side cutouts, `673×841` foldable, `834×1194`, `1024×1366` tablets; light/dark; `1.0x`/`1.5x`/`2.0x` font scale; overflow, `44×44pt` touch targets, truncation, sibling overlap) + 42 parity conformance cases
 - `scion ship --platform <ios|android> [--format apk|aab] [--ad-hoc] [--dry-run] [--cloud]` — pre-flight release gate, pure-Rust `apple-codesign` `.ipa` (auto-injecting `PrivacyInfo.xcprivacy`), zero-Gradle `.apk` & `.aab` with Android 16 KB ELF `PT_LOAD` page-alignment verification
+- `scion ship --stage <dev|post-dev|production> --platform <ios|android> [--guest <pkg> | --wasm <file>] [--force-rebuild]` — staged release that reuses the signed native shell cached under `~/.scion/cache/ship` while nothing native changed, re-signing it around a new `app.wasm` and version; `scion ship --status [--json]` lists the cached shells
+- `scion ota publish --stage <post-dev|production> --version <v> [--package <name> | --wasm <file>] [--push]` — sign a `.wasm` patch onto the stage's OTA channel without Xcode or Gradle
+- `scion open ios [--package <name>] [--no-open]` — generate `.scion/ios/App.xcodeproj` from `scion.toml` and open it in Xcode
 - `scion sdk <status|verify|pin>` — inspect, pin, and validate `scion.lock` SHA-256 digests for `ios-shell.app` and `ScionActivity.aar`
 - `scion plugin <search|info|add>` — search and install the 150-plugin catalog (see `scion docs --llms --topic plugins`)
 - `scion skills install [path] [--target claude|codex|agents|all]` — install the official migration skills (see below) as `SKILL.md` files into `.claude/`, `.codex/`, and/or `.agents/`
