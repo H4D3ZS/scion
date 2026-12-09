@@ -74,9 +74,26 @@ surface that user apps (e.g. `scion-commerce`) build against as path/pinned depe
 - `scion ship` pure-Rust iOS/Android signing, auto `PrivacyInfo.xcprivacy`, 16 KB Android ELF
   alignment, `[links]` → `CFBundleURLTypes` / `<intent-filter>`.
 
-<!-- FREEZE-FILL: preventative-hardening (TextMeasurer+RTL, SemanticsNode, Lifecycle/StateSnapshot,
-     PlatformView/WebView/RichTextInput/ScrollAxisLock, ELF64 doctor preflight, AOT-vs-wasmi
-     dual-target parity, docs --write + SCION013, --strict spanning SCION001-015) -->
+### Preventative hardening (layout/OS parity, native escape hatches, preflight, OTA parity, docs)
+- Injectable `TextMeasurer` with an LRU glyph-run cache and Dynamic Type; `LayoutDirection::{Ltr,Rtl}`
+  auto-resolves start/end margins/padding and horizontal `Row` direction.
+- First-class accessibility: `SemanticsNode` + `SemanticsRole::{Button,TextInput,Heading,Image,List,Alert}`
+  with label/hint/disabled mapped to `UIAccessibilityElement` / `AccessibilityNodeInfo`; `scion verify`
+  flags interactive nodes missing an accessible label.
+- `LifecycleEvent::{Foreground,Inactive,Background,LowMemory}` into `Store<B>` and serializable
+  `StateSnapshot` persistence for clean recovery after OEM background termination.
+- `PlatformView`/`NativeViewSlot` (any native view in taffy bounds with synced visibility/clipping/
+  cleanup), sandboxed `WebView` (HTTPS-only allowlist + navigation events for OAuth/3DS2), multi-line
+  `RichTextInput`, and cooperative nested `ScrollAxisLock`.
+- `scion doctor` store-submission preflight (auto-run in `scion ship`): pure-Rust ELF64 `PT_LOAD`
+  16 KB page-alignment verifier, `android:exported` + SDK-bounds manifest audit, iOS
+  `PrivacyInfo.xcprivacy` / `MinimumOSVersion` / entitlements / Mach-O `LC_BUILD_VERSION` audit.
+- `dual_target_parity` in `scion verify`: identical `ViewTree`/`RenderCommand` output from the native
+  AOT `Store<B>` and the `wasm32` guest under `OtaManager` (`wasmi`), with `OtaLimits` headroom.
+- Self-enforcing docs: `scion docs --write` regenerates `ARCHITECTURE.md` + `llms.txt` from live crate
+  metadata, the `PluginCatalog`, and `SCION*` lint definitions; `SCION013` docs-sync drift guard under
+  `scion check --strict` (cargo-check infra codes moved to `SCION014`/`SCION015`; `--strict` spans
+  `SCION001–SCION015`).
 <!-- FREEZE-FILL: release-pipeline (--stage dev|post-dev|production, content-addressed native shell
      cache, cache-hit .wasm re-sign, scion ota publish, scion open ios, scion ship --status) -->
 ### Security audit — adversarial pentest (failing-then-passing regression per finding)
@@ -95,8 +112,15 @@ Reference app `scion-commerce` (commerce logic, indirect prompt injection, secre
 
 <!-- FREEZE-FILL: framework trust boundaries (FFI bounds/callbacks, archive Zip-Slip, wasmi
      fuel/re-entrancy, [ota.allowed_plugins] enforcement, OtaManager anti-downgrade persistence) -->
-<!-- FREEZE-FILL: ui-beautification (capsules, press states, haptics, SF Symbols, card shadows,
-     responsive ZStack fill, editorial storefront motion) -->
+### Flagship UI polish (M1 beautification branch)
+- iOS capsule controls, press states, synchronized haptics, SF Symbol icons (`scion-ui/icon.rs`),
+  and card shadows (shadow-casting cards are never clipped; embedded `PlatformView`/`WebView`
+  content always is).
+- Responsive `ZStack` fill + editorial storefront motion; hidden nodes become `display:none` so
+  filtered grid tiles / hidden screens leave the layout flow.
+- Scroll fidelity: horizontal scroll tracks hidden; strict 1D scroll-axis lock — a scroller's
+  content never exceeds its bounds on the locked axis (axis-aware clamp) with
+  `directionalLockEnabled`, composed with RTL right-edge content anchoring.
 <!-- FREEZE-FILL: measured benchmarks (scion verify P99, release artifact sizes) -->
 
 ### Verification
