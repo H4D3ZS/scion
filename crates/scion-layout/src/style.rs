@@ -99,6 +99,13 @@ pub(crate) fn to_taffy_style(
         }
     }
 
+    // Hidden nodes leave the flow entirely (`display: none`): a filtered-out grid tile must not
+    // keep its cell, and a hidden screen must not contribute to scroll content size. Visibility
+    // changes are flushed as ops, which already triggers a relayout pass before the next mount.
+    if node.resolved_visibility(viewport).hidden {
+        style.display = Display::None;
+    }
+
     if matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList) {
         style.overflow = match layout.scroll_axis {
             ScrollAxis::Vertical => Point {
