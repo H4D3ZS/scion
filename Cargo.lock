@@ -3001,6 +3001,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-net"
+version = "0.3.0"
+dependencies = [
+ "scion-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-ota"
 version = "0.3.0"
 dependencies = [

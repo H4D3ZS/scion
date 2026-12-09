@@ -1,0 +1,97 @@
+//! Single-threaded `async` executor on the UI thread (`cx.spawn`).
+//!
+//! Tasks run on the UI thread between frames, so they read and write `Signal<T>` directly: no
+//! `Arc<Mutex<..>>`, no thread pool. A task's `Waker` is `Send`: it queues the task and wakes the
+//! platform main loop through the runtime's `MainThreadWaker` (the main dispatch queue on iOS,
+//! the `Looper` on Android), and the next flush polls it. Nothing polls on the display link.
+//! A task spawned through [`crate::UiContext::spawn`] belongs to the container it was spawned in
+//! and is dropped (cancelled) when that container is removed.
+
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Wake, Waker};
+
+use crate::id::NodeId;
+use crate::store::MainThreadWaker;
+
+/// Handle of a spawned task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaskId(pub u64);
+
+type Ready = Arc<Mutex<VecDeque<u64>>>;
+
+struct TaskWaker {
+    id: u64,
+    ready: Ready,
+    main: Option<Arc<dyn MainThreadWaker>>,
+}
+
+impl Wake for TaskWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner).push_back(self.id);
+        if let Some(main) = &self.main {
+            main.wake();
+        }
+    }
+}
+
+struct Task {
+    future: Pin<Box<dyn Future<Output = ()>>>,
+    owner: Option<NodeId>,
+}
+
+/// The executor owned by a `Runtime`.
+#[derive(Default)]
+pub(crate) struct Executor {
+    next: u64,
+    tasks: HashMap<u64, Task>,
+    ready: Ready,
+}
+
+impl Executor {
+    pub(crate) fn spawn(&mut self, owner: Option<NodeId>, future: Pin<Box<dyn Future<Output = ()>>>) -> TaskId {
+        self.next += 1;
+        self.tasks.insert(self.next, Task { future, owner });
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner).push_back(self.next);
+        TaskId(self.next)
+    }
+
+    /// Cancels (drops) a task.
+    pub(crate) fn cancel(&mut self, id: TaskId) -> bool {
+        self.tasks.remove(&id.0).is_some()
+    }
+
+    /// Cancels every task owned by `node`.
+    pub(crate) fn cancel_owned_by(&mut self, node: NodeId) {
+        self.tasks.retain(|_, t| t.owner != Some(node));
+    }
+
+    pub(crate) fn live(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// Polls every task that was woken; returns how many ran.
+    pub(crate) fn poll_ready(&mut self, main: Option<Arc<dyn MainThreadWaker>>) -> usize {
+        let mut ran = 0;
+        loop {
+            let ids: Vec<u64> = self.ready.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect();
+            if ids.is_empty() {
+                return ran;
+            }
+            for id in ids {
+                let Some(mut task) = self.tasks.remove(&id) else { continue };
+                let waker = Waker::from(Arc::new(TaskWaker { id, ready: Arc::clone(&self.ready), main: main.clone() }));
+                ran += 1;
+                if task.future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending() {
+                    self.tasks.insert(id, task);
+                }
+            }
+        }
+    }
+}

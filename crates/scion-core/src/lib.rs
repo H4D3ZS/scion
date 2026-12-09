@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 mod clock;
+mod exec;
 pub mod devtools;
 pub mod display;
 mod embed;
@@ -69,6 +70,7 @@ pub use crate::node::{
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
     TextStyle, Transform, UiNode, VisibilityStyle,
 };
+pub use crate::exec::TaskId;
 pub use crate::runtime::{HOOK_TAG, NodeBuilder, Runtime, UiContext, frame_loop};
 pub use crate::semantics::{SemanticsIssue, SemanticsNode, SemanticsRole};
 pub use crate::signal::Signal;

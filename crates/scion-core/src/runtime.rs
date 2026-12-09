@@ -99,6 +99,8 @@ pub struct Runtime {
     full_diff_pending: bool,
     /// Hidden subtrees whose diff is deferred until they are shown.
     deferred_diff: std::collections::HashSet<NodeId>,
+    /// `async` tasks run on the UI thread (`cx.spawn`).
+    executor: crate::exec::Executor,
     /// Off-screen subtrees restyled a few per frame after an adopted rebuild.
     offscreen_restyle: std::collections::VecDeque<NodeId>,
     pending_structural_ops: Vec<MutationOp>,
@@ -153,6 +155,7 @@ impl Runtime {
             full_diff_pending: false,
             deferred_diff: std::collections::HashSet::new(),
             offscreen_restyle: std::collections::VecDeque::new(),
+            executor: crate::exec::Executor::default(),
             pending_structural_ops: Vec::new(),
             next_handler_id: 0,
             layout_dirty: true,
@@ -735,6 +738,23 @@ impl Runtime {
         id
     }
 
+    /// Spawns `future` on the UI thread, owned by no view (cancel with [`Self::cancel_task`]).
+    /// It first runs on the next flush, then whenever its waker fires.
+    pub fn spawn_local(&mut self, future: impl std::future::Future<Output = ()> + 'static) -> crate::TaskId {
+        self.executor.spawn(None, Box::pin(future))
+    }
+
+    /// Cancels (drops) a spawned task; returns whether it was still running.
+    pub fn cancel_task(&mut self, id: crate::TaskId) -> bool {
+        self.executor.cancel(id)
+    }
+
+    /// Spawned tasks that have not finished.
+    #[must_use]
+    pub fn live_tasks(&self) -> usize {
+        self.executor.live()
+    }
+
     fn install_requested_frame_loops(&mut self) {
         let loops = FRAME_LOOPS.with(|l| std::mem::take(&mut *l.borrow_mut()));
         for callback in loops {
@@ -992,6 +1012,7 @@ impl Runtime {
     }
 
     fn remove_subtree_recursive(&mut self, id: NodeId) {
+        self.executor.cancel_owned_by(id);
         let children = self
             .nodes
             .get(id)
@@ -1078,6 +1099,9 @@ impl Runtime {
         self.install_requested_frame_loops();
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
+        // Woken `async` tasks run first, so what they write lands in this flush.
+        let main = self.stores.borrow().waker();
+        self.executor.poll_ready(main);
         let mut ops = std::mem::take(&mut self.pending_structural_ops);
 
         // 1. Mount any newly created nodes in top-down tree order (parents before children).
@@ -1786,6 +1810,31 @@ impl<'a> UiContext<'a> {
     /// Creates and registers a new BLoC [`Store<B>`] inside the runtime.
     pub fn create_store<B: Bloc>(&self, initial_state: B::State) -> Store<B> {
         self.runtime.create_store::<B>(initial_state)
+    }
+
+    /// Runs `future` on the UI thread, where it can read and write signals directly. It belongs to
+    /// the enclosing container and is cancelled (dropped mid-`await`) when that container is
+    /// removed, so a screen's requests die with the screen.
+    ///
+    /// ```
+    /// use scion_core::Runtime;
+    /// let mut rt = Runtime::new();
+    /// let greeting = rt.build(|cx| {
+    ///     let greeting = cx.use_state(String::from("Loading…"));
+    ///     cx.screen(|cx| {
+    ///         cx.spawn(async move {
+    ///             // e.g. `let user = scion::net::fetch(..).await?;`
+    ///             greeting.set("Hello".into());
+    ///         });
+    ///     });
+    ///     greeting
+    /// });
+    /// rt.flush_mutations();
+    /// assert_eq!(greeting.get_untracked(), "Hello");
+    /// ```
+    pub fn spawn(&mut self, future: impl std::future::Future<Output = ()> + 'static) -> crate::TaskId {
+        let owner = self.current_parent;
+        self.runtime.executor.spawn(owner, Box::pin(future))
     }
 
     /// React's `useState` / Flutter's `setState` field: a `Copy` [`Signal<T>`] owned by the

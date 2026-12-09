@@ -14,6 +14,7 @@ members = [
     "crates/scion-web",
     "crates/scion-ui",
     "crates/scion",
+    "crates/scion-net",
     "crates/scion-cli",
     "examples/hello-lippie",
     "examples/hello-lippie-wasm",
@@ -54,6 +55,7 @@ scion-ota = { path = "crates/scion-ota" }
 scion-web = { path = "crates/scion-web" }
 scion-ui = { path = "crates/scion-ui" }
 scion = { path = "crates/scion" }
+scion-net = { path = "crates/scion-net" }
 
 [profile.dev]
 opt-level = 0
