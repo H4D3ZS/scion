@@ -62,6 +62,9 @@ surface that user apps (e.g. `scion-commerce`) build against as path/pinned depe
   box — the previous crates.io `"0.1"` requirement could never resolve (Scion is not published to
   crates.io). `scion new --scion-path <dir>` emits a local path dependency instead; generated plugin
   crates mirror whichever source the app uses.
+  The repository uses git's SHA-256 object format, which cargo's built-in libgit2 fetch cannot clone
+  (`unknown remote object format 'sha256'`), so the scaffold's `.cargo/config.toml` also sets
+  `[net] git-fetch-with-cli = true`; add the same line when declaring the git dependency by hand.
 - `scion check` guardrails `SCION001–SCION012` incl. anti-slop/DDD lints: `SCION009` no raw hex in
   UI, `SCION010` no float money / domain floats, `SCION011` 4-state `Query<T>` + pooled `LazyList`,
   `SCION012` pure `domain-*` crates.
