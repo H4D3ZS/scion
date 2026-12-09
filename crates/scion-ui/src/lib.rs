@@ -22,6 +22,7 @@ pub mod theme;
 pub mod responsive;
 pub mod components;
 pub mod typography;
+pub mod presets;
 pub mod adaptive;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
@@ -41,6 +42,7 @@ pub mod prelude {
     pub use crate::adaptive::{
         Density, NAV_RAIL_WIDTH, SCROLL_RESET_TAG, adaptive_nav, nav_rail, reset_scroll_on,
     };
+    pub use crate::presets::Preset;
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
     };
