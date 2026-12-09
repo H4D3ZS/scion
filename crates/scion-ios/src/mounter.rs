@@ -13,7 +13,9 @@ use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSData, NSNumber, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSArray, NSData, NSNumber, NSObject, NSObjectNSKeyValueCoding, NSObjectProtocol, NSString,
+};
 use objc2_quartz_core::{
     CABasicAnimation, CAGradientLayer, CALayer, CAMediaTiming, CAMetalLayer, CATransaction,
 };
@@ -28,7 +30,7 @@ use objc2_ui_kit::{
     UISelectionFeedbackGenerator, UISheetPresentationControllerDetent, UITextBorderStyle,
     UITextField, UITextFieldViewMode, UITextInputTraits, UIView, UIViewAnimating,
     UIViewAnimationCurve, UIViewAutoresizing, UIViewContentMode, UIViewController,
-    UIViewPropertyAnimator, UIVisualEffectView,
+    UIViewPropertyAnimator, UIVisualEffectView, UIScrollViewDelegate,
 };
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
@@ -270,6 +272,60 @@ impl ScionActionTarget {
     }
 }
 
+/// Instance variables stored inside [`ScionScrollDelegate`].
+pub struct ScrollDelegateIvars {
+    handler_id: Cell<HandlerId>,
+}
+
+define_class!(
+    /// `UIScrollViewDelegate` forwarding settled scroll offsets (after a drag or deceleration
+    /// ends) into Rust as [`EventPayload::Scroll`], so carousels can track their active page
+    /// without per-frame event traffic.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionScrollDelegate"]
+    #[ivars = ScrollDelegateIvars]
+    pub struct ScionScrollDelegate;
+
+    unsafe impl NSObjectProtocol for ScionScrollDelegate {}
+
+    unsafe impl UIScrollViewDelegate for ScionScrollDelegate {
+        #[unsafe(method(scrollViewDidEndDecelerating:))]
+        fn did_end_decelerating(&self, scroll_view: &UIScrollView) {
+            self.emit(scroll_view);
+        }
+
+        #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
+        fn did_end_dragging(&self, scroll_view: &UIScrollView, decelerate: bool) {
+            if !decelerate {
+                self.emit(scroll_view);
+            }
+        }
+    }
+);
+
+impl ScionScrollDelegate {
+    /// Allocates a scroll delegate bound to `handler_id`.
+    pub fn new(handler_id: HandlerId, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(ScrollDelegateIvars {
+            handler_id: Cell::new(handler_id),
+        });
+        // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn emit(&self, scroll_view: &UIScrollView) {
+        let offset = scroll_view.contentOffset();
+        enqueue_event_and_flush(
+            self.ivars().handler_id.get(),
+            EventPayload::Scroll {
+                x: offset.x as f32,
+                y: offset.y as f32,
+            },
+        );
+    }
+}
+
 /// Direct UIKit view registry and [`MutationOp`] executor running on the iOS main thread.
 ///
 /// Forces `setTranslatesAutoresizingMaskIntoConstraints(true)` on every view so `scion-layout`
@@ -285,6 +341,8 @@ pub struct IosMounter {
     views: HashMap<NodeId, Retained<UIView>>,
     kinds: HashMap<NodeId, WidgetKind>,
     targets: HashMap<HandlerId, Retained<ScionActionTarget>>,
+    /// Retained scroll delegates (UIScrollView's `delegate` is weak).
+    scroll_delegates: HashMap<HandlerId, Retained<ScionScrollDelegate>>,
     template_pools: HashMap<u32, Vec<Retained<UIView>>>,
     list_slots: HashMap<NodeId, HashMap<usize, Retained<UIView>>>,
     /// Frosted-glass dock nodes (tagged [`TAG_GLASS`]): maps the node to the `contentView`
@@ -295,6 +353,9 @@ pub struct IosMounter {
     /// Last-applied `hidden` state per node, used to fire a one-shot scroll-offset reset
     /// when a route/tab subtree transitions from hidden to visible.
     last_hidden: HashMap<NodeId, bool>,
+    /// Last-applied `secureTextEntry` state per `TextInput` node (tracks changes in Rust because
+    /// `UITextField` forwards `isSecureTextEntry` dynamically, which fails `objc2`'s debug check).
+    last_secure: HashMap<NodeId, bool>,
     /// Active native sheet host: the content node reparented into the presented sheet, plus
     /// the original superview and child index to restore on dismissal.
     sheet_host: Option<SheetHost>,
@@ -309,6 +370,10 @@ pub const TAG_GLASS: &str = "scion:glass";
 /// Semantic `tag` convention marking the subtree hosted inside a native detented sheet
 /// when [`MutationOp::PresentSheet`] fires (drag-to-dismiss product detail).
 pub const TAG_SHEET: &str = "scion:sheet";
+
+/// Semantic `tag` convention marking a horizontally paged scroll container (hero carousels):
+/// mounts with `pagingEnabled` so each swipe settles exactly on one page.
+pub const TAG_PAGED: &str = "scion:paged";
 
 /// Semantic `tag` convention marking a scroll container whose offset resets to `(0, 0)` every
 /// time it receives a visible `SetVisibility` (emitted by `scion_ui::PageScaffold` when its
@@ -348,6 +413,7 @@ impl IosMounter {
             views: HashMap::new(),
             kinds: HashMap::new(),
             targets: HashMap::new(),
+            scroll_delegates: HashMap::new(),
             template_pools: HashMap::new(),
             list_slots: HashMap::new(),
             corner_radii: HashMap::new(),
@@ -355,6 +421,7 @@ impl IosMounter {
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
             last_hidden: HashMap::new(),
+            last_secure: HashMap::new(),
             sheet_host: None,
             frames: FrameResolver::new(),
             fonts: FontRegistry::new(),
@@ -692,6 +759,14 @@ impl IosMounter {
                 scroll.setScrollEnabled(true);
                 scroll.setAlwaysBounceVertical(true);
                 scroll.setDelaysContentTouches(false);
+                // Paged carousels snap one page per swipe (`scion:paged` tag convention).
+                if runtime
+                    .get_node(id)
+                    .and_then(|n| n.tag.as_deref())
+                    .is_some_and(|t| t == TAG_PAGED)
+                {
+                    scroll.setPagingEnabled(true);
+                }
                 scroll.into_super()
             }
             WidgetKind::MetalSurface => ScionMetalView::new(self.mtm).into_super(),
@@ -781,6 +856,7 @@ impl IosMounter {
         self.glass_content.remove(&id);
         self.glass_hairlines.remove(&id);
         self.last_hidden.remove(&id);
+        self.last_secure.remove(&id);
         self.frames.remove(id);
     }
 
@@ -1145,7 +1221,7 @@ impl IosMounter {
     }
 
     fn set_text_style(
-        &self,
+        &mut self,
         id: NodeId,
         font_size: f32,
         weight: u16,
@@ -1211,9 +1287,19 @@ impl IosMounter {
                     field.setFont(Some(&font));
                     field.setTextColor(Some(&color));
                     // Password masking rides the reactive traits channel, so a "show password"
-                    // toggle flips it live without any new mutation op.
-                    if field.isSecureTextEntry() != traits.secure {
-                        field.setSecureTextEntry(traits.secure);
+                    // toggle flips it live without any new mutation op. Track state in Rust
+                    // because `UITextField` forwards `isSecureTextEntry` dynamically.
+                    let prev = self.last_secure.get(&id).copied().unwrap_or(false);
+                    if prev != traits.secure {
+                        self.last_secure.insert(id, traits.secure);
+                        // The setter is forwarded too, so set it through key-value coding (which
+                        // dispatches dynamically) rather than a verified direct message send.
+                        let flag = NSNumber::numberWithBool(traits.secure);
+                        // SAFETY: `secureTextEntry` is a KVC-compliant BOOL property of
+                        // UITextField; `flag` is a valid NSNumber; main thread.
+                        unsafe {
+                            field.setValue_forKey(Some(&flag), &NSString::from_str("secureTextEntry"));
+                        }
                     }
                 }
             }
@@ -1305,6 +1391,19 @@ impl IosMounter {
         let Some(view) = self.views.get(&id) else {
             return;
         };
+        if event == EventKind::Scroll {
+            if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+                let delegate = ScionScrollDelegate::new(handler_id, self.mtm);
+                // UIScrollView holds its delegate weakly: keep it alive in the registry.
+                // SAFETY: `delegate` is retained in `self.scroll_delegates` for the view's
+                // lifetime and implements only optional `UIScrollViewDelegate` methods.
+                unsafe {
+                    scroll.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate)));
+                }
+                self.scroll_delegates.insert(handler_id, delegate);
+            }
+            return;
+        }
         let Some(control) = view.downcast_ref::<UIControl>() else {
             // Plain views (cards, chips built from stacks, icon hit areas) get a tap gesture so
             // `.on_tap` works on any node — parity with RN `Touchable*` / Flutter
