@@ -57,6 +57,11 @@ surface that user apps (e.g. `scion-commerce`) build against as path/pinned depe
 ### Tooling (`scion-cli`)
 - `scion new | doctor | check | docs | device | dev | mcp | verify | identity | ship | sdk | skills |
   plugin | cache | clean | go | gc`.
+- **Fixed:** `scion new` now pins `scion-ui` to the public repository at this CLI's release tag
+  (`git = "https://github.com/H4D3ZS/scion", tag = "v0.3.0"`), so a fresh app compiles out of the
+  box — the previous crates.io `"0.1"` requirement could never resolve (Scion is not published to
+  crates.io). `scion new --scion-path <dir>` emits a local path dependency instead; generated plugin
+  crates mirror whichever source the app uses.
 - `scion check` guardrails `SCION001–SCION012` incl. anti-slop/DDD lints: `SCION009` no raw hex in
   UI, `SCION010` no float money / domain floats, `SCION011` 4-state `Query<T>` + pooled `LazyList`,
   `SCION012` pure `domain-*` crates.

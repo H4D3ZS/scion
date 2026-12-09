@@ -65,7 +65,7 @@ The API digest changes with any public declaration.
 | `hello-lippie-wasm` | Real `wasm32-unknown-unknown` guest module packaging `hello-lippie` for `scion-ota` (interpreted via `wasmi`) and `scion web` (mounted in the browser Website View). | 1 | `7a58fb664bb1` |
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 28 | `d30835691bdb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 80 | `6d6594cf4244` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 260 | `db1ddef8851d` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 263 | `60bd555c5d61` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 123 | `4bf541c82525` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 18 | `c40779d68afb` |
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 15 | `def3479c7a83` |

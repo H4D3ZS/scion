@@ -12,12 +12,71 @@ pub struct ScaffoldResult {
     pub files: Vec<String>,
 }
 
+/// The canonical public repository for Project Scion.
+pub const SCION_REPO_URL: &str = "https://github.com/H4D3ZS/scion";
+
+/// Where a scaffolded app gets the Project Scion crates from.
+///
+/// Scion is not published to crates.io, so a bare version requirement can never resolve. The
+/// default pins the public repository to the release tag matching this CLI's own version, which
+/// compiles anywhere with network access and stays version-coherent with the toolchain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScionSource {
+    /// A git repository pinned to a tag (e.g. `v0.3.0`).
+    GitTag {
+        /// Repository URL.
+        repo: String,
+        /// Tag name.
+        tag: String,
+    },
+    /// A local framework checkout (framework developers / offline work): the absolute path of its
+    /// root directory, under which `crates/scion-ui` is resolved.
+    LocalPath(PathBuf),
+}
+
+impl Default for ScionSource {
+    /// The public repository at `v<CARGO_PKG_VERSION>`.
+    fn default() -> Self {
+        Self::GitTag {
+            repo: SCION_REPO_URL.to_string(),
+            tag: format!("v{}", env!("CARGO_PKG_VERSION")),
+        }
+    }
+}
+
+impl ScionSource {
+    /// The `[dependencies]` line declaring `scion-ui` from this source.
+    pub fn scion_ui_dependency(&self) -> String {
+        match self {
+            Self::GitTag { repo, tag } => {
+                format!(r#"scion-ui = {{ git = "{repo}", tag = "{tag}" }}"#)
+            }
+            Self::LocalPath(root) => format!(
+                r#"scion-ui = {{ path = "{}" }}"#,
+                root.join("crates").join("scion-ui").display()
+            ),
+        }
+    }
+}
+
 /// Scaffolds a minimal 3-file Safe Rust Project Scion application (`Cargo.toml`,
-/// `src/lib.rs`, `src/main.rs`) plus `.cargo/config.toml` and `.mcp.json` pre-wired to `scion mcp`.
+/// `src/lib.rs`, `src/main.rs`) plus `.cargo/config.toml` and `.mcp.json` pre-wired to `scion mcp`,
+/// taking the framework from [`ScionSource::default`] (the public repo at this CLI's release tag).
 ///
 /// Generates zero Xcode, Gradle, Swift, or Kotlin files.
 pub fn scaffold_project(parent_dir: &Path, name: &str) -> Result<ScaffoldResult, String> {
+    scaffold_project_with(parent_dir, name, &ScionSource::default())
+}
+
+/// Like [`scaffold_project`], taking the framework from an explicit [`ScionSource`]
+/// (`scion new --scion-path <dir>` uses [`ScionSource::LocalPath`]).
+pub fn scaffold_project_with(
+    parent_dir: &Path,
+    name: &str,
+    source: &ScionSource,
+) -> Result<ScaffoldResult, String> {
     validate_package_name(name)?;
+    let scion_ui_dep = source.scion_ui_dependency();
 
     let root = parent_dir.join(name);
     if root.exists() {
@@ -40,7 +99,7 @@ name = "{lib_ident}"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-scion-ui = "0.1"
+{scion_ui_dep}
 
 [profile.dev]
 debug = "line-tables-only"

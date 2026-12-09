@@ -15,7 +15,7 @@ use scion_cli::doctor::run_doctor_in;
 use scion_cli::mcp::McpServer;
 use scion_cli::project_docs::write_project_docs;
 use scion_cli::paths::shared_target_dir;
-use scion_cli::scaffold::scaffold_project;
+use scion_cli::scaffold::{ScionSource, scaffold_project_with};
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::skills::{
     BUNDLED_SKILLS, SkillTarget, find_skill, install_selected, install_skills, write_agents_md,
@@ -98,7 +98,7 @@ COMMANDS:
                                         Sign a .wasm patch onto the stage's OTA channel, without
                                         Xcode or Gradle
     ai init|test                        Set up native AI, or run AI tests (--with-local-ai adds GGUF)
-    new <name> [--dir <path>] [--with-skills]
+    new <name> [--dir <path>] [--scion-path <framework-dir>] [--with-skills]
                                         Scaffold a minimal Safe Rust app + .mcp.json
     doctor [--dir <path>] [--json]      Verify toolchains, and audit the app against store rules
                                         (16 KB pages, manifests, privacy; also gates `ship`)
@@ -160,14 +160,35 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn cmd_new(args: &[String]) -> ExitCode {
     let Some(name) = args.first().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: scion new <name> [--dir <parent>]");
+        eprintln!("usage: scion new <name> [--dir <parent>] [--scion-path <framework-dir>] [--with-skills]");
         return ExitCode::FAILURE;
     };
     let parent = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    // Default: the public repo pinned to this CLI's release tag. `--scion-path` points a local
+    // framework checkout instead (framework developers / offline).
+    let source = match flag_value(args, "--scion-path") {
+        None => ScionSource::default(),
+        Some(raw) => match std::fs::canonicalize(&raw) {
+            Ok(abs) if abs.join("crates").join("scion-ui").join("Cargo.toml").is_file() => {
+                ScionSource::LocalPath(abs)
+            }
+            Ok(abs) => {
+                eprintln!(
+                    "error: --scion-path {} is not a Project Scion checkout (no crates/scion-ui/Cargo.toml)",
+                    abs.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            Err(err) => {
+                eprintln!("error: --scion-path {raw}: {err}");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
 
-    match scaffold_project(&parent, name) {
+    match scaffold_project_with(&parent, name, &source) {
         Ok(res) => {
             println!("Created Scion project at {}", res.root.display());
             for f in &res.files {
