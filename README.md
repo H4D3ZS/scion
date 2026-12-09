@@ -2,7 +2,83 @@
 
 **Direct-runtime native mobile UI framework in 100% standard Rust.**
 
-Project Scion drives authentic OS views directly at runtime—`UIView`, `UILabel`, `UIButton`, `UITextField`, and `UIScrollView` on iOS via `objc2-ui-kit`, and `FrameLayout`, `TextView`, `Button`, `EditText`, and `ScrollView` on Android via a single-call 3-buffer packed-array JNI bridge—with zero Swift/Kotlin transpilation, zero Xcode/Gradle user projects, zero proc-macros in user code, and `taffy 0.16.1` as the single geometry authority.
+Project Scion drives authentic OS views directly at runtime—`UIView`, `UILabel`, `UIButton`, `UITextField`, and `UIScrollView` on iOS via `objc2-ui-kit`, and `FrameLayout`, `TextView`, `Button`, `EditText`, and `ScrollView` on Android via a single-call 3-buffer packed-array JNI bridge—with zero Swift/Kotlin transpilation, zero Xcode/Gradle files in your repo, zero proc-macros in user code, and `taffy 0.16.1` as the single geometry authority.
+
+Dual-licensed **MIT OR Apache-2.0**. Current release: **v0.3.0** (open-core framework freeze) — see [CHANGELOG.md](CHANGELOG.md).
+
+## Quickstart
+
+```bash
+cargo install --path crates/scion-cli          # the `scion` toolchain
+scion doctor                                   # verify Xcode CLI tools / Android SDK+NDK, print exact fixes
+scion new my-shop --with-skills                # Safe-Rust app + .mcp.json + 6 agent skills + AGENTS.md
+cd my-shop
+scion plugin add revenuecat paymongo posthog   # from the 150-plugin catalog; wires Cargo.toml + scion.toml
+scion dev --platform ios                       # shared-cache incremental build → simulator, no DerivedData
+scion go                                       # live preview on a real phone: scan the QR or `iproxy`, no .ipa
+scion check && scion verify && scion identity  # static guardrails · device-matrix audit · layout parity
+```
+
+Write screens in plain Rust:
+
+```rust
+use scion_ui::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    let count = rt.create_signal(0i32);
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.reactive_text(move || format!("Count: {}", count.get()));
+            cx.button("Increment").on_tap(move || count.update(|n| *n += 1));
+        });
+    });
+}
+```
+
+## Measured performance
+
+Numbers below are **measured by `scion verify`** on the reference app, not estimated.
+
+| Metric | Measured | Budget |
+| --- | --- | --- |
+| P99 frame compute (layout + diff, 100 frames) | **0.262 ms** | 2.0 ms |
+| Device-matrix scenarios passing | **21 / 21** (320×568 → 1024×1366, light/dark, 1.0–2.0× font scale) | 0 violations |
+| Parity conformance cases | **42 / 42** | — |
+
+<!-- FREEZE-FILL: release artifact sizes (hello-lippie .ipa / .apk / .wasm, measured from `scion ship` release builds) -->
+
+The Rust side stays this cheap because standard widgets are real OS views composited by the platform render server; Scion only computes frames and emits a minimal `MutationOp` delta. GPU-only transforms (`DirtyKind::PaintOnly`) skip the layout pass entirely for drags, springs, and hero transitions.
+
+## How it compares
+
+| | **Project Scion** | React Native | Flutter | RealNative-style |
+| --- | --- | --- | --- | --- |
+| Language | 100% Safe Rust | JS/TS + native modules | Dart | Swift / Kotlin per platform |
+| Widgets | Authentic OS views, mounted at runtime | OS views via JS bridge / JSI | Custom Skia/Impeller canvas | Authentic OS views |
+| Repo contains Xcode/Gradle projects | **No** (ephemeral, cache-only) | Yes | Yes (`ios/`, `android/`) | Yes |
+| Layout authority | `taffy` in Rust, pixel-snapped | Yoga | Flutter engine | Auto Layout / Compose |
+| Hot UI updates | Signed `.wasm` OTA in a `wasmi` sandbox + anti-downgrade | CodePush / EAS Update (JS) | Shorebird (native patch) | Store release |
+| On-device AI | Zero-bridge `LlmEngine` (Apple FM / llama.cpp / remote) | Native module bridge | Platform channel | Native |
+| Agent-driven QA | `scion mcp` + `scion verify` deterministic `VirtualClock` | Manual / Detox | Manual / integration_test | Manual / XCTest |
+| Plugins | 150-entry catalog, Tier A/B/C generator, `MockPlugin` doubles | npm ecosystem | pub.dev | Hand-written |
+
+## 150-plugin catalog
+
+`scion plugin search | info | add` draws from a curated, typed registry (`plugins/catalog.toml`) across 12 categories: payments, auth, backend/sync, push & messaging, analytics & flags, maps, camera/media/AR, on-device AI, realtime voice/video, deep linking & growth, device hardware, and ads/consent/attestation.
+
+| Tier | What it is | Binary overhead |
+| --- | --- | --- |
+| **A** | Pure-Rust client over OS-native `http::Api` / WebSocket | **0 KB** |
+| **B** | Built-in iOS/Android OS framework bridge (StoreKit, PassKit, CoreLocation, BiometricPrompt, …) | **~0 KB** |
+| **C** | External `.xcframework` / Maven `.aar` vendor SDK, pinned by SHA-256 | Native artifact |
+
+Every entry carries the exact `Info.plist` usage descriptions, entitlements, Android permissions, Maven deps, and `SecureStorage` env keys it needs, and generates a deterministic `MockPlugin` so the whole app runs under `scion verify` with zero vendor keys.
+
+```bash
+scion plugin search payments --tier a --json
+scion plugin info biometrics
+scion plugin add stripe supabase-auth sentry
+```
 
 ## Architecture
 
@@ -17,61 +93,67 @@ scion-core & scion-layout
     ──▶ Flat Vec<MutationOp> Frame Diff Queue
         │
         ├──▶ scion-ios      (objc2 / objc2-ui-kit, UIScene lifecycle, CAMetalLayer)
-        └──▶ scion-android  (Single-call 3-buffer packed-array JNI + precompiled ScionActivity.aar)
+        ├──▶ scion-android  (Single-call 3-buffer packed-array JNI + precompiled ScionActivity.aar)
+        └──▶ scion-web      (wasm32 guest + browser loader; also the `scion go` live-preview target)
 ```
 
-## Workspace Crates
+Apps built on Scion follow an inward-only Clean Architecture (`domain-*` → `app-*` → `infra-*` → `ui-*`), enforced by `scion check` (`SCION012`). See [`scion-rust-ddd`](skills/scion-rust-ddd/SKILL.md).
+
+## Workspace crates
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. |
-| `crates/scion-layout` | 1:1 `TaffyTree<NodeId>` synchronization (`taffy 0.16.1`), safe-area & IME keyboard padding, `AutoGrid` responsive reflow, `TextMeasurer`, physical DPI pixel snapping, and deterministic hit-testing. |
-| `crates/scion-ios` | Pure-Rust UIKit runtime (`UIApplication::main`, `ScionSceneDelegate`, `IosMounter`, `UILabel::sizeThatFits` text measurement, live safe-area/dark-mode/Dynamic Type/keyboard observers). |
-| `crates/scion-android` | Packed-array JNI wire protocol (`int[]`, `float[]`, `String[]`), `jni 0.22.4` bridge, `StaticLayout` text measurement, and precompiled zero-Gradle runner (`templates/android-runner/`). |
-| `crates/scion-platform` | Cross-platform secure storage, clipboard, haptics, and lifecycle traits. |
-| `crates/scion-plugin` | 150-plugin catalog (`plugins/catalog.toml`), plugin crate generator, and the `PluginClient` / REST runtime generated plugins use. |
-| `crates/scion-ui` | Public user-facing facade (`use scion_ui::prelude::*;`). |
-| `crates/scion-cli` | Toolchain (`scion new`, `scion check`, `scion docs --llms`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion plugin`, `scion gc`). |
-| `examples/hello-lippie` | Reference counter, two-way `TextInput`, and responsive `AutoGrid` app (100% Safe Rust). |
+| `crates/scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>`, BLoC `Store<B>`/`Selector<T>`/`Effect`, `Query<T>`, `VirtualClock`, `MutationOp`, `Redacted<T>`, layout-identity audit engine. |
+| `crates/scion-layout` | 1:1 `TaffyTree<NodeId>` sync (`taffy 0.16.1`), safe-area & IME padding, `AutoGrid` reflow, `TextMeasurer`, DPI pixel snapping, hit-testing. |
+| `crates/scion-router` | `Router<R>` native stack/tabs/sheets, `.gate()` auth gate, typed `DeepLinkTable`. |
+| `crates/scion-platform` | OS-native `http::Api`, `SecureStorage`, biometrics, location, camera, QR, photo picker, share sheet, `storage::kv()`/`open_db`. |
+| `crates/scion-ai` | Zero-bridge `LlmEngine`, `AiEffect::stream_chat`, `HybridRouterEngine`, `ModelManager`, `DeviceMemoryGuard`. |
+| `crates/scion-plugin` | 150-plugin catalog, Tier A/B/C crate generator, `PluginClient`/REST runtime. |
+| `crates/scion-ota` / `scion-wasm-abi` / `scion-web` | Signed `wasmi` hotfixes with `OtaLimits`, binary ABI codec, browser preview. |
+| `crates/scion-ios` / `scion-android` | Quarantined FFI mounters (`objc2-ui-kit`; packed-array JNI + zero-Gradle runner). |
+| `crates/scion-ui` | Public facade: `use scion_ui::prelude::*;`. |
+| `crates/scion-cli` | `scion new · doctor · check · docs · device · dev · mcp · verify · identity · ship · sdk · skills · plugin · cache · clean · go · gc`. |
+| `examples/hello-lippie` | Reference counter + two-way `TextInput` + responsive `AutoGrid` app. |
 
-## Quick Verification
+## Verification gate
+
+Every change must pass the same gate CI runs (no `RUSTFLAGS` toggling — it invalidates Cargo fingerprints):
 
 ```bash
-# Run core, layout, iOS helper, Android wire-protocol, and reference app tests
-RUSTFLAGS="-D warnings" cargo test -p scion-core -p scion-layout -p scion-ios -p scion-android -p hello-lippie
-
-# Cross-compile hello-lippie for iOS Simulator (macOS + Xcode CLI tools)
-RUSTFLAGS="-D warnings" cargo build --target aarch64-apple-ios-sim -p hello-lippie
-
-# Cross-compile and assemble a signed Android APK without Gradle
-RUSTFLAGS="-D warnings" bash scripts/package-android-apk.sh hello-lippie hello_lippie target/android/hello-lippie.apk
+cargo clippy --workspace --all-targets --no-deps -- -D warnings   # 0 warnings
+cargo nextest run --workspace                                     # all green
+scion check                                                       # SCION001–012 guardrails, 0 diagnostics
+scion verify                                                      # "passed": true, P99 < 2.0 ms
+scion identity --tolerance 0.5                                    # cross-platform layout parity + 44×44 targets
 ```
 
-## Migration Skills
+<!-- FREEZE-FILL: `scion check --strict` (SCION013 docs-sync, SCION001–015), `scion doctor` ELF64 16 KB + privacy-manifest preflight, AOT-vs-wasmi dual-target parity — land with preventative-hardening -->
+<!-- FREEZE-FILL: 3-stage release pipeline `scion ship --stage dev|post-dev|production`, content-addressed native shell cache, `scion ota publish`, `scion open ios` — land with release-pipeline -->
 
-Project Scion ships two official AI-agent migration skills (the open `SKILL.md`
-standard) inside the `scion` binary, with full inventory → mapping-table →
-phased-porting workflows gated on `scion verify` + `scion mcp` parity:
+`scion check` guardrails include anti-slop and DDD lints: `SCION009` no raw hex colors in UI (use `ThemeStyle` tokens), `SCION010` no floating-point money (use `i64` minor units), `SCION011` every `Query<T>` screen handles all four states with a pooled `LazyList`, `SCION012` pure `domain-*` crates.
 
-| Skill | Migrates |
+## Agent skills (progressive disclosure)
+
+Six `SKILL.md` skills ship in the binary and install into `.claude/`, `.codex/`, and `.agents/`, plus a lean `<100`-line `AGENTS.md` that tells an agent *when* to read each:
+
+| Skill | Read before… |
 | --- | --- |
-| `migrate-from-react-native` | React Native / Expo apps (`View`/`Text`/`FlatList` → Scion nodes, `useState` → `Signal<T>`, Zustand/Redux → `Store<B>`, Expo Router → `Router<R>`, Expo modules → `scion-platform`, EAS Update → `scion-ota`). |
-| `migrate-from-flutter` | Flutter apps (`Column`/`Row`/`Stack` → `VStack`/`HStack`/`ZStack`, Bloc/Cubit → `Store<B>`, `ThemeData` → `ThemeStyle::Unified`, GoRouter → `Router<R>`, Shorebird → `scion-ota`). |
+| `scion-ui-craft` | writing any screen/component (tokens, 4/8pt spacing, 4-state screens, 120–200 FPS motion) |
+| `scion-rust-ddd` | designing crates, domain types, or a `Store<B>` (pure domain, `i64` money, newtypes) |
+| `scion-ai-patterns` | wiring any LLM feature (streaming, `thinking_budget`, confirmation-gated tool calls) |
+| `scion-ship-audit` | cutting a release (check/verify/identity, secret hygiene, OTA, privacy, alignment) |
+| `migrate-from-react-native` / `migrate-from-flutter` | porting an existing app route-by-route behind parity gates |
 
 ```bash
-# Install both skills into the current project (.claude/, .codex/, .agents/)
-scion skills install
-
-# Or target one toolchain, or a specific project directory
-scion skills install ./my-app --target claude
-
-# Scaffold a new app with the skills pre-installed under .claude/skills/
-scion new my-app --with-skills
+scion skills list
+scion skills install                       # all six + references + AGENTS.md
+scion skills install --skill scion-ui-craft --target claude
+scion docs --llms --topic navigation       # machine-readable API/Rules/Parity/Migration reference
 ```
 
-## Development & AI-Assisted Workflow
+## Development & AI-assisted workflow
 
-This project is built using an **AI-assisted development workflow**. We leverage AI tooling to accelerate implementation speed, boilerplate reduction, and test coverage, while **every architectural decision, code change, runtime verification, and commit undergoes manual human review before it is approved**.
+This project is built with an **AI-assisted development workflow**: AI tooling accelerates implementation, boilerplate, and test coverage, while **every architectural decision, code change, runtime verification, and commit undergoes human review before approval**. The framework's own `scion verify`, `scion identity`, and `scion check` gates are what make that review deterministic.
 
 ## License
 
