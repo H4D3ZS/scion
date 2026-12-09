@@ -35,6 +35,24 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
     assert_eq!(mcp_json["mcpServers"]["scion"]["command"], "scion");
     assert_eq!(mcp_json["mcpServers"]["scion"]["args"][0], "mcp");
 
+    // Starter template uses Theme, PageScaffold, TabDock, and responsive premade components.
+    let lib_src = fs::read_to_string(res.root.join("src/lib.rs")).unwrap();
+    for expected in [
+        "Theme::for_mode",
+        "PageScaffold::new",
+        "TabDock::new",
+        "ResponsiveGrid",
+        "StatusBanner",
+        "StatTile",
+        "ProductCard",
+        "cx.responsive",
+    ] {
+        assert!(
+            lib_src.contains(expected),
+            "expected starter template to include `{expected}`"
+        );
+    }
+
     // Static check passes cleanly on freshly scaffolded repo.
     let clean = run_check(&res.root, false);
     assert!(clean.passed, "expected clean check: {:?}", clean.diagnostics);
