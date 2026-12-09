@@ -374,6 +374,11 @@ public class ScionActivity extends Activity {
         nativeDispatchText(handlerId, text);
     }
 
+    /** Called by {@link ScionViewMounter} on every scroll change (offsets in dp). */
+    void dispatchScroll(long handlerId, float x, float y) {
+        nativeDispatchScroll(handlerId, x, y);
+    }
+
     /** Called by {@link ScionViewMounter} for events that carry no data. */
     void dispatchSimple(long handlerId) {
         nativeDispatchSimple(handlerId);
@@ -436,6 +441,8 @@ public class ScionActivity extends Activity {
     public native void nativeDispatchText(long handlerId, String text);
 
     public native void nativeDispatchSimple(long handlerId);
+
+    public native void nativeDispatchScroll(long handlerId, float x, float y);
 
     public native void nativeDispatchNavigation(long handlerId, int phase, String url);
 

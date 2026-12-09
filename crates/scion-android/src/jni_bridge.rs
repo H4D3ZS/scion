@@ -474,6 +474,27 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchText<'c
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
+/// Dispatches a scroll offset (logical points) from a `ScrollView` / `HorizontalScrollView`
+/// scroll-change listener into Rust and flushes the resulting diff (recyclers rebind here).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchScroll<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    handler_id: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        APP_STATE.with(|cell| {
+            if let Some(state) = cell.borrow_mut().as_mut() {
+                state.events.push(handler_id as u64, EventPayload::Scroll { x, y });
+            }
+        });
+        flush_active_state(env)
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
 /// Dispatches a payload-less native gesture (`LongPress`, pull-to-`Refresh`, keyboard `Submit`)
 /// into Rust's reactive signal graph and flushes the resulting diff. All three bind handlers whose
 /// callbacks ignore the payload, so [`EventPayload::Empty`] carries them uniformly.

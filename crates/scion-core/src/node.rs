@@ -966,6 +966,16 @@ impl<'a> NodePatch<'a> {
         }
     }
 
+    /// Replaces an `Image` node's source and content mode (recycled list cells swap photos in
+    /// place). Emits `SetImage` on the next flush; layout is unaffected because image frames come
+    /// from their own constraints, not the source.
+    pub fn set_image(&mut self, source: ImageSource, mode: ContentMode) {
+        let next = Some((source, mode));
+        if self.node.image != next {
+            self.node.image = next;
+        }
+    }
+
     /// Sets typography style.
     pub fn set_text_style(&mut self, style: TextStyle) {
         if self.node.text_style != style {

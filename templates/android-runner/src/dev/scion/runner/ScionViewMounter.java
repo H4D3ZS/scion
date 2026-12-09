@@ -156,6 +156,7 @@ public final class ScionViewMounter {
 
     private static final int EVENT_TAP = 0;
     private static final int EVENT_TEXT_CHANGED = 1;
+    private static final int EVENT_SCROLL = 3;
     private static final int EVENT_SUBMIT = 4;
     private static final int EVENT_LONG_PRESS = 5;
     private static final int EVENT_NAVIGATION = 9;
@@ -863,7 +864,9 @@ public final class ScionViewMounter {
                 final View title = f[1] > 0.5f ? views.get(aux2) : null;
                 final float hPx = Math.max(1f, f[0] * density);
                 if (v instanceof ScrollView && header != null && Build.VERSION.SDK_INT >= 23) {
+                    final long scrollId = id;
                     v.setOnScrollChangeListener((sv, x, y, ox, oy) -> {
+                        dispatchScroll(scrollId, x, y);
                         header.setTranslationY(y * 0.45f);
                         if (title != null) {
                             float a = (y - hPx * 0.55f) / (hPx * 0.3f);
@@ -1499,6 +1502,9 @@ public final class ScionViewMounter {
         stopPulse(id);
         View view = views.remove(id);
         richTexts.remove(id);
+        wantedImages.remove(id);
+        imageTokens.remove(id);
+        scrollHandlers.remove(id);
         HeroFlight flight = heroFlights.remove(id);
         if (flight != null && flight.animator != null) {
             flight.animator.cancel();
@@ -1564,6 +1570,9 @@ public final class ScionViewMounter {
         int hPx = Math.max(0, dpToPx(hDp));
         int xPx = dpToPx(xDp);
         int yPx = dpToPx(yDp);
+        if (view instanceof ImageView) {
+            imageFrameChanged(id, (ImageView) view, wPx, hPx);
+        }
 
         int prevX = 0;
         int prevY = 0;
@@ -1620,6 +1629,16 @@ public final class ScionViewMounter {
 
     /** Encoded rich text last applied per node (scion_layout::rich wire form). */
     private final HashMap<Long, String> richTexts = new HashMap<>();
+
+    /** Scroll event handler per scroll view (dispatched from whichever listener owns the view). */
+    private final HashMap<Long, Long> scrollHandlers = new HashMap<>();
+
+    private void dispatchScroll(long id, int xPx, int yPx) {
+        Long handler = scrollHandlers.get(id);
+        if (handler != null) {
+            activity.dispatchScroll(handler, xPx / density, yPx / density);
+        }
+    }
 
     /**
      * Decodes scion_layout::rich spans ("\u0001attrs\u0002text" per span) into a Spannable over
@@ -2108,17 +2127,18 @@ public final class ScionViewMounter {
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
         }
 
-        if (srcKind == 0 && !payload.isEmpty()) {
-            try {
-                byte[] decoded = Base64.decode(payload, Base64.DEFAULT);
-                Bitmap bmp = BitmapFactory.decodeByteArray(decoded, 0, decoded.length);
-                if (bmp != null) {
-                    img.setImageBitmap(bmp);
-                }
-            } catch (IllegalArgumentException ignored) {
-                // Ignore invalid base64 payloads.
+        if ((srcKind == 0 || srcKind == 2) && !payload.isEmpty()) {
+            // Encoded bytes and URLs: off-main decode, downsampled to this node's frame.
+            WantedImage prev = wantedImages.get(id);
+            if (prev == null || prev.kind != srcKind || prev.mode != contentMode
+                    || !prev.payload.equals(payload)) {
+                wantedImages.put(id, new WantedImage(srcKind, payload, contentMode));
+                imageFrameChanged(id, img, img.getWidth(), img.getHeight());
             }
-        } else if (srcKind == 1 && !payload.isEmpty()) {
+            return;
+        }
+        wantedImages.remove(id);
+        if (srcKind == 1 && !payload.isEmpty()) {
             try (InputStream is = activity.getAssets().open(payload)) {
                 Bitmap bmp = BitmapFactory.decodeStream(is);
                 if (bmp != null) {
@@ -2126,6 +2146,227 @@ public final class ScionViewMounter {
                 }
             } catch (Exception ignored) {
                 // Asset may not exist in minimal runner bundle.
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Image pipeline: off-main decode + downsample to the exact frame, memory LRU + disk cache,
+    // per-view tokens (recycled cells never show a stale image), and a fade-in for loads that
+    // were not already in memory. Mirrors scion-ios/src/images.rs.
+    // ---------------------------------------------------------------------------------------
+
+    private static final java.util.concurrent.ExecutorService IMAGE_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(3);
+    private static final long DISK_BUDGET_BYTES = 128L * 1024 * 1024;
+
+    private static final class WantedImage {
+        final int kind;
+        final String payload;
+        final int mode;
+        int reqW;
+        int reqH;
+
+        WantedImage(int kind, String payload, int mode) {
+            this.kind = kind;
+            this.payload = payload;
+            this.mode = mode;
+        }
+    }
+
+    private final HashMap<Long, WantedImage> wantedImages = new HashMap<>();
+    private final HashMap<Long, Long> imageTokens = new HashMap<>();
+    private long nextImageToken;
+    private boolean prunedImageDisk;
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final android.util.LruCache<String, Bitmap> imageMemory =
+            new android.util.LruCache<String, Bitmap>(
+                    (int) Math.min(48L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)) {
+                @Override
+                protected int sizeOf(String key, Bitmap value) {
+                    return value.getByteCount();
+                }
+            };
+
+    /** Starts the load once the view has a frame; re-requests if it grew by more than 10%. */
+    private void imageFrameChanged(long id, ImageView view, int wPx, int hPx) {
+        WantedImage wanted = wantedImages.get(id);
+        if (wanted == null || wPx < 1 || hPx < 1) {
+            return;
+        }
+        boolean grew = wanted.reqW == 0 || wPx * 10 > wanted.reqW * 11 || hPx * 10 > wanted.reqH * 11;
+        if (!grew) {
+            return;
+        }
+        wanted.reqW = wPx;
+        wanted.reqH = hPx;
+        final String key = (wanted.kind == 2 ? wanted.payload : "b" + wanted.payload.hashCode())
+                + "|" + wPx + "x" + hPx + "|" + wanted.mode;
+        Bitmap hit = imageMemory.get(key);
+        if (hit != null) {
+            imageTokens.remove(id);
+            view.setImageBitmap(hit);
+            return;
+        }
+        final long token = ++nextImageToken;
+        imageTokens.put(id, token);
+        view.setImageDrawable(null);
+        final int kind = wanted.kind;
+        final String payload = wanted.payload;
+        final int mode = wanted.mode;
+        final int tw = wPx;
+        final int th = hPx;
+        final File cacheDir = new File(activity.getCacheDir(), "scion-images");
+        final boolean prune = !prunedImageDisk;
+        prunedImageDisk = true;
+        final java.lang.ref.WeakReference<ImageView> weakView = new java.lang.ref.WeakReference<>(view);
+        IMAGE_POOL.execute(() -> {
+            if (prune) {
+                pruneImageDisk(cacheDir);
+            }
+            byte[] bytes = kind == 0 ? decodeBase64(payload) : readImageSource(payload, cacheDir);
+            final Bitmap bmp = bytes == null ? null : decodeSampled(bytes, tw, th, mode);
+            mainHandler.post(() -> {
+                Long current = imageTokens.get(id);
+                if (bmp != null) {
+                    imageMemory.put(key, bmp);
+                }
+                if (current == null || current != token) {
+                    return;
+                }
+                imageTokens.remove(id);
+                ImageView target = weakView.get();
+                if (target != null && bmp != null) {
+                    target.setAlpha(0f);
+                    target.setImageBitmap(bmp);
+                    target.animate().alpha(1f).setDuration(220).start();
+                }
+            });
+        });
+    }
+
+    private static byte[] decodeBase64(String payload) {
+        try {
+            return Base64.decode(payload, Base64.DEFAULT);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** Reads `file://` paths directly; fetches http(s) through a size-bounded disk cache. */
+    private static byte[] readImageSource(String url, File cacheDir) {
+        try {
+            if (url.startsWith("file://")) {
+                return readAll(new java.io.FileInputStream(url.substring(7)));
+            }
+            File cached = new File(cacheDir, Long.toHexString(fnv(url)));
+            if (cached.exists()) {
+                cached.setLastModified(System.currentTimeMillis());
+                return readAll(new java.io.FileInputStream(cached));
+            }
+            java.net.HttpURLConnection conn =
+                    (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            try {
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    return null;
+                }
+                byte[] body = readAll(conn.getInputStream());
+                cacheDir.mkdirs();
+                try (FileOutputStream out = new FileOutputStream(cached)) {
+                    out.write(body);
+                }
+                return body;
+            } finally {
+                conn.disconnect();
+            }
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        try (InputStream is = in; java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[16 * 1024];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static long fnv(String s) {
+        long h = 0xcbf29ce484222325L;
+        for (byte b : s.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+            h = (h ^ (b & 0xff)) * 0x100000001b3L;
+        }
+        return h;
+    }
+
+    /** Power-of-two subsample while decoding, then an exact scale to the fitted pixel size. */
+    private static Bitmap decodeSampled(byte[] bytes, int tw, int th, int mode) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        int iw = Math.max(1, bounds.outWidth);
+        int ih = Math.max(1, bounds.outHeight);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return null;
+        }
+        double scale;
+        int ow;
+        int oh;
+        if (mode == 2) { // fill: exact frame, never upscaled
+            ow = Math.min(tw, iw);
+            oh = Math.min(th, ih);
+        } else {
+            scale = mode == 1
+                    ? Math.min((double) tw / iw, (double) th / ih)
+                    : Math.max((double) tw / iw, (double) th / ih);
+            scale = Math.min(1.0, scale);
+            ow = (int) Math.max(1, Math.round(iw * scale));
+            oh = (int) Math.max(1, Math.round(ih * scale));
+        }
+        int sample = 1;
+        while (iw / (sample * 2) >= ow && ih / (sample * 2) >= oh) {
+            sample *= 2;
+        }
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        if (decoded == null) {
+            return null;
+        }
+        if (decoded.getWidth() == ow && decoded.getHeight() == oh) {
+            return decoded;
+        }
+        Bitmap exact = Bitmap.createScaledBitmap(decoded, ow, oh, true);
+        if (exact != decoded) {
+            decoded.recycle();
+        }
+        return exact;
+    }
+
+    private static void pruneImageDisk(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        long total = 0;
+        for (File f : files) {
+            total += f.length();
+        }
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (File f : files) {
+            if (total <= DISK_BUDGET_BYTES) {
+                break;
+            }
+            long len = f.length();
+            if (f.delete()) {
+                total -= len;
             }
         }
     }
@@ -2343,6 +2584,11 @@ public final class ScionViewMounter {
                 }
                 activity.dispatchClick(handlerId);
             });
+        } else if (eventKind == EVENT_SCROLL && Build.VERSION.SDK_INT >= 23) {
+            // Every scroll change (recyclers rebind as rows cross the window), in dp. A parallax
+            // header attached later shares this listener via `scrollHandlers`.
+            scrollHandlers.put(id, handlerId);
+            view.setOnScrollChangeListener((v, x, y, ox, oy) -> dispatchScroll(id, x, y));
         } else if (eventKind == EVENT_LONG_PRESS) {
             view.setOnLongClickListener(
                     v -> {

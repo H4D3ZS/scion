@@ -322,6 +322,8 @@ pub struct ScrollDelegateIvars {
     title: RefCell<Option<Retained<UIView>>>,
     /// Parallax header height in points.
     header_h: Cell<CGFloat>,
+    /// Report every scroll tick, not just settled offsets (`scion:live-scroll` recyclers).
+    live: Cell<bool>,
 }
 
 define_class!(
@@ -341,6 +343,9 @@ define_class!(
         #[unsafe(method(scrollViewDidScroll:))]
         fn did_scroll(&self, scroll_view: &UIScrollView) {
             self.apply_parallax(scroll_view.contentOffset().y);
+            if self.ivars().live.get() {
+                self.emit(scroll_view);
+            }
         }
 
         #[unsafe(method(scrollViewDidEndDecelerating:))]
@@ -365,6 +370,7 @@ impl ScionScrollDelegate {
             header: RefCell::new(None),
             title: RefCell::new(None),
             header_h: Cell::new(0.0),
+            live: Cell::new(false),
         });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         unsafe { msg_send![super(this), init] }
@@ -372,6 +378,10 @@ impl ScionScrollDelegate {
 
     fn set_handler(&self, handler_id: HandlerId) {
         self.ivars().handler_id.set(Some(handler_id));
+    }
+
+    fn set_live(&self, live: bool) {
+        self.ivars().live.set(live);
     }
 
     fn set_parallax(&self, header: Retained<UIView>, title: Option<Retained<UIView>>, height: f32) {
@@ -484,6 +494,8 @@ pub struct IosMounter {
     rich_texts: HashMap<NodeId, String>,
     /// Link-tap targets on rich labels (gesture targets are unretained).
     link_targets: HashMap<NodeId, Retained<crate::rich::ScionLinkTarget>>,
+    /// Scroll views tagged [`TAG_LIVE_SCROLL`] (report every tick to a recycler).
+    live_scrolls: HashSet<NodeId>,
     /// Last-applied `hidden` state per node, used to fire a one-shot scroll-offset reset
     /// when a route/tab subtree transitions from hidden to visible.
     last_hidden: HashMap<NodeId, bool>,
@@ -518,6 +530,10 @@ pub const TAG_PAGED: &str = "scion:paged";
 /// time it receives a visible `SetVisibility` (emitted by `scion_ui::PageScaffold` when its
 /// reset key — root tab or active filter — changes).
 pub const TAG_SCROLL_RESET: &str = "scion:scroll-reset";
+
+/// Semantic `tag` convention marking a scroll view that reports its offset on every scroll tick
+/// (virtual list / grid recyclers), not only when it settles.
+pub const TAG_LIVE_SCROLL: &str = "scion:live-scroll";
 
 /// Records where a sheet-hosted content node came from so it can be reparented back into the
 /// base view tree (and re-hidden) when the native sheet is dismissed.
@@ -585,6 +601,7 @@ impl IosMounter {
             text_styles: HashMap::new(),
             rich_texts: HashMap::new(),
             link_targets: HashMap::new(),
+            live_scrolls: HashSet::new(),
             last_hidden: HashMap::new(),
             last_secure: HashMap::new(),
             sheet_host: None,
@@ -673,6 +690,7 @@ impl IosMounter {
         animated_frames: &mut Vec<(NodeId, Frame, TransitionSpec)>,
         animated_visibility: &mut Vec<(NodeId, bool, f32, TransitionSpec)>,
     ) {
+        crate::images::set_screen_scale(runtime.viewport().scale_factor);
         for op in ops {
             match op {
                 MutationOp::CreateView { id, kind } => {
@@ -988,6 +1006,13 @@ impl IosMounter {
                 }
                 // Commit a drag to one axis, as `scion_core::ScrollAxisLock` does.
                 scroll.setDirectionalLockEnabled(true);
+                if runtime
+                    .get_node(id)
+                    .and_then(|n| n.tag.as_deref())
+                    .is_some_and(|t| t == TAG_LIVE_SCROLL)
+                {
+                    self.live_scrolls.insert(id);
+                }
                 scroll.into_super()
             }
             WidgetKind::MetalSurface => ScionMetalView::new(self.mtm).into_super(),
@@ -1117,6 +1142,8 @@ impl IosMounter {
         self.text_styles.remove(&id);
         self.rich_texts.remove(&id);
         self.link_targets.remove(&id);
+        self.live_scrolls.remove(&id);
+        crate::images::forget(scion_core::node_id_to_u64(id));
         self.last_hidden.remove(&id);
         self.last_secure.remove(&id);
         self.scroll_delegates.remove(&id);
@@ -1182,6 +1209,14 @@ impl IosMounter {
                 CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
             );
             view.setFrame(rect);
+            if let Some(image_view) = view.downcast_ref::<UIImageView>() {
+                crate::images::frame_changed(
+                    image_view,
+                    scion_core::node_id_to_u64(id),
+                    frame.width as CGFloat,
+                    frame.height as CGFloat,
+                );
+            }
             // Keep a frosted dock's 0.5pt top hairline spanning the live width.
             if let Some(hairline) = self.glass_hairlines.get(&id) {
                 hairline.setFrame(CGRect::new(
@@ -1401,6 +1436,12 @@ impl IosMounter {
             ContentMode::Fill => UIViewContentMode::ScaleToFill,
         };
         img_view.setContentMode(ui_mode);
+
+        // Remote and in-memory encoded images go through the off-main decode / downsample /
+        // cache pipeline, sized to this node's frame.
+        if crate::images::want(img_view, scion_core::node_id_to_u64(id), source, content_mode) {
+            return;
+        }
 
         let image = match source {
             ImageSource::Bytes(bytes) => {
@@ -1827,8 +1868,10 @@ impl IosMounter {
             return;
         };
         if event == EventKind::Scroll {
+            let live = self.live_scrolls.contains(&id);
             if let Some(delegate) = self.scroll_delegate(id) {
                 delegate.set_handler(handler_id);
+                delegate.set_live(live);
             }
             return;
         }

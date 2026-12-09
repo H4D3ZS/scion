@@ -28,7 +28,7 @@ pub const TABS: [(&str, &str); 5] = [
 ];
 
 /// Lab sub-pages, in segmented-control order.
-pub const LAB_PAGES: [&str; 4] = ["Themes", "Motion", "Components", "Shaders"];
+pub const LAB_PAGES: [&str; 5] = ["Themes", "Motion", "Components", "Shaders", "Lists"];
 
 /// Live appearance choice in the theme lab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -298,8 +298,13 @@ fn header(cx: &mut UiContext<'_>, eyebrow: &str, title: &str, theme: Theme) {
 
 fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
     segmented_control(cx, &LAB_PAGES, h.catalog, theme);
-    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 4] =
-        [|cx, t, _| themes_page(cx, t), motion_page, components_page, |cx, t, _| shaders_page(cx, t)];
+    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 5] = [
+        |cx, t, _| themes_page(cx, t),
+        motion_page,
+        components_page,
+        |cx, t, _| shaders_page(cx, t),
+        |cx, t, _| lists_page(cx, t),
+    ];
     for (i, build) in pages.into_iter().enumerate() {
         cx.vstack(move |cx| build(cx, theme, h))
             .gap(theme.xl)
@@ -316,6 +321,170 @@ fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
                 }
             });
     }
+}
+
+/// Rows / photos in the Lists stress page.
+pub const STRESS_ITEMS: usize = 1_000;
+/// Distinct generated photos cycled through the stress feed.
+const PHOTOS: usize = 12;
+/// Generated photo edge in pixels (large on purpose: the pipeline downsamples to the frame).
+const PHOTO_PX: usize = 512;
+
+/// `file://` URL of generated photo `i % PHOTOS`, written to the temp directory on first use.
+/// Real apps pass `https://` URLs; local files keep the gallery deterministic and offline while
+/// exercising the same off-main decode / downsample / cache / fade pipeline.
+#[must_use]
+pub fn photo_url(i: usize) -> String {
+    let i = i % PHOTOS;
+    let path = std::env::temp_dir().join(format!("scion-gallery-photo-{i}.png"));
+    if !path.exists() {
+        let _ = std::fs::write(&path, photo_png(i));
+    }
+    format!("file://{}", path.display())
+}
+
+/// A 512x512 RGB gradient "photo" with a soft sun disc, as an uncompressed PNG.
+fn photo_png(seed: usize) -> Vec<u8> {
+    const HUES: [[u8; 3]; PHOTOS] = [
+        [30, 58, 138], [154, 52, 18], [15, 118, 110], [109, 40, 217], [190, 24, 93], [180, 83, 9],
+        [3, 105, 161], [77, 124, 15], [126, 34, 206], [185, 28, 28], [21, 94, 117], [161, 98, 7],
+    ];
+    let (a, b) = (HUES[seed], HUES[(seed + 5) % PHOTOS]);
+    let n = PHOTO_PX;
+    let (cx, cy, r) = (n as f32 * (0.3 + 0.04 * (seed % 5) as f32), n as f32 * 0.35, n as f32 * 0.16);
+    let mut raw = Vec::with_capacity(n * (3 * n + 1));
+    for y in 0..n {
+        raw.push(0); // filter: none
+        for x in 0..n {
+            let t = (x + y) as f32 / (2 * n) as f32;
+            let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+            let sun = (1.0 - ((d - r) / 24.0).clamp(0.0, 1.0)) * 0.85;
+            for c in 0..3 {
+                let base = f32::from(a[c]) * (1.0 - t) + f32::from(b[c]) * t;
+                raw.push((base + (255.0 - base) * sun) as u8);
+            }
+        }
+    }
+    let crc = |chunk: &[u8]| -> u32 {
+        !chunk.iter().fold(!0u32, |mut c, byte| {
+            c ^= u32::from(*byte);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+            c
+        })
+    };
+    let mut zlib = vec![0x78, 0x01];
+    for (i, block) in raw.chunks(65_535).enumerate() {
+        let last = (i + 1) * 65_535 >= raw.len();
+        let len = block.len() as u16;
+        zlib.push(u8::from(last));
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    let (mut s1, mut s2) = (1u32, 0u32);
+    for byte in &raw {
+        s1 = (s1 + u32::from(*byte)) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        png.extend_from_slice(&body);
+        png.extend_from_slice(&crc(&body).to_be_bytes());
+    };
+    let mut ihdr = (n as u32).to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&(n as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &zlib);
+    chunk(b"IEND", &[]);
+    png
+}
+
+fn stress_row(cx: &mut UiContext<'_>, index: Signal<usize>, theme: Theme) {
+    cx.hstack(move |cx| {
+        cx.image(ImageSource::Url(photo_url(0)))
+            .a11y_label("Product photo")
+            .background(theme.stage)
+            .corner_radius(12.0)
+            .width(Dimension::Px(56.0))
+            .height(Dimension::Px(56.0))
+            .flex_shrink(0.0)
+            .reactive(move |patch| patch.set_image(ImageSource::Url(photo_url(index.get())), ContentMode::Cover));
+        cx.vstack(move |cx| {
+            cx.reactive_text(move || format!("Drop #{:04}", index.get() + 1))
+                .text_style(TextStyle::body(theme).weight(700));
+            reactive_rich_text(
+                cx,
+                move || {
+                    let i = index.get();
+                    let price = 49 + (i * 37) % 180;
+                    let mut spans = vec![Span::new(format!("${price}")).bold().tabular()];
+                    // Separators stay unstyled so the strike covers only the old price.
+                    if i.is_multiple_of(3) {
+                        spans.push(Span::new(" "));
+                        spans.push(Span::new(format!("${}", price + 40)).struck().color(theme.ink_muted).tabular());
+                    }
+                    spans.push(Span::new("  "));
+                    spans.push(Span::new(format!("#{}", ["running", "trail", "studio", "travel"][i % 4])).color(theme.info).weight(600));
+                    spans
+                },
+                TextStyle::caption(theme),
+            );
+        })
+        .gap(2.0)
+        .flex_grow(1.0)
+        .min_width(Dimension::Px(0.0));
+    })
+    .align_items(Align::Center)
+    .gap(theme.m)
+    .padding(Insets::symmetric(theme.s, 0.0))
+    .background(theme.surface_elevated)
+    .corner_radius(theme.radius_card)
+    .width(Dimension::Percent(100.0))
+    .height(Dimension::Percent(100.0));
+}
+
+fn lists_page(cx: &mut UiContext<'_>, theme: Theme) {
+    use scion_ui::virtualize::{OVERSCAN_ROWS, pool_size};
+    header(cx, "Performance", "1,000-item recycler", theme);
+    let vp = cx.viewport();
+    let height = (vp.height * 0.6).clamp(360.0, 640.0);
+    let (row, gap) = (76.0, 8.0);
+    let cells = pool_size(height, row + gap, OVERSCAN_ROWS);
+    section(cx, "Virtual list", theme, move |cx| {
+        styled_text(
+            cx,
+            format!("{STRESS_ITEMS} rows on {cells} recycled native cells; photos decode off the main thread at their exact size."),
+            TextStyle::caption(theme),
+        );
+        virtual_list(cx, || STRESS_ITEMS, row, gap, height, move |cx, i| stress_row(cx, i, theme))
+            .tag("stress-list")
+            .width(Dimension::Percent(100.0));
+    });
+    let columns = match vp.size_class() {
+        SizeClass::Compact => 3,
+        SizeClass::Medium => 4,
+        SizeClass::Expanded => 5,
+    };
+    section(cx, "Virtual grid", theme, move |cx| {
+        virtual_grid(cx, || STRESS_ITEMS, columns, 110.0, 4.0, height, move |cx, i| {
+            cx.image(ImageSource::Url(photo_url(0)))
+                .a11y_label("Photo")
+                .background(theme.stage)
+                .corner_radius(8.0)
+                .width(Dimension::Percent(100.0))
+                .height(Dimension::Percent(100.0))
+                .reactive(move |patch| patch.set_image(ImageSource::Url(photo_url(i.get())), ContentMode::Cover));
+        })
+        .tag("stress-grid")
+        .width(Dimension::Percent(100.0));
+    });
 }
 
 /// One captioned shader panel: `height` tall, rounded, painted by `shader`.
