@@ -1,0 +1,21 @@
+name: flutter_bench
+description: "Flutter twin of `scion bench`'s scenarios, for the Scion vs Flutter comparison."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.7
+
+# Only SDK packages, so `flutter pub get --offline` works with nothing downloaded.
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - shaders/aurora.frag

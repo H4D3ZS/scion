@@ -25,3 +25,6 @@ scion-ios.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 scion-android.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -89,6 +89,8 @@ impl Scenario {
     /// scroll scenarios.
     pub fn mount(self, rt: &mut Runtime) -> Option<NodeId> {
         ScionPerfOverlay::set_route(self.name());
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        report::schedule(self);
         match self {
             Self::VirtualList1000 => mount_scroll(rt, 1_000, false),
             Self::GlassShaderScroll => mount_scroll(rt, 400, true),
@@ -224,9 +226,95 @@ fn mount_hero(rt: &mut Runtime) {
     });
 }
 
+/// Self-report for cross-framework comparisons (`benchmarks/compare`): with
+/// `SCION_BENCH_REPORT_SECONDS=<n>`, after a 2s warm-up the app summarizes the next `n` seconds of
+/// its own frame telemetry and prints one `SCION_COMPARE {json}` line to stdout, the same line the
+/// Flutter twin prints, so a device run needs nothing but the app's console.
+#[cfg(any(debug_assertions, feature = "devtools"))]
+mod report {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use scion_core::devtools::{FRAMES, FrameSample, FrameStats, percentile};
+
+    use super::Scenario;
+
+    /// Environment variable with the measured seconds.
+    pub const REPORT_ENV: &str = "SCION_BENCH_REPORT_SECONDS";
+    const WARMUP: Duration = Duration::from_secs(2);
+
+    /// Starts the report once per process (`theme_rebuild` remounts on every rebuild). Runs on its
+    /// own thread on the wall clock: rebuilds replace the runtime and its timers.
+    pub(super) fn schedule(scenario: Scenario) {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        let Some(seconds) = std::env::var(REPORT_ENV).ok().and_then(|s| s.parse::<f64>().ok()).filter(|s| *s > 0.0) else { return };
+        if STARTED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(WARMUP);
+            let first = FRAMES.latest_frame();
+            std::thread::sleep(Duration::from_secs_f64(seconds));
+            println!("SCION_COMPARE {}", json(scenario, &FRAMES.since(first)));
+        });
+    }
+
+    fn percentiles(mut values: Vec<f64>) -> String {
+        values.sort_by(f64::total_cmp);
+        format!(
+            "{{\"p50\":{:.3},\"p95\":{:.3},\"p99\":{:.3},\"p999\":{:.3}}}",
+            percentile(&values, 0.50), percentile(&values, 0.95), percentile(&values, 0.99), percentile(&values, 0.999)
+        )
+    }
+
+    /// The comparison line for `samples`.
+    pub(super) fn json(scenario: Scenario, samples: &[FrameSample]) -> String {
+        let stats = FrameStats::from_samples(samples);
+        let mut hz: Vec<u16> = samples.iter().map(|s| s.active_hz).filter(|h| *h > 0).collect();
+        hz.sort_unstable();
+        let hz = hz.get(hz.len() / 2).copied().unwrap_or(0);
+        let intervals = samples.iter().filter(|s| s.actual_dt_us > 0).map(|s| f64::from(s.actual_dt_us) / 1000.0).collect();
+        let work = samples.iter().map(|s| f64::from(s.work_us()) / 1000.0).collect();
+        let peak_mb = samples.iter().map(|s| s.rss_bytes).max().unwrap_or(0) as f64 / 1_048_576.0;
+        format!(
+            "{{\"framework\":\"scion\",\"scenario\":\"{}\",\"mode\":\"{}\",\"hz\":{hz},\"frames\":{},\"interval_ms\":{},\"work_ms\":{},\"dropped\":{},\"peak_footprint_mb\":{peak_mb:.1}}}",
+            scenario.name(),
+            if cfg!(debug_assertions) { "debug" } else { "release" },
+            samples.len(),
+            percentiles(intervals),
+            percentiles(work),
+            stats.dropped
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_reports_are_json() {
+        let samples: Vec<scion_core::devtools::FrameSample> = (1..=120)
+            .map(|i| scion_core::devtools::FrameSample {
+                frame: i,
+                budget_us: 16_667,
+                actual_dt_us: if i == 60 { 40_000 } else { 16_667 },
+                rust_state_us: 300,
+                native_mount_us: 200,
+                active_hz: 60,
+                rss_bytes: 30 << 20,
+                ..Default::default()
+            })
+            .collect();
+        let line = report::json(Scenario::VirtualList1000, &samples);
+        let v: serde_json::Value = serde_json::from_str(&line).expect(&line);
+        assert_eq!(v["framework"], "scion");
+        assert_eq!(v["frames"], 120);
+        assert_eq!(v["dropped"], 1);
+        assert_eq!(v["hz"], 60);
+        assert!((v["work_ms"]["p50"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+        assert!((v["peak_footprint_mb"].as_f64().unwrap() - 30.0).abs() < 0.05);
+    }
 
     #[test]
     fn names_round_trip() {
