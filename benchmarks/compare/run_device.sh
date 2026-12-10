@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Scion vs Flutter on a physical iPhone: the same four scenarios (scion_ui::bench and its Flutter
-# twin in flutter_bench/), measured by each app from its own frame telemetry after a 2s warm-up,
-# printed as `SCION_COMPARE {json}` and collected from the app console.
+# Scion vs Flutter vs React Native on a physical iPhone: the same four scenarios (scion_ui::bench
+# and its twins in flutter_bench/ and rn_bench/), collected from the app console after a 2s
+# warm-up. Frame statistics come from the same main-run-loop CADisplayLink probe in every app
+# (`SCION_FRAMES`: ios_probe/ScionFrameProbe.swift in Flutter and React Native, its Rust port
+# crates/scion-ios/src/frame_probe.rs in Scion); tools/merge_frames.py merges it with each app's
+# own `SCION_COMPARE` report (work per frame, memory).
 #
 #   SCION_BENCH_PROFILE=path/to/dev.mobileprovision \
 #   SCION_BENCH_IDENTITY="Apple Development: ..."      \
@@ -9,14 +12,18 @@
 #   [SCION_BENCH_PREPARE_ONLY=1  (build and sign only)] \
 #   benchmarks/compare/run_device.sh [seconds]
 #
-# Both apps are installed under the profile's bundle id (one at a time), so an app already
+# All apps are installed under the profile's bundle id (one at a time), so an app already
 # installed with that id on the device is replaced. The device must be unlocked.
-# Release builds of both: Scion with the `devtools` feature (its frame telemetry), Flutter in
-# release mode (its `FrameTiming` callbacks work there). Each pays for its own instrumentation.
+# Release builds of all three: Scion with the `devtools` feature (its frame telemetry), Flutter
+# in release (AOT) mode, React Native in Release (Hermes bytecode bundle). React Native's own
+# report goes to 127.0.0.1, which a phone cannot reach, so on a device it has probe numbers only.
+# FRAMEWORKS="scion flutter react-native" selects which to run.
 set -euo pipefail
 
 SECONDS_MEASURED=${1:-10}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+TOOLS="$ROOT/benchmarks/compare/tools"
+FRAMEWORKS=${FRAMEWORKS:-scion flutter react-native}
 WORK=${TMPDIR:-/tmp}/scion-compare
 PROFILE=${SCION_BENCH_PROFILE:?set SCION_BENCH_PROFILE to an iOS development .mobileprovision that includes the device}
 IDENTITY=${SCION_BENCH_IDENTITY:?set SCION_BENCH_IDENTITY to a codesigning identity (name or SHA-1)}
@@ -25,7 +32,7 @@ KEYCHAIN_ARGS=()
 DEVICE=${SCION_BENCH_DEVICE:-$(xcrun devicectl list devices 2>/dev/null | awk '/available \(paired\)/ {print $3; exit}')}
 [[ -n "$DEVICE" ]] || { echo "no paired, available device (xcrun devicectl list devices)"; exit 1; }
 FLUTTER=${FLUTTER:-flutter}
-SCENARIOS=(virtual_list_1000 theme_rebuild hero_morph glass_shader_scroll)
+read -r -a SCENARIOS <<< "${SCENARIOS:-virtual_list_1000 theme_rebuild hero_morph glass_shader_scroll}"
 
 rm -rf "$WORK" && mkdir -p "$WORK"
 security cms -D -i "$PROFILE" > "$WORK/profile.plist"
@@ -75,9 +82,17 @@ mkdir -p "$WORK/flutter"
 cp -R "$ROOT/benchmarks/compare/flutter_bench/build/ios/iphoneos/Runner.app" "$FLUTTER_APP"
 sign "$FLUTTER_APP"
 
+echo "[*] React Native: Release build of rn_bench (iphoneos)"
+(cd "$ROOT/benchmarks/compare/rn_bench/ios" && xcodebuild -workspace RNBench.xcworkspace -scheme RNBench \
+  -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet)
+RN_APP="$WORK/react-native/RNBench.app"
+mkdir -p "$WORK/react-native"
+cp -R "$ROOT/benchmarks/compare/rn_bench/ios/build/Build/Products/Release-iphoneos/RNBench.app" "$RN_APP"
+sign "$RN_APP"
+
 if [[ -n "${SCION_BENCH_PREPARE_ONLY:-}" ]]; then
-  codesign --verify --deep --strict "$SCION_APP" && codesign --verify --deep --strict "$FLUTTER_APP"
-  echo "[+] prepared and signed: $SCION_APP, $FLUTTER_APP (bundle id $BUNDLE); nothing installed"
+  for app in "$SCION_APP" "$FLUTTER_APP" "$RN_APP"; do codesign --verify --deep --strict "$app"; done
+  echo "[+] prepared and signed: $SCION_APP, $FLUTTER_APP, $RN_APP (bundle id $BUNDLE); nothing installed"
   exit 0
 fi
 
@@ -90,38 +105,31 @@ run() { # framework app
   for scenario in "${SCENARIOS[@]}"; do
     echo "    $framework / $scenario (${SECONDS_MEASURED}s + warm-up)"
     local log="$WORK/$framework-$scenario.log"
+    # The env reaches Scion, Flutter's Dart side and the probe; the launch arguments reach React
+    # Native (`Settings`) and the probe through UserDefaults.
     xcrun devicectl device process launch --device "$DEVICE" --terminate-existing --console \
       --environment-variables "{\"SCION_BENCH\":\"$scenario\",\"SCION_BENCH_REPORT_SECONDS\":\"$SECONDS_MEASURED\",\"SCION_PERF_OVERLAY\":\"0\"}" \
-      "$BUNDLE" > "$log" 2>&1 &
+      "$BUNDLE" -SCION_BENCH "$scenario" -SCION_BENCH_SECONDS "$SECONDS_MEASURED" > "$log" 2>&1 &
     local pid=$!
     for _ in $(seq 1 $((SECONDS_MEASURED + 20))); do
-      grep -q 'SCION_COMPARE' "$log" 2>/dev/null && break
+      case $framework in
+        scion | flutter) grep -q 'SCION_COMPARE' "$log" 2>/dev/null && grep -q 'SCION_FRAMES' "$log" && break ;;
+        *) grep -q 'SCION_FRAMES' "$log" 2>/dev/null && break ;;
+      esac
       sleep 1
     done
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    grep -o 'SCION_COMPARE {.*}' "$log" | head -1 | sed 's/^SCION_COMPARE //' >> "$RESULTS" || echo "      no result (see $log)"
+    python3 -I "$TOOLS/merge_frames.py" "$framework" "$scenario" "$log" >> "$RESULTS" || echo "      no result (see $log)"
   done
 }
-run scion "$SCION_APP"
-run flutter "$FLUTTER_APP"
+for framework in $FRAMEWORKS; do
+  case $framework in
+    scion) run scion "$SCION_APP" ;;
+    flutter) run flutter "$FLUTTER_APP" ;;
+    react-native) run react-native "$RN_APP" ;;
+  esac
+done
 
-python3 -I - "$RESULTS" <<'EOF'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-by = {(r["framework"], r["scenario"]): r for r in rows}
-print()
-print(f'{"scenario":22} {"framework":8} {"hz":>4} {"frames":>6} {"p50":>6} {"p95":>6} {"p99":>6} {"p99.9":>6} {"dropped":>7} {"work p99":>8} {"memory MB":>9}')
-for scenario in ["virtual_list_1000", "theme_rebuild", "hero_morph", "glass_shader_scroll"]:
-    for fw in ["scion", "flutter"]:
-        r = by.get((fw, scenario))
-        if not r:
-            print(f"{scenario:22} {fw:8} (no result)")
-            continue
-        i, w = r["interval_ms"], r["work_ms"]
-        mem = r.get("peak_footprint_mb", r.get("peak_rss_mb", 0))
-        print(f'{scenario:22} {fw:8} {r["hz"]:>4} {r["frames"]:>6} {i["p50"]:>6.2f} {i["p95"]:>6.2f} {i["p99"]:>6.2f} {i["p999"]:>6.2f} {r["dropped"]:>7} {w["p99"]:>8.2f} {mem:>9.1f}')
-print("\nframe intervals in ms; work = Scion Rust state+layout+mount / Flutter build+raster per frame;")
-print("memory = Scion phys_footprint / Flutter RSS (peak).")
-EOF
+python3 -I "$TOOLS/table.py" "$RESULTS"
 echo "raw results: $RESULTS"
