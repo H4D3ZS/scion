@@ -1,0 +1,43 @@
+[package]
+name = "scion-ios-deploy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust, cross-platform iOS developer code signing, device discovery, app installation, launch, and log streaming powered by apple-codesign and idevice."
+
+[dependencies]
+apple-codesign.workspace = true
+cryptographic-message-syntax = "0.27"
+idevice = { version = "=0.1.68", default-features = false, features = [
+    "usbmuxd",
+    "afc",
+    "installation_proxy",
+    "misagent",
+    "core_device",
+    "core_device_proxy",
+    "tunnel_tcp_stack",
+    "xpc",
+    "rsd",
+    "dvt",
+    "syslog_relay",
+    "ring",
+] }
+plist = "1"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = [
+    "fs",
+    "io-util",
+    "macros",
+    "rt",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+uuid = "1"
+x509-certificate = "0.24"
+zip = { version = "2", default-features = false }
+
+[dev-dependencies]
+chrono = "0.4"
+p12 = "0.6"

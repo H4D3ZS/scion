@@ -15,6 +15,7 @@ members = [
     "crates/scion-ui",
     "crates/scion",
     "crates/scion-net",
+    "crates/scion-ios-deploy",
     "crates/scion-cli",
     "examples/hello-lippie",
     "examples/hot-fixture",
@@ -57,6 +58,7 @@ scion-web = { path = "crates/scion-web" }
 scion-ui = { path = "crates/scion-ui" }
 scion = { path = "crates/scion" }
 scion-net = { path = "crates/scion-net", default-features = false }
+scion-ios-deploy = { path = "crates/scion-ios-deploy" }
 
 [profile.dev]
 opt-level = 0
