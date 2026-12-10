@@ -1,0 +1,17 @@
+[package]
+name = "scion_cart"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Cart business logic as a Scion Bloc, for the Scion vs Flutter logic comparison."
+
+[dependencies]
+scion-core = { path = "../../../../crates/scion-core" }
+
+# Standalone: not a member of the Scion workspace.
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

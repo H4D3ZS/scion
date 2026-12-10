@@ -23,6 +23,21 @@ intervals, a frame dropped when its interval exceeds the budget by 15%), printed
 
 Flutter's engine alone (`Flutter.framework`) is 10.0 MB; Scion links only system frameworks.
 
+## Business logic (measured 2026-12-10, M1 MacBook Air)
+
+The same cart logic (add / remove / coupon / clear, totals) written as a Scion `Bloc`
+(`logic/scion_cart`, depends only on `scion-core`) and as a pure-Dart model
+(`flutter_bench/lib/cart.dart`, no Flutter import). Both run the same deterministic session and
+agree on its result (400 units, 318,350 cents after 9,500 events).
+
+| | Scion | Flutter / Dart |
+|---|---|---|
+| 1M events through the state container with a bound listener (best of 5, AOT) | 84.6 ns / event | 163 ns / event |
+| Edit the logic file, rerun its tests (`cargo test` / `flutter test`, warm) | 0.26-0.31 s | 1.31-1.37 s |
+
+Scion's store does more per event (selector and signal-graph updates) and is still 1.9x faster;
+the logic test loop is about 5x shorter because no VM or test harness has to start.
+
 ## Frame times on a device
 
 Flutter only runs in debug (JIT) mode on the iOS Simulator, so frame times are compared on a
