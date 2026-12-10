@@ -32,10 +32,29 @@ pub fn generate_llms_index() -> String {
 Project Scion builds 100% Safe Rust apps that drive authentic native OS views (UIKit / Android
 Views) at runtime through one geometry authority (`scion-layout` / `taffy`). No Swift/Kotlin
 transpilation, no DSL, no proc-macros in user code, no nested generic widget types.
+Agent skill with compiled recipes and an error-to-fix table: `ai/SKILL.md`.
+
+## App code rules
+- Entry: `pub fn build_app(rt: &mut Runtime)` in `src/lib.rs` + `scion::android_entry!(build_app);`; `src/main.rs` calls `run_app(build_app)`.
+- Build in `rt.build(|cx| ..)`; every builder takes and returns a concrete `NodeBuilder<'_>` (flat arena, no generic widget types).
+- Standard widgets are native views (`UILabel`, `UIButton`, Android `TextView`, ...); never draw them on a pixel canvas. GPU only via `.shader(..)` / `cx.metal_surface()`.
+- Layout is `taffy` flexbox/grid on the builder: `.gap`, `.padding`, `.flex_grow`, `.align_items`, `.justify_content`, `.width(Dimension::Percent(100.0))`; no fixed phone widths.
+- State: `cx.use_state(v)` returns a `Copy` `Signal<T>`; `.get()` inside `reactive_text` / `.reactive(|patch| ..)` / `use_derived` / `use_effect` subscribes; `.set` / `.update` re-run only those closures. Business logic: `Bloc` + `cx.create_store`.
+- Async: `cx.spawn(async move { .. })` runs on the UI thread; await `fetch` / `sse` / `ws::connect` and write results into signals; cancelled with its view.
+- Colors, spacing and type from `Theme` tokens (`Preset::X.resolve(cx)`), never hex literals in screens; money as `i64` cents; `unsafe` is forbidden in app code.
+
+## Import map (compiled by `cargo test -p scion --test ai_imports`)
+```rust
+"#,
+    );
+    s.push_str(include_str!("../../../ai/imports.rs"));
+    s.push_str(
+        r#"```
 
 ## Build & Verify (agents run these)
-- `scion check` — static guardrails + `cargo check`; `--strict` (CI) also fails on stale generated docs
-- `scion verify` — multi-viewport + RTL + accessibility + native/OTA parity + <2.0ms P99 frame-budget audit (JSON)
+- `cargo check` — must compile with no warnings
+- `scion check --strict` — static guardrails SCION001-SCION015 + `cargo check`; also fails on stale generated docs
+- `scion verify` — multi-viewport + RTL + accessibility + native/OTA parity + <2.0ms P99 frame-budget audit (JSON) of the reference app; audit your own app with `scion_cli::verify::run_verify_with_builder(name, build_app)`
 - `scion doctor` — toolchains + App Store / Google Play submission audit (also gates `scion ship`)
 - `scion docs --write` — regenerate `ARCHITECTURE.md` and `llms.txt` after changing a public API
 - `scion identity --tolerance 0.5` — cross-platform frame-identity + 44x44 touch-target audit

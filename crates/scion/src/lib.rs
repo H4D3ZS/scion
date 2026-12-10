@@ -152,6 +152,13 @@ pub mod prelude {
     pub use crate::net::{self, Method, NetError, Request, Response, SseEvent, fetch, sse, ws};
 }
 
+/// Compiles and runs every recipe in `ai/SKILL.md`, the coding-agent skill, as a doctest with
+/// warnings denied, so neither the skill nor training data built from it can go stale.
+#[cfg(all(doctest, feature = "full", feature = "net"))]
+#[doc(test(attr(deny(warnings))))]
+#[doc = include_str!("../../../ai/SKILL.md")]
+pub struct AiSkill;
+
 /// Compiles every Rust snippet in `docs/MIGRATION.md` as a doctest.
 #[cfg(all(doctest, feature = "full"))]
 #[doc = include_str!("../../../docs/MIGRATION.md")]

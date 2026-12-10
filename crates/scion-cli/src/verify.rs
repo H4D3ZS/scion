@@ -13,7 +13,7 @@ use scion_core::{
 };
 use scion_layout::{
     AvailableSpace, HitShape, LayoutEngine, MockTextMeasurer, ScrollSnapAlign, ScrollSnapTarget,
-    TaffySize, TextMeasurer, compute_scroll_snap, hit_test_shape,
+    TaffySize, TextMeasurer, TextTraits, compute_scroll_snap, hit_test_shape,
 };
 use scion_ota::{DualTargetReport, OtaLimits, ParityStep, run_dual_target_parity, sha256_hex};
 use serde::{Deserialize, Serialize};
@@ -811,6 +811,21 @@ pub fn run_interaction_conformance() -> InteractionReport {
     }
 }
 
+/// `true` when `id` or any of its ancestors is hidden for `vp`, so the node is not on screen.
+fn hidden_in_tree(rt: &Runtime, id: NodeId, vp: &Viewport) -> bool {
+    let mut current = Some(id);
+    while let Some(node_id) = current {
+        let Some(node) = rt.get_node(node_id) else {
+            return false;
+        };
+        if node.resolved_visibility(vp).hidden {
+            return true;
+        }
+        current = node.parent;
+    }
+    false
+}
+
 fn audit_runtime_tree(
     scenario: &str,
     rt: &Runtime,
@@ -838,7 +853,9 @@ fn audit_runtime_tree(
     let usable_width = (safe_right - safe_left).max(0.0);
 
     for (id, node) in rt.nodes() {
-        if node.resolved_visibility(&vp).hidden {
+        // An inactive tab, a closed sheet or a hidden route is not on screen: skip its whole
+        // subtree, not only the hidden container itself.
+        if hidden_in_tree(rt, id, &vp) {
             continue;
         }
         let Some(frame) = layout.frame(id) else {
@@ -947,14 +964,21 @@ fn audit_runtime_tree(
         if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
             && let Some(ref text) = node.text
                 && !text.is_empty() && frame.width > 0.0 {
-                    let scaled_font = node.resolved_font_size(&vp) * vp.font_scale;
+                    // Measure exactly as the layout engine does: honor the text's Dynamic Type cap
+                    // (display / headline styles stop growing at `DISPLAY_SCALE_CAP`) and its
+                    // traits, and decode rich text into its runs.
+                    let traits = TextTraits::parse(node.text_style.font_family.as_deref());
+                    let scaled_font =
+                        node.resolved_font_size(&vp) * traits.effective_font_scale(vp.font_scale);
                     let snap_eps = 0.5 / vp.scale_factor.max(1.0);
-                    let (_, needed_h) = measurer.measure(
-                        text,
-                        scaled_font,
-                        node.text_style.weight,
-                        Some(frame.width + snap_eps),
-                    );
+                    let max_width = Some(frame.width + snap_eps);
+                    let weight = node.text_style.weight;
+                    let (_, needed_h) = if node.kind == WidgetKind::Text && traits.rich {
+                        let spans = scion_layout::rich::decode(text);
+                        measurer.measure_rich(&spans, scaled_font, weight, traits, max_width)
+                    } else {
+                        measurer.measure_with_traits(text, scaled_font, weight, traits, max_width)
+                    };
                     if frame.height + 0.5 < needed_h {
                         out.push(AuditViolation {
                             scenario: scenario.to_string(),

@@ -1096,3 +1096,38 @@ fn scion_new_depends_on_the_framework_checkout_it_was_built_from_by_default() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn verify_skips_hidden_subtrees_and_honors_the_display_type_cap() {
+    use scion_ui::prelude::*;
+
+    // An inactive tab is a hidden container whose children have no frame; a headline stops
+    // growing at `DISPLAY_SCALE_CAP` while the audit runs at 1.5x and 2.0x. Neither is a defect.
+    let report = run_verify_with_builder("tabs-and-headline", |rt| {
+        rt.build(|cx| {
+            let theme = Preset::Shadcn.resolve(cx);
+            let tab = cx.use_state(0usize);
+            PageScaffold::new(theme).mount(cx, move |cx| {
+                cx.text("Account").text_style(TextStyle::headline(theme));
+                cx.vstack(move |cx| {
+                    button(cx, "Only on tab 2", ButtonVariant::Primary, theme);
+                    text_field(cx, "Name", "Ada", cx.use_state(String::new()), theme);
+                })
+                .reactive(move |patch| patch.set_hidden(tab.get() != 1));
+            });
+        });
+    });
+    assert!(report.violations.is_empty(), "{:?}", report.violations);
+
+    // The same controls on screen are still audited.
+    let shown = run_verify_with_builder("visible-tiny-button", |rt| {
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.vstack(|cx| {
+                    cx.button("Tiny").width(30.0).height(30.0).tag("tiny_btn");
+                });
+            });
+        });
+    });
+    assert!(shown.violations.iter().any(|v| v.kind == "touch_target_too_small"));
+}

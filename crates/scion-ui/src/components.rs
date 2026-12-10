@@ -115,8 +115,10 @@ pub fn search_field<'a>(
     binding: Signal<String>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    let placeholder = placeholder.into();
     cx.text_input(binding)
-        .placeholder(placeholder.into())
+        .a11y_label(placeholder.clone())
+        .placeholder(placeholder)
         .placeholder_color(theme.ink_secondary)
         .font_size(theme.body)
         .text_color(theme.ink)
@@ -139,11 +141,13 @@ pub fn text_field<'a>(
     let label = label.into();
     let placeholder = placeholder.into();
     cx.vstack(move |cx| {
-        cx.text(label)
+        cx.text(label.clone())
             .font_size(theme.meta)
             .font_weight(600)
             .text_color(theme.ink_secondary);
+        // The caption above is a separate label; screen readers need the name on the field.
         cx.text_input(binding)
+            .a11y_label(label)
             .placeholder(placeholder)
             .placeholder_color(theme.ink_secondary)
             .font_size(theme.body)
@@ -1596,13 +1600,14 @@ impl PasswordField {
         let revealed = cx.create_signal(false);
 
         cx.vstack(move |cx| {
-            cx.text(label)
+            cx.text(label.clone())
                 .font_size(theme.meta)
                 .font_weight(600)
                 .text_color(theme.ink_secondary);
 
             cx.hstack(move |cx| {
                 cx.text_input(binding)
+                    .a11y_label(label)
                     .placeholder(placeholder)
                     .placeholder_color(theme.ink_secondary)
                     .font_size(theme.body)
@@ -1738,13 +1743,14 @@ impl TextArea {
         let max_chars = self.max_chars;
 
         cx.vstack(move |cx| {
-            if let Some(l) = label {
+            if let Some(l) = label.clone() {
                 cx.text(l)
                     .font_size(theme.meta)
                     .font_weight(600)
                     .text_color(theme.ink_secondary);
             }
             cx.text_input(binding)
+                .a11y_label(label.unwrap_or_else(|| placeholder.clone()))
                 .placeholder(placeholder)
                 .placeholder_color(theme.ink_secondary)
                 .font_size(theme.body)
