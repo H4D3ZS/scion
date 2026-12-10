@@ -25,11 +25,26 @@ fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
 fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check() {
     let tmp = unique_temp_dir("new");
     let res = scaffold_project(&tmp, "demo-app").expect("scaffold project");
-    assert_eq!(res.files.len(), 6);
-    assert!(res.root.join("Cargo.toml").is_file());
-    assert!(res.root.join("src/lib.rs").is_file());
-    assert!(res.root.join("src/main.rs").is_file());
-    assert!(res.root.join(".mcp.json").is_file());
+    assert_eq!(res.files.len(), 13);
+    // A modular workspace: a thin root package, the shell, the tokens and one feature crate.
+    for rel in [
+        "Cargo.toml",
+        "src/lib.rs",
+        "src/main.rs",
+        ".mcp.json",
+        "crates/app-shell/Cargo.toml",
+        "crates/app-shell/src/lib.rs",
+        "crates/design-tokens/Cargo.toml",
+        "crates/design-tokens/src/lib.rs",
+        "crates/features/home/Cargo.toml",
+        "crates/features/home/src/lib.rs",
+        "crates/features/home/src/screens/home.rs",
+    ] {
+        assert!(res.root.join(rel).is_file(), "{rel}");
+    }
+    let root_lib = fs::read_to_string(res.root.join("src/lib.rs")).unwrap();
+    assert!(root_lib.contains("pub use app_shell::build_app;"));
+    assert!(root_lib.contains("scion::android_entry!(build_app);"));
 
     // `.mcp.json` must be valid JSON wired to `scion mcp`.
     let mcp_raw = fs::read_to_string(res.root.join(".mcp.json")).unwrap();
@@ -37,23 +52,34 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
     assert_eq!(mcp_json["mcpServers"]["scion"]["command"], "scion");
     assert_eq!(mcp_json["mcpServers"]["scion"]["args"][0], "mcp");
 
-    // Starter template uses Theme, PageScaffold, TabDock, and responsive premade components.
-    let lib_src = fs::read_to_string(res.root.join("src/lib.rs")).unwrap();
+    // Starter template uses Theme, PageScaffold, the tab dock, and responsive premade
+    // components, split over the tokens, shell and home-screen crates.
+    let lib_src = [
+        "crates/design-tokens/src/lib.rs",
+        "crates/app-shell/src/lib.rs",
+        "crates/features/home/src/screens/home.rs",
+    ]
+    .map(|rel| fs::read_to_string(res.root.join(rel)).unwrap())
+    .join("\n");
     for expected in [
         "Theme::for_mode",
         "PageScaffold::new",
-        "TabDock::new",
+        "tab_dock(",
         "ResponsiveGrid",
         "StatusBanner",
         "StatTile",
         "ProductCard",
         "cx.responsive",
+        "feature_home::home_screen(cx, theme)",
+        "design_tokens::theme(",
     ] {
         assert!(
             lib_src.contains(expected),
             "expected starter template to include `{expected}`"
         );
     }
+    // The shell and the feature crates take their colors from the tokens crate.
+    assert!(!lib_src.contains("0x"), "no color literals outside design-tokens");
     // Low-disk profiles, plus `split-debuginfo` where Cargo actually reads it.
     let manifest = fs::read_to_string(res.root.join("Cargo.toml")).unwrap();
     for profile in [
@@ -69,7 +95,7 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
     // Static check passes cleanly on freshly scaffolded repo.
     let clean = run_check(&res.root, false);
     assert!(clean.passed, "expected clean check: {:?}", clean.diagnostics);
-    assert_eq!(clean.rust_files_scanned, 2);
+    assert_eq!(clean.rust_files_scanned, 6);
 
     // Adding a forbidden .swift file or unsafe block triggers static guardrail errors!
     fs::write(res.root.join("Bad.swift"), "import SwiftUI").unwrap();

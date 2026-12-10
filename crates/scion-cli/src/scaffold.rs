@@ -77,12 +77,16 @@ impl ScionSource {
     }
 }
 
-/// Scaffolds a minimal 3-file Safe Rust Project Scion application (`Cargo.toml`,
-/// `src/lib.rs`, `src/main.rs`) plus `.cargo/config.toml`, a `README.md` quick reference and
-/// `.mcp.json` pre-wired to `scion mcp`. The app depends only on `scion` and imports
-/// `use scion::prelude::*;`,
-/// from the default flagship [`Template::Blank`] starter, depending on the framework checkout this
-/// `scion` was built from ([`ScionSource::built_from`]).
+/// Scaffolds a Safe Rust Project Scion application from the default [`Template::Blank`]
+/// starter, depending on the framework checkout this `scion` was built from
+/// ([`ScionSource::built_from`]). The app depends only on `scion` and imports
+/// `use scion::prelude::*;`.
+///
+/// The default starter is a modular workspace, so editing a screen rebuilds one small crate
+/// instead of the whole app: the root package (`src/main.rs`, `src/lib.rs`) is the thin entry
+/// point, `crates/app-shell` composes the tabs, `crates/design-tokens` owns the theme and
+/// `crates/features/home` holds the first feature's screens. Plus `.cargo/config.toml`, a
+/// `README.md` quick reference and `.mcp.json` pre-wired to `scion mcp`.
 ///
 /// Generates zero Xcode, Gradle, Swift, or Kotlin files.
 pub fn scaffold_project(parent_dir: &Path, name: &str) -> Result<ScaffoldResult, String> {
@@ -99,7 +103,41 @@ pub fn scaffold_project_with(
     scaffold_project_with_template(parent_dir, name, source, Template::Blank)
 }
 
-/// Like [`scaffold_project_with`], from the given starter [`Template`].
+/// Cargo profiles every scaffold uses: small debug info, optimized dependencies, a lean release.
+const PROFILES: &str = r#"[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 1
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+"#;
+
+const CARGO_CONFIG: &str = r#"# Leave macOS debug info in the object files so incremental links skip `dsymutil`.
+[profile.dev]
+split-debuginfo = "unpacked"
+"#;
+
+const MCP_JSON: &str = r#"{
+  "mcpServers": {
+    "scion": {
+      "command": "scion",
+      "args": ["mcp"]
+    }
+  }
+}
+"#;
+
+/// Like [`scaffold_project_with`], from the given starter [`Template`]. [`Template::Blank`]
+/// scaffolds the modular workspace; the `commerce`, `social` and `dashboard` starters are one
+/// screen-heavy crate.
 pub fn scaffold_project_with_template(
     parent_dir: &Path,
     name: &str,
@@ -107,12 +145,14 @@ pub fn scaffold_project_with_template(
     template: Template,
 ) -> Result<ScaffoldResult, String> {
     validate_package_name(name)?;
-    let scion_dep = source.scion_dependency();
-
     let root = parent_dir.join(name);
     if root.exists() {
         return Err(format!("destination '{}' already exists", root.display()));
     }
+    if template == Template::Blank {
+        return scaffold_workspace(&root, name, source);
+    }
+    let scion_dep = source.scion_dependency();
 
     let lib_ident = name.replace('-', "_");
     for dir in [root.join("src"), root.join(".cargo")] {
@@ -132,21 +172,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 {scion_dep}
 
-[profile.dev]
-debug = "line-tables-only"
-incremental = true
-
-[profile.dev.package."*"]
-debug = 0
-opt-level = 1
-
-[profile.release]
-opt-level = "z"
-lto = "thin"
-codegen-units = 1
-strip = "symbols"
-panic = "abort"
-"#
+{PROFILES}"#
     );
 
     let lib_rs = template.lib_rs(name);
@@ -165,40 +191,159 @@ fn main() {{
 "#
     );
 
-    let mcp_json = r#"{
-  "mcpServers": {
-    "scion": {
-      "command": "scion",
-      "args": ["mcp"]
-    }
-  }
+    let files = [
+        ("Cargo.toml", cargo_toml),
+        (".cargo/config.toml", CARGO_CONFIG.to_string()),
+        ("src/lib.rs", lib_rs),
+        ("src/main.rs", main_rs),
+        ("README.md", readme(name, template)),
+        (".mcp.json", MCP_JSON.to_string()),
+    ];
+    write_files(root, &files)
 }
-"#;
 
-    let readme = readme(name, template);
+/// The modular workspace behind `scion new <name>`: a thin root package plus `app-shell`,
+/// `design-tokens` and `features/home` crates (`crates/scion-cli/templates/workspace/`).
+fn scaffold_workspace(root: &Path, name: &str, source: &ScionSource) -> Result<ScaffoldResult, String> {
+    let lib_ident = name.replace('-', "_");
+    let scion_dep = source.scion_dependency();
+    let render = |src: &str| src.replace(crate::templates::APP_NAME_PLACEHOLDER, name);
 
-    let cargo_config = r#"# Leave macOS debug info in the object files so incremental links skip `dsymutil`.
-[profile.dev]
-split-debuginfo = "unpacked"
-"#;
+    let cargo_toml = format!(
+        r#"# `{name}`: a Project Scion app. Each screen lives in its own small crate, so editing one
+# rebuilds that crate and relinks the app instead of recompiling everything.
+[workspace]
+members = ["crates/app-shell", "crates/design-tokens", "crates/features/home"]
+
+[workspace.dependencies]
+{scion_dep}
+app-shell = {{ path = "crates/app-shell" }}
+design-tokens = {{ path = "crates/design-tokens" }}
+feature-home = {{ path = "crates/features/home" }}
+
+[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "{lib_ident}"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion.workspace = true
+app-shell.workspace = true
+
+{PROFILES}"#
+    );
+
+    let lib_rs = format!(
+        r#"//! `{name}` — Project Scion application (100% Safe Rust, zero transpilation).
+//!
+//! The entry point only re-exports the shell: screens live in `crates/features/*`, the theme in
+//! `crates/design-tokens`, and `crates/app-shell` composes them.
+
+#![deny(unsafe_code)]
+
+pub use app_shell::build_app;
+
+scion::android_entry!(build_app);
+"#
+    );
+
+    let main_rs = format!(
+        r#"//! Executable entry point for iOS and desktop headless preview.
+
+#![forbid(unsafe_code)]
+
+use {lib_ident}::build_app;
+use scion::prelude::*;
+
+fn main() {{
+    run_app(build_app);
+}}
+"#
+    );
+
+    let member_manifest = |package: &str, lib: &str, deps: &str| {
+        format!(
+            r#"[package]
+name = "{package}"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "{lib}"
+
+[dependencies]
+{deps}"#
+        )
+    };
 
     let files = [
         ("Cargo.toml", cargo_toml),
-        (".cargo/config.toml", cargo_config.to_string()),
+        (".cargo/config.toml", CARGO_CONFIG.to_string()),
         ("src/lib.rs", lib_rs),
         ("src/main.rs", main_rs),
-        ("README.md", readme),
-        (".mcp.json", mcp_json.to_string()),
+        (
+            "crates/design-tokens/Cargo.toml",
+            member_manifest("design-tokens", "design_tokens", "scion.workspace = true
+"),
+        ),
+        (
+            "crates/design-tokens/src/lib.rs",
+            render(include_str!("../templates/workspace/design_tokens.rs")),
+        ),
+        (
+            "crates/features/home/Cargo.toml",
+            member_manifest(
+                "feature-home",
+                "feature_home",
+                "scion.workspace = true
+design-tokens.workspace = true
+",
+            ),
+        ),
+        (
+            "crates/features/home/src/lib.rs",
+            render(include_str!("../templates/workspace/feature_home.rs")),
+        ),
+        (
+            "crates/features/home/src/screens/home.rs",
+            render(include_str!("../templates/workspace/home_screen.rs")),
+        ),
+        (
+            "crates/app-shell/Cargo.toml",
+            member_manifest(
+                "app-shell",
+                "app_shell",
+                "scion.workspace = true
+design-tokens.workspace = true
+feature-home.workspace = true
+",
+            ),
+        ),
+        (
+            "crates/app-shell/src/lib.rs",
+            render(include_str!("../templates/workspace/app_shell.rs")),
+        ),
+        ("README.md", readme(name, Template::Blank)),
+        (".mcp.json", MCP_JSON.to_string()),
     ];
+    write_files(root.to_path_buf(), &files)
+}
 
+fn write_files(root: PathBuf, files: &[(&str, String)]) -> Result<ScaffoldResult, String> {
     let mut created = Vec::with_capacity(files.len());
     for (rel, content) in files {
         let path = root.join(rel);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+        }
         fs::write(&path, content)
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         created.push(rel.to_string());
     }
-
     Ok(ScaffoldResult {
         root,
         files: created,
@@ -239,11 +384,19 @@ Pressable::new(cx, |cx| {{ /* ... */ }}).on_tap(|| {{}});
 VirtualList::builder(|| 1_000, 56.0).build(cx, |cx, i| {{ /* ... */ }});
 ```
 
-- **Copy a widget into your app to restyle it:** `scion ui list`, then `scion ui eject <component>`.
+{layout}- **Copy a widget into your app to restyle it:** `scion ui list`, then `scion ui eject <component>`.
 - **See every widget and preset live:** run `examples/scion-gallery` from the Scion checkout.
 - **Coming from React Native or Flutter:** read `docs/MIGRATION.md` in the Scion checkout.
 "#,
         template = template.name(),
+        layout = if template == Template::Blank {
+            "- **Where things go:** `crates/features/<name>/src/screens/` for screens (the UI lints run
+  there), `crates/design-tokens` for the theme, `crates/app-shell` to compose them; `src/` only
+  re-exports `build_app`. A new feature is a new crate in `crates/features/`.
+"
+        } else {
+            ""
+        },
     )
 }
 
