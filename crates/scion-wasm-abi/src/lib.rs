@@ -55,6 +55,17 @@ pub const EXPORT_ON_LIFECYCLE: &str = "scion_on_lifecycle";
 /// encoded diff.
 pub const EXPORT_NET_DELIVER: &str = "scion_net_deliver";
 
+/// Optional debug-only export: the running guest's hot-reload snapshot (`() -> u64` packed bytes).
+pub const EXPORT_HOT_SNAPSHOT: &str = "scion_hot_snapshot";
+/// Optional debug-only export: hands a snapshot to a fresh guest before `scion_init`
+/// (`(ptr: u32, len: u32) -> u32`).
+pub const EXPORT_HOT_PREPARE: &str = "scion_hot_prepare";
+/// Optional debug-only export: the last `scion_init`'s rehydrate report (`() -> u64`).
+pub const EXPORT_HOT_REPORT: &str = "scion_hot_report";
+/// Optional debug-only export: patches design tokens and rebuilds in place
+/// (`(ptr: u32, len: u32) -> u64` encoded diff).
+pub const EXPORT_HOT_TOKENS: &str = "scion_hot_tokens";
+
 /// Sandboxed host import measuring native text bounds (`(ptr, len, font_size, weight, max_width) -> u64`).
 pub const IMPORT_MEASURE_TEXT: &str = "host_measure_text";
 /// Sandboxed host import emitting a [`HostEffectRequest`] (`(ptr, len) -> i32`).

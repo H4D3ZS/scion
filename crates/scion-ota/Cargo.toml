@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# `scion dev` hot reload in optimized builds (always on in debug).
+devtools = ["scion-core/devtools", "scion-wasm-abi/devtools"]
+
 [dependencies]
 ed25519-dalek.workspace = true
 getrandom.workspace = true
@@ -18,3 +22,4 @@ wasmi.workspace = true
 
 [dev-dependencies]
 wat = "1"
+hot-fixture = { path = "../../examples/hot-fixture" }

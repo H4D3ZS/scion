@@ -15,6 +15,8 @@
 #![warn(missing_docs)]
 
 pub mod crypto;
+#[cfg(any(debug_assertions, feature = "devtools"))]
+pub mod hot;
 pub mod manager;
 pub mod parity;
 pub mod runtime;

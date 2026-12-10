@@ -10,6 +10,8 @@ default = []
 # `scion_init`, `scion_dispatch_event`, `scion_advance_clock`, `scion_on_viewport`) and
 # sandboxed `scion_host` imports on `wasm32-unknown-unknown`.
 guest-exports = ["dep:serde_json", "dep:scion-net", "scion-core/serde"]
+# Hot-reload exports and snapshots in optimized guests (always on in debug).
+devtools = ["scion-core/devtools"]
 
 [dependencies]
 scion-core.workspace = true

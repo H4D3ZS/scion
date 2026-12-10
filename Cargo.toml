@@ -17,6 +17,7 @@ members = [
     "crates/scion-net",
     "crates/scion-cli",
     "examples/hello-lippie",
+    "examples/hot-fixture",
     "examples/hello-lippie-wasm",
     "examples/scion-gallery",
 ]

@@ -1,0 +1,26 @@
+[package]
+name = "hot-fixture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Guest app compiled into several distinct `.wasm` modules for the `scion dev` hot-reload contract tests."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# A second build: a relabeled button and one more view.
+v2 = []
+# The counter changes type (i32 -> String), exercising the type-mismatch fallback.
+retype = []
+# A build that starts a slow `scion::net` request (restart must cancel it).
+net = ["dep:scion-net"]
+# A build whose builder panics (the reload must fail without killing the host).
+panic = []
+
+[dependencies]
+scion-core.workspace = true
+scion-router.workspace = true
+scion-net = { workspace = true, optional = true }
+scion-wasm-abi = { workspace = true, features = ["guest-exports"] }

@@ -92,6 +92,19 @@ pub struct OtaSession {
     on_viewport_fn: TypedFunc<(u32, u32), u64>,
     on_lifecycle_fn: Option<TypedFunc<u32, u64>>,
     net_deliver_fn: Option<TypedFunc<(u32, u32), u64>>,
+    /// Debug-only `scion dev` exports, when the guest has them.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    hot: HotExports,
+}
+
+/// The optional `scion dev` guest exports.
+#[cfg(any(debug_assertions, feature = "devtools"))]
+#[derive(Clone, Copy, Default)]
+struct HotExports {
+    snapshot: Option<TypedFunc<(), u64>>,
+    prepare: Option<TypedFunc<(u32, u32), u32>>,
+    report: Option<TypedFunc<(), u64>>,
+    tokens: Option<TypedFunc<(u32, u32), u64>>,
 }
 
 impl OtaSession {
@@ -112,8 +125,27 @@ impl OtaSession {
         measurer: Box<dyn TextMeasurer>,
         limits: OtaLimits,
     ) -> Result<Self, OtaError> {
+        // wasmi's default (lazy translation, charged to fuel): what shipped OTA patches have
+        // always run with, and what `OtaLimits::fuel_per_dispatch` budgets are tuned for.
+        Self::instantiate_inner(wasm_bytes, measurer, limits, wasmi::CompilationMode::default())
+    }
+
+    /// Instantiates a `scion dev` guest: [`crate::hot::DEV_LIMITS`] (debug guests are large and
+    /// slow) and lazy translation, so a big module starts quickly.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn instantiate_dev(wasm_bytes: &[u8], measurer: Box<dyn TextMeasurer>) -> Result<Self, OtaError> {
+        Self::instantiate_inner(wasm_bytes, measurer, crate::hot::DEV_LIMITS, wasmi::CompilationMode::Lazy)
+    }
+
+    fn instantiate_inner(
+        wasm_bytes: &[u8],
+        measurer: Box<dyn TextMeasurer>,
+        limits: OtaLimits,
+        mode: wasmi::CompilationMode,
+    ) -> Result<Self, OtaError> {
         let mut config = wasmi::Config::default();
         config.consume_fuel(true);
+        config.compilation_mode(mode);
         let engine = Engine::new(&config);
         let module = Module::new(&engine, wasm_bytes)
             .map_err(|e| OtaError::WasmTrap(format!("module validation failed: {e}")))?;
@@ -316,6 +348,13 @@ impl OtaSession {
             .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ON_VIEWPORT}: {e}")))?;
         let on_lifecycle_fn = instance.get_typed_func(&store, EXPORT_ON_LIFECYCLE).ok();
         let net_deliver_fn = instance.get_typed_func(&store, EXPORT_NET_DELIVER).ok();
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let hot = HotExports {
+            snapshot: instance.get_typed_func(&store, scion_wasm_abi::EXPORT_HOT_SNAPSHOT).ok(),
+            prepare: instance.get_typed_func(&store, scion_wasm_abi::EXPORT_HOT_PREPARE).ok(),
+            report: instance.get_typed_func(&store, scion_wasm_abi::EXPORT_HOT_REPORT).ok(),
+            tokens: instance.get_typed_func(&store, scion_wasm_abi::EXPORT_HOT_TOKENS).ok(),
+        };
 
         Ok(Self {
             store,
@@ -330,6 +369,8 @@ impl OtaSession {
             on_viewport_fn,
             on_lifecycle_fn,
             net_deliver_fn,
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            hot,
         })
     }
 
@@ -453,6 +494,80 @@ impl OtaSession {
     /// Most fuel any one call has used, out of [`OtaLimits::fuel_per_dispatch`].
     pub fn peak_fuel_used(&self) -> u64 {
         self.peak_fuel_used
+    }
+
+    /// Whether the guest was built with the `scion dev` hot-reload exports.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    #[must_use]
+    pub fn supports_hot_reload(&self) -> bool {
+        self.hot.snapshot.is_some() && self.hot.prepare.is_some()
+    }
+
+    /// The guest's encoded [`scion_core::hot::HotSnapshot`], or `None` without the export.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn hot_snapshot(&mut self) -> Result<Option<Vec<u8>>, OtaError> {
+        let Some(func) = self.hot.snapshot else { return Ok(None) };
+        refill_fuel(&mut self.store, self.limits.fuel_per_dispatch)?;
+        let packed = func.call(&mut self.store, ()).map_err(|e| OtaError::WasmTrap(format!("scion_hot_snapshot trapped: {e}")))?;
+        self.read_and_free_bytes(packed).map(Some)
+    }
+
+    /// Hands `snapshot` to this not-yet-initialized guest; `scion_init` restores it. Returns
+    /// whether the guest accepted it.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn hot_prepare(&mut self, snapshot: &[u8]) -> Result<bool, OtaError> {
+        let Some(func) = self.hot.prepare else { return Ok(false) };
+        refill_fuel(&mut self.store, self.limits.fuel_per_dispatch)?;
+        let (ptr, len) = self.write_input(snapshot)?;
+        let status = func.call(&mut self.store, (ptr, len));
+        let _ = self.free_fn.call(&mut self.store, (ptr, len));
+        Ok(status.map_err(|e| OtaError::WasmTrap(format!("scion_hot_prepare trapped: {e}")))? == 0)
+    }
+
+    /// The guest's report of what its last `scion_init` restored.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn hot_report(&mut self) -> Result<Option<scion_core::hot::RehydrateReport>, OtaError> {
+        let Some(func) = self.hot.report else { return Ok(None) };
+        refill_fuel(&mut self.store, self.limits.fuel_per_dispatch)?;
+        let packed = func.call(&mut self.store, ()).map_err(|e| OtaError::WasmTrap(format!("scion_hot_report trapped: {e}")))?;
+        let bytes = self.read_and_free_bytes(packed)?;
+        scion_core::hot::RehydrateReport::from_bytes(&bytes).map(Some).map_err(|e| OtaError::CodecError(e.to_string()))
+    }
+
+    /// Replaces the guest's design-token overrides and returns the diff of its in-place rebuild.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn hot_tokens(&mut self, tokens: &[(String, String)]) -> Result<Vec<MutationOp>, OtaError> {
+        let Some(func) = self.hot.tokens else {
+            return Err(OtaError::WasmTrap("guest was built without hot-reload exports".into()));
+        };
+        let mut map = scion_core::StateSnapshot::new();
+        for (name, value) in tokens {
+            map.insert(name.clone(), value.clone());
+        }
+        self.call_bytes_to_ops(func, &map.to_bytes())
+    }
+
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    fn write_input(&mut self, input: &[u8]) -> Result<(u32, u32), OtaError> {
+        let len = u32::try_from(input.len()).map_err(|_| OtaError::CodecError("oversized input".into()))?;
+        let ptr = self.alloc_fn.call(&mut self.store, len).map_err(|e| OtaError::WasmTrap(format!("scion_alloc trapped: {e}")))?;
+        self.memory.write(&mut self.store, ptr as usize, input).map_err(|e| OtaError::WasmTrap(format!("linear memory write failed: {e}")))?;
+        Ok((ptr, len))
+    }
+
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    fn read_and_free_bytes(&mut self, packed: u64) -> Result<Vec<u8>, OtaError> {
+        let (ptr, len) = unpack_ptr_len(packed);
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        if len as usize > self.limits.memory_bytes() {
+            return Err(OtaError::CodecError("oversized guest buffer".into()));
+        }
+        let mut out = vec![0u8; len as usize];
+        self.memory.read(&self.store, ptr as usize, &mut out).map_err(|e| OtaError::WasmTrap(format!("linear memory read failed: {e}")))?;
+        let _ = self.free_fn.call(&mut self.store, (ptr, len));
+        Ok(out)
     }
 
     fn record_fuel(&mut self) {

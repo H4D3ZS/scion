@@ -32,6 +32,53 @@ impl GuestRuntime {
         Ok((Self { runtime, layout }, encoded))
     }
 
+    /// Like [`Self::init`], then restores `snapshot` (a hot reload's pre-reload state) before the
+    /// first flush, so the first frame already shows the preserved state.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn init_hot(
+        viewport_bytes: &[u8],
+        builder: impl FnOnce(&mut Runtime),
+        measurer: &mut impl TextMeasurer,
+        snapshot: Option<&scion_core::hot::HotSnapshot>,
+    ) -> Result<(Self, Vec<u8>, scion_core::hot::RehydrateReport), AbiError> {
+        let viewport = decode_viewport(viewport_bytes)?;
+        let mut runtime = Runtime::with_viewport(viewport);
+        builder(&mut runtime);
+        let report = snapshot.map(|s| runtime.hot_restore(s)).unwrap_or_default();
+        let mut layout = LayoutEngine::new();
+        let mut ops = runtime.flush_mutations();
+        ops.extend(layout.compute(&mut runtime, measurer));
+        Ok((Self { runtime, layout }, encode_mutation_ops(&ops), report))
+    }
+
+    /// The hot-reload snapshot of this guest's state.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    #[must_use]
+    pub fn hot_snapshot(&self) -> scion_core::hot::HotSnapshot {
+        self.runtime.hot_snapshot()
+    }
+
+    /// Re-runs `builder` on a fresh runtime with this guest's state restored (a design-token
+    /// patch), adopting the mounted views when the tree is unchanged, and returns the encoded
+    /// diff.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn rebuild_hot(&mut self, builder: impl FnOnce(&mut Runtime), measurer: &mut impl TextMeasurer) -> Vec<u8> {
+        let snapshot = self.runtime.hot_snapshot();
+        let mut fresh = Runtime::with_viewport(self.runtime.viewport());
+        builder(&mut fresh);
+        let _ = fresh.hot_restore(&snapshot);
+        let mut ops: Vec<MutationOp> = Vec::new();
+        if !fresh.adopt_mounted_from(&self.runtime) {
+            ops.extend(self.runtime.nodes().map(|(id, _)| MutationOp::DestroyView { id }));
+            self.layout = LayoutEngine::new();
+        }
+        self.runtime.hot_teardown();
+        self.runtime = fresh;
+        ops.extend(self.runtime.flush_mutations());
+        ops.extend(self.layout.compute(&mut self.runtime, measurer));
+        encode_mutation_ops(&ops)
+    }
+
     /// Dispatches a binary-encoded [`crate::GuestEvent`], flushes minimal diffs + layout, and
     /// returns the encoded `Vec<MutationOp>` batch.
     pub fn dispatch_event(
@@ -176,6 +223,11 @@ pub mod wasm_exports {
     }
 
     thread_local! {
+        /// Pre-reload state handed over by the host before `scion_init` (`scion dev`).
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        static PENDING_HOT: RefCell<Option<scion_core::hot::HotSnapshot>> = const { RefCell::new(None) };
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        static HOT_REPORT: RefCell<scion_core::hot::RehydrateReport> = RefCell::new(scion_core::hot::RehydrateReport::default());
         static BUFFERS: RefCell<std::collections::BTreeMap<u32, Box<[u8]>>> = const {RefCell::new(std::collections::BTreeMap::new())};
         static APP_BUILDER: RefCell<Option<fn(&mut Runtime)>> = const { RefCell::new(None) };
         static GUEST_STATE: RefCell<Option<GuestRuntime>> = const { RefCell::new(None) };
@@ -213,6 +265,16 @@ pub mod wasm_exports {
 
     /// Entry point invoked by the `export_guest_app!` macro inside `scion_init`.
     pub fn run_init(vp_ptr: u32, vp_len: u32, builder: fn(&mut Runtime)) -> u64 {
+        // A panic aborts the guest with a bare `unreachable` trap; log where it happened first so
+        // `scion dev` can point the error banner at the Rust line.
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        std::panic::set_hook(Box::new(|info| {
+            let at = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
+            let message = info.payload().downcast_ref::<&str>().map(|s| (*s).to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".to_string());
+            log_to_host(3, &format!("panicked at {at}: {message}"));
+        }));
         register_guest_app(builder);
         install_net_bridge();
         scion_init_inner(vp_ptr, vp_len)
@@ -267,7 +329,20 @@ pub mod wasm_exports {
             return pack_ptr_len(0, 0);
         };
         let mut measurer = HostImportMeasurer;
-        match GuestRuntime::init(&vp_bytes, builder, &mut measurer) {
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let started = {
+            let pending = PENDING_HOT.with(|p| p.borrow_mut().take());
+            GuestRuntime::init_hot(&vp_bytes, builder, &mut measurer, pending.as_ref()).map(|(guest, encoded, report)| {
+                for warning in &report.warnings {
+                    log_to_host(2, &format!("hot reload: {warning}"));
+                }
+                HOT_REPORT.with(|r| *r.borrow_mut() = report);
+                (guest, encoded)
+            })
+        };
+        #[cfg(not(any(debug_assertions, feature = "devtools")))]
+        let started = GuestRuntime::init(&vp_bytes, builder, &mut measurer);
+        match started {
             Ok((guest, encoded)) => {
                 GUEST_STATE.with(|slot| *slot.borrow_mut() = Some(guest));
                 alloc_and_write(&encoded)
@@ -339,6 +414,60 @@ pub mod wasm_exports {
         let mut measurer = HostImportMeasurer;
         GUEST_STATE.with(|slot| match slot.borrow_mut().as_mut() {
             Some(guest) => alloc_and_write(&guest.flush(&mut measurer)),
+            None => pack_ptr_len(0, 0),
+        })
+    }
+
+    /// Exported hot-reload snapshot of the running guest's state (`scion dev`).
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_hot_snapshot() -> u64 {
+        GUEST_STATE.with(|slot| match slot.borrow().as_ref() {
+            Some(guest) => alloc_and_write(&guest.hot_snapshot().to_bytes()),
+            None => pack_ptr_len(0, 0),
+        })
+    }
+
+    /// Hands the pre-reload snapshot to this fresh guest; the next `scion_init` restores it.
+    /// Returns 0, or 1 when the snapshot is unreadable (the guest then starts fresh).
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_hot_prepare(ptr: u32, len: u32) -> u32 {
+        match scion_core::hot::HotSnapshot::from_bytes(&read_linear_slice(ptr, len)) {
+            Ok(snapshot) => {
+                PENDING_HOT.with(|p| *p.borrow_mut() = Some(snapshot));
+                0
+            }
+            Err(err) => {
+                log_to_host(2, &format!("hot reload: ignoring unreadable state snapshot ({err})"));
+                1
+            }
+        }
+    }
+
+    /// The [`scion_core::hot::RehydrateReport`] of the last `scion_init`.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_hot_report() -> u64 {
+        HOT_REPORT.with(|r| alloc_and_write(&r.borrow().to_bytes()))
+    }
+
+    /// Replaces the design-token overrides (a `StateSnapshot` of name -> value), rebuilds with
+    /// state preserved and the mounted views adopted, and returns the encoded diff.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_hot_tokens(ptr: u32, len: u32) -> u64 {
+        let Ok(tokens) = scion_core::StateSnapshot::from_bytes(&read_linear_slice(ptr, len)) else {
+            log_to_host(3, "scion_hot_tokens: unreadable token map");
+            return pack_ptr_len(0, 0);
+        };
+        scion_core::hot::set_token_overrides(tokens.entries().map(|(k, v)| (k.to_string(), v.to_string())));
+        let Some(builder) = APP_BUILDER.with(|slot| *slot.borrow()) else {
+            return pack_ptr_len(0, 0);
+        };
+        let mut measurer = HostImportMeasurer;
+        GUEST_STATE.with(|slot| match slot.borrow_mut().as_mut() {
+            Some(guest) => alloc_and_write(&guest.rebuild_hot(builder, &mut measurer)),
             None => pack_ptr_len(0, 0),
         })
     }
