@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use scion_cli::check::{run_check, run_check_strict};
+use scion_cli::check::{GateStatus, run_check, run_check_strict};
 use scion_cli::dev::{DevOptions, run_dev, run_gc};
 use scion_cli::device::{boot_device, list_devices, screenshot_device, tap_device};
 use scion_cli::docs::{
@@ -108,9 +108,11 @@ COMMANDS:
                                         Scaffold a minimal Safe Rust app + .mcp.json
     doctor [--dir <path>] [--json]      Verify toolchains, and audit the app against store rules
                                         (16 KB pages, manifests, privacy; also gates `ship`)
-    check [path] [--strict] [--static-only] [--json]
-                                        Run fast static guardrail diagnostics and cargo check
-                                        (--strict adds the docs-sync check, for CI)
+    check [path] [--strict] [--static-only] [--json] [--require-tools]
+                                        Static guardrails + cargo check with a gate receipt
+                                        (--strict adds docs-sync and the 2.5.2 release-binary
+                                        audit; a missing SDK reports DEGRADED, --require-tools
+                                        makes that a failure)
     docs --llms [--index | --topic <name>]
                                         Emit llms.txt reference, root index, or a topic-scoped
                                         (layout|state|navigation|data|ai|security|ota|shipping|plugins)
@@ -291,7 +293,7 @@ fn cmd_skills(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            // Optional single-skill selection; default installs all six.
+            // Optional single-skill selection; default installs all of them.
             let selected: Vec<_> = match flag_value(rest, "--skill") {
                 None => BUNDLED_SKILLS.to_vec(),
                 Some(ref name) if name == "all" => BUNDLED_SKILLS.to_vec(),
@@ -398,18 +400,36 @@ fn cmd_check(args: &[String]) -> ExitCode {
         for diag in &report.diagnostics {
             eprintln!("{:?} [{}] {}: {}", diag.severity, diag.code, diag.file, diag.message);
         }
+        let status = match report.status {
+            GateStatus::Pass => "PASS",
+            GateStatus::Fail => "FAIL",
+            GateStatus::Degraded => "DEGRADED",
+        };
         println!(
-            "scion check: {} ({} Rust files scanned, {} diagnostics)",
-            if report.passed { "PASS" } else { "FAIL" },
+            "scion check: {status} ({} Rust files scanned, {} diagnostics)",
             report.rust_files_scanned,
             report.diagnostics.len()
         );
+        // The receipt: which tree, and what ran or was skipped and why.
+        let tree = match (&report.receipt.git_head, report.receipt.git_dirty) {
+            (Some(head), dirty) => format!(
+                "{}{}",
+                head.get(..12).unwrap_or(head),
+                if dirty == Some(true) { " (dirty)" } else { "" }
+            ),
+            (None, _) => "not a git checkout".to_string(),
+        };
+        println!("  receipt: tree {tree}");
+        for check in &report.receipt.checks {
+            println!("    {:<22} {:<8} {}", check.name, format!("{:?}", check.outcome).to_lowercase(), check.detail);
+        }
     }
 
-    if report.passed {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    match report.status {
+        GateStatus::Pass => ExitCode::SUCCESS,
+        GateStatus::Degraded if has_flag(args, "--require-tools") => ExitCode::FAILURE,
+        GateStatus::Degraded => ExitCode::SUCCESS,
+        GateStatus::Fail => ExitCode::FAILURE,
     }
 }
 

@@ -31,17 +31,81 @@ pub struct CheckDiagnostic {
     pub message: String,
 }
 
+/// Overall gate status: a gate never passes silently when part of it could not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateStatus {
+    /// Every check ran and none reported an error.
+    Pass,
+    /// At least one check reported an error.
+    Fail,
+    /// No errors, but a check was skipped because a tool or SDK it needs is missing.
+    Degraded,
+}
+
+/// Outcome of one check inside the gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckOutcome {
+    /// Ran, no error.
+    Pass,
+    /// Ran, reported an error.
+    Fail,
+    /// Did not run (a missing tool, a flag, nothing to audit); the receipt says why.
+    Skipped,
+}
+
+/// One line of the gate receipt: what ran and what it found.
+#[derive(Clone, Debug, Serialize)]
+pub struct GateCheck {
+    /// Check name (`static_rules`, `cargo_check`, `release_binary_audit`, ...).
+    pub name: &'static str,
+    /// Outcome.
+    pub outcome: CheckOutcome,
+    /// What was checked, or why it was skipped.
+    pub detail: String,
+}
+
+/// A tool or SDK the gate looked for.
+#[derive(Clone, Debug, Serialize)]
+pub struct ToolProbe {
+    /// Tool name (`cargo`, `android_sdk`, `xcode`).
+    pub name: &'static str,
+    /// Whether it was found.
+    pub found: bool,
+    /// Where, or what is missing.
+    pub detail: String,
+}
+
+/// Verifiable summary of a gate run: the exact git tree it ran on, the tools it found and
+/// every check it ran or skipped.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct GateReceipt {
+    /// `git rev-parse HEAD` of the project, when it is a git checkout.
+    pub git_head: Option<String>,
+    /// Whether the working tree had uncommitted changes.
+    pub git_dirty: Option<bool>,
+    /// Tools and SDKs probed.
+    pub tools: Vec<ToolProbe>,
+    /// Checks, in the order they ran.
+    pub checks: Vec<GateCheck>,
+}
+
 /// Complete report returned by [`run_check`].
 #[derive(Clone, Debug, Serialize)]
 pub struct CheckReport {
     /// `true` when zero `Error`-level diagnostics were produced.
     pub passed: bool,
+    /// `pass`, `fail`, or `degraded` when a check could not run (see `receipt`).
+    pub status: GateStatus,
     /// Root path audited.
     pub project_root: String,
     /// Number of Rust source files scanned.
     pub rust_files_scanned: usize,
     /// Collected diagnostics.
     pub diagnostics: Vec<CheckDiagnostic>,
+    /// What ran, on which tree, with which tools.
+    pub receipt: GateReceipt,
 }
 
 /// A rule enforced by `scion check`.
@@ -119,6 +183,22 @@ pub const LINTS: &[LintDef] = &[
         code: "SCION016",
         summary: "iOS release binaries link no interpreter or dynamic code loader (`--strict` only)",
     },
+    LintDef {
+        code: "SCION017",
+        summary: "No `.unwrap()` / `.expect()` in production code (tests exempt)",
+    },
+    LintDef {
+        code: "SCION018",
+        summary: "Every `unsafe` block or fn is preceded by a `// SAFETY:` comment",
+    },
+    LintDef {
+        code: "SCION019",
+        summary: "`#[allow(..)]` carries a `reason = \"..\"` (warning)",
+    },
+    LintDef {
+        code: "SCION020",
+        summary: "Files with `async` code make no blocking calls (sleep, sync fs, `block_on`) (warning)",
+    },
 ];
 
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "m", "mm"];
@@ -145,6 +225,14 @@ pub fn run_check_strict(project_root: &Path, run_cargo_check: bool) -> CheckRepo
 fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> CheckReport {
     let mut diagnostics = Vec::new();
     let mut rust_files_scanned = 0usize;
+    let mut receipt = GateReceipt {
+        git_head: git_output(project_root, &["rev-parse", "HEAD"]),
+        git_dirty: git_output(project_root, &["status", "--porcelain"]).map(|out| !out.is_empty()),
+        ..GateReceipt::default()
+    };
+    let errors_before = |diagnostics: &[CheckDiagnostic]| {
+        diagnostics.iter().filter(|d| d.severity == Severity::Error).count()
+    };
 
     let manifest = project_root.join("Cargo.toml");
     if !manifest.is_file() {
@@ -165,13 +253,85 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
         }
 
     scan_directory(project_root, project_root, &mut rust_files_scanned, &mut diagnostics);
+    let static_errors = errors_before(&diagnostics);
+    receipt.checks.push(GateCheck {
+        name: "static_rules",
+        outcome: if static_errors == 0 { CheckOutcome::Pass } else { CheckOutcome::Fail },
+        detail: format!("SCION001-SCION012, SCION017-SCION020 over {rust_files_scanned} Rust files"),
+    });
 
     if strict && manifest.is_file() {
+        let before = errors_before(&diagnostics);
         check_docs_sync(project_root, &mut diagnostics);
+        receipt.checks.push(GateCheck {
+            name: "docs_sync",
+            outcome: if errors_before(&diagnostics) == before { CheckOutcome::Pass } else { CheckOutcome::Fail },
+            detail: "ARCHITECTURE.md and llms.txt match the code (SCION013)".to_string(),
+        });
+        let binaries = crate::release_audit::ios_release_binaries(project_root);
+        let before = errors_before(&diagnostics);
         check_release_binaries(project_root, &mut diagnostics);
+        receipt.checks.push(if binaries.is_empty() {
+            GateCheck {
+                name: "release_binary_audit",
+                outcome: CheckOutcome::Skipped,
+                detail: "no iOS release binary under target/aarch64-apple-ios/release (SCION016)".to_string(),
+            }
+        } else {
+            GateCheck {
+                name: "release_binary_audit",
+                outcome: if errors_before(&diagnostics) == before { CheckOutcome::Pass } else { CheckOutcome::Fail },
+                detail: format!(
+                    "{} binaries scanned for wasmi / dlopen / dlsym / NSBundle loading (SCION016)",
+                    binaries.len()
+                ),
+            }
+        });
+    } else {
+        for (name, detail) in [
+            ("docs_sync", "needs --strict"),
+            ("release_binary_audit", "needs --strict"),
+        ] {
+            receipt.checks.push(GateCheck { name, outcome: CheckOutcome::Skipped, detail: detail.to_string() });
+        }
     }
 
-    if run_cargo_check && diagnostics.iter().all(|d| d.severity != Severity::Error) {
+    receipt.tools.push(probe_tool("cargo", crate::paths::find_tool_in_path("cargo"), "not on PATH"));
+    receipt.tools.push(probe_tool(
+        "android_sdk",
+        crate::paths::find_android_sdk(),
+        "ANDROID_HOME / ANDROID_SDK_ROOT unset and no ~/Library/Android/sdk",
+    ));
+    if cfg!(target_os = "macos") {
+        receipt.tools.push(probe_tool("xcode", crate::paths::find_tool_in_path("xcrun"), "xcrun not on PATH"));
+    }
+    let cargo_found = receipt.tools.iter().any(|t| t.name == "cargo" && t.found);
+
+    if !run_cargo_check {
+        receipt.checks.push(GateCheck {
+            name: "cargo_check",
+            outcome: CheckOutcome::Skipped,
+            detail: "--static-only".to_string(),
+        });
+    } else if !diagnostics.iter().all(|d| d.severity != Severity::Error) {
+        receipt.checks.push(GateCheck {
+            name: "cargo_check",
+            outcome: CheckOutcome::Skipped,
+            detail: "static rules already failed".to_string(),
+        });
+    } else if !cargo_found {
+        diagnostics.push(CheckDiagnostic {
+            severity: Severity::Error,
+            code: "SCION015".to_string(),
+            file: "Cargo.toml".to_string(),
+            message: "failed to invoke cargo check: cargo is not on PATH".to_string(),
+        });
+        receipt.checks.push(GateCheck {
+            name: "cargo_check",
+            outcome: CheckOutcome::Fail,
+            detail: "cargo is not on PATH (SCION015)".to_string(),
+        });
+    } else {
         let output = ScionCargoRunner::detect(BuildKind::Host, project_root)
             .command()
             .arg("check")
@@ -179,8 +339,8 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
             .arg(&manifest)
             .output();
 
-        match output {
-            Ok(out) if out.status.success() => {}
+        let outcome = match output {
+            Ok(out) if out.status.success() => CheckOutcome::Pass,
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 diagnostics.push(CheckDiagnostic {
@@ -189,6 +349,7 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
                     file: "Cargo.toml".to_string(),
                     message: format!("cargo check failed:\n{}", stderr.trim()),
                 });
+                CheckOutcome::Fail
             }
             Err(err) => {
                 diagnostics.push(CheckDiagnostic {
@@ -197,17 +358,66 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
                     file: "Cargo.toml".to_string(),
                     message: format!("failed to invoke cargo check: {err}"),
                 });
+                CheckOutcome::Fail
             }
+        };
+        receipt.checks.push(GateCheck {
+            name: "cargo_check",
+            outcome,
+            detail: "cargo check on the project manifest (SCION014 / SCION015)".to_string(),
+        });
+    }
+
+    // Platform SDKs the project will need to build: missing ones degrade the gate instead of
+    // passing in silence.
+    for (name, tool, detail) in [
+        ("android_sdk", "android_sdk", "Android builds (`scion dev --device android`, `scion ship --platform android`)"),
+        ("xcode", "xcode", "iOS builds (`scion dev`, `scion ship`)"),
+    ] {
+        if let Some(probe) = receipt.tools.iter().find(|t| t.name == tool) {
+            receipt.checks.push(GateCheck {
+                name,
+                outcome: if probe.found { CheckOutcome::Pass } else { CheckOutcome::Skipped },
+                detail: format!("{detail}: {}", probe.detail),
+            });
         }
     }
 
     let passed = diagnostics.iter().all(|d| d.severity != Severity::Error);
+    let degraded = receipt.checks.iter().any(|c| {
+        c.outcome == CheckOutcome::Skipped && matches!(c.name, "android_sdk" | "xcode")
+    });
+    let status = match (passed, degraded) {
+        (false, _) => GateStatus::Fail,
+        (true, true) => GateStatus::Degraded,
+        (true, false) => GateStatus::Pass,
+    };
     CheckReport {
         passed,
+        status,
         project_root: project_root.display().to_string(),
         rust_files_scanned,
         diagnostics,
+        receipt,
     }
+}
+
+fn probe_tool(name: &'static str, found: Option<std::path::PathBuf>, missing: &str) -> ToolProbe {
+    match found {
+        Some(path) => ToolProbe { name, found: true, detail: path.display().to_string() },
+        None => ToolProbe { name, found: false, detail: missing.to_string() },
+    }
+}
+
+fn git_output(project_root: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(project_root)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// SCION016 — App Store guideline 2.5.2: every iOS release executable the project has built
@@ -394,6 +604,7 @@ fn inspect_rust_file(
         flag_domain_floats(&content, rel, diagnostics); // SCION010
         flag_query_and_lazylist(&content, rel, diagnostics); // SCION011
         flag_domain_purity(&content, rel, diagnostics); // SCION012
+        flag_production_hygiene(&content, rel, diagnostics); // SCION017-SCION020
     }
 
     // Validate explicit `assets/...` string literals resolve on disk.
@@ -615,6 +826,104 @@ fn is_theme_module(rel: &str) -> bool {
 /// A DDD domain crate (`crates/domain-*` or a `/domain/` layer), which must stay pure.
 fn is_domain_crate(rel: &str) -> bool {
     rel.starts_with("crates/domain-") || rel.starts_with("crates/domain/") || rel.contains("/domain/")
+}
+
+// ---- Production hygiene (SCION017-020): zero-compile static audit, tests exempt ----
+
+/// Integration tests, benches and examples: never production code.
+fn is_test_path(rel: &str) -> bool {
+    rel.starts_with("tests/")
+        || rel.contains("/tests/")
+        || rel.starts_with("benches/")
+        || rel.contains("/benches/")
+        || rel.starts_with("examples/")
+        || rel.contains("/examples/")
+}
+
+/// The production part of a file: everything before its first `#[cfg(test)]` (test modules
+/// follow the code they test).
+fn production_source(content: &str) -> &str {
+    content.split("#[cfg(test)]").next().unwrap_or_default()
+}
+
+/// The code part of a line (no `//` comment), for rules that must ignore prose.
+fn code_of(line: &str) -> &str {
+    let code = line.split("//").next().unwrap_or_default();
+    code.trim()
+}
+
+/// SCION017 `.unwrap()` / `.expect()`, SCION018 `unsafe` without `// SAFETY:`, SCION019
+/// `#[allow(..)]` without `reason`, SCION020 blocking calls in a file with `async` code.
+fn flag_production_hygiene(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiagnostic>) {
+    if is_test_path(rel) {
+        return;
+    }
+    let source = production_source(content);
+    let lines: Vec<&str> = source.lines().collect();
+    let is_async_file = lines.iter().any(|l| {
+        let code = code_of(l);
+        code.contains("async fn ") || code.contains(".await") || code.contains("async move") || code.contains("async {")
+    });
+    let mut push = |code: &str, severity: Severity, line_no: usize, message: String| {
+        diagnostics.push(CheckDiagnostic {
+            severity,
+            code: code.to_string(),
+            file: format!("{rel}:{}", line_no + 1),
+            message,
+        });
+    };
+    for (i, line) in lines.iter().enumerate() {
+        let code = code_of(line);
+        if code.is_empty() {
+            continue;
+        }
+        if code.contains(".unwrap()") || code.contains(".expect(") {
+            push(
+                "SCION017",
+                Severity::Error,
+                i,
+                "`.unwrap()` / `.expect()` in production code: handle the error (`?`, `match`, `unwrap_or_else`) or move it under `#[cfg(test)]`".to_string(),
+            );
+        }
+        if code.contains("unsafe {") || code.contains("unsafe fn ") || code.contains("unsafe impl ") {
+            let documented = (i.saturating_sub(3)..=i).any(|j| lines[j].contains("// SAFETY:"));
+            if !documented {
+                push(
+                    "SCION018",
+                    Severity::Error,
+                    i,
+                    "`unsafe` without a `// SAFETY:` comment on the lines above it explaining why the invariants hold".to_string(),
+                );
+            }
+        }
+        if (code.starts_with("#[allow(") || code.starts_with("#![allow(")) && !code.contains("reason") {
+            push(
+                "SCION019",
+                Severity::Warning,
+                i,
+                "`#[allow(..)]` without a `reason = \"..\"`: say why the lint does not apply here".to_string(),
+            );
+        }
+        if is_async_file {
+            const BLOCKING: [&str; 7] = [
+                "thread::sleep(",
+                "std::fs::read",
+                "std::fs::write",
+                "fs::read_to_string(",
+                "block_on(",
+                "TcpStream::connect(",
+                ".recv()",
+            ];
+            if let Some(call) = BLOCKING.iter().find(|call| code.contains(*call)) {
+                push(
+                    "SCION020",
+                    Severity::Warning,
+                    i,
+                    format!("blocking call `{}` in a file with `async` code: it stalls the UI thread; use `cx.spawn` with `scion::net`, or move the work to an `Effect::task`", call.trim_end_matches('(')),
+                );
+            }
+        }
+    }
 }
 
 fn is_hex_digit(b: u8) -> bool {
@@ -911,6 +1220,37 @@ mod lint_tests {
         let mut d3 = Vec::new();
         flag_domain_purity("use scion_core::Store;", "crates/app-shop/src/lib.rs", &mut d3);
         assert!(d3.is_empty());
+    }
+
+    #[test]
+    fn scion017_to_020_audit_production_code_but_not_tests() {
+        let src = "fn load() -> u32 {\n    let v = std::fs::read_to_string(\"x\").unwrap();\n    v.len() as u32\n}\n\
+                   async fn go() { std::thread::sleep(std::time::Duration::from_secs(1)); go2().await }\n\
+                   #[allow(dead_code)]\nfn dead() {}\n\
+                   fn raw() { unsafe { std::hint::unreachable_unchecked() } }\n\
+                   // SAFETY: the pointer came from Box::into_raw above.\nfn ok() { unsafe { drop(Box::from_raw(std::ptr::null_mut::<u8>())) } }\n\
+                   #[cfg(test)]\nmod tests { fn t() { None::<u8>.unwrap(); unsafe { } } }\n";
+        let mut d = Vec::new();
+        flag_production_hygiene(src, "crates/app-shell/src/lib.rs", &mut d);
+        let codes = codes(&d);
+        assert_eq!(codes.iter().filter(|c| **c == "SCION017").count(), 1, "{d:?}");
+        assert_eq!(codes.iter().filter(|c| **c == "SCION018").count(), 1, "{d:?}");
+        assert_eq!(codes.iter().filter(|c| **c == "SCION019").count(), 1, "{d:?}");
+        // The sync file read and the sleep both block an async file.
+        assert_eq!(codes.iter().filter(|c| **c == "SCION020").count(), 2, "{d:?}");
+        assert!(d.iter().any(|x| x.code == "SCION017" && x.file.ends_with(":2")), "line numbers: {d:?}");
+
+        // Integration tests and documented allows are clean; a sync file may read a file.
+        let mut t = Vec::new();
+        flag_production_hygiene(src, "tests/smoke.rs", &mut t);
+        assert!(t.is_empty());
+        let mut a = Vec::new();
+        flag_production_hygiene(
+            "#[allow(clippy::too_many_arguments, reason = \"mirrors the op\")]\nfn f() { let _ = std::fs::read_to_string(\"x\"); }\n",
+            "src/lib.rs",
+            &mut a,
+        );
+        assert!(a.is_empty(), "{a:?}");
     }
 
     #[test]
