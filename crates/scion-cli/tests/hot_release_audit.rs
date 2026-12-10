@@ -35,7 +35,13 @@ fn build(release: bool, hot_reload: bool) -> Result<PathBuf, String> {
     }
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+        // With `--message-format=json` rustc's diagnostics arrive on stdout as JSON lines.
+        let rendered: String = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| v["message"]["rendered"].as_str().map(str::to_string))
+            .collect();
+        return Err(format!("{rendered}{}", String::from_utf8_lossy(&out.stderr)));
     }
     String::from_utf8_lossy(&out.stdout)
         .lines()
