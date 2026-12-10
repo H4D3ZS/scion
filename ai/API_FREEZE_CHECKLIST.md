@@ -2,7 +2,7 @@
 
 **Status: FROZEN for dataset generation (2026-12-11, branch `feat/day1-p0-and-api-freeze`).**
 Every item under "Before freeze" is either resolved in code or explicitly accepted below; the
-stable tables, `ai/imports.rs` (prelude and nested-path blocks) and the 14 recipes of
+stable tables, `ai/imports.rs` (prelude and nested-path blocks) and the 16 recipes of
 `skills/scion/SKILL.md` (`ai/SKILL.md` links to it) compile with warnings denied. Changing a
 frozen name after generation invalidates the trajectories that used it: re-run
 `tools/scion-dataset/generate_traces.py` instead of patching samples.

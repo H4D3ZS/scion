@@ -43,5 +43,6 @@ pub mod supply_chain;
 pub mod symbols;
 pub mod verify;
 pub mod web;
+pub mod workspace;
 pub mod xcode;
 pub mod ota;

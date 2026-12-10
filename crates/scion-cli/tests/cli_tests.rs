@@ -1200,3 +1200,97 @@ fn scaffold_passes_scion_check_strict_and_scion_verify() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn scion_mcp_workspace_tools_search_patch_check_and_imports_stay_inside_the_root() {
+    use scion_cli::workspace::Workspace;
+
+    let root = std::env::temp_dir().join(format!("scion_mcp_ws_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn answer() -> u8 {\n    41\n}\n").unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
+
+    let call = |server: &mut McpServer, name: &str, args: Value| -> (bool, Value) {
+        let resp = server
+            .handle_request(&json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            }))
+            .expect("response");
+        let is_error = resp["result"]["isError"].as_bool().unwrap_or(true);
+        let payload = if is_error {
+            resp["result"]["content"][0]["text"].clone()
+        } else {
+            resp["result"]["structuredContent"].clone()
+        };
+        (is_error, payload)
+    };
+
+    // Without a workspace the tools are listed but refuse to run.
+    let mut bare = McpServer::new_hello_lippie();
+    let list = bare
+        .handle_request(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .unwrap();
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for tool in ["search", "patch_apply", "scion_check", "scion_verify", "scion_imports"] {
+        assert!(names.contains(&tool), "tools/list lacks {tool}");
+    }
+    let (err, msg) = call(&mut bare, "search", json!({"query": "answer"}));
+    assert!(err && msg.as_str().unwrap().contains("no workspace root"));
+
+    let mut server = McpServer::new_hello_lippie()
+        .with_workspace(Workspace::open(&root, false).unwrap());
+
+    let (err, hits) = call(&mut server, "search", json!({"query": "answer"}));
+    assert!(!err);
+    assert_eq!(hits["hits"][0]["path"], "src/lib.rs");
+    assert_eq!(hits["hits"][0]["line"], 1);
+
+    let (err, msg) = call(&mut server, "search", json!({"query": "x", "path": "../"}));
+    assert!(err && msg.as_str().unwrap().contains("`..`"));
+
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn answer() -> u8 {\n-    41\n+    42\n }\n";
+    let (err, applied) = call(&mut server, "patch_apply", json!({"diff": diff}));
+    assert!(!err, "{applied}");
+    assert_eq!(applied["files"][0]["action"], "modified");
+    assert_eq!(
+        fs::read_to_string(root.join("src/lib.rs")).unwrap(),
+        "pub fn answer() -> u8 {\n    42\n}\n"
+    );
+
+    let escape = "--- /dev/null\n+++ b/../escaped.txt\n@@ -0,0 +1,1 @@\n+no\n";
+    let (err, msg) = call(&mut server, "patch_apply", json!({"diff": escape}));
+    assert!(err && msg.as_str().unwrap().contains("`..`"));
+    assert!(!root.parent().unwrap().join("escaped.txt").exists());
+
+    let (err, msg) = call(&mut server, "patch_apply", json!({"diff": "garbage"}));
+    assert!(err && msg.as_str().unwrap().contains("header"));
+
+    // Static `scion check` on a plain crate returns the compact shape.
+    let (err, check) = call(&mut server, "scion_check", json!({"strict": false}));
+    assert!(!err, "{check}");
+    assert!(check["status"].is_string());
+    assert!(check["diagnostic_count"].is_number());
+    assert_eq!(check["rust_files_scanned"], 1);
+
+    let (err, imports) = call(&mut server, "scion_imports", json!({"query": "brownfield"}));
+    assert!(!err);
+    assert_eq!(imports["one_import"], "use scion::prelude::*;");
+    assert!(!imports["matches"].as_array().unwrap().is_empty());
+
+    // Read-only servers still search but never write.
+    let mut read_only = McpServer::new_hello_lippie()
+        .with_workspace(Workspace::open(&root, true).unwrap());
+    let (err, _) = call(&mut read_only, "search", json!({"query": "42"}));
+    assert!(!err);
+    let (err, msg) = call(&mut read_only, "patch_apply", json!({"diff": diff}));
+    assert!(err && msg.as_str().unwrap().contains("read-only"));
+
+    let _ = fs::remove_dir_all(&root);
+}

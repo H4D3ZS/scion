@@ -127,9 +127,13 @@ COMMANDS:
     dev --once --platform <ios|android> [--package <name>] [--screen <route>]
                                         Incremental build/package loop using the shared cache
                                         (--screen deep-launches a single screen)
-    mcp [--host <addr>] [--port <n>]    Start the JSON-RPC 2.0 MCP server (stdio by default;
+    mcp [--root <dir>] [--read-only] [--host <addr>] [--port <n>]
+                                        Start the JSON-RPC 2.0 MCP server (stdio by default;
                                         HTTP when --host is set; non-loopback hosts require a
-                                        printed SCION_MCP_TOKEN bearer token)
+                                        printed SCION_MCP_TOKEN bearer token). Workspace tools
+                                        (search, patch_apply, scion_check, scion_verify) are
+                                        confined to --root (default: cwd); --read-only disables
+                                        patch_apply
     build --release --platform <ios|android> [--package <name>] [--dir <path>] [--abi <list>]
                                         Release cross-compile with crash symbols exported to
                                         dist/symbols/ (iOS .dSYM, Android unstripped .so, manifest)
@@ -658,7 +662,23 @@ fn cmd_hot_dev(args: &[String], project_root: PathBuf, package: String, entry: O
 }
 
 fn cmd_mcp(args: &[String]) -> ExitCode {
-    let mut server = McpServer::new_hello_lippie();
+    // The workspace tools are confined to `--root` (default: the current directory).
+    let root = flag_value(args, "--root")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let workspace = match scion_cli::workspace::Workspace::open(&root, has_flag(args, "--read-only")) {
+        Ok(ws) => ws,
+        Err(err) => {
+            eprintln!("scion mcp error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!(
+        "scion mcp: workspace root {}{}",
+        workspace.root().display(),
+        if workspace.is_read_only() { " (read-only)" } else { "" }
+    );
+    let mut server = McpServer::new_hello_lippie().with_workspace(workspace);
 
     // Default (no `--host`): line-delimited JSON-RPC over stdio for local coding agents.
     let Some(host) = flag_value(args, "--host") else {

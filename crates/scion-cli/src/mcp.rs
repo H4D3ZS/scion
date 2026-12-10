@@ -11,7 +11,12 @@ use scion_core::{
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 use serde_json::{Value, json};
 
-use crate::verify::run_verify_hello_lippie;
+use crate::check::{run_check, run_check_strict};
+use crate::verify::{
+    is_framework_checkout, run_verify_hello_lippie, run_verify_hello_lippie_on_screen,
+    run_verify_project,
+};
+use crate::workspace::Workspace;
 
 /// Returns `true` if `host` is a loopback address (`127.0.0.1`, `::1`, or `localhost`).
 ///
@@ -31,6 +36,9 @@ pub struct McpServer {
     runtime: Runtime,
     layout: LayoutEngine,
     measurer: MockTextMeasurer,
+    /// Project the workspace tools (`search`, `patch_apply`, `scion_check`, `scion_verify`)
+    /// operate on; `None` leaves only the live-runtime tools available.
+    workspace: Option<Workspace>,
 }
 
 impl Default for McpServer {
@@ -75,7 +83,22 @@ impl McpServer {
             runtime,
             layout,
             measurer,
+            workspace: None,
         }
+    }
+
+    /// Attaches the project directory the workspace tools may read and (unless the workspace
+    /// is read-only) patch. Paths in tool calls are relative to its root and confined to it.
+    #[must_use]
+    pub fn with_workspace(mut self, workspace: Workspace) -> Self {
+        self.workspace = Some(workspace);
+        self
+    }
+
+    fn workspace(&self) -> Result<&Workspace, String> {
+        self.workspace
+            .as_ref()
+            .ok_or_else(|| "no workspace root: start `scion mcp --root <dir>`".to_string())
     }
 
     /// Runs the blocking JSON-RPC 2.0 line-delimited stdio loop until EOF.
@@ -288,6 +311,11 @@ impl McpServer {
                 let report = run_verify_hello_lippie();
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
+            "search" => self.tool_search(args),
+            "patch_apply" => self.tool_patch_apply(args),
+            "scion_check" => self.tool_scion_check(args),
+            "scion_verify" => self.tool_scion_verify(args),
+            "scion_imports" => Ok(tool_scion_imports(args)),
             other => Err(format!("unknown MCP tool '{other}'")),
         }
     }
@@ -638,6 +666,131 @@ impl McpServer {
             "tree": self.tool_inspect_tree()
         }))
     }
+
+    fn tool_search(&self, args: &Value) -> Result<Value, String> {
+        let ws = self.workspace()?;
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "search requires a string `query`".to_string())?;
+        let path = args.get("path").and_then(Value::as_str);
+        let extensions: Option<Vec<String>> = args.get("extensions").and_then(|v| {
+            v.as_array().map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim_start_matches('.').to_string())
+                    .collect()
+            })
+        });
+        let max_results = args
+            .get("max_results")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        let report = ws.search(query, path, extensions.as_deref(), max_results)?;
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    }
+
+    fn tool_patch_apply(&self, args: &Value) -> Result<Value, String> {
+        let ws = self.workspace()?;
+        let diff = args
+            .get("diff")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "patch_apply requires a unified `diff` string".to_string())?;
+        let report = ws.patch_apply(diff)?;
+        Ok(json!({
+            "applied": true,
+            "root": ws.root().display().to_string(),
+            "files": report.files,
+        }))
+    }
+
+    fn tool_scion_check(&self, args: &Value) -> Result<Value, String> {
+        let ws = self.workspace()?;
+        let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(true);
+        // `cargo check` can take minutes on a cold tree; static rules are the default.
+        let cargo = args.get("cargo").and_then(Value::as_bool).unwrap_or(false);
+        let report = if strict {
+            run_check_strict(ws.root(), cargo)
+        } else {
+            run_check(ws.root(), cargo)
+        };
+        let diagnostics: Vec<Value> = report
+            .diagnostics
+            .iter()
+            .map(|d| {
+                json!({
+                    "severity": format!("{:?}", d.severity).to_lowercase(),
+                    "code": d.code,
+                    "file": d.file,
+                    "message": d.message,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "passed": report.passed,
+            "status": format!("{:?}", report.status).to_lowercase(),
+            "project_root": report.project_root,
+            "rust_files_scanned": report.rust_files_scanned,
+            "diagnostic_count": diagnostics.len(),
+            "diagnostics": diagnostics,
+            "receipt": serde_json::to_value(&report.receipt).unwrap_or(Value::Null),
+        }))
+    }
+
+    fn tool_scion_verify(&self, args: &Value) -> Result<Value, String> {
+        let ws = self.workspace()?;
+        let screen = args.get("screen").and_then(Value::as_str);
+        let full = if is_framework_checkout(ws.root()) {
+            serde_json::to_value(run_verify_hello_lippie_on_screen(screen))
+                .map_err(|e| e.to_string())?
+        } else {
+            run_verify_project(ws.root(), screen)?
+        };
+        Ok(compact_verify_report(full))
+    }
+}
+
+/// Keeps a verify report small enough for a tool result: failing scenarios in full, passing
+/// ones as names only.
+fn compact_verify_report(mut full: Value) -> Value {
+    let Some(obj) = full.as_object_mut() else {
+        return full;
+    };
+    if let Some(Value::Array(scenarios)) = obj.remove("scenarios") {
+        let (failed, passed): (Vec<Value>, Vec<Value>) = scenarios
+            .into_iter()
+            .partition(|s| s.get("passed").and_then(Value::as_bool) == Some(false));
+        let passed_names: Vec<Value> = passed
+            .iter()
+            .filter_map(|s| s.get("name").cloned())
+            .collect();
+        obj.insert("failed_scenarios".to_string(), Value::Array(failed));
+        obj.insert("passed_scenarios".to_string(), Value::Array(passed_names));
+    }
+    full
+}
+
+/// The verified import map (`ai/imports.rs`, compile-tested) with optional substring filter.
+fn tool_scion_imports(args: &Value) -> Value {
+    const IMPORTS: &str = include_str!("../../../ai/imports.rs");
+    let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+    let matches: Vec<Value> = if query.is_empty() {
+        Vec::new()
+    } else {
+        IMPORTS
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains(query))
+            .map(|(i, l)| json!({ "line": i + 1, "text": l.trim() }))
+            .collect()
+    };
+    json!({
+        "source": "ai/imports.rs",
+        "one_import": "use scion::prelude::*;",
+        "query": query,
+        "matches": matches,
+        "imports": IMPORTS,
+    })
 }
 
 /// Reads one HTTP/1.1 request (headers + `Content-Length` body) from `stream`.
@@ -847,6 +1000,61 @@ fn tool_definitions() -> Value {
             "name": "run_verify",
             "description": "Run the autonomous multi-viewport (375pt/680pt/834pt, light/dark, 1.0x/1.5x font_scale) and 42-case parity conformance audit.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "search",
+            "description": "Read-only substring search over the project's text files (rs, toml, md, json, java, kt, swift, ...). Paths are root-relative; `target/`, `.git/` and symlinks are never read. Returns `{path, line, text}` hits (max 200).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "path": { "type": "string", "description": "Root-relative directory to scope the search to." },
+                    "extensions": { "type": "array", "items": { "type": "string" } },
+                    "max_results": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "patch_apply",
+            "description": "Apply a unified diff (`--- a/path` / `+++ b/path`, `/dev/null` for create or delete) to the project atomically: all hunks are validated against the files first, writes are temp+rename, paths are confined to the root (no `..`, no absolute paths, no symlink escapes). Refused when the server runs with --read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "diff": { "type": "string" } },
+                "required": ["diff"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "scion_check",
+            "description": "Run `scion check` on the project root and return compact JSON diagnostics (code, file, message) plus the gate receipt. `strict` (default true) enables the release rules; `cargo` (default false) also runs `cargo check`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "strict": { "type": "boolean" },
+                    "cargo": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "scion_verify",
+            "description": "Run `scion verify` for the project root (the app's `build_app`; the reference app inside the framework checkout) and return the tiered report with failing scenarios in full and passing scenarios by name.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "screen": { "type": "string" } },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "scion_imports",
+            "description": "Return the compile-verified Scion import map (every name resolves), optionally filtered by `query` substring, so generated code imports the right symbols.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "query": { "type": "string" } },
+                "additionalProperties": false
+            }
         }
     ])
 }

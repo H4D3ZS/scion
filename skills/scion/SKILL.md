@@ -81,6 +81,11 @@ all of them to an instant step, so never hand-roll durations.
    (`touch_target_too_small`, `placeholder_copy`, `duplicated_boilerplate`), **finish** never
    blocks (`redundant_a11y_hint`).
 6. Repeat until all three pass with zero diagnostics.
+   From an agent, the same gates are MCP tools: `scion mcp --root <project>` exposes
+   `scion_check`, `scion_verify`, `scion_imports`, a read-only `search` and an atomic
+   `patch_apply` (unified diff) confined to the project root, next to the live-runtime tools
+   (`inspect_tree`, `tap_node`, `type_text`, `advance_clock`, ...). `--read-only` disables
+   `patch_apply`; the transport is stdio or `127.0.0.1` HTTP.
 7. Picking a look: `references/themes/` has six material recipes (liquid glass, material crisp,
    editorial paper, dark forge, high-contrast utility, warm commerce) built from real tokens.
 
@@ -631,3 +636,81 @@ fn main() {
     run_app(build_app);
 }
 ```
+
+### 15. Native SDK view inside a Scion screen (`PlatformView`)
+
+```rust
+use scion::prelude::*;
+
+// Register once at startup, per platform (any UIView / android.view.View):
+// scion_ios::register_platform_view_with("map", PlatformViewHandlers { create, update, unmount })
+// scion_android::register_platform_view_with("map", PlatformViewHandlers { .. })
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Material3.resolve(cx);
+        Column::new(cx, move |cx| {
+            cx.text("Store map").text_style(TextStyle::title(theme));
+            // Typed params travel as a JSON string; a changed string emits `UpdatePlatformView`.
+            cx.platform_view_with("map", r#"{"lat":14.59,"lng":120.98,"zoom":12}"#)
+                .height(Dimension::Px(240.0))
+                .width(Dimension::Percent(100.0))
+                .corner_radius(theme.radius_card)
+                // The map pans itself; Scion's scroll views must not steal the gesture.
+                .gesture_ownership(GestureOwnership::HostFirst)
+                .test_id("store.map")
+                .on_dispose(|| {});
+        })
+        .gap(theme.m);
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+Scion owns the frame, clip, z-order and visibility of the slot (`rt.platform_view_state(id)`);
+the host owns the view inside it. `GestureOwnership::ScionFirst` (default) lets Scion scroll
+views and pressables win; `HostFirst` gives the native view the touch sequence.
+
+### 16. Embedding a Scion screen in an existing app (brownfield)
+
+```rust
+use scion::prelude::*;
+use scion::brownfield::{emit_event, host_props, register_screen};
+
+// Called from the Rust library the host app links. Props come in as JSON, events go out typed.
+pub fn register() {
+    register_screen("checkout", |rt| {
+        rt.build(|cx| {
+            let theme = Preset::Material3.resolve(cx);
+            let props: serde_json::Value = serde_json::from_str(&host_props()).unwrap_or_default();
+            let order_id = props["order_id"].as_str().unwrap_or("").to_string();
+            Column::new(cx, move |cx| {
+                cx.text(format!("Order {order_id}")).text_style(TextStyle::title(theme));
+                let paid_id = order_id.clone();
+                button(cx, "Pay", ButtonVariant::Primary, theme)
+                    .test_id("checkout.pay")
+                    .on_tap(move || emit_event("paid", format!(r#"{{"order_id":"{paid_id}"}}"#)));
+            })
+            .gap(theme.m);
+        });
+    });
+}
+
+fn main() {
+    register();
+}
+```
+
+Host side: iOS `ScionViewController` via `scion_embed_view_controller("checkout", props_json)`
+with `scion_embed_set_event_sink` / `scion_embed_set_crash_sink`; Android
+`ScionFragment.newInstance("checkout", propsJson)` with `setEventListener` and
+`ScionHost.setCrashListener`. One Scion runtime per process is the Day-1 limit.
+
+`.test_id("checkout.pay")` becomes `accessibilityIdentifier` (XCUITest), the Android view tag
+and `resource-id` (`<package>:id/checkout.pay`, Espresso / UIAutomator / Appium) and
+`data-testid` on the web. It never replaces the spoken `.a11y_label`. Every FFI entry runs
+behind a panic firewall: a Rust panic becomes a structured `CrashReport` for the host instead
+of a process abort, and `scion build --release --platform ios|android` writes the matching
+dSYM / unstripped `.so` under `dist/symbols/`.

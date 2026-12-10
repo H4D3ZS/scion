@@ -40,3 +40,9 @@ use scion::net::ws::{Message, WebSocket, connect};
 use scion::virtualize::{virtual_grid, virtual_list}; // what `VirtualList` / `VirtualGrid` compile to
 use scion::scion_layout::motion::{MotionCommand, VelocityTracker};
 use scion::scion_core::display;
+
+// Enterprise seams (Day-1 P1). `GestureOwnership` is in the prelude; the brownfield items live
+// under `scion::brownfield`. `.test_id("checkout.pay")`, `.gesture_ownership(..)` and
+// `cx.platform_view_with(slot, params)` are builder / context methods and need no import.
+use scion::prelude::GestureOwnership;
+use scion::brownfield::{HostEvent, emit_event, host_props, register_screen, take_events};

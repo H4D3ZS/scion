@@ -31,6 +31,7 @@ graph TD
     scion-android --> scion-layout
     scion-android --> scion-net
     scion-android --> scion-ota
+    scion-android --> scion-platform
     scion-cli --> hello-lippie
     scion-cli --> scion-core
     scion-cli --> scion-layout
@@ -40,11 +41,14 @@ graph TD
     scion-cli --> scion-wasm-abi
     scion-cli --> scion-web
     scion-core
+    scion-gallery --> scion-android
+    scion-gallery --> scion-ios
     scion-gallery --> scion-ui
     scion-ios --> scion-core
     scion-ios --> scion-layout
     scion-ios --> scion-net
     scion-ios --> scion-ota
+    scion-ios --> scion-platform
     scion-layout --> scion-core
     scion-net
     scion-ota --> scion-core
@@ -79,20 +83,20 @@ The API digest changes with any public declaration.
 | `hello-lippie` | Reference Project Scion demo application. | 4 | `f668e2ce2f07` |
 | `hello-lippie-wasm` | Real `wasm32-unknown-unknown` guest module packaging `hello-lippie` for `scion-ota` (interpreted via `wasmi`) and `scion web` (mounted in the browser Website View). | 1 | `7a58fb664bb1` |
 | `hot-fixture` | A small guest app built into several distinct `.wasm` modules (see the Cargo features) for the `scion dev` hot-reload contract tests in `scion-ota`. | 2 | `14b4f368e1cd` |
-| `scion` | # Scion, batteries included | 2 | `af413cd1c1b1` |
+| `scion` | # Scion, batteries included | 2 | `922c31e15d59` |
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 24 | `d30835691bdb` |
-| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 84 | `071ea4a5bf6a` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 338 | `02a7a16b2499` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 247 | `b531e07dac87` |
-| `scion-gallery` | the living catalog of Scion's first-party design system. | 13 | `0b948272adb6` |
-| `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 36 | `e315161dd0f6` |
+| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 92 | `d1fe662e65e8` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 366 | `37205a82fb2b` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 259 | `a3729019deca` |
+| `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `e788dcdbfe92` |
+| `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 45 | `dead801164e6` |
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 61 | `3e28b0473e8c` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 30 | `e9a726836649` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 33 | `b86dd179bf68` |
-| `scion-platform` | Unified cross-platform entry, secure storage, clipboard, haptics, lifecycle, and Tier-A native capability traits (`WebAuth`, `Location`, `CameraCapture`, `Biometrics`, `PushToken`, `DeepLinks`). The `Mock*` host implementations exist in debug builds only, so a release app can never ship a fake keystore, biometric prompt or auth flow by accident. | 39 | `506dc56d6ac9` |
-| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 35 | `5c444da1baec` |
+| `scion-platform` | Unified cross-platform entry, secure storage, clipboard, haptics, lifecycle, and Tier-A native capability traits (`WebAuth`, `Location`, `CameraCapture`, `Biometrics`, `PushToken`, `DeepLinks`). The `Mock*` host implementations exist in debug builds only, so a release app can never ship a fake keystore, biometric prompt or auth flow by accident. | 42 | `16b065ee599c` |
+| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 35 | `cfb2aa2d6eda` |
 | `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 9 | `fd6ce0b31fff` |
-| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 244 | `b990ddd53e18` |
+| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 246 | `1be367eba1e6` |
 | `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 42 | `13528fe00d0e` |
 | `scion-web` | Browser "Website View" DOM mounter, responsive mobile device preview shell (`375x812`, `393x852`, `834x1194`, light/dark toggle), and `scion mcp`-compatible browser AI agent bridge. | 5 | `0914b53da209` |
 

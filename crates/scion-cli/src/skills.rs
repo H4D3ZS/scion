@@ -34,7 +34,7 @@ pub struct BundledSkill {
 pub const BUNDLED_SKILLS: &[BundledSkill] = &[
     BundledSkill {
         name: "scion",
-        description: "Write and verify a Scion app or screen: rules, workflow (cargo check, scion check --strict, scion verify), the compiler-checked error table, 14 compiled recipes, motion presets and six theme recipes. Read before generating any app code.",
+        description: "Write and verify a Scion app or screen: rules, workflow (cargo check, scion check --strict, scion verify), the compiler-checked error table, 16 compiled recipes, motion presets and six theme recipes. Read before generating any app code.",
         body: include_str!("../../../skills/scion/SKILL.md"),
         references: &[
             BundledReference {
@@ -258,7 +258,7 @@ scion identity --tolerance 0.5                                    # cross-platfo
 
 ## Progressive disclosure — read the skill before you do the work
 Skills are installed under `.agents/skills/<name>/SKILL.md` and `.claude/skills/`.
-- Writing any app code (a screen, a store, a fetch) → read `scion` first: its 14 recipes
+- Writing any app code (a screen, a store, a fetch) → read `scion` first: its 16 recipes
   compile, its error table maps rustc / scion check / scion verify output to fixes, and
   `references/themes/` has six theme recipes.
 - Writing or changing a UI screen or component → read `scion-ui-craft`

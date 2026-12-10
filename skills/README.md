@@ -10,7 +10,7 @@ scion skills install [--target claude|codex|agents|all]   # from the scion binar
 
 | Skill | Read when |
 | --- | --- |
-| `scion` | Writing any Scion app code. 14 recipes compile as doctests of the `scion` crate; `references/themes/` has six theme recipes. `ai/SKILL.md` links here for the dataset tooling. |
+| `scion` | Writing any Scion app code. 16 recipes compile as doctests of the `scion` crate; `references/themes/` has six theme recipes. `ai/SKILL.md` links here for the dataset tooling. |
 | `scion-ui-craft` | Building a screen or component (+ `references/motion-and-gestures.md`). |
 | `scion-rust-ddd` | Laying out crates, domain types, stores (+ `references/bloc-and-ports.md`). |
 | `scion-ai-patterns` | Any on-device / hybrid AI feature (+ `references/mobile-memory-and-ota.md`). |

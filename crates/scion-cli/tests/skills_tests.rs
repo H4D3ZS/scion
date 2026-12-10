@@ -75,7 +75,7 @@ fn scion_skills_install_writes_all_six_skill_md_files_with_valid_frontmatter() {
             );
             assert_eq!(name_val, name, "frontmatter name mismatch in {}", path.display());
 
-            // SKILL.md entrypoints stay lean (< 140 lines); `scion` carries the 14 compiled
+            // SKILL.md entrypoints stay lean (< 140 lines); `scion` carries the 16 compiled
             // recipes and the error table, so it is the one long skill.
             assert!(
                 name == "scion" || body.lines().count() < 140,
