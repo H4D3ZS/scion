@@ -447,6 +447,8 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         scion_core::host::set_props(props);
         let host_global = env.new_global_ref(&activity)?;
         let mounter_global = env.new_global_ref(&mounter)?;
+        // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
+        crate::secure_storage::KeystoreStorage::install(env.get_java_vm()?, env.new_global_ref(&activity)?);
         // Before any app or OTA guest code can start a request.
         crate::net::install(env)?;
         // A fresh activity means a fresh `ScionViewMounter` with an empty string/bitmap cache;

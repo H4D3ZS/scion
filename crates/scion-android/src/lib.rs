@@ -20,6 +20,8 @@ pub mod pack;
 #[cfg(target_os = "android")]
 pub mod jni_bridge;
 #[cfg(target_os = "android")]
+pub mod secure_storage;
+#[cfg(target_os = "android")]
 pub mod measure;
 #[cfg(target_os = "android")]
 pub mod net;

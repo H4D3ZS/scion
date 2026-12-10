@@ -23,6 +23,8 @@ pub mod app;
 #[cfg(target_os = "ios")]
 pub mod brownfield;
 #[cfg(target_os = "ios")]
+pub mod secure_storage;
+#[cfg(target_os = "ios")]
 pub mod embed;
 #[cfg(target_os = "ios")]
 pub mod fonts;

@@ -20,7 +20,7 @@ mod queue;
 pub mod rest;
 
 pub use catalog::{Category, PluginCatalog, PluginEntry, PluginTier};
-pub use client::{MockPluginClient, PluginClient, StreamControl, link, linked};
+pub use client::{MockPluginClient, PluginClient, SecureStorageClient, StreamControl, base64, link, link_secure_storage, linked};
 pub use error::PluginError;
 #[cfg(feature = "sqlite")]
 pub use queue::{Delivery, FlushReport, OfflineQueue, QueuedRequest};

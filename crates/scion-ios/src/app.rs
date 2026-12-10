@@ -899,8 +899,9 @@ fn boot_state(
     builder: Option<AppBuilder>,
     mtm: MainThreadMarker,
 ) -> IosAppState {
-    // Before any app or OTA guest code can start a request.
+    // Before any app or OTA guest code can start a request or read a secret.
     crate::net::install();
+    crate::secure_storage::KeychainStorage::install();
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
     let mut runtime = Runtime::with_viewport(viewport);
 

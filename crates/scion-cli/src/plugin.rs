@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use scion_plugin::catalog::{PlistEntry, PlistValue};
+use scion_plugin::catalog::{Operation, OperationKind, PlistEntry, PlistValue, Platforms};
 use scion_plugin::generator::{self, GeneratedFiles, ScionSource};
 use scion_plugin::{Category, PluginCatalog, PluginEntry, PluginTier};
 use serde::Serialize;
@@ -910,7 +910,9 @@ fn xml_escape(input: &str) -> String {
 const USAGE: &str = "usage: scion plugin <command>
     search [query] [--category <cat>] [--tier a|b|c] [--json]
     info <slug>
-    add <slug>... [--dir <app>] [--force]";
+    add <slug>... [--dir <app>] [--force]
+    new <name> [--dir <app>] [--methods a,b] [--streams c] [--category <cat>] [--ios-frameworks X,Y]
+        Scaffold a typed native plugin (Rust API + Swift async throws + Kotlin suspend adapters)";
 
 /// Entry point for `scion plugin`.
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -919,6 +921,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "search" => search_command(rest),
         "info" => info_command(rest),
         "add" => add_command(rest),
+        "new" => new_command(rest),
         other => Err(format!("unknown plugin command '{other}'\n{USAGE}")),
     };
     print!("{}", output.map_err(|e| format!("error: {e}"))?);
@@ -1103,6 +1106,373 @@ fn add_command(args: &[String]) -> Result<String, String> {
     }
     out.push_str("Updated Cargo.toml and scion.toml.\n");
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// `scion plugin new`: the typed native plugin contract
+// ---------------------------------------------------------------------------
+
+/// Builds the catalog-shaped entry for a hand-written Tier B plugin called `name`.
+fn custom_entry(name: &str, methods: &[&str], streams: &[&str], category: Category, ios_frameworks: &[String]) -> Result<PluginEntry, String> {
+    let valid = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+    if !valid {
+        return Err(format!("plugin name '{name}' must be lowercase-kebab (a-z, 0-9, -)"));
+    }
+    let mut operations = Vec::new();
+    for (kind, names) in [(OperationKind::Call, methods), (OperationKind::Stream, streams)] {
+        for method in names {
+            let ok = method.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                && method.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+            if !ok {
+                return Err(format!("method '{method}' must be snake_case"));
+            }
+            operations.push(Operation { name: (*method).to_string(), kind: kind.clone() });
+        }
+    }
+    if operations.is_empty() {
+        return Err("name at least one method: --methods pay,refund [--streams status]".to_string());
+    }
+    let display = name
+        .split('-')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut entry = PluginEntry {
+        slug: name.to_string(),
+        name: display.clone(),
+        category,
+        tier: PluginTier::TierB,
+        summary: format!("{display}: a native SDK behind the typed Scion plugin contract"),
+        platforms: Platforms { ios: true, android: true, web: false },
+        ios_frameworks: ios_frameworks.to_vec(),
+        ios_plist_keys: Vec::new(),
+        ios_entitlements: Vec::new(),
+        android_permissions: Vec::new(),
+        android_maven_deps: Vec::new(),
+        android_components: Vec::new(),
+        env_secrets: Vec::new(),
+        optional_secrets: Vec::new(),
+        base_url: String::new(),
+        auth: Vec::new(),
+        operations,
+        quickstart_snippet: String::new(),
+    };
+    entry.quickstart_snippet = format!(
+        "use scion_plugin_{ident}::*;\n\nfn demo() -> Result<(), PluginError> {{\n    let plugin = {ty}::linked()?;\n    let _ = plugin.{first}(&json!({{}}))?;\n    Ok(())\n}}\n",
+        ident = name.replace('-', "_"),
+        ty = generator::type_name(&entry),
+        first = methods.first().or(streams.first()).copied().unwrap_or("call"),
+    );
+    Ok(entry)
+}
+
+fn pascal_case(slug: &str) -> String {
+    slug.split(['-', '_'])
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The Swift adapter: one `async throws` method per operation, bridged into the C entry point
+/// Rust calls, so the developer never writes C.
+fn swift_adapter(entry: &PluginEntry) -> String {
+    let ident = entry.slug.replace('-', "_");
+    let ty = pascal_case(&entry.slug);
+    let imports: String = entry.ios_frameworks.iter().map(|f| format!("import {f}\n")).collect();
+    let mut methods = String::new();
+    let mut cases = String::new();
+    for op in &entry.operations {
+        let swift = pascal_case(&op.name);
+        let swift = swift[..1].to_lowercase() + &swift[1..];
+        if op.kind == OperationKind::Stream {
+            methods.push_str(&format!(
+                "\n    /// Stream `{name}`: yield each event as a JSON object; return to end the stream.\n    public func {swift}(_ args: [String: Any]) -> AsyncThrowingStream<[String: Any], Error> {{\n        AsyncThrowingStream {{ continuation in\n            // TODO: subscribe to the SDK and call continuation.yield([...]) / continuation.finish()\n            continuation.finish(throwing: ScionPluginError(code: \"unimplemented\", message: \"{name}\"))\n        }}\n    }}\n",
+                name = op.name
+            ));
+            cases.push_str(&format!(
+                "        case \"{name}\":\n            Task {{\n                do {{\n                    for try await event in adapter.{swift}(args) {{\n                        if !emit(context, callback, [\"event\": event]) {{ break }}\n                    }}\n                    _ = emit(context, callback, [\"done\": true])\n                }} catch {{\n                    _ = emit(context, callback, failure(error))\n                }}\n            }}\n",
+                name = op.name
+            ));
+        } else {
+            methods.push_str(&format!(
+                "\n    /// `{name}`: call the SDK and return a JSON object; throw to report an error.\n    public func {swift}(_ args: [String: Any]) async throws -> [String: Any] {{\n        // TODO: call the SDK\n        throw ScionPluginError(code: \"unimplemented\", message: \"{name}\")\n    }}\n",
+                name = op.name
+            ));
+            cases.push_str(&format!(
+                "        case \"{name}\":\n            Task {{\n                do {{\n                    _ = emit(context, callback, [\"result\": try await adapter.{swift}(args)])\n                }} catch {{\n                    _ = emit(context, callback, failure(error))\n                }}\n            }}\n",
+                name = op.name
+            ));
+        }
+    }
+    format!(
+        r#"// `{slug}` iOS adapter, scaffolded by `scion plugin new {slug}`.
+//
+// Write the SDK calls as plain `async throws` Swift in `{ty}Adapter`; the bridge at the bottom is
+// the only C surface and is complete. Build this file into a framework, package it with
+// `xcodebuild -create-xcframework`, and pin it in scion-plugin.toml (`xcframework_url`,
+// `xcframework_sha256`). The iOS host links it with `scion_plugin::link("{slug}", ...)`.
+
+import Foundation
+{imports}
+/// An error the adapter reports to Rust as `{{"error": {{"code", "message"}}}}`.
+public struct ScionPluginError: Error {{
+    public let code: String
+    public let message: String
+    public init(code: String, message: String) {{ self.code = code; self.message = message }}
+}}
+
+/// The SDK wrapper. Every method receives the JSON arguments the Rust API passed.
+public final class {ty}Adapter {{
+    public static let shared = {ty}Adapter()
+    public init() {{}}
+{methods}}}
+
+// MARK: - Bridge (generated, no changes needed)
+
+/// Receives one UTF-8 JSON object, valid only during the call; returns `false` to stop a stream.
+public typealias ScionPluginCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>) -> Bool
+
+private func emit(_ context: UnsafeMutableRawPointer?, _ callback: ScionPluginCallback, _ object: [String: Any]) -> Bool {{
+    guard let data = try? JSONSerialization.data(withJSONObject: object),
+          let text = String(data: data, encoding: .utf8) else {{
+        return callback(context, "{{"error":{{"code":"encode","message":"result is not JSON"}}}}")
+    }}
+    return text.withCString {{ callback(context, $0) }}
+}}
+
+private func failure(_ error: Error) -> [String: Any] {{
+    if let error = error as? ScionPluginError {{
+        return ["error": ["code": error.code, "message": error.message]]
+    }}
+    return ["error": ["code": "native", "message": String(describing: error)]]
+}}
+
+@_cdecl("scion_plugin_{ident}_invoke")
+public func scion_plugin_{ident}_invoke(
+    _ method: UnsafePointer<CChar>,
+    _ argsJson: UnsafePointer<CChar>,
+    _ context: UnsafeMutableRawPointer?,
+    _ callback: ScionPluginCallback
+) {{
+    let adapter = {ty}Adapter.shared
+    let method = String(cString: method)
+    let args = (try? JSONSerialization.jsonObject(with: Data(String(cString: argsJson).utf8))) as? [String: Any] ?? [:]
+    switch method {{
+{cases}        default:
+            _ = emit(context, callback, ["error": ["code": "unknown_method", "message": method]])
+    }}
+}}
+"#,
+        slug = entry.slug,
+    )
+}
+
+/// The Kotlin adapter: one `suspend fun` per operation (a `Flow` per stream), bridged into the
+/// `invoke` entry point the Android host calls over JNI.
+fn kotlin_adapter(entry: &PluginEntry) -> String {
+    let ident = entry.slug.replace('-', "_");
+    let ty = pascal_case(&entry.slug);
+    let mut methods = String::new();
+    let mut cases = String::new();
+    for op in &entry.operations {
+        let kt = pascal_case(&op.name);
+        let kt = kt[..1].to_lowercase() + &kt[1..];
+        if op.kind == OperationKind::Stream {
+            methods.push_str(&format!(
+                "\n    /** Stream `{name}`: emit each event as a JSONObject; complete to end the stream. */\n    fun {kt}(args: JSONObject): Flow<JSONObject> = flow {{\n        // TODO: subscribe to the SDK and emit(JSONObject(...))\n        throw ScionPluginException(\"unimplemented\", \"{name}\")\n    }}\n",
+                name = op.name
+            ));
+            cases.push_str(&format!(
+                "            \"{name}\" -> scope.launch {{\n                try {{\n                    adapter.{kt}(args).collect {{ event -> if (!emit(callback, JSONObject().put(\"event\", event))) throw CancellationException() }}\n                    emit(callback, JSONObject().put(\"done\", true))\n                }} catch (e: CancellationException) {{\n                }} catch (e: Throwable) {{\n                    emit(callback, failure(e))\n                }}\n            }}\n",
+                name = op.name
+            ));
+        } else {
+            methods.push_str(&format!(
+                "\n    /** `{name}`: call the SDK and return a JSONObject; throw to report an error. */\n    suspend fun {kt}(args: JSONObject): JSONObject {{\n        // TODO: call the SDK\n        throw ScionPluginException(\"unimplemented\", \"{name}\")\n    }}\n",
+                name = op.name
+            ));
+            cases.push_str(&format!(
+                "            \"{name}\" -> scope.launch {{\n                try {{\n                    emit(callback, JSONObject().put(\"result\", adapter.{kt}(args)))\n                }} catch (e: Throwable) {{\n                    emit(callback, failure(e))\n                }}\n            }}\n",
+                name = op.name
+            ));
+        }
+    }
+    format!(
+        r#"// `{slug}` Android adapter, scaffolded by `scion plugin new {slug}`.
+//
+// Write the SDK calls as plain `suspend fun`s (and `Flow`s for streams) in `{ty}Adapter`; the
+// bridge object at the bottom is complete. Build this file into a library module, package the
+// `.aar`, and pin it in scion-plugin.toml (`aar_url`, `aar_sha256`). The Android host links it
+// with `scion_plugin::link("{slug}", ...)` over JNI.
+
+package dev.scion.plugin.{ident}
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/** An error the adapter reports to Rust as `{{"error": {{"code", "message"}}}}`. */
+class ScionPluginException(val code: String, override val message: String) : Exception(message)
+
+/** The SDK wrapper. Every method receives the JSON arguments the Rust API passed. */
+object {ty}Adapter {{
+{methods}}}
+
+// Bridge (generated, no changes needed)
+
+object {ty}Bridge {{
+    /** Receives `{{"result": ...}}`, `{{"event": ...}}`, `{{"done": true}}` or `{{"error": ...}}`; returns false to stop a stream. */
+    fun interface Callback {{
+        fun onMessage(json: String): Boolean
+    }}
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val adapter = {ty}Adapter
+
+    private fun emit(callback: Callback, message: JSONObject): Boolean = callback.onMessage(message.toString())
+
+    private fun failure(e: Throwable): JSONObject = when (e) {{
+        is ScionPluginException -> JSONObject().put("error", JSONObject().put("code", e.code).put("message", e.message))
+        else -> JSONObject().put("error", JSONObject().put("code", "native").put("message", e.toString()))
+    }}
+
+    @JvmStatic
+    fun invoke(method: String, argsJson: String, callback: Callback) {{
+        val args = runCatching {{ JSONObject(argsJson) }}.getOrElse {{ JSONObject() }}
+        when (method) {{
+{cases}            else -> emit(callback, JSONObject().put("error", JSONObject().put("code", "unknown_method").put("message", method)))
+        }}
+    }}
+}}
+"#,
+        slug = entry.slug,
+    )
+}
+
+fn plugin_readme(entry: &PluginEntry) -> String {
+    let ty = pascal_case(&entry.slug);
+    let ident = entry.slug.replace('-', "_");
+    let methods: Vec<String> = entry
+        .operations
+        .iter()
+        .map(|op| format!("`{}` ({})", op.name, if op.kind == OperationKind::Stream { "stream" } else { "call" }))
+        .collect();
+    format!(
+        r#"# scion-plugin-{slug}
+
+A typed native plugin for Scion, scaffolded by `scion plugin new {slug}`. Methods: {methods}.
+
+| Layer | File | You write |
+| --- | --- | --- |
+| Rust API the app calls | `src/lib.rs` | nothing: `{ty}::linked()?.{first}(&json!({{..}}))` is generated, with `MockPlugin` for tests |
+| iOS adapter | `ios/{ty}Plugin.swift` | the `async throws` bodies of `{ty}Adapter` (SDK calls); the `@_cdecl` bridge is complete |
+| Android adapter | `android/{ty}Plugin.kt` | the `suspend fun` / `Flow` bodies of `{ty}Adapter`; the JNI-facing `{ty}Bridge` is complete |
+
+The wire contract is one JSON object per call (`{{"result": ..}}`, `{{"event": ..}}`, `{{"done": true}}`,
+`{{"error": {{"code", "message"}}}}`), the same seam `scion_plugin::PluginClient` uses for every
+plugin in the catalog and for the built-in `secure-storage` backend.
+
+## Ship it
+
+1. **iOS**: add `ios/{ty}Plugin.swift` to a framework target with the vendor SDK, build it for
+   `iphoneos` and `iphonesimulator`, then
+   `xcodebuild -create-xcframework -framework A.framework -framework B.framework -output {ty}.xcframework`.
+   Host it over https and pin it in `scion-plugin.toml` (`[ios] xcframework_url`, `xcframework_sha256`).
+2. **Android**: add `android/{ty}Plugin.kt` to a library module with the vendor SDK
+   (`kotlinx-coroutines` + `org.json`), `./gradlew :module:assembleRelease`, host the `.aar` and
+   pin it (`[android] aar_url`, `aar_sha256`, `permissions`, `maven`).
+3. `scion ship` merges the manifest keys and verifies the pinned digests; the hosts register the
+   adapter under `"{slug}"` so `{ty}::linked()` resolves at run time.
+
+See `docs/NATIVE_PLUGINS.md` in the Scion checkout for the full guide. The entry point symbol is
+`scion_plugin_{ident}_invoke`.
+"#,
+        slug = entry.slug,
+        methods = methods.join(", "),
+        first = entry.operations.first().map(|op| op.name.as_str()).unwrap_or("call"),
+    )
+}
+
+fn new_command(args: &[String]) -> Result<String, String> {
+    let (names, flags) = parse_args(args, &["--dir", "--methods", "--streams", "--category", "--ios-frameworks"], &[])?;
+    let [name] = names.as_slice() else {
+        return Err(format!("expected exactly one plugin name\n{USAGE}"));
+    };
+    let split = |key: &str| -> Vec<&str> {
+        flags.get(key).map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
+    };
+    let category: Category = flags.get("--category").copied().unwrap_or("hardware").parse()?;
+    let frameworks: Vec<String> = split("--ios-frameworks").into_iter().map(str::to_string).collect();
+    let entry = custom_entry(name, &split("--methods"), &split("--streams"), category, &frameworks)?;
+    let dir = Path::new(flags.get("--dir").copied().unwrap_or("."));
+    let added = new_plugin(dir, &entry)?;
+    Ok(format!(
+        "+ {slug}: scaffolded {path}\n    - Rust API: {path}/src/lib.rs ({ty}::linked())\n    - iOS adapter: {path}/ios/{ty}Plugin.swift (async throws)\n    - Android adapter: {path}/android/{ty}Plugin.kt (suspend fun)\n    - Guide: {path}/README.md\nUpdated Cargo.toml and scion.toml.\n",
+        slug = entry.slug,
+        path = added,
+        ty = pascal_case(&entry.slug),
+    ))
+}
+
+/// Writes the plugin crate for `entry` under `plugins/` and registers it in the app. Returns the
+/// crate's relative path.
+pub fn new_plugin(project_root: &Path, entry: &PluginEntry) -> Result<String, String> {
+    let root = project_root
+        .canonicalize()
+        .map_err(|e| format!("cannot open {}: {e}", project_root.display()))?;
+    let cargo_path = root.join("Cargo.toml");
+    let mut cargo = fs::read_to_string(&cargo_path)
+        .map_err(|e| format!("cannot read {}: {e}", cargo_path.display()))?;
+    if !cargo.lines().any(|l| table_header(l) == Some("package")) {
+        return Err(format!("{} is not an app crate; pass --dir <app>", cargo_path.display()));
+    }
+    let scion_path = root.join("scion.toml");
+    let mut scion = fs::read_to_string(&scion_path).unwrap_or_default();
+    let dir = root.join("plugins").join(entry.crate_name());
+    if dir.join("Cargo.toml").is_file() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    let source = scion_source(&root, &cargo, &dir)?;
+    let mut files = generator::generate(entry, &source);
+    let ty = pascal_case(&entry.slug);
+    // The catalog's adapter stubs are replaced by the typed async / suspend adapters.
+    files.retain(|path, _| !path.starts_with("adapters/"));
+    files.insert(format!("ios/{ty}Plugin.swift"), swift_adapter(entry));
+    files.insert(format!("android/{ty}Plugin.kt"), kotlin_adapter(entry));
+    files.insert("README.md".to_string(), plugin_readme(entry));
+    if let Some(lib) = files.get_mut("src/lib.rs") {
+        *lib = lib
+            .replace("include_str!(\"../adapters/ios/", "include_str!(\"../ios/")
+            .replace("Adapter.swift.tmpl\")", "Plugin.swift\")")
+            .replace("include_str!(\"../adapters/android/", "include_str!(\"../android/")
+            .replace("Adapter.kt.tmpl\")", "Plugin.kt\")");
+    }
+    generator::write_files(&dir, &files).map_err(|e| format!("failed to write {}: {e}", dir.display()))?;
+
+    let path = relative_path(&root, &dir);
+    let manifest = parse_plugin_manifest(&generator::plugin_manifest(entry))?;
+    let crate_name = entry.crate_name();
+    cargo = insert_key(&cargo, "dependencies", &crate_name, &format!("{crate_name} = {{ path = \"{path}\" }}"));
+    for (_, section) in registration(entry, &crate_name, &path, &manifest) {
+        append_section(&mut scion, &section);
+    }
+    scion = insert_key(&scion, "ota.allowed_plugins", &entry.slug, &format!("{} = true", entry.slug));
+    for (file, contents) in [(&cargo_path, &cargo), (&scion_path, &scion)] {
+        fs::write(file, contents).map_err(|e| format!("failed to write {}: {e}", file.display()))?;
+    }
+    discover_plugins(&root)?;
+    Ok(path)
 }
 
 /// Where the crate behind an added plugin came from.

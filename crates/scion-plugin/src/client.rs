@@ -177,3 +177,137 @@ mod tests {
         assert_eq!(mock.recorded_calls().len(), 2);
     }
 }
+
+/// The reference native plugin: the device [`scion_platform::SecureStorage`] behind the
+/// [`PluginClient`] JSON contract, so a host, a test or a generated plugin crate can reach the
+/// Keychain / Keystore the same way it reaches any vendor SDK.
+///
+/// Methods: `set {"key", "value_base64"}` -> `{"ok": true}`; `get {"key"}` ->
+/// `{"value_base64": "..."}` or `{"value_base64": null}`; `delete {"key"}` -> `{"ok": true}`.
+/// Platform hosts link it as `"secure-storage"` with [`link_secure_storage`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SecureStorageClient;
+
+/// Registers [`SecureStorageClient`] under the slug `secure-storage`.
+pub fn link_secure_storage() {
+    link("secure-storage", Arc::new(SecureStorageClient));
+}
+
+impl SecureStorageClient {
+    fn key(args: &Value) -> Result<&str, PluginError> {
+        args.get("key")
+            .and_then(Value::as_str)
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| PluginError::Configuration("secure-storage: `key` is required".to_string()))
+    }
+}
+
+impl PluginClient for SecureStorageClient {
+    fn call(&self, method: &str, args: &Value) -> Result<Value, PluginError> {
+        let mut store = scion_platform::secure::open().map_err(PluginError::Platform)?;
+        let key = Self::key(args)?;
+        match method {
+            "set" => {
+                let encoded = args
+                    .get("value_base64")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| PluginError::Configuration("secure-storage.set: `value_base64` is required".to_string()))?;
+                let value = base64::decode(encoded)
+                    .ok_or_else(|| PluginError::Configuration("secure-storage.set: `value_base64` is not base64".to_string()))?;
+                store.set(key, &value).map_err(PluginError::Platform)?;
+                Ok(json!({ "ok": true }))
+            }
+            "get" => {
+                let value = store.get(key).map_err(PluginError::Platform)?;
+                Ok(json!({ "value_base64": value.map(|v| base64::encode(&v)) }))
+            }
+            "delete" => {
+                store.delete(key).map_err(PluginError::Platform)?;
+                Ok(json!({ "ok": true }))
+            }
+            other => Err(PluginError::Native {
+                code: "unknown_method".to_string(),
+                message: format!("secure-storage has no `{other}`"),
+            }),
+        }
+    }
+
+    fn stream(&self, method: &str, _args: &Value, _on_event: &mut dyn FnMut(Value) -> StreamControl) -> Result<(), PluginError> {
+        Err(PluginError::Native {
+            code: "unknown_method".to_string(),
+            message: format!("secure-storage has no stream `{method}`"),
+        })
+    }
+}
+
+/// Standard base64 (RFC 4648, padded), enough for the JSON contract without a dependency.
+pub mod base64 {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    /// Encodes `bytes`.
+    #[must_use]
+    pub fn encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    /// Decodes `text`; `None` when it is not valid base64.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Vec<u8>> {
+        let text = text.trim_end_matches('=');
+        let mut out = Vec::with_capacity(text.len() * 3 / 4);
+        let mut buffer = 0u32;
+        let mut bits = 0u32;
+        for c in text.bytes() {
+            let value = ALPHABET.iter().position(|&a| a == c)? as u32;
+            buffer = (buffer << 6) | value;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push(((buffer >> bits) & 0xFF) as u8);
+            }
+        }
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod secure_storage_tests {
+    use super::*;
+
+    #[test]
+    fn secure_storage_round_trips_through_the_plugin_contract() {
+        let client = SecureStorageClient;
+        let value = base64::encode("tok\u{e9}n".as_bytes());
+        assert_eq!(client.call("set", &json!({ "key": "session", "value_base64": value })), Ok(json!({ "ok": true })));
+        let read = client.call("get", &json!({ "key": "session" })).unwrap();
+        assert_eq!(base64::decode(read["value_base64"].as_str().unwrap()).unwrap(), "tok\u{e9}n".as_bytes());
+        assert_eq!(client.call("delete", &json!({ "key": "session" })), Ok(json!({ "ok": true })));
+        assert_eq!(client.call("get", &json!({ "key": "session" })), Ok(json!({ "value_base64": null })));
+        assert!(matches!(client.call("set", &json!({ "key": "k" })), Err(PluginError::Configuration(_))));
+        assert!(matches!(client.call("get", &json!({})), Err(PluginError::Configuration(_))));
+        assert!(matches!(client.call("rotate", &json!({ "key": "k" })), Err(PluginError::Native { .. })));
+        link_secure_storage();
+        assert!(linked("secure-storage").is_ok());
+    }
+
+    #[test]
+    fn base64_matches_rfc_4648_vectors() {
+        for (plain, encoded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64::encode(plain.as_bytes()), encoded);
+            assert_eq!(base64::decode(encoded).unwrap(), plain.as_bytes());
+        }
+        assert_eq!(base64::decode("Zm9v!"), None);
+    }
+}

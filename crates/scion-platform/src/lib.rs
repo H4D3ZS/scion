@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 
 pub mod http;
+pub mod secure;
 pub mod storage;
 
 #[cfg(debug_assertions)]
@@ -84,8 +85,9 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
-/// Cross-platform encrypted key-value store backed by iOS Keychain (`Security.framework`)
-/// and Android KeyStore / `EncryptedSharedPreferences`.
+/// Cross-platform encrypted key-value store backed by the iOS Keychain (`Security.framework`)
+/// and the Android Keystore (an AES-GCM key wrapping values in `SharedPreferences`). Open the
+/// device backend with [`secure::open`]; `MockSecureStorage` exists in debug builds only.
 pub trait SecureStorage {
     /// Error type returned by the platform keystore backend.
     type Error;

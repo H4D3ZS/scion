@@ -482,3 +482,40 @@ fn every_generated_ios_plist_unlocks_promotion_once() {
     let shell = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/ios-shell.app/Info.plist")).unwrap();
     assert!(shell.contains(PROMOTION_PLIST_KEY));
 }
+
+/// `scion plugin new` scaffolds the typed contract: a generated Rust API, a Swift adapter whose
+/// SDK methods are `async throws`, a Kotlin adapter whose methods are `suspend fun`, the
+/// complete bridges, and the app registrations.
+#[test]
+fn plugin_new_scaffolds_typed_swift_and_kotlin_adapters() {
+    let app = App::local("new");
+    let out = scion(&["plugin", "new", "payments", "--dir", app.0.to_str().unwrap(), "--methods", "pay,refund", "--streams", "status", "--ios-frameworks", "PassKit"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("plugins/scion-plugin-payments"), "{stdout}");
+
+    let lib = app.read("plugins/scion-plugin-payments/src/lib.rs");
+    for api in ["pub fn pay(&self, args: &Value)", "pub fn refund(&self, args: &Value)", "pub fn status(&self, args: &Value, on_event", "pub struct MockPlugin", "pub const SLUG: &str = \"payments\""] {
+        assert!(lib.contains(api), "lib.rs misses `{api}`:\n{lib}");
+    }
+    let swift = app.read("plugins/scion-plugin-payments/ios/PaymentsPlugin.swift");
+    for api in ["import PassKit", "public func pay(_ args: [String: Any]) async throws -> [String: Any]", "public func refund(_ args: [String: Any]) async throws", "AsyncThrowingStream<[String: Any], Error>", "@_cdecl(\"scion_plugin_payments_invoke\")", "case \"status\":"] {
+        assert!(swift.contains(api), "Swift adapter misses `{api}`:\n{swift}");
+    }
+    let kotlin = app.read("plugins/scion-plugin-payments/android/PaymentsPlugin.kt");
+    for api in ["suspend fun pay(args: JSONObject): JSONObject", "suspend fun refund(args: JSONObject)", "fun status(args: JSONObject): Flow<JSONObject>", "object PaymentsBridge", "fun invoke(method: String, argsJson: String, callback: Callback)"] {
+        assert!(kotlin.contains(api), "Kotlin adapter misses `{api}`:\n{kotlin}");
+    }
+    assert!(app.read("plugins/scion-plugin-payments/README.md").contains("docs/NATIVE_PLUGINS.md"));
+    assert!(app.read("Cargo.toml").contains("scion-plugin-payments = { path = \"plugins/scion-plugin-payments\" }"));
+    let scion_toml = app.read("scion.toml");
+    assert!(scion_toml.contains("[plugins.payments]") && scion_toml.contains("payments = true"), "{scion_toml}");
+
+    // Names that would not be valid Rust / wire identifiers are refused with a reason.
+    let bad = scion(&["plugin", "new", "Payments", "--dir", app.0.to_str().unwrap(), "--methods", "pay"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("lowercase-kebab"));
+    let none = scion(&["plugin", "new", "wallet", "--dir", app.0.to_str().unwrap()]);
+    assert!(!none.status.success());
+    assert!(String::from_utf8_lossy(&none.stderr).contains("at least one method"));
+}
