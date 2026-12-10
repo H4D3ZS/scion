@@ -8,7 +8,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod device;
 pub mod ipa;
+pub mod logs;
 pub mod signing;
 
 use std::fmt;
@@ -45,7 +47,15 @@ impl fmt::Display for DeployError {
 
 impl std::error::Error for DeployError {}
 
+pub use device::{
+    IosDeviceInfo, LaunchOptions, LaunchResult, install_app, install_profile, launch_app,
+    list_devices, stream_logs, stream_stdio,
+};
 pub use ipa::{IpaPackageReport, package_app_to_ipa};
+pub use logs::{
+    IntervalPercentiles, ScionFrameReport, matches_log_filter, parse_env_pair,
+    parse_scion_compare_line, parse_scion_frames_line, validate_deploy_args,
+};
 pub use signing::{
     ForbiddenReleaseSymbol, P12_PASSWORD_ENV, ProvisioningProfile, SignOptions, SignedBundleReport,
     SigningIdentity, check_release_252_compliance, load_p12_identity, parse_mobileprovision,
