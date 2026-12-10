@@ -1,0 +1,599 @@
+---
+name: scion-app
+description: Write and verify native iOS/Android screens and apps with Scion (100% Safe Rust, authentic UIKit / Android views, taffy layout, Copy signals). Use when generating, editing or fixing Scion app code.
+---
+
+# Writing Scion apps
+
+Scion apps are plain Rust. `build_app(rt: &mut Runtime)` builds a flat tree of native views
+(`UILabel`, `UIButton`, `TextView`, ...) through `UiContext` builders; `taffy` lays them out;
+`Signal<T>` handles re-run only the closures that read them. Every recipe below compiles and runs
+as a doctest of the `scion` crate (warnings denied), so the API shown here is the real one.
+
+## Rules
+
+1. One import: `use scion::prelude::*;` (it also brings `fetch`, `sse`, `ws` and `Request`).
+2. App code is 100% Safe Rust: no `unsafe`, no Swift/Kotlin/ObjC files, no proc-macros, no custom
+   canvas drawing of standard widgets. Native views only.
+3. Entry point: `pub fn build_app(rt: &mut Runtime)` in `src/lib.rs` plus
+   `scion::android_entry!(build_app);`; `src/main.rs` calls `run_app(build_app)`. (Recipes put
+   `main` in the same file for brevity.)
+4. Build inside `rt.build(|cx| { ... })`. Containers take a child closure:
+   `cx.vstack(|cx| ...)`, `Row::new(cx, |cx| ...)`, `PageScaffold::new(theme).mount(cx, |cx| ...)`.
+5. State: `let n = cx.use_state(0);` gives a `Copy` handle. Read with `.get()` (tracked) or
+   `.get_untracked()`, write with `.set(v)` / `.update(|v| ...)`. Capture it in `move` closures; no
+   `Rc`, no `clone()`. Derived: `cx.use_derived(move || ...)`. Side effects: `cx.use_effect`.
+6. Reactive UI: `cx.reactive_text(move || ...)` for text, `.reactive(move |patch| ...)` for any
+   other property (`patch.set_hidden`, `set_opacity`, `set_text_color`, ...).
+7. Colors, spacing, radii and type come from the `Theme` (`Preset::X.resolve(cx)`): `theme.ink`,
+   `theme.accent`, `theme.m`, `theme.radius_card`, `TextStyle::title(theme)`. Never write hex color
+   literals in screens.
+8. Layout is flexbox (`taffy`): `.gap`, `.padding(Theme::inset(v))`, `.flex_grow(1.0)`,
+   `.align_items(Align::Center)`, `.justify_content(Justify::SpaceBetween)`,
+   `.width(Dimension::Percent(100.0))`. Never hard-code a phone width; let rows wrap or grow.
+9. Interactive controls need a 44pt target (`.min_height(theme.min_hit)`) and a label
+   (`.a11y_label(..)` when the control shows no text).
+10. Async work runs in `cx.spawn(async move { ... })` on the UI thread: await `fetch`, `sse`,
+    `ws::connect` and write the result straight into signals. The task is cancelled when its view
+    is removed.
+11. Money and domain values are integers (`i64` cents), never `f32`/`f64`.
+
+## Workflow
+
+1. Put screens in `src/screens/<name>.rs` (the UI lints run on `screens/` and `components/`)
+   and expose `pub fn build_app(rt: &mut Runtime)` from `src/lib.rs`.
+2. Start from the closest recipe below; keep its imports and structure.
+3. `cargo check` until it compiles with no warnings.
+4. `scion check --strict` (static guardrails SCION001-SCION015 plus `cargo check`). Fix every
+   diagnostic using the table below.
+5. Run the layout audit: `scion verify` audits the reference app; for your own app, call
+   `scion_cli::verify::run_verify_with_builder("my-app", build_app)` from a test or harness
+   (`tools/scion-dataset` does this). It renders the app on 22 device/theme/font-scale scenarios
+   and reports `zero_area`, `horizontal_overflow`, `touch_target_too_small`, `text_truncation`,
+   `sibling_overlap`, `interactive_overlap`, `missing_a11y_label` and `redundant_a11y_hint`.
+6. Repeat until all three pass with zero diagnostics.
+
+## Errors and fixes
+
+| Symptom | Fix |
+| --- | --- |
+| E0499 `cannot borrow *cx as mutable more than once` | A `NodeBuilder` borrows `cx`. End the chain with `;` (or keep `.id()`) before calling `cx` again. |
+| E0597 `count` does not live long enough / E0373 closure may outlive the current function | The closure borrows a signal: add `move` to it and to every enclosing child closure (`.mount(cx, move \|cx\| ..)`). Signals and `Theme` are `Copy`. |
+| E0382 use of moved value (a `Vec` / `String` captured by two closures) | `let rows2 = rows.clone();` per closure, or keep the data in a `Signal<Vec<T>>`. |
+| E0283 type annotations needed for `None` in `app_bar` | `app_bar(cx, "Title", theme, None::<fn()>)`. |
+| E0599 no method named `text_style` found for `NodeBuilder` (also `glass_blur`, `shader`, `hero`, `interactive_press`) | These are trait methods (`Typography`, `NativeChrome`, `Shaded`, `Heroic`, `Kinetic`); import `scion::prelude::*`. |
+| E0308 expected `scion_core::TextStyle`, found `TextStyle` in `patch.set_text_style` | `TextStyle` in the prelude is the theme type scale; in a patch set `set_font_size` / `set_text_color`, or apply `.text_style(..)` on the builder. |
+| E0308 expected `&Runtime`, found `&mut UiContext` for `Query::new` | Create queries in `build_app` before `rt.build`: `let q = Query::<T>::new(rt);`. |
+| E0507 cannot move out of `label`, a captured variable in an `Fn` closure | Handlers and `reactive_text` run many times: clone inside (`sink.set(label.clone())`) or read a signal. |
+| E0277 the trait bound `T: Clone` is not satisfied (on `signal.get()`) | Borrow with `.with(\|v\| v.title.clone())`, or derive `Clone` for `T`. |
+| SCION006 `unsafe` outside the FFI modules | Remove it; app code never needs `unsafe`. |
+| SCION008 secret stored with `storage::kv()` | Never persist tokens in `kv()`; keep them in memory (see the freeze checklist about `SecureStorage`). |
+| SCION009 raw hex color literal in a UI module | Use theme tokens: `theme.accent`, `theme.ink`, `theme.surface`, `theme.danger`, ... |
+| SCION010 money field typed as float | `price_cents: i64`; format at the edge: `format!("${}.{:02}", c / 100, c % 100)`. |
+| SCION011 `.lazy_list(..)` without `.template_id(..)` | Use `VirtualList::builder(..)` (pooled), or add `.template_id(1)`. |
+| SCION011 `Query` view misses `QueryState::Loading` / `QueryState::Error` | `match` every state: `Idle`, `Loading`, `Ready`, `Stale`, `Error`. |
+| SCION014 `cargo check failed` | Read the embedded rustc errors and fix them with the rows above. |
+| verify `horizontal_overflow` | Drop fixed widths; use `.width(Dimension::Percent(100.0))`, `.flex_grow(1.0)` with `.min_width(Dimension::Px(0.0))`, or `.wrap()` on rows. |
+| verify `touch_target_too_small` | `.min_height(theme.min_hit)` (and `.min_width` for icon buttons). |
+| verify `text_truncation` | Never fix a text node's height; let it measure (2.0x Dynamic Type is audited). |
+| verify `sibling_overlap` / `interactive_overlap` | Remove fixed sizes or negative margins in `Row`/`Column`; overlap only inside `Stack` (ZStack). |
+| verify `zero_area` | Give empty decorative views a size (`.width(..)` + `.height(..)`) or remove them. |
+| verify `missing_a11y_label` | `.a11y_label("Close")` on icon-only controls. |
+
+## Recipes
+
+### 1. App skeleton
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Shadcn.resolve(cx);
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            app_bar(cx, "Home", theme, None::<fn()>);
+            cx.text("Welcome back").text_style(TextStyle::headline(theme));
+            cx.text("Native views, laid out by taffy.").text_style(TextStyle::body(theme));
+        });
+    });
+}
+
+scion::android_entry!(build_app);
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 2. State, derived values and effects
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Editorial.resolve(cx);
+        let qty = cx.use_state(1u8);
+        let unit_cents: i64 = 2_400;
+        let total = cx.use_derived(move || i64::from(qty.get()) * unit_cents);
+        cx.use_effect(move || println!("quantity is now {}", qty.get()));
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            Row::new(cx, move |cx| {
+                stepper(cx, qty, 1, 9, theme);
+                Spacer::new(cx);
+                cx.reactive_text(move || {
+                    let c = total.get();
+                    format!("${}.{:02}", c / 100, c % 100)
+                })
+                .text_style(TextStyle::title(theme).tabular());
+            })
+            .align_items(Align::Center)
+            .gap(theme.s);
+            button(cx, "Reset", ButtonVariant::Ghost, theme).on_tap(move || qty.set(1));
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 3. Form with validation
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Fintech.resolve(cx);
+        let email = cx.use_state(String::new());
+        let password = cx.use_state(String::new());
+        let sent = cx.use_state(false);
+        let email_error = cx.use_derived(move || {
+            email.with(|e| (!e.is_empty() && !e.contains('@')).then(|| "Enter a valid email".to_string()))
+        });
+        let valid = cx.use_derived(move || {
+            email.with(|e| e.contains('@')) && password.with(|p| p.chars().count() >= 8)
+        });
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            app_bar(cx, "Create account", theme, None::<fn()>);
+            form_field(cx, "Email", email_error, theme, move |cx| {
+                cx.text_input(email)
+                    .placeholder("you@example.com")
+                    .a11y_label("Email")
+                    .min_height(theme.min_hit)
+                    .width(Dimension::Percent(100.0));
+            });
+            password_field(cx, "Password", "At least 8 characters", password, theme);
+            button(cx, "Sign up", ButtonVariant::Primary, theme)
+                .reactive(move |patch| patch.set_opacity(if valid.get() { 1.0 } else { 0.5 }))
+                .on_tap(move || {
+                    if valid.get_untracked() {
+                        sent.set(true);
+                    }
+                });
+            toast(cx, StatusKind::Success, "Check your inbox", sent, theme);
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 4. Long lists with `VirtualList`
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Editorial.resolve(cx);
+        let orders: Vec<String> = (1..=5_000).map(|i| format!("Order #{i}")).collect();
+        let count = orders.len();
+        PageScaffold::new(theme).scrollable(false).mount(cx, move |cx| {
+            app_bar(cx, "Orders", theme, None::<fn()>);
+            // Only visible rows exist as native views; each row reads its recycled `index`.
+            VirtualList::builder(move || count, 52.0).gap(1.0).build(cx, move |cx, index| {
+                let orders = orders.clone();
+                cx.reactive_text(move || orders[index.get()].clone())
+                    .text_style(TextStyle::body(theme));
+            });
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 5. Responsive grid that reflows from phone to tablet
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Warm.resolve(cx);
+        let columns = cx.responsive("1 column", "2 columns", "3+ columns");
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.text(columns).text_style(TextStyle::caption(theme));
+            // `with_min_width` compiles to a CSS-grid auto-fit track: no breakpoint code.
+            ResponsiveGrid::with_min_width(160.0).gap(theme.m).mount_items(
+                cx,
+                &[("Status", "Online"), ("Latency", "42 ms"), ("Uptime", "99.9%")],
+                |cx, _, (label, value)| {
+                    stat_tile(cx, *label, *value, theme);
+                },
+            );
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 6. Bottom tabs
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Social.resolve(cx);
+        let tab = cx.use_state(0usize);
+        PageScaffold::new(theme).mount_with_footer(
+            cx,
+            move |cx| {
+                // Every tab stays mounted; hide the inactive ones so state survives switches.
+                for (i, title) in ["Home", "Search", "Profile"].into_iter().enumerate() {
+                    cx.vstack(move |cx| {
+                        app_bar(cx, title, theme, None::<fn()>);
+                        cx.text(format!("{title} content")).text_style(TextStyle::body(theme));
+                    })
+                    .gap(theme.m)
+                    .width(Dimension::Percent(100.0))
+                    .reactive(move |patch| patch.set_hidden(tab.get() != i));
+                }
+            },
+            move |cx| {
+                tab_dock(
+                    cx,
+                    &[("house", "Home"), ("magnifyingglass", "Search"), ("person", "Profile")],
+                    theme,
+                    move |i| tab.get() == i,
+                    move |i| tab.set(i),
+                );
+            },
+        );
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 7. Stack navigation with typed routes
+
+```rust
+use scion::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AppRoute {
+    Home,
+    Product(u32),
+}
+
+impl Route for AppRoute {
+    fn route_id(&self) -> String {
+        match self {
+            Self::Home => "home".into(),
+            Self::Product(id) => format!("product/{id}"),
+        }
+    }
+}
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Shadcn.resolve(cx);
+        let router = Router::create(cx, AppRoute::Home);
+        let current = router.select_current();
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.vstack(move |cx| {
+                app_bar(cx, "Shop", theme, None::<fn()>);
+                for id in [7u32, 42] {
+                    list_row(cx, "bag", format!("Product {id}"), theme)
+                        .on_tap(move || router.push(AppRoute::Product(id)));
+                }
+            })
+            .gap(theme.s)
+            .reactive(move |patch| patch.set_hidden(current.get() != AppRoute::Home));
+
+            cx.vstack(move |cx| {
+                app_bar(cx, "Product", theme, Some(move || router.pop()));
+                cx.reactive_text(move || match current.get() {
+                    AppRoute::Product(id) => format!("Product {id}"),
+                    AppRoute::Home => String::new(),
+                })
+                .text_style(TextStyle::title(theme));
+            })
+            .gap(theme.s)
+            .reactive(move |patch| patch.set_hidden(current.get() == AppRoute::Home));
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 8. Theme tokens and dark mode
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        // Seven curated, contrast-checked systems; `resolve` follows the OS dark mode.
+        let theme = Preset::Midnight.resolve(cx);
+        // A second system for one accent action. Custom brand seeds (`Theme::material3(seed)`)
+        // belong in a `theme.rs` module: screens may not contain raw color literals.
+        let brand = Preset::Material3.resolve(cx);
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.text("Account").text_style(TextStyle::headline(theme));
+            card(cx, theme, move |cx| {
+                cx.text("Balance").text_style(TextStyle::label(theme));
+                cx.text("$1,204.50").text_style(TextStyle::display(theme).tabular());
+            });
+            cx.vstack(move |cx| {
+                cx.text("Danger zone").text_style(TextStyle::title(theme).color(theme.danger));
+                button(cx, "Delete account", ButtonVariant::Destructive, theme);
+            })
+            .padding(Theme::inset(theme.m))
+            .background(theme.surface_elevated)
+            .corner_radius(theme.radius_card)
+            .border(theme.hairline_width, theme.hairline)
+            .gap(theme.s);
+            button(cx, "Brand action", ButtonVariant::Primary, brand);
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 9. Glass and live shader surfaces
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Midnight.resolve(cx);
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            // A GPU shader (Metal / AGSL) behind native text; standard widgets stay native views.
+            cx.vstack(move |cx| {
+                cx.text("Aurora").text_style(TextStyle::display(theme));
+                cx.hstack(|cx| {
+                    cx.text("Frosted glass");
+                })
+                .padding(Theme::inset(theme.m))
+                .corner_radius(theme.radius_card)
+                .glass_blur(GlassBlur::Clear);
+            })
+            .padding(Theme::inset(theme.xl))
+            .corner_radius(28.0)
+            .shader(Shader::aurora_from(&theme));
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 10. Business logic in a `Bloc` store
+
+```rust
+use scion::prelude::*;
+
+/// Cart state; money in integer cents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cart {
+    pub items: u32,
+    pub total_cents: i64,
+}
+
+pub enum CartEvent {
+    Add { price_cents: i64 },
+    Clear,
+}
+
+pub struct CartBloc;
+
+impl Bloc for CartBloc {
+    type State = Cart;
+    type Event = CartEvent;
+
+    fn reduce(cart: &mut Cart, event: CartEvent) -> Effect<CartEvent> {
+        match event {
+            CartEvent::Add { price_cents } => {
+                cart.items = cart.items.saturating_add(1);
+                cart.total_cents = cart.total_cents.saturating_add(price_cents);
+            }
+            CartEvent::Clear => *cart = Cart::default(),
+        }
+        Effect::none()
+    }
+}
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Editorial.resolve(cx);
+        let cart = cx.create_store::<CartBloc>(Cart::default());
+        // A selector re-runs readers only when the selected value changes.
+        let items = cart.select(|c| c.items);
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.reactive_text(move || format!("{} items", items.get()))
+                .text_style(TextStyle::title(theme));
+            button(cx, "Add sneakers", ButtonVariant::Primary, theme)
+                .on_tap(move || cart.dispatch(CartEvent::Add { price_cents: 13_900 }));
+            button(cx, "Clear", ButtonVariant::Ghost, theme)
+                .on_tap(move || cart.dispatch(CartEvent::Clear));
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 11. Fetch JSON into a `Query` with every state handled
+
+```rust,no_run
+use scion::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct User {
+    pub name: String,
+}
+
+pub fn build_app(rt: &mut Runtime) {
+    let user = Query::<User>::new(rt);
+    rt.build(move |cx| {
+        let theme = Preset::Shadcn.resolve(cx);
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.reactive_text(move || match user.state() {
+                QueryState::Idle => "Pull to load".to_string(),
+                QueryState::Loading => "Loading…".to_string(),
+                QueryState::Ready(u) | QueryState::Stale(u) => format!("Hello, {}", u.name),
+                QueryState::Error(e) => format!("Could not load: {e}"),
+            })
+            .text_style(TextStyle::title(theme));
+            user.begin_load();
+            cx.spawn(async move {
+                let res = fetch(Request::get("https://api.example.com/me")).await;
+                match res.and_then(|r| r.json::<User>()) {
+                    Ok(u) => user.resolve(u),
+                    Err(e) => user.fail(e.to_string()),
+                }
+            });
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 12. Live updates over Server-Sent Events
+
+```rust,no_run
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Fintech.resolve(cx);
+        let price = cx.use_state(String::from("—"));
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.text("BTC / USD").text_style(TextStyle::label(theme));
+            cx.reactive_text(move || price.get())
+                .text_style(TextStyle::display(theme).tabular());
+            cx.spawn(async move {
+                let mut stream = sse(Request::get("https://api.example.com/ticker"));
+                while let Some(event) = stream.next().await {
+                    match event {
+                        Ok(e) => price.set(e.data),
+                        Err(e) => {
+                            price.set(format!("offline: {e}"));
+                            break;
+                        }
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 13. WebSocket chat
+
+```rust,no_run
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Social.resolve(cx);
+        let log = cx.use_state(Vec::<String>::new());
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.reactive_text(move || log.with(|lines| lines.join("\n")))
+                .text_style(TextStyle::body(theme));
+            cx.spawn(async move {
+                let mut socket = match ws::connect("wss://chat.example.com/room/1") {
+                    Ok(socket) => socket,
+                    Err(e) => return log.update(|l| l.push(format!("cannot connect: {e}"))),
+                };
+                socket.send_text("hello");
+                while let Some(msg) = socket.next().await {
+                    match msg {
+                        Ok(ws::Message::Text(text)) => log.update(|l| l.push(text)),
+                        Ok(ws::Message::Binary(_)) => {}
+                        Err(e) => {
+                            log.update(|l| l.push(format!("closed: {e}")));
+                            break;
+                        }
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
+
+### 14. Sheets, dialogs and feedback
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Material3.resolve(cx);
+        let (filters, confirm, saved) = (cx.use_state(false), cx.use_state(false), cx.use_state(false));
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            button(cx, "Filters", ButtonVariant::Secondary, theme).on_tap(move || filters.set(true));
+            button(cx, "Delete draft", ButtonVariant::Destructive, theme).on_tap(move || confirm.set(true));
+            BottomSheet::new(theme).title("Filters").mount(cx, filters, move |cx| {
+                toggle_switch(cx, "In stock only", saved, theme);
+            });
+            alert_dialog(cx, "Delete draft?", "This cannot be undone.", "Delete", confirm, theme, move || {
+                saved.set(false);
+            });
+            status_banner(cx, StatusKind::Info, "Drafts sync when you are online.", theme);
+        });
+    });
+}
+
+fn main() {
+    run_app(build_app);
+}
+```
