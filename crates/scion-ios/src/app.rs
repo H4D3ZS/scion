@@ -221,8 +221,10 @@ impl IosAppState {
     fn on_vsync(&mut self, timestamp_s: f64, target_s: f64) {
         #[cfg(any(debug_assertions, feature = "devtools"))]
         self.devtools.on_vsync(timestamp_s, target_s);
+        // Only the telemetry recorder reads the frame's own timestamp; the clocks run off
+        // `target_s`, so without DevTools it is unused.
         #[cfg(not(any(debug_assertions, feature = "devtools")))]
-        let _ = target_s;
+        let _ = timestamp_s;
         // Clocks advance on the presentation timestamp of the frame being prepared.
         self.advance_vsync(target_s);
         #[cfg(any(debug_assertions, feature = "devtools"))]

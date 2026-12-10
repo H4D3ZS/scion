@@ -1787,7 +1787,9 @@ impl IosMounter {
         let color = uicolor_from_rgba(color_rgba);
         // A color-only change (a theme switch) must not touch the font: `setFont` invalidates the
         // label's text layout and forces a full re-render even when the font is identical.
-        let same_font = font_family.is_none()
+        // Text-traits families (tabular numerals, Dynamic Type cap) resolve to the system font, so
+        // size + weight + tabular identify it exactly.
+        let same_font = font_family.is_none_or(|family| scion_layout::is_text_traits(Some(family)))
             && self.text_styles.get(&id).is_some_and(|prev| {
                 prev.size == scaled_size && prev.weight == weight && prev.tabular == traits.tabular_numerals
             });
