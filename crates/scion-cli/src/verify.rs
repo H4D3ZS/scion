@@ -492,7 +492,7 @@ fn build_wasm_fixture(workspace: &Path) -> Result<Vec<u8>, String> {
         .unwrap_or_else(|| workspace.join("target/wasm-fixture"))
         .join(&sha256_hex(workspace.to_string_lossy().as_bytes())[..16]);
     let output = Command::new("cargo")
-        .args(["build", "--release", "--target", TARGET, "-p", "hello-lippie-wasm"])
+        .args(["build", "--release", "--target", TARGET, "-p", "hello-lippie-wasm", "--message-format=json"])
         .current_dir(workspace)
         .env("CARGO_TARGET_DIR", &target_dir)
         .output()
@@ -503,7 +503,11 @@ fn build_wasm_fixture(workspace: &Path) -> Result<Vec<u8>, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let path = target_dir.join(TARGET).join("release/hello_lippie_wasm.wasm");
+    // Read the module cargo reports building: a cargo that ignores `CARGO_TARGET_DIR` (or a
+    // config `build.target-dir`) writes it elsewhere, and a fixed path would test a stale guest.
+    let path = crate::hot_dev::parse_cargo_messages(&String::from_utf8_lossy(&output.stdout), "hello_lippie_wasm", Some(".wasm"))
+        .artifact
+        .unwrap_or_else(|| target_dir.join(TARGET).join("release/hello_lippie_wasm.wasm"));
     std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
