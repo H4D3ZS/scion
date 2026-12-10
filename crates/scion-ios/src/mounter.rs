@@ -451,6 +451,11 @@ pub struct IosMounter {
     mtm: MainThreadMarker,
     /// Authored corner radius per node, re-clamped to a true capsule on every frame change.
     corner_radii: HashMap<NodeId, f32>,
+    /// Corner radius and card shadow geometry already on each layer, so a frame that keeps them
+    /// does not touch Core Animation again.
+    applied_corners: RefCell<HashMap<NodeId, (f32, f32, f32)>>,
+    /// `SetBackground` already applied per node (color, radius, border width, border color, card).
+    applied_backgrounds: HashMap<NodeId, (u32, u32, u32, u32, bool)>,
     /// Nodes rendered as soft-shadow cards (rounded + bordered containers); value = radius.
     cards: HashMap<NodeId, f32>,
     root_container: Retained<UIView>,
@@ -636,6 +641,8 @@ impl IosMounter {
             template_pools: HashMap::new(),
             list_slots: HashMap::new(),
             corner_radii: HashMap::new(),
+            applied_corners: RefCell::new(HashMap::new()),
+            applied_backgrounds: HashMap::new(),
             cards: HashMap::new(),
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
@@ -1237,6 +1244,8 @@ impl IosMounter {
 
     fn destroy_view(&mut self, id: NodeId) {
         self.texts.remove(id);
+        self.applied_corners.borrow_mut().remove(&id);
+        self.applied_backgrounds.remove(&id);
         if let Some(view) = self.views.remove(&id) {
             view.removeFromSuperview();
         }
@@ -1341,11 +1350,16 @@ impl IosMounter {
             // True capsule: never let the radius exceed half the shorter side.
             if let Some(&wanted) = self.corner_radii.get(&id) {
                 let clamped = clamp_corner_radius(wanted, frame.width, frame.height);
+                let is_card = self.cards.contains_key(&id);
+                let key = (clamped, if is_card { frame.width } else { 0.0 }, if is_card { frame.height } else { 0.0 });
+                if self.applied_corners.borrow().get(&id) == Some(&key) {
+                    return;
+                }
                 if !self.liquid_glass.contains_key(&id) {
                     set_continuous_corner(&view.layer(), clamped);
                 }
                 // Keep the card shadow path in sync with the live bounds.
-                if self.cards.contains_key(&id) {
+                if is_card {
                     let bounds = CGRect::new(
                         CGPoint::new(0.0, 0.0),
                         CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
@@ -1356,6 +1370,7 @@ impl IosMounter {
                     );
                     view.layer().setShadowPath(Some(&path.CGPath()));
                 }
+                self.applied_corners.borrow_mut().insert(id, key);
             }
         }
     }
@@ -1936,15 +1951,22 @@ impl IosMounter {
         let Some(view) = self.views.get(&id) else {
             return;
         };
+        let key = (color_rgba, wanted.to_bits(), border_width.to_bits(), border_rgba, is_card);
+        let previous = self.applied_backgrounds.insert(id, key);
+        if previous == Some(key) {
+            return;
+        }
         let bg_color = uicolor_from_rgba(color_rgba);
+        // Sets the layer's background too.
         view.setBackgroundColor(Some(&bg_color));
 
         let layer = view.layer();
         let bounds = view.bounds().size;
         let radius = clamp_corner_radius(wanted, bounds.width as f32, bounds.height as f32);
-        // SAFETY: `bg_color` and `border_color` are alive for the duration of `CGColor()` borrow.
+        // The next frame re-applies the corner only if it differs from this.
+        self.applied_corners.borrow_mut().remove(&id);
+        // SAFETY: `border_color` is alive for the duration of the `CGColor()` borrow.
         unsafe {
-            layer.setBackgroundColor(Some(&bg_color.CGColor()));
             set_continuous_corner(&layer, radius);
             // Hairlines: 0.5pt renders crisp on 2x/3x displays.
             layer.setBorderWidth(border_width.max(0.0) as CGFloat);
@@ -1954,14 +1976,17 @@ impl IosMounter {
             } else {
                 layer.setBorderColor(None);
             }
-            if is_card {
-                let shadow = uicolor_from_rgba(0x0000_00FF);
-                layer.setShadowColor(Some(&shadow.CGColor()));
-                layer.setShadowOpacity(0.06);
-                layer.setShadowRadius(12.0);
-                layer.setShadowOffset(CGSize::new(0.0, 4.0));
-            } else {
-                layer.setShadowOpacity(0.0);
+            // Shadow constants only change when a node becomes (or stops being) a card.
+            if previous.is_none_or(|(_, _, _, _, was_card)| was_card != is_card) {
+                if is_card {
+                    let shadow = uicolor_from_rgba(0x0000_00FF);
+                    layer.setShadowColor(Some(&shadow.CGColor()));
+                    layer.setShadowOpacity(0.06);
+                    layer.setShadowRadius(12.0);
+                    layer.setShadowOffset(CGSize::new(0.0, 4.0));
+                } else {
+                    layer.setShadowOpacity(0.0);
+                }
             }
         }
         let embeds_content = matches!(
