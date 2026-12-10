@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 
 use scion_core::{
-    A11yRole, ContentMode, Frame, ImageSource, MutationOp, NodeId, WidgetKind, node_id_to_u64,
+    A11yRole, ContentMode, Frame, ImageSource, MutationOp, NodeId, ProgressValue, ScrollAxis, WidgetKind,
+    node_id_to_u64,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -43,11 +44,16 @@ impl DomMounter {
                         WidgetKind::Button => "button",
                         WidgetKind::TextInput => "input",
                         WidgetKind::Image => "img",
+                        WidgetKind::ProgressBar => "progress",
+                        WidgetKind::RichTextInput => "textarea",
+                        WidgetKind::WebView => "iframe",
                         WidgetKind::Screen
                         | WidgetKind::View
                         | WidgetKind::ScrollView
                         | WidgetKind::LazyList
-                        | WidgetKind::MetalSurface => "div",
+                        | WidgetKind::MetalSurface
+                        | WidgetKind::Shimmer
+                        | WidgetKind::PlatformView => "div",
                     };
                     let el = self.document.create_element(tag)?;
                     el.set_attribute("data-scion-id", &node_id_to_u64(*id).to_string())?;
@@ -145,6 +151,7 @@ impl DomMounter {
                     font_size,
                     weight,
                     color_rgba,
+                    font_family,
                 } => {
                     if let Some(html) = self
                         .elements
@@ -155,6 +162,16 @@ impl DomMounter {
                         let _ = style.set_property("font-size", &format!("{font_size}px"));
                         let _ = style.set_property("font-weight", &weight.to_string());
                         let _ = style.set_property("color", &rgba_to_css(*color_rgba));
+                        // `scion:` families are text traits, not a font; the browser keeps its
+                        // system font for those.
+                        match font_family.as_deref().filter(|f| !scion_layout::is_text_traits(Some(f))) {
+                            Some(family) => {
+                                let _ = style.set_property("font-family", &format!("\"{family}\""));
+                            }
+                            None => {
+                                let _ = style.remove_property("font-family");
+                            }
+                        }
                     }
                 }
                 MutationOp::SetBackground {
@@ -223,10 +240,23 @@ impl DomMounter {
                         }
                     }
                 }
-                MutationOp::SetAccessibility { id, label, role } => {
+                MutationOp::SetAccessibility { id, label, role, hint, disabled } => {
                     if let Some(el) = self.elements.get(id) {
                         if let Some(text) = label {
                             let _ = el.set_attribute("aria-label", text);
+                        }
+                        match hint {
+                            Some(text) => {
+                                let _ = el.set_attribute("aria-description", text);
+                            }
+                            None => {
+                                let _ = el.remove_attribute("aria-description");
+                            }
+                        }
+                        if *disabled {
+                            let _ = el.set_attribute("aria-disabled", "true");
+                        } else {
+                            let _ = el.remove_attribute("aria-disabled");
                         }
                         let aria_role = match role {
                             A11yRole::Button => Some("button"),
@@ -244,13 +274,103 @@ impl DomMounter {
                         }
                     }
                 }
+                MutationOp::SetTransform {
+                    id,
+                    translate_x,
+                    translate_y,
+                    scale_x,
+                    scale_y,
+                    rotation_rad,
+                    opacity,
+                } => {
+                    if let Some(html) = self
+                        .elements
+                        .get(id)
+                        .and_then(|e| e.clone().dyn_into::<HtmlElement>().ok())
+                    {
+                        let style = html.style();
+                        // Same composition order as the native mounters: scale, rotate, translate.
+                        let _ = style.set_property(
+                            "transform",
+                            &format!(
+                                "translate({translate_x}px, {translate_y}px) rotate({rotation_rad}rad) scale({scale_x}, {scale_y})"
+                            ),
+                        );
+                        let _ = style.set_property("opacity", &opacity.to_string());
+                    }
+                }
+                MutationOp::SetProgress { id, value } => {
+                    if let Some(el) = self.elements.get(id) {
+                        // A `<progress>` without a value is the indeterminate one.
+                        match value {
+                            ProgressValue::Determinate(fraction) => {
+                                let _ = el.set_attribute("max", "1");
+                                let _ = el.set_attribute("value", &fraction.clamp(0.0, 1.0).to_string());
+                            }
+                            ProgressValue::Indeterminate => {
+                                let _ = el.remove_attribute("value");
+                            }
+                        }
+                    }
+                }
+                MutationOp::SetScrollAxis { id, axis } => {
+                    if let Some(html) = self
+                        .elements
+                        .get(id)
+                        .and_then(|e| e.clone().dyn_into::<HtmlElement>().ok())
+                    {
+                        let style = html.style();
+                        let (x, y) = match axis {
+                            ScrollAxis::Vertical => ("hidden", "auto"),
+                            ScrollAxis::Horizontal => ("auto", "hidden"),
+                            ScrollAxis::Both => ("auto", "auto"),
+                        };
+                        let _ = style.set_property("overflow-x", x);
+                        let _ = style.set_property("overflow-y", y);
+                    }
+                }
+                MutationOp::SetFocus { id } => {
+                    let focused = id
+                        .and_then(|id| self.elements.get(&id))
+                        .and_then(|e| e.clone().dyn_into::<HtmlElement>().ok());
+                    match focused {
+                        Some(html) => {
+                            let _ = html.focus();
+                        }
+                        None => {
+                            if let Some(active) = self
+                                .document
+                                .active_element()
+                                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+                            {
+                                let _ = active.blur();
+                            }
+                        }
+                    }
+                }
+                MutationOp::LoadWebView { id, config } => {
+                    if let Some(el) = self.elements.get(id) {
+                        let _ = el.set_attribute("src", config.url());
+                    }
+                }
+                // Native-only: list recycling, navigation, sheets and overlays are laid out as
+                // plain subtrees here; fonts, haptics, keyboard keys, pull-to-refresh and
+                // platform views have no DOM counterpart.
                 MutationOp::BindEvent { .. }
                 | MutationOp::BindListTemplate { .. }
                 | MutationOp::UpdateListItem { .. }
                 | MutationOp::PushRoute { .. }
                 | MutationOp::PopRoute { .. }
                 | MutationOp::PresentSheet { .. }
-                | MutationOp::DismissSheet { .. } => {}
+                | MutationOp::DismissSheet { .. }
+                | MutationOp::PresentOverlay { .. }
+                | MutationOp::DismissOverlay { .. }
+                | MutationOp::RegisterFont { .. }
+                | MutationOp::SetImagePlaceholder { .. }
+                | MutationOp::SetReturnKeyType { .. }
+                | MutationOp::SetRefreshing { .. }
+                | MutationOp::PerformHaptic { .. }
+                | MutationOp::BindPlatformView { .. } => {}
             }
         }
         Ok(())
