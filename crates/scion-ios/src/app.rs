@@ -74,6 +74,13 @@ impl IosAppState {
     /// viewport). Used for live theme switches; app state that must survive lives outside the
     /// runtime.
     fn rebuild(&mut self) {
+        self.rebuild_with(false);
+    }
+
+    /// [`Self::rebuild`]; with `preserve` (a `scion dev` token patch) the keyed state of the old
+    /// runtime is restored into the fresh one before its first flush.
+    #[cfg_attr(not(scion_hot), allow(unused_variables))]
+    fn rebuild_with(&mut self, preserve: bool) {
         let Some(builder) = self.builder.clone() else {
             return;
         };
@@ -81,6 +88,12 @@ impl IosAppState {
         let mut fresh = Runtime::with_viewport(viewport);
         fresh.set_waker(std::sync::Arc::new(IosWaker));
         builder(&mut fresh);
+        #[cfg(scion_hot)]
+        if preserve {
+            let snapshot = self.runtime.hot_snapshot();
+            let _ = fresh.hot_restore(&snapshot);
+            self.runtime.hot_teardown();
+        }
         // Same tree (a theme switch): keep every native view, the layout engine and the mounter's
         // tracking, and let the next flush patch only what changed.
         if fresh.adopt_mounted_from(&self.runtime) {
@@ -107,6 +120,11 @@ impl IosAppState {
     fn flush_all(&mut self, log_tap_timing: bool) {
         #[cfg(debug_assertions)]
         let t_start = Instant::now();
+        // `scion dev` messages are applied here, between frames.
+        #[cfg(scion_hot)]
+        if scion_core::devtools::hot_pending() {
+            self.pump_hot();
+        }
 
         #[cfg(feature = "ota")]
         if let Some(guest) = self.guest.as_mut() {
@@ -307,6 +325,116 @@ impl IosAppState {
             self.runtime.set_viewport(next);
             self.flush_all(false);
         }
+    }
+}
+
+/// `scion dev` hot reload, hot restart and asset patching.
+#[cfg(scion_hot)]
+impl IosAppState {
+    /// Applies every queued `scion dev` message and posts a result for each.
+    fn pump_hot(&mut self) {
+        use scion_core::hot::protocol::{HotMessage, HotResult};
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        for message in scion_core::devtools::take_hot() {
+            let started = Instant::now();
+            let mut result = HotResult { build_id: message.build_id(), kind: message.label().into(), ..HotResult::default() };
+            let outcome = match message {
+                HotMessage::ReloadWasm { wasm, .. } => self.hot_swap(&wasm, true, &mut result, mtm),
+                HotMessage::RestartWasm { wasm, .. } => self.hot_swap(&wasm, false, &mut result, mtm),
+                HotMessage::PatchAssets { tokens, shaders, .. } => self.hot_assets(&tokens, &shaders, &mut result),
+                HotMessage::BuildError { diagnostic, .. } => Err(diagnostic),
+            };
+            match outcome {
+                Ok(()) => {
+                    result.ok = true;
+                    self.devtools.hide_hot_error();
+                }
+                Err(diag) => {
+                    log_to_ios_console(&format!("[scion dev] {diag}"));
+                    self.devtools.show_hot_error(&diag);
+                    result.error = Some(diag);
+                }
+            }
+            result.apply_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            scion_core::devtools::post_hot_result(&result);
+        }
+    }
+
+    /// Replaces the running code with `wasm` and patches the mounted views in place.
+    fn hot_swap(
+        &mut self,
+        wasm: &[u8],
+        preserve: bool,
+        result: &mut scion_core::hot::protocol::HotResult,
+        mtm: MainThreadMarker,
+    ) -> Result<(), scion_core::hot::protocol::HotDiagnostic> {
+        use scion_ota::hot::Previous;
+        let viewport = self.runtime.viewport();
+        let previous = match self.guest.as_mut() {
+            Some(guest) => Previous::Guest(guest),
+            None => Previous::Native(&mut self.runtime),
+        };
+        let swapped = self.mounter.hot.swap(previous, wasm, &viewport, Box::new(IosTextMeasurer::new(mtm)), preserve)?;
+        let offsets: Vec<_> = swapped
+            .stats
+            .scroll_moves
+            .iter()
+            .filter_map(|(old, new)| self.mounter.scroll_offset(*old).map(|p| (*new, p)))
+            .collect();
+        self.mounter.apply_guest_frame(&swapped.ops, viewport);
+        for (id, offset) in offsets {
+            self.mounter.set_scroll_offset(id, offset);
+        }
+        let mut session = swapped.session;
+        session.set_net_waker(|| scion_core::MainThreadWaker::wake(&IosWaker));
+        // Dropping the old guest cancels its open requests and sockets.
+        self.guest = Some(session);
+        self.events = EventQueue::new();
+        let (report, stats) = (swapped.report, swapped.stats);
+        result.preserved = report.preserved;
+        result.defaulted = report.defaulted;
+        result.warnings = report.warnings;
+        result.reused = stats.reused;
+        result.created = stats.created;
+        result.destroyed = stats.destroyed;
+        result.patched = stats.patched;
+        Ok(())
+    }
+
+    /// Swaps Metal shader sources and design tokens with no Rust compile.
+    fn hot_assets(
+        &mut self,
+        tokens: &[(String, String)],
+        shaders: &[scion_core::hot::protocol::ShaderSource],
+        result: &mut scion_core::hot::protocol::HotResult,
+    ) -> Result<(), scion_core::hot::protocol::HotDiagnostic> {
+        use scion_core::hot::protocol::{DiagnosticKind, HotDiagnostic, ShaderLang};
+        for shader in shaders {
+            match shader.lang {
+                ShaderLang::Metal => crate::mounter::shader::hot_swap_library(&shader.source).map_err(|message| HotDiagnostic {
+                    kind: DiagnosticKind::Shader,
+                    file: format!("{}.metal", shader.name),
+                    line: 0,
+                    column: 0,
+                    message,
+                })?,
+                ShaderLang::Agsl => result.warnings.push(format!("{}.agsl applies on Android only", shader.name)),
+            }
+        }
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let viewport = self.runtime.viewport();
+        if let Some(guest) = self.guest.as_mut() {
+            let ops = self.mounter.hot.patch_tokens(guest, tokens)?;
+            result.patched = u32::try_from(ops.len()).unwrap_or(u32::MAX);
+            self.mounter.apply_guest_frame(&ops, viewport);
+        } else {
+            scion_core::hot::set_token_overrides(tokens.iter().cloned());
+            // The flush this runs in renders the rebuilt tree, adopting the mounted views.
+            self.rebuild_with(true);
+        }
+        Ok(())
     }
 }
 
@@ -772,6 +900,11 @@ fn bootstrap_window_for_scene(
         devtools: crate::devtools::IosDevtools::install(window.clone(), mtm),
     };
     state.runtime.set_waker(std::sync::Arc::new(IosWaker));
+    #[cfg(scion_hot)]
+    {
+        scion_core::devtools::set_hot_reload_supported(true);
+        scion_core::devtools::set_host_waker(|| scion_core::MainThreadWaker::wake(&IosWaker));
+    }
     #[cfg(feature = "ota")]
     if let Some(guest) = state.guest.as_mut() {
         guest.set_net_waker(|| scion_core::MainThreadWaker::wake(&IosWaker));

@@ -8,6 +8,8 @@ license.workspace = true
 default = []
 # Opt-in interpreted hotfix engine and native frame adapters.
 ota = ["dep:scion-ota","scion-ios/ota","scion-android/ota"]
+# `scion dev` hot reload (debug builds only; `scion dev` turns it on).
+hot-reload = ["ota", "scion-ios/hot-reload", "scion-android/hot-reload"]
 # Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
 devtools = ["scion-core/devtools", "scion-ios/devtools", "scion-android/devtools"]
 

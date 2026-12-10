@@ -456,6 +456,9 @@ pub struct IosMounter {
     nav_controller: Option<Retained<UINavigationController>>,
     views: HashMap<NodeId, Retained<UIView>>,
     kinds: HashMap<NodeId, WidgetKind>,
+    /// Mirror of every op applied here, for `scion dev` in-place reloads.
+    #[cfg(scion_hot)]
+    pub(crate) hot: scion_ota::hot::HotSwap,
     targets: HashMap<HandlerId, Retained<ScionActionTarget>>,
     /// Retained scroll delegates per scroll view (UIScrollView's `delegate` is weak).
     scroll_delegates: HashMap<NodeId, Retained<ScionScrollDelegate>>,
@@ -618,6 +621,8 @@ impl IosMounter {
             nav_controller: None,
             views: HashMap::new(),
             kinds: HashMap::new(),
+            #[cfg(scion_hot)]
+            hot: scion_ota::hot::HotSwap::new(),
             targets: HashMap::new(),
             scroll_delegates: HashMap::new(),
             swipe_rows: HashMap::new(),
@@ -660,6 +665,31 @@ impl IosMounter {
     /// `DismissSheet` drive genuine native iOS swipe-back navigation and bottom sheets.
     pub fn set_navigation_controller(&mut self, nav: Retained<UINavigationController>) {
         self.nav_controller = Some(nav);
+    }
+
+    /// Content offset of the scroll container mounted for `id` (`scion dev` carries it across a
+    /// reload that recreates the container).
+    #[cfg(scion_hot)]
+    pub(crate) fn scroll_offset(&self, id: NodeId) -> Option<CGPoint> {
+        if !matches!(self.kinds.get(&id), Some(WidgetKind::ScrollView | WidgetKind::LazyList)) {
+            return None;
+        }
+        let view = self.views.get(&id)?;
+        // SAFETY: scroll containers are mounted as `UIScrollView` (or its subclass
+        // `UICollectionView`), which answers `contentOffset`.
+        Some(unsafe { msg_send![&**view, contentOffset] })
+    }
+
+    /// Restores a content offset read by [`Self::scroll_offset`].
+    #[cfg(scion_hot)]
+    pub(crate) fn set_scroll_offset(&self, id: NodeId, offset: CGPoint) {
+        if !matches!(self.kinds.get(&id), Some(WidgetKind::ScrollView | WidgetKind::LazyList)) {
+            return;
+        }
+        if let Some(view) = self.views.get(&id) {
+            // SAFETY: as in `scroll_offset`; `setContentOffset:` takes a `CGPoint`.
+            let _: () = unsafe { msg_send![&**view, setContentOffset: offset] };
+        }
     }
 
     /// Returns the number of live native `UIView`s currently mounted.
@@ -713,6 +743,8 @@ impl IosMounter {
         if ops.is_empty() {
             return;
         }
+        #[cfg(scion_hot)]
+        self.hot.observe(ops);
         let mut animated_frames: Vec<(NodeId, Frame, TransitionSpec)> = Vec::new();
         let mut animated_visibility: Vec<(NodeId, bool, f32, TransitionSpec)> = Vec::new();
 

@@ -34,6 +34,8 @@ kit = ["ui"]
 net = ["dep:scion-net", "scion-net/json"]
 # Opt-in interpreted hotfix engine; off by default for App Store guideline 2.5.2.
 ota = ["ui", "scion-ui/ota"]
+# `scion dev` hot reload (debug builds only; `scion dev` turns it on).
+hot-reload = ["ui", "scion-ui/hot-reload"]
 # Profiler, ScionPerfOverlay and DevTools in optimized builds (`scion bench`); always on in debug.
 devtools = ["scion-core/devtools", "scion-ui?/devtools"]
 

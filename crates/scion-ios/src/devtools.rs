@@ -89,6 +89,14 @@ define_class!(
             }
         }
 
+        /// Tap on the `scion dev` error banner: dismiss it.
+        #[unsafe(method(dismissHotError:))]
+        fn dismiss_hot_error(&self, tap: &UITapGestureRecognizer) {
+            if let Some(view) = tap.view() {
+                view.removeFromSuperview();
+            }
+        }
+
         #[unsafe(method(inspectTap:))]
         fn inspect_tap(&self, tap: &UITapGestureRecognizer) {
             let point = tap.locationInView(tap.view().as_deref());
@@ -132,6 +140,9 @@ pub(crate) struct IosDevtools {
     last_hud_s: f64,
     rss: u64,
     ticks: u32,
+    /// `scion dev` build / trap banner.
+    #[cfg(scion_hot)]
+    banner: Option<Retained<UIView>>,
 }
 
 fn label(mtm: MainThreadMarker, size: CGFloat, frame: CGRect) -> Retained<UILabel> {
@@ -167,7 +178,68 @@ impl IosDevtools {
         three.setNumberOfTouchesRequired(3);
         three.setCancelsTouchesInView(false);
         window.addGestureRecognizer(&three);
-        Self { mtm, window, target, hud: None, catcher: None, highlight: None, last_tick_s: 0.0, last_hud_s: 0.0, rss: 0, ticks: 0 }
+        Self {
+            mtm,
+            window,
+            target,
+            hud: None,
+            catcher: None,
+            highlight: None,
+            last_tick_s: 0.0,
+            last_hud_s: 0.0,
+            rss: 0,
+            ticks: 0,
+            #[cfg(scion_hot)]
+            banner: None,
+        }
+    }
+
+    /// Shows `diag` in a dismissible banner at the top of the window (replacing any previous one).
+    /// The app underneath keeps running; tap the banner to dismiss it, and the next clean reload
+    /// removes it.
+    #[cfg(scion_hot)]
+    pub(crate) fn show_hot_error(&mut self, diag: &scion_core::hot::protocol::HotDiagnostic) {
+        self.hide_hot_error();
+        let mtm = self.mtm;
+        let bounds = self.window.bounds();
+        let top = self.window.safeAreaInsets().top + 6.0;
+        let width = (bounds.size.width - 24.0).max(120.0);
+        let mut text = format!("\u{26A0}\u{FE0E} {}", diag.kind.label());
+        if !diag.location().is_empty() {
+            text.push_str(&format!("  {}", diag.location()));
+        }
+        let message: String = diag.message.chars().take(600).collect();
+        text.push('\n');
+        text.push_str(&message);
+        text.push_str("\n(tap to dismiss)");
+        let label = label(mtm, 12.0, CGRect::new(CGPoint::new(12.0, 10.0), CGSize::new(width - 24.0, 0.0)));
+        label.setNumberOfLines(0);
+        label.setText(Some(&NSString::from_str(&text)));
+        let fitted = label.sizeThatFits(CGSize::new(width - 24.0, 400.0));
+        label.setFrame(CGRect::new(CGPoint::new(12.0, 10.0), CGSize::new(width - 24.0, fitted.height.min(400.0))));
+        let banner = UIView::initWithFrame(mtm.alloc(), CGRect::new(CGPoint::new(12.0, top), CGSize::new(width, fitted.height.min(400.0) + 20.0)));
+        banner.setBackgroundColor(Some(&uicolor_from_rgba(0xB3_26_1E_F2)));
+        let layer = banner.layer();
+        layer.setCornerRadius(14.0);
+        // SAFETY: a static CoreAnimation string constant.
+        layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+        banner.addSubview(&label);
+        // SAFETY: `self.target` implements `dismissHotError:` and outlives the banner.
+        let tap = unsafe {
+            UITapGestureRecognizer::initWithTarget_action(mtm.alloc(), Some(self.target.as_ref()), Some(sel!(dismissHotError:)))
+        };
+        banner.addGestureRecognizer(&tap);
+        banner.setAccessibilityLabel(Some(&NSString::from_str(&text)), mtm);
+        self.window.addSubview(&banner);
+        self.banner = Some(banner);
+    }
+
+    /// Removes the `scion dev` error banner, if shown.
+    #[cfg(scion_hot)]
+    pub(crate) fn hide_hot_error(&mut self) {
+        if let Some(banner) = self.banner.take() {
+            banner.removeFromSuperview();
+        }
     }
 
     /// Shake gesture from the root view controller.

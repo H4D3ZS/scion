@@ -160,26 +160,42 @@ struct Renderer {
     pipelines: Vec<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
 }
 
+type Pipelines = Vec<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>;
+
+/// Compiles `source` (the vertex stage plus every [`FRAGMENTS`] entry) into one pipeline per
+/// preset; `Err` carries the Metal compiler's message.
+fn compile(device: &ProtocolObject<dyn MTLDevice>, source: &str) -> Result<Pipelines, String> {
+    let library = device
+        .newLibraryWithSource_options_error(&NSString::from_str(source), None)
+        .map_err(|e| e.localizedDescription().to_string())?;
+    let function = |name: &str| library.newFunctionWithName(&NSString::from_str(name)).ok_or_else(|| format!("missing function `{name}`"));
+    let vertex = function("scion_vs")?;
+    let mut pipelines = Vec::with_capacity(FRAGMENTS.len());
+    for name in FRAGMENTS {
+        let fragment = function(name)?;
+        let desc = MTLRenderPipelineDescriptor::new();
+        desc.setVertexFunction(Some(&vertex));
+        desc.setFragmentFunction(Some(&fragment));
+        // SAFETY: color attachment 0 always exists on a render pipeline descriptor.
+        let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+        attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        pipelines.push(device.newRenderPipelineStateWithDescriptor_error(&desc).map_err(|e| e.localizedDescription().to_string())?);
+    }
+    Ok(pipelines)
+}
+
 impl Renderer {
     /// Creates the device, queue and all preset pipelines, or `None` without usable Metal.
     fn new() -> Option<Self> {
         let device = MTLCreateSystemDefaultDevice()?;
         let queue = device.newCommandQueue()?;
-        let library = device
-            .newLibraryWithSource_options_error(&NSString::from_str(MSL), None)
-            .ok()?;
-        let vertex = library.newFunctionWithName(&NSString::from_str("scion_vs"))?;
-        let mut pipelines = Vec::with_capacity(FRAGMENTS.len());
-        for name in FRAGMENTS {
-            let fragment = library.newFunctionWithName(&NSString::from_str(name))?;
-            let desc = MTLRenderPipelineDescriptor::new();
-            desc.setVertexFunction(Some(&vertex));
-            desc.setFragmentFunction(Some(&fragment));
-            // SAFETY: color attachment 0 always exists on a render pipeline descriptor.
-            let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
-            attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-            pipelines.push(device.newRenderPipelineStateWithDescriptor_error(&desc).ok()?);
-        }
+        #[cfg(scion_hot)]
+        let owned = HOT_SOURCE.with(|s| s.borrow().clone()).unwrap_or_else(|| MSL.to_string());
+        #[cfg(scion_hot)]
+        let source = owned.as_str();
+        #[cfg(not(scion_hot))]
+        let source = MSL;
+        let pipelines = compile(&device, source).ok()?;
         Some(Self { device, queue, pipelines })
     }
 
@@ -292,6 +308,37 @@ struct ShaderState {
     instances: Vec<Instance>,
     link: Retained<CADisplayLink>,
     _ticker: Retained<ScionShaderTicker>,
+}
+
+#[cfg(scion_hot)]
+thread_local! {
+    /// Shader library source swapped in by `scion dev`, used by renderers created later.
+    static HOT_SOURCE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Swaps in a new Metal library for every shader preset (`scion dev` `HotPatchAssets`): compiles
+/// it, replaces the live pipelines and redraws every mounted layer on the next tick. A source
+/// that does not compile leaves the running shaders untouched and returns the compiler message.
+#[cfg(scion_hot)]
+pub(crate) fn hot_swap_library(source: &str) -> Result<(), String> {
+    let live = STATE.with(|cell| {
+        let mut state = cell.borrow_mut();
+        let Some(state) = state.as_mut() else { return Ok(false) };
+        let pipelines = compile(&state.renderer.device, source)?;
+        state.renderer.pipelines = pipelines;
+        for instance in &mut state.instances {
+            instance.drawn = false;
+        }
+        Ok::<bool, String>(true)
+    })?;
+    if !live {
+        // Nothing mounted yet: validate now, use it when the first shader mounts.
+        let device = MTLCreateSystemDefaultDevice().ok_or("Metal is unavailable")?;
+        compile(&device, source)?;
+    }
+    HOT_SOURCE.with(|s| *s.borrow_mut() = Some(source.to_string()));
+    repace();
+    Ok(())
 }
 
 thread_local! {
