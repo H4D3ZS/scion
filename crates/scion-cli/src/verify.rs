@@ -19,6 +19,33 @@ use scion_layout::{
 use scion_ota::{DualTargetReport, OtaLimits, ParityStep, run_dual_target_parity, sha256_hex};
 use serde::{Deserialize, Serialize};
 
+/// The three gate tiers of `scion verify`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tier {
+    /// Hard ship blockers: contrast, VoiceOver / TalkBack labels, truncation, overflow and
+    /// overlap, a release binary that links an interpreter. Never justifiable.
+    Floor,
+    /// AI-slop tells: cramped tap targets, generic placeholder copy, duplicated boilerplate.
+    /// Blocks unless the node carries a `justify:<reason>` tag.
+    Reflex,
+    /// Craft polish (a hint that repeats its label). Reported, never blocks.
+    Finish,
+}
+
+/// The tier of a violation `kind`.
+#[must_use]
+pub fn tier_of(kind: &str) -> Tier {
+    match kind {
+        "touch_target_too_small" | "placeholder_copy" | "duplicated_boilerplate" => Tier::Reflex,
+        "redundant_a11y_hint" => Tier::Finish,
+        _ => Tier::Floor,
+    }
+}
+
+/// Tag prefix that justifies a node's Reflex findings (`.tag("justify:icon-only dense toolbar")`).
+pub const JUSTIFY_TAG_PREFIX: &str = "justify:";
+
 /// Individual layout/visual defect detected during `scion verify`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AuditViolation {
@@ -26,12 +53,72 @@ pub struct AuditViolation {
     pub scenario: String,
     /// Defect category (`zero_area`, `clipped_bounds`, `interactive_overlap`, `text_truncation`).
     pub kind: String,
+    /// Gate tier (`floor` blocks, `reflex` blocks unless justified, `finish` never blocks).
+    pub tier: Tier,
+    /// A Reflex finding on a node tagged `justify:<reason>`; reported but not blocking.
+    pub justified: bool,
     /// Offending node's generational `u64` ID.
     pub node_id: u64,
     /// Optional semantic tag of the node.
     pub tag: Option<String>,
     /// Detailed explanation.
     pub message: String,
+}
+
+impl AuditViolation {
+    /// Builds a violation; its tier follows `kind`, and a `justify:` tag excuses a Reflex one.
+    fn new(scenario: &str, kind: &str, node_id: u64, tag: Option<String>, message: String) -> Self {
+        let tier = tier_of(kind);
+        let justified = tier == Tier::Reflex
+            && tag.as_deref().is_some_and(|t| t.starts_with(JUSTIFY_TAG_PREFIX));
+        Self {
+            scenario: scenario.to_string(),
+            kind: kind.to_string(),
+            tier,
+            justified,
+            node_id,
+            tag,
+            message,
+        }
+    }
+
+    /// Whether this finding fails the gate.
+    #[must_use]
+    pub fn blocks(&self) -> bool {
+        match self.tier {
+            Tier::Floor => true,
+            Tier::Reflex => !self.justified,
+            Tier::Finish => false,
+        }
+    }
+}
+
+/// How many findings landed in each tier.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TierSummary {
+    /// Blocking floor findings.
+    pub floor: usize,
+    /// Blocking reflex findings.
+    pub reflex: usize,
+    /// Reflex findings excused by a `justify:` tag.
+    pub reflex_justified: usize,
+    /// Finish notes (never block).
+    pub finish: usize,
+}
+
+impl TierSummary {
+    fn of(violations: &[AuditViolation]) -> Self {
+        let mut out = Self::default();
+        for v in violations {
+            match (v.tier, v.justified) {
+                (Tier::Floor, _) => out.floor += 1,
+                (Tier::Reflex, false) => out.reflex += 1,
+                (Tier::Reflex, true) => out.reflex_justified += 1,
+                (Tier::Finish, _) => out.finish += 1,
+            }
+        }
+        out
+    }
 }
 
 /// Summary of one viewport/theme/font-scale audit scenario.
@@ -124,11 +211,13 @@ pub struct VerifyReport {
     pub app: String,
     /// Total viewport/theme/font-scale scenarios executed.
     pub total_scenarios: usize,
-    /// Total violations across all scenarios.
+    /// Blocking findings across all scenarios (floor, plus reflex without a justification).
     pub total_violations: usize,
+    /// Findings per tier, including the justified and finish ones that do not block.
+    pub tiers: TierSummary,
     /// Per-scenario pass/fail breakdown.
     pub scenarios: Vec<ScenarioReport>,
-    /// All detected layout/clipping/overlap/truncation violations.
+    /// Every finding, blocking or not (`tier` / `justified` say which).
     pub violations: Vec<AuditViolation>,
     /// Preserved cross-platform parity conformance results.
     pub parity: ParityReport,
@@ -541,7 +630,7 @@ pub fn run_verify_with_builder(
 
         let scenario_violations =
             audit_runtime_tree(&scenario_name, &rt, &layout, &mut measurer);
-        let violation_count = scenario_violations.len();
+        let violation_count = scenario_violations.iter().filter(|v| v.blocks()).count();
         violations.extend(scenario_violations);
 
         scenarios.push(ScenarioReport {
@@ -562,10 +651,28 @@ pub fn run_verify_with_builder(
         });
     }
 
+    // Floor: a release binary built for this project must link no interpreter (App Store 2.5.2).
+    if let Ok(root) = std::env::current_dir() {
+        for binary in crate::release_audit::ios_release_binaries(&root) {
+            if let Ok(found) = crate::release_audit::audit_release_binary(&binary) {
+                for pattern in found {
+                    violations.push(AuditViolation::new(
+                        "release-binary",
+                        "release_links_interpreter",
+                        0,
+                        Some(binary.display().to_string()),
+                        format!("release binary contains `{}`: {}", pattern.name, pattern.reason),
+                    ));
+                }
+            }
+        }
+    }
+
     let parity = run_parity_conformance();
     let interaction = run_interaction_conformance();
     let perf = run_frame_budget(&builder);
-    let total_violations = violations.len();
+    let tiers = TierSummary::of(&violations);
+    let total_violations = violations.iter().filter(|v| v.blocks()).count();
     let passed = total_violations == 0 && parity.passed && interaction.passed && perf.passed;
 
     VerifyReport {
@@ -573,6 +680,7 @@ pub fn run_verify_with_builder(
         app: app_name.to_string(),
         total_scenarios: scenarios.len(),
         total_violations,
+        tiers,
         scenarios,
         violations,
         parity,
@@ -874,44 +982,44 @@ fn audit_runtime_tree(
                 | WidgetKind::PlatformView
         ) && (frame.width <= 0.0 || frame.height <= 0.0)
         {
-            out.push(AuditViolation {
-                scenario: scenario.to_string(),
-                kind: "zero_area".to_string(),
-                node_id: node_id_to_u64(id),
-                tag: node.tag.clone(),
-                message: format!(
+            out.push(AuditViolation::new(
+                scenario,
+                "zero_area",
+                node_id_to_u64(id),
+                node.tag.clone(),
+                format!(
                     "{:?} has non-positive frame ({}x{})",
                     node.kind, frame.width, frame.height
                 ),
-            });
+            ));
         }
 
         // 2. Horizontal overflow check against viewport & usable_width safe bounds.
         if node.kind == WidgetKind::Screen {
             if frame.x < -0.5 || frame.x + frame.width > vp.width + 0.5 {
-                out.push(AuditViolation {
-                    scenario: scenario.to_string(),
-                    kind: "horizontal_overflow".to_string(),
-                    node_id: node_id_to_u64(id),
-                    tag: node.tag.clone(),
-                    message: format!(
+                out.push(AuditViolation::new(
+                    scenario,
+                    "horizontal_overflow",
+                    node_id_to_u64(id),
+                    node.tag.clone(),
+                    format!(
                         "Screen horizontal range [{}..{}] exceeds viewport width {}",
                         frame.x,
                         frame.x + frame.width,
                         vp.width
                     ),
-                });
+                ));
             }
         } else if frame.x < safe_left - 0.5
             || frame.x + frame.width > safe_right + 0.5
             || frame.width > usable_width + 0.5
         {
-            out.push(AuditViolation {
-                scenario: scenario.to_string(),
-                kind: "horizontal_overflow".to_string(),
-                node_id: node_id_to_u64(id),
-                tag: node.tag.clone(),
-                message: format!(
+            out.push(AuditViolation::new(
+                scenario,
+                "horizontal_overflow",
+                node_id_to_u64(id),
+                node.tag.clone(),
+                format!(
                     "{:?} horizontal range [{}..{}] (width {}) exceeds usable safe range [{}..{}] (usable_width={})",
                     node.kind,
                     frame.x,
@@ -921,23 +1029,23 @@ fn audit_runtime_tree(
                     safe_right,
                     usable_width
                 ),
-            });
+            ));
         }
 
         // 3. Minimum 44x44pt interactive touch target check.
         if node.is_interactive()
             && (frame.width + 0.5 < 44.0 || frame.height + 0.5 < 44.0)
         {
-            out.push(AuditViolation {
-                scenario: scenario.to_string(),
-                kind: "touch_target_too_small".to_string(),
-                node_id: node_id_to_u64(id),
-                tag: node.tag.clone(),
-                message: format!(
+            out.push(AuditViolation::new(
+                scenario,
+                "touch_target_too_small",
+                node_id_to_u64(id),
+                node.tag.clone(),
+                format!(
                     "{:?} touch target {:.1}x{:.1}pt is smaller than accessible 44x44pt minimum",
                     node.kind, frame.width, frame.height
                 ),
-            });
+            ));
         }
 
         // 3b. Accessibility semantics (VoiceOver / TalkBack).
@@ -952,13 +1060,13 @@ fn audit_runtime_tree(
                     "accessibility hint repeats the label, so it is read twice",
                 ),
             };
-            out.push(AuditViolation {
-                scenario: scenario.to_string(),
-                kind: kind.to_string(),
-                node_id: node_id_to_u64(id),
-                tag: node.tag.clone(),
-                message: format!("{:?} {message}", node.kind),
-            });
+            out.push(AuditViolation::new(
+                scenario,
+                kind,
+                node_id_to_u64(id),
+                node.tag.clone(),
+                format!("{:?} {message}", node.kind),
+            ));
         }
 
         // 4. Dynamic Type text truncation check (using resolved fluid/responsive font size).
@@ -981,18 +1089,78 @@ fn audit_runtime_tree(
                         measurer.measure_with_traits(text, scaled_font, weight, traits, max_width)
                     };
                     if frame.height + 0.5 < needed_h {
-                        out.push(AuditViolation {
-                            scenario: scenario.to_string(),
-                            kind: "text_truncation".to_string(),
-                            node_id: node_id_to_u64(id),
-                            tag: node.tag.clone(),
-                            message: format!(
+                        out.push(AuditViolation::new(
+                            scenario,
+                            "text_truncation",
+                            node_id_to_u64(id),
+                            node.tag.clone(),
+                            format!(
                                 "{:?} text '{}' needs height {:.1}pt at font_scale={:.1}x, frame is {:.1}pt",
                                 node.kind, text, needed_h, vp.font_scale, frame.height
                             ),
-                        });
+                        ));
                     }
                 }
+
+        // 4b. Floor: text contrast against the nearest opaque background (WCAG AA: 4.5:1, or
+        // 3:1 for large text), the way a reviewer with a contrast checker reads the screen.
+        if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
+            && let Some(ref text) = node.text
+            && !text.trim().is_empty()
+            && let Some(background) = opaque_background(rt, id)
+        {
+            let style = node.resolved_text_style(&vp);
+            if style.color_rgba & 0xFF == 0xFF && node.resolved_visibility(&vp).opacity >= 0.99 {
+                let large = style.font_size >= 18.0 || (style.font_size >= 14.0 && style.weight >= 700);
+                let minimum = if large { 3.0 } else { 4.5 };
+                let ratio = scion_ui::theme::contrast_ratio(style.color_rgba, background);
+                if ratio + 0.05 < minimum {
+                    out.push(AuditViolation::new(
+                        scenario,
+                        "low_contrast",
+                        node_id_to_u64(id),
+                        node.tag.clone(),
+                        format!(
+                            "{:?} text '{}' is {ratio:.2}:1 against its background (#{:08X} on #{:08X}); WCAG AA needs {minimum}:1",
+                            node.kind, text, style.color_rgba, background
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // 4c. Reflex: generic placeholder copy an agent left in.
+        if let Some(ref text) = node.text
+            && let Some(tell) = placeholder_tell(text)
+        {
+            out.push(AuditViolation::new(
+                scenario,
+                "placeholder_copy",
+                node_id_to_u64(id),
+                node.tag.clone(),
+                format!("{:?} text '{}' is placeholder copy (`{tell}`): say what the screen shows", node.kind, text),
+            ));
+        }
+
+        // 4d. Reflex: four or more identical sibling subtrees (the same stat card repeated).
+        if node.children.len() >= 4 {
+            let mut signatures: HashMap<String, usize> = HashMap::new();
+            for &child in &node.children {
+                let signature = subtree_text(rt, child);
+                if !signature.is_empty() {
+                    *signatures.entry(signature).or_insert(0) += 1;
+                }
+            }
+            if let Some((signature, count)) = signatures.iter().find(|(_, count)| **count >= 4) {
+                out.push(AuditViolation::new(
+                    scenario,
+                    "duplicated_boilerplate",
+                    node_id_to_u64(id),
+                    node.tag.clone(),
+                    format!("{count} children of this {:?} are identical ('{signature}'): render real data or one example", node.kind),
+                ));
+            }
+        }
 
         // 5. Pairwise sibling overlap check inside non-ZStack containers.
         if !matches!(node.resolved_layout(&vp).container, ContainerKind::ZStack)
@@ -1015,19 +1183,19 @@ fn audit_runtime_tree(
                     let (id_a, ref tag_a, fa) = visible_children[i];
                     let (_, ref tag_b, fb) = visible_children[j];
                     if frames_overlap(fa, fb) {
-                        out.push(AuditViolation {
-                            scenario: scenario.to_string(),
-                            kind: "sibling_overlap".to_string(),
-                            node_id: node_id_to_u64(id_a),
-                            tag: tag_a.clone(),
-                            message: format!(
+                        out.push(AuditViolation::new(
+                scenario,
+                "sibling_overlap",
+                node_id_to_u64(id_a),
+                tag_a.clone(),
+                format!(
                                 "sibling {:?} overlaps {:?} ({:?} vs {:?})",
                                 tag_a.as_deref().unwrap_or("unnamed"),
                                 tag_b.as_deref().unwrap_or("unnamed"),
                                 fa,
                                 fb
                             ),
-                        });
+            ));
                     }
                 }
             }
@@ -1052,25 +1220,72 @@ fn audit_runtime_tree(
             let (id_a, ref tag_a, fa) = interactive_frames[i];
             let (id_b, ref tag_b, fb) = interactive_frames[j];
             if frames_overlap(fa, fb) {
-                out.push(AuditViolation {
-                    scenario: scenario.to_string(),
-                    kind: "interactive_overlap".to_string(),
-                    node_id: node_id_to_u64(id_a),
-                    tag: tag_a.clone(),
-                    message: format!(
+                out.push(AuditViolation::new(
+                scenario,
+                "interactive_overlap",
+                node_id_to_u64(id_a),
+                tag_a.clone(),
+                format!(
                         "interactive node {:?} overlaps {:?} ({:?} vs {:?})",
                         tag_a.as_deref().unwrap_or("unnamed"),
                         tag_b.as_deref().unwrap_or("unnamed"),
                         fa,
                         fb
                     ),
-                });
+            ));
                 let _ = id_b;
             }
         }
     }
 
     out
+}
+
+/// The fill of the nearest ancestor (or the node itself) with an opaque background.
+fn opaque_background(rt: &Runtime, id: NodeId) -> Option<u32> {
+    let mut cursor = Some(id);
+    while let Some(current) = cursor {
+        let node = rt.get_node(current)?;
+        if node.background.color_rgba & 0xFF == 0xFF {
+            return Some(node.background.color_rgba);
+        }
+        cursor = node.parent;
+    }
+    None
+}
+
+/// Phrases that mark copy nobody wrote for this screen.
+const PLACEHOLDER_TELLS: [&str; 8] = [
+    "lorem ipsum",
+    "placeholder",
+    "todo",
+    "tbd",
+    "click here",
+    "insert text",
+    "oops! something went wrong",
+    "sample text",
+];
+
+fn placeholder_tell(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    PLACEHOLDER_TELLS.into_iter().find(|tell| {
+        let short = ["todo", "tbd"].contains(tell);
+        if short { lower.trim() == *tell } else { lower.contains(tell) }
+    })
+}
+
+/// Every text in `id`'s subtree, in order, as one string (empty when it shows none).
+fn subtree_text(rt: &Runtime, id: NodeId) -> String {
+    let mut out = Vec::new();
+    let mut stack = vec![id];
+    while let Some(current) = stack.pop() {
+        let Some(node) = rt.get_node(current) else { continue };
+        if let Some(text) = node.text.as_deref().filter(|t| !t.trim().is_empty()) {
+            out.push(text.to_string());
+        }
+        stack.extend(node.children.iter().rev().copied());
+    }
+    out.join("|")
 }
 
 fn frames_overlap(a: Frame, b: Frame) -> bool {
