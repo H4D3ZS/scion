@@ -6,8 +6,11 @@ license.workspace = true
 
 [features]
 ota = ["dep:scion-ota"]
+# `scion dev` hot reload / hot restart / asset patching over the DevTools socket (debug builds,
+# or optimized builds with `devtools`; never in release).
+hot-reload = ["ota"]
 # Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
-devtools = ["scion-core/devtools"]
+devtools = ["scion-core/devtools", "scion-ota?/devtools"]
 
 [dependencies]
 scion-core.workspace = true

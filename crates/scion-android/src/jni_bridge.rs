@@ -225,6 +225,11 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
             return Ok(());
         };
         let mounter_local = env.new_local_ref(state.mounter.as_obj())?;
+        // `scion dev` messages are applied here, between frames.
+        #[cfg(scion_hot)]
+        if scion_core::devtools::hot_pending() {
+            hot::pump(env, &mounter_local, state)?;
+        }
         #[cfg(feature = "ota")]
         if let Some(guest) = state.guest.as_mut() {
             #[cfg(any(debug_assertions, feature = "devtools"))]
@@ -254,6 +259,12 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
                 std::thread::spawn(task);
             }));
             builder(&mut fresh);
+            #[cfg(scion_hot)]
+            if hot::take_preserve_request() {
+                let snapshot = state.runtime.hot_snapshot();
+                let _ = fresh.hot_restore(&snapshot);
+                state.runtime.hot_teardown();
+            }
             if fresh.adopt_mounted_from(&state.runtime) {
                 // Same tree (a theme switch): keep every view, the layout engine and the packer;
                 // the flush below sends only the changed styles.
@@ -383,6 +394,12 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
         if let Some(guest) = guest.as_mut() {
             let net_waker = waker.clone();
             guest.set_net_waker(move || net_waker.wake());
+        }
+        #[cfg(scion_hot)]
+        {
+            scion_core::devtools::set_hot_reload_supported(true);
+            let hot_waker = waker.clone();
+            scion_core::devtools::set_host_waker(move || hot_waker.wake());
         }
         APP_STATE.with(|cell| {
             *cell.borrow_mut() = Some(AndroidAppState {
@@ -998,5 +1015,164 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFrameDemand<'ca
         Demand::Idle => 0,
         Demand::Ambient => 1,
         Demand::Interactive => 2,
+    }
+}
+
+/// `scion dev` hot reload, hot restart and asset patching on Android.
+#[cfg(scion_hot)]
+mod hot {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    use jni::objects::{JIntArray, JObject, JString, JValue};
+    use jni::{Env, jni_sig, jni_str};
+    use scion_core::hot::protocol::{DiagnosticKind, HotDiagnostic, HotMessage, HotResult, ShaderLang, ShaderSource};
+    use scion_core::{NodeId, node_id_to_u64};
+    use scion_ota::hot::Previous;
+
+    use super::{AndroidAppState, EventQueue, GuestMeasurer, mount_guest_frame};
+
+    thread_local! {
+        /// Set by a native-mode token patch: the next rebuild restores the old runtime's state.
+        static PRESERVE_REBUILD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether the pending rebuild comes from a token patch (consumes the request).
+    pub(super) fn take_preserve_request() -> bool {
+        PRESERVE_REBUILD.with(|p| p.replace(false))
+    }
+
+    type Outcome = Result<(), HotDiagnostic>;
+
+    /// Applies every queued `scion dev` message and posts a result for each.
+    pub(super) fn pump<'local>(env: &mut Env<'local>, mounter: &JObject<'local>, state: &mut AndroidAppState) -> jni::errors::Result<()> {
+        for message in scion_core::devtools::take_hot() {
+            let started = Instant::now();
+            let mut result = HotResult { build_id: message.build_id(), kind: message.label().into(), ..HotResult::default() };
+            let outcome = match message {
+                HotMessage::ReloadWasm { wasm, .. } => swap(env, mounter, state, &wasm, true, &mut result)?,
+                HotMessage::RestartWasm { wasm, .. } => swap(env, mounter, state, &wasm, false, &mut result)?,
+                HotMessage::PatchAssets { tokens, shaders, .. } => assets(env, mounter, state, &tokens, &shaders, &mut result)?,
+                HotMessage::BuildError { diagnostic, .. } => Err(diagnostic),
+            };
+            match outcome {
+                Ok(()) => {
+                    result.ok = true;
+                    env.call_method(mounter, jni_str!("hotHideError"), jni_sig!("()V"), &[])?;
+                }
+                Err(diag) => {
+                    let text = JString::from_str(env, diag.to_string())?;
+                    env.call_method(mounter, jni_str!("hotShowError"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(text.as_ref())])?;
+                    result.error = Some(diag);
+                }
+            }
+            result.apply_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            scion_core::devtools::post_hot_result(&result);
+        }
+        Ok(())
+    }
+
+    fn java_id(id: NodeId) -> i64 {
+        node_id_to_u64(id) as i64
+    }
+
+    /// Replaces the running code with `wasm` and patches the mounted views in place.
+    fn swap<'local>(
+        env: &mut Env<'local>,
+        mounter: &JObject<'local>,
+        state: &mut AndroidAppState,
+        wasm: &[u8],
+        preserve: bool,
+        result: &mut HotResult,
+    ) -> jni::errors::Result<Outcome> {
+        let viewport = state.runtime.viewport();
+        let measurer = GuestMeasurer(env.get_java_vm()?, env.new_global_ref(mounter)?);
+        let previous = match state.guest.as_mut() {
+            Some(guest) => Previous::Guest(guest),
+            None => Previous::Native(&mut state.runtime),
+        };
+        let swapped = match state.packer.hot.swap(previous, wasm, &viewport, Box::new(measurer), preserve) {
+            Ok(swapped) => swapped,
+            Err(diag) => return Ok(Err(diag)),
+        };
+        let mut offsets = Vec::new();
+        for (old, new) in &swapped.stats.scroll_moves {
+            let found = env
+                .call_method(mounter, jni_str!("hotScrollOffset"), jni_sig!("(J)[I"), &[JValue::Long(java_id(*old))])?
+                .l()?;
+            if !found.is_null() {
+                let array = env.cast_local::<JIntArray>(found)?;
+                let mut xy = [0i32; 2];
+                array.get_region(env, 0, &mut xy)?;
+                offsets.push((*new, xy));
+            }
+        }
+        mount_guest_frame(env, mounter, &mut state.packer, &swapped.ops)?;
+        for (id, [x, y]) in offsets {
+            env.call_method(mounter, jni_str!("hotSetScrollOffset"), jni_sig!("(JII)V"), &[JValue::Long(java_id(id)), JValue::Int(x), JValue::Int(y)])?;
+        }
+        let mut session = swapped.session;
+        if let Some(waker) = state.waker.clone() {
+            session.set_net_waker(move || waker.wake());
+        }
+        // Dropping the old guest cancels its open requests and sockets.
+        state.guest = Some(session);
+        state.events = EventQueue::new();
+        let (report, stats) = (swapped.report, swapped.stats);
+        result.preserved = report.preserved;
+        result.defaulted = report.defaulted;
+        result.warnings = report.warnings;
+        result.reused = stats.reused;
+        result.created = stats.created;
+        result.destroyed = stats.destroyed;
+        result.patched = stats.patched;
+        Ok(Ok(()))
+    }
+
+    /// Swaps AGSL shader sources and design tokens with no Rust compile.
+    fn assets<'local>(
+        env: &mut Env<'local>,
+        mounter: &JObject<'local>,
+        state: &mut AndroidAppState,
+        tokens: &[(String, String)],
+        shaders: &[ShaderSource],
+        result: &mut HotResult,
+    ) -> jni::errors::Result<Outcome> {
+        for shader in shaders {
+            if shader.lang == ShaderLang::Metal {
+                result.warnings.push(format!("{}.metal applies on iOS only", shader.name));
+                continue;
+            }
+            let (name, source) = (JString::from_str(env, &shader.name)?, JString::from_str(env, &shader.source)?);
+            let error = env
+                .call_method(
+                    mounter,
+                    jni_str!("hotSetShader"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                    &[JValue::Object(name.as_ref()), JValue::Object(source.as_ref())],
+                )?
+                .l()?;
+            if !error.is_null() {
+                let message = env.cast_local::<JString>(error)?.try_to_string(env)?;
+                return Ok(Err(HotDiagnostic { kind: DiagnosticKind::Shader, file: format!("{}.agsl", shader.name), line: 0, column: 0, message }));
+            }
+        }
+        if tokens.is_empty() {
+            return Ok(Ok(()));
+        }
+        if let Some(guest) = state.guest.as_mut() {
+            let ops = match state.packer.hot.patch_tokens(guest, tokens) {
+                Ok(ops) => ops,
+                Err(diag) => return Ok(Err(diag)),
+            };
+            result.patched = u32::try_from(ops.len()).unwrap_or(u32::MAX);
+            mount_guest_frame(env, mounter, &mut state.packer, &ops)?;
+        } else {
+            scion_core::hot::set_token_overrides(tokens.iter().cloned());
+            // The flush this runs in rebuilds with state preserved, adopting the mounted views.
+            PRESERVE_REBUILD.with(|p| p.set(true));
+            scion_layout::lifecycle::request_rebuild();
+        }
+        Ok(Ok(()))
     }
 }

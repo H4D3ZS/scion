@@ -140,6 +140,26 @@ fn scion_net_matches_its_rust_bridge() {
 }
 
 #[test]
+fn hot_reload_methods_match_the_rust_bridge() {
+    let rust = repo_file("crates/scion-android/src/jni_bridge.rs");
+    let mounter = java("ScionViewMounter");
+    let flat = |source: &str| source.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (name, signature, declaration) in [
+        ("hotShowError", "(Ljava/lang/String;)V", "public void hotShowError(String text)"),
+        ("hotHideError", "()V", "public void hotHideError()"),
+        ("hotScrollOffset", "(J)[I", "public int[] hotScrollOffset(long id)"),
+        ("hotSetScrollOffset", "(JII)V", "public void hotSetScrollOffset(long id, int x, int y)"),
+        ("hotSetShader", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", "public String hotSetShader(String name, String main)"),
+    ] {
+        let call = format!("jni_str!(\"{name}\"), jni_sig!(\"{signature}\")");
+        assert!(flat(&rust).contains(&call), "{call}");
+        assert!(flat(&mounter).contains(declaration), "{declaration}");
+    }
+    // `scion dev` names AGSL files by preset; the runner maps the same names to the same codes.
+    assert!(flat(&mounter).contains(r#"case "aurora": return 0; case "ripple": return 1; case "foil": return 2; case "grain": return 3;"#));
+}
+
+#[test]
 fn bundled_dex_was_built_from_these_sources() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../templates/android-runner/classes.dex");

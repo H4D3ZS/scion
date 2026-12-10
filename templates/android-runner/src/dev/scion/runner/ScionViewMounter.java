@@ -1593,6 +1593,115 @@ public final class ScionViewMounter {
             + " return pm(n > 0.0 ? float3(1.0) : c0.rgb, a); }",
     };
 
+    /** {@code scion dev} AGSL overrides per preset code (debug builds only push them; null = built-in). */
+    private static final String[] AGSL_HOT = new String[AGSL_MAIN.length];
+
+    /** The AGSL {@code main} for {@code preset}: a {@code scion dev} override, else the built-in. */
+    static String agslMain(int preset) {
+        String hot = AGSL_HOT[preset];
+        return hot != null ? hot : AGSL_MAIN[preset];
+    }
+
+    private static int shaderPresetIndex(String name) {
+        switch (name) {
+            case "aurora": return 0;
+            case "ripple": return 1;
+            case "foil": return 2;
+            case "grain": return 3;
+            default: return -1;
+        }
+    }
+
+    /**
+     * {@code scion dev}: swaps preset {@code name}'s AGSL {@code main} (aurora, ripple, foil, grain)
+     * and rebuilds every live shader using it. Returns null, or the AGSL compiler's message (the
+     * running shaders are then untouched).
+     */
+    public String hotSetShader(String name, String main) {
+        int preset = shaderPresetIndex(name);
+        if (preset < 0) {
+            return "unknown shader preset `" + name + "` (expected aurora, ripple, foil or grain)";
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                new RuntimeShader(AGSL_PRELUDE + main);
+            } catch (IllegalArgumentException e) {
+                return String.valueOf(e.getMessage());
+            }
+        }
+        AGSL_HOT[preset] = main;
+        for (View v : views.values()) {
+            Drawable bg = v.getBackground();
+            if (bg instanceof ShaderDrawable && ((ShaderDrawable) bg).preset == preset) {
+                ShaderDrawable fresh = ((ShaderDrawable) bg).copy();
+                v.setBackground(fresh);
+                if (v instanceof ScionFrameLayout && ((ScionFrameLayout) v).ripple == bg) {
+                    ((ScionFrameLayout) v).ripple = fresh;
+                }
+            }
+        }
+        return null;
+    }
+
+    private android.widget.TextView hotBanner;
+
+    /**
+     * {@code scion dev}: shows a build or reload error in a dismissible banner above the app (on the
+     * window's decor view, so the mounted tree is untouched). Tap it to dismiss.
+     */
+    public void hotShowError(String text) {
+        hotHideError();
+        android.widget.TextView banner = new android.widget.TextView(activity);
+        banner.setText(text + "\n(tap to dismiss)");
+        banner.setContentDescription(text);
+        banner.setTextColor(Color.WHITE);
+        banner.setTypeface(Typeface.MONOSPACE);
+        banner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        int pad = Math.round(12f * density);
+        banner.setPadding(pad, pad, pad, pad);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF2B3261E);
+        bg.setCornerRadius(14f * density);
+        banner.setBackground(bg);
+        banner.setElevation(24f * density);
+        ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+        int top = pad;
+        if (Build.VERSION.SDK_INT >= 23 && decor.getRootWindowInsets() != null) {
+            top += decor.getRootWindowInsets().getSystemWindowInsetTop();
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        lp.setMargins(pad, top, pad, 0);
+        banner.setOnClickListener(x -> hotHideError());
+        decor.addView(banner, lp);
+        hotBanner = banner;
+    }
+
+    /** {@code scion dev}: removes the error banner, if shown. */
+    public void hotHideError() {
+        if (hotBanner != null) {
+            ViewGroup parent = (ViewGroup) hotBanner.getParent();
+            if (parent != null) {
+                parent.removeView(hotBanner);
+            }
+            hotBanner = null;
+        }
+    }
+
+    /** {@code scion dev}: {x, y} scroll offset (px) of the scroll container {@code id}, or null. */
+    public int[] hotScrollOffset(long id) {
+        View v = views.get(id);
+        return v == null ? null : new int[] {v.getScrollX(), v.getScrollY()};
+    }
+
+    /** {@code scion dev}: restores an offset read by {@link #hotScrollOffset} after layout. */
+    public void hotSetScrollOffset(long id, int x, int y) {
+        View v = views.get(id);
+        if (v != null) {
+            v.post(() -> v.scrollTo(x, y));
+        }
+    }
+
     /**
      * Live GPU shader background: AGSL {@code RuntimeShader} on API 33+ (redrawn every frame while
      * attached and visible, a still frame when animations are disabled), a static two-stop
@@ -1600,7 +1709,8 @@ public final class ScionViewMounter {
      */
     private static final class ShaderDrawable extends Drawable {
         final Drawable base;
-        private final int preset;
+        final int preset;
+        private final int[] rgba;
         private final float[][] colors = new float[3][];
         private final float speed;
         private final float intensity;
@@ -1618,6 +1728,7 @@ public final class ScionViewMounter {
                 float density, float radiusPx) {
             this.base = base;
             this.preset = Math.max(0, Math.min(AGSL_MAIN.length - 1, preset));
+            this.rgba = rgba.clone();
             for (int i = 0; i < 3; i++) {
                 int c = rgba[i];
                 colors[i] = new float[] {((c >>> 24) & 0xFF) / 255f, ((c >>> 16) & 0xFF) / 255f,
@@ -1630,7 +1741,7 @@ public final class ScionViewMounter {
             Object shader = null;
             if (Build.VERSION.SDK_INT >= 33) {
                 try {
-                    RuntimeShader rs = new RuntimeShader(AGSL_PRELUDE + AGSL_MAIN[this.preset]);
+                    RuntimeShader rs = new RuntimeShader(AGSL_PRELUDE + agslMain(this.preset));
                     paint.setShader(rs);
                     shader = rs;
                 } catch (IllegalArgumentException e) {
@@ -1638,6 +1749,11 @@ public final class ScionViewMounter {
                 }
             }
             runtime = shader;
+        }
+
+        /** The same shader rebuilt from the current AGSL source ({@code scion dev}). */
+        ShaderDrawable copy() {
+            return new ShaderDrawable(base, preset, rgba, speed, intensity, density, radiusPx);
         }
 
         void touch(float x, float y) {

@@ -1474,6 +1474,9 @@ pub struct AndroidFramePacker {
     /// Nodes whose staggered entrance already played (replayed when re-shown).
     entered: std::collections::HashSet<NodeId>,
     web_policies: WebPolicies,
+    /// Mirror of every op packed for the mounter, for `scion dev` in-place reloads.
+    #[cfg(scion_hot)]
+    pub hot: scion_ota::hot::HotSwap,
 }
 
 /// Navigation policies of the mounted web views, readable from the threads that load their pages.
@@ -1514,6 +1517,8 @@ impl AndroidFramePacker {
     /// Resolves screen-space frames into parent-relative Android dp coordinates and encodes
     /// all operations into one [`PackedBatch`].
     pub fn pack_frame(&mut self, ops: &[MutationOp]) -> PackedBatch {
+        #[cfg(scion_hot)]
+        self.hot.observe(ops);
         let mut resolved = Vec::with_capacity(ops.len());
         for op in ops {
             match op {
