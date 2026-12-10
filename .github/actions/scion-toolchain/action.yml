@@ -1,0 +1,43 @@
+name: Scion toolchain
+description: >-
+  Stock upstream Rust toolchain for Project Scion CI: rustup + cargo from rust-lang.org, the
+  requested cross-compilation targets, and a cargo cache. No forked cargo, no local symlinks, no
+  machine-specific paths.
+inputs:
+  targets:
+    description: Space-separated rustup targets to add (for example `aarch64-apple-ios wasm32-unknown-unknown`).
+    required: false
+    default: ""
+  components:
+    description: Space-separated rustup components to add.
+    required: false
+    default: "clippy rustfmt"
+runs:
+  using: composite
+  steps:
+    - name: Install the stable toolchain from rust-lang.org
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        rustup toolchain install stable --profile minimal
+        rustup default stable
+        if [ -n "${{ inputs.components }}" ]; then rustup component add ${{ inputs.components }}; fi
+        if [ -n "${{ inputs.targets }}" ]; then rustup target add ${{ inputs.targets }}; fi
+        rustc --version && cargo --version
+    - name: Cache cargo registry and build output
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          target
+        key: ${{ runner.os }}-cargo-${{ inputs.targets }}-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-${{ inputs.targets }}-
+          ${{ runner.os }}-cargo-

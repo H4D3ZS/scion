@@ -1,0 +1,78 @@
+# Project Scion CI on stock upstream Rust: every job installs rustup/cargo from rust-lang.org
+# through `.github/actions/scion-toolchain` and uses only `cargo` and the `scion` binary it builds.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint-and-test:
+    name: workspace lints, tests, scion check / verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/scion-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Clippy, every target, warnings denied
+        run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
+      - name: Tests (including the SKILL.md recipe doctests and the import-map compile test)
+        run: cargo test --workspace --no-fail-fast
+      - name: scion check --strict
+        run: cargo run -p scion-cli -- check --strict
+      - name: scion verify
+        run: cargo run -p scion-cli -- verify
+      - name: scion sdk verify
+        run: cargo run -p scion-cli -- sdk verify
+
+  ios:
+    name: scion-ios lints (simulator + device, every feature set)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/scion-toolchain
+        with:
+          targets: aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Clippy per target and feature set
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-ios-sim aarch64-apple-ios; do
+            cargo clippy -p scion-ios --target "$target" --all-targets --no-deps -- -D warnings
+            for features in hot-reload ota hot-reload,ota devtools; do
+              cargo clippy -p scion-ios --target "$target" --all-targets --features "$features" --no-deps -- -D warnings
+            done
+          done
+      - name: Release app is pure AOT (App Store 2.5.2)
+        run: |
+          set -euo pipefail
+          cargo build --release --target aarch64-apple-ios -p scion-gallery --bin scion-gallery
+          cargo run -p scion-cli -- check --strict
+
+  android:
+    name: scion-android lints
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/scion-toolchain
+        with:
+          targets: aarch64-linux-android
+      - name: Clippy for aarch64-linux-android
+        run: cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps -- -D warnings
+
+  wasm:
+    name: wasm32 lints (guest ABI, OTA guests, browser preview)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/scion-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Clippy for wasm32-unknown-unknown
+        run: cargo clippy -p scion-core -p scion-layout -p scion-wasm-abi -p scion-web -p hello-lippie-wasm --target wasm32-unknown-unknown --no-deps -- -D warnings
