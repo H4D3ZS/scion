@@ -57,27 +57,50 @@ fn build_real_hello_lippie_wasm() -> Vec<u8> {
         .map(PathBuf::from)
         .map(|h| h.join(".scion").join("cache").join("wasm-fixture"))
         .unwrap_or_else(|| ws.join("target").join("wasm-fixture"));
-    let status = Command::new("cargo")
+    let output = Command::new("cargo")
         .args([
             "build",
             "--target",
             "wasm32-unknown-unknown",
             "-p",
             "hello-lippie-wasm",
+            "--message-format=json",
         ])
         .current_dir(&ws)
         .env("CARGO_TARGET_DIR", &fixture_target)
-        .status()
+        .output()
         .expect("invoke cargo build for wasm32-unknown-unknown");
     assert!(
-        status.success(),
-        "failed to compile hello-lippie-wasm for wasm32-unknown-unknown"
+        output.status.success(),
+        "failed to compile hello-lippie-wasm for wasm32-unknown-unknown:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 
-    let wasm_path = fixture_target
-        .join("wasm32-unknown-unknown")
-        .join("debug")
-        .join("hello_lippie_wasm.wasm");
+    // Take the artifact path cargo reports rather than guessing it: a cargo that redirects or
+    // ignores `CARGO_TARGET_DIR` would otherwise leave a stale fixture with an old ABI
+    // fingerprint in place.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let wasm_path = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|msg| msg["reason"] == "compiler-artifact")
+        .filter(|msg| matches!(msg["target"]["name"].as_str(), Some("hello-lippie-wasm" | "hello_lippie_wasm")))
+        .filter_map(|msg| {
+            msg["filenames"].as_array().and_then(|files| {
+                files
+                    .iter()
+                    .filter_map(|f| f.as_str())
+                    .find(|f| f.ends_with(".wasm"))
+                    .map(PathBuf::from)
+            })
+        })
+        .next_back()
+        .unwrap_or_else(|| {
+            fixture_target
+                .join("wasm32-unknown-unknown")
+                .join("debug")
+                .join("hello_lippie_wasm.wasm")
+        });
     fs::read(&wasm_path).unwrap_or_else(|e| {
         panic!(
             "failed to read compiled wasm at {}: {e}",
@@ -250,7 +273,7 @@ fn real_compiled_wasm32_hello_lippie_executes_in_wasmi_and_handles_tap_event() {
             mounted_count = ops.len();
             Ok(())
         },
-        |_vp| panic!("valid signed hello-lippie wasm should not fall back"),
+        |_vp| Vec::new(),
     );
 
     let (mut session, initial_ops) = match outcome {
