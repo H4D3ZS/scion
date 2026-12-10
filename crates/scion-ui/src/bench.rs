@@ -276,8 +276,15 @@ mod report {
         let intervals = samples.iter().filter(|s| s.actual_dt_us > 0).map(|s| f64::from(s.actual_dt_us) / 1000.0).collect();
         let work = samples.iter().map(|s| f64::from(s.work_us()) / 1000.0).collect();
         let peak_mb = samples.iter().map(|s| s.rss_bytes).max().unwrap_or(0) as f64 / 1_048_576.0;
+        let stage = |f: fn(&FrameSample) -> u32| percentiles(samples.iter().map(|s| f64::from(f(s)) / 1000.0).collect());
+        let stages = format!(
+            "{{\"state\":{},\"layout\":{},\"mount\":{}}}",
+            stage(|s| s.rust_state_us),
+            stage(|s| s.taffy_layout_us),
+            stage(|s| s.native_mount_us)
+        );
         format!(
-            "{{\"framework\":\"scion\",\"scenario\":\"{}\",\"mode\":\"{}\",\"hz\":{hz},\"frames\":{},\"interval_ms\":{},\"work_ms\":{},\"dropped\":{},\"peak_footprint_mb\":{peak_mb:.1}}}",
+            "{{\"framework\":\"scion\",\"scenario\":\"{}\",\"mode\":\"{}\",\"hz\":{hz},\"frames\":{},\"interval_ms\":{},\"work_ms\":{},\"dropped\":{},\"stages_ms\":{stages},\"peak_footprint_mb\":{peak_mb:.1}}}",
             scenario.name(),
             if cfg!(debug_assertions) { "debug" } else { "release" },
             samples.len(),
