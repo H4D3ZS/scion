@@ -215,6 +215,12 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
         MutationOp::BindPlatformView {
             id: child,
             slot: "map".into(),
+            params: r#"{"lat":48.85}"#.to_string(),
+            gestures: scion_core::GestureOwnership::HostFirst,
+        },
+        MutationOp::UpdatePlatformView {
+            id: child,
+            params: r#"{"lat":51.5}"#.to_string(),
         },
         MutationOp::CreateView {
             id: child,

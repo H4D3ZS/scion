@@ -36,19 +36,37 @@ static APP_BUILDER: OnceLock<AndroidAppBuilder> = OnceLock::new();
 /// which cannot see [`APP_STATE`].
 static WEB_POLICIES: Mutex<Option<WebPolicies>> = Mutex::new(None);
 
-type PlatformViewFactory = Box<
-    dyn for<'local> Fn(&mut Env<'local>, &JObject<'local>) -> jni::errors::Result<JObject<'local>>
+/// Builds the `android.view.View` for a slot: `(env, activity, params)`.
+pub type PlatformViewCreate = Box<
+    dyn for<'local> Fn(&mut Env<'local>, &JObject<'local>, &str) -> jni::errors::Result<JObject<'local>>
         + Send
         + Sync,
 >;
+/// Applies new parameters to a mounted view: `(env, view, params)`.
+pub type PlatformViewUpdate =
+    Box<dyn for<'local> Fn(&mut Env<'local>, &JObject<'local>, &str) -> jni::errors::Result<()> + Send + Sync>;
+/// Runs before a mounted view is detached: `(env, view)`.
+pub type PlatformViewUnmount =
+    Box<dyn for<'local> Fn(&mut Env<'local>, &JObject<'local>) -> jni::errors::Result<()> + Send + Sync>;
 
-static PLATFORM_VIEWS: Mutex<Option<HashMap<String, PlatformViewFactory>>> = Mutex::new(None);
+/// What a host registers for one platform-view slot (see [`register_platform_view_with`]).
+pub struct PlatformViewHandlers {
+    /// Builds the view from the node's creation parameters (JSON by convention; empty when none).
+    pub create: PlatformViewCreate,
+    /// Applies new parameters (`patch.set_platform_params`); `None` ignores updates.
+    pub update: Option<PlatformViewUpdate>,
+    /// Runs when the node is removed, before the view leaves the hierarchy.
+    pub unmount: Option<PlatformViewUnmount>,
+}
+
+static PLATFORM_VIEWS: Mutex<Option<HashMap<String, Arc<PlatformViewHandlers>>>> = Mutex::new(None);
 
 /// Registers the `android.view.View` that `cx.platform_view(slot)` mounts. Call it before the app
 /// builds its UI.
 ///
 /// `factory` receives the activity, and runs on the UI thread each time the slot is mounted. The
 /// view it returns fills the bounds `taffy` computes, and is released when the node is removed.
+/// For creation / update parameters and an unmount callback use [`register_platform_view_with`].
 pub fn register_platform_view(
     slot: impl Into<NativeViewSlot>,
     factory: impl for<'local> Fn(&mut Env<'local>, &JObject<'local>) -> jni::errors::Result<JObject<'local>>
@@ -56,11 +74,28 @@ pub fn register_platform_view(
     + Sync
     + 'static,
 ) {
+    register_platform_view_with(
+        slot,
+        PlatformViewHandlers {
+            create: Box::new(move |env, activity, _params| factory(env, activity)),
+            update: None,
+            unmount: None,
+        },
+    );
+}
+
+/// Registers the full lifecycle of a platform-view slot: creation from parameters, parameter
+/// updates and unmount.
+pub fn register_platform_view_with(slot: impl Into<NativeViewSlot>, handlers: PlatformViewHandlers) {
     if let Ok(mut views) = PLATFORM_VIEWS.lock() {
         views
             .get_or_insert_default()
-            .insert(slot.into().name().to_string(), Box::new(factory));
+            .insert(slot.into().name().to_string(), Arc::new(handlers));
     }
+}
+
+fn platform_view_handlers(slot: &str) -> Option<Arc<PlatformViewHandlers>> {
+    PLATFORM_VIEWS.lock().ok()?.as_ref()?.get(slot).cloned()
 }
 
 /// Creates the view registered for `slot`, or returns null when there is none.
@@ -69,20 +104,55 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeCreatePlatformV
     mut unowned_env: EnvUnowned<'caller>,
     activity: JObject<'caller>,
     slot: JString<'caller>,
+    params: JString<'caller>,
 ) -> JObject<'caller> {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JObject<'caller>> {
         let slot = slot.try_to_string(env)?;
-        let views = PLATFORM_VIEWS.lock().ok();
-        let factory = views
-            .as_ref()
-            .and_then(|views| views.as_ref())
-            .and_then(|views| views.get(&slot));
-        match factory {
-            Some(factory) => factory(env, &activity),
+        let params = params.try_to_string(env)?;
+        match platform_view_handlers(&slot) {
+            Some(handlers) => (handlers.create)(env, &activity, &params),
             None => Ok(JObject::null()),
         }
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Hands new parameters to the update handler of `slot`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeUpdatePlatformView<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    view: JObject<'caller>,
+    slot: JString<'caller>,
+    params: JString<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let slot = slot.try_to_string(env)?;
+        let params = params.try_to_string(env)?;
+        if let Some(update) = platform_view_handlers(&slot).as_ref().and_then(|h| h.update.as_ref()) {
+            update(env, &view, &params)?;
+        }
+        Ok(())
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Runs the unmount handler of `slot` before the view is detached.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeUnmountPlatformView<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    view: JObject<'caller>,
+    slot: JString<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let slot = slot.try_to_string(env)?;
+        if let Some(unmount) = platform_view_handlers(&slot).as_ref().and_then(|h| h.unmount.as_ref()) {
+            unmount(env, &view)?;
+        }
+        Ok(())
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
 /// Registers the user application's root builder callback to be invoked by `ScionActivity.nativeInit`

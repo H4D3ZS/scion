@@ -56,7 +56,7 @@ pub fn native_abi_fingerprint() -> String {
         b"widgets:Screen=0,View=1,Text=2,Button=3,TextInput=4,ScrollView=5,LazyList=6,MetalSurface=7,Image=8,ProgressBar=9,Shimmer=10,WebView=11,RichTextInput=12,PlatformView=13\n",
     );
     hasher.update(
-        b"ops:CreateView=1,DestroyView=2,AttachChild=3,DetachChild=4,SetFrame=5,SetContentSize=6,SetText=7,SetTextStyle=8,SetBackground=9,SetVisibility=10,BindEvent=11,SetImage=12,SetAccessibility=13,BindListTemplate=14,UpdateListItem=15,PushRoute=16,PopRoute=17,PresentSheet=18,DismissSheet=19,RegisterFont=20,SetImagePlaceholder=21,SetFocus=22,SetReturnKeyType=23,SetRefreshing=24,PresentOverlay=25,DismissOverlay=26,SetTransform=27,SetProgress=28,PerformHaptic=29,SetScrollAxis=30,LoadWebView=31,BindPlatformView=32\n",
+        b"ops:CreateView=1,DestroyView=2,AttachChild=3,DetachChild=4,SetFrame=5,SetContentSize=6,SetText=7,SetTextStyle=8,SetBackground=9,SetVisibility=10,BindEvent=11,SetImage=12,SetAccessibility=13,BindListTemplate=14,UpdateListItem=15,PushRoute=16,PopRoute=17,PresentSheet=18,DismissSheet=19,RegisterFont=20,SetImagePlaceholder=21,SetFocus=22,SetReturnKeyType=23,SetRefreshing=24,PresentOverlay=25,DismissOverlay=26,SetTransform=27,SetProgress=28,PerformHaptic=29,SetScrollAxis=30,LoadWebView=31,BindPlatformView=32,UpdatePlatformView=33\n",
     );
     hasher.update(
         b"events:Tap=0,TextChanged=1,FocusChanged=2,Scroll=3,Submit=4,LongPress=5,Swipe=6,Refresh=7,Pan=8,Navigation=9\n\

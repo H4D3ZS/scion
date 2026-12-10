@@ -16,6 +16,16 @@ devtools = ["scion-ui/devtools"]
 [dependencies]
 scion-ui.workspace = true
 
+# The Lab's "Native" page embeds a real OS view through `cx.platform_view_with`.
+[target.'cfg(target_os = "ios")'.dependencies]
+scion-ios.workspace = true
+objc2.workspace = true
+objc2-ui-kit.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+scion-android.workspace = true
+jni.workspace = true
+
 [dev-dependencies]
 scion-layout.workspace = true
 # The `scion new` templates import `use scion::prelude::*;`.

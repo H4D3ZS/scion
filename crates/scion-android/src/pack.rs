@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use scion_core::{
     A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
-    ImageSource, Insets, MutationOp, NativeViewSlot, NavigationDecision, NavigationEvent,
+    GestureOwnership, ImageSource, Insets, MutationOp, NativeViewSlot, NavigationDecision, NavigationEvent,
     NavigationPhase, NodeId, PanEvent, ProgressValue, ReturnKeyType, Runtime, ScrollAxis,
     SwipeDirection, TransitionSpec, Viewport, WebViewConfig, WebViewError, WebViewPolicy, WidgetKind,
     node_id_from_i32_pair, node_id_to_i32_pair,
@@ -81,6 +81,8 @@ pub const OP_SET_SCROLL_AXIS: i32 = 30;
 pub const OP_LOAD_WEB_VIEW: i32 = 31;
 /// Opcode tag for [`MutationOp::BindPlatformView`].
 pub const OP_BIND_PLATFORM_VIEW: i32 = 32;
+/// Opcode tag for [`MutationOp::UpdatePlatformView`].
+pub const OP_UPDATE_PLATFORM_VIEW: i32 = 33;
 /// Opcode tag for a `scion_layout::motion::MotionCommand` (kinetic motion, not a `MutationOp`).
 ///
 /// Non-mutation records live at `64+` so every `MutationOp` opcode (`1..=63`) stays strictly
@@ -928,12 +930,20 @@ fn encode_op(
                 }
             }
         }
-        MutationOp::BindPlatformView { id, slot } => {
+        MutationOp::BindPlatformView { id, slot, params, gestures } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
             let slot = intern_string(slot.name(), batch, string_table);
+            let params = intern_string(params, batch, string_table);
             batch
                 .opcodes
-                .extend_from_slice(&[OP_BIND_PLATFORM_VIEW, hi, lo, slot]);
+                .extend_from_slice(&[OP_BIND_PLATFORM_VIEW, hi, lo, slot, params, gestures.code()]);
+        }
+        MutationOp::UpdatePlatformView { id, params } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let params = intern_string(params, batch, string_table);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_UPDATE_PLATFORM_VIEW, hi, lo, params]);
         }
     }
 }
@@ -1310,7 +1320,14 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
             OP_BIND_PLATFORM_VIEW => {
                 let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
                 let slot = NativeViewSlot::new(read_string(next_i32(&mut oi)?)?);
-                ops.push(MutationOp::BindPlatformView { id, slot });
+                let params = read_string(next_i32(&mut oi)?)?;
+                let gestures = GestureOwnership::from_code(next_i32(&mut oi)?);
+                ops.push(MutationOp::BindPlatformView { id, slot, params, gestures });
+            }
+            OP_UPDATE_PLATFORM_VIEW => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let params = read_string(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::UpdatePlatformView { id, params });
             }
             OP_MOTION => {
                 // Motion records ride the same batch but are not mutation ops: skip them.

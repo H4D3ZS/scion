@@ -537,6 +537,8 @@ pub struct IosMounter {
     /// the original superview and child index to restore on dismissal.
     sheet_host: Option<SheetHost>,
     web_views: HashMap<NodeId, Retained<ScionWebViewDelegate>>,
+    /// Host views mounted into `PlatformView` containers, by node, for updates and unmount.
+    platform_views: HashMap<NodeId, crate::embed::MountedPlatformView>,
     text_views: HashMap<NodeId, Retained<ScionTextViewDelegate>>,
     scroll_axes: HashMap<NodeId, ScrollAxis>,
     /// Alerts with no label of their own, which announce their text.
@@ -673,6 +675,7 @@ impl IosMounter {
             last_secure: HashMap::new(),
             sheet_host: None,
             web_views: HashMap::new(),
+            platform_views: HashMap::new(),
             multiline_views: HashMap::new(),
             scroll_axes: HashMap::new(),
             text_alerts: HashSet::new(),
@@ -953,9 +956,19 @@ impl IosMounter {
                 MutationOp::LoadWebView { id, config } => {
                     self.load_web_view(*id, config);
                 }
-                MutationOp::BindPlatformView { id, slot } => {
-                    if let Some(container) = self.views.get(id) {
-                        mount_platform_view(container, slot, self.mtm);
+                MutationOp::BindPlatformView { id, slot, params, gestures } => {
+                    if let Some(previous) = self.platform_views.remove(id) {
+                        crate::embed::unmount_platform_view(previous, self.mtm);
+                    }
+                    if let Some(container) = self.views.get(id)
+                        && let Some(mounted) = mount_platform_view(container, slot, params, *gestures, self.mtm)
+                    {
+                        self.platform_views.insert(*id, mounted);
+                    }
+                }
+                MutationOp::UpdatePlatformView { id, params } => {
+                    if let Some(mounted) = self.platform_views.get(id) {
+                        crate::embed::update_platform_view(mounted, params, self.mtm);
                     }
                 }
                 MutationOp::BindListTemplate {
@@ -1259,6 +1272,9 @@ impl IosMounter {
     }
 
     fn destroy_view(&mut self, id: NodeId) {
+        if let Some(mounted) = self.platform_views.remove(&id) {
+            crate::embed::unmount_platform_view(mounted, self.mtm);
+        }
         self.texts.remove(id);
         self.applied_corners.borrow_mut().remove(&id);
         self.applied_backgrounds.remove(&id);

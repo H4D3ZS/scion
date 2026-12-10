@@ -50,7 +50,10 @@ pub use crate::common::{
     css_weight_to_uikit_weight, flush_frame_cycle, normalize_viewport, rgba_u32_to_components,
 };
 #[cfg(target_os = "ios")]
-pub use crate::embed::register_platform_view;
+pub use crate::embed::{
+    PlatformViewCreate, PlatformViewHandlers, PlatformViewUnmount, PlatformViewUpdate, register_platform_view,
+    register_platform_view_with,
+};
 #[cfg(target_os = "ios")]
 pub use crate::fonts::FontRegistry;
 #[cfg(target_os = "ios")]

@@ -34,7 +34,7 @@ mod viewport;
 
 pub use crate::clock::VirtualClock;
 pub use crate::embed::{
-    NativeViewSlot, NavigationDecision, NavigationEvent, NavigationPhase, PlatformViewState,
+    GestureOwnership, NativeViewSlot, NavigationDecision, NavigationEvent, NavigationPhase, PlatformViewState,
     WebViewConfig, WebViewError, WebViewPolicy,
 };
 pub use crate::focus::{FocusManager, KEYBOARD_AVOIDANCE_MARGIN, keyboard_avoidance_offset};

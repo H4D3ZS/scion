@@ -29,6 +29,35 @@ impl From<&str> for NativeViewSlot {
     }
 }
 
+/// Who wins a touch that starts on an embedded native view inside a Scion scroll container.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GestureOwnership {
+    /// Scion's containers may take the gesture: a vertical drag that begins on the native view
+    /// still scrolls the page (a static map thumbnail, an ad, a chart).
+    #[default]
+    ScionFirst,
+    /// The native view keeps every touch that begins on it: the page does not scroll while the
+    /// user pans a live map or draws on a canvas.
+    HostFirst,
+}
+
+impl GestureOwnership {
+    /// Stable wire code (`0` Scion first, `1` host first).
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::ScionFirst => 0,
+            Self::HostFirst => 1,
+        }
+    }
+
+    /// Decodes [`Self::code`].
+    #[must_use]
+    pub const fn from_code(code: i32) -> Self {
+        if code == 1 { Self::HostFirst } else { Self::ScionFirst }
+    }
+}
+
 /// Where an embedded native view is laid out, from [`crate::Runtime::platform_view_state`].
 ///
 /// Inside a scroll container this is its place in the content, before any scrolling. Native views

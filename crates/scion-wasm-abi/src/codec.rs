@@ -6,7 +6,7 @@
 use std::fmt;
 
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, HandlerId, HapticStyle, ImageSource,
+    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, GestureOwnership, HandlerId, HapticStyle, ImageSource,
     Insets, LayoutDirection, MutationOp, NativeViewSlot, NavigationEvent, NavigationPhase, NodeId,
     PanEvent, ProgressValue, ReturnKeyType, ScrollAxis, SwipeDirection, TransitionSpec, Viewport,
     WebViewConfig, WebViewPolicy, WidgetKind, node_id_from_u64, node_id_to_u64,
@@ -1161,10 +1161,17 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                 w.str_list(config.policy().allowed_hosts());
                 w.str_list(config.policy().callbacks());
             }
-            MutationOp::BindPlatformView { id, slot } => {
+            MutationOp::BindPlatformView { id, slot, params, gestures } => {
                 w.u8(32);
                 w.node_id(*id);
                 w.str(slot.name());
+                w.str(params);
+                w.u8(gestures.code() as u8);
+            }
+            MutationOp::UpdatePlatformView { id, params } => {
+                w.u8(33);
+                w.node_id(*id);
+                w.str(params);
             }
         }
     }
@@ -1380,6 +1387,12 @@ pub fn decode_mutation_ops_capped(bytes: &[u8], max: usize) -> Result<Vec<Mutati
             32 => MutationOp::BindPlatformView {
                 id: r.node_id()?,
                 slot: NativeViewSlot::new(r.str()?),
+                params: r.str()?,
+                gestures: GestureOwnership::from_code(i32::from(r.u8()?)),
+            },
+            33 => MutationOp::UpdatePlatformView {
+                id: r.node_id()?,
+                params: r.str()?,
             },
             tag => {
                 return Err(AbiError::InvalidTag {

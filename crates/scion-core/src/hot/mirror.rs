@@ -92,7 +92,7 @@ fn prop_key(op: &MutationOp) -> Option<(NodeId, PropKey)> {
         MutationOp::SetProgress { id, .. } => (*id, PropKey::Progress),
         MutationOp::SetScrollAxis { id, .. } => (*id, PropKey::ScrollAxis),
         MutationOp::LoadWebView { id, .. } => (*id, PropKey::WebView),
-        MutationOp::BindPlatformView { id, .. } => (*id, PropKey::PlatformView),
+        MutationOp::BindPlatformView { id, .. } | MutationOp::UpdatePlatformView { id, .. } => (*id, PropKey::PlatformView),
         _ => return None,
     })
 }

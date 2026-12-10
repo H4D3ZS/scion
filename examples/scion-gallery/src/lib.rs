@@ -29,7 +29,7 @@ pub const TABS: [(&str, &str); 5] = [
 ];
 
 /// Lab sub-pages, in segmented-control order.
-pub const LAB_PAGES: [&str; 7] = ["Themes", "Motion", "Components", "Shaders", "Lists", "Physics", "Display"];
+pub const LAB_PAGES: [&str; 8] = ["Themes", "Motion", "Components", "Shaders", "Lists", "Physics", "Display", "Native"];
 
 /// Live appearance choice in the theme lab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +57,8 @@ pub struct GalleryState {
 }
 
 thread_local! {
+    // Already `const`: clippy reports `missing_const_for_thread_local` here on Android only.
+    #[allow(clippy::missing_const_for_thread_local, reason = "false positive on the Android target")]
     static STATE: std::cell::Cell<GalleryState> = const { std::cell::Cell::new(GalleryState {
         preset: Preset::Editorial,
         appearance: Appearance::System,
@@ -114,6 +116,7 @@ pub fn build_app(rt: &mut Runtime) {
     if scion_ui::bench::mount_from_env(rt) {
         return;
     }
+    register_native_demo_views();
     // Reassigned only by the debug screenshot automation below.
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut state = gallery_state();
@@ -314,9 +317,9 @@ fn header(cx: &mut UiContext<'_>, eyebrow: &str, title: &str, theme: Theme) {
 // ---------------------------------------------------------------------------------------------
 
 fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
-    // Seven sub-pages: a scrolling chip rail keeps every target 44pt on a 320pt phone.
+    // Eight sub-pages: a scrolling chip rail keeps every target 44pt on a 320pt phone.
     filter_chip_rail(cx, &LAB_PAGES, h.catalog, theme);
-    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 7] = [
+    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 8] = [
         |cx, t, _| themes_page(cx, t),
         motion_page,
         components_page,
@@ -324,6 +327,7 @@ fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
         |cx, t, _| lists_page(cx, t),
         |cx, t, _| physics_page(cx, t),
         |cx, t, _| display_page(cx, t),
+        |cx, t, _| native_page(cx, t),
     ];
     for (i, build) in pages.into_iter().enumerate() {
         cx.vstack(move |cx| build(cx, theme, h))
@@ -477,6 +481,114 @@ fn stress_row(cx: &mut UiContext<'_>, index: Signal<usize>, theme: Theme) {
 
 /// Dynamic refresh-rate verification: the panel's ceiling, the live budget, Low Power state, and
 /// a one-second measurement driven by presentation timestamps (the display idles again after).
+/// Slot of the Lab's embedded OS view: a `UIActivityIndicatorView` on iOS, an
+/// `android.widget.ProgressBar` on Android (see [`register_native_demo_views`]).
+pub const NATIVE_SPINNER_SLOT: &str = "gallery:native-spinner";
+
+/// Registers the host views the Lab's "Native" page embeds. Idempotent; `build_app` calls it.
+pub fn register_native_demo_views() {
+    #[cfg(target_os = "ios")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_ui_kit::{UIActivityIndicatorView, UIActivityIndicatorViewStyle};
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        scion_ios::register_platform_view_with(
+            NATIVE_SPINNER_SLOT,
+            mtm,
+            scion_ios::PlatformViewHandlers {
+                // `{"style":"large"}` picks the large indicator; anything else the medium one.
+                create: Box::new(|params, mtm| {
+                    let style = if params.contains("large") {
+                        UIActivityIndicatorViewStyle::Large
+                    } else {
+                        UIActivityIndicatorViewStyle::Medium
+                    };
+                    let spinner = UIActivityIndicatorView::initWithActivityIndicatorStyle(mtm.alloc(), style);
+                    spinner.setHidesWhenStopped(false);
+                    spinner.startAnimating();
+                    spinner.into_super()
+                }),
+                // `{"animating":false}` pauses it; the view is kept.
+                update: Some(Box::new(|view, params, _mtm| {
+                    if let Some(spinner) = view.downcast_ref::<UIActivityIndicatorView>() {
+                        if params.contains("\"animating\":false") {
+                            spinner.stopAnimating();
+                        } else {
+                            spinner.startAnimating();
+                        }
+                    }
+                })),
+                unmount: Some(Box::new(|view, _mtm| {
+                    if let Some(spinner) = view.downcast_ref::<UIActivityIndicatorView>() {
+                        spinner.stopAnimating();
+                    }
+                })),
+            },
+        );
+    }
+    #[cfg(target_os = "android")]
+    {
+        scion_android::register_platform_view_with(
+            NATIVE_SPINNER_SLOT,
+            scion_android::PlatformViewHandlers {
+                create: Box::new(|env, activity, _params| {
+                    env.new_object(
+                        jni::jni_str!("android/widget/ProgressBar"),
+                        jni::jni_sig!("(Landroid/content/Context;)V"),
+                        &[jni::objects::JValue::Object(activity)],
+                    )
+                }),
+                // `{"animating":false}` hides the bar (`View.INVISIBLE`); anything else shows it.
+                update: Some(Box::new(|env, view, params| {
+                    let visibility: i32 = if params.contains("\"animating\":false") { 4 } else { 0 };
+                    env.call_method(view, jni::jni_str!("setVisibility"), jni::jni_sig!("(I)V"), &[jni::objects::JValue::Int(visibility)])?;
+                    Ok(())
+                })),
+                unmount: None,
+            },
+        );
+    }
+}
+
+fn native_page(cx: &mut UiContext<'_>, theme: Theme) {
+    let animating = cx.use_state(true);
+    header(cx, "Platform view", "Native", theme);
+    section(cx, "An OS view inside the tree", theme, move |cx| {
+        cx.text(
+            "`cx.platform_view_with(slot, params)` mounts the view the host registered for the slot. \
+             taffy sizes and clips it, it keeps its place in z-order, and new params reach the host's \
+             update handler without recreating it. On the desktop preview the slot is empty.",
+        )
+        .text_style(TextStyle::body(theme));
+        card(cx, theme, move |cx| {
+            cx.platform_view_with(NATIVE_SPINNER_SLOT, r#"{"style":"large"}"#)
+                .tag("native-spinner")
+                .a11y_label("Native activity indicator")
+                .height(96.0)
+                .width(Dimension::Percent(100.0))
+                .reactive(move |patch| {
+                    patch.set_platform_params(format!(r#"{{"style":"large","animating":{}}}"#, animating.get()));
+                });
+            toggle_switch(cx, "Animating (an update, not a remount)", animating, theme);
+        });
+    });
+    section(cx, "Gesture ownership", theme, move |cx| {
+        cx.text(
+            "`.gesture_ownership(GestureOwnership::HostFirst)` keeps every touch that starts on the \
+             native view (a live map, a canvas); the default lets this page scroll over it.",
+        )
+        .text_style(TextStyle::body(theme));
+        cx.platform_view_with(NATIVE_SPINNER_SLOT, r#"{"style":"medium"}"#)
+            .gesture_ownership(GestureOwnership::HostFirst)
+            .tag("native-host-first")
+            .a11y_label("Native view that owns its touches")
+            .height(64.0)
+            .width(Dimension::Percent(100.0))
+            .background(theme.surface_elevated)
+            .corner_radius(theme.radius_card);
+    });
+}
+
 fn display_page(cx: &mut UiContext<'_>, theme: Theme) {
     let measured = cx.use_state(None::<(f32, u32)>);
     let measuring = cx.use_state(false);

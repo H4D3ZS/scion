@@ -172,6 +172,7 @@ impl ViewTree {
             MutationOp::SetScrollAxis { id, .. } => (id, "SetScrollAxis".into()),
             MutationOp::LoadWebView { id, .. } => (id, "LoadWebView".into()),
             MutationOp::BindPlatformView { id, .. } => (id, "BindPlatformView".into()),
+            MutationOp::UpdatePlatformView { id, .. } => (id, "UpdatePlatformView".into()),
             MutationOp::PushRoute { .. }
             | MutationOp::PopRoute { .. }
             | MutationOp::PresentSheet { .. }

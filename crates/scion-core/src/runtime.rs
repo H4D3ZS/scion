@@ -11,7 +11,7 @@ use std::sync::Arc;
 use slotmap::SlotMap;
 
 use crate::clock::VirtualClock;
-use crate::embed::{NativeViewSlot, NavigationEvent, PlatformViewState, WebViewConfig, intersect};
+use crate::embed::{GestureOwnership, NativeViewSlot, NavigationEvent, PlatformViewState, WebViewConfig, intersect};
 use crate::focus::FocusManager;
 use crate::id::{HandlerId, NodeId, SignalId, TimerId};
 use crate::lifecycle::{LifecycleEvent, StateSnapshot};
@@ -66,6 +66,7 @@ struct MountedSnapshot {
     a11y_hint: Option<String>,
     a11y_disabled: bool,
     web_view: Option<WebViewConfig>,
+    platform_params: String,
     lazy_template: Option<(u32, usize)>,
     text_style: ResolvedTextStyle,
     background: BackgroundStyle,
@@ -1365,6 +1366,8 @@ impl Runtime {
             ops.push(MutationOp::BindPlatformView {
                 id,
                 slot: slot.clone(),
+                params: node.platform_params.clone(),
+                gestures: node.platform_gestures,
             });
         }
 
@@ -1503,6 +1506,7 @@ impl Runtime {
                 a11y_hint: node.a11y_hint,
                 a11y_disabled: node.a11y_disabled,
                 web_view: node.web_view,
+                platform_params: node.platform_params,
                 lazy_template,
                 text_style: resolved_text_style,
                 background: node.background,
@@ -1697,6 +1701,14 @@ impl Runtime {
                 });
             }
             snapshot.web_view = node.web_view.clone();
+        }
+
+        if node.platform_slot.is_some() && node.platform_params != snapshot.platform_params {
+            ops.push(MutationOp::UpdatePlatformView {
+                id,
+                params: node.platform_params.clone(),
+            });
+            snapshot.platform_params = node.platform_params.clone();
         }
 
         let lazy_template = if node.kind == WidgetKind::LazyList {
@@ -2318,12 +2330,44 @@ impl<'a> UiContext<'a> {
 
     /// Mounts the native view that the platform host registered for `slot`, sized and clipped to
     /// the bounds `taffy` computes. Give it a size: the runtime cannot measure it.
+    ///
+    /// The host registers a factory per slot (`scion_ios::register_platform_view`,
+    /// `scion_android::register_platform_view`); the view it returns fills this node's frame,
+    /// is clipped to it, sits in z-order where this node sits among its siblings, and is
+    /// released (the host's unmount handler runs) when the node is removed.
     pub fn platform_view(&mut self, slot: impl Into<NativeViewSlot>) -> NodeBuilder<'_> {
+        self.platform_view_with(slot, "")
+    }
+
+    /// [`Self::platform_view`] with creation `params` (JSON by convention) for the host factory.
+    /// Later changes go through `patch.set_platform_params(..)` in a `.reactive` closure, which
+    /// reaches the host's update handler without recreating the view.
+    ///
+    /// ```
+    /// use scion_core::{GestureOwnership, MutationOp, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let map = rt.build(|cx| {
+    ///     cx.platform_view_with("map", r#"{"lat":48.85,"lng":2.35}"#)
+    ///         .gesture_ownership(GestureOwnership::HostFirst)
+    ///         .height(240.0)
+    ///         .id()
+    /// });
+    /// let ops = rt.flush_mutations();
+    /// assert!(ops.iter().any(|op| matches!(op,
+    ///     MutationOp::BindPlatformView { id, params, gestures: GestureOwnership::HostFirst, .. }
+    ///         if *id == map && params.contains("48.85"))));
+    /// ```
+    pub fn platform_view_with(
+        &mut self,
+        slot: impl Into<NativeViewSlot>,
+        params: impl Into<String>,
+    ) -> NodeBuilder<'_> {
         let id = self
             .runtime
             .alloc_node(WidgetKind::PlatformView, self.current_parent);
         if let Some(node) = self.runtime.nodes.get_mut(id) {
             node.platform_slot = Some(slot.into());
+            node.platform_params = params.into();
         }
         NodeBuilder {
             runtime: self.runtime,
@@ -3086,6 +3130,16 @@ impl<'a> NodeBuilder<'a> {
         let boxed: ReactiveUpdater = Box::new(updater);
         self.runtime.reactive_updaters.insert(self.id, boxed);
         self.runtime.re_evaluate_reactive_node(self.id);
+        self
+    }
+
+    /// Who keeps a touch that begins on this embedded native view (`PlatformView` nodes only):
+    /// [`GestureOwnership::ScionFirst`] (default) lets the enclosing scroll container take a
+    /// drag; [`GestureOwnership::HostFirst`] leaves every touch to the native view.
+    pub fn gesture_ownership(self, ownership: GestureOwnership) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.platform_gestures = ownership;
+        }
         self
     }
 

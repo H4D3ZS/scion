@@ -39,8 +39,8 @@ fn java_knows_every_opcode_rust_sends() {
     let rust = constants(&repo_file("crates/scion-android/src/pack.rs"), "pub const ");
     let mounter = java("ScionViewMounter");
     assert_eq!(constants(&mounter, "private static final int "), rust);
-    // 32 mutation opcodes (1..=32) plus the OP_MOTION record (64).
-    assert_eq!(rust.len(), 33);
+    // 33 mutation opcodes (1..=33) plus the OP_MOTION record (64).
+    assert_eq!(rust.len(), 34);
     for name in rust.keys() {
         assert!(mounter.contains(&format!("case {name}: {{")), "{name} is not handled");
     }

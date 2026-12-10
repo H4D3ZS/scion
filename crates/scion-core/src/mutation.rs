@@ -1,7 +1,7 @@
 //! Native widget kinds, image sources, declarative transitions, accessibility roles,
 //! event types, and the flat `MutationOp` platform diff queue.
 
-use crate::embed::{NavigationEvent, NativeViewSlot, WebViewConfig};
+use crate::embed::{GestureOwnership, NavigationEvent, NativeViewSlot, WebViewConfig};
 use crate::id::{HandlerId, NodeId};
 use crate::node::ScrollAxis;
 
@@ -686,5 +686,17 @@ pub enum MutationOp {
         id: NodeId,
         /// Slot naming the host's view factory.
         slot: NativeViewSlot,
+        /// Creation parameters for the factory (JSON by convention; empty when none).
+        params: String,
+        /// Who keeps a touch that begins on the native view.
+        gestures: GestureOwnership,
+    },
+    /// Hands new parameters to the native view mounted by [`MutationOp::BindPlatformView`]
+    /// (the host's update handler; the view is not recreated).
+    UpdatePlatformView {
+        /// Target platform view node.
+        id: NodeId,
+        /// New parameters (JSON by convention).
+        params: String,
     },
 }

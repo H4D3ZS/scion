@@ -13,10 +13,10 @@ use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
-use objc2_ui_kit::{UIScrollViewDelegate, UITextView, UITextViewDelegate, UIView, UIViewAutoresizing};
+use objc2_ui_kit::{UIScrollView, UIScrollViewDelegate, UITextView, UITextViewDelegate, UIView, UIViewAutoresizing};
 use scion_core::{
-    EventPayload, HandlerId, NavigationDecision, NavigationEvent, NavigationPhase, NativeViewSlot,
-    WebViewConfig, WebViewPolicy,
+    EventPayload, GestureOwnership, HandlerId, NavigationDecision, NavigationEvent, NavigationPhase,
+    NativeViewSlot, WebViewConfig, WebViewPolicy,
 };
 
 use crate::app::enqueue_event_and_flush;
@@ -24,40 +24,118 @@ use crate::app::enqueue_event_and_flush;
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
 
-type PlatformViewFactory = Rc<dyn Fn(MainThreadMarker) -> Retained<UIView>>;
+/// Builds the `UIView` for a slot from the node's parameters.
+pub type PlatformViewCreate = Box<dyn Fn(&str, MainThreadMarker) -> Retained<UIView>>;
+/// Applies new parameters to a mounted view.
+pub type PlatformViewUpdate = Box<dyn Fn(&UIView, &str, MainThreadMarker)>;
+/// Runs before a mounted view is released.
+pub type PlatformViewUnmount = Box<dyn Fn(&UIView, MainThreadMarker)>;
+
+/// What a host registers for one platform-view slot: how to create the `UIView` from the node's
+/// creation parameters, how to apply new parameters, and what to do before it is released.
+pub struct PlatformViewHandlers {
+    /// Builds the view for the node's parameters (JSON by convention; empty when none).
+    pub create: PlatformViewCreate,
+    /// Applies new parameters to a mounted view (`patch.set_platform_params`). `None` ignores
+    /// updates.
+    pub update: Option<PlatformViewUpdate>,
+    /// Runs when the node is removed, before the view leaves the hierarchy (stop a map's
+    /// location updates, tear down a player). `None` for plain views.
+    pub unmount: Option<PlatformViewUnmount>,
+}
 
 thread_local! {
-    static PLATFORM_VIEWS: RefCell<HashMap<String, PlatformViewFactory>> =
+    static PLATFORM_VIEWS: RefCell<HashMap<String, Rc<PlatformViewHandlers>>> =
         RefCell::new(HashMap::new());
 }
 
 /// Registers the view that `cx.platform_view(slot)` mounts. Call it before the app builds its UI.
 ///
 /// `factory` runs each time the slot is mounted. The view it returns fills the bounds `taffy`
-/// computes, and is released when the node is removed.
+/// computes, and is released when the node is removed. For creation / update parameters and an
+/// unmount callback use [`register_platform_view_with`].
 pub fn register_platform_view(
     slot: impl Into<NativeViewSlot>,
-    _mtm: MainThreadMarker,
+    mtm: MainThreadMarker,
     factory: impl Fn(MainThreadMarker) -> Retained<UIView> + 'static,
+) {
+    register_platform_view_with(
+        slot,
+        mtm,
+        PlatformViewHandlers {
+            create: Box::new(move |_, mtm| factory(mtm)),
+            update: None,
+            unmount: None,
+        },
+    );
+}
+
+/// Registers the full lifecycle of a platform-view slot: creation from parameters, parameter
+/// updates and unmount.
+pub fn register_platform_view_with(
+    slot: impl Into<NativeViewSlot>,
+    _mtm: MainThreadMarker,
+    handlers: PlatformViewHandlers,
 ) {
     PLATFORM_VIEWS.with(|views| {
         views
             .borrow_mut()
-            .insert(slot.into().name().to_string(), Rc::new(factory));
+            .insert(slot.into().name().to_string(), Rc::new(handlers));
     });
 }
 
-/// Fills `container` with the view registered for `slot`, if there is one.
-pub(crate) fn mount_platform_view(container: &UIView, slot: &NativeViewSlot, mtm: MainThreadMarker) {
-    let factory = PLATFORM_VIEWS.with(|views| views.borrow().get(slot.name()).cloned());
-    if let Some(factory) = factory {
-        let view = factory(mtm);
-        view.setFrame(container.bounds());
-        view.setAutoresizingMask(
-            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
-        );
-        container.addSubview(&view);
+/// A mounted platform view: the host view inside its Scion container, and the slot it came from.
+pub(crate) struct MountedPlatformView {
+    pub(crate) slot: String,
+    pub(crate) view: Retained<UIView>,
+}
+
+/// Fills `container` with the view registered for `slot`, if there is one. The view fills the
+/// container (which clips to its frame and sits in z-order where the node sits), and with
+/// [`GestureOwnership::HostFirst`] the nearest enclosing `UIScrollView` stops cancelling touches
+/// that begin on it, so a pan on the view never scrolls the page.
+pub(crate) fn mount_platform_view(
+    container: &UIView,
+    slot: &NativeViewSlot,
+    params: &str,
+    gestures: GestureOwnership,
+    mtm: MainThreadMarker,
+) -> Option<MountedPlatformView> {
+    let handlers = PLATFORM_VIEWS.with(|views| views.borrow().get(slot.name()).cloned())?;
+    let view = (handlers.create)(params, mtm);
+    view.setFrame(container.bounds());
+    view.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
+    container.addSubview(&view);
+    if gestures == GestureOwnership::HostFirst {
+        container.setExclusiveTouch(true);
+        let mut ancestor = container.superview();
+        while let Some(current) = ancestor {
+            if let Some(scroll) = current.downcast_ref::<UIScrollView>() {
+                scroll.setCanCancelContentTouches(false);
+                scroll.setDelaysContentTouches(false);
+                break;
+            }
+            ancestor = current.superview();
+        }
     }
+    Some(MountedPlatformView { slot: slot.name().to_string(), view })
+}
+
+/// Hands `params` to the update handler of the slot `mounted` came from.
+pub(crate) fn update_platform_view(mounted: &MountedPlatformView, params: &str, mtm: MainThreadMarker) {
+    let handlers = PLATFORM_VIEWS.with(|views| views.borrow().get(&mounted.slot).cloned());
+    if let Some(update) = handlers.as_ref().and_then(|h| h.update.as_ref()) {
+        update(&mounted.view, params, mtm);
+    }
+}
+
+/// Runs the slot's unmount handler and detaches the view.
+pub(crate) fn unmount_platform_view(mounted: MountedPlatformView, mtm: MainThreadMarker) {
+    let handlers = PLATFORM_VIEWS.with(|views| views.borrow().get(&mounted.slot).cloned());
+    if let Some(unmount) = handlers.as_ref().and_then(|h| h.unmount.as_ref()) {
+        unmount(&mounted.view, mtm);
+    }
+    mounted.view.removeFromSuperview();
 }
 
 /// Creates a `WKWebView` that keeps no cookies or cache after it is released.

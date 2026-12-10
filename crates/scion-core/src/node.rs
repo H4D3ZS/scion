@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::embed::{NativeViewSlot, WebViewConfig};
+use crate::embed::{GestureOwnership, NativeViewSlot, WebViewConfig};
 use crate::id::{HandlerId, NodeId};
 use crate::media::Rgba;
 use crate::mutation::{
@@ -705,6 +705,11 @@ pub struct UiNode {
     pub web_view: Option<WebViewConfig>,
     /// Native view mounted by `WidgetKind::PlatformView`.
     pub platform_slot: Option<NativeViewSlot>,
+    /// Creation / update parameters handed to the host's factory for `platform_slot`, as a
+    /// serializable string (JSON by convention).
+    pub platform_params: String,
+    /// Who keeps a touch that begins on the embedded native view.
+    pub platform_gestures: GestureOwnership,
     /// Text lines a `WidgetKind::RichTextInput` shows before its content grows it.
     pub min_lines: u16,
     /// Registered native event handlers keyed by [`EventKind`].
@@ -758,6 +763,8 @@ impl UiNode {
             lazy_template_id: None,
             web_view: None,
             platform_slot: None,
+            platform_params: String::new(),
+            platform_gestures: GestureOwnership::ScionFirst,
             min_lines: 1,
             event_handlers: BTreeMap::new(),
         }
@@ -988,6 +995,15 @@ impl<'a> NodePatch<'a> {
                 self.layout_changed = true;
             }
             self.node.text_style = style;
+        }
+    }
+
+    /// Replaces the parameters of an embedded native view (`cx.platform_view_with`); the host's
+    /// update handler receives them on the next flush (`MutationOp::UpdatePlatformView`).
+    pub fn set_platform_params(&mut self, params: impl Into<String>) {
+        let params = params.into();
+        if self.node.platform_params != params {
+            self.node.platform_params = params;
         }
     }
 

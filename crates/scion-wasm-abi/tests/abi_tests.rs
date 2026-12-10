@@ -300,6 +300,12 @@ fn roundtrip_every_mutation_op_variant_losslessly() {
         MutationOp::BindPlatformView {
             id: img_id,
             slot: "map".into(),
+            params: r#"{"lat":48.85}"#.to_string(),
+            gestures: scion_core::GestureOwnership::HostFirst,
+        },
+        MutationOp::UpdatePlatformView {
+            id: img_id,
+            params: r#"{"lat":51.5}"#.to_string(),
         },
         MutationOp::CreateView {
             id: img_id,

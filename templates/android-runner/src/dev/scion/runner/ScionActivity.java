@@ -643,8 +643,18 @@ public class ScionActivity extends Activity {
     }
 
     /** Returns the view that Rust registered for a platform view slot, or null. */
-    View createPlatformView(String slot) {
-        return nativeCreatePlatformView(slot);
+    View createPlatformView(String slot, String params) {
+        return nativeCreatePlatformView(slot, params);
+    }
+
+    /** Hands new parameters to the Rust update handler of {@code slot}. */
+    void updatePlatformView(View view, String slot, String params) {
+        nativeUpdatePlatformView(view, slot, params);
+    }
+
+    /** Runs the Rust unmount handler of {@code slot} before the view is detached. */
+    void unmountPlatformView(View view, String slot) {
+        nativeUnmountPlatformView(view, slot);
     }
 
     /** Asks Rust whether a web view may navigate to {@code url}. Safe to call from any thread. */
@@ -727,7 +737,11 @@ public class ScionActivity extends Activity {
 
     public native int nativeDecideNavigation(long nodeId, String url);
 
-    public native View nativeCreatePlatformView(String slot);
+    public native View nativeCreatePlatformView(String slot, String params);
+
+    public native void nativeUpdatePlatformView(View view, String slot, String params);
+
+    public native void nativeUnmountPlatformView(View view, String slot);
 
     public native void nativeOnLifecycle(int code);
 

@@ -326,6 +326,8 @@ fn platform_view_tracks_bounds_clipping_and_visibility() {
     assert!(ops.contains(&MutationOp::BindPlatformView {
         id: map,
         slot: "map".into(),
+        params: String::new(),
+        gestures: scion_core::GestureOwnership::ScionFirst,
     }));
     assert_eq!(rt.platform_view_state(map), None, "not laid out yet");
     assert_eq!(rt.platform_view_state(panel), None, "not a platform view");

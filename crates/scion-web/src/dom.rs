@@ -370,7 +370,8 @@ impl DomMounter {
                 | MutationOp::SetReturnKeyType { .. }
                 | MutationOp::SetRefreshing { .. }
                 | MutationOp::PerformHaptic { .. }
-                | MutationOp::BindPlatformView { .. } => {}
+                | MutationOp::BindPlatformView { .. }
+                | MutationOp::UpdatePlatformView { .. } => {}
             }
         }
         Ok(())

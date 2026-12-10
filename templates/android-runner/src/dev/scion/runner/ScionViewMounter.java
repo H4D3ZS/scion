@@ -118,6 +118,7 @@ public final class ScionViewMounter {
     private static final int OP_SET_SCROLL_AXIS = 30;
     private static final int OP_LOAD_WEB_VIEW = 31;
     private static final int OP_BIND_PLATFORM_VIEW = 32;
+    private static final int OP_UPDATE_PLATFORM_VIEW = 33;
     /** Non-mutation kinetic motion records (see scion-android OP_MOTION); 64+ never collides. */
     private static final int OP_MOTION = 64;
 
@@ -176,6 +177,8 @@ public final class ScionViewMounter {
     private final HashMap<Long, HashMap<Integer, View>> boundListSlots = new HashMap<>();
     private final ArrayDeque<String> routeStack = new ArrayDeque<>();
     private final HashMap<Long, WebView> webViews = new HashMap<>();
+    /** Host views inside platform-view containers: node id -> (slot, view). */
+    private final HashMap<Long, Object[]> platformViews = new HashMap<>();
     private final HashMap<Long, Long> navigationHandlers = new HashMap<>();
     private final HashMap<Long, Integer> imagePlaceholders = new HashMap<>();
     private final HashMap<String, Typeface> fonts = new HashMap<>();
@@ -701,7 +704,15 @@ public final class ScionViewMounter {
                 }
                 case OP_BIND_PLATFORM_VIEW: {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    bindPlatformView(id, safeString(strings, opcodes[oi++]));
+                    String slot = safeString(strings, opcodes[oi++]);
+                    String params = safeString(strings, opcodes[oi++]);
+                    int gestures = opcodes[oi++];
+                    bindPlatformView(id, slot, params, gestures);
+                    break;
+                }
+                case OP_UPDATE_PLATFORM_VIEW: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    updatePlatformView(id, safeString(strings, opcodes[oi++]));
                     break;
                 }
                 case OP_MOTION: {
@@ -2096,6 +2107,7 @@ public final class ScionViewMounter {
 
     private void destroyView(long id) {
         stopPulse(id);
+        unmountPlatformView(id);
         View view = views.remove(id);
         richTexts.remove(id);
         swipeHandlers.remove(id);
@@ -2505,9 +2517,16 @@ public final class ScionViewMounter {
         }
     }
 
-    private void bindPlatformView(long id, String slot) {
+    /**
+     * Mounts the host view registered for {@code slot} into the node's container: it fills the
+     * container (which clips to the frame Rust set and sits in z-order where the node sits).
+     * With host-first gestures ({@code gestures == 1}) a touch that begins on it asks every
+     * ancestor not to intercept, so a pan on a live map never scrolls the page.
+     */
+    private void bindPlatformView(long id, String slot, String params, int gestures) {
+        unmountPlatformView(id);
         View container = views.get(id);
-        View view = activity.createPlatformView(slot);
+        View view = activity.createPlatformView(slot, params);
         if (!(container instanceof FrameLayout) || view == null) {
             Log.w(TAG, "no platform view registered for slot '" + slot + "'");
             return;
@@ -2518,6 +2537,36 @@ public final class ScionViewMounter {
                         new FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT));
+        if (gestures == 1) {
+            container.setOnTouchListener(
+                    (v, event) -> {
+                        if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                                && v.getParent() != null) {
+                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        return false;
+                    });
+        }
+        platformViews.put(id, new Object[] {slot, view});
+    }
+
+    private void updatePlatformView(long id, String params) {
+        Object[] mounted = platformViews.get(id);
+        if (mounted != null) {
+            activity.updatePlatformView((View) mounted[1], (String) mounted[0], params);
+        }
+    }
+
+    private void unmountPlatformView(long id) {
+        Object[] mounted = platformViews.remove(id);
+        if (mounted == null) {
+            return;
+        }
+        View view = (View) mounted[1];
+        activity.unmountPlatformView(view, (String) mounted[0]);
+        if (view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
+        }
     }
 
     private WebView newWebView(long id) {
