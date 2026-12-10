@@ -48,26 +48,23 @@ agree on its result (400 units, 318,350 cents after 9,500 events).
 Scion's store does more per event (selector and signal-graph updates) and is still 1.9x faster;
 the logic test loop is about 5x shorter because no VM or test harness has to start.
 
-## Frame times on the iOS Simulator (measured 2026-12-10, iPhone 16 Pro sim, M1, 60 Hz, 10 s each)
+## Frame times on the iOS Simulator (measured 2026-12-11, iPhone 16 Pro sim, M1, 60 Hz, 10 s each)
 
 `benchmarks/compare/run_simulator.sh` (`FRAMEWORKS=`, `SCENARIOS=` to narrow it). **Caveat:**
 Flutter only supports debug (JIT) builds on the Simulator, so its column is not comparable; use the
 device table for Flutter. Scion runs its release build with `devtools`, React Native its Release
-build (Hermes). `theme_rebuild` and `glass_shader_scroll` were run three times; the dropped column
-shows every run.
+build (Hermes).
 
 | Scenario | Scion p99 / dropped | React Native p99 / dropped | Flutter (debug) p99 / dropped | Scion work p99 | Scion memory |
 |---|---|---|---|---|---|
-| `virtual_list_1000` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 1 | 2.06 ms | 27.4 MB |
-| `theme_rebuild` | 16.67 ms / 3, 6, 6 | 16.67 ms / 1, 9, 6 | 43.97 ms / 39, 41, 36 | 13.6 ms | 31.4 MB |
-| `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 0.63 ms | 24.6 MB |
-| `glass_shader_scroll` | 16.67 ms / 2, 0, 0 | n/a (empty screen) | 16.67 ms / 0, 0, 0 | 0.98 ms | 28.8 MB |
+| `virtual_list_1000` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 4.50 ms | 25.9 MB |
+| `theme_rebuild` | 16.67 ms / 4 | 36.79 ms / 23 | 36.19 ms / 11 | 11.2 ms | 29.6 MB |
+| `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 0.57 ms | 24.7 MB |
+| `glass_shader_scroll` | 16.67 ms / 0 | n/a (empty screen) | 16.67 ms / 1 | 1.85 ms | 26.8 MB |
 
 Work is Scion's Rust state + layout + native mount on the main thread (Core Animation's render
-server is not included). Memory is Scion's `phys_footprint`; Flutter's debug RSS (300-344 MB) is
-inflated by the JIT and React Native reports none. On the Simulator Scion and React Native are
-level: neither drops frames on the list or the hero flight, and `theme_rebuild` overlaps run to
-run.
+server is not included). Memory is Scion's `phys_footprint`; Flutter's debug RSS (280-340 MB) is
+inflated by the JIT and React Native reports none.
 
 ## Hot reload (measured 2026-12-10, iPhone 16 Pro Simulator, both in debug)
 
@@ -84,7 +81,7 @@ Each run edits one visible string and times request to applied frame: Flutter th
 Scion's reload: ~130ms incremental `wasm32` compile, ~2ms transfer of a 1.7MB guest, ~35ms
 to swap the `wasmi` guest, restore state and patch the native views in place.
 
-## Frame times on a device (measured 2026-12-10, iPhone XR "HADES", A12, iOS, 60 Hz, 10 s each)
+## Frame times on a device (measured 2026-12-11, iPhone XR "HADES", A12, iOS, 60 Hz, 10 s each)
 
 All three apps are release builds signed with one iOS development profile and installed under its
 bundle id, one after the other (an app already installed with that id is replaced): Scion release
@@ -103,32 +100,41 @@ three times.
 
 | Scenario | Scion p99 / dropped | Flutter p99 / dropped | React Native p99 / dropped | Scion work p99 | Flutter work p99 | Scion memory | Flutter memory |
 |---|---|---|---|---|---|---|---|
-| `virtual_list_1000` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 7.27 ms | 3.65 ms | 13.1 MB | 98.1 MB |
-| `theme_rebuild` | 36.99 ms / 16, 32, 23 | 16.67 ms / 0, 0, 0 | 16.67 ms / 4, 6, 7 | 34.7 ms | 3.55 ms | 16.2 MB | 95.3 MB |
-| `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 1.05 ms | 3.56 ms | 10.0 MB | 95.7 MB |
-| `glass_shader_scroll` | 16.67 ms / 0 | 16.67 ms / 0 | n/a (empty screen) | 3.55 ms | 3.14 ms | 65.6 MB | 95.1 MB |
+| `virtual_list_1000` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 11.0 ms | 3.36 ms | 11.7 MB | 95.0 MB |
+| `theme_rebuild` | 33.45 ms / 9, 12, 15 | 16.67 ms / 0, 0, 0 | 33.33 ms / 11, 2, 3 | 31-33 ms | 3.2-3.6 ms | 14.5-15.0 MB | 95.0-95.3 MB |
+| `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 1.09 ms | 3.56 ms | 10.1 MB | 95.4 MB |
+| `glass_shader_scroll` | 16.67 ms / 0 | 16.67 ms / 0 | n/a (empty screen) | 7.42 ms | 3.56 ms | 66.3 MB | 95.4 MB |
 
 "Work" is Scion's Rust state + layout + native mount and Flutter's build + raster time per frame.
 Memory is Scion's `phys_footprint` and Flutter's RSS; they are not the same measure, and React
 Native reports neither work nor memory on a device (its own report goes to the Mac's loopback).
 
-**Scion loses `theme_rebuild` on a phone, clearly.** Its Rust side is cheap (state p99 1.5 ms,
-layout p99 2.9 ms); the cost is the native mount (p99 31.8-34.0 ms across runs). Every 400 ms the
-product page switches to the next of seven presets, and five of the seven switches change the
-type scale used on the page (preset titles range 24-28 pt, body 15-16 pt): 24-48 of its 49
-`UILabel`s get a new font, so UIKit lays out and re-renders each one on the A12's main thread
-in a single frame. Flutter repaints the same page on its raster thread in about 3.5 ms; React
-Native drops 4-7.
+**`theme_rebuild` is the same workload in all three apps.** Every 400 ms the product page (a title
+and a grid of 24 cards) switches to the next of Scion's seven presets: colors, card and button
+radii, and on five of the seven switches the type scale (display 31-36 pt, title 20-22 pt, body
+15-16 pt). The Flutter and React Native twins carry the same per-preset values, exported from
+`Preset::light()`. (Until 2026-12-11 the twins only swapped three colors with fixed fonts, so the
+earlier device result, Scion 16-32 dropped against 0 and 4-7, compared unequal work.)
 
-An experiment on this branch drew labels into GPU-tinted glyph images so recolors skip the CPU
-entirely; it rendered pixel-identical text, but because most switches change the font it still
-re-rasterized, made `theme_rebuild` worse (8 dropped on the Simulator against 3-6) and was dropped.
-The fix has to spread font changes across frames or move text rendering off the main thread, not
-recolor faster.
+**Scion still loses `theme_rebuild` on the phone: 9-15 dropped frames against Flutter's 0, and
+behind React Native in two of three runs (11 / 2 / 3).** Profiled per font-changing switch on the A12:
+`UILabel` used to spend 4.3 ms re-laying out its text in `setFont` / `setTextColor` alone, and up to
+15 ms more drawing it in the Core Animation commit. Text nodes are now `ScionTextView`s
+(`crates/scion-ios/src/mounter/async_text.rs`): a style or size change only records the values, and
+CoreText lays out and rasterizes the text off the main thread (pixel-identical to `UILabel`,
+checked screen by screen, with the same VoiceOver labels and traits). That cut the setters to
+0.06 ms and the same-workload drops from 29 to 9-15. What is left is native view geometry: about
+24 cards and 10 buttons change size and corner radius on the same frame (frames 6.7 ms, `UIButton`
+relayout about 2.4 ms, card shadows and corners in a 5.8 ms commit). Flutter repaints the page on
+its raster thread in about 3.5 ms.
+
+The text view renders a change of *text* synchronously, so a recycled list row never shows the
+previous item; that moves glyph drawing into Scion's measured work on the scrolling scenarios
+(`virtual_list_1000` work p99 11.0 ms, was 7.3 ms) without dropping frames.
 
 Elsewhere they tie on dropped frames: 0 each on the list and the hero flight, and 0 for Scion and
-Flutter on the glass scroll. Scion uses 6-10x less memory than Flutter on the list, theme and hero
-scenarios and 1.4x less on the glass scroll (65.6 MB against 95.1 MB).
+Flutter on the glass scroll. Scion uses 6-9x less memory than Flutter on the list, theme and hero
+scenarios and 1.4x less on the glass scroll (66.3 MB against 95.4 MB).
 
 ## React Native (measured 2026-12-10, RN 0.89 / React 19.3 / Hermes)
 
@@ -144,5 +150,6 @@ Frame times are in the two tables above. Core React Native has no blur or custom
 | Edit + rerun logic tests | 0.26-0.31 s (`cargo test`) | 0.85-0.88 s (`jest`); 0.10-0.13 s (`node --test`) |
 
 Measured with React Native's own JS-thread counter, the list scroll looked like 1 Scion drop
-against 20; with the shared display-link probe both drop 0. Scion loses `theme_rebuild` on the
-phone (16-32 dropped against 4-7) and loses to plain `node --test` on the test loop.
+against 20; with the shared display-link probe both drop 0. On the phone Scion loses
+`theme_rebuild` to React Native in two of three runs (9-15 dropped against 11 / 2 / 3), and it loses
+to plain `node --test` on the test loop.
