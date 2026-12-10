@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 
 mod async_text;
 mod backdrop;
+mod button;
 mod feedback;
 mod hero;
 mod motion;
@@ -33,8 +34,8 @@ use objc2_ui_kit::{
     NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
     UIAccessibilityPostNotification, UIAccessibilityTraitButton, UIAccessibilityTraitHeader,
     UIAccessibilityTraitImage, UIAccessibilityTraitLink, UIAccessibilityTraitNotEnabled,
-    UIAccessibilityTraitStaticText, UIBlurEffect, UIBlurEffectStyle, UIButton, UIButtonType,
-    UIColor, UIControl, UIControlEvents, UIControlState, UICornerConfiguration, UICornerRadius,
+    UIAccessibilityTraitStaticText, UIBlurEffect, UIBlurEffectStyle,
+    UIColor, UIControl, UIControlEvents, UICornerConfiguration, UICornerRadius,
     UIEdgeInsets, UIFont, UIGlassEffect, UIGlassEffectStyle, UIImage, UIImageView,
     UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel, UIModalPresentationStyle,
     UINavigationController, UINotificationFeedbackGenerator, UINotificationFeedbackType,
@@ -1072,8 +1073,9 @@ impl IosMounter {
             }
             WidgetKind::Text => self.texts.create(id, self.mtm),
             WidgetKind::Button => {
-                let button = UIButton::buttonWithType(UIButtonType::System, self.mtm);
-                button.into_super().into_super()
+                let button = button::ScionButton::new(self.mtm);
+                button.set_title_view(self.texts.create_title(id, &button, self.mtm));
+                button.into_super().into_super().into_super()
             }
             WidgetKind::TextInput
                 if scion_layout::TextTraits::parse(
@@ -1542,9 +1544,8 @@ impl IosMounter {
                 }
             }
             Some(WidgetKind::Button) => {
-                if let Some(button) = view.downcast_ref::<UIButton>() {
-                    button.setTitle_forState(Some(&ns_text), UIControlState::Normal);
-                }
+                // The title view's text is also what VoiceOver reads (`ScionButton`).
+                self.texts.set_text(id, text);
             }
             Some(WidgetKind::TextInput) => {
                 if self.set_text_view_text(id, text) {
@@ -1826,15 +1827,6 @@ impl IosMounter {
                 }
             });
         let color = uicolor_from_rgba(color_rgba);
-        // A color-only change (a theme switch) must not touch the font: `setFont` invalidates the
-        // label's text layout and forces a full re-render even when the font is identical.
-        // Text-traits families (tabular numerals, Dynamic Type cap) resolve to the system font, so
-        // size + weight + tabular identify it exactly.
-        let same_font = font_family.is_none_or(|family| scion_layout::is_text_traits(Some(family)))
-            && self.text_styles.get(&id).is_some_and(|prev| {
-                prev.size == scaled_size && prev.weight == weight && prev.tabular == traits.tabular_numerals
-            });
-
         match self.kinds.get(&id).copied() {
             Some(WidgetKind::Text) => {
                 // Records the style; the text renders off the main thread (`async_text`).
@@ -1853,19 +1845,8 @@ impl IosMounter {
                 }
             }
             Some(WidgetKind::Button) => {
-                if let Some(button) = view.downcast_ref::<UIButton>() {
-                    button.setTitleColor_forState(Some(&color), UIControlState::Normal);
-                    if let Some(title_label) = button.titleLabel().filter(|_| !same_font) {
-                        // SAFETY: `font` is a valid retained `UIFont` on the main thread.
-                        unsafe {
-                            title_label.setFont(Some(&font));
-                        }
-                    }
-                }
-                self.text_styles.insert(
-                    id,
-                    crate::rich::BaseStyle { size: scaled_size, weight, color: color_rgba, tabular: traits.tabular_numerals },
-                );
+                // Records the style; the title renders off the main thread (`ScionButton`).
+                self.texts.set_style(id, &font, color_rgba);
             }
             Some(WidgetKind::Image) => {
                 // Template images (SF Symbol icons) take the text color as their tint.

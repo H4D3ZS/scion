@@ -17,6 +17,9 @@
 //!   unless the node sets one explicitly, as with `UILabel`.
 //! - **Rich text** (`scion_layout::rich`: spans and links) keeps a real `UILabel`, hosted inside
 //!   the view and filling it, so attributed rendering and link hit-testing are unchanged.
+//! - **Button titles** (`ScionButton`) are a title-mode view filling the button: one line, centered
+//!   and middle-truncated as `UIButton` places its `titleLabel`, and not an accessibility element
+//!   (the button reads its title).
 //!
 //! 100% public UIKit API; one `CALayer` per text node, as with `UILabel`.
 
@@ -30,7 +33,7 @@ use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{AnyThread, DefinedClass, Message, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_core_foundation::{CFAttributedString, CFIndex, CFRange, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGContext, CGPath};
-use objc2_core_text::{CTFramesetter, CTLine};
+use objc2_core_text::{CTFramesetter, CTLine, CTLineTruncationType};
 use objc2_foundation::{NSAttributedString, NSDictionary, NSString};
 use objc2_ui_kit::{
     NSAttributedStringNSExtendedStringDrawing, NSFontAttributeName, NSForegroundColorAttributeName,
@@ -38,7 +41,7 @@ use objc2_ui_kit::{
     NSParagraphStyleAttributeName, NSStringDrawingOptions, NSTextAlignment, UIAccessibilityTraitStaticText,
     UIAccessibilityTraits,
     UIFont, UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
-    UIImage, UILabel, UIView,
+    UIImage, UILabel, UIView, UIViewAutoresizing,
 };
 use scion_core::NodeId;
 
@@ -95,6 +98,11 @@ define_class!(
 );
 
 impl ScionTextView {
+    /// The plain text drawn (a button reads its title from here).
+    pub(crate) fn text(&self) -> String {
+        self.ivars().text.borrow().clone()
+    }
+
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(TextIvars::default());
         // SAFETY: `initWithFrame:` is UIView's designated initializer.
@@ -117,6 +125,8 @@ struct Job {
     color: u32,
     size: CGSize,
     scale: CGFloat,
+    /// A button title: one centered line.
+    title: bool,
 }
 
 /// A `UIFont` crossing to a worker queue.
@@ -157,6 +167,9 @@ fn key(job: &Job) -> Key {
 fn render(job: &Job) -> Option<Retained<UIImage>> {
     if job.text.is_empty() || job.size.width < 0.5 || job.size.height < 0.5 {
         return None;
+    }
+    if job.title {
+        return render_title(job);
     }
     let paragraph = NSMutableParagraphStyle::new();
     paragraph.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
@@ -232,8 +245,70 @@ fn render(job: &Job) -> Option<Retained<UIImage>> {
     Some(unsafe { renderer.imageWithActions(RcBlock::as_ptr(&draw)) })
 }
 
+/// Draws `job.text` the way `UIButton` draws its title: a one-line `UILabel` sized to fit (whole
+/// points), centered in the button and middle-truncated when it does not fit. Safe on any thread.
+fn render_title(job: &Job) -> Option<Retained<UIImage>> {
+    let color = uicolor_from_rgba(job.color);
+    // SAFETY: UIKit attribute-name constants with values of the documented types.
+    let attributes = unsafe {
+        NSDictionary::<NSString, AnyObject>::from_slices(
+            &[NSFontAttributeName, NSForegroundColorAttributeName],
+            &[job.font.0.as_ref(), color.as_ref()],
+        )
+    };
+    // SAFETY: the attributes hold a font and a color under their documented keys.
+    let attributed = |text: &str| unsafe {
+        NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&attributes))
+    };
+    let string = attributed(&job.text);
+    // SAFETY: `NSAttributedString` is toll-free bridged to `CFAttributedString`.
+    let line = unsafe { CTLine::with_attributed_string(&*Retained::as_ptr(&string).cast::<CFAttributedString>()) };
+    let s = job.scale;
+    let round = |v: CGFloat| (v * s).round() / s;
+    // SAFETY: null out-pointers are allowed.
+    let width = unsafe { line.typographic_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+    // The label is sized to fit in whole points, and centered with its origin rounded to the
+    // pixel grid (`UIButton.titleLabel` frames, checked on @3x).
+    let (line, label_width) = if width.ceil() > job.size.width {
+        let ellipsis = attributed("\u{2026}");
+        // SAFETY: as above; the token is a line in the same attributes.
+        let truncated = unsafe {
+            let token = CTLine::with_attributed_string(&*Retained::as_ptr(&ellipsis).cast::<CFAttributedString>());
+            line.truncated_line(job.size.width, CTLineTruncationType::Middle, Some(&token))
+        };
+        (truncated.unwrap_or(line), job.size.width)
+    } else {
+        (line, width.ceil())
+    };
+    // SAFETY: reading metrics of a valid font.
+    let (ascender, line_height) = unsafe { (job.font.0.ascender(), job.font.0.lineHeight()) };
+    let label_height = line_height.ceil();
+    let x = round((job.size.width - label_width) / 2.0);
+    let label_top = round((job.size.height - label_height) / 2.0);
+    // Inside the label, the line is centered and its baseline rounded, as in `render`.
+    let baseline = round(label_top + round((label_height - line_height) / 2.0) + ascender);
+    let format = UIGraphicsImageRendererFormat::new();
+    format.setScale(job.scale);
+    format.setOpaque(false);
+    // Exactly the view's pixels: a frame width like 115.33333588 must not grow the image a pixel
+    // (and shift it half a pixel under the centered `contentsGravity`).
+    let size = CGSize::new(round(job.size.width), round(job.size.height));
+    let renderer = UIGraphicsImageRenderer::initWithSize_format(UIGraphicsImageRenderer::alloc(), size, &format);
+    let draw = RcBlock::new(move |context: std::ptr::NonNull<UIGraphicsImageRendererContext>| {
+        // SAFETY: the renderer passes a live context for the duration of the block.
+        let cg = unsafe { context.as_ref() }.CGContext();
+        CGContext::set_text_matrix(Some(&cg), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
+        CGContext::set_text_position(Some(&cg), x, baseline);
+        // SAFETY: drawing a valid line into the current context.
+        unsafe { line.draw(&cg) };
+    });
+    // SAFETY: the block runs synchronously and only draws.
+    Some(unsafe { renderer.imageWithActions(RcBlock::as_ptr(&draw)) })
+}
+
 struct Entry {
     view: Retained<ScionTextView>,
+    title: bool,
     text: String,
     font: Option<SendFont>,
     color: u32,
@@ -269,6 +344,7 @@ impl TextViews {
             id,
             Entry {
                 view: view.clone(),
+                title: false,
                 text: String::new(),
                 font: None,
                 color: 0x0000_00FF,
@@ -281,13 +357,39 @@ impl TextViews {
         view.into_super()
     }
 
-    pub(crate) fn contains(&self, id: NodeId) -> bool {
-        self.entries.contains_key(&id)
+    /// The title of the button `button` (node `id`): a title-mode view filling the button.
+    pub(crate) fn create_title(&mut self, id: NodeId, button: &UIView, mtm: MainThreadMarker) -> Retained<ScionTextView> {
+        let view = ScionTextView::new(mtm);
+        // The button is the accessibility element and reads the title.
+        view.setIsAccessibilityElement(false, mtm);
+        view.setFrame(button.bounds());
+        view.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
+        button.addSubview(&view);
+        self.entries.insert(
+            id,
+            Entry {
+                view: view.clone(),
+                title: true,
+                text: String::new(),
+                font: None,
+                color: 0x0000_00FF,
+                size: CGSize::ZERO,
+                generation: 0,
+                drawn: None,
+                rich_label: None,
+            },
+        );
+        view
     }
 
-    /// The node's plain text.
+    /// Whether `id` is a `Text` node's view (not a button title).
+    pub(crate) fn contains(&self, id: NodeId) -> bool {
+        self.entries.get(&id).is_some_and(|e| !e.title)
+    }
+
+    /// A `Text` node's plain text.
     pub(crate) fn text(&self, id: NodeId) -> Option<String> {
-        self.entries.get(&id).map(|e| e.text.clone())
+        self.entries.get(&id).filter(|e| !e.title).map(|e| e.text.clone())
     }
 
     /// New plain text: rendered in this frame.
@@ -410,7 +512,14 @@ impl TextViews {
         if entry.rich_label.is_some() {
             return None;
         }
-        Some(Job { text: entry.text.clone(), font: entry.font.clone()?, color: entry.color, size: entry.size, scale: self.scale })
+        Some(Job {
+            text: entry.text.clone(),
+            font: entry.font.clone()?,
+            color: entry.color,
+            size: entry.size,
+            scale: self.scale,
+            title: entry.title,
+        })
     }
 
     fn render_now(&mut self, id: NodeId) {
