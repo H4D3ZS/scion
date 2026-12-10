@@ -3097,6 +3097,7 @@ dependencies = [
  "scion-net",
  "scion-ota",
  "scion-platform",
+ "scion-ui",
 ]
 
 [[package]]

@@ -9,10 +9,14 @@
  * needs third-party native modules), so it is reported as unsupported.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, FlatList, Pressable, ScrollView, Settings, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, FlatList, Platform, Pressable, ScrollView, Settings, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
-const SCENARIO: string = Settings.get('SCION_BENCH') ?? 'virtual_list_1000';
-const SECONDS: number = Number(Settings.get('SCION_BENCH_SECONDS') ?? 10);
+function defaultSetting(key: string): unknown {
+  return Platform.OS === 'ios' ? Settings.get(key) : undefined;
+}
+
+const DEFAULT_SCENARIO: string = String(defaultSetting('SCION_BENCH') ?? 'virtual_list_1000');
+const DEFAULT_SECONDS: number = Number(defaultSetting('SCION_BENCH_SECONDS') ?? 10);
 const WARMUP_MS = 2000;
 const SCROLL_SPEED = 2000;
 const ROW = 64;
@@ -27,7 +31,7 @@ function percentiles(values: number[]) {
 }
 
 /** Records rAF intervals and JS work per frame, then reports once. */
-function useRecorder(scenario: string, supported: boolean) {
+function useRecorder(scenario: string, seconds: number, supported: boolean) {
   useEffect(() => {
     let raf = 0;
     let last = 0;
@@ -64,13 +68,13 @@ function useRecorder(scenario: string, supported: boolean) {
       const line = `SCION_COMPARE ${JSON.stringify(report)}`;
       console.log(line);
       fetch('http://127.0.0.1:9898/', { method: 'POST', body: line }).catch(() => {});
-    }, WARMUP_MS + SECONDS * 1000);
+    }, WARMUP_MS + seconds * 1000);
     return () => {
       cancelAnimationFrame(raf);
       clearTimeout(begin);
       clearTimeout(end);
     };
-  }, [scenario, supported]);
+  }, [scenario, seconds, supported]);
 }
 
 const ACCENT = '#8B5CF6';
@@ -202,10 +206,13 @@ function HeroMorph() {
   );
 }
 
-export default function App() {
-  const supported = SCENARIO !== 'glass_shader_scroll';
-  useRecorder(SCENARIO, supported);
-  switch (SCENARIO) {
+export default function App(props?: { SCION_BENCH?: string; SCION_BENCH_SECONDS?: string | number }) {
+  const scenario = props?.SCION_BENCH || DEFAULT_SCENARIO;
+  const parsedSeconds = Number(props?.SCION_BENCH_SECONDS ?? DEFAULT_SECONDS);
+  const seconds = Number.isFinite(parsedSeconds) && parsedSeconds > 0 ? parsedSeconds : 10;
+  const supported = scenario !== 'glass_shader_scroll';
+  useRecorder(scenario, seconds, supported);
+  switch (scenario) {
     case 'theme_rebuild':
       return <ThemeRebuild />;
     case 'hero_morph':

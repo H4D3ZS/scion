@@ -1,4 +1,4 @@
-//! Quarantined JNI entry points and single-call 3-buffer packed-array flusher for Android.
+//! Quarantined JNI entry points and the single direct-`ByteBuffer` frame flusher for Android.
 
 // clippy 1.98 flags this module's `thread_local!` even where the initializer is already
 // `const { .. }`; `STRING_INTERNER` cannot be const (it builds a `HashMap`).
@@ -10,9 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{
-    Global, JByteArray, JFloatArray, JIntArray, JObject, JObjectArray, JString, JValue,
-};
+use jni::objects::{Global, JByteBuffer, JObject, JString, JValue};
 use jni::sys::{JNI_VERSION_1_6, JavaVM, jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 use scion_core::{
@@ -230,6 +228,30 @@ impl MainThreadWaker for AndroidMainThreadWaker {
     }
 }
 
+/// The frame buffer that crosses JNI: one `Vec<u8>` encoding the frame, a direct `ByteBuffer`
+/// Java reads it through, and the retired backings older buffers still point at.
+#[derive(Default)]
+struct WireBuffer {
+    /// Scratch the frame is encoded into (grows freely; reused every frame).
+    scratch: Vec<u8>,
+    /// Memory the live direct `ByteBuffer` wraps; replaced wholesale when a frame outgrows it.
+    backing: Vec<u8>,
+    /// The Java `ByteBuffer` over `backing`, created once per capacity.
+    java: Option<Global<JByteBuffer<'static>>>,
+    /// Backings of earlier, smaller buffers, kept alive in case the JVM still holds one.
+    retired: Vec<Vec<u8>>,
+}
+
+thread_local! {
+    static WIRE_BUFFER: RefCell<WireBuffer> = RefCell::new(WireBuffer::default());
+}
+
+/// Smallest direct buffer allocated (fits most frames of the comparison scenarios).
+const WIRE_MIN_CAPACITY: usize = 16 * 1024;
+
+/// Flushes `batch` to `ScionViewMounter.applyFrame(ByteBuffer, int)`: the frame is encoded
+/// little-endian into one buffer (`crate::wire`), copied into the direct `ByteBuffer` Java reads
+/// without any JNI array or string allocation, and applied in one JNI call.
 fn push_batch_to_java<'local>(
     env: &mut Env<'local>,
     mounter: &JObject<'local>,
@@ -238,62 +260,46 @@ fn push_batch_to_java<'local>(
     if batch.is_empty() {
         return Ok(());
     }
-
-    let j_opcodes = JIntArray::new(env, batch.opcodes.len())?;
-    if !batch.opcodes.is_empty() {
-        j_opcodes.set_region(env, 0, &batch.opcodes)?;
-    }
-
-    let j_floats = JFloatArray::new(env, batch.floats.len())?;
-    if !batch.floats.is_empty() {
-        j_floats.set_region(env, 0, &batch.floats)?;
-    }
-
-    // Zero-GC string channel: translate the per-frame local string table into persistent ids. A
-    // slot whose id is non-negative is new and ships its UTF-8 value this frame; a negative id
-    // (sign-bit sentinel) was already cached on the Kotlin side and ships an empty placeholder.
+    // Zero-GC string channel: a slot whose id is non-negative is new and ships its UTF-8 bytes
+    // this frame; a negative id (sign-bit sentinel) was already cached on the Java side.
     let string_ids =
         STRING_INTERNER.with(|interner| interner.borrow_mut().encode_table(&batch.strings));
 
-    let j_string_ids = JIntArray::new(env, string_ids.len())?;
-    if !string_ids.is_empty() {
-        j_string_ids.set_region(env, 0, &string_ids)?;
-    }
+    WIRE_BUFFER.with(|cell| -> jni::errors::Result<()> {
+        let wire = &mut *cell.borrow_mut();
+        wire.scratch.clear();
+        crate::wire::encode_frame(batch, &string_ids, &mut wire.scratch);
+        let len = wire.scratch.len();
 
-    let empty = JString::from_str(env, "")?;
-    let j_strings = JObjectArray::<JString>::new(env, batch.strings.len(), &empty)?;
-    for (idx, s) in batch.strings.iter().enumerate() {
-        // Only marshal the text for slots the interner flagged as new (non-negative id); cached
-        // slots keep the empty initializer and are ignored by the Kotlin resolver.
-        if string_ids.get(idx).is_some_and(|&id| id >= 0) {
-            let js = JString::from_str(env, s)?;
-            j_strings.set_element(env, idx, &js)?;
+        if wire.java.is_none() || wire.backing.len() < len {
+            // Outgrown: a fresh backing (never resized while Java can see it) and a new buffer.
+            let capacity = len.max(WIRE_MIN_CAPACITY).next_power_of_two();
+            let old = std::mem::replace(&mut wire.backing, vec![0u8; capacity]);
+            if !old.is_empty() {
+                wire.retired.push(old);
+            }
+            let ptr = wire.backing.as_mut_ptr();
+            // SAFETY: `ptr` points at `capacity` bytes owned by `wire.backing`, which is never
+            // resized or dropped while this `ByteBuffer` exists (a replaced backing moves to
+            // `retired`, kept for the thread's lifetime).
+            let buffer = unsafe { env.new_direct_byte_buffer(ptr, capacity)? };
+            wire.java = Some(env.new_global_ref(&buffer)?);
         }
-    }
+        wire.backing[..len].copy_from_slice(&wire.scratch);
 
-    // Binary blob channel (e.g. RegisterFont TTF/OTF bytes) as a Java `byte[][]`.
-    let empty_blob = JByteArray::new(env, 0)?;
-    let j_blobs = JObjectArray::<JByteArray>::new(env, batch.blobs.len(), &empty_blob)?;
-    for (idx, bytes) in batch.blobs.iter().enumerate() {
-        let jb = env.byte_array_from_slice(bytes)?;
-        j_blobs.set_element(env, idx, &jb)?;
-    }
-
-    // Single JNI boundary crossing per frame!
-    env.call_method(
-        mounter,
-        jni_str!("applyBatch"),
-        jni_sig!("([I[F[I[Ljava/lang/String;[[B)V"),
-        &[
-            JValue::Object(j_opcodes.as_ref()),
-            JValue::Object(j_floats.as_ref()),
-            JValue::Object(j_string_ids.as_ref()),
-            JValue::Object(j_strings.as_ref()),
-            JValue::Object(j_blobs.as_ref()),
-        ],
-    )?;
-
-    Ok(())
+        let Some(java) = wire.java.as_ref() else {
+            return Ok(());
+        };
+        let local = env.new_local_ref(java.as_obj())?;
+        // Single JNI boundary crossing per frame.
+        env.call_method(
+            mounter,
+            jni_str!("applyFrame"),
+            jni_sig!("(Ljava/nio/ByteBuffer;I)V"),
+            &[JValue::Object(&local), JValue::Int(len as jint)],
+        )?;
+        Ok(())
+    })
 }
 
 fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> {
@@ -485,6 +491,23 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         }
         // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
         crate::secure_storage::KeystoreStorage::install(env.get_java_vm()?, env.new_global_ref(&activity)?);
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        {
+            let vm = env.get_java_vm()?;
+            scion_core::devtools::set_bench_log_sink(move |line| {
+                let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                    let tag = env.new_string("ScionBench")?;
+                    let msg = env.new_string(line)?;
+                    env.call_static_method(
+                        jni_str!("android/util/Log"),
+                        jni_str!("i"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;)I"),
+                        &[JValue::Object(tag.as_ref()), JValue::Object(msg.as_ref())],
+                    )?;
+                    Ok(())
+                });
+            });
+        }
         // Before any app or OTA guest code can start a request.
         crate::net::install(env)?;
         // A fresh activity means a fresh `ScionViewMounter` with an empty string/bitmap cache;
@@ -897,7 +920,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchNavigation<
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// Flushes any pending reactive mutations and layout deltas to `ScionViewMounter.applyBatch`.
+/// Flushes any pending reactive mutations and layout deltas to `ScionViewMounter.applyFrame`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFlushFrame<'caller>(
     mut unowned_env: EnvUnowned<'caller>,

@@ -51,3 +51,29 @@ pub use server::{
     post_hot_result, serve, serve_on, set_host_waker, set_hot_reload_supported, take_hot,
     token_matches,
 };
+
+#[cfg(any(debug_assertions, feature = "devtools"))]
+type BenchLogSink = Box<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(any(debug_assertions, feature = "devtools"))]
+static BENCH_LOG_SINK: std::sync::Mutex<Option<BenchLogSink>> = std::sync::Mutex::new(None);
+
+/// Registers a platform log sink (e.g. Android logcat) that mirrors `SCION_COMPARE` benchmark
+/// report lines in addition to stdout.
+#[cfg(any(debug_assertions, feature = "devtools"))]
+pub fn set_bench_log_sink(sink: impl Fn(&str) + Send + Sync + 'static) {
+    if let Ok(mut guard) = BENCH_LOG_SINK.lock() {
+        *guard = Some(Box::new(sink));
+    }
+}
+
+/// Emits one benchmark report line to stdout and any registered platform log sink.
+#[cfg(any(debug_assertions, feature = "devtools"))]
+pub fn emit_bench_line(line: &str) {
+    println!("{line}");
+    if let Ok(guard) = BENCH_LOG_SINK.lock()
+        && let Some(sink) = guard.as_ref()
+    {
+        sink(line);
+    }
+}

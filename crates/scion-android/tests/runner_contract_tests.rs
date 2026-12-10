@@ -80,9 +80,9 @@ fn java_defines_every_method_rust_calls_with_the_same_signature() {
     for (rust, signature, java, declaration) in [
         (
             &bridge,
-            "([I[F[I[Ljava/lang/String;[[B)V",
+            "(Ljava/nio/ByteBuffer;I)V",
             &mounter,
-            "public void applyBatch( int[] opcodes, float[] floats, int[] stringIds, String[] newStrings, byte[][] blobs)",
+            "public void applyFrame(ByteBuffer buffer, int length)",
         ),
         (&bridge, "()V", &activity, "public void postToMainThread()"),
         (
@@ -171,8 +171,9 @@ fn bundled_dex_was_built_from_these_sources() {
         "nativeDecideNavigation",
         "nativeCreatePlatformView",
         "shouldInterceptRequest",
-        "resolveStrings",
-        "[[B",
+        "applyFrame",
+        "Ldev/scion/runner/ScionWireDecoder;",
+        "Ldev/scion/runner/ScionFrameProbe;",
         "Ldev/scion/runner/ScionNet;",
         "nativeOnWsEvent",
         "Sec-WebSocket-Accept",

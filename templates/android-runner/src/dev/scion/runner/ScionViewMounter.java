@@ -75,15 +75,18 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Objects;
 
 /**
- * Unpacks Project Scion's 3-buffer packed-array JNI batch directly onto authentic Android views
- * in one single JNI call per frame, supporting native {@link ImageView}, 120fps {@code
- * ViewPropertyAnimator} transitions, TalkBack accessibility labels, {@code LazyList} template view
- * pooling, native sheet overlays, and {@link StaticLayout} text measurement.
+ * Unpacks Project Scion's direct-{@link ByteBuffer} binary frame directly onto authentic Android
+ * views in one single JNI call per frame, skipping unchanged frames/properties and supporting
+ * native {@link ImageView}, 120fps {@code ViewPropertyAnimator} transitions, TalkBack
+ * accessibility labels, {@code LazyList} template view pooling, native sheet overlays, and
+ * {@link StaticLayout} text measurement.
  */
 public final class ScionViewMounter {
     private static final int OP_CREATE_VIEW = 1;
@@ -182,8 +185,11 @@ public final class ScionViewMounter {
     private final HashMap<Long, Long> navigationHandlers = new HashMap<>();
     private final HashMap<Long, Integer> imagePlaceholders = new HashMap<>();
     private final HashMap<String, Typeface> fonts = new HashMap<>();
-    /** Strings already sent by Rust, by the id its {@code StringInterner} gave them. */
-    private final SparseArray<String> internedStrings = new SparseArray<>();
+    /** Flat binary ByteBuffer decoder and persistent string intern cache. */
+    private final ScionWireDecoder wireDecoder = new ScionWireDecoder();
+    private final HashMap<Long, AppliedTextStyle> appliedTextStyles = new HashMap<>();
+    private final HashMap<Long, AppliedBackground> appliedBackgrounds = new HashMap<>();
+    private final HashMap<Long, AppliedAccessibility> appliedAccessibility = new HashMap<>();
     private final TextPaint measurePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
     private final HashMap<Long, Animator[]> pulses = new HashMap<>();
     private final HashMap<Long, Float> cornerRadii = new HashMap<>();
@@ -205,9 +211,46 @@ public final class ScionViewMounter {
     }
 
     public void updateMetrics(float density, float fontScale, boolean rtl) {
+        float nextDensity = Math.max(density, 1f);
+        float nextFontScale = fontScale > 0f ? fontScale : 1f;
+        if (Math.abs(this.density - nextDensity) > 1e-4f
+                || Math.abs(this.fontScale - nextFontScale) > 1e-4f) {
+            appliedTextStyles.clear();
+            appliedBackgrounds.clear();
+        }
         this.rtl = rtl;
-        this.density = Math.max(density, 1f);
-        this.fontScale = fontScale > 0f ? fontScale : 1f;
+        this.density = nextDensity;
+        this.fontScale = nextFontScale;
+    }
+
+    private static final class AppliedTextStyle {
+        float sizeDp;
+        int colorArgb;
+        Typeface typeface;
+        boolean tnum;
+    }
+
+    private static final class AppliedBackground {
+        int fillArgb;
+        float cornerRadiusDp;
+        float borderWidthDp;
+        int borderArgb;
+    }
+
+    private static final class AppliedAccessibility {
+        String label;
+        int roleCode;
+        String hint;
+        boolean disabled;
+        String testId;
+
+        boolean matches(String label, int roleCode, String hint, boolean disabled, String testId) {
+            return this.roleCode == roleCode
+                    && this.disabled == disabled
+                    && Objects.equals(this.label, label)
+                    && Objects.equals(this.hint, hint)
+                    && Objects.equals(this.testId, testId);
+        }
     }
 
     /** Releases the views that outlive their activity unless told to stop. */
@@ -340,7 +383,11 @@ public final class ScionViewMounter {
     }
 
     private static String safeString(String[] strings, int index) {
-        return (strings != null && index >= 0 && index < strings.length) ? strings[index] : "";
+        if (strings != null && index >= 0 && index < strings.length) {
+            String value = strings[index];
+            return value != null ? value : "";
+        }
+        return "";
     }
 
     private static String optString(String[] strings, int index) {
@@ -418,34 +465,29 @@ public final class ScionViewMounter {
     }
 
     /**
-     * Resolves this frame's string table. A slot with a non-negative id carries a new string to
-     * remember under that id; {@code -(id + 1)} refers to one sent in an earlier frame.
+     * Decodes and applies an entire frame's binary {@code MutationOp} delta from one direct
+     * {@link ByteBuffer} in a single JNI crossing.
      */
-    private String[] resolveStrings(int[] stringIds, String[] values) {
-        String[] resolved = new String[values.length];
-        for (int i = 0; i < values.length; i++) {
-            int id = stringIds[i];
-            if (id >= 0) {
-                internedStrings.put(id, values[i]);
-                resolved[i] = values[i];
-            } else {
-                resolved[i] = internedStrings.get(-(id + 1));
-            }
-        }
-        return resolved;
-    }
-
-    /** Applies an entire frame's packed {@code MutationOp} delta in a single JNI crossing. */
-    public void applyBatch(
-            int[] opcodes, float[] floats, int[] stringIds, String[] newStrings, byte[][] blobs) {
-        if (opcodes == null || opcodes.length == 0) {
+    public void applyFrame(ByteBuffer buffer, int length) {
+        final ScionWireDecoder.DecodedFrame frame;
+        try {
+            frame = wireDecoder.decode(buffer, length);
+        } catch (IllegalArgumentException e) {
+            Log.e(TAG, "dropping malformed frame: " + e.getMessage());
             return;
         }
-        String[] strings = resolveStrings(stringIds, newStrings);
+        if (frame.opcodeCount == 0) {
+            return;
+        }
+        int[] opcodes = frame.opcodes;
+        int opcodeCount = frame.opcodeCount;
+        float[] floats = frame.floats;
+        String[] strings = frame.strings;
+        byte[][] blobs = frame.blobs;
         int oi = 0;
         int fi = 0;
 
-        while (oi < opcodes.length) {
+        while (oi < opcodeCount) {
             int op = opcodes[oi++];
             switch (op) {
                 case OP_CREATE_VIEW: {
@@ -609,7 +651,10 @@ public final class ScionViewMounter {
                 case OP_REGISTER_FONT: {
                     String family = safeString(strings, opcodes[oi++]);
                     int weightCode = opcodes[oi++];
-                    registerFont(family, weightCode, blobs[opcodes[oi++]]);
+                    int blobIndex = opcodes[oi++];
+                    if (blobIndex >= 0 && blobIndex < frame.blobCount) {
+                        registerFont(family, weightCode, blobs[blobIndex]);
+                    }
                     break;
                 }
                 case OP_SET_IMAGE_PLACEHOLDER: {
@@ -618,6 +663,7 @@ public final class ScionViewMounter {
                     View view = views.get(id);
                     if (view != null) {
                         imagePlaceholders.put(id, color);
+                        appliedBackgrounds.remove(id);
                         view.setBackgroundColor(color);
                     }
                     break;
@@ -1002,6 +1048,7 @@ public final class ScionViewMounter {
                 if (radius != null && radius > 0f) {
                     g.setCornerRadius(radius * density);
                 }
+                appliedBackgrounds.remove(id);
                 v.setBackground(g);
                 v.setClipToOutline(radius != null && radius > 0f);
                 break;
@@ -1022,6 +1069,7 @@ public final class ScionViewMounter {
                 float radiusPx = radius != null ? radius * density : 0f;
                 ShaderDrawable shader = new ShaderDrawable(base, raw[3],
                         new int[] {raw[0], raw[1], raw[2]}, f[0], f[1], density, radiusPx);
+                appliedBackgrounds.remove(id);
                 v.setBackground(shader);
                 v.setClipToOutline(radiusPx > 0f);
                 if (v instanceof ScionFrameLayout) {
@@ -2111,6 +2159,10 @@ public final class ScionViewMounter {
         unmountPlatformView(id);
         View view = views.remove(id);
         richTexts.remove(id);
+        appliedTextStyles.remove(id);
+        appliedBackgrounds.remove(id);
+        appliedAccessibility.remove(id);
+        cornerRadii.remove(id);
         swipeHandlers.remove(id);
         anchors.remove(id);
         anchorGaps.remove(id);
@@ -2192,17 +2244,29 @@ public final class ScionViewMounter {
         int prevX = 0;
         int prevY = 0;
         boolean hadPrev = false;
+        FrameLayout.LayoutParams lp = null;
         if (view.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-            FrameLayout.LayoutParams prev = (FrameLayout.LayoutParams) view.getLayoutParams();
-            prevX = prev.leftMargin;
-            prevY = prev.topMargin;
-            hadPrev = prev.width > 0 || prev.height > 0;
+            lp = (FrameLayout.LayoutParams) view.getLayoutParams();
+            if (lp.width == wPx
+                    && lp.height == hPx
+                    && lp.leftMargin == xPx
+                    && lp.topMargin == yPx
+                    && lp.gravity == (Gravity.TOP | Gravity.START)) {
+                return;
+            }
+            prevX = lp.leftMargin;
+            prevY = lp.topMargin;
+            hadPrev = lp.width > 0 || lp.height > 0;
+            lp.width = wPx;
+            lp.height = hPx;
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.leftMargin = xPx;
+            lp.topMargin = yPx;
+        } else {
+            lp = new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
+            lp.leftMargin = xPx;
+            lp.topMargin = yPx;
         }
-
-        FrameLayout.LayoutParams lp =
-                new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
-        lp.leftMargin = xPx;
-        lp.topMargin = yPx;
         view.setLayoutParams(lp);
 
         if (transitionMode != 0 && durationMs > 0 && hadPrev && (prevX != xPx || prevY != yPx)) {
@@ -2228,10 +2292,25 @@ public final class ScionViewMounter {
         }
         int wPx = Math.max(0, dpToPx(wDp));
         int hPx = Math.max(0, dpToPx(hDp));
-        FrameLayout.LayoutParams lp =
-                new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
-        boolean firstSize = content.getLayoutParams().width <= 0;
-        content.setLayoutParams(lp);
+        ViewGroup.LayoutParams existing = content.getLayoutParams();
+        boolean firstSize = existing == null || existing.width <= 0;
+        if (existing instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) existing;
+            if (lp.width == wPx
+                    && lp.height == hPx
+                    && content.getMinimumWidth() == wPx
+                    && content.getMinimumHeight() == hPx) {
+                return;
+            }
+            lp.width = wPx;
+            lp.height = hPx;
+            lp.gravity = Gravity.TOP | Gravity.START;
+            content.setLayoutParams(lp);
+        } else {
+            FrameLayout.LayoutParams lp =
+                    new FrameLayout.LayoutParams(wPx, hPx, Gravity.TOP | Gravity.START);
+            content.setLayoutParams(lp);
+        }
         // Scroll views ignore the size above along the axis they scroll.
         content.setMinimumWidth(wPx);
         content.setMinimumHeight(hPx);
@@ -2432,11 +2511,41 @@ public final class ScionViewMounter {
                 tv.setInputType(InputType.TYPE_CLASS_TEXT);
             }
         }
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, Math.max(1f, fontSize * scale));
-        tv.setTextColor(rgbaToArgb(colorRgba));
+        float scaledSizeDp = Math.max(1f, fontSize * scale);
+        int argb = rgbaToArgb(colorRgba);
         Typeface font = family == null ? null : fonts.get(fontKey(family, weight));
-        tv.setTypeface(font != null ? font : typefaceForWeight(weight));
-        tv.setFontFeatureSettings(tnum ? "tnum" : null);
+        Typeface targetTypeface = font != null ? font : typefaceForWeight(weight);
+
+        AppliedTextStyle cached = appliedTextStyles.get(id);
+        if (cached == null) {
+            cached = new AppliedTextStyle();
+            cached.sizeDp = scaledSizeDp;
+            cached.colorArgb = argb;
+            cached.typeface = targetTypeface;
+            cached.tnum = tnum;
+            appliedTextStyles.put(id, cached);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, scaledSizeDp);
+            tv.setTextColor(argb);
+            tv.setTypeface(targetTypeface);
+            tv.setFontFeatureSettings(tnum ? "tnum" : null);
+            return;
+        }
+        if (Math.abs(cached.sizeDp - scaledSizeDp) > 1e-4f) {
+            cached.sizeDp = scaledSizeDp;
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, scaledSizeDp);
+        }
+        if (cached.colorArgb != argb) {
+            cached.colorArgb = argb;
+            tv.setTextColor(argb);
+        }
+        if (!Objects.equals(cached.typeface, targetTypeface)) {
+            cached.typeface = targetTypeface;
+            tv.setTypeface(targetTypeface);
+        }
+        if (cached.tnum != tnum) {
+            cached.tnum = tnum;
+            tv.setFontFeatureSettings(tnum ? "tnum" : null);
+        }
     }
 
     private static String fontKey(String family, int weight) {
@@ -2711,21 +2820,53 @@ public final class ScionViewMounter {
             return;
         }
         cornerRadii.put(id, cornerRadiusDp);
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setShape(GradientDrawable.RECTANGLE);
         int fill = rgbaToArgb(colorRgba);
         if (Color.alpha(fill) == 0 && imagePlaceholders.containsKey(id)) {
             fill = imagePlaceholders.get(id);
         }
-        drawable.setColor(fill);
-        if (cornerRadiusDp > 0f) {
-            drawable.setCornerRadius(cornerRadiusDp * density);
+        int borderArgb = borderWidthDp > 0f ? rgbaToArgb(borderRgba) : 0;
+        boolean clip = cornerRadiusDp > 0f;
+
+        AppliedBackground cached = appliedBackgrounds.get(id);
+        android.graphics.drawable.Drawable currentBg = view.getBackground();
+        boolean canReuse = cached != null && currentBg instanceof GradientDrawable;
+        if (canReuse
+                && cached.fillArgb == fill
+                && Math.abs(cached.cornerRadiusDp - cornerRadiusDp) < 1e-4f
+                && Math.abs(cached.borderWidthDp - borderWidthDp) < 1e-4f
+                && cached.borderArgb == borderArgb) {
+            return;
         }
-        if (borderWidthDp > 0f) {
-            drawable.setStroke(Math.max(1, dpToPx(borderWidthDp)), rgbaToArgb(borderRgba));
+        if (cached == null) {
+            cached = new AppliedBackground();
+            appliedBackgrounds.put(id, cached);
         }
-        view.setBackground(drawable);
-        view.setClipToOutline(cornerRadiusDp > 0f);
+        cached.fillArgb = fill;
+        cached.cornerRadiusDp = cornerRadiusDp;
+        cached.borderWidthDp = borderWidthDp;
+        cached.borderArgb = borderArgb;
+
+        if (canReuse) {
+            GradientDrawable drawable = (GradientDrawable) currentBg;
+            drawable.setColor(fill);
+            drawable.setCornerRadius(clip ? cornerRadiusDp * density : 0f);
+            drawable.setStroke(
+                    borderWidthDp > 0f ? Math.max(1, dpToPx(borderWidthDp)) : 0, borderArgb);
+        } else {
+            GradientDrawable drawable = new GradientDrawable();
+            drawable.setShape(GradientDrawable.RECTANGLE);
+            drawable.setColor(fill);
+            if (clip) {
+                drawable.setCornerRadius(cornerRadiusDp * density);
+            }
+            if (borderWidthDp > 0f) {
+                drawable.setStroke(Math.max(1, dpToPx(borderWidthDp)), borderArgb);
+            }
+            view.setBackground(drawable);
+        }
+        if (view.getClipToOutline() != clip) {
+            view.setClipToOutline(clip);
+        }
     }
 
     private void setVisibility(
@@ -2760,8 +2901,13 @@ public final class ScionViewMounter {
                             })
                     .start();
         } else {
-            view.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
-            view.setAlpha(clampedAlpha);
+            int nextVis = hidden ? View.INVISIBLE : View.VISIBLE;
+            if (view.getVisibility() != nextVis) {
+                view.setVisibility(nextVis);
+            }
+            if (Math.abs(view.getAlpha() - clampedAlpha) > 1e-4f) {
+                view.setAlpha(clampedAlpha);
+            }
         }
     }
 
@@ -3044,6 +3190,19 @@ public final class ScionViewMounter {
         if (view == null) {
             return;
         }
+        AppliedAccessibility cached = appliedAccessibility.get(id);
+        if (cached != null && cached.matches(label, roleCode, hint, disabled, testId)) {
+            return;
+        }
+        if (cached == null) {
+            cached = new AppliedAccessibility();
+            appliedAccessibility.put(id, cached);
+        }
+        cached.label = label;
+        cached.roleCode = roleCode;
+        cached.hint = hint;
+        cached.disabled = disabled;
+        cached.testId = testId;
         if (label != null) {
             view.setContentDescription(label);
             view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);

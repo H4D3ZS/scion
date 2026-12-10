@@ -16,6 +16,7 @@ compile_error!(
 );
 
 pub mod pack;
+pub mod wire;
 
 #[cfg(target_os = "android")]
 pub mod jni_bridge;

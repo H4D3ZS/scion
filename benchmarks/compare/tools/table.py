@@ -25,13 +25,15 @@ for scenario in SCENARIOS:
         if not r:
             continue
         i = r.get("interval_ms", {})
-        mem = r.get("peak_footprint_mb", r.get("peak_rss_mb"))
+        mem = r.get("peak_pss_mb", r.get("peak_footprint_mb", r.get("peak_rss_mb")))
         print(f'{scenario:22} {fw:12} {str(r.get("mode", "-")):8} {r.get("hz", 0):>4} {r.get("frames", 0):>6} '
               f'{ms(i, "p50"):>6} {ms(i, "p95"):>6} {ms(i, "p99"):>6} {ms(i, "p999"):>6} {r.get("dropped", 0):>7} '
               f'{str(r.get("app_dropped", "-")):>8} {ms(r.get("work_ms"), "p99"):>8} '
               f'{(f"{mem:.1f}" if mem is not None else "-"):>7}')
-print("\nframe intervals in ms from the same main-run-loop CADisplayLink probe in every app")
-print("(ios_probe/ScionFrameProbe.swift, Rust port in scion-ios); dropped = interval > 1.15x budget.")
+probes = sorted({str(r.get("probe", "")) for r in rows if r.get("probe")})
+probe_label = ", ".join(probes) if probes else "shared display probe"
+print(f"\nframe intervals in ms from the same main-thread probe in every app ({probe_label});")
+print("dropped = interval > 1.15x budget.")
 print("app drop = the app's own count (Scion telemetry, Flutter FrameTiming, React Native JS-thread rAF).")
-print("work = Scion Rust state+layout+mount / Flutter build+raster per frame; memory = Scion")
-print("phys_footprint / Flutter RSS (peak); '-' = not reported (React Native reports no memory, and no work on a device).")
+print("work = Scion Rust state+layout+mount / Flutter build+raster / RN JS rAF per frame;")
+print("memory = Android TOTAL PSS (dumpsys meminfo) / iOS Scion phys_footprint / Flutter RSS (peak); '-' = not reported.")

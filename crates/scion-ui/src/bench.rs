@@ -271,7 +271,7 @@ mod report {
                 last = fresh.last().map_or(last, |sample| sample.frame);
                 samples.extend(fresh);
             }
-            println!("SCION_COMPARE {}", json(scenario, &samples));
+            scion_core::devtools::emit_bench_line(&format!("SCION_COMPARE {}", json(scenario, &samples)));
         });
     }
 

@@ -13,7 +13,7 @@
 //! Every screen is plain Safe Rust over native views. [`build_gallery`] is the testable entry
 //! point used by the multi-viewport audit in `tests/`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 use scion_ui::prelude::*;
@@ -1637,3 +1637,5 @@ fn overlays(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
     alert_dialog(cx, "Remove item?", "It will be moved to your saved list.", "Remove", h.alert, theme, || {});
     toast(cx, StatusKind::Success, "Added to bag", h.toast, theme);
 }
+
+scion_ui::android_entry!(build_app);

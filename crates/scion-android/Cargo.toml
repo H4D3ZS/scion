@@ -21,3 +21,7 @@ scion-net.workspace = true
 scion-platform.workspace = true
 scion-ota = { workspace = true, optional = true }
 jni.workspace = true
+
+[dev-dependencies]
+# Host-side audit of the per-frame wire traffic for the comparison scenarios.
+scion-ui = { workspace = true, features = ["devtools"] }
