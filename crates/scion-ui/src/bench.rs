@@ -51,6 +51,8 @@ pub enum Scenario {
 
 thread_local! {
     /// Preset index for `theme_rebuild`, surviving the rebuilds it triggers.
+    // Already `const`: clippy reports `missing_const_for_thread_local` here on Android only.
+    #[allow(clippy::missing_const_for_thread_local)]
     static THEME_STEP: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -253,9 +255,22 @@ mod report {
         }
         std::thread::spawn(move || {
             std::thread::sleep(WARMUP);
-            let first = FRAMES.latest_frame();
-            std::thread::sleep(Duration::from_secs_f64(seconds));
-            println!("SCION_COMPARE {}", json(scenario, &FRAMES.since(first)));
+            // The ring keeps only the last `RING_FRAMES` frames (5 s at 60 Hz, 2.5 s at 120 Hz):
+            // drain it every 500 ms so the report covers the whole measured window.
+            let end = std::time::Instant::now() + Duration::from_secs_f64(seconds);
+            let mut last = FRAMES.latest_frame();
+            let mut samples = Vec::new();
+            loop {
+                let now = std::time::Instant::now();
+                if now >= end {
+                    break;
+                }
+                std::thread::sleep((end - now).min(Duration::from_millis(500)));
+                let fresh = FRAMES.since(last);
+                last = fresh.last().map_or(last, |sample| sample.frame);
+                samples.extend(fresh);
+            }
+            println!("SCION_COMPARE {}", json(scenario, &samples));
         });
     }
 
@@ -299,6 +314,8 @@ mod report {
 mod tests {
     use super::*;
 
+    // The report module (and the frame ring it reads) only exists in debug / `devtools` builds.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
     #[test]
     fn comparison_reports_are_json() {
         let samples: Vec<scion_core::devtools::FrameSample> = (1..=120)
@@ -391,6 +408,54 @@ mod tests {
             assert!(!ops.iter().any(|op| matches!(op, scion_core::MutationOp::CreateView { .. } | scion_core::MutationOp::DestroyView { .. })));
             old = fresh;
         }
+        THEME_STEP.with(|s| s.set(0));
+    }
+
+    /// What a theme switch asks of every `Text` label: the mounter keeps each node and only hears
+    /// about the style. Most presets change the type scale, so those switches legitimately
+    /// re-render labels; presets that share a scale must be a recolor and nothing else.
+    #[test]
+    fn theme_switch_restyles_text_in_place() {
+        use scion_core::{MutationOp, WidgetKind};
+        let mut old = Runtime::new();
+        Scenario::ThemeRebuild.mount(&mut old);
+        old.flush_mutations();
+        let mut color_only_steps = 0;
+        for step in 1..=Preset::ALL.len() {
+            THEME_STEP.with(|s| s.set(step));
+            let mut fresh = Runtime::new();
+            Scenario::ThemeRebuild.mount(&mut fresh);
+            assert!(fresh.adopt_mounted_from(&old));
+            let ops = fresh.flush_mutations();
+            let is_text = |id: NodeId| fresh.get_node(id).is_some_and(|n| n.kind == WidgetKind::Text);
+            let texts = fresh.nodes().filter(|(_, n)| n.kind == WidgetKind::Text).count();
+            let (mut styles, mut font_changes, mut set_texts) = (0, 0, 0);
+            for op in &ops {
+                match op {
+                    MutationOp::CreateView { id, .. } | MutationOp::DestroyView { id } if is_text(*id) => {
+                        panic!("step {step}: text node {id:?} recreated by a theme switch");
+                    }
+                    MutationOp::SetText { id, .. } if is_text(*id) => set_texts += 1,
+                    MutationOp::SetTextStyle { id, font_size, weight, font_family, .. } if is_text(*id) => {
+                        styles += 1;
+                        let prev = &old.get_node(*id).expect("adopted node").text_style;
+                        if (prev.font_size, prev.weight, prev.font_family.as_deref()) != (*font_size, *weight, font_family.as_deref()) {
+                            font_changes += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Every label is restyled (the color changed), only the preset-name title changes text.
+            assert_eq!(styles, texts, "step {step}");
+            assert_eq!(set_texts, 1, "step {step}");
+            if font_changes == 0 {
+                color_only_steps += 1;
+            }
+            old = fresh;
+        }
+        // Some presets share a type scale: those switches are pure recolors.
+        assert!(color_only_steps >= 1, "no color-only switch in the preset cycle");
         THEME_STEP.with(|s| s.set(0));
     }
 }
