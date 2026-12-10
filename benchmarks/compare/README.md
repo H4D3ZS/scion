@@ -100,10 +100,10 @@ three times.
 
 | Scenario | Scion p99 / dropped | Flutter p99 / dropped | React Native p99 / dropped | Scion work p99 | Flutter work p99 | Scion memory | Flutter memory |
 |---|---|---|---|---|---|---|---|
-| `virtual_list_1000` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 11.0 ms | 3.36 ms | 11.7 MB | 95.0 MB |
-| `theme_rebuild` | 33.33 ms / 9, 5, 6 | 16.67 ms / 0, 0, 0 | 33.33 ms / 11, 2, 3 | 30-31 ms | 3.2-3.6 ms | 14.8-15.2 MB | 95.0-95.3 MB |
-| `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 1.09 ms | 3.56 ms | 10.1 MB | 95.4 MB |
-| `glass_shader_scroll` | 16.67 ms / 0 | 16.67 ms / 0 | n/a (empty screen) | 7.42 ms | 3.56 ms | 66.3 MB | 95.4 MB |
+| `virtual_list_1000` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 9.83 ms | 3.16 ms | 11.7 MB | 94.9 MB |
+| `theme_rebuild` | 16.67 ms / 0, 0, 0 | 16.67 ms / 0, 0, 0 | 16.67-33.78 ms / 2, 7, 5 | 10.3-22.6 ms | 3.2-3.4 ms | 13.5-15.0 MB | 95.0-95.1 MB |
+| `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 1.23 ms | 3.44 ms | 10.0 MB | 95.4 MB |
+| `glass_shader_scroll` | 16.67 ms / 0 | 16.67 ms / 0 | n/a (empty screen) | 6.61 ms | 3.59 ms | 68.0 MB | 95.4 MB |
 
 "Work" is Scion's Rust state + layout + native mount and Flutter's build + raster time per frame.
 Memory is Scion's `phys_footprint` and Flutter's RSS; they are not the same measure, and React
@@ -116,26 +116,37 @@ radii, and on five of the seven switches the type scale (display 31-36 pt, title
 `Preset::light()`. (Until 2026-12-11 the twins only swapped three colors with fixed fonts, so the
 earlier device result, Scion 16-32 dropped against 0 and 4-7, compared unequal work.)
 
-**Scion still loses `theme_rebuild` on the phone: 5-9 dropped frames against Flutter's 0, level
-with React Native (11 / 2 / 3).** Profiled per font-changing switch on the A12:
+**Scion now ties Flutter on `theme_rebuild` on the phone: 0 dropped frames in three runs, like
+Flutter, against React Native's 2 / 7 / 5** (measured 2026-12-11; before this, Scion dropped
+9 / 5 / 6). The path there, profiled per font-changing switch on the A12:
 `UILabel` used to spend 4.3 ms re-laying out its text in `setFont` / `setTextColor` alone, and up to
 15 ms more drawing it in the Core Animation commit. Text nodes are now `ScionTextView`s
 (`crates/scion-ios/src/mounter/async_text.rs`): a style or size change only records the values, and
 CoreText lays out and rasterizes the text off the main thread (pixel-identical to `UILabel`,
 checked screen by screen, with the same VoiceOver labels and traits). That cut the setters to
 0.06 ms and the same-workload drops from 29 to 9-15; skipping corner, shadow and background
-property sets that re-apply unchanged values brought them to 5-9 (mount p99 23-25 ms). What is
-left is native view geometry: about 24 cards and 10 buttons change size and corner radius on the
-same frame (`setFrame` on about 100 views, `UIButton` relayout about 2.4 ms, card shadows in the
-commit). Flutter repaints the page on its raster thread in about 3.5 ms.
+property sets that re-apply unchanged values brought them to 5-9 (mount p99 23-25 ms). The last
+two steps: buttons are `ScionButton`s (`mounter/button.rs`), real `UIButton`s whose title is a
+`ScionTextView` placed where `UIButton` puts its `titleLabel`. That removed the title relayout
+(`titleLabel.setFont` 1.1-3.2 ms plus 2.7-5.7 ms of layout before the commit, for 10 buttons, down
+to 0.04-0.16 ms and about 0.4 ms). Pixels and VoiceOver elements are unchanged. And each view is
+framed once per pass: a parent's move used to re-frame every child before the child's own frame
+update, so the grid's 24 cards, 49 texts and 24 buttons were each set twice. The worst
+font-switch mount went from 15.7-24 ms to 12.6 ms in a profiled run.
+
+Scion still does more work per frame than Flutter for this: its work p99 is 10.3-22.6 ms
+against Flutter's 3.2-3.4 ms. The cards still change size and corner radius natively on the same
+frame (`setFrame`, card shadows in the Core Animation commit, backgrounds about 1 ms). Its
+worst frames now fit the 16.7 ms budget on the XR, but with little margin: a heavier page or a
+slower phone could drop frames again.
 
 The text view renders a change of *text* synchronously, so a recycled list row never shows the
 previous item; that moves glyph drawing into Scion's measured work on the scrolling scenarios
-(`virtual_list_1000` work p99 11.0 ms, was 7.3 ms) without dropping frames.
+(`virtual_list_1000` work p99 9.8-11.0 ms, was 7.3 ms) without dropping frames.
 
-Elsewhere they tie on dropped frames: 0 each on the list and the hero flight, and 0 for Scion and
-Flutter on the glass scroll. Scion uses 6-9x less memory than Flutter on the list, theme and hero
-scenarios and 1.4x less on the glass scroll (66.3 MB against 95.4 MB).
+Elsewhere they tie on dropped frames too: 0 each on the list and the hero flight, and 0 for Scion
+and Flutter on the glass scroll. Scion uses 6-9x less memory than Flutter on the list, theme and
+hero scenarios and 1.4x less on the glass scroll (68.0 MB against 95.4 MB).
 
 ## React Native (measured 2026-12-10, RN 0.89 / React 19.3 / Hermes)
 
@@ -151,6 +162,7 @@ Frame times are in the two tables above. Core React Native has no blur or custom
 | Edit + rerun logic tests | 0.26-0.31 s (`cargo test`) | 0.85-0.88 s (`jest`); 0.10-0.13 s (`node --test`) |
 
 Measured with React Native's own JS-thread counter, the list scroll looked like 1 Scion drop
-against 20; with the shared display-link probe both drop 0. On the phone Scion loses
-`theme_rebuild` to Flutter (5-9 dropped against 0) and is level with React Native (11 / 2 / 3); it loses
-to plain `node --test` on the test loop.
+against 20; with the shared display-link probe both drop 0. On the phone Scion ties
+Flutter on `theme_rebuild` (0 dropped each in three runs, though with 3-7x Flutter's per-frame
+work) and drops fewer frames than React Native (2 / 7 / 5); it loses to plain `node --test` on the
+test loop.
