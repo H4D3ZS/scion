@@ -55,6 +55,21 @@ Work is Scion's Rust state + layout + native mount (Core Animation's render serv
 included) and Flutter's build + raster. Memory is Scion's `phys_footprint` and Flutter's RSS,
 which debug JIT inflates.
 
+## Hot reload (measured 2026-12-10, iPhone 16 Pro Simulator, both in debug)
+
+Hot reload is a debug feature in both frameworks, so this Simulator comparison is like-for-like.
+Each run edits one visible string and times request to applied frame: Flutter through
+`flutter run --machine` `app.restart` (`tools/flutter_reload.py`, the bench app), Scion through
+`scion dev --keys r` (`hello-lippie`, state preserved).
+
+| | Scion | Flutter |
+|---|---|---|
+| Hot reload (3 edits) | 164 / 174 / 183 ms | 310 / 221 / 194 ms |
+| Hot restart | 166 ms | 297 ms |
+
+Scion's reload: ~130ms incremental `wasm32` compile, ~2ms transfer of a 1.7MB guest, ~35ms
+to swap the `wasmi` guest, restore state and patch the native views in place.
+
 ## Frame times on a device
 
 Flutter only runs in debug (JIT) mode on the iOS Simulator, so frame times are compared on a

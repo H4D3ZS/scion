@@ -385,6 +385,9 @@ impl GuestBuilder {
         cmd.current_dir(self.manifest.parent().unwrap_or(Path::new(".")));
         if !self.generated {
             cmd.args(["-p", &self.crate_name]);
+            // As the generated guest's own profile: no DWARF (a debug guest is ~15x larger and
+            // every byte crosses the socket) and light optimization (it runs interpreted).
+            cmd.env("CARGO_PROFILE_DEV_DEBUG", "false").env("CARGO_PROFILE_DEV_OPT_LEVEL", "1");
         }
         let output = cmd.output().map_err(|e| (HotDiagnostic::new(DiagnosticKind::Build, format!("could not run cargo: {e}")), String::new()))?;
         let stdout = String::from_utf8_lossy(&output.stdout);

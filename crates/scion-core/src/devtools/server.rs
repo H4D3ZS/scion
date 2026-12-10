@@ -70,9 +70,14 @@ pub fn hot_pending() -> bool {
     !SHARED.hot.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
 }
 
-/// Posts a hot-reload result to every client.
+/// Sends a hot-reload result to every client now (not on the next 50ms streamer tick: `scion
+/// dev` is waiting on it).
 pub fn post_hot_result(result: &crate::hot::protocol::HotResult) {
-    post(result.to_json());
+    let frame = ws::text(&result.to_json(), None);
+    let clients = SHARED.clients.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    for client in clients {
+        let _ = lock(&client).write_all(&frame);
+    }
 }
 
 static HOT_SUPPORTED: AtomicBool = AtomicBool::new(false);

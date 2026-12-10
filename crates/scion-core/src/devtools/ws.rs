@@ -163,11 +163,26 @@ pub fn encode(opcode: u8, payload: &[u8], mask: Option<[u8; 4]>) -> Vec<u8> {
     match mask {
         Some(key) => {
             out.extend_from_slice(&key);
-            out.extend(payload.iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
+            let start = out.len();
+            out.extend_from_slice(payload);
+            apply_mask(&mut out[start..], key);
         }
         None => out.extend_from_slice(payload),
     }
     out
+}
+
+/// XORs `data` with the 4-byte `key`, eight bytes at a time (hot-reload frames carry megabytes,
+/// and debug builds run this unoptimized).
+fn apply_mask(data: &mut [u8], key: [u8; 4]) {
+    let wide = u64::from_ne_bytes([key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3]]);
+    let (chunks, rest) = data.as_chunks_mut::<8>();
+    for chunk in chunks {
+        *chunk = (u64::from_ne_bytes(*chunk) ^ wide).to_ne_bytes();
+    }
+    for (i, b) in rest.iter_mut().enumerate() {
+        *b ^= key[i % 4];
+    }
 }
 
 /// Encodes a text frame.
@@ -216,9 +231,7 @@ pub fn read_frame_max(reader: &mut impl Read, max: usize) -> io::Result<Frame> {
     let mut payload = vec![0u8; len];
     reader.read_exact(&mut payload)?;
     if masked {
-        for (i, b) in payload.iter_mut().enumerate() {
-            *b ^= key[i % 4];
-        }
+        apply_mask(&mut payload, key);
     }
     match opcode {
         0x1 => String::from_utf8(payload).map(Frame::Text).map_err(|_| invalid("text frame is not UTF-8")),
@@ -305,5 +318,19 @@ mod tests {
         assert!(!origin_allowed(Some("https://evil.example")));
         assert!(!origin_allowed(Some("http://127.0.0.1.evil.example")));
         assert!(parse_handshake("GET / HTTP/1.1\r\nHost: x\r\n\r\n").is_none());
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn masked_frames_round_trip_at_every_length() {
+        for len in [0usize, 1, 7, 8, 9, 125, 126, 65_536, 70_001] {
+            let payload: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            let frame = encode(0x2, &payload, Some([0x12, 0x34, 0x56, 0x78]));
+            assert_eq!(read_frame_max(&mut frame.as_slice(), 1 << 20).unwrap(), Frame::Binary(payload), "len {len}");
+        }
     }
 }
