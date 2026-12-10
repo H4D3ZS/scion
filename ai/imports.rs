@@ -1,6 +1,6 @@
 // Verified import map for Scion apps. Compiled by `cargo test -p scion --test ai_imports` and
 // embedded verbatim in `llms.txt` (`scion docs --write`), so every name below exists.
-#![allow(unused_imports)]
+#![allow(unused_imports, reason = "an import map: every name must resolve, none is used")]
 
 // One import gives every widget, layout builder, hook, theme token, router type and
 // `scion::net` function. Prefer it in app code.

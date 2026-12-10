@@ -1,6 +1,6 @@
 ---
-name: scion-app
-description: Write and verify native iOS/Android screens and apps with Scion (100% Safe Rust, authentic UIKit / Android views, taffy layout, Copy signals). Use when generating, editing or fixing Scion app code.
+name: scion
+description: Write and verify native iOS/Android screens and apps with Scion (100% Safe Rust, authentic UIKit / Android views, taffy layout, Copy signals). Use when generating, editing or fixing Scion app code; themes in references/themes/.
 ---
 
 # Writing Scion apps
@@ -42,6 +42,27 @@ as a doctest of the `scion` crate (warnings denied), so the API shown here is th
     `ws::connect` and write the result straight into signals. The task is cancelled when its view
     is removed.
 11. Money and domain values are integers (`i64` cents), never `f32`/`f64`.
+12. Production code has no `.unwrap()` / `.expect()` (SCION017), no `unsafe` (SCION006), no
+    `#[allow]` without a `reason` (SCION019) and no blocking calls in `async` code (SCION020).
+13. Copy is real: no "Lorem ipsum", "TODO", "Click here" or "Oops! Something went wrong"
+    (`scion verify` flags them); one example card, not four identical ones.
+
+## Motion (WHEN / DO / BECAUSE)
+
+Springs come from `Spring::{landing, exit, tactile, snappy, bouncy, gentle, sheet}`; every
+built-in control already uses the right one, and `reduced_motion` (the OS setting) collapses
+all of them to an instant step, so never hand-roll durations.
+
+| WHEN | DO | BECAUSE |
+| --- | --- | --- |
+| Something arrives (toast, sheet, row, dialog) | `.transition(Spring::landing().transition())` on the container that shows it | Arrivals decelerate (ease-out) and settle; the eye tracks the landing. |
+| Something leaves | `Spring::exit()` on the node that animates out | Exits accelerate (ease-in) and are shorter than entrances; nothing lingers. |
+| A control answers a touch (switch, tab, segment, chevron) | `Spring::tactile()` (built in to `toggle_switch`, `segmented_control`, `tab_dock`; `accordion` grows with `Spring::spatial()`) | A hint of overshoot reads as physical; more than a hint reads as a toy. |
+| Moving anything every frame (drag, parallax) | `animate_to(node, MotionTransform, spring)` or `.transform(..)`; never animate `width` / `padding` | Transforms are paint-only on the compositor; layout props force a taffy pass. |
+| Showing a changed number | `animated_counter` (odometer roll) with `.tabular()` type | Digits roll instead of flashing; tabular numerals keep the width stable. |
+| A list appears | `.entrance(index, DEFAULT_STAGGER_MS)` on each item | A 35 ms cascade reads as one gesture, not a pop. |
+| Fading | Prefer a transform (scale `0.97 → 1.0` plus the fade) over opacity alone | Pure opacity fades look like loading; motion carries intent. |
+| The OS asks for reduced motion | Nothing: springs and queued effects already collapse | Accessibility is the default, not an option. |
 
 ## Workflow
 
@@ -49,14 +70,19 @@ as a doctest of the `scion` crate (warnings denied), so the API shown here is th
    and expose `pub fn build_app(rt: &mut Runtime)` from `src/lib.rs`.
 2. Start from the closest recipe below; keep its imports and structure.
 3. `cargo check` until it compiles with no warnings.
-4. `scion check --strict` (static guardrails SCION001-SCION016 plus `cargo check`). Fix every
-   diagnostic using the table below.
-5. Run the layout audit: `scion verify` audits the reference app; for your own app, call
-   `scion_cli::verify::run_verify_with_builder("my-app", build_app)` from a test or harness
-   (`tools/scion-dataset` does this). It renders the app on 22 device/theme/font-scale scenarios
-   and reports `zero_area`, `horizontal_overflow`, `touch_target_too_small`, `text_truncation`,
-   `sibling_overlap`, `interactive_overlap`, `missing_a11y_label` and `redundant_a11y_hint`.
+4. `scion check --strict` (static guardrails SCION001-SCION020 plus `cargo check`; prints a gate
+   receipt and `PASS`, `FAIL` or `DEGRADED` when an SDK is missing). Fix every diagnostic using
+   the table below.
+5. `scion verify` renders the app in the current project on 22 device/theme/font-scale
+   scenarios (`run_verify_with_builder` from a harness does the same). Findings have a tier:
+   **floor** blocks (`zero_area`, `horizontal_overflow`, `text_truncation`, `sibling_overlap`,
+   `interactive_overlap`, `missing_a11y_label`, `low_contrast`, `release_links_interpreter`),
+   **reflex** blocks unless the node carries a `.tag("justify:<reason>")`
+   (`touch_target_too_small`, `placeholder_copy`, `duplicated_boilerplate`), **finish** never
+   blocks (`redundant_a11y_hint`).
 6. Repeat until all three pass with zero diagnostics.
+7. Picking a look: `references/themes/` has six material recipes (liquid glass, material crisp,
+   editorial paper, dark forge, high-contrast utility, warm commerce) built from real tokens.
 
 ## Errors and fixes
 
@@ -76,6 +102,11 @@ as a doctest of the `scion` crate (warnings denied), so the API shown here is th
 | SCION011 `.lazy_list(..)` without `.template_id(..)` | Use `VirtualList::builder(..)` (pooled), or add `.template_id(1)`. |
 | SCION011 `Query` view misses `QueryState::Loading` / `QueryState::Error` | `match` every state: `Idle`, `Loading`, `Ready`, `Stale`, `Error`. |
 | SCION014 `cargo check failed` | Read the embedded rustc errors and fix them with the rows above. |
+| SCION017 `.unwrap()` in production code | `?` in a function returning `Result`, `match`, `unwrap_or_else`; keep unwraps under `#[cfg(test)]`. |
+| SCION019 `#[allow(..)]` without a reason | `#[allow(clippy::too_many_arguments, reason = "mirrors the op")]`, or fix the lint. |
+| SCION020 blocking call in an async file | `cx.spawn` + `scion::net` for I/O; `Effect::task` for CPU work; never `thread::sleep`. |
+| verify `low_contrast` | Use `theme.ink` / `theme.ink_secondary` on `theme.surface*`; never a custom tint on text. |
+| verify `placeholder_copy` / `duplicated_boilerplate` | Write the real string; render one example instead of four copies, or `.tag("justify:<why>")` when it is intentional. |
 | verify `horizontal_overflow` | Drop fixed widths; use `.width(Dimension::Percent(100.0))`, `.flex_grow(1.0)` with `.min_width(Dimension::Px(0.0))`, or `.wrap()` on rows. |
 | verify `touch_target_too_small` | `.min_height(theme.min_hit)` (and `.min_width` for icon buttons). |
 | verify `text_truncation` | Never fix a text node's height; let it measure (2.0x Dynamic Type is audited). |

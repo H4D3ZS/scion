@@ -32,7 +32,8 @@ fn parse_frontmatter(src: &str) -> Vec<(String, String)> {
     panic!("unterminated YAML frontmatter (missing closing `---`)");
 }
 
-const ALL_SKILLS: [&str; 6] = [
+const ALL_SKILLS: [&str; 7] = [
+    "scion",
     "scion-ui-craft",
     "scion-rust-ddd",
     "scion-ai-patterns",
@@ -51,9 +52,9 @@ fn scion_skills_install_writes_all_six_skill_md_files_with_valid_frontmatter() {
     )
     .expect("install skills");
 
-    // Six skills across three targets => eighteen written SKILL.md files.
-    assert_eq!(BUNDLED_SKILLS.len(), 6);
-    assert_eq!(installed.len(), 18);
+    // Seven skills across three targets => twenty-one written SKILL.md files.
+    assert_eq!(BUNDLED_SKILLS.len(), 7);
+    assert_eq!(installed.len(), 21);
 
     for root in [".claude", ".codex", ".agents"] {
         for name in ALL_SKILLS {
@@ -74,9 +75,10 @@ fn scion_skills_install_writes_all_six_skill_md_files_with_valid_frontmatter() {
             );
             assert_eq!(name_val, name, "frontmatter name mismatch in {}", path.display());
 
-            // SKILL.md entrypoints stay lean (< 140 lines).
+            // SKILL.md entrypoints stay lean (< 140 lines); `scion` carries the 14 compiled
+            // recipes and the error table, so it is the one long skill.
             assert!(
-                body.lines().count() < 140,
+                name == "scion" || body.lines().count() < 140,
                 "{} SKILL.md must be < 140 lines, got {}",
                 name,
                 body.lines().count()
@@ -86,6 +88,8 @@ fn scion_skills_install_writes_all_six_skill_md_files_with_valid_frontmatter() {
 
     // References are installed alongside the skills that ship them.
     for (skill, reference) in [
+        ("scion", "themes/liquid-glass.md"),
+        ("scion", "themes/warm-commerce.md"),
         ("scion-ui-craft", "motion-and-gestures.md"),
         ("scion-rust-ddd", "bloc-and-ports.md"),
         ("scion-ai-patterns", "mobile-memory-and-ota.md"),
@@ -107,7 +111,7 @@ fn scion_skills_install_single_target_writes_six() {
 
     let targets = SkillTarget::parse("claude").expect("parse target");
     let installed = install_skills(&tmp, &targets).expect("install skills");
-    assert_eq!(installed.len(), 6);
+    assert_eq!(installed.len(), 7);
     assert!(
         tmp.join(".claude/skills/scion-ui-craft/SKILL.md")
             .is_file()

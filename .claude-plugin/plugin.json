@@ -1,0 +1,14 @@
+{
+  "name": "scion",
+  "description": "Project Scion agent skills: write and verify native iOS/Android apps in 100% Safe Rust (recipes, error table, theme and motion references), UI craft, Rust DDD, AI patterns, ship audit, and migrations from React Native and Flutter.",
+  "version": "0.3.0",
+  "author": {
+    "name": "H4D3ZS",
+    "url": "https://github.com/H4D3ZS"
+  },
+  "homepage": "https://github.com/H4D3ZS/scion-framework",
+  "repository": "https://github.com/H4D3ZS/scion-framework",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["scion", "rust", "ios", "android", "native-ui", "skills"],
+  "skills": "./skills"
+}

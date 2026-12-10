@@ -1,9 +1,16 @@
 # `scion::prelude` freeze checklist
 
+**Status: FROZEN for dataset generation (2026-12-11, branch `feat/day1-p0-and-api-freeze`).**
+Every item under "Before freeze" is either resolved in code or explicitly accepted below; the
+stable tables, `ai/imports.rs` (prelude and nested-path blocks) and the 14 recipes of
+`skills/scion/SKILL.md` (`ai/SKILL.md` links to it) compile with warnings denied. Changing a
+frozen name after generation invalidates the trajectories that used it: re-run
+`tools/scion-dataset/generate_traces.py` instead of patching samples.
+
 Audit of the public surface an app (and a `scion-dev` LoRA) is written against, taken from the
-source on `main` at 8cdef8f (workspace 0.3.0). Every name below was checked against the code;
-names in the **Stable** tables also compile in `ai/imports.rs` (`cargo test -p scion --test
-ai_imports`) or in a recipe of `ai/SKILL.md` (doctests, warnings denied).
+source on `main` at 8cdef8f (workspace 0.3.0), updated on this branch. Every name below was
+checked against the code; names in the **Stable** tables also compile in `ai/imports.rs`
+(`cargo test -p scion --test ai_imports`) or in a recipe of the skill (doctests, warnings denied).
 
 Decision rule: train only on what is in **Stable**. Each **Before freeze** item either changes a
 signature an app calls, or would teach the model something wrong; fix or explicitly accept it
@@ -37,7 +44,8 @@ negative training signal.
 
 | API | Notes |
 | --- | --- |
-| `cx.use_state(v) -> Signal<T>` | `Signal<T>` is `Copy`: `get` (tracked, `T: Clone`), `get_untracked`, `with`, `with_untracked`, `set`, `set_if_changed`, `update`. |
+| `cx.use_state(v) -> Signal<T>` | `Signal<T>` is `Copy`: `get` (tracked, `T: Clone`), `get_untracked`, `with`, `with_untracked`, `set`, `set_if_changed`, `update`. Every hook takes `&mut cx`: call it on its own `let` line. |
+| `cx.use_query::<T>() -> Query<T>` | `state()` (tracked), `state_untracked`, `begin_load`, `refetch`, `resolve`, `fail`, `invalidate`; `QueryState::{Idle, Loading, Ready, Stale, Error}`. |
 | `cx.use_derived(move || ..) -> Signal<T>`, `cx.use_effect(move || ..)` | Dependencies are tracked automatically; no dependency arrays. |
 | `Bloc` (`type State`, `type Event`, `fn reduce(&mut State, Event) -> Effect<Event>`), `cx.create_store::<B>(init)`, `store.dispatch`, `store.select(|s| ..) -> Selector<T>`, `Effect::{none, emit, batch, custom, task}` | `scion-core/src/store.rs`. |
 | `cx.spawn(async move { .. }) -> TaskId` | Runs on the UI thread; cancelled with its view. |
@@ -48,10 +56,10 @@ negative training signal.
 | --- | --- |
 | Containers | `Row`, `Column`, `Stack`, `Spacer::{new, fixed}`, `Pressable`, `ScrollView::{vertical, horizontal}`, `Modal`, `BottomSheet`, `PageScaffold::{mount, mount_with_footer, mount_with_header, mount_with_chrome}`, `ResponsiveGrid::{with_min_width, columns, mount, mount_items}`, `MasterDetail` |
 | Lists | `VirtualList::builder(count, extent).gap(..).build(cx, |cx, index: Signal<usize>| ..)`, `VirtualGrid::builder(..)` |
-| Widgets | `button`, `text_field`, `password_field`, `text_area`, `search_field`, `form_field`, `toggle_switch`, `checkbox`, `segmented_control`, `card`, `app_bar`, `list_row`, `divider`, `avatar`, `badge`, `empty_state`, `skeleton`, `status_banner`, `toast`, `alert_dialog`, `bottom_sheet`, `tab_dock`, `stat_tile`, `sticky_bar` (signature convention: `cx` first, `theme` last, state as `Signal<T>`) |
+| Widgets | `button`, `text_field`, `password_field`, `text_area`, `search_field`, `form_field`, `toggle_switch`, `checkbox`, `segmented_control`, `card`, `app_bar`, `app_bar_with_back`, `list_row`, `divider`, `avatar`, `badge`, `empty_state`, `skeleton`, `status_banner`, `toast`, `alert_dialog`, `bottom_sheet`, `tab_dock`, `stat_tile`, `sticky_bar` (signature convention: `cx` first, `theme` last, state as `Signal<T>`) |
 | Theme | `Theme` tokens (`ink`, `ink_muted`, `ink_secondary`, `surface`, `surface_elevated`, `accent`, `accent_ink`, `danger`, `success`, `warning`, `hairline`, `xs..xxl`, `radius_card`, `radius_pill`, `hairline_width`, `min_hit`, ...), `Theme::inset`, `Preset::{Editorial, Social, Fintech, Warm, Midnight, Shadcn, Material3}.resolve(cx)` |
-| Type | `TextStyle::{display, headline, title, body, label, caption}(theme)` + `.tabular()`, `.color(..)`, `.weight(..)`, `.size(..)`; `.text_style(..)` via the `Typography` trait |
-| Motion / glass / shaders | `Kinetic::{interactive_press, entrance}`, `Tactile::touch_feedback`, `Heroic::hero`, `animate_to(node, MotionTransform, Spring)`, `NativeChrome::{glass, glass_blur(GlassBlur)}`, `Shaded::shader(Shader::{aurora_from, touch_ripple_from, specular_foil_from, noise_grain_from}(&theme))` |
+| Type | `TextStyle::{display, headline, title, body, label, caption}(theme)` + `.tabular()`, `.color(..)`, `.weight(..)`, `.size(..)`; `.text_style(..)` via the `Typography` trait; `patch.set_text_style(TextStyle::..)` in a reactive closure (the arena's own type is `ResolvedTextStyle`) |
+| Motion / glass / shaders | `Spring::{landing, exit, tactile, snappy, bouncy, gentle, sheet, spatial, effects}` + `.transition()` (collapses under the OS reduced-motion setting), `Kinetic::{interactive_press, entrance}`, `Tactile::touch_feedback`, `Heroic::hero`, `animate_to(node, MotionTransform, Spring)`, `NativeChrome::{glass, glass_blur(GlassBlur)}`, `Shaded::shader(Shader::{aurora_from, touch_ripple_from, specular_foil_from, noise_grain_from}(&theme))` |
 | Navigation | `Route` trait (`route_id`, optional `title`, `parse_deep_link`), `Router::create(cx, root)`, `push`, `pop`, `replace`, `switch_tab`, `present_sheet`, `dismiss_sheet`, `handle_deep_link`, `gate`, `select_current() -> Selector<R>` |
 
 ### Networking (`scion::net`, feature `net`, on by default)
@@ -88,81 +96,60 @@ strict acceptance filter would have rejected every app with tabs, sheets or form
 Regression test: `verify_skips_hidden_subtrees_and_honors_the_display_type_cap`
 (`scion-cli/tests/cli_tests.rs`).
 
-## Before freeze (fix or explicitly accept)
+## Before freeze: resolved on this branch
 
-### Blockers for the dataset generator
+1. **`scion verify` audits the user project.** `scion verify` in an app directory builds a
+   harness crate under `target/scion-verify/` against the root package's `build_app` and prints
+   the same JSON report; `--reference` (or running inside the framework checkout) audits
+   hello-lippie. `run_verify_with_builder` is unchanged for `tools/scion-dataset`.
+   Test: `scaffold_passes_scion_check_strict_and_scion_verify` (opt-in, slow).
+2. **Mocks cannot ship.** `MockSecureStorage`, `MockBiometrics`, `MockLocation`,
+   `MockCameraCapture`, `MockWebAuth`, `MockPushToken`, `MockDeepLinks`, `MockQrScanner`,
+   `MockPhotoPicker`, `MockShareSheet` and `MockHttp` exist only under `debug_assertions`, and so
+   do their prelude re-exports; a release build that names one does not compile. The seed bank
+   still excludes auth-token storage, biometrics, location and camera prompts until device
+   backends land (accepted: the traits stay in the prelude, the mocks are off the training path).
+3. **`llms.txt` names items by path.** `scion docs --write` lists a root export by name and an
+   item that stays in its module by path (`devtools::server::serve`, `devtools::ws::sha1`),
+   skipping private modules; `ai/imports.rs` compiles a nested-path block
+   (`scion::virtualize`, `scion::scion_layout::motion`, `scion::scion_core::display`).
+4. **Hooks share one receiver:** `use_state`, `use_derived`, `use_effect`, `spawn`,
+   `create_store` and `use_query` are all `&mut self` (`Router::create` takes `&mut cx` too).
+   The E0499 row of the error table tells agents to keep each hook on its own `let`.
+5. **`cx.use_query::<T>()`** creates a query inside the build (recipe 11).
+6. **One list API for apps:** `VirtualList::builder` / `VirtualGrid::builder`. The
+   `virtual_list` / `virtual_grid` functions left the prelude (still at `scion::virtualize`);
+   `cx.lazy_list` stays a core primitive the builders compile to (SCION011 still names it).
+7. **Canonical widget form:** free functions `name(cx, .., theme)`; a `Name::new(..)` builder
+   exists only for optional settings (`BottomSheet::title`, `StatusBanner::title`,
+   `StatTile::caption`) and ends in `.mount(cx, ..)`. The scaffold and the skill both say so;
+   `TabDock` left the import map in favor of `tab_dock`.
+8. **`app_bar(cx, title, theme)` and `app_bar_with_back(cx, title, theme, on_back)`** replace
+   the `Option<impl Fn()>` parameter.
+11. **`ResolvedTextStyle`** is the arena's type; `NodePatch::set_text_style` takes
+    `impl Into<ResolvedTextStyle>` and the prelude's `TextStyle` converts into it.
+13. **`MATERIAL3_BASELINE_SEED`** is in the prelude.
 
-1. **`scion verify` cannot audit a user project.** `cmd_verify` (`scion-cli/src/main.rs`) always
-   runs `run_verify_hello_lippie()`; on any other project it still reports the reference app. The
-   real audit is `scion_cli::verify::run_verify_with_builder(name, builder)`, which
-   `tools/scion-dataset` calls from a harness crate. Add `scion verify --project <dir>` (build a
-   harness against the project's `build_app`) so the CLI command the skill names means the same
-   thing everywhere.
-2. **`SecureStorage` and the Tier-A capability traits have no device implementation.** Only
-   `MockSecureStorage`, `MockBiometrics`, `MockLocation`, `MockCameraCapture`, `MockWebAuth`,
-   `MockPhotoPicker`, `MockShareSheet` and `MockQrScanner` implement them, yet SCION008 tells apps
-   to use `SecureStorage`. Exclude auth-token storage, biometrics, location and camera prompts
-   from the seed bank (done) until real backends land, or the model learns to ship mocks.
-3. **`llms.txt` "Public API by crate" flattens nested modules.** It lists `scion-core` items like
-   `serve`, `sha1`, `text`, `string`, `post`, `pump` as if they were root exports; none of them is
-   in `scion::prelude` (checked). Agents reading that list will call functions that don't
-   resolve. Emit module paths (`devtools::serve`) or list only root/prelude exports.
+## Before freeze: accepted as is (frozen)
 
-### Inconsistent signatures
-
-4. `cx.use_state(&self)` but `cx.use_derived(&mut self)`, `cx.use_effect(&mut self)`,
-   `cx.spawn(&mut self)`: hooks differ in receiver for no semantic reason, so code that works for
-   one fails with E0499 for another inside the same expression. Pick `&mut self` for all (or
-   `&self` for all).
-5. `Query::new(rt: &Runtime)` has no `UiContext` constructor, unlike `Router::create(cx, ..)`,
-   `cx.use_state`, `cx.create_store`. Queries must be created before `rt.build`, which is the most
-   common thing a generated screen gets wrong. Add `cx.use_query::<T>()`.
-6. Three list APIs: `cx.lazy_list` / `cx.lazy_list_templated` (core; SCION011 errors without a
-   template id), `virtual_list(cx, count, row_h, gap, viewport_h, cell)` (fn) and
-   `VirtualList::builder(..).build(..)` (builder). Keep one public spelling for apps
-   (`VirtualList`), move the others out of the prelude.
-7. Duplicate function / builder pairs: `tab_dock(..)` vs `TabDock::new(..).mount(..)`,
-   `status_banner(..)` vs `StatusBanner::info(..).title(..).mount(..)`, `stat_tile(..)` vs
-   `StatTile::new(..).caption(..).mount(..)`, `bottom_sheet(..)` vs `BottomSheet::new(..).mount(..)`,
-   `progress_bar(cx, f32, theme)` vs `cx.progress_bar(ProgressValue)`. Decide which form is
-   canonical; the scaffold (`scion new`) and the cookbook currently teach different ones.
-8. `app_bar(cx, title, theme, on_back: Option<impl Fn()>)` forces `None::<fn()>` (E0283 without
-   it). Split into `app_bar` and `app_bar_with_back`, or take `Option<Box<dyn Fn()>>`.
-9. Static vs reactive parameters: `chip(.., selected: bool, ..)` and `progress_bar(.., fraction:
-   f32, ..)` take plain values while siblings (`toggle_switch`, `segmented_control`) take
-   `Signal<T>`; `stepper` accepts only `Signal<u8>`. Make value-bearing widgets take signals and
-   widen `stepper` to an integer generic or `i64`.
-10. Two spring types: `NodeBuilder::spring(SpringSpec)` (core) and `animate_to(.., Spring)`
-    (`scion-layout`); two entrance APIs: `NodeBuilder::entrance_stagger(i, ms)` and
-    `Kinetic::entrance(i, ms)`. Keep one of each.
-
-### Name collisions inside the prelude
-
-11. `TextStyle`: the prelude's is `scion_ui::typography::TextStyle` (explicit export shadows the
-    `scion_core::*` glob), but `NodePatch::set_text_style` takes `scion_core::TextStyle`, so
-    `patch.set_text_style(TextStyle::title(theme))` fails with E0308. Rename one
-    (`TextStyleSpec` / `TypeStyle`) or make `set_text_style` take the UI type.
-12. `HapticStyle` exists in `scion_core` and `scion_platform` (the prelude exports the platform one,
-    bridged with `From`); `Command` is both `scion_core::devtools::Command` and the kit's command
-    palette `Command` (the prelude has the kit's). Rename the internal ones.
-
-### Gaps and still-moving pieces
-
-13. `MATERIAL3_BASELINE_SEED` and other preset constants are not in the prelude (E0425 when a
-    recipe uses them); either export them or keep them out of docs.
-14. `NodeBuilder::with_native_view(|view: &mut dyn Any| ..)` hands out `&mut dyn Any`, while the
-    architecture spec promises `&UIView` / `&JObject`. Fine as an escape hatch, but keep it out of
-    training data until the downcast story is documented.
-15. Signal ergonomics: `Signal::get` requires `T: Clone`; large collections in signals are read
-    with `with(|v| ..)`. Document it in the API (the skill does) or add `get_ref`-style helpers
-    before freezing.
-16. `Router` tab/stack rendering has no built-in "show the current route" container: screens
-    hide inactive routes with `.reactive(|p| p.set_hidden(current.get() != R))` (recipe 7). A
-    `router.outlet(cx, |cx, route| ..)` helper would remove the most repeated boilerplate.
-17. `scion check` lints SCION009-SCION011 only scan `screens/` and `components/` paths (and
-    `crates/ui-*`). An app that keeps everything in `src/lib.rs` is never linted for hex colors,
-    unpooled lists or partial `Query` handling. The skill tells agents to use `src/screens/`;
-    consider linting every non-theme module.
+9. `chip(.., selected: bool, ..)`, `progress_bar(.., fraction: f32, ..)` and `stepper(Signal<u8>)`
+   keep their signatures. Reactive variants exist (`ProgressBar::determinate(..).mount` inside a
+   `.reactive` closure, `chip_colors(theme, selected)` with a signal); the skill shows the free
+   functions only with static values. Changing them now would churn every template.
+10. `NodeBuilder::spring(SpringSpec)` (physical) and `Spring` (designer units, `.physical()` /
+    `.transition()`) both stay; the skill teaches `Spring` only. `Kinetic::entrance` is the
+    documented entrance API; `entrance_stagger` is what it calls.
+12. `scion_core::HapticStyle` / `scion_platform::HapticStyle` (bridged with `From`) and
+    `scion_core::devtools::server::Command` / the kit's `Command`: the prelude exports one of
+    each and the other is reachable only by path, so no app code collides.
+14. `with_native_view(|view: &mut dyn Any| ..)` stays an escape hatch, out of the training data.
+15. `Signal::get` requires `T: Clone`; collections are read with `.with(|v| ..)` (error table
+    row E0277).
+16. No `router.outlet` helper; recipe 7 is the canonical "hide inactive routes" pattern.
+17. SCION009-SCION011 still scan `screens/` / `components/` / `crates/ui-*`; the scaffold puts
+    screens under `crates/features/<name>/src/screens/`, and the dataset harness under
+    `src/screens/generated.rs`, so generated code is always linted. SCION017-SCION020 scan every
+    non-test file.
 
 ## What the dataset pipeline assumes
 

@@ -28,9 +28,41 @@ pub struct BundledSkill {
     pub references: &'static [BundledReference],
 }
 
-/// The six official skills shipped inside the `scion` binary: four craft/architecture skills and
-/// the two migration skills.
+/// The seven official skills shipped inside the `scion` binary: the app-writing skill (`scion`,
+/// whose recipes compile as doctests), four craft/architecture skills and the two migration
+/// skills. The same files live under `skills/` in the repository for `npx skills add`.
 pub const BUNDLED_SKILLS: &[BundledSkill] = &[
+    BundledSkill {
+        name: "scion",
+        description: "Write and verify a Scion app or screen: rules, workflow (cargo check, scion check --strict, scion verify), the compiler-checked error table, 14 compiled recipes, motion presets and six theme recipes. Read before generating any app code.",
+        body: include_str!("../../../skills/scion/SKILL.md"),
+        references: &[
+            BundledReference {
+                name: "themes/liquid-glass.md",
+                body: include_str!("../../../skills/scion/references/themes/liquid-glass.md"),
+            },
+            BundledReference {
+                name: "themes/material-crisp.md",
+                body: include_str!("../../../skills/scion/references/themes/material-crisp.md"),
+            },
+            BundledReference {
+                name: "themes/editorial-paper.md",
+                body: include_str!("../../../skills/scion/references/themes/editorial-paper.md"),
+            },
+            BundledReference {
+                name: "themes/dark-forge.md",
+                body: include_str!("../../../skills/scion/references/themes/dark-forge.md"),
+            },
+            BundledReference {
+                name: "themes/high-contrast-utility.md",
+                body: include_str!("../../../skills/scion/references/themes/high-contrast-utility.md"),
+            },
+            BundledReference {
+                name: "themes/warm-commerce.md",
+                body: include_str!("../../../skills/scion/references/themes/warm-commerce.md"),
+            },
+        ],
+    },
     BundledSkill {
         name: "scion-ui-craft",
         description: "Anti-slop native screens: token-only color, 4/8pt spacing, 4-state async, thumb-zone ergonomics, 120-200 FPS motion. Read before any UI screen/component.",
@@ -135,7 +167,7 @@ pub struct InstalledSkill {
     pub path: PathBuf,
 }
 
-/// Installs all six bundled skills into each requested target under `project_root`.
+/// Installs every bundled skill into each requested target under `project_root`.
 /// See [`install_selected`].
 pub fn install_skills(
     project_root: &Path,
@@ -172,6 +204,10 @@ pub fn install_selected(
                     .map_err(|e| format!("failed to create {}: {e}", ref_dir.display()))?;
                 for reference in skill.references {
                     let ref_path = ref_dir.join(reference.name);
+                    if let Some(parent) = ref_path.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+                    }
                     fs::write(&ref_path, reference.body)
                         .map_err(|e| format!("failed to write {}: {e}", ref_path.display()))?;
                 }
@@ -222,6 +258,9 @@ scion identity --tolerance 0.5                                    # cross-platfo
 
 ## Progressive disclosure — read the skill before you do the work
 Skills are installed under `.agents/skills/<name>/SKILL.md` and `.claude/skills/`.
+- Writing any app code (a screen, a store, a fetch) → read `scion` first: its 14 recipes
+  compile, its error table maps rustc / scion check / scion verify output to fixes, and
+  `references/themes/` has six theme recipes.
 - Writing or changing a UI screen or component → read `scion-ui-craft`
   (its `references/motion-and-gestures.md` for transitions/springs/gestures).
 - Laying out crates, modeling domain types, or writing a `Store<B>` → read
