@@ -46,4 +46,8 @@ pub use frame::{
 #[cfg(any(debug_assertions, feature = "devtools"))]
 pub use ring::{FRAMES, RING_FRAMES, TelemetryRing};
 #[cfg(any(debug_assertions, feature = "devtools"))]
-pub use server::{Command, DEFAULT_PORT, has_clients, port, post, serve, serve_on};
+pub use server::{
+    Command, DEFAULT_PORT, has_clients, hot_pending, hot_reload_supported, port, post,
+    post_hot_result, serve, serve_on, set_host_waker, set_hot_reload_supported, take_hot,
+    token_matches,
+};

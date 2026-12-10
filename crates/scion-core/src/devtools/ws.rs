@@ -85,6 +85,8 @@ pub struct Handshake {
     pub key: String,
     /// `Origin`, when a browser sent one.
     pub origin: Option<String>,
+    /// Request path, with its query (`/?token=...`).
+    pub path: String,
 }
 
 /// Parses an HTTP upgrade request; `None` when it is not a WebSocket handshake.
@@ -103,7 +105,8 @@ pub fn parse_handshake(request: &str) -> Option<Handshake> {
         }
     }
     (upgrade && request.starts_with("GET ")).then_some(())?;
-    Some(Handshake { key: key?, origin })
+    let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+    Some(Handshake { key: key?, origin, path })
 }
 
 /// Whether a browser `Origin` is a loopback page (or absent, for native clients). Rejecting other
@@ -176,6 +179,12 @@ pub fn text(payload: &str, mask: Option<[u8; 4]>) -> Vec<u8> {
 /// Reads one frame (unmasking if needed). Fragmented messages are not used by Scion peers and
 /// are rejected.
 pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
+    read_frame_max(reader, MAX_PAYLOAD)
+}
+
+/// Like [`read_frame`] with a payload cap of `max` bytes (the device accepts large binary
+/// hot-reload frames from `scion dev`).
+pub fn read_frame_max(reader: &mut impl Read, max: usize) -> io::Result<Frame> {
     let mut head = [0u8; 2];
     reader.read_exact(&mut head)?;
     let invalid = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
@@ -197,7 +206,7 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
         }
         n => usize::from(n),
     };
-    if len > MAX_PAYLOAD {
+    if len > max {
         return Err(invalid("frame too large"));
     }
     let mut key = [0u8; 4];

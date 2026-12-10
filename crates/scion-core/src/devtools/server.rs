@@ -38,21 +38,104 @@ pub enum Command {
     Overlay(bool),
     /// Stream every frame's op batch summary.
     StreamOps(bool),
+    /// Flip the in-app perf HUD (`scion dev` `p`).
+    ToggleOverlay,
 }
 
 pub(super) struct Shared {
     clients: Mutex<Vec<Arc<Mutex<TcpStream>>>>,
     pub(super) commands: Mutex<VecDeque<Command>>,
     pub(super) outbox: Mutex<VecDeque<String>>,
+    /// `scion dev` hot-reload messages, taken by the platform host at a frame boundary.
+    pub(super) hot: Mutex<VecDeque<crate::hot::protocol::HotMessage>>,
 }
 
 pub(super) static SHARED: Shared = Shared {
     clients: Mutex::new(Vec::new()),
     commands: Mutex::new(VecDeque::new()),
     outbox: Mutex::new(VecDeque::new()),
+    hot: Mutex::new(VecDeque::new()),
 };
 
+/// Takes the queued `scion dev` hot-reload messages. Platform hosts call it once per frame, at the
+/// frame boundary, and answer each with [`post_hot_result`].
+#[must_use]
+pub fn take_hot() -> Vec<crate::hot::protocol::HotMessage> {
+    SHARED.hot.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect()
+}
+
+/// Whether hot-reload messages are waiting.
+#[must_use]
+pub fn hot_pending() -> bool {
+    !SHARED.hot.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+}
+
+/// Posts a hot-reload result to every client.
+pub fn post_hot_result(result: &crate::hot::protocol::HotResult) {
+    post(result.to_json());
+}
+
+static HOT_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Declares that this app's host can apply `scion dev` hot-reload messages (reported in the
+/// `hello` message so `scion dev` can explain when it cannot).
+pub fn set_hot_reload_supported(supported: bool) {
+    HOT_SUPPORTED.store(supported, Ordering::Relaxed);
+}
+
+/// Whether [`set_hot_reload_supported`] was called with `true`.
+#[must_use]
+pub fn hot_reload_supported() -> bool {
+    HOT_SUPPORTED.load(Ordering::Relaxed)
+}
+
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// Pairing token every client must present when the server listens beyond loopback.
+static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Where to listen: loopback, unless `SCION_DEVTOOLS_BIND` names another address and
+/// `SCION_DEV_TOKEN` holds a pairing token of at least 16 characters (a physical device that
+/// `scion dev --host <ip>` reaches over the LAN). Anyone who can connect can push code into the
+/// app, so a LAN server without a token is never started.
+fn bind_address() -> std::net::IpAddr {
+    let wanted = std::env::var("SCION_DEVTOOLS_BIND").ok().and_then(|a| a.parse::<std::net::IpAddr>().ok());
+    let token = std::env::var("SCION_DEV_TOKEN").ok().filter(|t| t.len() >= 16);
+    match (wanted, token) {
+        (Some(addr), Some(token)) if !addr.is_loopback() => {
+            let _ = TOKEN.set(token);
+            addr
+        }
+        _ => Ipv4Addr::LOCALHOST.into(),
+    }
+}
+
+/// Whether `path`'s query carries `token=<expected>`, compared without an early exit.
+#[must_use]
+pub fn token_matches(path: &str, expected: &str) -> bool {
+    let presented = path
+        .split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("token="))
+        .unwrap_or("");
+    presented.len() == expected.len() && presented.bytes().zip(expected.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+}
+
+type HostWaker = Box<dyn Fn() + Send + Sync>;
+static WAKER: Mutex<Option<HostWaker>> = Mutex::new(None);
+
+/// Sets how the server wakes an idle UI thread when a hot-reload message arrives (the display
+/// link may be paused while nothing animates).
+pub fn set_host_waker(wake: impl Fn() + Send + Sync + 'static) {
+    *WAKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(wake));
+}
+
+fn wake_host() {
+    if let Some(wake) = WAKER.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        wake();
+    }
+}
 static PORT: AtomicU16 = AtomicU16::new(0);
 /// Connected clients, read by the UI thread to skip work when nobody is watching.
 pub(super) static CLIENTS: AtomicU64 = AtomicU64::new(0);
@@ -101,7 +184,7 @@ pub fn serve_on(port: u16) -> io::Result<u16> {
     if STARTED.swap(true, Ordering::SeqCst) {
         return port_or_err();
     }
-    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+    let listener = match TcpListener::bind((bind_address(), port)) {
         Ok(l) => l,
         Err(e) => {
             STARTED.store(false, Ordering::SeqCst);
@@ -140,6 +223,12 @@ fn client(mut stream: TcpStream) {
         let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
         return;
     }
+    if let Some(token) = TOKEN.get()
+        && !token_matches(&handshake.path, token)
+    {
+        let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
     if stream.write_all(ws::handshake_response(&handshake.key).as_bytes()).is_err() {
         return;
     }
@@ -154,8 +243,17 @@ fn client(mut stream: TcpStream) {
     SHARED.clients.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::clone(&writer));
     CLIENTS.fetch_add(1, Ordering::Relaxed);
     loop {
-        match ws::read_frame(&mut stream) {
+        match ws::read_frame_max(&mut stream, crate::hot::protocol::MAX_FRAME) {
             Ok(Frame::Text(text)) => handle(&text, &writer),
+            Ok(Frame::Binary(bytes)) => match crate::hot::protocol::HotMessage::decode(&bytes) {
+                Some(message) => {
+                    SHARED.hot.lock().unwrap_or_else(PoisonError::into_inner).push_back(message);
+                    wake_host();
+                }
+                None => {
+                    let _ = lock(&writer).write_all(&ws::text("{\"type\":\"error\",\"message\":\"unrecognized binary frame\"}", None));
+                }
+            },
             Ok(Frame::Ping(payload)) => {
                 let _ = lock(&writer).write_all(&ws::encode(0xA, &payload, None));
             }
@@ -181,6 +279,7 @@ pub(super) fn parse(text: &str) -> Option<Command> {
         "inspect_mode" => Some(Command::InspectMode(on)),
         "overlay" => Some(Command::Overlay(on)),
         "stream_ops" => Some(Command::StreamOps(on)),
+        "overlay_toggle" => Some(Command::ToggleOverlay),
         _ => None,
     }
 }

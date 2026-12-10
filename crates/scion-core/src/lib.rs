@@ -12,6 +12,8 @@ mod clock;
 mod exec;
 pub mod devtools;
 pub mod display;
+#[cfg(any(debug_assertions, feature = "devtools"))]
+pub mod hot;
 mod embed;
 mod focus;
 mod id;

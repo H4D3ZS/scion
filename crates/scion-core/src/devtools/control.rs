@@ -79,9 +79,11 @@ pub(super) fn wasm_json() -> String {
 
 pub(super) fn hello_json() -> String {
     format!(
-        "{{\"type\":\"hello\",\"protocol\":1,\"wire_version\":{WIRE_VERSION},\"os\":{},\"pid\":{},\"ring_frames\":{RING_FRAMES},\"jank_factor\":{JANK_FACTOR}}}",
+        "{{\"type\":\"hello\",\"protocol\":1,\"wire_version\":{WIRE_VERSION},\"os\":{},\"pid\":{},\"ring_frames\":{RING_FRAMES},\"jank_factor\":{JANK_FACTOR},\"hot_reload\":{},\"hot_protocol\":{}}}",
         json::string(std::env::consts::OS),
-        std::process::id()
+        std::process::id(),
+        server::hot_reload_supported(),
+        crate::hot::protocol::VERSION
     )
 }
 
@@ -90,6 +92,7 @@ pub(super) fn apply_flag_command(command: &Command) {
         Command::InspectMode(on) => set_inspect_mode(on),
         Command::Overlay(on) => set_overlay_visible(on),
         Command::StreamOps(on) => STREAM_OPS.store(on, Ordering::Relaxed),
+        Command::ToggleOverlay => toggle_overlay(),
         Command::Snapshot | Command::Inspect(_) => {}
     }
 }

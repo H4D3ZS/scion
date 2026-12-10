@@ -114,6 +114,9 @@ pub struct Runtime {
     lifecycle_handlers: Vec<LifecycleHandler>,
     persisted_stores: Vec<PersistedStore>,
     snapshot_sink: Option<SnapshotSink>,
+    /// Keyed signals and extras captured across hot reloads (`scion dev`).
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    hot: RefCell<crate::hot::HotRegistry>,
 }
 
 impl Default for Runtime {
@@ -167,6 +170,8 @@ impl Runtime {
             lifecycle_handlers: Vec::new(),
             persisted_stores: Vec::new(),
             snapshot_sink: None,
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            hot: RefCell::new(crate::hot::HotRegistry::default()),
         }
     }
 
@@ -586,7 +591,107 @@ impl Runtime {
 
     /// Allocates a new `Copy` [`Signal<T>`] stored inside this runtime.
     pub fn create_signal<T: 'static>(&self, initial: T) -> Signal<T> {
-        self.signals.create(initial)
+        self.create_keyed_signal(None, initial)
+    }
+
+    /// Creates a signal keyed for hot reload under the nearest user-tagged ancestor of `scope`.
+    #[cfg_attr(not(any(debug_assertions, feature = "devtools")), allow(unused_variables))]
+    fn create_keyed_signal<T: 'static>(&self, scope: Option<NodeId>, initial: T) -> Signal<T> {
+        let signal = self.signals.create(initial);
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        self.hot.borrow_mut().track::<T>(scope, signal.id());
+        signal
+    }
+
+    /// The hot-reload component key for signals created under `scope`: the nearest ancestor with
+    /// a user tag (framework tags start with `scion:`), or [`crate::hot::APP_COMPONENT`]. `None`
+    /// when `scope` was removed (its signals belong to unmounted content).
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    fn hot_component(&self, scope: Option<NodeId>) -> Option<String> {
+        let mut cur = scope;
+        while let Some(id) = cur {
+            let node = self.nodes.get(id)?;
+            if let Some(tag) = node.tag.as_deref().filter(|t| !t.starts_with("scion:")) {
+                return Some(tag.to_string());
+            }
+            cur = node.parent;
+        }
+        Some(crate::hot::APP_COMPONENT.to_string())
+    }
+
+    /// Captures every keyed signal value (through its [`crate::hot::HotCodec`]) and registered
+    /// extra, for [`Self::hot_restore`] in a fresh build.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn hot_snapshot(&self) -> crate::hot::HotSnapshot {
+        let signals = self.signals.borrow();
+        self.hot.borrow().snapshot(&|scope| self.hot_component(scope), |id, codec| codec.encode(signals.value_any(id)?))
+    }
+
+    /// Puts the values of `snapshot` back into this freshly built runtime's matching signals and
+    /// extras, marking their readers dirty so the next flush renders them. A hook whose type
+    /// changed, whose saved value no longer decodes, or that is new keeps its build-time value;
+    /// every such case is reported as one concise warning.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn hot_restore(&mut self, snapshot: &crate::hot::HotSnapshot) -> crate::hot::RehydrateReport {
+        let (writes, mut report) = self.hot.borrow().plan_restore(snapshot, &|scope| self.hot_component(scope));
+        {
+            let mut signals = self.signals.borrow_mut();
+            for (id, value, key) in writes {
+                if signals.replace_any(id, value) {
+                    report.preserved += 1;
+                } else {
+                    report.defaulted += 1;
+                    report.warnings.push(format!("{key}: could not be restored; using its initial value"));
+                }
+            }
+        }
+        let extras = self.hot.borrow().extras();
+        for (name, restore) in extras {
+            let Some(raw) = snapshot.extras.get(&name) else { continue };
+            let _sig_guard = enter_store(&self.signals);
+            let _store_guard = enter_store_registry(&self.stores);
+            match restore(self, raw) {
+                Ok(()) => report.extras += 1,
+                Err(warning) => report.warnings.push(format!("{name}: {warning}")),
+            }
+        }
+        report
+    }
+
+    /// Adds state that is not a signal (a router's stacks) to [`Self::hot_snapshot`] under `name`.
+    /// `restore` runs in the fresh runtime after its build; returning `Err` reports a warning.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn register_hot_extra(
+        &self,
+        name: impl Into<String>,
+        encode: impl Fn() -> Option<String> + 'static,
+        restore: impl Fn(&mut Runtime, &str) -> Result<(), String> + 'static,
+    ) {
+        self.hot.borrow_mut().register_extra(name.into(), Rc::new(encode), Rc::new(restore));
+    }
+
+    /// Signals keyed for hot reload so far.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    #[must_use]
+    pub fn hot_signal_count(&self) -> usize {
+        self.hot.borrow().len()
+    }
+
+    /// Stops everything that could fire after this runtime is replaced by a hot reload or restart:
+    /// cancels every spawned task (dropping in-flight `scion::net` requests with them) and every
+    /// timer and frame loop. Returns how many tasks were cancelled.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn hot_teardown(&mut self) -> usize {
+        let cancelled = self.executor.cancel_all();
+        let timers: Vec<TimerId> = {
+            let hub = self.clock_hub.borrow();
+            hub.callbacks.keys().chain(hub.frame_callbacks.keys()).copied().collect()
+        };
+        for id in timers {
+            self.cancel_timer(id);
+        }
+        FRAME_LOOPS.with(|l| l.borrow_mut().clear());
+        cancelled
     }
 
     /// Disposes a [`Signal<T>`], clearing all subscriptions pointing to it.
@@ -1804,7 +1909,18 @@ impl<'a> UiContext<'a> {
 
     /// Allocates a new `Copy` [`Signal<T>`] within the runtime.
     pub fn create_signal<T: 'static>(&self, initial: T) -> Signal<T> {
-        self.runtime.create_signal(initial)
+        self.runtime.create_keyed_signal(self.current_parent, initial)
+    }
+
+    /// [`Runtime::register_hot_extra`] from inside a build.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub fn register_hot_extra(
+        &self,
+        name: impl Into<String>,
+        encode: impl Fn() -> Option<String> + 'static,
+        restore: impl Fn(&mut Runtime, &str) -> Result<(), String> + 'static,
+    ) {
+        self.runtime.register_hot_extra(name, encode, restore);
     }
 
     /// Creates and registers a new BLoC [`Store<B>`] inside the runtime.
@@ -1851,7 +1967,7 @@ impl<'a> UiContext<'a> {
     /// });
     /// ```
     pub fn use_state<T: 'static>(&self, initial: T) -> Signal<T> {
-        self.runtime.create_signal(initial)
+        self.runtime.create_keyed_signal(self.current_parent, initial)
     }
 
     /// React's `useMemo` / a Flutter computed getter: a signal holding `compute()`, recomputed
@@ -1873,7 +1989,7 @@ impl<'a> UiContext<'a> {
         &mut self,
         compute: impl Fn() -> T + 'static,
     ) -> Signal<T> {
-        let derived = self.runtime.create_signal(compute());
+        let derived = self.runtime.signals.create(compute());
         self.hook_node(move || {
             derived.set_if_changed(compute());
         });

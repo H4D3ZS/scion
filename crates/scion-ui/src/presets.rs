@@ -105,7 +105,7 @@ impl Preset {
             (Self::Midnight, false) => midnight_light(),
             (Self::Midnight, true) => midnight_dark(),
         };
-        Theme { feedback, ..theme }
+        Theme { feedback, ..theme }.with_hot_tokens()
     }
 }
 

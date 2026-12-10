@@ -334,6 +334,27 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
     }
 }
 
+#[cfg(any(debug_assertions, feature = "devtools"))]
+impl SignalStore {
+    /// The type-erased value of `id` (hot-reload snapshots), `None` when disposed or mid-`update`.
+    pub(crate) fn value_any(&self, id: SignalId) -> Option<&dyn Any> {
+        self.slots.get(id)?.value.as_deref()
+    }
+
+    /// Replaces the value of `id` with `value` when both hold the same type, marking its
+    /// subscribers dirty (hot-reload rehydration). Returns whether it was replaced.
+    pub(crate) fn replace_any(&mut self, id: SignalId, value: Box<dyn Any>) -> bool {
+        let Some(slot) = self.slots.get_mut(id) else { return false };
+        let same_type = slot.value.as_deref().is_some_and(|current| current.type_id() == (*value).type_id());
+        if !same_type {
+            return false;
+        }
+        slot.value = Some(value);
+        self.mark_subscribers_dirty(id);
+        true
+    }
+}
+
 impl SignalStore {
     /// Signals the reactive closure of `node` read on its last evaluation.
     pub(crate) fn node_signals(&self, node: NodeId) -> Vec<SignalId> {

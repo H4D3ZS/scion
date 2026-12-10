@@ -307,6 +307,92 @@ const fn relative_luminance_const(rgba: u32) -> f32 {
     (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
 }
 
+/// Every design token [`Theme::set_token`] accepts: colors first, then sizes.
+pub const TOKEN_NAMES: [&str; 39] = ["surface", "surface_elevated", "stage", "ink", "ink_muted", "ink_secondary", "accent", "accent_ink", "accent_soft", "accent_alt", "chip_bg", "chip_ink", "star", "info", "success", "warning", "danger", "hairline", "scrim", "overlay_soft", "overlay_strong", "transparent", "watermark", "popover", "border_muted", "title", "body", "meta", "caption", "xs", "s", "m", "l", "xl", "xxl", "radius_card", "radius_pill", "hairline_width", "min_hit"];
+
+impl Theme {
+    /// Sets design token `name` (a field name: `accent`, `radius_card`, `l`, ...) from text:
+    /// colors as `#RRGGBB`, `#RRGGBBAA` or `0xRRGGBBAA`, sizes as numbers in points.
+    ///
+    /// # Errors
+    /// An unknown token, or a value that does not parse.
+    pub fn set_token(&mut self, name: &str, value: &str) -> Result<(), String> {
+        match name {
+            "surface" => self.surface = parse_color(value)?,
+            "surface_elevated" => self.surface_elevated = parse_color(value)?,
+            "stage" => self.stage = parse_color(value)?,
+            "ink" => self.ink = parse_color(value)?,
+            "ink_muted" => self.ink_muted = parse_color(value)?,
+            "ink_secondary" => self.ink_secondary = parse_color(value)?,
+            "accent" => self.accent = parse_color(value)?,
+            "accent_ink" => self.accent_ink = parse_color(value)?,
+            "accent_soft" => self.accent_soft = parse_color(value)?,
+            "accent_alt" => self.accent_alt = parse_color(value)?,
+            "chip_bg" => self.chip_bg = parse_color(value)?,
+            "chip_ink" => self.chip_ink = parse_color(value)?,
+            "star" => self.star = parse_color(value)?,
+            "info" => self.info = parse_color(value)?,
+            "success" => self.success = parse_color(value)?,
+            "warning" => self.warning = parse_color(value)?,
+            "danger" => self.danger = parse_color(value)?,
+            "hairline" => self.hairline = parse_color(value)?,
+            "scrim" => self.scrim = parse_color(value)?,
+            "overlay_soft" => self.overlay_soft = parse_color(value)?,
+            "overlay_strong" => self.overlay_strong = parse_color(value)?,
+            "transparent" => self.transparent = parse_color(value)?,
+            "watermark" => self.watermark = parse_color(value)?,
+            "popover" => self.popover = parse_color(value)?,
+            "border_muted" => self.border_muted = parse_color(value)?,
+            "title" => self.title = parse_number(value)?,
+            "body" => self.body = parse_number(value)?,
+            "meta" => self.meta = parse_number(value)?,
+            "caption" => self.caption = parse_number(value)?,
+            "xs" => self.xs = parse_number(value)?,
+            "s" => self.s = parse_number(value)?,
+            "m" => self.m = parse_number(value)?,
+            "l" => self.l = parse_number(value)?,
+            "xl" => self.xl = parse_number(value)?,
+            "xxl" => self.xxl = parse_number(value)?,
+            "radius_card" => self.radius_card = parse_number(value)?,
+            "radius_pill" => self.radius_pill = parse_number(value)?,
+            "hairline_width" => self.hairline_width = parse_number(value)?,
+            "min_hit" => self.min_hit = parse_number(value)?,
+            _ => return Err(format!("unknown design token `{name}`")),
+        }
+        Ok(())
+    }
+
+    /// Applies the live `scion dev` design-token overrides (debug builds; returns `self`
+    /// unchanged in release). [`crate::presets::Preset::theme`] applies them already; call this on
+    /// themes built from [`Theme::light`] / [`Theme::dark`] so token edits hot-patch them too.
+    #[must_use]
+    #[cfg_attr(not(any(debug_assertions, feature = "devtools")), allow(unused_mut))]
+    pub fn with_hot_tokens(mut self) -> Self {
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        for (name, value) in scion_core::hot::token_overrides() {
+            // A bad value was already reported when the token file was sent.
+            let _ = self.set_token(&name, &value);
+        }
+        self
+    }
+}
+
+fn parse_color(value: &str) -> Result<u32, String> {
+    let v = value.trim();
+    let hex = v.strip_prefix('#').or_else(|| v.strip_prefix("0x")).ok_or_else(|| format!("`{value}` is not a color (#RRGGBB[AA] or 0xRRGGBBAA)"))?;
+    let n = u32::from_str_radix(hex, 16).map_err(|_| format!("`{value}` is not hexadecimal"))?;
+    match (v.starts_with('#'), hex.len()) {
+        (true, 6) => Ok((n << 8) | 0xFF),
+        (_, 8) => Ok(n),
+        _ => Err(format!("`{value}` needs 6 or 8 hex digits")),
+    }
+}
+
+fn parse_number(value: &str) -> Result<f32, String> {
+    value.trim().parse::<f32>().ok().filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| format!("`{value}` is not a size in points"))
+}
+
+
 /// WCAG 2.x relative luminance of a packed `0xRRGGBBAA` color (alpha ignored), `0.0..=1.0`.
 #[must_use]
 pub fn relative_luminance(rgba: u32) -> f32 {
@@ -330,4 +416,41 @@ pub fn contrast_ratio(a: u32, b: u32) -> f32 {
     let (la, lb) = (relative_luminance(a), relative_luminance(b));
     let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    #[test]
+    fn tokens_parse_colors_and_sizes() {
+        let mut t = Theme::light();
+        t.set_token("accent", "#FF5A5F").unwrap();
+        assert_eq!(t.accent, 0xFF5A_5FFF);
+        t.set_token("scrim", "0x00000080").unwrap();
+        assert_eq!(t.scrim, 0x0000_0080);
+        t.set_token("radius_card", "18").unwrap();
+        assert!((t.radius_card - 18.0).abs() < f32::EPSILON);
+        assert!(t.set_token("accent", "red").is_err());
+        assert!(t.set_token("nope", "1").is_err());
+        assert!(t.set_token("l", "-4").is_err());
+    }
+
+    #[test]
+    fn every_listed_token_is_settable() {
+        let mut t = Theme::light();
+        for name in TOKEN_NAMES {
+            let value = if t.set_token(name, "#112233").is_ok() { continue } else { "12" };
+            t.set_token(name, value).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn hot_overrides_apply_to_presets() {
+        scion_core::hot::set_token_overrides([("accent".to_string(), "#00FF00".to_string())]);
+        let theme = crate::presets::Preset::Editorial.theme(false);
+        scion_core::hot::set_token_overrides([]);
+        assert_eq!(theme.accent, 0x00FF_00FF);
+    }
 }

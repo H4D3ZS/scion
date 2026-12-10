@@ -34,6 +34,13 @@ pub trait Route: Clone + PartialEq + Eq + 'static {
         let _ = url;
         None
     }
+
+    /// Rebuilds a route from its [`Self::route_id`], so `scion dev` hot reloads keep the
+    /// navigation stack. Defaults to [`Self::parse_deep_link`]; routes that are not deep-linkable
+    /// override it (or reload back to their root).
+    fn from_route_id(route_id: &str) -> Option<Self> {
+        Self::parse_deep_link(route_id)
+    }
 }
 
 /// Active native bottom sheet presentation state.
@@ -444,29 +451,117 @@ impl<R: Route> PartialEq for Router<R> {
 
 impl<R: Route> Eq for Router<R> {}
 
+/// Hot-reload snapshot of a router: tab stacks of route ids and the active tab.
+#[cfg(debug_assertions)]
+mod hot {
+    use super::{Route, Router, RouterEvent};
+
+    const TAB: char = '\u{1e}';
+    const ROUTE: char = '\u{1f}';
+
+    type Parts = (
+        String,
+        Box<dyn Fn() -> Option<String>>,
+        Box<dyn Fn(&mut scion_core::Runtime, &str) -> Result<(), String>>,
+    );
+
+    /// The extra's name, encoder and restorer.
+    pub(super) fn parts<R: Route>(router: Router<R>) -> Parts {
+        (
+            format!("router:{}", std::any::type_name::<R>()),
+            Box::new(move || Some(encode(router))),
+            Box::new(move |rt, raw| restore(rt, router, raw)),
+        )
+    }
+
+    fn encode<R: Route>(router: Router<R>) -> String {
+        router.store.with_state(|s| {
+            let tabs: Vec<String> = s.tabs.iter().map(|stack| {
+                stack.iter().map(Route::route_id).collect::<Vec<_>>().join(&ROUTE.to_string())
+            }).collect();
+            format!("{}{TAB}{}", s.active_tab, tabs.join(&TAB.to_string()))
+        })
+    }
+
+    fn restore<R: Route>(rt: &mut scion_core::Runtime, router: Router<R>, raw: &str) -> Result<(), String> {
+        let mut parts = raw.split(TAB);
+        let active: usize = parts.next().and_then(|a| a.parse().ok()).ok_or("unreadable router snapshot")?;
+        let mut missing = Vec::new();
+        for (index, stack) in parts.enumerate() {
+            if index >= router.store.with_state(|s| s.tabs.len()) {
+                break;
+            }
+            router.store.dispatch(RouterEvent::SwitchTab { index });
+            router.store.dispatch(RouterEvent::PopToRoot { animated: false });
+            for (depth, id) in stack.split(ROUTE).filter(|id| !id.is_empty()).enumerate() {
+                let Some(route) = R::from_route_id(id) else {
+                    missing.push(id.to_string());
+                    break;
+                };
+                if depth == 0 {
+                    if router.store.with_state(|s| s.current() != &route) {
+                        router.store.dispatch(RouterEvent::Replace { route });
+                    }
+                } else {
+                    router.store.dispatch(RouterEvent::Push { route, animated: false });
+                }
+            }
+        }
+        router.store.dispatch(RouterEvent::SwitchTab { index: active });
+        router.flush_to_runtime(rt);
+        match missing.as_slice() {
+            [] => Ok(()),
+            ids => Err(format!("route(s) {ids:?} cannot be rebuilt from their id; implement Route::from_route_id")),
+        }
+    }
+}
+
 impl<R: Route> Router<R> {
+    fn hot(self, rt: &Runtime) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            let (name, encode, restore) = hot::parts(self);
+            rt.register_hot_extra(name, encode, restore);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = rt;
+        self
+    }
+
     /// Registers a single-tab [`Router<R>`] inside `rt` rooted at `initial_route`.
     pub fn new(rt: &Runtime, initial_route: R) -> Self {
         let store = rt.create_store::<RouterBloc<R>>(RouterState::single(initial_route));
-        Self { store }
+        Self { store }.hot(rt)
     }
 
     /// Registers a multi-tab [`Router<R>`] inside `rt` with one root route per tab.
     pub fn with_tabs(rt: &Runtime, tab_roots: Vec<R>) -> Self {
         let store = rt.create_store::<RouterBloc<R>>(RouterState::with_tabs(tab_roots));
-        Self { store }
+        Self { store }.hot(rt)
     }
 
     /// Registers a single-tab [`Router<R>`] inside a [`UiContext`].
     pub fn create(cx: &UiContext<'_>, initial_route: R) -> Self {
         let store = cx.create_store::<RouterBloc<R>>(RouterState::single(initial_route));
-        Self { store }
+        let router = Self { store };
+        #[cfg(debug_assertions)]
+        {
+            let (name, encode, restore) = hot::parts(router);
+            cx.register_hot_extra(name, encode, restore);
+        }
+        router
     }
 
     /// Registers a multi-tab [`Router<R>`] inside a [`UiContext`].
     pub fn create_with_tabs(cx: &UiContext<'_>, tab_roots: Vec<R>) -> Self {
         let store = cx.create_store::<RouterBloc<R>>(RouterState::with_tabs(tab_roots));
-        Self { store }
+        let router = Self { store };
+        #[cfg(debug_assertions)]
+        {
+            let (name, encode, restore) = hot::parts(router);
+            cx.register_hot_extra(name, encode, restore);
+        }
+        router
     }
 
     /// Retrieves the singleton [`Router<R>`] registered in the active [`Runtime`].
@@ -798,5 +893,59 @@ impl<R: 'static> DeepLinkTable<R> {
     /// and any query/fragment first.
     pub fn resolve_url(&self, url: &str) -> Option<R> {
         self.resolve(url_path(url))
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod hot_tests {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Page {
+        Home,
+        Cart,
+        Item(u32),
+        Settings,
+    }
+
+    impl Route for Page {
+        fn route_id(&self) -> String {
+            match self {
+                Self::Home => "home".into(),
+                Self::Cart => "cart".into(),
+                Self::Item(n) => format!("item/{n}"),
+                Self::Settings => "settings".into(),
+            }
+        }
+        fn from_route_id(id: &str) -> Option<Self> {
+            match id {
+                "home" => Some(Self::Home),
+                "cart" => Some(Self::Cart),
+                "settings" => Some(Self::Settings),
+                _ => id.strip_prefix("item/")?.parse().ok().map(Self::Item),
+            }
+        }
+    }
+
+    #[test]
+    fn tab_stacks_and_the_active_tab_survive_a_hot_reload() {
+        let old = Runtime::new();
+        let router = Router::with_tabs(&old, vec![Page::Home, Page::Settings]);
+        router.push(Page::Cart);
+        router.push(Page::Item(7));
+        router.switch_tab(1);
+        let snapshot = old.hot_snapshot();
+        drop(old);
+
+        let mut fresh = Runtime::new();
+        let router = Router::with_tabs(&fresh, vec![Page::Home, Page::Settings]);
+        let report = fresh.hot_restore(&snapshot);
+        assert_eq!(report.extras, 1, "{report:?}");
+        assert_eq!(fresh.enter(|| router.active_tab()), 1);
+        fresh.enter(|| router.switch_tab(0));
+        let stack = fresh.enter(|| router.store().with_state(|s| s.stack().to_vec()));
+        assert_eq!(stack, vec![Page::Home, Page::Cart, Page::Item(7)]);
+        let pushes = fresh.flush_mutations().into_iter().filter(|op| matches!(op, MutationOp::PushRoute { animated: false, .. })).count();
+        assert_eq!(pushes, 2, "restored routes reach the mounter without animation");
     }
 }

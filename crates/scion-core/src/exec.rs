@@ -72,6 +72,15 @@ impl Executor {
         self.tasks.retain(|_, t| t.owner != Some(node));
     }
 
+    /// Cancels (drops) every task; returns how many were live.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    pub(crate) fn cancel_all(&mut self) -> usize {
+        let n = self.tasks.len();
+        self.tasks.clear();
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        n
+    }
+
     pub(crate) fn live(&self) -> usize {
         self.tasks.len()
     }

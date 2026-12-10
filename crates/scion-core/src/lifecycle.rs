@@ -98,6 +98,11 @@ impl StateSnapshot {
         self.entries.get(key).map(String::as_str)
     }
 
+    /// Every `(key, encoded state)` pair, in key order.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
     /// Number of stored states.
     pub fn len(&self) -> usize {
         self.entries.len()
