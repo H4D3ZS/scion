@@ -456,6 +456,12 @@ pub struct IosMounter {
     applied_corners: RefCell<HashMap<NodeId, (f32, f32, f32)>>,
     /// `SetBackground` already applied per node (color, radius, border width, border color, card).
     applied_backgrounds: HashMap<NodeId, (u32, u32, u32, u32, bool)>,
+    /// Parent-relative frame last set on each view, so a node that moved with its parent (same
+    /// local frame) is not re-framed.
+    applied_frames: RefCell<HashMap<NodeId, Frame>>,
+    /// Nodes whose own `SetFrame` is still ahead in the pass being applied: a parent's move does
+    /// not re-frame them first with a stale rect.
+    frames_ahead: HashSet<NodeId>,
     /// Nodes rendered as soft-shadow cards (rounded + bordered containers); value = radius.
     cards: HashMap<NodeId, f32>,
     root_container: Retained<UIView>,
@@ -643,6 +649,8 @@ impl IosMounter {
             corner_radii: HashMap::new(),
             applied_corners: RefCell::new(HashMap::new()),
             applied_backgrounds: HashMap::new(),
+            applied_frames: RefCell::new(HashMap::new()),
+            frames_ahead: HashSet::new(),
             cards: HashMap::new(),
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
@@ -794,6 +802,11 @@ impl IosMounter {
         animated_visibility: &mut Vec<(NodeId, bool, f32, TransitionSpec)>,
     ) {
         crate::images::set_screen_scale(runtime.viewport().scale_factor);
+        self.frames_ahead.clear();
+        self.frames_ahead.extend(ops.iter().filter_map(|op| match op {
+            MutationOp::SetFrame { id, .. } => Some(*id),
+            _ => None,
+        }));
         for op in ops {
             match op {
                 MutationOp::CreateView { id, kind } => {
@@ -1173,6 +1186,7 @@ impl IosMounter {
             runtime.invoke_native_view_hooks(id, &mut handle);
         }
 
+        self.applied_frames.borrow_mut().remove(&id);
         self.views.insert(id, view);
         self.kinds.insert(id, kind);
     }
@@ -1246,6 +1260,7 @@ impl IosMounter {
         self.texts.remove(id);
         self.applied_corners.borrow_mut().remove(&id);
         self.applied_backgrounds.remove(&id);
+        self.applied_frames.borrow_mut().remove(&id);
         if let Some(view) = self.views.remove(&id) {
             view.removeFromSuperview();
         }
@@ -1308,6 +1323,7 @@ impl IosMounter {
         transition: Option<TransitionSpec>,
         animated_frames: &mut Vec<(NodeId, Frame, TransitionSpec)>,
     ) {
+        self.frames_ahead.remove(&id);
         self.texts.frame_changed(id, abs_frame.width, abs_frame.height);
         let (local, child_updates) = self.frames.set_abs_frame(id, abs_frame);
         if let Some(spec) = transition {
@@ -1316,7 +1332,9 @@ impl IosMounter {
             self.apply_cg_frame(id, local);
         }
         for (child_id, child_local) in child_updates {
-            self.apply_cg_frame(child_id, child_local);
+            if !self.frames_ahead.contains(&child_id) {
+                self.apply_cg_frame(child_id, child_local);
+            }
         }
     }
 
@@ -1327,25 +1345,28 @@ impl IosMounter {
             return;
         }
         if let Some(view) = self.views.get(&id) {
-            let rect = CGRect::new(
-                CGPoint::new(frame.x as CGFloat, frame.y as CGFloat),
-                CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
-            );
-            view.setFrame(rect);
-            if let Some(image_view) = view.downcast_ref::<UIImageView>() {
-                crate::images::frame_changed(
-                    image_view,
-                    scion_core::node_id_to_u64(id),
-                    frame.width as CGFloat,
-                    frame.height as CGFloat,
+            // A node that moved with its parent keeps its local frame: nothing to set.
+            if self.applied_frames.borrow_mut().insert(id, frame) != Some(frame) {
+                let rect = CGRect::new(
+                    CGPoint::new(frame.x as CGFloat, frame.y as CGFloat),
+                    CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
                 );
-            }
-            // Keep a frosted dock's 0.5pt top hairline spanning the live width.
-            if let Some(hairline) = self.glass_hairlines.get(&id) {
-                hairline.setFrame(CGRect::new(
-                    CGPoint::new(0.0, 0.0),
-                    CGSize::new(frame.width as CGFloat, 0.5),
-                ));
+                view.setFrame(rect);
+                if let Some(image_view) = view.downcast_ref::<UIImageView>() {
+                    crate::images::frame_changed(
+                        image_view,
+                        scion_core::node_id_to_u64(id),
+                        frame.width as CGFloat,
+                        frame.height as CGFloat,
+                    );
+                }
+                // Keep a frosted dock's 0.5pt top hairline spanning the live width.
+                if let Some(hairline) = self.glass_hairlines.get(&id) {
+                    hairline.setFrame(CGRect::new(
+                        CGPoint::new(0.0, 0.0),
+                        CGSize::new(frame.width as CGFloat, 0.5),
+                    ));
+                }
             }
             // True capsule: never let the radius exceed half the shorter side.
             if let Some(&wanted) = self.corner_radii.get(&id) {
@@ -1383,6 +1404,7 @@ impl IosMounter {
             CGPoint::new(frame.x as CGFloat, frame.y as CGFloat),
             CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
         );
+        self.applied_frames.borrow_mut().insert(id, frame);
         let duration = (spec.duration_ms as f64 / 1000.0).max(0.01);
         let anim_block = StackBlock::new(move || {
             view.setFrame(rect);
@@ -1721,6 +1743,7 @@ impl IosMounter {
             {
                 content.setHidden(false);
                 content.setFrame(sheet_view.bounds());
+                self.applied_frames.borrow_mut().remove(&node);
                 content.setAutoresizingMask(
                     UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
                 );
@@ -1741,6 +1764,7 @@ impl IosMounter {
         // Restore hosted content back into the base view tree and re-hide it; the next reactive
         // flush re-parents/re-frames it under its real container.
         if let Some(host) = self.sheet_host.take() {
+            self.applied_frames.borrow_mut().remove(&host.node);
             if let Some(content) = self.views.get(&host.node).cloned() {
                 content.removeFromSuperview();
                 content.setAutoresizingMask(UIViewAutoresizing(0));
