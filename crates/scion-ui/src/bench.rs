@@ -179,7 +179,8 @@ fn mount_scroll(rt: &mut Runtime, rows: usize, glass: bool) -> Option<NodeId> {
 fn mount_theme_rebuild(rt: &mut Runtime) {
     let step = THEME_STEP.with(Cell::get);
     let preset = Preset::ALL[step % Preset::ALL.len()];
-    let theme = Theme::preset(preset, rt.viewport().dark_mode);
+    // Light, like the Flutter and React Native twins.
+    let theme = Theme::preset(preset, false);
     rt.build(|cx| {
         PageScaffold::new(theme).mount(cx, move |cx| {
             cx.text(preset.name()).text_style(TextStyle::display(theme));

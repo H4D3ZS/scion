@@ -112,14 +112,23 @@ function ScrollScenario({ rows }: { rows: number }) {
   );
 }
 
-const PRESETS: [string, string, string][] = [
-  ['#FFFFFF', '#0F172A', '#0F172A'],
-  ['#F0F2F5', '#1877F2', '#050505'],
-  ['#F8FAFC', '#0F766E', '#0F172A'],
-  ['#FAF8F5', '#B45309', '#292524'],
-  ['#000000', '#8B5CF6', '#F5F5F7'],
-  ['#FFFFFF', '#18181B', '#09090B'],
-  ['#FEF7FF', '#6750A4', '#1D1B20'],
+/**
+ * Scion's seven design-system presets exactly as its `theme_rebuild` uses them (light mode),
+ * exported from `Preset::light()`: colors, display / title / body sizes, card and button radii,
+ * hairline width. A switch changes fonts on 5 of 7 steps and radii on every one, as in Scion.
+ */
+type BenchPreset = {
+  name: string; surface: string; elevated: string; ink: string; accent: string; accentInk: string; hairline: string;
+  display: number; title: number; body: number; radiusCard: number; radiusPill: number; hairlineWidth: number;
+};
+const PRESETS: BenchPreset[] = [
+  { name: 'Editorial', surface: '#FFFFFF', elevated: '#FFFFFF', ink: '#0F172A', accent: '#0F172A', accentInk: '#FFFFFF', hairline: '#D5DBE3', display: 36, title: 22, body: 16, radiusCard: 6, radiusPill: 4, hairlineWidth: 0.5 },
+  { name: 'Social', surface: '#F0F2F5', elevated: '#FFFFFF', ink: '#050505', accent: '#0064E0', accentInk: '#FFFFFF', hairline: '#D9DBDF', display: 34, title: 21, body: 16, radiusCard: 12, radiusPill: 22, hairlineWidth: 0.5 },
+  { name: 'Fintech', surface: '#F8FAFC', elevated: '#FFFFFF', ink: '#0F172A', accent: '#0F766E', accentInk: '#FFFFFF', hairline: '#E2E8F0', display: 31, title: 20, body: 15, radiusCard: 14, radiusPill: 12, hairlineWidth: 0.5 },
+  { name: 'Warm', surface: '#FAF8F5', elevated: '#FFFFFF', ink: '#292524', accent: '#C2410C', accentInk: '#FFFFFF', hairline: '#E7E0D6', display: 34, title: 21, body: 16, radiusCard: 20, radiusPill: 22, hairlineWidth: 0.5 },
+  { name: 'Midnight', surface: '#F5F5F7', elevated: '#FFFFFF', ink: '#000000', accent: '#0066CC', accentInk: '#FFFFFF', hairline: '#D2D2D7', display: 34, title: 21, body: 16, radiusCard: 18, radiusPill: 22, hairlineWidth: 0.5 },
+  { name: 'Shadcn', surface: '#FFFFFF', elevated: '#FFFFFF', ink: '#09090B', accent: '#18181B', accentInk: '#FAFAFA', hairline: '#E4E4E7', display: 36, title: 22, body: 15, radiusCard: 8, radiusPill: 6, hairlineWidth: 1 },
+  { name: 'Material 3', surface: '#FBF8FF', elevated: '#F5F2FA', ink: '#1D1B20', accent: '#6750A4', accentInk: '#FFFFFF', hairline: '#C9C4D3', display: 36, title: 22, body: 16, radiusCard: 16, radiusPill: 999, hairlineWidth: 1 },
 ];
 
 function ThemeRebuild() {
@@ -129,20 +138,21 @@ function ThemeRebuild() {
     const id = setInterval(() => setStep((s) => s + 1), 400);
     return () => clearInterval(id);
   }, []);
-  const [surface, accent, ink] = PRESETS[step % PRESETS.length];
-  const columns = Math.max(1, Math.floor((width - 32) / 150));
-  const card = (width - 32 - 12 * (columns - 1)) / columns;
+  const p = PRESETS[step % PRESETS.length];
+  // Scion's ResponsiveGrid: auto-fit columns of at least 150pt, 12pt gaps, at most 6.
+  const inner = width - 32;
+  const columns = Math.min(6, Math.max(1, Math.floor((inner + 12) / (150 + 12))));
+  const card = (inner - 12 * (columns - 1)) / columns;
   return (
-    <ScrollView style={{ backgroundColor: surface }} contentContainerStyle={{ padding: 16, paddingTop: 60 }}>
-      <Text style={{ color: ink, fontSize: 34, fontWeight: '700' }}>Preset {step % PRESETS.length}</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 16 }}>
+    <ScrollView style={{ backgroundColor: p.surface }} contentContainerStyle={{ padding: 16, paddingTop: 60 }}>
+      <Text style={{ color: p.ink, fontSize: p.display, fontWeight: '800' }}>{p.name}</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12 }}>
         {Array.from({ length: 24 }, (_, i) => (
-          <View key={i} style={{ width: card, height: card / 0.9, borderRadius: 16, borderWidth: 1, borderColor: ink + '1F', padding: 12, backgroundColor: surface }}>
-            <Text style={{ color: ink, fontSize: 20, fontWeight: '600' }}>Product {i}</Text>
-            <Text style={{ color: ink, fontSize: 17, fontVariant: ['tabular-nums'] }}>${20 + i * 7}.00</Text>
-            <View style={{ flex: 1 }} />
-            <Pressable style={{ backgroundColor: accent, borderRadius: 20, paddingVertical: 10, alignItems: 'center' }}>
-              <Text style={{ color: '#fff', fontWeight: '600' }}>Add</Text>
+          <View key={i} style={{ width: card, borderRadius: p.radiusCard, borderWidth: p.hairlineWidth, borderColor: p.hairline, padding: 16, gap: 12, backgroundColor: p.elevated }}>
+            <Text style={{ color: p.ink, fontSize: p.title, fontWeight: '700' }}>Product {i}</Text>
+            <Text style={{ color: p.ink, fontSize: p.body, fontVariant: ['tabular-nums'] }}>${20 + i * 7}.00</Text>
+            <Pressable style={{ backgroundColor: p.accent, borderRadius: p.radiusPill, minHeight: 44, paddingVertical: 8, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: p.accentInk, fontSize: p.body, fontWeight: '700' }}>Add</Text>
             </Pressable>
           </View>
         ))}

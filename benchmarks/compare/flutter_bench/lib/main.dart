@@ -91,15 +91,26 @@ Map<String, double> percentiles(List<double> values) {
   return <String, double>{'p50': at(0.50), 'p95': at(0.95), 'p99': at(0.99), 'p999': at(0.999)};
 }
 
-/// The seven theme presets cycled by `theme_rebuild` (surface, accent, ink), as in Scion.
-const List<(Color, Color, Color)> presets = <(Color, Color, Color)>[
-  (Color(0xFFFFFFFF), Color(0xFF0F172A), Color(0xFF0F172A)),
-  (Color(0xFFF0F2F5), Color(0xFF1877F2), Color(0xFF050505)),
-  (Color(0xFFF8FAFC), Color(0xFF0F766E), Color(0xFF0F172A)),
-  (Color(0xFFFAF8F5), Color(0xFFB45309), Color(0xFF292524)),
-  (Color(0xFF000000), Color(0xFF8B5CF6), Color(0xFFF5F5F7)),
-  (Color(0xFFFFFFFF), Color(0xFF18181B), Color(0xFF09090B)),
-  (Color(0xFFFEF7FF), Color(0xFF6750A4), Color(0xFF1D1B20)),
+/// Scion's seven design-system presets exactly as its `theme_rebuild` uses them (light mode),
+/// exported from `Preset::light()`: colors, display / title / body sizes, button label size, card
+/// and button radii, hairline width. A switch changes fonts on 5 of 7 steps and radii on every one,
+/// as in Scion.
+class BenchPreset {
+  const BenchPreset(this.name, this.surface, this.elevated, this.ink, this.accent, this.accentInk, this.hairline,
+      this.display, this.title, this.body, this.radiusCard, this.radiusPill, this.hairlineWidth);
+  final String name;
+  final Color surface, elevated, ink, accent, accentInk, hairline;
+  final double display, title, body, radiusCard, radiusPill, hairlineWidth;
+}
+
+const List<BenchPreset> presets = <BenchPreset>[
+  BenchPreset('Editorial', Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFF0F172A), Color(0xFF0F172A), Color(0xFFFFFFFF), Color(0xFFD5DBE3), 36, 22, 16, 6, 4, 0.5),
+  BenchPreset('Social', Color(0xFFF0F2F5), Color(0xFFFFFFFF), Color(0xFF050505), Color(0xFF0064E0), Color(0xFFFFFFFF), Color(0xFFD9DBDF), 34, 21, 16, 12, 22, 0.5),
+  BenchPreset('Fintech', Color(0xFFF8FAFC), Color(0xFFFFFFFF), Color(0xFF0F172A), Color(0xFF0F766E), Color(0xFFFFFFFF), Color(0xFFE2E8F0), 31, 20, 15, 14, 12, 0.5),
+  BenchPreset('Warm', Color(0xFFFAF8F5), Color(0xFFFFFFFF), Color(0xFF292524), Color(0xFFC2410C), Color(0xFFFFFFFF), Color(0xFFE7E0D6), 34, 21, 16, 20, 22, 0.5),
+  BenchPreset('Midnight', Color(0xFFF5F5F7), Color(0xFFFFFFFF), Color(0xFF000000), Color(0xFF0066CC), Color(0xFFFFFFFF), Color(0xFFD2D2D7), 34, 21, 16, 18, 22, 0.5),
+  BenchPreset('Shadcn', Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFF09090B), Color(0xFF18181B), Color(0xFFFAFAFA), Color(0xFFE4E4E7), 36, 22, 15, 8, 6, 1),
+  BenchPreset('Material 3', Color(0xFFFBF8FF), Color(0xFFF5F2FA), Color(0xFF1D1B20), Color(0xFF6750A4), Color(0xFFFFFFFF), Color(0xFFC9C4D3), 36, 22, 16, 16, 999, 1),
 ];
 
 class BenchApp extends StatelessWidget {
@@ -303,39 +314,58 @@ class _ThemeRebuildState extends State<ThemeRebuild> {
 
   @override
   Widget build(BuildContext context) {
-    final (Color surface, Color accent, Color ink) = presets[_step % presets.length];
+    final BenchPreset p = presets[_step % presets.length];
+    const List<ui.FontFeature> tabular = <ui.FontFeature>[ui.FontFeature.tabularFigures()];
     return ColoredBox(
-      color: surface,
+      color: p.surface,
       child: SafeArea(
         child: LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
-            final int columns = (constraints.maxWidth / 150).floor().clamp(1, 8);
+            // Scion's ResponsiveGrid: auto-fit columns of at least 150pt, 12pt gaps, at most 6.
+            final double inner = constraints.maxWidth - 32;
+            final int columns = ((inner + 12) / (150 + 12)).floor().clamp(1, 6);
+            final double cardWidth = (inner - 12 * (columns - 1)) / columns;
             return ListView(
               padding: const EdgeInsets.all(16),
               children: <Widget>[
-                Text('Preset ${_step % presets.length}', style: TextStyle(color: ink, fontSize: 34, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 16),
-                GridView.count(
-                  crossAxisCount: columns,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 0.9,
+                Text(p.name, style: TextStyle(color: p.ink, fontSize: p.display, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
                   children: <Widget>[
                     for (int i = 0; i < 24; i++)
-                      DecoratedBox(
-                        decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: ink.withValues(alpha: 0.12))),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text('Product $i', style: TextStyle(color: ink, fontSize: 20, fontWeight: FontWeight.w600)),
-                              Text('\$${20 + i * 7}.00', style: TextStyle(color: ink, fontSize: 17, fontFeatures: const <ui.FontFeature>[ui.FontFeature.tabularFigures()])),
-                              const Spacer(),
-                              FilledButton(style: FilledButton.styleFrom(backgroundColor: accent), onPressed: () {}, child: const Text('Add')),
-                            ],
+                      SizedBox(
+                        width: cardWidth,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: p.elevated,
+                            borderRadius: BorderRadius.circular(p.radiusCard),
+                            border: Border.all(color: p.hairline, width: p.hairlineWidth),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                Text('Product $i', style: TextStyle(color: p.ink, fontSize: p.title, fontWeight: FontWeight.w700)),
+                                const SizedBox(height: 12),
+                                Text('\$${20 + i * 7}.00', style: TextStyle(color: p.ink, fontSize: p.body, fontFeatures: tabular)),
+                                const SizedBox(height: 12),
+                                FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: p.accent,
+                                    foregroundColor: p.accentInk,
+                                    minimumSize: const Size(0, 44),
+                                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(p.radiusPill)),
+                                    textStyle: TextStyle(fontSize: p.body, fontWeight: FontWeight.w700),
+                                  ),
+                                  onPressed: () {},
+                                  child: const Text('Add'),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
