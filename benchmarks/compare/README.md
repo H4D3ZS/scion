@@ -90,6 +90,25 @@ build (its `FrameTiming` callbacks). "Work" is Scion's Rust state + layout + nat
 and Flutter's build + raster time per frame. Memory is Scion's `phys_footprint` and Flutter's
 RSS; they are not the same measure.
 
-## React Native
+## React Native (measured 2026-12-10, RN 0.89 / React 19.3 / Hermes)
 
-Not included yet: the React Native twin needs its npm and CocoaPods dependencies downloaded.
+`rn_bench/` (template app + `App.tsx`), release build on the iPhone 16 Pro Simulator
+(`tools/rn_simulator.sh`). React Native measures `requestAnimationFrame` on the JS thread, so it
+cannot see frames the UI thread drops; Scion measures the display link. Core React Native has no
+blur or custom shaders, so `glass_shader_scroll` needs third-party native modules.
+
+| Scenario | Scion p99 / dropped | React Native p99 / dropped |
+|---|---|---|
+| `virtual_list_1000` | 16.67 ms / 1 | 35.79 ms / 20 |
+| `theme_rebuild` | 33.33 ms / 5 | 17.64 ms / 2 |
+| `hero_morph` | 16.67 ms / 0 | 18.22 ms / 2 |
+| `glass_shader_scroll` | 16.67 ms / 0 | not possible in core RN |
+
+| | Scion | React Native |
+|---|---|---|
+| Release app size (arm64, installed / zipped) | 1.8 / 0.8 MB | 17.8 / 5.1 MB |
+| Cart logic, 1M events through the store | 84.6 ns/event | 178 ns/event (Node JIT; Hermes is slower) |
+| Edit + rerun logic tests | 0.26-0.31 s (`cargo test`) | 0.85-0.88 s (`jest`); 0.10-0.13 s (`node --test`) |
+
+Scion loses `theme_rebuild` (a full rebuild costs up to 15.9 ms of Scion work, at the edge of the
+frame budget) and to plain `node --test` on the test loop.
