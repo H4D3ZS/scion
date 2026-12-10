@@ -554,7 +554,8 @@ public final class ScionViewMounter {
                     int roleCode = opcodes[oi++];
                     String hint = optString(strings, opcodes[oi++]);
                     boolean disabled = opcodes[oi++] != 0;
-                    setAccessibility(id, label, roleCode, hint, disabled);
+                    String testId = optString(strings, opcodes[oi++]);
+                    setAccessibility(id, label, roleCode, hint, disabled, testId);
                     break;
                 }
                 case OP_BIND_LIST_TEMPLATE: {
@@ -3038,7 +3039,7 @@ public final class ScionViewMounter {
     }
 
     private void setAccessibility(
-            long id, String label, int roleCode, String hint, boolean disabled) {
+            long id, String label, int roleCode, String hint, boolean disabled, String testId) {
         View view = views.get(id);
         if (view == null) {
             return;
@@ -3046,6 +3047,13 @@ public final class ScionViewMounter {
         if (label != null) {
             view.setContentDescription(label);
             view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        }
+        // UI tests find the view by its test id: Espresso `withTagValue`, and
+        // `resource-id` for UiAutomator / Maestro (`<package>:id/<testId>`) through the node
+        // info below. The spoken label stays what `contentDescription` says.
+        final String resourceName = testId == null ? null : activity.getPackageName() + ":id/" + testId;
+        if (testId != null) {
+            view.setTag(testId);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             view.setAccessibilityHeading(roleCode == ROLE_HEADER);
@@ -3060,6 +3068,9 @@ public final class ScionViewMounter {
                     public void onInitializeAccessibilityNodeInfo(
                             View host, AccessibilityNodeInfo info) {
                         super.onInitializeAccessibilityNodeInfo(host, info);
+                        if (resourceName != null) {
+                            info.setViewIdResourceName(resourceName);
+                        }
                         String className = accessibilityClass(roleCode);
                         if (className != null) {
                             info.setClassName(className);

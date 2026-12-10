@@ -724,10 +724,12 @@ fn encode_op(
             role,
             hint,
             disabled,
+            test_id,
         } => {
             let (hi, lo) = node_id_to_i32_pair(*id);
             let label_idx = intern_opt_string(label.as_deref(), batch, string_table);
             let hint_idx = intern_opt_string(hint.as_deref(), batch, string_table);
+            let test_idx = intern_opt_string(test_id.as_deref(), batch, string_table);
             batch.opcodes.extend_from_slice(&[
                 OP_SET_ACCESSIBILITY,
                 hi,
@@ -736,6 +738,7 @@ fn encode_op(
                 a11y_role_to_code(*role),
                 hint_idx,
                 i32::from(*disabled),
+                test_idx,
             ]);
         }
         MutationOp::BindListTemplate {
@@ -1136,12 +1139,14 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                 let role = code_to_a11y_role(next_i32(&mut oi)?)?;
                 let hint = read_opt_string(next_i32(&mut oi)?)?;
                 let disabled = next_i32(&mut oi)? != 0;
+                let test_id = read_opt_string(next_i32(&mut oi)?)?;
                 ops.push(MutationOp::SetAccessibility {
                     id,
                     label,
                     role,
                     hint,
                     disabled,
+                    test_id,
                 });
             }
             OP_BIND_LIST_TEMPLATE => {

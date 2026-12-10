@@ -15,9 +15,9 @@ devtools = ["scion-core/devtools", "scion-ota?/devtools"]
 [dependencies]
 scion-core.workspace = true
 scion-layout.workspace = true
-scion-platform.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 scion-net.workspace = true
+scion-platform.workspace = true
 scion-ota = { workspace = true, optional = true }
 jni.workspace = true

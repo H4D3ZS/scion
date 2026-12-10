@@ -34,7 +34,7 @@ use objc2_ui_kit::{
     NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
     UIAccessibilityPostNotification, UIAccessibilityTraitButton, UIAccessibilityTraitHeader,
     UIAccessibilityTraitImage, UIAccessibilityTraitLink, UIAccessibilityTraitNotEnabled,
-    UIAccessibilityTraitStaticText, UIBlurEffect, UIBlurEffectStyle,
+    UIAccessibilityIdentification, UIAccessibilityTraitStaticText, UIBlurEffect, UIBlurEffectStyle,
     UIColor, UIControl, UIControlEvents, UICornerConfiguration, UICornerRadius,
     UIEdgeInsets, UIFont, UIGlassEffect, UIGlassEffectStyle, UIImage, UIImageView,
     UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel, UIModalPresentationStyle,
@@ -941,6 +941,7 @@ impl IosMounter {
                     role,
                     hint,
                     disabled,
+                    test_id,
                 } => {
                     self.set_accessibility(
                         *id,
@@ -949,6 +950,10 @@ impl IosMounter {
                         hint.as_deref(),
                         *disabled,
                     );
+                    // XCUITest / Maestro find the view by this; VoiceOver never reads it.
+                    if let Some(view) = self.views.get(id) {
+                        view.setAccessibilityIdentifier(test_id.as_deref().map(NSString::from_str).as_deref());
+                    }
                 }
                 MutationOp::SetScrollAxis { id, axis } => {
                     self.set_scroll_axis(*id, *axis);

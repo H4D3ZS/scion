@@ -202,6 +202,7 @@ fn roundtrip_every_mutation_op_variant_losslessly() {
             role: A11yRole::Button,
             hint: Some("Adds one".to_string()),
             disabled: true,
+            test_id: Some("checkout.pay".to_string()),
         },
         MutationOp::BindListTemplate {
             id: screen_id,

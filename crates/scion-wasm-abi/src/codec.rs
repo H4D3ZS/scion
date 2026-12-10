@@ -1008,6 +1008,7 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                 role,
                 hint,
                 disabled,
+                test_id,
             } => {
                 w.u8(13);
                 w.node_id(*id);
@@ -1015,6 +1016,7 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                 w.opt_str(label.as_deref());
                 w.opt_str(hint.as_deref());
                 w.bool(*disabled);
+                w.opt_str(test_id.as_deref());
             }
             MutationOp::BindListTemplate {
                 id,
@@ -1277,12 +1279,14 @@ pub fn decode_mutation_ops_capped(bytes: &[u8], max: usize) -> Result<Vec<Mutati
                 let label = r.opt_str()?;
                 let hint = r.opt_str()?;
                 let disabled = r.bool()?;
+                let test_id = r.opt_str()?;
                 MutationOp::SetAccessibility {
                     id,
                     label,
                     role,
                     hint,
                     disabled,
+                    test_id,
                 }
             }
             14 => MutationOp::BindListTemplate {

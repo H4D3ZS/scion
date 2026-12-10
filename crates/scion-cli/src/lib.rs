@@ -40,6 +40,7 @@ pub mod skills;
 pub mod ship;
 pub mod store_audit;
 pub mod supply_chain;
+pub mod symbols;
 pub mod verify;
 pub mod web;
 pub mod xcode;

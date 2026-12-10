@@ -452,27 +452,33 @@ thread_local! {
 /// Queues a native UIKit control event and triggers an immediate synchronous 0-tick
 /// reactive + layout + UIKit flush on the main thread.
 pub(crate) fn enqueue_event_and_flush(handler_id: HandlerId, payload: EventPayload) {
-    APP_STATE.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut guard) => {
-            if let Some(state) = guard.as_mut() {
-                state.last_input_s = objc2_quartz_core::CACurrentMediaTime();
-                state.events.push(handler_id, payload);
-                state.flush_all(true);
+    scion_core::crash::guard_mut("enqueue_event_and_flush", || (), || {
+
+        APP_STATE.with(|cell| match cell.try_borrow_mut() {
+            Ok(mut guard) => {
+                if let Some(state) = guard.as_mut() {
+                    state.last_input_s = objc2_quartz_core::CACurrentMediaTime();
+                    state.events.push(handler_id, payload);
+                    state.flush_all(true);
+                }
             }
-        }
-        // Raised from inside a flush: keep it for the next vsync instead of dropping it.
-        Err(_) => DEFERRED_EVENTS.with(|d| d.borrow_mut().push((handler_id, payload))),
+            // Raised from inside a flush: keep it for the next vsync instead of dropping it.
+            Err(_) => DEFERRED_EVENTS.with(|d| d.borrow_mut().push((handler_id, payload))),
+        });
     });
 }
 
 /// Pumps the reactive virtual clock once per `CADisplayLink` vsync (ProMotion-paced).
 pub(crate) fn pump_display_link(timestamp_s: f64, target_s: f64) {
-    APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut()
-            && let Some(state) = guard.as_mut()
-        {
-            state.on_vsync(timestamp_s, target_s);
-        }
+    scion_core::crash::guard_mut("pump_display_link", || (), || {
+
+        APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(state) = guard.as_mut()
+            {
+                state.on_vsync(timestamp_s, target_s);
+            }
+        });
     });
 }
 
@@ -487,12 +493,14 @@ struct IosWaker;
 impl scion_core::MainThreadWaker for IosWaker {
     fn wake(&self) {
         dispatch2::DispatchQueue::main().exec_async(|| {
-            APP_STATE.with(|cell| {
-                if let Ok(mut guard) = cell.try_borrow_mut()
-                    && let Some(state) = guard.as_mut()
-                {
-                    state.flush_all(false);
-                }
+            scion_core::crash::guard_mut("IosWaker::wake", || (), || {
+                APP_STATE.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(state) = guard.as_mut()
+                    {
+                        state.flush_all(false);
+                    }
+                });
             });
         });
     }
@@ -501,12 +509,14 @@ impl scion_core::MainThreadWaker for IosWaker {
 /// Low Power Mode, screen or trait change: re-read the display and re-pace.
 pub(crate) fn handle_display_change() {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut()
-            && let Some(state) = guard.as_mut()
-        {
-            state.refresh_display(mtm);
-        }
+    scion_core::crash::guard_mut("handle_display_change", || (), || {
+        APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(state) = guard.as_mut()
+            {
+                state.refresh_display(mtm);
+            }
+        });
     });
 }
 
@@ -573,54 +583,63 @@ fn install_display_link(
 
 /// Updates live `Viewport.keyboard_height` from `UIKeyboardWillChangeFrameNotification` and flushes.
 pub(crate) fn handle_keyboard_height_change(keyboard_height: f32) {
-    APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut()
-            && let Some(state) = guard.as_mut()
-        {
-            state.keyboard_height = keyboard_height;
-            let mut vp = state.runtime.viewport();
-            vp.keyboard_height = keyboard_height;
-            state.runtime.set_viewport(vp);
-            state.flush_all(false);
-        }
+    scion_core::crash::guard_mut("handle_keyboard_height_change", || (), || {
+
+        APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(state) = guard.as_mut()
+            {
+                state.keyboard_height = keyboard_height;
+                let mut vp = state.runtime.viewport();
+                vp.keyboard_height = keyboard_height;
+                state.runtime.set_viewport(vp);
+                state.flush_all(false);
+            }
+        });
     });
 }
 
 /// Updates live `Viewport.font_scale` from `UIContentSizeCategoryDidChangeNotification` and flushes.
 pub(crate) fn handle_content_size_change(font_scale: f32) {
-    APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut()
-            && let Some(state) = guard.as_mut()
-        {
-            let mut vp = state.runtime.viewport();
-            vp.font_scale = font_scale;
-            state.runtime.set_viewport(vp);
-            state.flush_all(false);
-        }
+    scion_core::crash::guard_mut("handle_content_size_change", || (), || {
+
+        APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(state) = guard.as_mut()
+            {
+                let mut vp = state.runtime.viewport();
+                vp.font_scale = font_scale;
+                state.runtime.set_viewport(vp);
+                state.flush_all(false);
+            }
+        });
     });
 }
 
 /// Delivers an application lifecycle event to the runtime and flushes.
 pub(crate) fn handle_lifecycle(event: LifecycleEvent) {
-    APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut()
-            && let Some(state) = guard.as_mut()
-        {
-            if event == LifecycleEvent::LowMemory {
-                state.glyphs.clear();
-            }
-            #[cfg(feature = "ota")]
-            if let Some(guest) = state.guest.as_mut() {
-                if let Ok(ops) = guest.on_lifecycle(event) {
-                    let viewport = state.runtime.viewport();
-                    state.mounter.apply_guest_frame(&ops, viewport);
+    scion_core::crash::guard_mut("handle_lifecycle", || (), || {
+
+        APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(state) = guard.as_mut()
+            {
+                if event == LifecycleEvent::LowMemory {
+                    state.glyphs.clear();
                 }
-                return;
+                #[cfg(feature = "ota")]
+                if let Some(guest) = state.guest.as_mut() {
+                    if let Ok(ops) = guest.on_lifecycle(event) {
+                        let viewport = state.runtime.viewport();
+                        state.mounter.apply_guest_frame(&ops, viewport);
+                    }
+                    return;
+                }
+                if state.runtime.dispatch_lifecycle(event) {
+                    state.flush_all(false);
+                }
             }
-            if state.runtime.dispatch_lifecycle(event) {
-                state.flush_all(false);
-            }
-        }
+        });
     });
 }
 
@@ -628,12 +647,14 @@ pub(crate) fn handle_view_controller_viewport_change(
     mtm: MainThreadMarker,
     override_size: Option<(f32, f32)>,
 ) {
-    APP_STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut()
-            && let Some(state) = guard.as_mut()
-        {
-            state.sync_viewport_and_flush(mtm, override_size);
-        }
+    scion_core::crash::guard_mut("handle_view_controller_viewport_change", || (), || {
+        APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(state) = guard.as_mut()
+            {
+                state.sync_viewport_and_flush(mtm, override_size);
+            }
+        });
     });
 }
 
@@ -902,6 +923,7 @@ fn boot_state(
     // Before any app or OTA guest code can start a request or read a secret.
     crate::net::install();
     crate::secure_storage::KeychainStorage::install();
+    scion_core::crash::install_panic_hook();
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
     let mut runtime = Runtime::with_viewport(viewport);
 

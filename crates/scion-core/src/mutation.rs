@@ -533,6 +533,9 @@ pub enum MutationOp {
         hint: Option<String>,
         /// Whether the node is announced as unavailable.
         disabled: bool,
+        /// Stable UI-test identifier (`accessibilityIdentifier` / Android resource-id and tag /
+        /// `data-testid`), kept apart from the spoken label.
+        test_id: Option<String>,
     },
     /// Registers a reusable native item template pool for a virtualized [`WidgetKind::LazyList`].
     BindListTemplate {

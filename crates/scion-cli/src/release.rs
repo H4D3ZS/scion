@@ -662,7 +662,9 @@ impl Job<'_> {
             }
             ShipStep::MaterializeGradleProject => {
                 let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
-                let libs = compile_android_libs(self.opts, &sdk)?;
+                let mut symbols = crate::symbols::manifest(&self.opts.project_root, &self.opts.package);
+                let libs = compile_android_libs(self.opts, &sdk, &mut symbols)?;
+                crate::symbols::write_manifest(&self.opts.project_root, &mut symbols)?;
                 gradle::write_project(&self.build_dir(), self.opts, &libs)
             }
             ShipStep::GradleBuild => {

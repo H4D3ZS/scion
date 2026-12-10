@@ -65,6 +65,7 @@ struct MountedSnapshot {
     a11y_role: A11yRole,
     a11y_hint: Option<String>,
     a11y_disabled: bool,
+    test_id: Option<String>,
     web_view: Option<WebViewConfig>,
     platform_params: String,
     lazy_template: Option<(u32, usize)>,
@@ -1414,6 +1415,7 @@ impl Runtime {
             || node.a11y_role != A11yRole::None
             || node.a11y_hint.is_some()
             || node.a11y_disabled
+            || node.test_id.is_some()
         {
             ops.push(MutationOp::SetAccessibility {
                 id,
@@ -1421,6 +1423,7 @@ impl Runtime {
                 role: node.a11y_role,
                 hint: node.a11y_hint.clone(),
                 disabled: node.a11y_disabled,
+                test_id: node.test_id.clone(),
             });
         }
 
@@ -1505,6 +1508,7 @@ impl Runtime {
                 a11y_role: node.a11y_role,
                 a11y_hint: node.a11y_hint,
                 a11y_disabled: node.a11y_disabled,
+                test_id: node.test_id,
                 web_view: node.web_view,
                 platform_params: node.platform_params,
                 lazy_template,
@@ -1679,6 +1683,7 @@ impl Runtime {
             || node.a11y_role != snapshot.a11y_role
             || node.a11y_hint != snapshot.a11y_hint
             || node.a11y_disabled != snapshot.a11y_disabled
+            || node.test_id != snapshot.test_id
         {
             ops.push(MutationOp::SetAccessibility {
                 id,
@@ -1686,7 +1691,9 @@ impl Runtime {
                 role: node.a11y_role,
                 hint: node.a11y_hint.clone(),
                 disabled: node.a11y_disabled,
+                test_id: node.test_id.clone(),
             });
+            snapshot.test_id = node.test_id.clone();
             snapshot.a11y_label = node.a11y_label.clone();
             snapshot.a11y_role = node.a11y_role;
             snapshot.a11y_hint = node.a11y_hint.clone();
@@ -2948,6 +2955,27 @@ impl<'a> NodeBuilder<'a> {
     pub fn a11y_hint(self, hint: impl Into<String>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.a11y_hint = Some(hint.into());
+        }
+        self
+    }
+
+    /// A stable identifier for UI tests: `accessibilityIdentifier` on iOS (XCUITest,
+    /// Maestro `id:`), the node's `resource-id` and view tag on Android (Espresso
+    /// `withResourceName`, UiAutomator, Maestro `id:`), `data-testid` on the web. It is never
+    /// spoken: VoiceOver and TalkBack keep reading the label.
+    ///
+    /// ```
+    /// use scion_core::{MutationOp, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let pay = rt.build(|cx| cx.button("Pay").test_id("checkout.pay").a11y_label("Pay now").id());
+    /// let ops = rt.flush_mutations();
+    /// assert!(ops.iter().any(|op| matches!(op,
+    ///     MutationOp::SetAccessibility { id, test_id: Some(t), label: Some(l), .. }
+    ///         if *id == pay && t == "checkout.pay" && l == "Pay now")));
+    /// ```
+    pub fn test_id(self, id: impl Into<String>) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.test_id = Some(id.into());
         }
         self
     }

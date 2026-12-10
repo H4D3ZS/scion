@@ -70,6 +70,7 @@ fn main() -> ExitCode {
         "verify" => cmd_verify(&args[1..]),
         "identity" => cmd_identity(&args[1..]),
         "ship" => cmd_ship(&args[1..]),
+        "build" => cmd_build(&args[1..]),
         "open" => match scion_cli::xcode::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -129,6 +130,9 @@ COMMANDS:
     mcp [--host <addr>] [--port <n>]    Start the JSON-RPC 2.0 MCP server (stdio by default;
                                         HTTP when --host is set; non-loopback hosts require a
                                         printed SCION_MCP_TOKEN bearer token)
+    build --release --platform <ios|android> [--package <name>] [--dir <path>] [--abi <list>]
+                                        Release cross-compile with crash symbols exported to
+                                        dist/symbols/ (iOS .dSYM, Android unstripped .so, manifest)
     verify [--dir <path>] [--screen <route>] [--reference]
                                         Multi-viewport + accessibility + parity layout audit (JSON)
                                         of the app in the current project (--reference: hello-lippie)
@@ -724,6 +728,51 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         Ok(report) => {
             println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
             if report["passed"] == true { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `scion build --release --platform <ios|android>`: the release cross-compile `scion ship` does,
+/// stopping before packaging, with the symbols exported to `dist/symbols/`.
+fn cmd_build(args: &[String]) -> ExitCode {
+    if !has_flag(args, "--release") {
+        eprintln!("usage: scion build --release --platform <ios|android> [--package <name>] [--dir <path>] [--abi <list>]\n  (debug builds: `scion dev`)");
+        return ExitCode::FAILURE;
+    }
+    let platform_raw = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
+    let platform = match ShipPlatform::parse(&platform_raw) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let project_root = flag_value(args, "--dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let package = flag_value(args, "--package").unwrap_or_else(|| {
+        std::fs::read_to_string(project_root.join("Cargo.toml"))
+            .ok()
+            .and_then(|toml| {
+                toml.lines()
+                    .skip_while(|l| l.trim() != "[package]")
+                    .find_map(|l| l.trim().strip_prefix("name").and_then(|r| r.trim().strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_string()))
+            })
+            .unwrap_or_else(|| "hello-lippie".to_string())
+    });
+    let mut opts = ShipOptions::new(platform, package, project_root);
+    opts.with_local_ai = has_flag(args, "--with-local-ai");
+    if let Some(abi_raw) = flag_value(args, "--abi") {
+        opts.android_abis = abi_raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+    }
+    match scion_cli::ship::build_release_with_symbols(&opts) {
+        Ok(report) => {
+            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+            ExitCode::SUCCESS
         }
         Err(err) => {
             eprintln!("error: {err}");

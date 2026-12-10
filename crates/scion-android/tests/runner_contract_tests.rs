@@ -258,3 +258,24 @@ fn java_velocity_and_pacing_match_rust() {
         assert!(activity.contains(api), "ScionHost never uses {api}");
     }
 }
+
+/// `.test_id()` reaches Espresso / UiAutomator / Maestro on Android as the view tag and the
+/// node's `resource-id`, apart from the spoken `contentDescription`; caught Rust panics reach
+/// the host's `CrashListener`.
+#[test]
+fn java_exposes_test_ids_and_crash_reports_the_way_rust_sends_them() {
+    let mounter = java("ScionViewMounter");
+    for api in ["String testId = optString(strings, opcodes[oi++]);", "view.setTag(testId);", "info.setViewIdResourceName(resourceName);", ":id/\" + testId"] {
+        assert!(mounter.contains(api), "ScionViewMounter misses `{api}`");
+    }
+    let host = java("ScionHost");
+    for api in ["interface CrashListener", "void onCrash(String entryPoint, String message, String file, int line, String thread)", "interface EventListener", "void onHostEvent(String name, String payloadJson)"] {
+        assert!(host.contains(api), "ScionHost misses `{api}`");
+    }
+    let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
+    assert!(bridge.contains("jni_sig!(\"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;)V\")"));
+    assert!(bridge.contains("jni_sig!(\"(Ljava/lang/String;Ljava/lang/String;)V\")"));
+    // Every native entry point that touches runtime state runs behind the panic firewall.
+    let guarded = bridge.matches("scion_core::crash::guard_mut(\"native").count();
+    assert!(guarded >= 16, "{guarded} guarded natives");
+}

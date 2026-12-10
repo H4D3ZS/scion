@@ -107,6 +107,7 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             role: A11yRole::Image,
             hint: None,
             disabled: false,
+            test_id: Some("checkout.pay".to_string()),
         },
         MutationOp::BindListTemplate {
             id: parent,

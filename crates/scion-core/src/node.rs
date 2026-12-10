@@ -683,6 +683,9 @@ pub struct UiNode {
     pub a11y_hint: Option<String>,
     /// Whether assistive technology announces this node as unavailable.
     pub a11y_disabled: bool,
+    /// Stable identifier for UI tests (`accessibilityIdentifier` on iOS, the node's
+    /// resource-id and tag on Android, `data-testid` on the web); never spoken.
+    pub test_id: Option<String>,
     /// Typography settings.
     pub text_style: ResolvedTextStyle,
     /// Background color, corner radius, and border settings.
@@ -752,6 +755,7 @@ impl UiNode {
             a11y_role: A11yRole::None,
             a11y_hint: None,
             a11y_disabled: false,
+            test_id: None,
             text_style: ResolvedTextStyle::default(),
             background: BackgroundStyle::default(),
             visibility: VisibilityStyle::default(),

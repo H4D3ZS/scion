@@ -107,12 +107,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeCreatePlatformView<
     params: JString<'caller>,
 ) -> JObject<'caller> {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JObject<'caller>> {
+        scion_core::crash::guard_mut("nativeCreatePlatformView", || Ok(JObject::null()), || {
         let slot = slot.try_to_string(env)?;
         let params = params.try_to_string(env)?;
         match platform_view_handlers(&slot) {
             Some(handlers) => (handlers.create)(env, &activity, &params),
             None => Ok(JObject::null()),
         }
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -127,12 +129,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeUpdatePlatformView<
     params: JString<'caller>,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeUpdatePlatformView", || Ok(()), || {
         let slot = slot.try_to_string(env)?;
         let params = params.try_to_string(env)?;
         if let Some(update) = platform_view_handlers(&slot).as_ref().and_then(|h| h.update.as_ref()) {
             update(env, &view, &params)?;
         }
         Ok(())
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -146,11 +150,13 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeUnmountPlatformView
     slot: JString<'caller>,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeUnmountPlatformView", || Ok(()), || {
         let slot = slot.try_to_string(env)?;
         if let Some(unmount) = platform_view_handlers(&slot).as_ref().and_then(|h| h.unmount.as_ref()) {
             unmount(env, &view)?;
         }
         Ok(())
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -442,11 +448,41 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
     #[cfg(any(debug_assertions, feature = "devtools"))]
     scion_core::devtools::launch();
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeInit", || Ok(()), || {
         let entry = entry.try_to_string(env)?;
         let props = props.try_to_string(env)?;
         scion_core::host::set_props(props);
         let host_global = env.new_global_ref(&activity)?;
         let mounter_global = env.new_global_ref(&mounter)?;
+        // Panics in any native entry point become `ScionHost.onCrash` reports, never an abort
+        // across the JNI boundary.
+        scion_core::crash::install_panic_hook();
+        {
+            let vm = env.get_java_vm()?;
+            let host = env.new_global_ref(&activity)?;
+            scion_core::crash::set_crash_sink(move |report| {
+                let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                    let host = env.new_local_ref(host.as_obj())?;
+                    let entry = env.new_string(&report.entry_point)?;
+                    let message = env.new_string(&report.message)?;
+                    let file = env.new_string(report.file.as_deref().unwrap_or(""))?;
+                    let thread = env.new_string(&report.thread)?;
+                    env.call_method(
+                        &host,
+                        jni_str!("onCrash"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;)V"),
+                        &[
+                            JValue::Object(entry.as_ref()),
+                            JValue::Object(message.as_ref()),
+                            JValue::Object(file.as_ref()),
+                            JValue::Int(report.line.unwrap_or(0) as i32),
+                            JValue::Object(thread.as_ref()),
+                        ],
+                    )?;
+                    Ok(())
+                });
+            });
+        }
         // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
         crate::secure_storage::KeystoreStorage::install(env.get_java_vm()?, env.new_global_ref(&activity)?);
         // Before any app or OTA guest code can start a request.
@@ -542,6 +578,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         });
 
         flush_active_state(env)
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -566,6 +603,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnViewportChanged<'
     rtl: jboolean,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnViewportChanged", || Ok(()), || {
         let next = Viewport {
             direction: layout_direction(rtl),
             ..normalize_viewport(
@@ -599,6 +637,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnViewportChanged<'
             flush_active_state(env)?;
         }
         Ok(())
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -612,12 +651,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchClick<'call
     handler_id: jlong,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchClick", || Ok(()), || {
         APP_STATE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
                 state.events.push(handler_id as u64, EventPayload::Click);
             }
         });
         flush_active_state(env)
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -632,6 +673,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchText<'calle
     text: JString<'caller>,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchText", || Ok(()), || {
         let rust_text = text.try_to_string(env)?;
         APP_STATE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
@@ -641,6 +683,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchText<'calle
             }
         });
         flush_active_state(env)
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -656,12 +699,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchScroll<'cal
     y: jfloat,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchScroll", || Ok(()), || {
         APP_STATE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
                 state.events.push(handler_id as u64, EventPayload::Scroll { x, y });
             }
         });
         flush_active_state(env)
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -676,12 +721,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchSimple<'cal
     handler_id: jlong,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchSimple", || Ok(()), || {
         APP_STATE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
                 state.events.push(handler_id as u64, EventPayload::Empty);
             }
         });
         flush_active_state(env)
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -695,6 +742,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchSwipe<'call
     direction_code: jint,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchSwipe", || Ok(()), || {
         APP_STATE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
                 state.events.push(
@@ -704,6 +752,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchSwipe<'call
             }
         });
         flush_active_state(env)
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -723,6 +772,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchPan<'caller
     vy: jfloat,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchPan", || Ok(()), || {
         APP_STATE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
                 state.events.push(
@@ -732,6 +782,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchPan<'caller
             }
         });
         flush_active_state(env)
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -763,6 +814,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLifecycle<'caller
     code: jint,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnLifecycle", || Ok(()), || {
         let event = u32::try_from(code).ok().and_then(LifecycleEvent::from_code);
         let Some(event) = event else {
             return Ok(());
@@ -789,6 +841,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLifecycle<'caller
             flush_active_state(env)?;
         }
         Ok(())
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -803,6 +856,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDecideNavigation<'c
     url: JString<'caller>,
 ) -> jint {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<jint> {
+        scion_core::crash::guard_mut("nativeDecideNavigation", || Ok(0), || {
         let url = url.try_to_string(env)?;
         let policies = WEB_POLICIES.lock().ok().and_then(|policies| policies.clone());
         let decision =
@@ -811,6 +865,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDecideNavigation<'c
             Some(NavigationDecision::Allow) => 1,
             Some(NavigationDecision::Callback) => 2,
             Some(NavigationDecision::Block(_)) | None => 0,
+        })
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>()
@@ -826,6 +881,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchNavigation<
     url: JString<'caller>,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchNavigation", || Ok(()), || {
         let url = url.try_to_string(env)?;
         APP_STATE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
@@ -836,6 +892,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchNavigation<
             }
         });
         flush_active_state(env)
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -846,7 +903,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFlushFrame<'caller>
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
 ) {
-    let outcome = unowned_env.with_env(flush_active_state);
+    let outcome = unowned_env.with_env(|env| scion_core::crash::guard_mut("nativeFlushFrame", || Ok(()), || flush_active_state(env)));
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
@@ -861,6 +918,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnVsync<'caller>(
     frame_time_nanos: jlong,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnVsync", || Ok(()), || {
         let should_flush = APP_STATE.with(|cell| {
             let mut guard = cell.borrow_mut();
             let Some(state) = guard.as_mut() else {
@@ -885,6 +943,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnVsync<'caller>(
             flush_active_state(env)?;
         }
         Ok(())
+        })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -1122,14 +1181,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFrameDemand<'caller
     _activity: JObject<'caller>,
 ) -> jint {
     use scion_core::display::Demand;
-    let demand = APP_STATE.with(|cell| {
+    let demand = scion_core::crash::guard_mut("nativeFrameDemand", || None, || APP_STATE.with(|cell| {
         let guard = cell.try_borrow().ok()?;
         let state = guard.as_ref()?;
         let busy = state.runtime.clock().pending_count() > 0
             || state.runtime.pending_tasks() > 0
             || state.runtime.pending_restyles() > 0;
         Some(if busy { Demand::Interactive } else { Demand::Idle })
-    });
+    }));
     #[allow(unused_mut)]
     let mut demand = demand.unwrap_or(Demand::Interactive);
     #[cfg(any(debug_assertions, feature = "devtools"))]

@@ -240,10 +240,18 @@ impl DomMounter {
                         }
                     }
                 }
-                MutationOp::SetAccessibility { id, label, role, hint, disabled } => {
+                MutationOp::SetAccessibility { id, label, role, hint, disabled, test_id } => {
                     if let Some(el) = self.elements.get(id) {
                         if let Some(text) = label {
                             let _ = el.set_attribute("aria-label", text);
+                        }
+                        match test_id {
+                            Some(test_id) => {
+                                let _ = el.set_attribute("data-testid", test_id);
+                            }
+                            None => {
+                                let _ = el.remove_attribute("data-testid");
+                            }
                         }
                         match hint {
                             Some(text) => {

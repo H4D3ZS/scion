@@ -1568,6 +1568,8 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
         .current_dir(&opts.project_root)
         // Without it rustc targets iOS 10, which no longer gets an LC_BUILD_VERSION.
         .env("IPHONEOS_DEPLOYMENT_TARGET", MIN_IOS_VERSION)
+        // The dSYM for crash symbolication comes from this very link (dsymutil runs before strip).
+        .envs(crate::symbols::ios_symbol_env())
         .status()
         .map_err(|e| format!("failed to run cargo build --release for aarch64-apple-ios: {e}"))?;
     if !build_status.success() {
@@ -1581,6 +1583,10 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
     let bin_size = fs::metadata(&bin_path)
         .map_err(|e| format!("missing iOS release binary {}: {e}", bin_path.display()))?
         .len();
+    let mut symbols = crate::symbols::manifest(&opts.project_root, &opts.package);
+    let dsym = crate::symbols::export_ios_dsym(&opts.project_root, &bin_path, &mut symbols)?;
+    let symbols_manifest = crate::symbols::write_manifest(&opts.project_root, &mut symbols)?;
+    notes.push(format!("symbols: {} ({})", symbols_manifest.display(), dsym.display()));
 
     // 2. Stage Payload/<AppName>.app inside an ephemeral RAII temp directory.
     let staging = TempDirGuard::new("ios_ship")?;
@@ -1718,6 +1724,7 @@ pub(crate) fn shipped(kind: &str, path: &Path) -> Result<ShippedArtifact, String
 pub(crate) fn compile_android_libs(
     opts: &ShipOptions,
     sdk: &Path,
+    symbols: &mut crate::symbols::SymbolsManifest,
 ) -> Result<Vec<(String, PathBuf)>, String> {
     let lib_name = opts.package.replace('-', "_");
     let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
@@ -1751,7 +1758,9 @@ pub(crate) fn compile_android_libs(
         .args(local_ai_feature_args(opts.with_local_ai))
         .current_dir(&opts.project_root)
         .env(linker_env, &linker)
-        .envs(android_cc_env(triple, &linker));
+        .envs(android_cc_env(triple, &linker))
+        // Unstripped for `dist/symbols/`; the APK gets an `llvm-strip`ped copy below.
+        .envs(crate::symbols::android_symbol_env());
         if matches!(triple, "aarch64-linux-android" | "x86_64-linux-android") {
             let existing = std::env::var("RUSTFLAGS").ok();
             cmd.env("RUSTFLAGS", append_android_16kb_rustflags(existing.as_deref()));
@@ -1767,8 +1776,10 @@ pub(crate) fn compile_android_libs(
             .join(triple)
             .join("release")
             .join(format!("lib{lib_name}.so"));
-        require(audit_elf(&so_path))?;
-        compiled_libs.push((abi.clone(), so_path));
+        crate::symbols::export_android_so(&opts.project_root, abi, &so_path, symbols)?;
+        let shipped = crate::symbols::strip_android_lib(&so_path, &linker, symbols);
+        require(audit_elf(&shipped))?;
+        compiled_libs.push((abi.clone(), shipped));
     }
     Ok(compiled_libs)
 }
@@ -1953,8 +1964,11 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
         ));
     }
 
-    // 1. Cross-compile stripped `--release` cdylib for each requested ABI.
-    let compiled_libs = compile_android_libs(opts, &sdk)?;
+    // 1. Cross-compile the `--release` cdylib for each requested ABI (unstripped symbols go to
+    //    `dist/symbols/`, the APK gets the stripped copy).
+    let mut symbols = crate::symbols::manifest(&opts.project_root, &opts.package);
+    let compiled_libs = compile_android_libs(opts, &sdk, &mut symbols)?;
+    let symbols_manifest = crate::symbols::write_manifest(&opts.project_root, &mut symbols)?;
     let mut artifacts: Vec<ShippedArtifact> = compiled_libs
         .iter()
         .map(|(abi, path)| shipped(&format!("android_so:{abi}"), path))
@@ -1970,7 +1984,7 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
     fs::create_dir_all(&opts.out_dir)
         .map_err(|e| format!("failed to create {}: {e}", opts.out_dir.display()))?;
 
-    let mut notes = Vec::new();
+    let mut notes = vec![format!("symbols: {}", symbols_manifest.display())];
     match opts.android_format {
         AndroidFormat::Apk => {
             let base_apk = staging.path().join("base.apk");
@@ -2443,4 +2457,65 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     Ok(out)
+}
+
+/// Result of `scion build --release`: the artifacts cargo produced and the symbols manifest.
+#[derive(Clone, Debug, Serialize)]
+pub struct BuildReport {
+    /// `ios` or `android`.
+    pub platform: String,
+    /// Package built.
+    pub package: String,
+    /// Release artifacts (the stripped iOS executable, the stripped `.so` per ABI).
+    pub artifacts: Vec<String>,
+    /// `dist/symbols/manifest.json`.
+    pub symbols_manifest: String,
+    /// The symbol artifacts written.
+    pub symbols: Vec<crate::symbols::SymbolArtifact>,
+}
+
+/// `scion build --release`: the release cross-compile `scion ship` performs, stopping before
+/// signing and packaging, with the crash symbols exported to `dist/symbols/`.
+pub fn build_release_with_symbols(opts: &ShipOptions) -> Result<BuildReport, String> {
+    let mut symbols = crate::symbols::manifest(&opts.project_root, &opts.package);
+    let artifacts = match opts.platform {
+        ShipPlatform::Ios => {
+            let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
+            let target_dir = runner.target_dir();
+            let _ = fs::create_dir_all(target_dir);
+            let status = runner
+                .command()
+                .args(["build", "--release", "--target", "aarch64-apple-ios", "-p", &opts.package])
+                .args(local_ai_feature_args(opts.with_local_ai))
+                .current_dir(&opts.project_root)
+                .env("IPHONEOS_DEPLOYMENT_TARGET", MIN_IOS_VERSION)
+                .envs(crate::symbols::ios_symbol_env())
+                .status()
+                .map_err(|e| format!("failed to run cargo build --release for aarch64-apple-ios: {e}"))?;
+            if !status.success() {
+                return Err("iOS release build (`aarch64-apple-ios`) failed".to_string());
+            }
+            let bin = target_dir.join("aarch64-apple-ios").join("release").join(&opts.package);
+            crate::symbols::export_ios_dsym(&opts.project_root, &bin, &mut symbols)?;
+            vec![bin.display().to_string()]
+        }
+        ShipPlatform::Android => {
+            let sdk = crate::paths::find_android_sdk().ok_or("Android SDK not found (set ANDROID_HOME)")?;
+            compile_android_libs(opts, &sdk, &mut symbols)?
+                .into_iter()
+                .map(|(abi, path)| format!("{abi}: {}", path.display()))
+                .collect()
+        }
+    };
+    let manifest_path = crate::symbols::write_manifest(&opts.project_root, &mut symbols)?;
+    Ok(BuildReport {
+        platform: match opts.platform {
+            ShipPlatform::Ios => "ios".to_string(),
+            ShipPlatform::Android => "android".to_string(),
+        },
+        package: opts.package.clone(),
+        artifacts,
+        symbols_manifest: manifest_path.display().to_string(),
+        symbols: symbols.artifacts,
+    })
 }

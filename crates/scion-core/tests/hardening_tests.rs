@@ -89,6 +89,7 @@ fn semantics_come_from_explicit_metadata_then_from_the_widget() {
         role: A11yRole::Alert,
         hint: Some("Opens billing".into()),
         disabled: true,
+            test_id: None,
     }));
 }
 
@@ -165,6 +166,7 @@ fn disabling_a_node_later_emits_one_accessibility_update() {
             role: A11yRole::None,
             hint: None,
             disabled: true,
+            test_id: None,
         }]
     );
     assert!(rt.flush_mutations().is_empty());

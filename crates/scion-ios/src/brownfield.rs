@@ -25,6 +25,9 @@ use crate::app::AppBuilder;
 
 type EventSink = Box<dyn Fn(&HostEvent)>;
 type CEventSink = extern "C" fn(name: *const c_char, payload_json: *const c_char);
+/// `(entry_point, message, file, line, thread)`; strings valid for the call, `file` empty when
+/// unknown, `line` 0 when unknown.
+type CCrashSink = extern "C" fn(*const c_char, *const c_char, *const c_char, u32, *const c_char);
 
 thread_local! {
     static SCREENS: RefCell<HashMap<String, AppBuilder>> = RefCell::new(HashMap::new());
@@ -221,4 +224,19 @@ pub unsafe extern "C" fn scion_embed_view_controller(entry: *const c_char, props
 #[unsafe(no_mangle)]
 pub extern "C" fn scion_embed_set_event_sink(sink: Option<CEventSink>) {
     C_EVENT_SINK.with(|s| *s.borrow_mut() = sink);
+}
+
+/// C entry point: installs the callback that receives every Rust panic caught at a native entry
+/// point (the FFI firewall), as a structured report for the host's crash reporter.
+#[unsafe(no_mangle)]
+pub extern "C" fn scion_embed_set_crash_sink(sink: Option<CCrashSink>) {
+    let Some(sink) = sink else { return };
+    scion_core::crash::install_panic_hook();
+    scion_core::crash::set_crash_sink(move |report| {
+        let entry = CString::new(report.entry_point.as_str()).unwrap_or_default();
+        let message = CString::new(report.message.as_str()).unwrap_or_default();
+        let file = CString::new(report.file.as_deref().unwrap_or("")).unwrap_or_default();
+        let thread = CString::new(report.thread.as_str()).unwrap_or_default();
+        sink(entry.as_ptr(), message.as_ptr(), file.as_ptr(), report.line.unwrap_or(0), thread.as_ptr());
+    });
 }

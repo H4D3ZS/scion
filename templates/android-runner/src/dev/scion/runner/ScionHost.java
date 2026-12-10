@@ -45,11 +45,21 @@ public final class ScionHost extends ContextWrapper {
         void onScionEvent(String name, String payloadJson);
     }
 
+    /**
+     * Receives every Rust panic the FFI firewall caught at a native entry point, as a structured
+     * report for a crash reporter ({@code file} empty and {@code line} 0 when unknown). Without a
+     * listener the report goes to logcat.
+     */
+    public interface CrashListener {
+        void onScionCrash(String entryPoint, String message, String file, int line, String thread);
+    }
+
     private final Activity activity;
     /** Registered screen to build ("" = the app's root builder) and its initial props (JSON). */
     private final String entry;
     private final String props;
     private EventListener listener;
+    private CrashListener crashListener;
 
     private static final int LIFECYCLE_FOREGROUND = 0;
     private static final int LIFECYCLE_INACTIVE = 1;
@@ -144,6 +154,20 @@ public final class ScionHost extends ContextWrapper {
     /** Where screen events go; {@code null} drops them. */
     public void setEventListener(EventListener listener) {
         this.listener = listener;
+    }
+
+    /** Where caught Rust panics go; {@code null} logs them. */
+    public void setCrashListener(CrashListener listener) {
+        this.crashListener = listener;
+    }
+
+    /** Called by Rust (any thread) when the FFI firewall caught a panic. */
+    void onCrash(String entryPoint, String message, String file, int line, String thread) {
+        if (crashListener != null) {
+            crashListener.onScionCrash(entryPoint, message, file, line, thread);
+        } else {
+            android.util.Log.e("Scion", "Rust panic in " + entryPoint + ": " + message + " (" + file + ":" + line + ", " + thread + ")");
+        }
     }
 
     /** Called by Rust after the flush that emitted the event (UI thread). */
