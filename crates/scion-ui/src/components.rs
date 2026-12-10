@@ -240,6 +240,8 @@ pub fn app_bar<'a>(
 }
 
 thread_local! {
+    // Already `const`: clippy reports `missing_const_for_thread_local` here on Android only.
+    #[allow(clippy::missing_const_for_thread_local)]
     static SAFE_BOTTOM_CLAIMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

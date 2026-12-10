@@ -261,6 +261,15 @@ fn scan_directory(
             continue;
         }
 
+        // The framework comparison's Flutter and React Native twins (and the probe they share)
+        // are other frameworks' apps by design.
+        if matches!(
+            rel.as_str(),
+            "benchmarks/compare/flutter_bench" | "benchmarks/compare/rn_bench" | "benchmarks/compare/ios_probe"
+        ) {
+            continue;
+        }
+
         if path.is_dir() {
             if name.ends_with(".xcodeproj") || name.ends_with(".xcworkspace") {
                 diagnostics.push(CheckDiagnostic {
