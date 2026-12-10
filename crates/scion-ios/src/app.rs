@@ -813,6 +813,9 @@ define_class!(
             _application: &UIApplication,
             _launch_options: Option<&NSDictionary<UIApplicationLaunchOptionsKey, AnyObject>>,
         ) -> bool {
+            // The comparison probe starts where the Flutter / React Native twins start theirs.
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            crate::frame_probe::start(MainThreadMarker::from(self));
             true
         }
 

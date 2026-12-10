@@ -32,6 +32,8 @@ pub(crate) mod images;
 pub mod pacing;
 #[cfg(all(target_os = "ios", any(debug_assertions, feature = "devtools")))]
 pub(crate) mod devtools;
+#[cfg(any(debug_assertions, feature = "devtools"))]
+pub(crate) mod frame_probe;
 
 #[cfg(target_os = "ios")]
 pub use crate::app::run_ios_app;
