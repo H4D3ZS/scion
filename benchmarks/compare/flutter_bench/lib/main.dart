@@ -7,7 +7,7 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform, ProcessInfo;
+import 'dart:io' show Platform, ProcessInfo, stderr;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -73,8 +73,11 @@ class Recorder {
   static void report(String scenario) {
     _recording = false;
     final double hz = ui.PlatformDispatcher.instance.displays.first.refreshRate;
+    final String line = 'SCION_COMPARE ${jsonEncode(summarize(scenario, _frames, hz))}';
+    // stdout reaches `flutter run`; stderr reaches a console attached by `devicectl` / `simctl`.
     // ignore: avoid_print
-    print('SCION_COMPARE ${jsonEncode(summarize(scenario, _frames, hz))}');
+    print(line);
+    stderr.writeln(line);
   }
 }
 

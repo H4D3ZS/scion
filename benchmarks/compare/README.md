@@ -38,6 +38,23 @@ agree on its result (400 units, 318,350 cents after 9,500 events).
 Scion's store does more per event (selector and signal-graph updates) and is still 1.9x faster;
 the logic test loop is about 5x shorter because no VM or test harness has to start.
 
+## Frame times on the iOS Simulator (measured 2026-12-10, iPhone 16 Pro sim, M1, 60Hz, 10s each)
+
+`benchmarks/compare/run_simulator.sh`. **Caveat:** Flutter only supports debug (JIT) builds on
+the Simulator, so its numbers below are worse than its release numbers on a phone. Scion runs
+its release build with `devtools`. This is not a like-for-like result; run_device.sh is.
+
+| Scenario | Scion p99 / dropped | Flutter (debug) p99 / dropped | Scion work p99 | Flutter work p99 | Scion memory | Flutter memory |
+|---|---|---|---|---|---|---|
+| `virtual_list_1000` | 16.67 ms / 1 | 18.38 ms / 1 | 3.55 ms | 3.03 ms | 27.3 MB | 296 MB |
+| `theme_rebuild` | 33.33 ms / 5 | 51.92 ms / 45 | 15.94 ms | 37.44 ms | 31.1 MB | 356 MB |
+| `hero_morph` | 16.67 ms / 0 | 20.19 ms / 13 | 0.41 ms | 5.11 ms | 24.5 MB | 341 MB |
+| `glass_shader_scroll` | 16.67 ms / 0 | 19.59 ms / 22 | 0.93 ms | 9.48 ms | 28.0 MB | 276 MB |
+
+Work is Scion's Rust state + layout + native mount (Core Animation's render server is not
+included) and Flutter's build + raster. Memory is Scion's `phys_footprint` and Flutter's RSS,
+which debug JIT inflates.
+
 ## Frame times on a device
 
 Flutter only runs in debug (JIT) mode on the iOS Simulator, so frame times are compared on a
