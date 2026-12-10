@@ -6,7 +6,9 @@
 //! `scion_core::Effect::task` so decoded responses flow back into `Store<B>` through the
 //! `MainThreadWaker`.
 
+#[cfg(debug_assertions)]
 use std::collections::HashMap;
+#[cfg(debug_assertions)]
 use std::sync::Mutex;
 
 use crate::PlatformError;
@@ -110,18 +112,21 @@ pub trait Api: Send + Sync + 'static {
 }
 
 /// Deterministic host mock: scripted `url -> response`, recording every request.
+#[cfg(debug_assertions)]
 pub struct MockHttp {
     responses: HashMap<String, Result<HttpResponse, PlatformError>>,
     recorded: Mutex<Vec<HttpRequest>>,
     default_status: u16,
 }
 
+#[cfg(debug_assertions)]
 impl Default for MockHttp {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(debug_assertions)]
 impl MockHttp {
     /// Creates a mock returning an empty `200` for any unscripted URL.
     pub fn new() -> Self {
@@ -157,6 +162,7 @@ impl MockHttp {
     }
 }
 
+#[cfg(debug_assertions)]
 impl Api for MockHttp {
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, PlatformError> {
         self.recorded

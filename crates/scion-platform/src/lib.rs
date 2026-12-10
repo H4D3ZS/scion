@@ -1,6 +1,7 @@
 //! Unified cross-platform entry, secure storage, clipboard, haptics, lifecycle, and Tier-A
 //! native capability traits (`WebAuth`, `Location`, `CameraCapture`, `Biometrics`, `PushToken`,
-//! `DeepLinks`) with mockable host implementations.
+//! `DeepLinks`). The `Mock*` host implementations exist in debug builds only, so a release app can
+//! never ship a fake keystore, biometric prompt or auth flow by accident.
 //!
 //! All user-facing platform abstractions are 100% Safe Rust (`#![forbid(unsafe_code)]`) and
 //! integrate directly with `scion-core`'s [`EffectDispatcher`] for unidirectional BLoC flows.
@@ -11,6 +12,7 @@
 pub mod http;
 pub mod storage;
 
+#[cfg(debug_assertions)]
 use std::collections::HashMap;
 use std::fmt;
 
@@ -100,10 +102,12 @@ pub trait SecureStorage {
 
 /// Deterministic in-memory host mock for [`SecureStorage`].
 #[derive(Clone, Default)]
+#[cfg(debug_assertions)]
 pub struct MockSecureStorage {
     items: HashMap<String, Vec<u8>>,
 }
 
+#[cfg(debug_assertions)]
 impl MockSecureStorage {
     /// Creates an empty mock keystore.
     pub fn new() -> Self {
@@ -117,6 +121,7 @@ impl MockSecureStorage {
     }
 }
 
+#[cfg(debug_assertions)]
 impl SecureStorage for MockSecureStorage {
     type Error = PlatformError;
 
@@ -168,11 +173,13 @@ pub trait WebAuth {
 
 /// Deterministic host mock for [`WebAuth`] used in desktop tests and `scion verify`.
 #[derive(Clone, Debug)]
+#[cfg(debug_assertions)]
 pub struct MockWebAuth {
     response: Result<String, PlatformError>,
     last_request: Option<(String, String)>,
 }
 
+#[cfg(debug_assertions)]
 impl MockWebAuth {
     /// Creates a mock returning `Ok(callback_url)` on every authentication request.
     pub fn returning_url(callback_url: impl Into<String>) -> Self {
@@ -198,6 +205,7 @@ impl MockWebAuth {
     }
 }
 
+#[cfg(debug_assertions)]
 impl WebAuth for MockWebAuth {
     fn authenticate(
         &mut self,
@@ -234,11 +242,13 @@ pub trait Location {
 
 /// Deterministic host mock for [`Location`].
 #[derive(Clone, Debug)]
+#[cfg(debug_assertions)]
 pub struct MockLocation {
     status: PermissionStatus,
     coords: Coordinates,
 }
 
+#[cfg(debug_assertions)]
 impl MockLocation {
     /// Creates a mock with granted permission and fixed coordinates.
     pub fn fixed(coords: Coordinates) -> Self {
@@ -255,6 +265,7 @@ impl MockLocation {
     }
 }
 
+#[cfg(debug_assertions)]
 impl Location for MockLocation {
     fn permission_status(&self) -> PermissionStatus {
         self.status
@@ -298,11 +309,13 @@ pub trait CameraCapture {
 
 /// Deterministic host mock for [`CameraCapture`].
 #[derive(Clone, Debug)]
+#[cfg(debug_assertions)]
 pub struct MockCameraCapture {
     status: PermissionStatus,
     photo: CapturedPhoto,
 }
 
+#[cfg(debug_assertions)]
 impl MockCameraCapture {
     /// Creates a mock returning `photo` whenever camera permission is granted.
     pub fn returning(photo: CapturedPhoto) -> Self {
@@ -319,6 +332,7 @@ impl MockCameraCapture {
     }
 }
 
+#[cfg(debug_assertions)]
 impl CameraCapture for MockCameraCapture {
     fn permission_status(&self) -> PermissionStatus {
         self.status
@@ -361,12 +375,14 @@ pub trait Biometrics {
 
 /// Deterministic host mock for [`Biometrics`].
 #[derive(Clone, Debug)]
+#[cfg(debug_assertions)]
 pub struct MockBiometrics {
     kind: BiometricKind,
     outcome: Result<bool, PlatformError>,
     last_reason: Option<String>,
 }
 
+#[cfg(debug_assertions)]
 impl MockBiometrics {
     /// Creates a mock simulating an enrolled biometric authenticator that succeeds.
     pub fn succeeding(kind: BiometricKind) -> Self {
@@ -392,6 +408,7 @@ impl MockBiometrics {
     }
 }
 
+#[cfg(debug_assertions)]
 impl Biometrics for MockBiometrics {
     fn available_kind(&self) -> BiometricKind {
         self.kind
@@ -426,22 +443,26 @@ pub trait PushToken<E: 'static> {
 }
 
 /// Boxed string-callback listeners (aliased to satisfy `clippy::type_complexity`).
+#[cfg(debug_assertions)]
 type StrListeners = Vec<Box<dyn Fn(&str)>>;
 
 /// Deterministic host mock for [`PushToken`] delivering simulated APNs/FCM tokens directly
 /// into `scion_core::EffectDispatcher`.
+#[cfg(debug_assertions)]
 pub struct MockPushToken<E: 'static> {
     token: Option<String>,
     listeners: StrListeners,
     _marker: std::marker::PhantomData<E>,
 }
 
+#[cfg(debug_assertions)]
 impl<E: 'static> Default for MockPushToken<E> {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(debug_assertions)]
 impl<E: 'static> MockPushToken<E> {
     /// Creates an empty mock push token hub.
     pub fn new() -> Self {
@@ -463,6 +484,7 @@ impl<E: 'static> MockPushToken<E> {
     }
 }
 
+#[cfg(debug_assertions)]
 impl<E: 'static> PushToken<E> for MockPushToken<E> {
     fn register_token_listener(
         &mut self,
@@ -496,18 +518,21 @@ pub trait DeepLinks<E: 'static> {
 
 /// Deterministic host mock for [`DeepLinks`] feeding simulated incoming URLs directly into
 /// [`EffectDispatcher`].
+#[cfg(debug_assertions)]
 pub struct MockDeepLinks<E: 'static> {
     initial_url: Option<String>,
     listeners: StrListeners,
     _marker: std::marker::PhantomData<E>,
 }
 
+#[cfg(debug_assertions)]
 impl<E: 'static> Default for MockDeepLinks<E> {
     fn default() -> Self {
         Self::new(None)
     }
 }
 
+#[cfg(debug_assertions)]
 impl<E: 'static> MockDeepLinks<E> {
     /// Creates a mock deep-link hub with an optional cold-start launch URL.
     pub fn new(initial_url: Option<String>) -> Self {
@@ -528,6 +553,7 @@ impl<E: 'static> MockDeepLinks<E> {
     }
 }
 
+#[cfg(debug_assertions)]
 impl<E: 'static> DeepLinks<E> for MockDeepLinks<E> {
     fn register_link_listener(
         &mut self,
@@ -553,10 +579,12 @@ pub trait QrScanner {
 
 /// Deterministic host mock for [`QrScanner`].
 #[derive(Clone, Debug)]
+#[cfg(debug_assertions)]
 pub struct MockQrScanner {
     response: Result<String, PlatformError>,
 }
 
+#[cfg(debug_assertions)]
 impl MockQrScanner {
     /// Creates a mock returning `payload` on every scan.
     pub fn returning(payload: impl Into<String>) -> Self {
@@ -573,6 +601,7 @@ impl MockQrScanner {
     }
 }
 
+#[cfg(debug_assertions)]
 impl QrScanner for MockQrScanner {
     fn scan(&mut self) -> Result<String, PlatformError> {
         self.response.clone()
@@ -588,10 +617,12 @@ pub trait PhotoPicker {
 
 /// Deterministic host mock for [`PhotoPicker`].
 #[derive(Clone, Debug)]
+#[cfg(debug_assertions)]
 pub struct MockPhotoPicker {
     response: Result<Vec<u8>, PlatformError>,
 }
 
+#[cfg(debug_assertions)]
 impl MockPhotoPicker {
     /// Creates a mock returning `bytes` on every pick.
     pub fn returning(bytes: Vec<u8>) -> Self {
@@ -608,6 +639,7 @@ impl MockPhotoPicker {
     }
 }
 
+#[cfg(debug_assertions)]
 impl PhotoPicker for MockPhotoPicker {
     fn pick_image(&mut self) -> Result<Vec<u8>, PlatformError> {
         self.response.clone()
@@ -623,10 +655,12 @@ pub trait ShareSheet {
 
 /// Deterministic host mock for [`ShareSheet`], recording the last shared payload.
 #[derive(Clone, Debug, Default)]
+#[cfg(debug_assertions)]
 pub struct MockShareSheet {
     last_shared: Option<(String, Option<String>)>,
 }
 
+#[cfg(debug_assertions)]
 impl MockShareSheet {
     /// Creates an empty mock.
     pub fn new() -> Self {
@@ -641,6 +675,7 @@ impl MockShareSheet {
     }
 }
 
+#[cfg(debug_assertions)]
 impl ShareSheet for MockShareSheet {
     fn share(&mut self, text: &str, url: Option<&str>) -> Result<(), PlatformError> {
         self.last_shared = Some((text.to_string(), url.map(str::to_string)));

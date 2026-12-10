@@ -7,6 +7,14 @@
 
 #![warn(missing_docs)]
 
+// App Store guideline 2.5.2: the interpreted hotfix engine (`wasmi`, behind `ota` and
+// `hot-reload`) is for debug builds only (`scion dev`, Scion Go, the Simulator). A release build
+// that enables it is refused here, so a shipped app is pure ahead-of-time native Rust.
+#[cfg(all(feature = "ota", not(debug_assertions)))]
+compile_error!(
+    "the `ota` / `hot-reload` features (the wasmi interpreter) are debug-only: release builds ship pure AOT native Rust (App Store guideline 2.5.2). Drop the feature for `--release`."
+);
+
 pub mod pack;
 
 #[cfg(target_os = "android")]

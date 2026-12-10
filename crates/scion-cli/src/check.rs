@@ -115,6 +115,10 @@ pub const LINTS: &[LintDef] = &[
         code: "SCION015",
         summary: "`cargo check` can run",
     },
+    LintDef {
+        code: "SCION016",
+        summary: "iOS release binaries link no interpreter or dynamic code loader (`--strict` only)",
+    },
 ];
 
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "m", "mm"];
@@ -164,6 +168,7 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
 
     if strict && manifest.is_file() {
         check_docs_sync(project_root, &mut diagnostics);
+        check_release_binaries(project_root, &mut diagnostics);
     }
 
     if run_cargo_check && diagnostics.iter().all(|d| d.severity != Severity::Error) {
@@ -202,6 +207,40 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
         project_root: project_root.display().to_string(),
         rust_files_scanned,
         diagnostics,
+    }
+}
+
+/// SCION016 — App Store guideline 2.5.2: every iOS release executable the project has built
+/// (`target/aarch64-apple-ios/release/`) must link neither the `wasmi` interpreter nor a dynamic
+/// code loader. Nothing to audit (no release artifact yet) is not a diagnostic.
+fn check_release_binaries(project_root: &Path, diagnostics: &mut Vec<CheckDiagnostic>) {
+    for binary in crate::release_audit::ios_release_binaries(project_root) {
+        let file = binary
+            .strip_prefix(project_root)
+            .unwrap_or(&binary)
+            .display()
+            .to_string();
+        match crate::release_audit::audit_release_binary(&binary) {
+            Ok(found) => {
+                for pattern in found {
+                    diagnostics.push(CheckDiagnostic {
+                        severity: Severity::Error,
+                        code: "SCION016".to_string(),
+                        file: file.clone(),
+                        message: format!(
+                            "release binary contains `{}`: {}. Build without the `ota` / `hot-reload` features and drop the dependency that pulls it in.",
+                            pattern.name, pattern.reason
+                        ),
+                    });
+                }
+            }
+            Err(err) => diagnostics.push(CheckDiagnostic {
+                severity: Severity::Error,
+                code: "SCION016".to_string(),
+                file,
+                message: format!("cannot audit release binary: {err}"),
+            }),
+        }
     }
 }
 

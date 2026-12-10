@@ -30,6 +30,7 @@ pub mod paths;
 pub mod plugin;
 pub mod project_docs;
 pub mod release;
+pub mod release_audit;
 pub mod scaffold;
 pub mod templates;
 pub mod scion_toml;

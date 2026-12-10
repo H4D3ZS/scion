@@ -1,8 +1,10 @@
-//! Release builds carry no `scion dev` machinery, even with the `hot-reload` feature on: builds
-//! the iOS Simulator gallery in debug (positive control) and release, and searches both binaries
-//! for strings only the reload transport, snapshot bridge and error banner contain.
+//! Release builds carry no `scion dev` machinery. The debug Simulator gallery built with
+//! `hot-reload` carries the reload transport, snapshot bridge and error banner (positive
+//! control); the same build in release is refused outright (App Store guideline 2.5.2: the
+//! interpreter is debug-only), and a plain release build contains none of the markers and
+//! passes the `scion check --strict` release-binary audit.
 //!
-//! Slow (a full release build), so opt-in:
+//! Slow (full release builds), so opt-in:
 //! `cargo test -p scion-cli --test hot_release_audit -- --ignored`.
 
 use std::path::{Path, PathBuf};
@@ -17,23 +19,30 @@ const MARKERS: [&str; 5] = [
     "saved state slot(s)", // the rehydration report
 ];
 
-fn build(release: bool) -> Option<PathBuf> {
+/// Builds the Simulator gallery; `Ok(path)` on success, `Err(stderr)` when cargo refuses.
+fn build(release: bool, hot_reload: bool) -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cmd.current_dir(&root).args([
         "build", "-p", "scion-gallery", "--bin", "scion-gallery", "--target", "aarch64-apple-ios-sim",
-        "--features", "scion-ui/hot-reload", "--message-format=json",
+        "--message-format=json",
     ]);
+    if hot_reload {
+        cmd.args(["--features", "scion-ui/hot-reload"]);
+    }
     if release {
         cmd.arg("--release");
     }
-    let out = cmd.output().ok()?;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == "scion-gallery")
         .find_map(|v| v["executable"].as_str().map(PathBuf::from))
+        .ok_or_else(|| "no scion-gallery artifact in cargo's output".to_string())
 }
 
 fn found(binary: &Path) -> Vec<&'static str> {
@@ -49,8 +58,19 @@ fn release_app_binaries_carry_no_hot_reload_code() {
         eprintln!("skipped: aarch64-apple-ios-sim is not installed");
         return;
     }
-    let debug = build(false).expect("debug binary");
+    let debug = build(false, true).expect("debug binary");
     assert_eq!(found(&debug), MARKERS, "positive control: the debug app has the reload code");
-    let release = build(true).expect("release binary");
+    // A release build cannot even enable the interpreter.
+    let refused = build(true, true).expect_err("release + hot-reload must not build");
+    assert!(
+        refused.contains("debug-only") && refused.contains("2.5.2"),
+        "expected the 2.5.2 compile error, got:\n{refused}"
+    );
+    let release = build(true, false).expect("release binary");
     assert_eq!(found(&release), Vec::<&str>::new(), "release app {}", release.display());
+    assert!(
+        scion_cli::release_audit::audit_release_binary(&release).unwrap().is_empty(),
+        "release app {} links an interpreter or dynamic loader",
+        release.display()
+    );
 }

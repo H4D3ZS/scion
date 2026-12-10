@@ -6,6 +6,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+// App Store guideline 2.5.2: the interpreted hotfix engine (`wasmi`, behind `ota` and
+// `hot-reload`) is for debug builds only (`scion dev`, Scion Go, the Simulator). A release build
+// that enables it is refused here, so a shipped app is pure ahead-of-time native Rust.
+#[cfg(all(feature = "ota", not(debug_assertions)))]
+compile_error!(
+    "the `ota` / `hot-reload` features (the wasmi interpreter) are debug-only: release builds ship pure AOT native Rust (App Store guideline 2.5.2). Drop the feature for `--release`."
+);
+
 use scion_core::Runtime;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use scion_core::{Insets, Viewport};
@@ -119,9 +127,13 @@ pub mod prelude {
     };
     pub use scion_platform::{
         BiometricKind, Biometrics, CameraCapture, CapturedPhoto, Clipboard, Coordinates, DeepLinks,
-        HapticStyle, Haptics, LifecycleEvent, Location, MockBiometrics, MockCameraCapture,
-        MockDeepLinks, MockLocation, MockPushToken, MockWebAuth, PermissionStatus, PlatformError,
-        PushToken, SecureStorage, WebAuth, storage,
+        HapticStyle, Haptics, LifecycleEvent, Location, PermissionStatus, PlatformError, PushToken,
+        SecureStorage, WebAuth, storage,
+    };
+    // Host mocks of the capability traits: debug builds only, never in a shipped app.
+    #[cfg(debug_assertions)]
+    pub use scion_platform::{
+        MockBiometrics, MockCameraCapture, MockDeepLinks, MockLocation, MockPushToken, MockWebAuth,
     };
     pub use scion_router::{Route, Router, RouterBloc, RouterEvent, RouterState, SheetPresentation};
     #[cfg(feature = "ota")]
