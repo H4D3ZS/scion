@@ -10,7 +10,9 @@
 
 mod clock;
 mod exec;
+pub mod crash;
 pub mod devtools;
+pub mod host;
 pub mod display;
 #[cfg(any(debug_assertions, feature = "devtools"))]
 pub mod hot;

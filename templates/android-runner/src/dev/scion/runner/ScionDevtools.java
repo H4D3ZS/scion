@@ -44,7 +44,7 @@ final class ScionDevtools implements SensorEventListener {
     private static final long HUD_REFRESH_MS = 250;
     private static final float SHAKE_G = 2.6f;
 
-    private final ScionActivity activity;
+    private final ScionHost activity;
     private final ScionViewMounter mounter;
     private final FrameLayout decor;
     private final float density;
@@ -61,7 +61,7 @@ final class ScionDevtools implements SensorEventListener {
     private long highlighted;
     private View[] highlight;
 
-    ScionDevtools(ScionActivity activity, ScionViewMounter mounter, Handler main) {
+    ScionDevtools(ScionHost activity, ScionViewMounter mounter, Handler main) {
         this.activity = activity;
         this.mounter = mounter;
         this.main = main;

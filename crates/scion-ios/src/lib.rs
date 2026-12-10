@@ -21,6 +21,8 @@ pub mod common;
 #[cfg(target_os = "ios")]
 pub mod app;
 #[cfg(target_os = "ios")]
+pub mod brownfield;
+#[cfg(target_os = "ios")]
 pub mod embed;
 #[cfg(target_os = "ios")]
 pub mod fonts;

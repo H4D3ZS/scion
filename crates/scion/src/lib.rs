@@ -69,6 +69,10 @@ pub use scion_ui::rich;
 /// Shared-element hero morphs.
 #[cfg(feature = "ui")]
 pub use scion_ui::hero;
+/// Embedding one Scion screen in an existing native app: `register_screen`, host props and
+/// events (`ScionViewController` / `ScionFragment` are the containers).
+#[cfg(feature = "ui")]
+pub use scion_ui::brownfield;
 
 /// Core widgets: buttons, fields, cards, sheets, dialogs, tab docks.
 #[cfg(feature = "components")]

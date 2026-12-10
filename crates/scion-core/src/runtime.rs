@@ -1935,6 +1935,13 @@ impl<'a> UiContext<'a> {
         self.runtime.register_hot_extra(name, encode, restore);
     }
 
+    /// The props the native app embedding this screen passed (`""` when the screen runs as a
+    /// standalone app); see [`crate::host`]. Decode with `serde_json` into your own type.
+    #[must_use]
+    pub fn host_props(&self) -> String {
+        crate::host::props()
+    }
+
     /// Creates and registers a new BLoC [`Store<B>`] inside the runtime.
     pub fn create_store<B: Bloc>(&mut self, initial_state: B::State) -> Store<B> {
         self.runtime.create_store::<B>(initial_state)

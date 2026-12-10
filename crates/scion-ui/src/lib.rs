@@ -47,6 +47,7 @@ pub mod kit;
 pub mod ergonomics;
 pub mod perf;
 pub mod bench;
+pub mod brownfield;
 pub mod virtualize;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).

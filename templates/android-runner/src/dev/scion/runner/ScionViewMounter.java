@@ -168,7 +168,7 @@ public final class ScionViewMounter {
     private static final String BLANK_PAGE = "about:blank";
 
 
-    private final ScionActivity activity;
+    private final ScionHost activity;
     private final FrameLayout rootContainer;
     private final HashMap<Long, View> views = new HashMap<>();
     private final HashMap<Long, ViewGroup> childHosts = new HashMap<>();
@@ -197,7 +197,7 @@ public final class ScionViewMounter {
     private boolean updatingTextFromRust = false;
 
     public ScionViewMounter(
-            ScionActivity activity, FrameLayout rootContainer, float density, float fontScale) {
+            ScionHost activity, FrameLayout rootContainer, float density, float fontScale) {
         this.activity = activity;
         this.rootContainer = rootContainer;
         this.density = Math.max(density, 1f);

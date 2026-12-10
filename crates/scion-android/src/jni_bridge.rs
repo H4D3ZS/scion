@@ -100,7 +100,7 @@ fn platform_view_handlers(slot: &str) -> Option<Arc<PlatformViewHandlers>> {
 
 /// Creates the view registered for `slot`, or returns null when there is none.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeCreatePlatformView<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeCreatePlatformView<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     activity: JObject<'caller>,
     slot: JString<'caller>,
@@ -119,7 +119,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeCreatePlatformV
 
 /// Hands new parameters to the update handler of `slot`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeUpdatePlatformView<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeUpdatePlatformView<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     view: JObject<'caller>,
@@ -139,7 +139,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeUpdatePlatformV
 
 /// Runs the unmount handler of `slot` before the view is detached.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeUnmountPlatformView<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeUnmountPlatformView<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     view: JObject<'caller>,
@@ -175,6 +175,8 @@ struct AndroidAppState {
     #[cfg(feature = "ota")]
     guest: Option<scion_ota::OtaSession>,
     runtime: Runtime,
+    /// The `ScionHost` this runtime draws into; receives the screen's host events.
+    host: Global<JObject<'static>>,
     layout: LayoutEngine,
     glyphs: GlyphRunCache,
     packer: AndroidFramePacker,
@@ -376,15 +378,50 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
         push_batch_to_java(env, &mounter_local, &batch)?;
         #[cfg(any(debug_assertions, feature = "devtools"))]
         let _ = timer.stop();
-        Ok(())
+        forward_host_events(env, &state.host)
     })
+}
+
+/// Hands every event the screen emitted during the flush to `ScionHost.onHostEvent`.
+fn forward_host_events<'local>(env: &mut Env<'local>, host: &Global<JObject<'static>>) -> jni::errors::Result<()> {
+    let events = scion_core::host::take_events();
+    if events.is_empty() {
+        return Ok(());
+    }
+    let host = env.new_local_ref(host.as_obj())?;
+    for event in events {
+        let name = env.new_string(&event.name)?;
+        let payload = env.new_string(&event.payload)?;
+        env.call_method(
+            &host,
+            jni_str!("onHostEvent"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+            &[JValue::Object(name.as_ref()), JValue::Object(payload.as_ref())],
+        )?;
+    }
+    Ok(())
+}
+
+type ScreenBuilder = Arc<dyn Fn(&mut Runtime) + Send + Sync>;
+static SCREENS: Mutex<Option<HashMap<String, ScreenBuilder>>> = Mutex::new(None);
+
+/// Registers the screen `name` builds, for a `ScionFragment.newInstance(name, props)` in a host
+/// app. Call it from `JNI_OnLoad` (`android_entry!`) or before the fragment is created.
+pub fn register_screen(name: impl Into<String>, builder: impl Fn(&mut Runtime) + Send + Sync + 'static) {
+    if let Ok(mut screens) = SCREENS.lock() {
+        screens.get_or_insert_default().insert(name.into(), Arc::new(builder));
+    }
+}
+
+fn screen(name: &str) -> Option<ScreenBuilder> {
+    SCREENS.lock().ok()?.as_ref()?.get(name).cloned()
 }
 
 /// Initializes the Rust [`Runtime`], [`LayoutEngine`], and [`AndroidFramePacker`] for a
 /// `ScionActivity` instance and flushes the initial native view hierarchy to `mounter`.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     activity: JObject<'caller>,
     mounter: JObject<'caller>,
@@ -399,10 +436,16 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
     inset_right: jfloat,
     keyboard_height: jfloat,
     rtl: jboolean,
+    entry: JString<'caller>,
+    props: JString<'caller>,
 ) {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     scion_core::devtools::launch();
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let entry = entry.try_to_string(env)?;
+        let props = props.try_to_string(env)?;
+        scion_core::host::set_props(props);
+        let host_global = env.new_global_ref(&activity)?;
         let mounter_global = env.new_global_ref(&mounter)?;
         // Before any app or OTA guest code can start a request.
         crate::net::install(env)?;
@@ -455,8 +498,17 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
         let use_native = true;
         #[cfg(feature = "ota")]
         let use_native = guest.is_none();
-        if use_native && let Some(builder) = APP_BUILDER.get() {
-            builder(&mut runtime);
+        if use_native {
+            // A registered screen (brownfield `ScionFragment`), else the app's root builder.
+            match screen(&entry) {
+                Some(builder) => builder(&mut runtime),
+                None if entry.is_empty() => {
+                    if let Some(builder) = APP_BUILDER.get() {
+                        builder(&mut runtime);
+                    }
+                }
+                None => eprintln!("[scion] no screen registered as `{entry}`; call scion::brownfield::register_screen first"),
+            }
         }
         #[cfg(feature = "ota")]
         let mut guest = guest;
@@ -481,6 +533,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
                 packer,
                 events: EventQueue::new(),
                 mounter: mounter_global,
+                host: host_global,
                 frame_clock: scion_core::display::FrameClock::new(),
                 waker: Some(waker),
             });
@@ -495,7 +548,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInit<'caller>(
 /// listeners and flushes any resulting layout diffs in one batched JNI call.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnViewportChanged<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnViewportChanged<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     width: jfloat,
@@ -551,7 +604,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnViewportChang
 /// Dispatches an Android `View.OnClickListener` event into Rust's reactive signal graph
 /// and flushes the minimal packed diff batch back to `ScionViewMounter`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchClick<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchClick<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     handler_id: jlong,
@@ -570,7 +623,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchClick<'
 /// Dispatches an Android `EditText` `TextWatcher` update into Rust's reactive signal graph
 /// and flushes the minimal packed diff batch back to `ScionViewMounter`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchText<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchText<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     handler_id: jlong,
@@ -593,7 +646,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchText<'c
 /// Dispatches a scroll offset (logical points) from a `ScrollView` / `HorizontalScrollView`
 /// scroll-change listener into Rust and flushes the resulting diff (recyclers rebind here).
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchScroll<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchScroll<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     handler_id: jlong,
@@ -615,7 +668,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchScroll<
 /// into Rust's reactive signal graph and flushes the resulting diff. All three bind handlers whose
 /// callbacks ignore the payload, so [`EventPayload::Empty`] carries them uniformly.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchSimple<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchSimple<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     handler_id: jlong,
@@ -633,7 +686,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchSimple<
 
 /// Dispatches a recognized directional swipe (`direction_code` per `pack::SWIPE_*`) into Rust.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchSwipe<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchSwipe<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     handler_id: jlong,
@@ -657,7 +710,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchSwipe<'
 /// `(dx, dy)` and velocity `(vx, vy)` in logical points into Rust for velocity-retaining gestures.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchPan<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchPan<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     handler_id: jlong,
@@ -702,7 +755,7 @@ fn guest_lifecycle(event: LifecycleEvent) -> Option<Vec<scion_core::MutationOp>>
 /// Delivers an activity lifecycle change ([`LifecycleEvent::code`]) to Rust and flushes the
 /// resulting diff.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnLifecycle<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLifecycle<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     code: jint,
@@ -741,7 +794,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnLifecycle<'ca
 /// Applies web view `node_id`'s policy to a navigation: `1` to load it, `2` to hand it to the app,
 /// and `0`, which is also the result of any error, to block it. Safe to call from any thread.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDecideNavigation<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDecideNavigation<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     node_id: jlong,
@@ -763,7 +816,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDecideNavigatio
 
 /// Dispatches a web view navigation (`phase` per `pack::navigation_event_from_wire`) into Rust.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchNavigation<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchNavigation<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     handler_id: jlong,
@@ -787,7 +840,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDispatchNavigat
 
 /// Flushes any pending reactive mutations and layout deltas to `ScionViewMounter.applyBatch`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFlushFrame<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFlushFrame<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
 ) {
@@ -800,7 +853,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFlushFrame<'cal
 /// pending, then flushes the resulting diff. An idle UI advances no clock and does no work, so the
 /// Choreographer callback is cheap every frame.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeOnVsync<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnVsync<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     frame_time_nanos: jlong,
@@ -870,7 +923,7 @@ impl scion_layout::TextMeasurer for GuestMeasurer {
 /// Whether this library was built with frame telemetry, the perf HUD and `DevTools` (debug
 /// builds, or the `devtools` feature). The runner only installs its hooks when it is.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDevtoolsEnabled<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDevtoolsEnabled<'caller>(
     _unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
 ) -> jboolean {
@@ -910,7 +963,7 @@ mod devtools_jni {
     /// Closes one frame at a `Choreographer` vsync: `budget_nanos` is the display's refresh
     /// period, `rss_bytes` the process's native + Java heap. Then answers `DevTools` commands.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFrameTelemetry<'caller>(
+    pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFrameTelemetry<'caller>(
         _unowned_env: EnvUnowned<'caller>,
         _activity: JObject<'caller>,
         frame_time_nanos: jlong,
@@ -937,7 +990,7 @@ mod devtools_jni {
 
     /// `Window.OnFrameMetricsAvailableListener` (API 24+) durations for the latest frame.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFrameMetrics<'caller>(
+    pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFrameMetrics<'caller>(
         _unowned_env: EnvUnowned<'caller>,
         _activity: JObject<'caller>,
         total_nanos: jlong,
@@ -951,7 +1004,7 @@ mod devtools_jni {
 
     /// Flips the HUD (shake, three-finger tap).
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeToggleOverlay<'caller>(
+    pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeToggleOverlay<'caller>(
         _unowned_env: EnvUnowned<'caller>,
         _activity: JObject<'caller>,
     ) {
@@ -962,7 +1015,7 @@ mod devtools_jni {
     /// rss_mb, max_hz, active_hz, bars, heights[bars]..., health[bars]...]` (heights in `0..=1`,
     /// health 0 / 1 / 2).
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeHudSnapshot<'caller>(
+    pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeHudSnapshot<'caller>(
         mut unowned_env: EnvUnowned<'caller>,
         _activity: JObject<'caller>,
     ) -> JFloatArray<'caller> {
@@ -1002,7 +1055,7 @@ mod devtools_jni {
     /// Tap-to-inspect: selects `node_id` (found by hit-testing the real view hierarchy), sends it
     /// to `DevTools`, and returns `[padding t r b l, margin t r b l]` for the highlight.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInspectNode<'caller>(
+    pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInspectNode<'caller>(
         mut unowned_env: EnvUnowned<'caller>,
         _activity: JObject<'caller>,
         node_id: jlong,
@@ -1029,7 +1082,7 @@ mod devtools_jni {
 
     /// The node selected in `DevTools` (`0` for none), so the runner can highlight it.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeSelectedNode<'caller>(
+    pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeSelectedNode<'caller>(
         _unowned_env: EnvUnowned<'caller>,
         _activity: JObject<'caller>,
     ) -> jlong {
@@ -1038,7 +1091,7 @@ mod devtools_jni {
 
     /// Whether tap-to-inspect is on.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeInspectMode<'caller>(
+    pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInspectMode<'caller>(
         _unowned_env: EnvUnowned<'caller>,
         _activity: JObject<'caller>,
     ) -> jboolean {
@@ -1049,7 +1102,7 @@ mod devtools_jni {
 /// Publishes the display: `max_hz` from `Display.getSupportedModes()` at the current
 /// resolution, Battery Saver, and adaptive refresh (`Display.hasArrSupport`, API 36+).
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDisplayCaps<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDisplayCaps<'caller>(
     _unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
     max_hz: jfloat,
@@ -1062,7 +1115,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeDisplayCaps<'ca
 /// How much the app needs frames: `0` idle (stop the `Choreographer` pump and release frame-rate
 /// votes), `1` ambient, `2` interactive (timers, async work, DevTools-driven HUD).
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionActivity_nativeFrameDemand<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFrameDemand<'caller>(
     _unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
 ) -> jint {

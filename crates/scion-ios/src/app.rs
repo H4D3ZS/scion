@@ -40,7 +40,7 @@ fn log_to_ios_console(message: &str) {
     }
 }
 
-type AppBuilder = std::rc::Rc<dyn Fn(&mut Runtime)>;
+pub(crate) type AppBuilder = std::rc::Rc<dyn Fn(&mut Runtime)>;
 
 struct IosAppState {
     #[cfg(feature = "ota")]
@@ -52,7 +52,8 @@ struct IosAppState {
     mounter: IosMounter,
     events: EventQueue,
     window: Retained<UIWindow>,
-    root_vc: Retained<ScionRootViewController>,
+    /// The view the mounter fills: the root controller's view, or an embedding controller's.
+    root_view: Retained<UIView>,
     _observer: Retained<ScionNotificationObserver>,
     keyboard_height: f32,
     /// Presentation-timestamp clock: drift-free whole-ms steps at any refresh rate.
@@ -196,6 +197,7 @@ impl IosAppState {
         }
 
         self.pace();
+        crate::brownfield::forward_host_events();
 
         #[cfg(debug_assertions)]
         if log_tap_timing {
@@ -311,9 +313,7 @@ impl IosAppState {
         mtm: MainThreadMarker,
         override_size: Option<(f32, f32)>,
     ) {
-        let Some(root_view) = self.root_vc.view() else {
-            return;
-        };
+        let root_view = self.root_view.clone();
         let mut next =
             read_viewport_from_window(&self.window, &root_view, self.keyboard_height, mtm);
         if let Some((w, h)) = override_size
@@ -624,7 +624,7 @@ pub(crate) fn handle_lifecycle(event: LifecycleEvent) {
     });
 }
 
-fn handle_view_controller_viewport_change(
+pub(crate) fn handle_view_controller_viewport_change(
     mtm: MainThreadMarker,
     override_size: Option<(f32, f32)>,
 ) {
@@ -859,6 +859,46 @@ fn bootstrap_window_for_scene(
     window.setRootViewController(Some(nav_vc.as_ref()));
     window.makeKeyAndVisible();
 
+    let builder = PENDING_BUILDER.with(|cell| cell.borrow_mut().take());
+    let state = boot_state(window.clone(), root_view, Some(nav_vc), builder, mtm);
+    APP_STATE.with(|cell| {
+        *cell.borrow_mut() = Some(state);
+    });
+
+    window
+}
+
+/// Whether a Scion runtime already runs in this process (one per process: the app's, or the
+/// first embedded `ScionViewController`'s).
+pub(crate) fn runtime_booted() -> bool {
+    APP_STATE.with(|cell| cell.borrow().is_some())
+}
+
+/// Boots the runtime for `builder` into `root_view` (inside `window`), with `nav` for pushes and
+/// sheets, and installs it as the process's runtime. Used by the app bootstrap and by an
+/// embedding [`crate::brownfield::ScionViewController`].
+pub(crate) fn boot_embedded(
+    window: Retained<UIWindow>,
+    root_view: Retained<UIView>,
+    nav: Option<Retained<UINavigationController>>,
+    builder: AppBuilder,
+    mtm: MainThreadMarker,
+) {
+    let state = boot_state(window, root_view, nav, Some(builder), mtm);
+    APP_STATE.with(|cell| {
+        *cell.borrow_mut() = Some(state);
+    });
+}
+
+/// Creates the runtime, layout engine, mounter and display link for `root_view` and runs the
+/// first flush.
+fn boot_state(
+    window: Retained<UIWindow>,
+    root_view: Retained<UIView>,
+    nav_vc: Option<Retained<UINavigationController>>,
+    builder: Option<AppBuilder>,
+    mtm: MainThreadMarker,
+) -> IosAppState {
     // Before any app or OTA guest code can start a request.
     crate::net::install();
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
@@ -866,8 +906,10 @@ fn bootstrap_window_for_scene(
 
     let layout = LayoutEngine::new();
     let measurer = IosTextMeasurer::new(mtm);
-    let mut mounter = IosMounter::new(root_view, mtm);
-    mounter.set_navigation_controller(nav_vc);
+    let mut mounter = IosMounter::new(root_view.clone(), mtm);
+    if let Some(nav_vc) = nav_vc {
+        mounter.set_navigation_controller(nav_vc);
+    }
     let observer = ScionNotificationObserver::register(mtm);
 
     #[cfg(feature = "ota")]
@@ -879,7 +921,6 @@ fn bootstrap_window_for_scene(
     let use_native = true;
     #[cfg(feature = "ota")]
     let use_native = guest.is_none();
-    let builder = PENDING_BUILDER.with(|cell| cell.borrow_mut().take());
     if use_native && let Some(builder) = &builder {
         builder(&mut runtime);
     }
@@ -895,7 +936,7 @@ fn bootstrap_window_for_scene(
         mounter,
         events: EventQueue::new(),
         window: window.clone(),
-        root_vc,
+        root_view,
         _observer: observer,
         keyboard_height: 0.0,
         frame_clock: scion_core::display::FrameClock::new(),
@@ -917,12 +958,7 @@ fn bootstrap_window_for_scene(
         guest.set_net_waker(|| scion_core::MainThreadWaker::wake(&IosWaker));
     }
     state.flush_all(false);
-
-    APP_STATE.with(|cell| {
-        *cell.borrow_mut() = Some(state);
-    });
-
-    window
+    state
 }
 
 /// Starts a pure-Rust UIKit application via `UIApplication::main` (`UIApplicationMain`),

@@ -27,7 +27,7 @@ pub mod net;
 #[cfg(target_os = "android")]
 pub use crate::jni_bridge::{
     PlatformViewCreate, PlatformViewHandlers, PlatformViewUnmount, PlatformViewUpdate, on_load_register_app,
-    register_android_app, register_platform_view, register_platform_view_with,
+    register_android_app, register_platform_view, register_platform_view_with, register_screen,
 };
 #[cfg(target_os = "android")]
 pub use crate::measure::AndroidTextMeasurer;

@@ -49,9 +49,9 @@ fn java_knows_every_opcode_rust_sends() {
 #[test]
 fn java_declares_every_native_method_rust_exports() {
     let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
-    let activity = java("ScionActivity");
+    let activity = java("ScionHost");
     let exported: Vec<&str> = bridge
-        .split("fn Java_dev_scion_runner_ScionActivity_")
+        .split("fn Java_dev_scion_runner_ScionHost_")
         .skip(1)
         .filter_map(|rest| rest.split('<').next())
         .collect();
@@ -75,7 +75,7 @@ fn java_declares_every_native_method_rust_exports() {
 fn java_defines_every_method_rust_calls_with_the_same_signature() {
     let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
     let measure = repo_file("crates/scion-android/src/measure.rs");
-    let (mounter, activity) = (java("ScionViewMounter"), java("ScionActivity"));
+    let (mounter, activity) = (java("ScionViewMounter"), java("ScionHost"));
     let flat = |source: &str| source.split_whitespace().collect::<Vec<_>>().join(" ");
     for (rust, signature, java, declaration) in [
         (
@@ -183,7 +183,7 @@ fn bundled_dex_was_built_from_these_sources() {
 
 #[test]
 fn wire_codes_decode_to_events() {
-    let activity = java("ScionActivity");
+    let activity = java("ScionHost");
     for (name, event) in [
         ("FOREGROUND", LifecycleEvent::Foreground),
         ("INACTIVE", LifecycleEvent::Inactive),
@@ -253,8 +253,8 @@ fn java_velocity_and_pacing_match_rust() {
     // Shader time follows the frame being drawn, never a fixed step or the wall clock.
     assert!(mounter.contains("AnimationUtils.currentAnimationTimeMillis()"));
     assert!(!mounter.contains("android.view.VelocityTracker"), "every drag uses ScionVelocity");
-    let activity = java("ScionActivity");
+    let activity = java("ScionHost");
     for api in ["getSupportedModes()", "isPowerSaveMode()", "hasArrSupport()", "setFrameRatePowerSavingsBalanced(true)", "REQUESTED_FRAME_RATE_CATEGORY_HIGH", "preferredDisplayModeId"] {
-        assert!(activity.contains(api), "ScionActivity never uses {api}");
+        assert!(activity.contains(api), "ScionHost never uses {api}");
     }
 }

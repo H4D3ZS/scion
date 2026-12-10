@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Precompiles `templates/android-runner` (ScionActivity + ScionViewMounter) into
+# Precompiles `templates/android-runner` (ScionActivity, ScionHost, ScionFragment + ScionViewMounter) into
 # `classes.dex` and `ScionActivity.aar` using only `javac` + `d8` + `jar` (ZERO Gradle!).
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,6 +35,8 @@ mkdir -p "$TMP_OUT/classes" "$TMP_OUT/aar"
     -classpath "$PLATFORM_JAR" \
     -d "$TMP_OUT/classes" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionActivity.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionHost.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionFragment.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionViewMounter.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionDevtools.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionVelocity.java" \
