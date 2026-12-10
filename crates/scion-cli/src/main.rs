@@ -23,7 +23,9 @@ use scion_cli::skills::{
 };
 use scion_cli::release::{BuildStage, run_release};
 use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
-use scion_cli::verify::{run_verify_hello_lippie, run_verify_hello_lippie_on_screen};
+use scion_cli::verify::{
+    is_framework_checkout, run_verify_hello_lippie, run_verify_hello_lippie_on_screen, run_verify_project,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -125,7 +127,9 @@ COMMANDS:
     mcp [--host <addr>] [--port <n>]    Start the JSON-RPC 2.0 MCP server (stdio by default;
                                         HTTP when --host is set; non-loopback hosts require a
                                         printed SCION_MCP_TOKEN bearer token)
-    verify [--screen <route>]           Autonomous multi-viewport + parity layout audit (JSON)
+    verify [--dir <path>] [--screen <route>] [--reference]
+                                        Multi-viewport + accessibility + parity layout audit (JSON)
+                                        of the app in the current project (--reference: hello-lippie)
     devtools [--port 9339] [--http-port 9340] [--tui | --json [--seconds N]] [--no-open]
                                         Live profiler + inspector for a running debug app (browser
                                         dashboard; adb forward for Android, direct for Simulator)
@@ -682,18 +686,29 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
 }
 
 fn cmd_verify(args: &[String]) -> ExitCode {
-    let report = match flag_value(args, "--screen") {
-        Some(screen) => run_verify_hello_lippie_on_screen(Some(&screen)),
-        None => run_verify_hello_lippie(),
-    };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&report).unwrap_or_default()
-    );
-    if report.passed {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    let project_root = flag_value(args, "--dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let screen = flag_value(args, "--screen");
+    // Inside the framework checkout (or with --reference) the audit covers the reference app;
+    // in an app it covers that app's `build_app`.
+    if has_flag(args, "--reference") || is_framework_checkout(&project_root) {
+        let report = match screen {
+            Some(screen) => run_verify_hello_lippie_on_screen(Some(&screen)),
+            None => run_verify_hello_lippie(),
+        };
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        return if report.passed { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    match run_verify_project(&project_root, screen.as_deref()) {
+        Ok(report) => {
+            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+            if report["passed"] == true { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 

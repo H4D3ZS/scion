@@ -20,9 +20,14 @@ as a doctest of the `scion` crate (warnings denied), so the API shown here is th
    `main` in the same file for brevity.)
 4. Build inside `rt.build(|cx| { ... })`. Containers take a child closure:
    `cx.vstack(|cx| ...)`, `Row::new(cx, |cx| ...)`, `PageScaffold::new(theme).mount(cx, |cx| ...)`.
+   Widgets are free functions, `name(cx, ..., theme)` (`button`, `app_bar`, `tab_dock`,
+   `stat_tile`, `status_banner`, `toast`); a `Name::new(..)` builder exists only for optional
+   settings (`BottomSheet::new(theme).title(..)`, `StatusBanner::info(..).title(..)`) and ends in
+   `.mount(cx, ..)`. Long lists: `VirtualList::builder(..)` / `VirtualGrid::builder(..)` only.
 5. State: `let n = cx.use_state(0);` gives a `Copy` handle. Read with `.get()` (tracked) or
    `.get_untracked()`, write with `.set(v)` / `.update(|v| ...)`. Capture it in `move` closures; no
    `Rc`, no `clone()`. Derived: `cx.use_derived(move || ...)`. Side effects: `cx.use_effect`.
+   Async data: `cx.use_query::<T>()`. Every hook takes `&mut cx`, so call it on its own `let` line.
 6. Reactive UI: `cx.reactive_text(move || ...)` for text, `.reactive(move |patch| ...)` for any
    other property (`patch.set_hidden`, `set_opacity`, `set_text_color`, ...).
 7. Colors, spacing, radii and type come from the `Theme` (`Preset::X.resolve(cx)`): `theme.ink`,
@@ -44,7 +49,7 @@ as a doctest of the `scion` crate (warnings denied), so the API shown here is th
    and expose `pub fn build_app(rt: &mut Runtime)` from `src/lib.rs`.
 2. Start from the closest recipe below; keep its imports and structure.
 3. `cargo check` until it compiles with no warnings.
-4. `scion check --strict` (static guardrails SCION001-SCION015 plus `cargo check`). Fix every
+4. `scion check --strict` (static guardrails SCION001-SCION016 plus `cargo check`). Fix every
    diagnostic using the table below.
 5. Run the layout audit: `scion verify` audits the reference app; for your own app, call
    `scion_cli::verify::run_verify_with_builder("my-app", build_app)` from a test or harness
@@ -57,13 +62,11 @@ as a doctest of the `scion` crate (warnings denied), so the API shown here is th
 
 | Symptom | Fix |
 | --- | --- |
-| E0499 `cannot borrow *cx as mutable more than once` | A `NodeBuilder` borrows `cx`. End the chain with `;` (or keep `.id()`) before calling `cx` again. |
+| E0499 `cannot borrow *cx as mutable more than once` | A `NodeBuilder` borrows `cx`. End the chain with `;` (or keep `.id()`) before calling `cx` again. Hooks take `&mut cx` too: `let name = cx.use_state(..);` on its own line, never inline in another call's arguments. |
 | E0597 `count` does not live long enough / E0373 closure may outlive the current function | The closure borrows a signal: add `move` to it and to every enclosing child closure (`.mount(cx, move \|cx\| ..)`). Signals and `Theme` are `Copy`. |
 | E0382 use of moved value (a `Vec` / `String` captured by two closures) | `let rows2 = rows.clone();` per closure, or keep the data in a `Signal<Vec<T>>`. |
-| E0283 type annotations needed for `None` in `app_bar` | `app_bar(cx, "Title", theme, None::<fn()>)`. |
 | E0599 no method named `text_style` found for `NodeBuilder` (also `glass_blur`, `shader`, `hero`, `interactive_press`) | These are trait methods (`Typography`, `NativeChrome`, `Shaded`, `Heroic`, `Kinetic`); import `scion::prelude::*`. |
-| E0308 expected `scion_core::TextStyle`, found `TextStyle` in `patch.set_text_style` | `TextStyle` in the prelude is the theme type scale; in a patch set `set_font_size` / `set_text_color`, or apply `.text_style(..)` on the builder. |
-| E0308 expected `&Runtime`, found `&mut UiContext` for `Query::new` | Create queries in `build_app` before `rt.build`: `let q = Query::<T>::new(rt);`. |
+| E0599 no method named `new` found for `Query` taking `cx` | Queries are hooks: `let q = cx.use_query::<T>();` inside the build. |
 | E0507 cannot move out of `label`, a captured variable in an `Fn` closure | Handlers and `reactive_text` run many times: clone inside (`sink.set(label.clone())`) or read a signal. |
 | E0277 the trait bound `T: Clone` is not satisfied (on `signal.get()`) | Borrow with `.with(\|v\| v.title.clone())`, or derive `Clone` for `T`. |
 | SCION006 `unsafe` outside the FFI modules | Remove it; app code never needs `unsafe`. |
@@ -91,7 +94,7 @@ pub fn build_app(rt: &mut Runtime) {
     rt.build(|cx| {
         let theme = Preset::Shadcn.resolve(cx);
         PageScaffold::new(theme).mount(cx, move |cx| {
-            app_bar(cx, "Home", theme, None::<fn()>);
+            app_bar(cx, "Home", theme);
             cx.text("Welcome back").text_style(TextStyle::headline(theme));
             cx.text("Native views, laid out by taffy.").text_style(TextStyle::body(theme));
         });
@@ -157,7 +160,7 @@ pub fn build_app(rt: &mut Runtime) {
             email.with(|e| e.contains('@')) && password.with(|p| p.chars().count() >= 8)
         });
         PageScaffold::new(theme).mount(cx, move |cx| {
-            app_bar(cx, "Create account", theme, None::<fn()>);
+            app_bar(cx, "Create account", theme);
             form_field(cx, "Email", email_error, theme, move |cx| {
                 cx.text_input(email)
                     .placeholder("you@example.com")
@@ -194,7 +197,7 @@ pub fn build_app(rt: &mut Runtime) {
         let orders: Vec<String> = (1..=5_000).map(|i| format!("Order #{i}")).collect();
         let count = orders.len();
         PageScaffold::new(theme).scrollable(false).mount(cx, move |cx| {
-            app_bar(cx, "Orders", theme, None::<fn()>);
+            app_bar(cx, "Orders", theme);
             // Only visible rows exist as native views; each row reads its recycled `index`.
             VirtualList::builder(move || count, 52.0).gap(1.0).build(cx, move |cx, index| {
                 let orders = orders.clone();
@@ -253,7 +256,7 @@ pub fn build_app(rt: &mut Runtime) {
                 // Every tab stays mounted; hide the inactive ones so state survives switches.
                 for (i, title) in ["Home", "Search", "Profile"].into_iter().enumerate() {
                     cx.vstack(move |cx| {
-                        app_bar(cx, title, theme, None::<fn()>);
+                        app_bar(cx, title, theme);
                         cx.text(format!("{title} content")).text_style(TextStyle::body(theme));
                     })
                     .gap(theme.m)
@@ -306,7 +309,7 @@ pub fn build_app(rt: &mut Runtime) {
         let current = router.select_current();
         PageScaffold::new(theme).mount(cx, move |cx| {
             cx.vstack(move |cx| {
-                app_bar(cx, "Shop", theme, None::<fn()>);
+                app_bar(cx, "Shop", theme);
                 for id in [7u32, 42] {
                     list_row(cx, "bag", format!("Product {id}"), theme)
                         .on_tap(move || router.push(AppRoute::Product(id)));
@@ -316,7 +319,7 @@ pub fn build_app(rt: &mut Runtime) {
             .reactive(move |patch| patch.set_hidden(current.get() != AppRoute::Home));
 
             cx.vstack(move |cx| {
-                app_bar(cx, "Product", theme, Some(move || router.pop()));
+                app_bar_with_back(cx, "Product", theme, move || router.pop());
                 cx.reactive_text(move || match current.get() {
                     AppRoute::Product(id) => format!("Product {id}"),
                     AppRoute::Home => String::new(),
@@ -470,9 +473,9 @@ pub struct User {
 }
 
 pub fn build_app(rt: &mut Runtime) {
-    let user = Query::<User>::new(rt);
     rt.build(move |cx| {
         let theme = Preset::Shadcn.resolve(cx);
+        let user = cx.use_query::<User>();
         PageScaffold::new(theme).mount(cx, move |cx| {
             cx.reactive_text(move || match user.state() {
                 QueryState::Idle => "Pull to load".to_string(),

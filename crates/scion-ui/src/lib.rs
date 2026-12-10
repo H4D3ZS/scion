@@ -55,7 +55,7 @@ pub mod prelude {
     pub use crate::components::{
         AlertDialog, BottomSheet, ButtonVariant, Carousel, Checkbox, FormField, MediaCard,
         PasswordField, ProductCard, ProgressBar, SegmentedControl, StatTile, StatusBanner,
-        StatusKind, TabDock, TextArea, Toast, ToggleSwitch, alert_dialog, app_bar, avatar,
+        StatusKind, TabDock, TextArea, Toast, ToggleSwitch, alert_dialog, app_bar, app_bar_with_back, avatar,
         avatar_reactive, badge, bottom_sheet, button, card, carousel, checkbox, chip, chip_colors,
         divider, divider_labeled, empty_state, form_field, list_row, media_card, password_field,
         product_card, progress_bar, search_field, segmented_control, skeleton, stat_tile,
@@ -95,7 +95,7 @@ pub mod prelude {
         animate_to, animated_counter, scroll_to, like_burst, parallax_scroll_header, pull_to_refresh, staggered_entrance,
         swipe_action_row,
     };
-    pub use crate::presets::Preset;
+    pub use crate::presets::{MATERIAL3_BASELINE_SEED, Preset};
     pub use crate::shader::{Shaded, Shader, ShaderPreset};
     pub use crate::hero::{HERO_SPRING, Heroic};
     pub use crate::physics::{FeedbackStyle, SpringTracker, Tactile};
@@ -110,7 +110,6 @@ pub mod prelude {
     pub use crate::kit::navigation_bar::navigation_bar;
     pub use crate::kit::popover::{MenuItem, dropdown_menu, popover};
     pub use crate::rich::{RichText, Span, linkify, reactive_rich_text, rich_text, sale_price};
-    pub use crate::virtualize::{virtual_grid, virtual_list};
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
     };

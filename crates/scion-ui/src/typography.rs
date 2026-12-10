@@ -224,6 +224,19 @@ impl<'a> Typography<'a> for NodeBuilder<'a> {
     }
 }
 
+/// A theme style as the arena stores it, for `patch.set_text_style(..)` in a reactive closure
+/// (the fluid range and the header role are build-time builder settings, so they stay as set).
+impl From<TextStyle> for scion_core::ResolvedTextStyle {
+    fn from(style: TextStyle) -> Self {
+        Self {
+            font_size: style.size,
+            weight: style.weight,
+            color_rgba: style.color,
+            font_family: style.traits_family(),
+        }
+    }
+}
+
 /// Mounts a static text node in `style`.
 pub fn styled_text<'a>(
     cx: &'a mut UiContext<'_>,

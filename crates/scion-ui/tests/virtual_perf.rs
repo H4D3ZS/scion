@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use scion_ui::prelude::*;
+use scion_ui::virtualize::virtual_list;
 
 #[test]
 fn thousand_item_feed_scroll_tick_fits_the_frame_budget() {

@@ -225,14 +225,24 @@ fn crate_summary(source: &str) -> String {
     text.replace("[`", "`").replace("`]", "`")
 }
 
-/// Collects the public item names under `src`, and every public declaration as text.
+/// Collects the public item names under `src` as the paths an app writes (`Frame` for a root
+/// export or re-export, `devtools::serve` for an item that stays in its module), and every public
+/// declaration as text.
 fn public_api(src: &Path) -> Result<(BTreeSet<String>, String), String> {
     let mut items = BTreeSet::new();
     let mut declarations = Vec::new();
+    let root = [src.join("lib.rs"), src.join("main.rs")]
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| read(&p))
+        .transpose()?
+        .unwrap_or_default();
+    let reexports = root_reexports(&root);
     for path in rust_files(src) {
         let source = read(&path)?;
         // Test modules follow the code they test.
         let source = source.split("\n#[cfg(test)]\nmod ").next().unwrap_or_default();
+        let module = module_path(src, &path);
         let mut lines = source.lines();
         while let Some(line) = lines.next() {
             let trimmed = line.trim_start();
@@ -244,7 +254,17 @@ fn public_api(src: &Path) -> Result<(BTreeSet<String>, String), String> {
             if !line.starts_with(' ')
                 && let Some(name) = item_name(trimmed)
             {
-                items.insert(name);
+                let at_root = module.is_empty()
+                    || is_macro
+                    || reexports.names.contains(&name)
+                    || reexports.globs.iter().any(|m| module == *m || module.starts_with(&format!("{m}::")));
+                let top = module.split("::").next().unwrap_or_default();
+                // An item in a private module that the root does not re-export is not API.
+                if at_root {
+                    items.insert(name);
+                } else if reexports.pub_mods.contains(top) {
+                    items.insert(format!("{module}::{name}"));
+                }
             }
             declarations.push(declaration(trimmed, &mut lines));
         }
@@ -296,6 +316,69 @@ fn declaration<'a>(first: &str, lines: &mut impl Iterator<Item = &'a str>) -> St
         (false, false) => text.find('{'),
     };
     text[..end.unwrap_or(text.len())].trim().to_string()
+}
+
+/// `a::b` for `src/a/b.rs` or `src/a/b/mod.rs`; empty for the crate root.
+fn module_path(src: &Path, file: &Path) -> String {
+    let rel = file.strip_prefix(src).unwrap_or(file).with_extension("");
+    let mut parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if parts.last().is_some_and(|last| last == "mod") {
+        parts.pop();
+    }
+    if parts.len() == 1 && matches!(parts[0].as_str(), "lib" | "main") {
+        parts.clear();
+    }
+    parts.join("::")
+}
+
+/// What the crate root exposes: item names from `pub use a::{B, c}` / `pub use a::B;`, the
+/// modules re-exported whole by `pub use a::*;`, and the public modules (`pub mod a;`).
+#[derive(Default)]
+struct RootReexports {
+    names: BTreeSet<String>,
+    globs: BTreeSet<String>,
+    pub_mods: BTreeSet<String>,
+}
+
+fn root_reexports(root: &str) -> RootReexports {
+    let mut out = RootReexports::default();
+    let mut lines = root.lines();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        if let Some(module) = trimmed.strip_prefix("pub mod ") {
+            let name: String = module.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            out.pub_mods.insert(name);
+            continue;
+        }
+        if !trimmed.starts_with("pub use ") {
+            continue;
+        }
+        let statement = declaration(trimmed, &mut lines);
+        let body = statement.trim_start_matches("pub use ").trim_end_matches(';');
+        let body = body.strip_prefix("crate::").or_else(|| body.strip_prefix("self::")).unwrap_or(body);
+        if let Some(module) = body.strip_suffix("::*") {
+            out.globs.insert(module.to_string());
+            continue;
+        }
+        let (prefix, list) = match body.split_once('{') {
+            Some((prefix, list)) => (prefix, list.trim_end_matches('}')),
+            None => ("", body),
+        };
+        let _ = prefix;
+        for entry in list.split(',') {
+            // `Name`, `path::Name`, `self`, `Name as Alias`.
+            let entry = entry.trim();
+            let name = entry.split(" as ").last().unwrap_or(entry).trim();
+            let name = name.rsplit("::").next().unwrap_or(name);
+            if !name.is_empty() && name != "self" {
+                out.names.insert(name.to_string());
+            }
+        }
+    }
+    out
 }
 
 fn item_name(declaration: &str) -> Option<String> {

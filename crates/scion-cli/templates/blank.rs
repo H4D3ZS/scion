@@ -17,7 +17,7 @@ pub fn build_app(rt: &mut Runtime) {
             move |cx| {
                 // Tab 0: Home dashboard.
                 cx.vstack(move |cx| {
-                    app_bar(cx, "__SCION_APP_NAME__", theme, None::<fn()>);
+                    app_bar(cx, "__SCION_APP_NAME__", theme);
 
                     StatusBanner::info("Running on authentic OS primitives via scion-ui.", theme)
                         .title("Ready")
@@ -67,7 +67,7 @@ pub fn build_app(rt: &mut Runtime) {
 
                 // Tab 1: Responsive catalog / explore view.
                 cx.vstack(move |cx| {
-                    app_bar(cx, "Explore", theme, None::<fn()>);
+                    app_bar(cx, "Explore", theme);
                     search_field(cx, "Search items...", query, theme);
                     segmented_control(cx, &["All", "Featured", "New"], filter_tab, theme);
 
@@ -88,7 +88,7 @@ pub fn build_app(rt: &mut Runtime) {
 
                 // Tab 2: Settings / profile view.
                 cx.vstack(move |cx| {
-                    app_bar(cx, "Profile", theme, None::<fn()>);
+                    app_bar(cx, "Profile", theme);
                     card(cx, theme, move |cx| {
                         cx.hstack(move |cx| {
                             avatar(cx, "S", 48.0, theme);

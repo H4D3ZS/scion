@@ -70,7 +70,7 @@ pub use crate::mutation::{
 pub use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
-    TextStyle, Transform, UiNode, VisibilityStyle,
+    ResolvedTextStyle, Transform, UiNode, VisibilityStyle,
 };
 pub use crate::exec::TaskId;
 pub use crate::runtime::{HOOK_TAG, NodeBuilder, Runtime, UiContext, frame_loop};

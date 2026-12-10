@@ -27,7 +27,7 @@ use crate::perf::DirtyKind;
 use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
-    TextStyle, UiNode, VisibilityStyle,
+    ResolvedTextStyle, UiNode, VisibilityStyle,
 };
 use crate::semantics::SemanticsNode;
 use crate::signal::{Signal, SignalStore, SignalStoreExt, enter_store, install_default_store};
@@ -67,7 +67,7 @@ struct MountedSnapshot {
     a11y_disabled: bool,
     web_view: Option<WebViewConfig>,
     lazy_template: Option<(u32, usize)>,
-    text_style: TextStyle,
+    text_style: ResolvedTextStyle,
     background: BackgroundStyle,
     visibility: VisibilityStyle,
     frame: Option<Frame>,
@@ -1436,7 +1436,7 @@ impl Runtime {
         }
 
         let resolved_text_style = node.resolved_text_style(&self.viewport);
-        if node.is_text_bearing() || resolved_text_style != TextStyle::default() {
+        if node.is_text_bearing() || resolved_text_style != ResolvedTextStyle::default() {
             ops.push(MutationOp::SetTextStyle {
                 id,
                 font_size: resolved_text_style.font_size,
@@ -1619,7 +1619,7 @@ impl Runtime {
             {
                 return false;
             }
-            let strip = |t: &TextStyle| TextStyle { color_rgba: 0, ..t.clone() };
+            let strip = |t: &ResolvedTextStyle| ResolvedTextStyle { color_rgba: 0, ..t.clone() };
             geometry_same &= n.layout == o.layout
                 && n.text == o.text
                 && n.image == o.image
@@ -1924,8 +1924,31 @@ impl<'a> UiContext<'a> {
     }
 
     /// Creates and registers a new BLoC [`Store<B>`] inside the runtime.
-    pub fn create_store<B: Bloc>(&self, initial_state: B::State) -> Store<B> {
+    pub fn create_store<B: Bloc>(&mut self, initial_state: B::State) -> Store<B> {
         self.runtime.create_store::<B>(initial_state)
+    }
+
+    /// A [`Query<T>`](crate::Query) owned by the runtime: the declarative async cache with
+    /// `Idle` / `Loading` / `Ready` / `Stale` / `Error` states. Like every hook it is created
+    /// inside the build, so a screen needs no `&Runtime` plumbing.
+    ///
+    /// ```
+    /// use scion_core::{QueryState, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let users = rt.build(|cx| {
+    ///     let users = cx.use_query::<Vec<String>>();
+    ///     cx.reactive_text(move || match users.state() {
+    ///         QueryState::Ready(list) => format!("{} users", list.len()),
+    ///         _ => "Loading…".to_string(),
+    ///     });
+    ///     users
+    /// });
+    /// users.begin_load();
+    /// users.resolve(vec!["ada".into()]);
+    /// assert_eq!(users.state_untracked(), QueryState::Ready(vec!["ada".to_string()]));
+    /// ```
+    pub fn use_query<T: Clone + 'static>(&mut self) -> crate::Query<T> {
+        crate::Query::new(self.runtime)
     }
 
     /// Runs `future` on the UI thread, where it can read and write signals directly. It belongs to
@@ -1966,7 +1989,7 @@ impl<'a> UiContext<'a> {
     ///     cx.reactive_text(move || format!("Count: {}", count.get()));
     /// });
     /// ```
-    pub fn use_state<T: 'static>(&self, initial: T) -> Signal<T> {
+    pub fn use_state<T: 'static>(&mut self, initial: T) -> Signal<T> {
         self.runtime.create_keyed_signal(self.current_parent, initial)
     }
 

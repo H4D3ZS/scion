@@ -80,7 +80,7 @@ fn build_showcase(rt: &mut Runtime, show_sheet: bool, show_dialog: bool) {
             PageScaffold::new(theme).mount_with_footer(
                 cx,
                 move |cx| {
-                    app_bar(cx, "Showcase", theme, Some(|| {}));
+                    app_bar_with_back(cx, "Showcase", theme, || {});
                     search_field(cx, "Search for sneakers, brands...", query, theme);
                     text_field(cx, "Email", "you@example.com", email, theme);
                     password_field(cx, "Password", "Enter password", password, theme);

@@ -916,7 +916,7 @@ mod lint_tests {
     #[test]
     fn every_emitted_code_is_documented() {
         let codes: Vec<&str> = LINTS.iter().map(|lint| lint.code).collect();
-        let expected: Vec<String> = (1..=15).map(|n| format!("SCION{n:03}")).collect();
+        let expected: Vec<String> = (1..=LINTS.len()).map(|n| format!("SCION{n:03}")).collect();
         assert_eq!(codes, expected);
 
         let source = include_str!("check.rs");

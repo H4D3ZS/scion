@@ -53,7 +53,7 @@ Agent skill with compiled recipes and an error-to-fix table: `ai/SKILL.md`.
 
 ## Build & Verify (agents run these)
 - `cargo check` — must compile with no warnings
-- `scion check --strict` — static guardrails SCION001-SCION015 + `cargo check`; also fails on stale generated docs
+- `scion check --strict` — static guardrails SCION001-SCION016 + `cargo check`; also fails on stale generated docs and on an iOS release binary that links `wasmi` / `dlopen`
 - `scion verify` — multi-viewport + RTL + accessibility + native/OTA parity + <2.0ms P99 frame-budget audit (JSON) of the reference app; audit your own app with `scion_cli::verify::run_verify_with_builder(name, build_app)`
 - `scion doctor` — toolchains + App Store / Google Play submission audit (also gates `scion ship`)
 - `scion docs --write` — regenerate `ARCHITECTURE.md` and `llms.txt` after changing a public API
@@ -128,7 +128,7 @@ const LAYOUT_TOPIC: &str = r#"# Project Scion — Topic: layout
 - `scion identity --tolerance 0.5` fails on cross-platform frame drift, spacing drift, near-miss misalignment, and interactive controls below 44x44.
 
 ## Parity
-- Hooks: `cx.use_state(v)` (useState) / `cx.use_derived(|| ..)` (useMemo) / `cx.use_effect(|| ..)` (useEffect, dependencies tracked automatically).
+- Hooks: `cx.use_state(v)` (useState) / `cx.use_derived(|| ..)` (useMemo) / `cx.use_effect(|| ..)` (useEffect, dependencies tracked automatically) / `cx.use_query::<T>()`.
 - Familiar names (`scion_ui::ergonomics`): `Row`/`Column`/`Stack`/`Spacer`, `Pressable`, `ScrollView::vertical`, `VirtualList::builder` (FlatList / ListView.builder), `VirtualGrid::builder`, `Modal`, `BottomSheet`. Full guide: `docs/MIGRATION.md`.
 - React Native: `View`+Flexbox -> `cx.vstack/.hstack` + taffy; `Dimensions`/`useWindowDimensions` -> `Viewport`; `SafeAreaView` -> automatic `Screen` safe-area injection.
 - Flutter: `Column`/`Row`/`Expanded` -> `vstack`/`hstack`/`.flex_grow`; `MediaQuery` -> `Viewport`; `LayoutBuilder` -> `.on_compact/.on_expanded`.
@@ -199,7 +199,7 @@ router.gate(is_signed_in, ShopRoute::Login);                   // GoRouter redir
 const DATA_TOPIC: &str = r#"# Project Scion — Topic: data
 
 ## API
-- `Query::<T>::new(&rt)` holds a reactive `Signal<QueryState<T>>`.
+- `let q = cx.use_query::<T>();` (or `Query::<T>::new(&rt)` outside a build) holds a reactive `Signal<QueryState<T>>`.
 - `QueryState<T>::{Idle, Loading, Ready(T), Stale(T), Error(String)}` with `.value()`, `.is_fetching()`.
 - `q.begin_load()/.refetch()` keep a prior `Ready(v)` as `Stale(v)` (stale-while-revalidate); `q.resolve(v)` -> Ready; `q.fail(msg)` keeps cache as Stale else Error; `q.invalidate()`.
 - Drive completions from an `Effect::task` feeding `handle.dispatch(..)` back onto the UI thread via `MainThreadWaker`.
@@ -491,7 +491,7 @@ pub fn generate_llms_txt() -> String {
 - 100% standard Safe Rust user code: one dependency (`scion`, `default = ["full"]`) and one import (`use scion::prelude::*;`; the `scion-ui` facade's `scion_ui::prelude` is the same set). Full Rust syntax (`format!`, closures, iterators, traits, arbitrary Cargo crates).
 - Display pacing (no hardcoded frame rates): `scion_core::display` publishes the panel ceiling (`UIScreen.maximumFramesPerSecond` / `Display.getSupportedModes()`), Low Power / Battery Saver and adaptive refresh; budgets are `1_000_000 / active_hz` us and a frame is dropped above budget x 1.15. Display links and Android frame-rate votes request the panel maximum only while timers, input, springs or shaders run, and stop when idle (LTPO / ARR panels drop); ambient shaders cap at 30Hz in Low Power. Drive animation with `rt.schedule_frame(|now_ms| ..)` or `scion_core::frame_loop(|now_ms| -> bool)` (once per presented frame), never a fixed step. Release velocity comes from coalesced (iOS) / historical (Android) touches via `scion_layout::motion::VelocityTracker`. Generated iOS `Info.plist`s carry `CADisableMinimumFrameDurationOnPhone`.
 - Profiling (debug builds, or the `devtools` feature for optimized builds; compiled out of release): `ScionPerfOverlay::show()` floating native HUD (FPS, 60-frame green/amber/red sparkline, dropped frames, Rust+Taffy us, native mount ms, RAM; shake / three-finger tap / `scion.toml` `[dev] perf_overlay = true`). `scion devtools` = browser dashboard over a loopback WebSocket (frame timeline, slow-frame drilldown with route + MutationOp batch + spans, arena snapshot, tap-to-inspect with padding/margin/safe area/native class/signals, op stream, wasmi memory/fuel); `--json`, `--snapshot`, `--inspect <id>`, `--tui`. `scion bench [virtual_list_1000|theme_rebuild|hero_morph|glass_shader_scroll] [--platform ios|android|host] --max-p99-ms 8.33` reports P50/P95/P99/P99.9, dropped vsyncs (interval > budget x 1.15) and peak RSS; apps opt in with `scion_ui::bench::mount_from_env(rt)`.
-- Hooks on `UiContext`: `cx.use_state(v)` (useState), `cx.use_derived(|| ..)` (useMemo), `cx.use_effect(|| ..)` (useEffect; dependencies tracked automatically). Familiar names: `Row`/`Column`/`Stack`/`Spacer`/`Pressable`/`ScrollView`/`Modal`, `VirtualList::builder` (FlatList / ListView.builder), `VirtualGrid::builder`. See `docs/MIGRATION.md`.
+- Hooks on `UiContext` (all `&mut self`): `cx.use_state(v)` (useState), `cx.use_derived(|| ..)` (useMemo), `cx.use_effect(|| ..)` (useEffect; dependencies tracked automatically), `cx.use_query::<T>()` (async data), `cx.create_store::<B>(state)`, `cx.spawn(fut)`. Familiar names: `Row`/`Column`/`Stack`/`Spacer`/`Pressable`/`ScrollView`/`Modal`, `VirtualList::builder` (FlatList / ListView.builder), `VirtualGrid::builder`. See `docs/MIGRATION.md`.
 - ZERO Swift/Kotlin transpilation, ZERO `.swift`/`.kt`/`.xcodeproj`/`build.gradle` files in user repos, ZERO proc-macros (`syn`/`quote`) in user code, ZERO nested generic widget types.
 - Flat `SlotMap<NodeId, UiNode>` arena in `scion-core`; concrete `NodeBuilder<'_>` returned by every builder method.
 - Single geometry authority: `scion-layout` (`taffy 0.16.1`) with physical DPI pixel snapping (`(v * scale_factor).round() / scale_factor`).
@@ -619,7 +619,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - Localization: `tr!("key")` -> `tr_lookup` against the active `LocaleStore`; `register_translations(locale, pairs)`, `set_locale(locale)`, `current_locale()`.
 
 ## Declarative Async Data (`Query<T>`)
-- `let q = Query::<T>::new(&rt);` holds a reactive `Signal<QueryState<T>>`. `QueryState<T>::{Idle, Loading, Ready(T), Stale(T), Error(String)}` (`.value()`, `.is_fetching()`).
+- `let q = cx.use_query::<T>();` (a hook; `Query::<T>::new(&rt)` outside a build) holds a reactive `Signal<QueryState<T>>`. `QueryState<T>::{Idle, Loading, Ready(T), Stale(T), Error(String)}` (`.value()`, `.is_fetching()`).
 - `q.state()` (reactive read) / `q.state_untracked()`; `q.begin_load()` / `q.refetch()` keep a prior `Ready(v)` as `Stale(v)` (stale-while-revalidate); `q.resolve(value)` -> `Ready`; `q.fail(msg)` keeps cached data as `Stale` else `Error`; `q.invalidate()` revalidates. Drive completions from an `Effect::task`.
 
 ## Persistent Storage (`scion_platform::storage`)
@@ -695,7 +695,7 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 - `scion new <name>` — scaffold minimal Safe Rust app + `.mcp.json`
 - `scion doctor [--dir <path>] [--json]` — verify iOS/Android toolchains + exact fix commands, then audit the app against store rules: 16 KB ELF pages, `android:exported` and SDK levels, `Info.plist`, `PrivacyInfo.xcprivacy` required-reason APIs, entitlements. `scion ship` runs it as a gate and adds the built Mach-O's `LC_BUILD_VERSION`
 - `scion docs --write` — regenerate `ARCHITECTURE.md` and `llms.txt` from the crates, plugin catalog and lints
-- `scion check [path] [--strict] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics. Rules: SCION001-008 (safe-Rust/no-Gradle-Xcode/assets/secrets) plus anti-slop & DDD lints SCION009 (no raw hex colors in UI modules), SCION010 (no float money / domain floats — use `i64` minor units), SCION011 (4-state `Query<T>` + pooled `LazyList` with `template_id`), SCION012 (pure `domain-*` crates: no `scion_*`/IO imports), SCION013 (`--strict` only: `ARCHITECTURE.md` / `llms.txt` match the code), and SCION014-015 (`cargo check` itself)
+- `scion check [path] [--strict] [--static-only] [--json]` — static guardrail & `cargo check` diagnostics. Rules: SCION001-008 (safe-Rust/no-Gradle-Xcode/assets/secrets) plus anti-slop & DDD lints SCION009 (no raw hex colors in UI modules), SCION010 (no float money / domain floats — use `i64` minor units), SCION011 (4-state `Query<T>` + pooled `LazyList` with `template_id`), SCION012 (pure `domain-*` crates: no `scion_*`/IO imports), SCION013 (`--strict` only: `ARCHITECTURE.md` / `llms.txt` match the code), SCION014-015 (`cargo check` itself), and SCION016 (`--strict` only: built iOS release binaries link no `wasmi` interpreter or dynamic code loader, App Store 2.5.2)
 - `scion docs --llms [--index | --topic <layout|state|navigation|data|ai|security|ota|shipping|ui-craft|ddd|ship|plugins>]` — emit this reference, the root topic index, or one topic-scoped `API`/`Rules`/`Parity`/`Migration` guide
 - `scion identity [--tolerance 0.5] [--width 360.0] [--json]` — audit cross-platform frame identity (single geometry authority) and `44×44` touch targets at a normalized width
 - `scion dev ... [--screen <route>]` / `scion verify [--screen <route>]` — deep-launch directly into a single screen, bypassing login/onboarding

@@ -17,6 +17,7 @@
 #![warn(missing_docs)]
 
 use scion_ui::prelude::*;
+use scion_ui::virtualize::{virtual_grid, virtual_list};
 
 /// Gallery tabs in navigation order: `(symbol, label)` (five, per the tab-bar guideline).
 pub const TABS: [(&str, &str); 5] = [

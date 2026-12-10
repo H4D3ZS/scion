@@ -417,7 +417,7 @@ fn page_scaffold_owns_the_top_inset_once() {
                     scaffold.mount_with_chrome(
                         cx,
                         |cx| {
-                            app_bar(cx, "Title", theme, None::<fn()>).tag("probe");
+                            app_bar(cx, "Title", theme).tag("probe");
                         },
                         |cx| {
                             styled_text(cx, "Body", TextStyle::body(theme));

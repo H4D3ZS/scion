@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use common::{Harness, viewport};
 use scion_ui::prelude::*;
+use scion_ui::virtualize::{virtual_grid, virtual_list};
 use scion_ui::virtualize::{OVERSCAN_ROWS, pool_size};
 
 const ITEMS: usize = 1_000;

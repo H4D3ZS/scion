@@ -1137,7 +1137,8 @@ fn verify_skips_hidden_subtrees_and_honors_the_display_type_cap() {
                 cx.text("Account").text_style(TextStyle::headline(theme));
                 cx.vstack(move |cx| {
                     button(cx, "Only on tab 2", ButtonVariant::Primary, theme);
-                    text_field(cx, "Name", "Ada", cx.use_state(String::new()), theme);
+                    let name = cx.use_state(String::new());
+                    text_field(cx, "Name", "Ada", name, theme);
                 })
                 .reactive(move |patch| patch.set_hidden(tab.get() != 1));
             });
@@ -1156,4 +1157,46 @@ fn verify_skips_hidden_subtrees_and_honors_the_display_type_cap() {
         });
     });
     assert!(shown.violations.iter().any(|v| v.kind == "touch_target_too_small"));
+}
+
+/// `scion new` then `scion check --strict` and `scion verify` in the scaffolded workspace: the
+/// commands an agent runs mean the same thing in a user project as in the framework checkout.
+/// Slow (compiles the scaffold and its verify harness), so opt-in:
+/// `cargo test -p scion-cli --test cli_tests scaffold_passes_scion_check_strict_and_scion_verify -- --ignored`.
+#[test]
+#[ignore = "slow: builds a scaffolded app and its scion verify harness"]
+fn scaffold_passes_scion_check_strict_and_scion_verify() {
+    let tmp = unique_temp_dir("verify_project");
+    let res = scaffold_project(&tmp, "verified-app").expect("scaffold project");
+    let scion = env!("CARGO_BIN_EXE_scion");
+
+    let check = std::process::Command::new(scion)
+        .args(["check", "--strict", "--json"])
+        .current_dir(&res.root)
+        .output()
+        .expect("run scion check");
+    let report: Value = serde_json::from_slice(&check.stdout).expect("check report JSON");
+    assert!(
+        check.status.success() && report["passed"] == true && report["diagnostics"].as_array().is_some_and(Vec::is_empty),
+        "scion check --strict on the scaffold:\n{}\n{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let verify = std::process::Command::new(scion)
+        .arg("verify")
+        .current_dir(&res.root)
+        .output()
+        .expect("run scion verify");
+    let report: Value = serde_json::from_slice(&verify.stdout).expect("verify report JSON");
+    assert!(
+        verify.status.success() && report["passed"] == true && report["total_violations"] == 0,
+        "scion verify on the scaffold:\n{}\n{}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    assert_eq!(report["app"], "verified-app");
+    assert!(res.root.join(scion_cli::verify::PROJECT_HARNESS_DIR).join("Cargo.toml").is_file());
+
+    let _ = fs::remove_dir_all(&tmp);
 }

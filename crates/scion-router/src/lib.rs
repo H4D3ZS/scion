@@ -541,7 +541,7 @@ impl<R: Route> Router<R> {
     }
 
     /// Registers a single-tab [`Router<R>`] inside a [`UiContext`].
-    pub fn create(cx: &UiContext<'_>, initial_route: R) -> Self {
+    pub fn create(cx: &mut UiContext<'_>, initial_route: R) -> Self {
         let store = cx.create_store::<RouterBloc<R>>(RouterState::single(initial_route));
         let router = Self { store };
         #[cfg(debug_assertions)]
@@ -553,7 +553,7 @@ impl<R: Route> Router<R> {
     }
 
     /// Registers a multi-tab [`Router<R>`] inside a [`UiContext`].
-    pub fn create_with_tabs(cx: &UiContext<'_>, tab_roots: Vec<R>) -> Self {
+    pub fn create_with_tabs(cx: &mut UiContext<'_>, tab_roots: Vec<R>) -> Self {
         let store = cx.create_store::<RouterBloc<R>>(RouterState::with_tabs(tab_roots));
         let router = Self { store };
         #[cfg(debug_assertions)]

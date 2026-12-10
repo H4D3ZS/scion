@@ -58,7 +58,7 @@
 //! # Runtime::new().build(|cx| {
 //! let theme = Preset::Warm.resolve(cx);
 //! PageScaffold::new(theme).mount(cx, move |cx| {
-//!     app_bar(cx, "Settings", theme, None::<fn()>);
+//!     app_bar(cx, "Settings", theme);
 //!     card(cx, theme, |cx| {
 //!         cx.text("Account").text_style(TextStyle::title(theme));
 //!         cx.text("Signed in as Ada").text_style(TextStyle::body(theme));

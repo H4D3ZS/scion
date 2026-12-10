@@ -465,7 +465,7 @@ pub struct Size {
 /// Typography properties emitted via [`crate::MutationOp::SetTextStyle`].
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct TextStyle {
+pub struct ResolvedTextStyle {
     /// Base font size in logical points (scaled by `Viewport::font_scale` during measurement).
     pub font_size: f32,
     /// Numeric font weight (`100..=900`, default `400`).
@@ -476,7 +476,7 @@ pub struct TextStyle {
     pub font_family: Option<String>,
 }
 
-impl Default for TextStyle {
+impl Default for ResolvedTextStyle {
     fn default() -> Self {
         Self {
             font_size: 16.0,
@@ -684,7 +684,7 @@ pub struct UiNode {
     /// Whether assistive technology announces this node as unavailable.
     pub a11y_disabled: bool,
     /// Typography settings.
-    pub text_style: TextStyle,
+    pub text_style: ResolvedTextStyle,
     /// Background color, corner radius, and border settings.
     pub background: BackgroundStyle,
     /// Visibility and opacity settings.
@@ -747,7 +747,7 @@ impl UiNode {
             a11y_role: A11yRole::None,
             a11y_hint: None,
             a11y_disabled: false,
-            text_style: TextStyle::default(),
+            text_style: ResolvedTextStyle::default(),
             background: BackgroundStyle::default(),
             visibility: VisibilityStyle::default(),
             layout,
@@ -837,10 +837,10 @@ impl UiNode {
         }
     }
 
-    /// Resolves this node's effective [`TextStyle`] for `viewport`.
+    /// Resolves this node's effective [`ResolvedTextStyle`] for `viewport`.
     #[inline]
-    pub fn resolved_text_style(&self, viewport: &Viewport) -> TextStyle {
-        TextStyle {
+    pub fn resolved_text_style(&self, viewport: &Viewport) -> ResolvedTextStyle {
+        ResolvedTextStyle {
             font_size: self.resolved_font_size(viewport),
             ..self.text_style.clone()
         }
@@ -976,8 +976,10 @@ impl<'a> NodePatch<'a> {
         }
     }
 
-    /// Sets typography style.
-    pub fn set_text_style(&mut self, style: TextStyle) {
+    /// Sets the resolved typography (size, weight, color, family). `scion_ui`'s theme
+    /// `TextStyle` converts into it, so `patch.set_text_style(TextStyle::title(theme))` works.
+    pub fn set_text_style(&mut self, style: impl Into<ResolvedTextStyle>) {
+        let style = style.into();
         if self.node.text_style != style {
             if (self.node.text_style.font_size - style.font_size).abs() > f32::EPSILON
                 || self.node.text_style.weight != style.weight

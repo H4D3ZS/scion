@@ -209,14 +209,28 @@ pub fn empty_state<'a>(
     .width(Dimension::Percent(100.0))
 }
 
-/// A navigation bar row: optional accent "Back" ghost button and a bold title.
-pub fn app_bar<'a>(
+/// A navigation bar row: a bold title (a header for VoiceOver / TalkBack). For a pushed screen
+/// use [`app_bar_with_back`].
+pub fn app_bar<'a>(cx: &'a mut UiContext<'_>, title: impl Into<String>, theme: Theme) -> NodeBuilder<'a> {
+    app_bar_inner(cx, title.into(), theme, None::<fn()>)
+}
+
+/// [`app_bar`] with an accent "Back" ghost button that runs `on_back` (typically `router.pop()`).
+pub fn app_bar_with_back<'a>(
     cx: &'a mut UiContext<'_>,
     title: impl Into<String>,
     theme: Theme,
+    on_back: impl Fn() + 'static,
+) -> NodeBuilder<'a> {
+    app_bar_inner(cx, title.into(), theme, Some(on_back))
+}
+
+fn app_bar_inner<'a>(
+    cx: &'a mut UiContext<'_>,
+    title: String,
+    theme: Theme,
     on_back: Option<impl Fn() + 'static>,
 ) -> NodeBuilder<'a> {
-    let title = title.into();
     cx.hstack(move |cx| {
         if let Some(back) = on_back {
             cx.button("Back")
@@ -1621,7 +1635,7 @@ impl PasswordField {
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0))
                     .reactive(move |patch| {
-                        patch.set_text_style(scion_core::TextStyle {
+                        patch.set_text_style(scion_core::ResolvedTextStyle {
                             font_size: theme.body,
                             weight: 400,
                             color_rgba: theme.ink,
