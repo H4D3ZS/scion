@@ -714,3 +714,12 @@ and `resource-id` (`<package>:id/checkout.pay`, Espresso / UIAutomator / Appium)
 behind a panic firewall: a Rust panic becomes a structured `CrashReport` for the host instead
 of a process abort, and `scion build --release --platform ios|android` writes the matching
 dSYM / unstripped `.so` under `dist/symbols/`.
+
+### Cross-platform iOS device deployment (`--p12` + `--profile`)
+
+Deploy to physical iOS hardware on macOS, Linux, or Windows without Xcode or macOS Keychain:
+
+- `scion devices --ios [--json]` lists connected physical iOS devices via `usbmuxd`.
+- `scion deploy --ios --p12 <path> --profile <path> [--app <bundle.app>|--package <name>] [--udid <udid>] [--release] [--launch] [--logs]` signs embedded frameworks/extensions and the main `.app` inside-out via `apple-codesign` (reading password from `--p12-password` or `SCION_IOS_P12_PASSWORD`), installs via AFC/`installation_proxy`, launches over iOS 17+ CoreDevice/DVT, and streams logs/stdio in real time.
+- `scion run --ios --device` uses `scion-ios-deploy` automatically when `--p12` / `SCION_IOS_P12` is set (falling back to `xcrun devicectl` on macOS).
+- Official Apple Developer signing only (`.p12` + `.mobileprovision`); never hardcode or commit credentials, and `--release` enforces App Store Guideline 2.5.2 (rejects `wasmi` / dynamic loaders). See `docs/IOS_DEPLOY.md`.

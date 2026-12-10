@@ -65,6 +65,9 @@ fn main() -> ExitCode {
         "devtools" => ExitCode::from(u8::try_from(scion_cli::devtools::run(&args[1..])).unwrap_or(1)),
         "bench" => ExitCode::from(u8::try_from(scion_cli::bench::main(&args[1..])).unwrap_or(1)),
         "device" => cmd_device(&args[1..]),
+        "devices" => cmd_devices(&args[1..]),
+        "deploy" => cmd_deploy(&args[1..]),
+        "run" => cmd_run(&args[1..]),
         "dev" => cmd_dev(&args[1..]),
         "mcp" => cmd_mcp(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
@@ -120,6 +123,14 @@ COMMANDS:
                                         guide
     docs --write [--dir <path>]         Regenerate ARCHITECTURE.md and llms.txt from the code
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
+    devices --ios [--json]              List connected physical iOS devices in pure Rust (usbmuxd, no Xcode)
+    deploy --ios --p12 <file> --profile <file> [--app <bundle.app>|--package <name>] [--udid <id>]
+                 [--bundle-id <id>] [--release] [--launch] [--logs] [--timeout <s|N>] [--json]
+                                        Sign (apple-codesign), install (AFC/installation_proxy), launch
+                                        (CoreDevice/DVT), and stream logs purely in Rust
+    run --ios --device [--p12 <file> --profile <file>] [--package <name>] [--release] [--logs]
+                                        Build and run on a physical iOS device (pure-Rust via scion-ios-deploy
+                                        when --p12/SCION_IOS_P12 is set; xcrun devicectl fallback on macOS)
     dev [--device <sim|ios|android|host:port>] [--package <name>] [--no-watch] [--no-install]
         [--guest <package>] [--entry <fn>] [--keys <rR...>] [--token <pairing token>]
         Interactive hot reload: r reload (keep state), R restart, p perf HUD, d DevTools,
@@ -487,6 +498,85 @@ fn cmd_docs(args: &[String]) -> ExitCode {
     } else {
         print!("{}", generate_llms_txt());
         ExitCode::SUCCESS
+    }
+}
+
+fn cmd_devices(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!("usage: scion devices [--ios] [--json]");
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--ios") {
+        return match scion_cli::ios_deploy::run_devices_ios(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let devices = list_devices();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&devices).unwrap_or_default()
+    );
+    ExitCode::SUCCESS
+}
+
+fn cmd_deploy(args: &[String]) -> ExitCode {
+    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!(
+            "usage: scion deploy --ios --p12 <path> --profile <path> [--app <bundle.app>|--package <name>] \
+             [--udid <udid>] [--bundle-id <id>] [--release] [--install-profile] [--sign-only] [--no-sign] \
+             [--no-install] [--launch] [--logs] [--timeout <secs>] [--stop-on <marker>] \
+             [--env KEY=VAL]... [--arg ARG]... [--json]"
+        );
+        return ExitCode::SUCCESS;
+    }
+    if !args.iter().any(|a| a == "--ios") {
+        eprintln!("error: `scion deploy` currently requires `--ios`");
+        return ExitCode::FAILURE;
+    }
+    match scion_cli::ios_deploy::parse_deploy_args(args)
+        .and_then(|opts| scion_cli::ios_deploy::run_deploy_ios(&opts).map(|_| ()))
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_run(args: &[String]) -> ExitCode {
+    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!(
+            "usage: scion run --ios --device [--p12 <path> --profile <path>] [--package <name>] \
+             [--features <csv>] [--bundle-id <id>] [--udid <udid>] [--release] [--logs] \
+             [--timeout <secs>] [--env KEY=VAL]... [--arg ARG]..."
+        );
+        return ExitCode::SUCCESS;
+    }
+    if !args.iter().any(|a| a == "--ios") {
+        eprintln!("error: `scion run` requires `--ios` (use `scion dev` for interactive hot reload)");
+        return ExitCode::FAILURE;
+    }
+    if !args.iter().any(|a| a == "--device") {
+        // Without `--device`, hand off to `scion dev --device sim`.
+        let mut dev_args = vec!["--device".to_string(), "sim".to_string()];
+        for a in args {
+            if a != "--ios" {
+                dev_args.push(a.clone());
+            }
+        }
+        return cmd_dev(&dev_args);
+    }
+    match scion_cli::ios_deploy::run_ios_device(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 

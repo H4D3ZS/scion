@@ -22,6 +22,8 @@ scion-ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 apple-codesign.workspace = true
+scion-ios-deploy.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread"] }
 scion-web.workspace = true
 scion-ota.workspace = true
 scion-wasm-abi.workspace = true

@@ -6,6 +6,13 @@
 # crates/scion-ios/src/frame_probe.rs in Scion); tools/merge_frames.py merges it with each app's
 # own `SCION_COMPARE` report (work per frame, memory).
 #
+#   # Mode A (recommended, zero macOS Keychain / zero Xcode devicectl):
+#   SCION_IOS_P12=path/to/dev.p12 SCION_IOS_P12_PASSWORD=... \
+#   SCION_BENCH_PROFILE=path/to/dev.mobileprovision \
+#   [SCION_BENCH_DEVICE=<udid>] [SCION_BENCH_PREPARE_ONLY=1] \
+#   benchmarks/compare/run_device.sh [seconds]
+#
+#   # Mode B (macOS Keychain + xcrun devicectl fallback):
 #   SCION_BENCH_PROFILE=path/to/dev.mobileprovision \
 #   SCION_BENCH_IDENTITY="Apple Development: ..."      \
 #   [SCION_BENCH_KEYCHAIN=path.keychain-db] [SCION_BENCH_DEVICE=<udid|name>] \
@@ -25,12 +32,32 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 TOOLS="$ROOT/benchmarks/compare/tools"
 FRAMEWORKS=${FRAMEWORKS:-scion flutter react-native}
 WORK=${TMPDIR:-/tmp}/scion-compare
-PROFILE=${SCION_BENCH_PROFILE:?set SCION_BENCH_PROFILE to an iOS development .mobileprovision that includes the device}
-IDENTITY=${SCION_BENCH_IDENTITY:?set SCION_BENCH_IDENTITY to a codesigning identity (name or SHA-1)}
-KEYCHAIN_ARGS=()
-[[ -n "${SCION_BENCH_KEYCHAIN:-}" ]] && KEYCHAIN_ARGS=(--keychain "$SCION_BENCH_KEYCHAIN")
-DEVICE=${SCION_BENCH_DEVICE:-$(xcrun devicectl list devices 2>/dev/null | awk '/available \(paired\)/ {print $3; exit}')}
-[[ -n "$DEVICE" ]] || { echo "no paired, available device (xcrun devicectl list devices)"; exit 1; }
+PROFILE=${SCION_BENCH_PROFILE:-${SCION_IOS_PROFILE:?set SCION_BENCH_PROFILE or SCION_IOS_PROFILE to an iOS development .mobileprovision that includes the device}}
+USE_PURE_RUST_DEPLOY=0
+if [[ -n "${SCION_IOS_P12:-}" ]]; then
+  USE_PURE_RUST_DEPLOY=1
+  : "${SCION_IOS_P12_PASSWORD:?set SCION_IOS_P12_PASSWORD when using SCION_IOS_P12}"
+  SCION_BIN=${SCION_BIN:-$(cd "$ROOT" && unset CARGO_TARGET_DIR && SCION_LOCAL_TARGET=1 \
+    cargo build -p scion-cli --bin scion --message-format=json 2>/dev/null \
+    | python3 -I -c 'import sys,json
+for l in sys.stdin:
+    try: m=json.loads(l)
+    except ValueError: continue
+    if m.get("reason")=="compiler-artifact" and m.get("executable"): print(m["executable"])' | tail -1)}
+  [[ -x "$SCION_BIN" ]] || { echo "failed to build scion CLI for pure-Rust iOS deploy"; exit 1; }
+  if [[ -z "${SCION_BENCH_PREPARE_ONLY:-}" ]]; then
+    DEVICE=${SCION_BENCH_DEVICE:-$("$SCION_BIN" devices --ios --json | python3 -I -c 'import sys,json
+devs=json.load(sys.stdin)
+print(devs[0]["udid"] if devs else "")')}
+    [[ -n "$DEVICE" ]] || { echo "no connected physical iOS device (scion devices --ios)"; exit 1; }
+  fi
+else
+  IDENTITY=${SCION_BENCH_IDENTITY:?set SCION_BENCH_IDENTITY (or set SCION_IOS_P12 + SCION_IOS_P12_PASSWORD for pure-Rust deploy)}
+  KEYCHAIN_ARGS=()
+  [[ -n "${SCION_BENCH_KEYCHAIN:-}" ]] && KEYCHAIN_ARGS=(--keychain "$SCION_BENCH_KEYCHAIN")
+  DEVICE=${SCION_BENCH_DEVICE:-$(xcrun devicectl list devices 2>/dev/null | awk '/available \(paired\)/ {print $3; exit}')}
+  [[ -n "$DEVICE" ]] || { echo "no paired, available device (xcrun devicectl list devices)"; exit 1; }
+fi
 FLUTTER=${FLUTTER:-flutter}
 read -r -a SCENARIOS <<< "${SCENARIOS:-virtual_list_1000 theme_rebuild hero_morph glass_shader_scroll}"
 
@@ -51,6 +78,14 @@ EOF
 
 sign() { # app
   local app=$1
+  if [[ "$USE_PURE_RUST_DEPLOY" == "1" ]]; then
+    "$SCION_BIN" deploy --ios --sign-only \
+      --app "$app" \
+      --p12 "$SCION_IOS_P12" \
+      --profile "$PROFILE" \
+      --bundle-id "$BUNDLE"
+    return
+  fi
   cp "$PROFILE" "$app/embedded.mobileprovision"
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE" "$app/Info.plist"
   if [[ -d "$app/Frameworks" ]]; then
@@ -101,15 +136,30 @@ RESULTS="$WORK/results.jsonl"
 run() { # framework app
   local framework=$1 app=$2
   echo "[*] installing $framework"
-  xcrun devicectl device install app --device "$DEVICE" "$app" >/dev/null
+  if [[ "$USE_PURE_RUST_DEPLOY" == "1" ]]; then
+    "$SCION_BIN" deploy --ios --no-sign --app "$app" --udid "$DEVICE"
+  else
+    xcrun devicectl device install app --device "$DEVICE" "$app" >/dev/null
+  fi
   for scenario in "${SCENARIOS[@]}"; do
     echo "    $framework / $scenario (${SECONDS_MEASURED}s + warm-up)"
     local log="$WORK/$framework-$scenario.log"
-    # The env reaches Scion, Flutter's Dart side and the probe; the launch arguments reach React
-    # Native (`Settings`) and the probe through UserDefaults.
-    xcrun devicectl device process launch --device "$DEVICE" --terminate-existing --console \
-      --environment-variables "{\"SCION_BENCH\":\"$scenario\",\"SCION_BENCH_REPORT_SECONDS\":\"$SECONDS_MEASURED\",\"SCION_PERF_OVERLAY\":\"0\"}" \
-      "$BUNDLE" -SCION_BENCH "$scenario" -SCION_BENCH_SECONDS "$SECONDS_MEASURED" > "$log" 2>&1 &
+    if [[ "$USE_PURE_RUST_DEPLOY" == "1" ]]; then
+      "$SCION_BIN" deploy --ios --no-sign --no-install --launch --logs \
+        --udid "$DEVICE" --bundle-id "$BUNDLE" \
+        --env "SCION_BENCH=$scenario" \
+        --env "SCION_BENCH_REPORT_SECONDS=$SECONDS_MEASURED" \
+        --env "SCION_PERF_OVERLAY=0" \
+        --arg "-SCION_BENCH" --arg "$scenario" \
+        --arg "-SCION_BENCH_SECONDS" --arg "$SECONDS_MEASURED" \
+        --timeout $((SECONDS_MEASURED + 20)) > "$log" 2>&1 &
+    else
+      # The env reaches Scion, Flutter's Dart side and the probe; the launch arguments reach React
+      # Native (`Settings`) and the probe through UserDefaults.
+      xcrun devicectl device process launch --device "$DEVICE" --terminate-existing --console \
+        --environment-variables "{\"SCION_BENCH\":\"$scenario\",\"SCION_BENCH_REPORT_SECONDS\":\"$SECONDS_MEASURED\",\"SCION_PERF_OVERLAY\":\"0\"}" \
+        "$BUNDLE" -SCION_BENCH "$scenario" -SCION_BENCH_SECONDS "$SECONDS_MEASURED" > "$log" 2>&1 &
+    fi
     local pid=$!
     for _ in $(seq 1 $((SECONDS_MEASURED + 20))); do
       case $framework in

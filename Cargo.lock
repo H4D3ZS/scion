@@ -3340,6 +3340,7 @@ dependencies = [
  "qrcode",
  "quick-xml",
  "scion-core",
+ "scion-ios-deploy",
  "scion-layout",
  "scion-ota",
  "scion-plugin",
@@ -3348,6 +3349,7 @@ dependencies = [
  "scion-web",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

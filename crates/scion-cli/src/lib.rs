@@ -21,6 +21,7 @@ pub mod hot_dev;
 pub mod docs;
 pub mod eject;
 pub mod identity;
+pub mod ios_deploy;
 pub mod links;
 pub mod doctor;
 pub mod fingerprint;
