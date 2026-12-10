@@ -355,6 +355,11 @@ const PHOTO_PX: usize = 512;
 #[must_use]
 pub fn photo_url(i: usize) -> String {
     let i = i % PHOTOS;
+    // A `wasm32` guest (`scion dev` hot reload, OTA) has no filesystem to write the photos to, so
+    // it shows their placeholder color instead.
+    if cfg!(target_family = "wasm") {
+        return format!("file:///scion-gallery-photo-{i}.png");
+    }
     let path = std::env::temp_dir().join(format!("scion-gallery-photo-{i}.png"));
     if !path.exists() {
         let _ = std::fs::write(&path, photo_png(i));
