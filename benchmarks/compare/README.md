@@ -101,7 +101,7 @@ three times.
 | Scenario | Scion p99 / dropped | Flutter p99 / dropped | React Native p99 / dropped | Scion work p99 | Flutter work p99 | Scion memory | Flutter memory |
 |---|---|---|---|---|---|---|---|
 | `virtual_list_1000` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 11.0 ms | 3.36 ms | 11.7 MB | 95.0 MB |
-| `theme_rebuild` | 33.45 ms / 9, 12, 15 | 16.67 ms / 0, 0, 0 | 33.33 ms / 11, 2, 3 | 31-33 ms | 3.2-3.6 ms | 14.5-15.0 MB | 95.0-95.3 MB |
+| `theme_rebuild` | 33.33 ms / 9, 5, 6 | 16.67 ms / 0, 0, 0 | 33.33 ms / 11, 2, 3 | 30-31 ms | 3.2-3.6 ms | 14.8-15.2 MB | 95.0-95.3 MB |
 | `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 1.09 ms | 3.56 ms | 10.1 MB | 95.4 MB |
 | `glass_shader_scroll` | 16.67 ms / 0 | 16.67 ms / 0 | n/a (empty screen) | 7.42 ms | 3.56 ms | 66.3 MB | 95.4 MB |
 
@@ -116,17 +116,18 @@ radii, and on five of the seven switches the type scale (display 31-36 pt, title
 `Preset::light()`. (Until 2026-12-11 the twins only swapped three colors with fixed fonts, so the
 earlier device result, Scion 16-32 dropped against 0 and 4-7, compared unequal work.)
 
-**Scion still loses `theme_rebuild` on the phone: 9-15 dropped frames against Flutter's 0, and
-behind React Native in two of three runs (11 / 2 / 3).** Profiled per font-changing switch on the A12:
+**Scion still loses `theme_rebuild` on the phone: 5-9 dropped frames against Flutter's 0, level
+with React Native (11 / 2 / 3).** Profiled per font-changing switch on the A12:
 `UILabel` used to spend 4.3 ms re-laying out its text in `setFont` / `setTextColor` alone, and up to
 15 ms more drawing it in the Core Animation commit. Text nodes are now `ScionTextView`s
 (`crates/scion-ios/src/mounter/async_text.rs`): a style or size change only records the values, and
 CoreText lays out and rasterizes the text off the main thread (pixel-identical to `UILabel`,
 checked screen by screen, with the same VoiceOver labels and traits). That cut the setters to
-0.06 ms and the same-workload drops from 29 to 9-15. What is left is native view geometry: about
-24 cards and 10 buttons change size and corner radius on the same frame (frames 6.7 ms, `UIButton`
-relayout about 2.4 ms, card shadows and corners in a 5.8 ms commit). Flutter repaints the page on
-its raster thread in about 3.5 ms.
+0.06 ms and the same-workload drops from 29 to 9-15; skipping corner, shadow and background
+property sets that re-apply unchanged values brought them to 5-9 (mount p99 23-25 ms). What is
+left is native view geometry: about 24 cards and 10 buttons change size and corner radius on the
+same frame (`setFrame` on about 100 views, `UIButton` relayout about 2.4 ms, card shadows in the
+commit). Flutter repaints the page on its raster thread in about 3.5 ms.
 
 The text view renders a change of *text* synchronously, so a recycled list row never shows the
 previous item; that moves glyph drawing into Scion's measured work on the scrolling scenarios
@@ -151,5 +152,5 @@ Frame times are in the two tables above. Core React Native has no blur or custom
 
 Measured with React Native's own JS-thread counter, the list scroll looked like 1 Scion drop
 against 20; with the shared display-link probe both drop 0. On the phone Scion loses
-`theme_rebuild` to React Native in two of three runs (9-15 dropped against 11 / 2 / 3), and it loses
+`theme_rebuild` to Flutter (5-9 dropped against 0) and is level with React Native (11 / 2 / 3); it loses
 to plain `node --test` on the test loop.
