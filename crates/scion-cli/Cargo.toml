@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 hello-lippie = { path = "../../examples/hello-lippie" }
-scion-core = { workspace = true, features = ["serde"] }
+scion-core = { workspace = true, features = ["serde", "devtools"] }
 scion-layout.workspace = true
 scion-plugin.workspace = true
 # `scion bench --platform host` runs the scion-ui scenarios in-process.
@@ -29,6 +29,9 @@ plist = "1"
 quick-xml = "0.42"
 qrcode = { version = "0.14", default-features = false }
 getrandom.workspace = true
+# `scion dev`: single-keystroke controls (raw mode) and the debounced source watcher.
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
+notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
 
 [dev-dependencies]
 scion-layout.workspace = true

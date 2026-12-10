@@ -39,10 +39,21 @@ impl Client {
     /// # Errors
     /// When nothing listens on `port` or the handshake fails.
     pub fn connect(port: u16) -> io::Result<Self> {
-        let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(2))?;
+        Self::connect_to("127.0.0.1", port, "/")
+    }
+
+    /// Connects to `host:port` (a LAN device needs `path` = `/?token=<pairing token>`) and waits
+    /// for the app's `hello`.
+    ///
+    /// # Errors
+    /// When nothing listens there or the handshake fails.
+    pub fn connect_to(host: &str, port: u16, path: &str) -> io::Result<Self> {
+        use std::net::ToSocketAddrs;
+        let addr = (host, port).to_socket_addrs()?.next().ok_or_else(|| io::Error::other(format!("cannot resolve {host}")))?;
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
         // A suspended app (iOS backgrounds the whole process) accepts but never answers.
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-        ws::client_handshake(&mut stream, &format!("127.0.0.1:{port}"), "/")?;
+        ws::client_handshake(&mut stream, &format!("{host}:{port}"), path)?;
         stream.set_read_timeout(None)?;
         let mut reader = stream.try_clone()?;
         let (tx, rx) = mpsc::channel();
@@ -71,6 +82,16 @@ impl Client {
     pub fn send(&mut self, command: &str) -> io::Result<()> {
         let mask = std::array::from_fn(|i| (Instant::now().elapsed().subsec_nanos() as u8).wrapping_add(i as u8 * 61));
         self.stream.write_all(&ws::text(command, Some(mask)))
+    }
+
+    /// Sends a binary frame (a `scion dev` hot-reload message).
+    ///
+    /// # Errors
+    /// When the connection dropped.
+    pub fn send_binary(&mut self, payload: &[u8]) -> io::Result<()> {
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.subsec_nanos());
+        let mask = std::array::from_fn(|i| (seed >> (i * 8)) as u8 ^ 0x5A);
+        self.stream.write_all(&ws::encode(0x2, payload, Some(mask)))
     }
 
     /// The next message within `timeout`.

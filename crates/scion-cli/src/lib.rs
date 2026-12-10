@@ -17,6 +17,7 @@ pub mod dev;
 pub mod go;
 pub mod device;
 pub mod devtools;
+pub mod hot_dev;
 pub mod docs;
 pub mod eject;
 pub mod identity;

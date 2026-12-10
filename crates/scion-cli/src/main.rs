@@ -115,7 +115,11 @@ COMMANDS:
                                         guide
     docs --write [--dir <path>]         Regenerate ARCHITECTURE.md and llms.txt from the code
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
-    dev --platform <ios|android> [--package <name>] [--screen <route>] [--once]
+    dev [--device <sim|ios|android|host:port>] [--package <name>] [--no-watch] [--no-install]
+        [--guest <package>] [--entry <fn>] [--keys <rR...>] [--token <pairing token>]
+        Interactive hot reload: r reload (keep state), R restart, p perf HUD, d DevTools,
+        c clear, q quit. Saving .rs reloads; *.tokens.json / .metal / .agsl patch live.
+    dev --once --platform <ios|android> [--package <name>] [--screen <route>]
                                         Incremental build/package loop using the shared cache
                                         (--screen deep-launches a single screen)
     mcp [--host <addr>] [--port <n>]    Start the JSON-RPC 2.0 MCP server (stdio by default;
@@ -553,12 +557,17 @@ fn resolve_dev_backend(args: &[String]) -> Option<scion_cli::backend::ResolvedBa
 }
 
 fn cmd_dev(args: &[String]) -> ExitCode {
-    let platform = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
-    let package = flag_value(args, "--package").unwrap_or_else(|| "hello-lippie".to_string());
     let project_root = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let toml = scion_cli::scion_toml::ScionToml::load(&project_root).ok();
+    let from_toml = |key: &str| toml.as_ref().and_then(|t| t.get(key)).map(|v| v.trim_matches('"').to_string());
+    let package = flag_value(args, "--package").or_else(|| from_toml("dev.package")).unwrap_or_else(|| "hello-lippie".to_string());
     let once = has_flag(args, "--once");
+    if !once {
+        return cmd_hot_dev(args, project_root, package, from_toml("dev.entry"), from_toml("dev.guest"));
+    }
+    let platform = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
     let initial_screen = scion_cli::verify::resolve_initial_screen(flag_value(args, "--screen").as_deref());
     if let Some(screen) = initial_screen.as_deref() {
         eprintln!("scion dev: deep-launching screen -> {screen}");
@@ -575,6 +584,44 @@ fn cmd_dev(args: &[String]) -> ExitCode {
         initial_screen,
     }) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `scion dev`: the interactive hot-reload loop.
+fn cmd_hot_dev(args: &[String], project_root: PathBuf, package: String, entry: Option<String>, guest: Option<String>) -> ExitCode {
+    use scion_cli::hot_dev::{Device, HotDevOptions};
+    let port = flag_value(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(scion_core::devtools::DEFAULT_PORT);
+    let device = match (flag_value(args, "--host"), flag_value(args, "--device"), flag_value(args, "--platform")) {
+        (Some(host), _, _) | (None, Some(host), _) => Device::parse(&host, port),
+        (None, None, Some(platform)) => Device::parse(if platform == "ios" { "sim" } else { &platform }, port),
+        (None, None, None) => Ok(Device::Simulator),
+    };
+    let device = match device {
+        Ok(device) => device,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let options = HotDevOptions {
+        package,
+        project_root,
+        device,
+        port,
+        token: flag_value(args, "--token").or_else(|| std::env::var("SCION_DEV_TOKEN").ok()),
+        no_watch: has_flag(args, "--no-watch"),
+        no_install: has_flag(args, "--no-install"),
+        guest: flag_value(args, "--guest").or(guest),
+        entry: flag_value(args, "--entry").or(entry).unwrap_or_else(|| "build_app".to_string()),
+        keys: flag_value(args, "--keys"),
+    };
+    match scion_cli::hot_dev::run(options) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::FAILURE
