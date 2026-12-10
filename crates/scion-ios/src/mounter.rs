@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 
+mod async_text;
 mod backdrop;
 mod feedback;
 mod hero;
@@ -29,7 +30,7 @@ use objc2_quartz_core::{
     kCACornerCurveContinuous,
 };
 use objc2_ui_kit::{
-    NSLineBreakMode, NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
+    NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
     UIAccessibilityPostNotification, UIAccessibilityTraitButton, UIAccessibilityTraitHeader,
     UIAccessibilityTraitImage, UIAccessibilityTraitLink, UIAccessibilityTraitNotEnabled,
     UIAccessibilityTraitStaticText, UIBlurEffect, UIBlurEffectStyle, UIButton, UIButtonType,
@@ -496,6 +497,8 @@ pub struct IosMounter {
     backdrop: Retained<backdrop::ScionBackdropDelegate>,
     /// Last applied text style per `Text` node: the base rich spans inherit.
     text_styles: HashMap<NodeId, crate::rich::BaseStyle>,
+    /// `Text` nodes' views (text rendered off the main thread).
+    texts: async_text::TextViews,
     /// Encoded rich-text content per `Text` node (`scion_layout::rich`).
     rich_texts: HashMap<NodeId, String>,
     /// Link-tap targets on rich labels (gesture targets are unretained).
@@ -641,6 +644,7 @@ impl IosMounter {
             overlays: HashSet::new(),
             backdrop: backdrop::ScionBackdropDelegate::new(mtm),
             text_styles: HashMap::new(),
+            texts: async_text::TextViews::default(),
             rich_texts: HashMap::new(),
             link_targets: HashMap::new(),
             live_scrolls: HashSet::new(),
@@ -759,12 +763,9 @@ impl IosMounter {
         let vis_ref = &vis_cell;
 
         let block = StackBlock::new(move || {
-            this_ref.borrow_mut().apply_ops_inner(
-                ops,
-                runtime,
-                &mut frames_ref.borrow_mut(),
-                &mut vis_ref.borrow_mut(),
-            );
+            let mut mounter = this_ref.borrow_mut();
+            mounter.apply_ops_inner(ops, runtime, &mut frames_ref.borrow_mut(), &mut vis_ref.borrow_mut());
+            mounter.texts.flush(runtime.viewport().scale_factor);
         });
         UIView::performWithoutAnimation(&block, mtm);
         CATransaction::commit();
@@ -1049,12 +1050,7 @@ impl IosMounter {
             WidgetKind::Screen | WidgetKind::View => {
                 UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO)
             }
-            WidgetKind::Text => {
-                let label = UILabel::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
-                label.setNumberOfLines(0);
-                label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
-                label.into_super()
-            }
+            WidgetKind::Text => self.texts.create(id, self.mtm),
             WidgetKind::Button => {
                 let button = UIButton::buttonWithType(UIButtonType::System, self.mtm);
                 button.into_super().into_super()
@@ -1240,6 +1236,7 @@ impl IosMounter {
     }
 
     fn destroy_view(&mut self, id: NodeId) {
+        self.texts.remove(id);
         if let Some(view) = self.views.remove(&id) {
             view.removeFromSuperview();
         }
@@ -1302,6 +1299,7 @@ impl IosMounter {
         transition: Option<TransitionSpec>,
         animated_frames: &mut Vec<(NodeId, Frame, TransitionSpec)>,
     ) {
+        self.texts.frame_changed(id, abs_frame.width, abs_frame.height);
         let (local, child_updates) = self.frames.set_abs_frame(id, abs_frame);
         if let Some(spec) = transition {
             animated_frames.push((id, local, spec));
@@ -1488,6 +1486,8 @@ impl IosMounter {
         };
         if self.kinds.get(&id) == Some(&WidgetKind::Text) && scion_layout::rich::is_encoded(text) {
             self.rich_texts.insert(id, text.to_string());
+            self.texts.set_rich(id, true, self.mtm);
+            self.texts.set_rich_plain(id, scion_layout::rich::plain(text));
             self.apply_rich(id);
             if self.text_alerts.contains(&id) {
                 announce(&NSString::from_str(&scion_layout::rich::plain(text)));
@@ -1498,9 +1498,8 @@ impl IosMounter {
         let ns_text = NSString::from_str(text);
         match self.kinds.get(&id).copied() {
             Some(WidgetKind::Text) => {
-                if let Some(label) = view.downcast_ref::<UILabel>() {
-                    label.setText(Some(&ns_text));
-                }
+                self.texts.set_rich(id, false, self.mtm);
+                self.texts.set_text(id, text);
                 if self.text_alerts.contains(&id) {
                     announce(&ns_text);
                 }
@@ -1611,9 +1610,11 @@ impl IosMounter {
                 announce(&ns_label);
             }
         } else if role == A11yRole::Alert {
-            let text = view
-                .downcast_ref::<UILabel>()
-                .and_then(|label| label.text());
+            let text = self
+                .texts
+                .text(id)
+                .filter(|text| !text.is_empty())
+                .map(|text| NSString::from_str(&text));
             if let Some(text) = text.filter(|_| !self.text_alerts.contains(&id)) {
                 announce(&text);
             }
@@ -1741,7 +1742,8 @@ impl IosMounter {
         let (Some(view), Some(encoded)) = (self.views.get(&id), self.rich_texts.get(&id)) else {
             return;
         };
-        let Some(label) = view.downcast_ref::<UILabel>() else {
+        let _ = view;
+        let Some(label) = self.texts.rich_label(id) else {
             return;
         };
         let base = self.text_styles.get(&id).copied().unwrap_or(crate::rich::BaseStyle {
@@ -1796,15 +1798,8 @@ impl IosMounter {
 
         match self.kinds.get(&id).copied() {
             Some(WidgetKind::Text) => {
-                if let Some(label) = view.downcast_ref::<UILabel>() {
-                    // SAFETY: `font` and `color` are valid retained UIKit objects on the main thread.
-                    unsafe {
-                        if !same_font {
-                            label.setFont(Some(&font));
-                        }
-                        label.setTextColor(Some(&color));
-                    }
-                }
+                // Records the style; the text renders off the main thread (`async_text`).
+                self.texts.set_style(id, &font, color_rgba);
                 self.text_styles.insert(
                     id,
                     crate::rich::BaseStyle {
@@ -2007,9 +2002,16 @@ impl IosMounter {
         if event == EventKind::Navigation {
             if let Some(delegate) = self.web_views.get(&id) {
                 delegate.set_handler(handler_id);
-            } else if let Some(label) = view.downcast_ref::<UILabel>() {
-                // Rich text links (`scion_layout::rich`): tapped spans navigate.
-                let target = crate::rich::ScionLinkTarget::attach(label, handler_id, self.mtm);
+            } else if self.texts.contains(id) {
+                // Rich text links (`scion_layout::rich`): tapped spans navigate, on the hosted label.
+                let label = match self.texts.rich_label(id) {
+                    Some(label) => label,
+                    None => match self.texts.set_rich(id, true, self.mtm) {
+                        Some(label) => label,
+                        None => return,
+                    },
+                };
+                let target = crate::rich::ScionLinkTarget::attach(&label, handler_id, self.mtm);
                 self.link_targets.insert(id, target);
             }
             return;
