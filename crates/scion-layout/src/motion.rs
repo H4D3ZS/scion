@@ -11,7 +11,7 @@
 //! The queue is per-thread (the UI thread) and lives here because every mounter and the facade
 //! already depend on `scion-layout`; no `scion-core` protocol change is involved.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use scion_core::{HapticStyle, NodeId, SpringSpec, TransitionSpec};
 
@@ -76,15 +76,48 @@ impl Spring {
         }
     }
 
+    /// **Landing**: something arriving on screen (a toast, a sheet, a row, a progress fill)
+    /// decelerates into place, ease-out, with a barely visible settle (`ζ = 0.88`, 0.36s).
+    pub const fn landing() -> Self {
+        Self {
+            response: 0.36,
+            damping_ratio: 0.88,
+        }
+    }
+
+    /// **Exit**: something leaving accelerates away, ease-in, shorter than its entrance and
+    /// never overshooting (`ζ = 1.0`, 0.22s).
+    pub const fn exit() -> Self {
+        Self {
+            response: 0.22,
+            damping_ratio: 1.0,
+        }
+    }
+
+    /// **Tactile**: a control answering a touch (switch thumb, tab indicator, segment pill,
+    /// accordion chevron): quick, with a hint of overshoot that reads as physical (`ζ = 0.78`,
+    /// 0.24s).
+    pub const fn tactile() -> Self {
+        Self {
+            response: 0.24,
+            damping_ratio: 0.78,
+        }
+    }
+
     /// Duration in milliseconds the platform animators run this spring for.
     #[must_use]
     pub fn duration_ms(&self) -> u32 {
         (self.response.max(0.05) * 1000.0).round() as u32
     }
 
-    /// The equivalent declarative [`TransitionSpec`] for frame / visibility transitions.
+    /// The equivalent declarative [`TransitionSpec`] for frame / visibility transitions. Under
+    /// [`reduced_motion`] it is a near-instant, non-overshooting step: the property still lands
+    /// on its value, it just does not travel.
     #[must_use]
     pub fn transition(&self) -> TransitionSpec {
+        if reduced_motion() {
+            return REDUCED_TRANSITION;
+        }
         TransitionSpec::spring(self.duration_ms(), self.damping_ratio.clamp(0.1, 1.0), self.response)
     }
 
@@ -517,10 +550,57 @@ pub struct MotionCommand {
 
 thread_local! {
     static QUEUE: RefCell<Vec<MotionCommand>> = const { RefCell::new(Vec::new()) };
+    static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Enqueues a motion command for the mounter's next drain.
+/// The transition every spring collapses to under reduced motion: one short, critically damped
+/// step, so state changes stay visible without travel.
+pub const REDUCED_TRANSITION: TransitionSpec = TransitionSpec::spring(1, 1.0, 0.01);
+
+/// Records the OS "Reduce Motion" setting (`UIAccessibilityIsReduceMotionEnabled`, Android's
+/// animator duration scale of 0). Read by [`Spring::transition`] at build time and by
+/// [`enqueue`] for every queued effect: transforms and entrances snap to their final state,
+/// pops, shakes, pulses and odometer rolls are dropped, gradients, paths and gestures stay.
+pub fn set_reduced_motion(reduced: bool) {
+    REDUCED_MOTION.with(|r| r.set(reduced));
+}
+
+/// Whether the OS asked for reduced motion (see [`set_reduced_motion`]).
+#[must_use]
+pub fn reduced_motion() -> bool {
+    REDUCED_MOTION.with(Cell::get)
+}
+
+/// `kind` as it plays under reduced motion: `None` drops it.
+fn reduce(kind: MotionKind) -> Option<MotionKind> {
+    Some(match kind {
+        MotionKind::Pop { .. } | MotionKind::Shake | MotionKind::Pulse { .. } | MotionKind::RollText { .. } => {
+            return None;
+        }
+        MotionKind::Animate { to, .. } => MotionKind::Animate {
+            to,
+            spring: Spring { response: 0.01, damping_ratio: 1.0 },
+        },
+        MotionKind::Entrance { .. } => MotionKind::Entrance {
+            delay_ms: 0,
+            offset_y: 0.0,
+            from_scale: 1.0,
+            spring: Spring { response: 0.01, damping_ratio: 1.0 },
+        },
+        other => other,
+    })
+}
+
+/// Enqueues a motion command for the mounter's next drain (reduced under [`reduced_motion`]).
 pub fn enqueue(command: MotionCommand) {
+    let command = if reduced_motion() {
+        match reduce(command.kind) {
+            Some(kind) => MotionCommand { kind, ..command },
+            None => return,
+        }
+    } else {
+        command
+    };
     QUEUE.with(|q| q.borrow_mut().push(command));
 }
 

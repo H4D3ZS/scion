@@ -183,6 +183,7 @@ pub fn command_palette<'a>(
         .width(Dimension::Percent(100.0))
         .height(Dimension::Percent(100.0));
     })
+    .transition(Spring::landing().transition())
     .a11y_label("Close command palette")
     .background(theme.scrim)
     .width(Dimension::Percent(100.0))

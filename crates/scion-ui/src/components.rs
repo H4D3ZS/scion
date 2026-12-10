@@ -8,13 +8,14 @@
 
 use scion_core::{
     A11yRole, Align, BackgroundStyle, Dimension, HapticStyle, Insets, Justify, NodeBuilder,
-    ProgressValue, ScrollAxis, Signal, SpringSpec, SwipeDirection, TransitionSpec, UiContext,
+    ProgressValue, ScrollAxis, Signal, SpringSpec, SwipeDirection, UiContext,
 };
 
 use crate::physics::{FeedbackStyle, Tactile};
 use crate::chrome::{GLASS_DOCK_TAG, SHEET_CONTENT_TAG};
 use crate::icon::Icon;
 use crate::theme::Theme;
+use crate::motion::Spring;
 
 /// Visual weight of a [`button`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,7 +314,7 @@ pub fn tab_dock<'a>(
                         .corner_radius(1.5)
                         .background(theme.accent)
                         .opacity(0.0)
-                        .transition(TransitionSpec::spring(320, 0.82, 0.34))
+                        .transition(Spring::tactile().transition())
                         .reactive(move |patch| {
                             patch.set_opacity(if active_for_pill(i) { 1.0 } else { 0.0 });
                         });
@@ -886,7 +887,7 @@ impl Toast {
         .width(Dimension::Percent(100.0))
         .max_width(Dimension::Px(480.0))
         .min_width(Dimension::Px(0.0))
-        .transition(TransitionSpec::spring(280, 0.85, 0.30))
+        .transition(Spring::landing().transition())
         .reactive(move |patch| {
             let show = visible.get();
             patch.set_hidden(!show);
@@ -962,6 +963,7 @@ impl BottomSheet {
             .justify_content(Justify::End)
             .align_items(Align::Center);
         })
+        .transition(Spring::landing().transition())
         .a11y_label("Dismiss sheet")
         .background(theme.scrim)
         .width(Dimension::Percent(100.0))
@@ -1181,6 +1183,7 @@ impl AlertDialog {
             .justify_content(Justify::Center)
             .align_items(Align::Center);
         })
+        .transition(Spring::landing().transition())
         .a11y_label("Dismiss dialog")
         .background(theme.scrim)
         .width(Dimension::Percent(100.0))
@@ -1244,7 +1247,7 @@ impl<'s> SegmentedControl<'s> {
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0))
                     .corner_radius(theme.radius_pill)
-                    .transition(TransitionSpec::spring(260, 0.84, 0.32))
+                    .transition(Spring::tactile().transition())
                     .haptic(HapticStyle::Light)
                     .reactive(move |patch| {
                         let active = selected.get() == i;
@@ -1364,7 +1367,7 @@ impl Carousel {
                                 .width(Dimension::Px(8.0))
                                 .height(Dimension::Px(6.0))
                                 .corner_radius(3.0)
-                                .transition(TransitionSpec::spring(260, 0.82, 0.34))
+                                .transition(Spring::tactile().transition())
                                 .reactive(move |patch| {
                                     let is_cur = active.get() == i;
                                     patch.set_background_color(if is_cur {
@@ -1461,7 +1464,7 @@ impl ToggleSwitch {
                     .corner_radius(13.0)
                     .background(theme.surface_elevated)
                     .border(theme.hairline_width, theme.hairline)
-                    .transition(TransitionSpec::spring(240, 0.85, 0.30));
+                    .transition(Spring::tactile().transition());
             })
             .width(Dimension::Px(52.0))
             .height(Dimension::Px(32.0))
@@ -1469,7 +1472,7 @@ impl ToggleSwitch {
             .align_items(Align::Center)
             .padding(Theme::inset(3.0))
             .corner_radius(16.0)
-            .transition(TransitionSpec::spring(240, 0.85, 0.30))
+            .transition(Spring::tactile().transition())
             .reactive(move |patch| {
                 patch.set_background_color(if checked.get() {
                     theme.accent
@@ -2539,7 +2542,7 @@ impl ProgressBar {
                     .height(Dimension::Percent(100.0))
                     .background(theme.accent)
                     .corner_radius(4.0)
-                    .transition(TransitionSpec::spring(260, 0.85, 0.30))
+                    .transition(Spring::landing().transition())
                     .reactive(move |patch| {
                         patch.set_width_pct(Some(progress.get().clamp(0.0, 1.0) * 100.0));
                     });

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use scion_core::{
     A11yRole, Align, Dimension, EventKind, EventPayload, HapticStyle, Insets, Justify,
-    LayoutStyle, NodeBuilder, ScrollAxis, Signal, SpringSpec, TransitionSpec, UiContext,
+    LayoutStyle, NodeBuilder, ScrollAxis, Signal, SpringSpec, UiContext,
 };
 use scion_layout::GridColumns;
 
@@ -17,6 +17,7 @@ use crate::hero::{self, Heroic};
 use crate::icon::Icon;
 use crate::rich::sale_price;
 use crate::theme::Theme;
+use crate::motion::Spring;
 use crate::typography::{TextStyle, Typography};
 
 /// Semantic tag for a paged (snap-per-page) horizontal scroller.
@@ -401,7 +402,7 @@ pub fn hero_carousel<'a>(
                     .layout(indicator_layout(i == 0))
                     .corner_radius(3.0)
                     .background(theme.hairline)
-                    .transition(TransitionSpec::spring(360, 0.78, 0.32))
+                    .transition(Spring::tactile().transition())
                     .reactive(move |patch| {
                         let on = active.get() == i;
                         patch.set_layout(indicator_layout(on));

@@ -10,13 +10,14 @@ use std::rc::Rc;
 
 use scion_core::{
     A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, ScrollAxis, Signal,
-    TransitionSpec, UiContext,
+    UiContext,
 };
 
 use crate::components::avatar;
 use crate::icon::Icon;
 use crate::motion::{self, MotionKind, animated_counter};
 use crate::theme::Theme;
+use crate::motion::Spring;
 use crate::typography::{TextStyle, Typography};
 
 /// One action in an [`action_sheet`].
@@ -335,7 +336,7 @@ pub fn radio_group<'a>(
                         .height(Dimension::Px(10.0))
                         .corner_radius(5.0)
                         .background(theme.accent)
-                        .transition(TransitionSpec::spring(260, 0.8, 0.3))
+                        .transition(Spring::tactile().transition())
                         .reactive(move |patch| {
                             patch.set_opacity(if selected.get() == i { 1.0 } else { 0.0 });
                         });
@@ -579,7 +580,7 @@ pub(crate) fn day_chip<'a>(
     .flex_shrink(0.0)
     .corner_radius(theme.radius_card.min(14.0))
     .border(theme.hairline_width, theme.hairline)
-    .transition(TransitionSpec::spring(260, 0.85, 0.3))
+    .transition(Spring::tactile().transition())
     .reactive(move |patch| {
         patch.set_background_color(if sel_bg() { theme.accent } else { theme.surface_elevated });
     })

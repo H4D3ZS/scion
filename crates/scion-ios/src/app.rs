@@ -14,7 +14,7 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor,
     UINavigationController, UIScene, UISceneConfiguration, UISceneConnectionOptions,
     UISceneDelegate, UISceneSession, UITraitCollection, UIView, UIViewController, UIWindow,
     UIWindowScene, UIWindowSceneDelegate,
@@ -816,6 +816,8 @@ define_class!(
             // The comparison probe starts where the Flutter / React Native twins start theirs.
             #[cfg(any(debug_assertions, feature = "devtools"))]
             crate::frame_probe::start(MainThreadMarker::from(self));
+            // Honor the OS "Reduce Motion" setting for every spring and queued effect.
+            scion_layout::motion::set_reduced_motion(UIAccessibilityIsReduceMotionEnabled());
             true
         }
 

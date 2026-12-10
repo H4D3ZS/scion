@@ -44,6 +44,7 @@ pub fn popover<'a>(
             .anchored_to(anchor, 6.0)
             .entrance(0, 0);
     })
+    .transition(Spring::landing().transition())
     .a11y_label("Dismiss menu")
     .background(theme.transparent)
     .width(Dimension::Percent(100.0))

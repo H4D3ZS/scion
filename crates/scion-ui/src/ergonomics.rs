@@ -25,7 +25,7 @@ use scion_core::{
     A11yRole, Align, Dimension, Justify, NodeBuilder, ScrollAxis, Signal, UiContext,
 };
 
-use crate::motion::Kinetic;
+use crate::motion::{Kinetic, Spring};
 use crate::theme::Theme;
 use crate::virtualize::{virtual_grid, virtual_list};
 
@@ -326,6 +326,7 @@ impl Modal {
             .width(Dimension::Percent(100.0))
             .height(Dimension::Percent(100.0));
         })
+        .transition(Spring::landing().transition())
         .a11y_label("Dismiss")
         .background(theme.scrim)
         .width(Dimension::Percent(100.0))
