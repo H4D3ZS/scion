@@ -53,6 +53,12 @@ devtools = ["scion-core/devtools", "scion-ui?/devtools"]
 sdk-permissions = ["scion-platform/sdk-permissions", "scion-ui?/sdk-permissions"]
 sdk-push = ["scion-platform/sdk-push", "scion-ui?/sdk-push"]
 sdk-haptics = ["scion-platform/sdk-haptics", "scion-ui?/sdk-haptics"]
+sdk-secure-store = ["scion-platform/sdk-secure-store", "scion-ui?/sdk-secure-store"]
+sdk-filesystem = ["scion-platform/sdk-filesystem", "scion-ui?/sdk-filesystem"]
+sdk-sqlite = ["scion-platform/sdk-sqlite", "scion-ui?/sdk-sqlite"]
+sdk-clipboard = ["scion-platform/sdk-clipboard", "scion-ui?/sdk-clipboard"]
+sdk-device = ["scion-platform/sdk-device", "scion-ui?/sdk-device"]
+sdk-network = ["scion-platform/sdk-network", "scion-ui?/sdk-network"]
 
 [dependencies]
 scion-core.workspace = true

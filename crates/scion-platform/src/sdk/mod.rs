@@ -13,6 +13,18 @@ pub mod haptics;
 pub mod permissions;
 #[cfg(feature = "sdk-push")]
 pub mod push;
+#[cfg(feature = "sdk-secure-store")]
+pub mod secure_store;
+#[cfg(feature = "sdk-filesystem")]
+pub mod filesystem;
+#[cfg(all(feature = "sdk-sqlite", not(target_arch = "wasm32")))]
+pub mod sqlite;
+#[cfg(feature = "sdk-clipboard")]
+pub mod clipboard;
+#[cfg(feature = "sdk-device")]
+pub mod device;
+#[cfg(feature = "sdk-network")]
+pub mod network;
 
 /// A coarse permission state shared by `permissions` and `push` (notification authorization).
 #[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]

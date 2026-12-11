@@ -34,6 +34,17 @@ import android.content.pm.PackageManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
+import android.os.PowerManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.text.TextUtils;
+import java.util.Locale;
+import java.util.TimeZone;
 
 /**
  * The Scion runtime host: owns one root {@link FrameLayout}, forwards live safe-area/IME insets
@@ -817,6 +828,201 @@ public final class ScionHost extends ContextWrapper {
         vibrator.vibrate(ms);
     }
 
+    // --- filesystem ---
+
+    /** Standard app directory path: 0 documents, 1 cache, 2 temp, 3 app-support (no-backup). */
+    String scionFilesDir(int kind) {
+        java.io.File dir;
+        switch (kind) {
+            case 1: dir = getCacheDir(); break;
+            case 2: dir = getCacheDir(); break;
+            case 3: dir = getNoBackupFilesDir(); break;
+            default: dir = getFilesDir(); break;
+        }
+        return dir != null ? dir.getAbsolutePath() : "";
+    }
+
+    // --- clipboard ---
+
+    private ClipboardManager clipboard() {
+        return (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+    }
+
+    String scionClipboardGet() {
+        ClipboardManager cm = clipboard();
+        if (cm == null || !cm.hasPrimaryClip()) {
+            return "";
+        }
+        ClipData clip = cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) {
+            return "";
+        }
+        CharSequence text = clip.getItemAt(0).coerceToText(this);
+        return text != null ? text.toString() : "";
+    }
+
+    void scionClipboardSet(String text) {
+        ClipboardManager cm = clipboard();
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("scion", text));
+        }
+    }
+
+    void scionClipboardClear() {
+        ClipboardManager cm = clipboard();
+        if (cm == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            cm.clearPrimaryClip();
+        } else {
+            cm.setPrimaryClip(ClipData.newPlainText("scion", ""));
+        }
+    }
+
+    // --- device ---
+
+    String scionDeviceBrand() { return Build.BRAND != null ? Build.BRAND : ""; }
+    String scionDeviceManufacturer() { return Build.MANUFACTURER != null ? Build.MANUFACTURER : ""; }
+    String scionDeviceModel() { return Build.MODEL != null ? Build.MODEL : ""; }
+    String scionOsVersion() { return Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : ""; }
+
+    boolean scionIsPhysicalDevice() {
+        String fp = Build.FINGERPRINT == null ? "" : Build.FINGERPRINT;
+        return !(fp.startsWith("generic") || fp.contains("emulator")
+                || "goldfish".equals(Build.HARDWARE) || "ranchu".equals(Build.HARDWARE)
+                || (Build.MODEL != null && Build.MODEL.contains("Emulator")));
+    }
+
+    String scionLocale() { return Locale.getDefault().toLanguageTag(); }
+    String scionTimezone() { return TimeZone.getDefault().getID(); }
+
+    boolean scionIsRtl() {
+        return TextUtils.getLayoutDirectionFromLocale(Locale.getDefault()) == android.view.View.LAYOUT_DIRECTION_RTL;
+    }
+
+    private android.content.Intent batteryIntent() {
+        return registerReceiver(null, new IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+    }
+
+    float scionBatteryLevel() {
+        android.content.Intent i = batteryIntent();
+        if (i == null) {
+            return -1f;
+        }
+        int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        return (level >= 0 && scale > 0) ? (float) level / (float) scale : -1f;
+    }
+
+    int scionBatteryState() {
+        android.content.Intent i = batteryIntent();
+        if (i == null) {
+            return 0;
+        }
+        int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        switch (status) {
+            case BatteryManager.BATTERY_STATUS_CHARGING: return 1;
+            case BatteryManager.BATTERY_STATUS_FULL: return 2;
+            case BatteryManager.BATTERY_STATUS_DISCHARGING:
+            case BatteryManager.BATTERY_STATUS_NOT_CHARGING: return 3;
+            default: return 0;
+        }
+    }
+
+    boolean scionLowPowerMode() {
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        return pm != null && pm.isPowerSaveMode();
+    }
+
+    int scionThermalState() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return 0;
+        }
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm == null) {
+            return 0;
+        }
+        switch (pm.getCurrentThermalStatus()) {
+            case PowerManager.THERMAL_STATUS_NONE:
+            case PowerManager.THERMAL_STATUS_LIGHT: return 1;
+            case PowerManager.THERMAL_STATUS_MODERATE: return 2;
+            case PowerManager.THERMAL_STATUS_SEVERE: return 3;
+            case PowerManager.THERMAL_STATUS_CRITICAL:
+            case PowerManager.THERMAL_STATUS_EMERGENCY:
+            case PowerManager.THERMAL_STATUS_SHUTDOWN: return 4;
+            default: return 0;
+        }
+    }
+
+    // --- network ---
+
+    private ConnectivityManager connectivity() {
+        return (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+    }
+
+    private NetworkCapabilities activeCapabilities() {
+        ConnectivityManager cm = connectivity();
+        if (cm == null) {
+            return null;
+        }
+        Network network = cm.getActiveNetwork();
+        return network != null ? cm.getNetworkCapabilities(network) : null;
+    }
+
+    boolean scionNetworkConnected() {
+        NetworkCapabilities caps = activeCapabilities();
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    int scionNetworkKind() {
+        NetworkCapabilities caps = activeCapabilities();
+        if (caps == null) {
+            return 0;
+        }
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return 1;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return 2;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return 3;
+        return 4;
+    }
+
+    boolean scionNetworkExpensive() {
+        NetworkCapabilities caps = activeCapabilities();
+        // Metered == expensive (the NOT_METERED capability is absent).
+        return caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+    }
+
+    boolean scionNetworkConstrained() {
+        NetworkCapabilities caps = activeCapabilities();
+        if (caps == null || Build.VERSION.SDK_INT < 30) {
+            return false;
+        }
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED);
+    }
+
+    private ConnectivityManager.NetworkCallback networkCallback;
+
+    void scionNetworkStartMonitoring() {
+        ConnectivityManager cm = connectivity();
+        if (cm == null || networkCallback != null) {
+            return;
+        }
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) { nativeOnNetworkChange(); }
+            @Override public void onLost(Network network) { nativeOnNetworkChange(); }
+            @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { nativeOnNetworkChange(); }
+        };
+        cm.registerDefaultNetworkCallback(networkCallback);
+    }
+
+    void scionNetworkStopMonitoring() {
+        ConnectivityManager cm = connectivity();
+        if (cm != null && networkCallback != null) {
+            cm.unregisterNetworkCallback(networkCallback);
+            networkCallback = null;
+        }
+    }
+
     public native void nativeInit(
             ScionViewMounter mounter,
             float widthDp,
@@ -900,6 +1106,8 @@ public final class ScionHost extends ContextWrapper {
     public native void nativeOnRequestPermissionsResult(String[] permissions, int[] grantResults);
 
     public native void nativeOnActivityResult(int requestCode, int resultCode);
+
+    public native void nativeOnNetworkChange();
 
     public native void nativeFlushFrame();
 

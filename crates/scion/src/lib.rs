@@ -47,7 +47,11 @@ pub use scion_platform;
 /// Native OS SDK surfaces (`scion::sdk::permissions`, `::push`, `::haptics`), each behind its
 /// `sdk-*` feature. The platform host installs the real backend at boot; a desktop/test host gets
 /// a safe no-op fallback.
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics"))]
+#[cfg(any(
+    feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics",
+    feature = "sdk-secure-store", feature = "sdk-filesystem", feature = "sdk-sqlite",
+    feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network"
+))]
 pub mod sdk {
     #[cfg(feature = "sdk-haptics")]
     pub use scion_platform::sdk::haptics;
@@ -55,6 +59,18 @@ pub mod sdk {
     pub use scion_platform::sdk::permissions;
     #[cfg(feature = "sdk-push")]
     pub use scion_platform::sdk::push;
+    #[cfg(feature = "sdk-secure-store")]
+    pub use scion_platform::sdk::secure_store;
+    #[cfg(feature = "sdk-filesystem")]
+    pub use scion_platform::sdk::filesystem;
+    #[cfg(all(feature = "sdk-sqlite", not(target_arch = "wasm32")))]
+    pub use scion_platform::sdk::sqlite;
+    #[cfg(feature = "sdk-clipboard")]
+    pub use scion_platform::sdk::clipboard;
+    #[cfg(feature = "sdk-device")]
+    pub use scion_platform::sdk::device;
+    #[cfg(feature = "sdk-network")]
+    pub use scion_platform::sdk::network;
 }
 
 #[cfg(feature = "ui")]

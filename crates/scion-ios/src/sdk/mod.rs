@@ -11,6 +11,14 @@ pub mod haptics;
 pub mod permissions;
 #[cfg(feature = "sdk-push")]
 pub mod push;
+#[cfg(feature = "sdk-filesystem")]
+pub mod filesystem;
+#[cfg(feature = "sdk-clipboard")]
+pub mod clipboard;
+#[cfg(feature = "sdk-device")]
+pub mod device;
+#[cfg(feature = "sdk-network")]
+pub mod network;
 
 /// Installs every enabled native SDK backend into the `scion_platform::sdk` registries. Called
 /// once from `boot_state`. Each arm is compiled only when its feature is on.
@@ -21,4 +29,12 @@ pub fn install_all() {
     scion_platform::sdk::permissions::install(permissions::IosPermissions);
     #[cfg(feature = "sdk-push")]
     push::install();
+    #[cfg(feature = "sdk-filesystem")]
+    scion_platform::sdk::filesystem::install(filesystem::IosDirs);
+    #[cfg(feature = "sdk-clipboard")]
+    scion_platform::sdk::clipboard::install(clipboard::IosClipboard);
+    #[cfg(feature = "sdk-device")]
+    scion_platform::sdk::device::install(device::IosDevice);
+    #[cfg(feature = "sdk-network")]
+    network::install();
 }

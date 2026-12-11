@@ -491,7 +491,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         }
         // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
         crate::secure_storage::KeystoreStorage::install(env.get_java_vm()?, env.new_global_ref(&activity)?);
-        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics"))]
+        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network"))]
         {
             crate::sdk::set_host(env.get_java_vm()?, env.new_global_ref(&activity)?);
             crate::sdk::install_all();
@@ -1010,6 +1010,16 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnActivityResult<'c
     scion_core::crash::guard_mut("nativeOnActivityResult", || (), || {
         crate::hook_bus::fire(crate::hook_bus::ACTIVITY_RESULT, &format!("{request_code}:{result_code}"));
     });
+}
+
+/// `ConnectivityManager` default-network change -> `sdk::network` subscribers.
+#[cfg(feature = "sdk-network")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnNetworkChange<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+) {
+    scion_core::crash::guard_mut("nativeOnNetworkChange", || (), crate::sdk::dispatch_network_change);
 }
 
 /// `Choreographer` vsync tick (parity with the iOS `CADisplayLink` pump): advances the reactive

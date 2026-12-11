@@ -5,8 +5,13 @@
 
 use std::sync::OnceLock;
 
-use jni::objects::{Global, JObject, JValue};
-use jni::{JavaVM, jni_sig, jni_str};
+use jni::objects::{Global, JObject};
+#[cfg(any(feature = "sdk-haptics", feature = "sdk-push", feature = "sdk-filesystem", feature = "sdk-clipboard"))]
+use jni::objects::JValue;
+use jni::JavaVM;
+use jni::jni_sig;
+#[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics"))]
+use jni::jni_str;
 
 #[cfg(feature = "sdk-haptics")]
 use scion_platform::sdk::haptics::{HapticProvider, ImpactStyle, NotificationFeedback};
@@ -62,6 +67,14 @@ pub fn install_all() {
             Ok(())
         });
     }
+    #[cfg(feature = "sdk-filesystem")]
+    scion_platform::sdk::filesystem::install(AndroidDirs);
+    #[cfg(feature = "sdk-clipboard")]
+    scion_platform::sdk::clipboard::install(AndroidClipboard);
+    #[cfg(feature = "sdk-device")]
+    scion_platform::sdk::device::install(AndroidDevice);
+    #[cfg(feature = "sdk-network")]
+    scion_platform::sdk::network::install(AndroidNetwork);
 }
 
 #[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
@@ -210,5 +223,238 @@ impl PushProvider for AndroidPush {
             env.call_method(host, jni_str!("scionSetBadge"), jni_sig!("(I)V"), &[JValue::Int(count as i32)])?;
             Ok(())
         });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Increment 2: filesystem dirs, clipboard, device, network over ScionHost JNI helpers.
+// ---------------------------------------------------------------------------
+
+#[cfg(any(feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network"))]
+use jni::strings::JNIString;
+
+/// Calls a no-arg `ScionHost` method returning a Java `String`, as an owned Rust `String`.
+#[cfg(any(feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network"))]
+fn call_string(method: &str) -> Option<String> {
+    with_host(|env, host| {
+        let value = env
+            .call_method(host, JNIString::new(method), jni_sig!("()Ljava/lang/String;"), &[])?
+            .l()?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        Ok(env.cast_local::<jni::objects::JString>(value)?.try_to_string(env).ok())
+    })
+    .flatten()
+}
+
+/// Calls a no-arg `ScionHost` method returning a Java `int`.
+#[cfg(any(feature = "sdk-device", feature = "sdk-network"))]
+fn call_int(method: &str) -> Option<i32> {
+    with_host(|env, host| {
+        env.call_method(host, JNIString::new(method), jni_sig!("()I"), &[])?.i()
+    })
+}
+
+/// Calls a no-arg `ScionHost` method returning a Java `boolean`.
+#[cfg(any(feature = "sdk-device", feature = "sdk-network"))]
+fn call_bool(method: &str) -> Option<bool> {
+    with_host(|env, host| {
+        env.call_method(host, JNIString::new(method), jni_sig!("()Z"), &[])?.z()
+    })
+}
+
+/// Calls a no-arg `ScionHost` method returning a Java `float`.
+#[cfg(feature = "sdk-device")]
+fn call_float(method: &str) -> Option<f32> {
+    with_host(|env, host| {
+        env.call_method(host, JNIString::new(method), jni_sig!("()F"), &[])?.f()
+    })
+}
+
+/// Android filesystem directory provider over `Context` dirs.
+#[cfg(feature = "sdk-filesystem")]
+pub struct AndroidDirs;
+
+#[cfg(feature = "sdk-filesystem")]
+impl scion_platform::sdk::filesystem::DirProvider for AndroidDirs {
+    fn documents(&self) -> std::path::PathBuf {
+        dir_for(0)
+    }
+    fn cache(&self) -> std::path::PathBuf {
+        dir_for(1)
+    }
+    fn temp(&self) -> std::path::PathBuf {
+        dir_for(2)
+    }
+    fn app_support(&self) -> std::path::PathBuf {
+        dir_for(3)
+    }
+}
+
+#[cfg(feature = "sdk-filesystem")]
+fn dir_for(kind: i32) -> std::path::PathBuf {
+    with_host(|env, host| {
+        let value = env
+            .call_method(host, JNIString::new("scionFilesDir"), jni_sig!("(I)Ljava/lang/String;"), &[JValue::Int(kind)])?
+            .l()?;
+        Ok(env.cast_local::<jni::objects::JString>(value)?.try_to_string(env).unwrap_or_default())
+    })
+    .map(std::path::PathBuf::from)
+    .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Android clipboard over `ClipboardManager`.
+#[cfg(feature = "sdk-clipboard")]
+pub struct AndroidClipboard;
+
+#[cfg(feature = "sdk-clipboard")]
+impl scion_platform::sdk::clipboard::ClipboardProvider for AndroidClipboard {
+    fn get_string(&self) -> Option<String> {
+        call_string("scionClipboardGet").filter(|s| !s.is_empty())
+    }
+    fn set_string(&self, text: &str) {
+        let _ = with_host(|env, host| {
+            let value = env.new_string(text)?;
+            env.call_method(host, JNIString::new("scionClipboardSet"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(value.as_ref())])?;
+            Ok(())
+        });
+    }
+    fn clear(&self) {
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionClipboardClear"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+    }
+}
+
+/// Android device telemetry over `Build` / `BatteryManager` / `PowerManager` / `Locale`.
+#[cfg(feature = "sdk-device")]
+pub struct AndroidDevice;
+
+#[cfg(feature = "sdk-device")]
+impl scion_platform::sdk::device::DeviceProvider for AndroidDevice {
+    fn info(&self) -> scion_platform::sdk::device::DeviceInfo {
+        scion_platform::sdk::device::DeviceInfo {
+            brand: call_string("scionDeviceBrand").unwrap_or_default(),
+            manufacturer: call_string("scionDeviceManufacturer").unwrap_or_default(),
+            model: call_string("scionDeviceModel").unwrap_or_default(),
+            os_name: "Android".to_string(),
+            os_version: call_string("scionOsVersion").unwrap_or_default(),
+            is_physical_device: call_bool("scionIsPhysicalDevice").unwrap_or(true),
+            locale: call_string("scionLocale").unwrap_or_else(|| "en-US".to_string()),
+            timezone: call_string("scionTimezone").unwrap_or_else(|| "UTC".to_string()),
+            is_rtl: call_bool("scionIsRtl").unwrap_or(false),
+        }
+    }
+
+    fn battery(&self) -> scion_platform::sdk::device::BatteryInfo {
+        use scion_platform::sdk::device::BatteryState;
+        let state = match call_int("scionBatteryState").unwrap_or(0) {
+            1 => BatteryState::Charging,
+            2 => BatteryState::Full,
+            3 => BatteryState::Unplugged,
+            _ => BatteryState::Unknown,
+        };
+        scion_platform::sdk::device::BatteryInfo {
+            level: call_float("scionBatteryLevel").unwrap_or(-1.0),
+            state,
+            low_power_mode: call_bool("scionLowPowerMode").unwrap_or(false),
+        }
+    }
+
+    fn thermal(&self) -> scion_platform::sdk::device::ThermalState {
+        use scion_platform::sdk::device::ThermalState;
+        match call_int("scionThermalState").unwrap_or(0) {
+            1 => ThermalState::Nominal,
+            2 => ThermalState::Fair,
+            3 => ThermalState::Serious,
+            4 => ThermalState::Critical,
+            _ => ThermalState::Unknown,
+        }
+    }
+}
+
+/// Android reachability over `ConnectivityManager` + `registerDefaultNetworkCallback`.
+#[cfg(feature = "sdk-network")]
+pub struct AndroidNetwork;
+
+#[cfg(feature = "sdk-network")]
+type NetCallback = std::sync::Arc<dyn Fn(scion_platform::sdk::network::NetworkStatus) + Send + Sync>;
+
+#[cfg(feature = "sdk-network")]
+fn net_subscribers() -> &'static std::sync::Mutex<Vec<(u64, NetCallback)>> {
+    static SUBS: OnceLock<std::sync::Mutex<Vec<(u64, NetCallback)>>> = OnceLock::new();
+    SUBS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+#[cfg(feature = "sdk-network")]
+fn read_network_status() -> scion_platform::sdk::network::NetworkStatus {
+    use scion_platform::sdk::network::{ConnectionKind, NetworkStatus};
+    let kind = match call_int("scionNetworkKind").unwrap_or(0) {
+        1 => ConnectionKind::Wifi,
+        2 => ConnectionKind::Cellular,
+        3 => ConnectionKind::Ethernet,
+        4 => ConnectionKind::Other,
+        _ => ConnectionKind::None,
+    };
+    NetworkStatus {
+        is_connected: call_bool("scionNetworkConnected").unwrap_or(false),
+        kind,
+        is_expensive: call_bool("scionNetworkExpensive").unwrap_or(false),
+        is_constrained: call_bool("scionNetworkConstrained").unwrap_or(false),
+    }
+}
+
+/// Fired by `ScionHost`'s `ConnectivityManager` callback (via `nativeOnNetworkChange`): re-reads
+/// the status and notifies every subscriber.
+#[cfg(feature = "sdk-network")]
+pub fn dispatch_network_change() {
+    let status = read_network_status();
+    let subs: Vec<NetCallback> = net_subscribers()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|(_, cb)| std::sync::Arc::clone(cb))
+        .collect();
+    for cb in subs {
+        cb(status);
+    }
+}
+
+#[cfg(feature = "sdk-network")]
+impl scion_platform::sdk::network::NetworkProvider for AndroidNetwork {
+    fn status(&self) -> scion_platform::sdk::network::NetworkStatus {
+        read_network_status()
+    }
+
+    fn start(&self, callback: Box<dyn Fn(scion_platform::sdk::network::NetworkStatus) + Send + Sync>) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cb: NetCallback = std::sync::Arc::from(callback);
+        let current = read_network_status();
+        {
+            let mut subs = net_subscribers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if subs.is_empty() {
+                let _ = with_host(|env, host| {
+                    env.call_method(host, JNIString::new("scionNetworkStartMonitoring"), jni_sig!("()V"), &[])?;
+                    Ok(())
+                });
+            }
+            subs.push((token, std::sync::Arc::clone(&cb)));
+        }
+        cb(current);
+        token
+    }
+
+    fn stop(&self, token: u64) {
+        let mut subs = net_subscribers().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        subs.retain(|(t, _)| *t != token);
+        if subs.is_empty() {
+            let _ = with_host(|env, host| {
+                env.call_method(host, JNIString::new("scionNetworkStopMonitoring"), jni_sig!("()V"), &[])?;
+                Ok(())
+            });
+        }
     }
 }

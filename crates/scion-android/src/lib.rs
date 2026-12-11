@@ -18,7 +18,7 @@ compile_error!(
 pub mod pack;
 pub mod wire;
 pub mod hook_bus;
-#[cfg(all(target_os = "android", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics")))]
+#[cfg(all(target_os = "android", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network")))]
 pub mod sdk;
 
 #[cfg(target_os = "android")]
