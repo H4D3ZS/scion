@@ -16,6 +16,7 @@ members = [
     "crates/scion",
     "crates/scion-net",
     "crates/scion-ios-deploy",
+    "crates/scion-agent-protocol",
     "crates/scion-cli",
     "examples/hello-lippie",
     "examples/hot-fixture",

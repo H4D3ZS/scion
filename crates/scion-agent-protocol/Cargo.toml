@@ -1,0 +1,12 @@
+[package]
+name = "scion-agent-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Unified clean-room Rust protocol adapters for coding-agent servers (unofficial T3 Code and Paseo server compatibility) plus deterministic offline replay."
+
+[dependencies]
+scion-net = { workspace = true, features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
