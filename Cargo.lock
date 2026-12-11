@@ -3359,6 +3359,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-agent-cockpit"
+version = "0.1.0"
+dependencies = [
+ "scion-agent-protocol",
+ "scion-framework",
+ "scion-layout",
+ "scion-platform",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-agent-protocol"
 version = "0.1.0"
 dependencies = [

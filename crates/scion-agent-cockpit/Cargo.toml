@@ -1,0 +1,16 @@
+[package]
+name = "scion-agent-cockpit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Shared native Scion Rust UI crate for multi-host coding-agent steering, streaming Markdown, inline approvals, checkpoints, and git diff review."
+
+[dependencies]
+scion.workspace = true
+scion-agent-protocol = { path = "../scion-agent-protocol" }
+scion-platform.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+scion-layout.workspace = true
