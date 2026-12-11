@@ -17,6 +17,10 @@ ota = ["dep:scion-ota"]
 hot-reload = ["ota"]
 # Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
 devtools = ["scion-core/devtools", "scion-ota?/devtools"]
+# Wave 1 native SDK backends. Default builds enable none, so no optional framework is linked.
+sdk-permissions = ["scion-platform/sdk-permissions", "dep:objc2-user-notifications"]
+sdk-push = ["scion-platform/sdk-push", "dep:objc2-user-notifications"]
+sdk-haptics = ["scion-platform/sdk-haptics"]
 
 [dependencies]
 scion-core.workspace = true
@@ -36,6 +40,8 @@ objc2-metal = "0.3.2"
 dispatch2 = "0.3"
 objc2-core-graphics = "0.3.2"
 objc2-core-text = { version = "0.3.2", features = ["objc2-core-graphics"] }
+# Only linked when `sdk-push` is on (UserNotifications framework).
+objc2-user-notifications = { version = "0.3.2", optional = true }
 
 [dev-dependencies]
 scion-net.workspace = true

@@ -18,6 +18,10 @@ ota = ["dep:scion-ota"]
 hot-reload = ["ota"]
 # Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
 devtools = ["scion-core/devtools", "scion-ota?/devtools"]
+# Wave 1 native SDK backends (NotificationManager, Vibrator, runtime permissions over JNI).
+sdk-permissions = ["scion-platform/sdk-permissions"]
+sdk-push = ["scion-platform/sdk-push"]
+sdk-haptics = ["scion-platform/sdk-haptics"]
 
 [dependencies]
 scion-core.workspace = true

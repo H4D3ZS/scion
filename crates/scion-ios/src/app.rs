@@ -10,14 +10,14 @@ use objc2::runtime::AnyObject;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{
-    NSDictionary, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString,
+    NSData, NSDictionary, NSError, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString,
 };
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{
     UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor,
     UINavigationController, UIScene, UISceneConfiguration, UISceneConnectionOptions,
     UISceneDelegate, UISceneSession, UITraitCollection, UIView, UIViewController, UIWindow,
-    UIWindowScene, UIWindowSceneDelegate,
+    UIOpenURLContext, UIWindowScene, UIWindowSceneDelegate,
 };
 use scion_core::{EventPayload, HandlerId, LifecycleEvent, Runtime};
 use scion_layout::{GlyphRunCache, LayoutEngine};
@@ -759,6 +759,16 @@ impl ScionRootViewController {
     }
 }
 
+/// Fires [`crate::hook_bus::OPEN_URL`] for every URL in a scene's open-URL context set (runtime
+/// opens and cold-launch deep links alike).
+fn fire_open_url_contexts(contexts: &NSSet<UIOpenURLContext>) {
+    for context in contexts.to_vec() {
+        if let Some(url) = context.URL().absoluteString() {
+            crate::hook_bus::fire(crate::hook_bus::OPEN_URL, &url.to_string());
+        }
+    }
+}
+
 define_class!(
     /// Pure-Rust `UIWindowSceneDelegate` supporting modern iOS `UIScene` lifecycle adoption
     /// (required on iOS 26/27+ SDKs) with zero Swift or Objective-C source files.
@@ -775,7 +785,7 @@ define_class!(
             &self,
             scene: &UIScene,
             _session: &UISceneSession,
-            _connection_options: &UISceneConnectionOptions,
+            connection_options: &UISceneConnectionOptions,
         ) {
             let mtm = MainThreadMarker::from(self);
             if let Some(window_scene) = scene.downcast_ref::<UIWindowScene>() {
@@ -784,11 +794,14 @@ define_class!(
                     *cell.borrow_mut() = Some(window);
                 });
             }
+            // Cold-launch deep links arrive through the connection options, not `scene:openURLContexts:`.
+            fire_open_url_contexts(&connection_options.URLContexts());
         }
 
         #[unsafe(method(sceneDidBecomeActive:))]
         fn scene_did_become_active(&self, _scene: &UIScene) {
             handle_lifecycle(LifecycleEvent::Foreground);
+            crate::hook_bus::fire(crate::hook_bus::DID_BECOME_ACTIVE, "");
         }
 
         #[unsafe(method(sceneWillResignActive:))]
@@ -799,6 +812,12 @@ define_class!(
         #[unsafe(method(sceneDidEnterBackground:))]
         fn scene_did_enter_background(&self, _scene: &UIScene) {
             handle_lifecycle(LifecycleEvent::Background);
+            crate::hook_bus::fire(crate::hook_bus::DID_ENTER_BACKGROUND, "");
+        }
+
+        #[unsafe(method(scene:openURLContexts:))]
+        fn scene_open_url_contexts(&self, _scene: &UIScene, url_contexts: &NSSet<UIOpenURLContext>) {
+            fire_open_url_contexts(url_contexts);
         }
     }
 
@@ -860,6 +879,38 @@ define_class!(
             }
             config
         }
+
+        #[unsafe(method(application:didRegisterForRemoteNotificationsWithDeviceToken:))]
+        fn application_did_register_for_remote_notifications(
+            &self,
+            _application: &UIApplication,
+            device_token: &NSData,
+        ) {
+            // The raw APNs token arrives here; forward it as lowercase hex to `sdk::push`.
+            #[cfg(feature = "sdk-push")]
+            {
+                let hex = scion_platform::sdk::push::apns_token_hex(&device_token.to_vec());
+                scion_platform::sdk::push::dispatch_token(scion_platform::sdk::push::PushToken {
+                    platform: "ios",
+                    token: hex,
+                });
+            }
+            #[cfg(not(feature = "sdk-push"))]
+            let _ = device_token;
+        }
+
+        #[unsafe(method(application:didFailToRegisterForRemoteNotificationsWithError:))]
+        fn application_did_fail_to_register_for_remote_notifications(
+            &self,
+            _application: &UIApplication,
+            error: &NSError,
+        ) {
+            crate::hook_bus::fire(
+                crate::hook_bus::REMOTE_REGISTRATION_FAILED,
+                &error.localizedDescription().to_string(),
+            );
+        }
+
     }
 );
 
@@ -924,6 +975,8 @@ fn boot_state(
     crate::net::install();
     crate::secure_storage::KeychainStorage::install();
     scion_core::crash::install_panic_hook();
+    #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics"))]
+    crate::sdk::install_all();
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
     let mut runtime = Runtime::with_viewport(viewport);
 

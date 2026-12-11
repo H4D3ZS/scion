@@ -17,6 +17,9 @@ compile_error!(
 );
 
 pub mod common;
+pub mod hook_bus;
+#[cfg(all(target_os = "ios", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics")))]
+pub mod sdk;
 
 #[cfg(target_os = "ios")]
 pub mod app;

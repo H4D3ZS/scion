@@ -13,6 +13,7 @@ pub mod browser;
 pub mod http;
 pub mod qr;
 pub mod secure;
+pub mod sdk;
 pub mod speech;
 pub mod storage;
 

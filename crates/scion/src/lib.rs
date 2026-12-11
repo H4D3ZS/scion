@@ -42,6 +42,20 @@
 
 pub use scion_core;
 pub use scion_layout;
+pub use scion_platform;
+
+/// Native OS SDK surfaces (`scion::sdk::permissions`, `::push`, `::haptics`), each behind its
+/// `sdk-*` feature. The platform host installs the real backend at boot; a desktop/test host gets
+/// a safe no-op fallback.
+#[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics"))]
+pub mod sdk {
+    #[cfg(feature = "sdk-haptics")]
+    pub use scion_platform::sdk::haptics;
+    #[cfg(feature = "sdk-permissions")]
+    pub use scion_platform::sdk::permissions;
+    #[cfg(feature = "sdk-push")]
+    pub use scion_platform::sdk::push;
+}
 
 #[cfg(feature = "ui")]
 pub use scion_ui;

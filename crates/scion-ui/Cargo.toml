@@ -18,6 +18,10 @@ ota = ["dep:scion-ota","scion-ios/ota","scion-android/ota"]
 hot-reload = ["ota", "scion-ios/hot-reload", "scion-android/hot-reload"]
 # Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
 devtools = ["scion-core/devtools", "scion-ios/devtools", "scion-android/devtools"]
+# Wave 1 native SDK surfaces, forwarded to the platform crates.
+sdk-permissions = ["scion-platform/sdk-permissions", "scion-ios/sdk-permissions", "scion-android/sdk-permissions"]
+sdk-push = ["scion-platform/sdk-push", "scion-ios/sdk-push", "scion-android/sdk-push"]
+sdk-haptics = ["scion-platform/sdk-haptics", "scion-ios/sdk-haptics", "scion-android/sdk-haptics"]
 
 [dependencies]
 pulldown-cmark.workspace = true

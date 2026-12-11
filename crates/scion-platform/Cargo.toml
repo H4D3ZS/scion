@@ -21,3 +21,8 @@ rusqlite = { version = "0.31", features = ["bundled"], optional = true }
 default = []
 # Enables the versioned WAL SQLite helper `storage::open_db` (bundled `rusqlite`).
 sqlite = ["dep:rusqlite"]
+# Wave 1 native SDK surfaces (`scion::sdk::*`). Portable API + callback registries only; the
+# native backends live in scion-ios / scion-android behind the same features.
+sdk-permissions = []
+sdk-push = []
+sdk-haptics = []

@@ -48,9 +48,15 @@ ota = ["ui", "scion-ui/ota"]
 hot-reload = ["ui", "scion-ui/hot-reload"]
 # Profiler, ScionPerfOverlay and DevTools in optimized builds (`scion bench`); always on in debug.
 devtools = ["scion-core/devtools", "scion-ui?/devtools"]
+# Native SDK surfaces at `scion::sdk::*`. Off by default; each forwards to scion-platform and, when
+# the UI facade is present, to the native crates.
+sdk-permissions = ["scion-platform/sdk-permissions", "scion-ui?/sdk-permissions"]
+sdk-push = ["scion-platform/sdk-push", "scion-ui?/sdk-push"]
+sdk-haptics = ["scion-platform/sdk-haptics", "scion-ui?/sdk-haptics"]
 
 [dependencies]
 scion-core.workspace = true
+scion-platform.workspace = true
 scion-layout.workspace = true
 scion-ui = { workspace = true, optional = true }
 scion-net = { workspace = true, optional = true }
