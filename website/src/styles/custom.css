@@ -160,3 +160,50 @@
 .sl-markdown-content table {
   font-variant-numeric: tabular-nums;
 }
+
+/* Showcase animated device frame (strictly respects prefers-reduced-motion) */
+@keyframes scion-phone-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes scion-phone-float {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+.scion-phone-stage {
+  animation: scion-phone-enter 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.scion-phone-bezel {
+  transition:
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 300ms ease,
+    border-radius 240ms ease;
+  animation: scion-phone-float 6.5s ease-in-out 600ms infinite;
+}
+
+.scion-phone-bezel:hover,
+.scion-phone-bezel:focus-within {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scion-phone-stage,
+  .scion-phone-bezel {
+    animation: none !important;
+    transition: none !important;
+  }
+}
