@@ -18,6 +18,10 @@ pub struct BrowserOptions {
 pub trait InAppBrowser: Send + Sync {
     /// Opens `url` (already validated as `http://` or `https://`) in an in-app browser sheet.
     fn open(&self, url: &str, options: BrowserOptions) -> Result<(), PlatformError>;
+
+    /// Dismisses the presented in-app browser, if the platform supports a programmatic dismiss.
+    /// The default is a no-op (Android Custom Tabs cannot be dismissed programmatically).
+    fn dismiss(&self) {}
 }
 
 static BROWSER_HANDLER: OnceLock<Mutex<Option<Box<dyn InAppBrowser>>>> = OnceLock::new();
@@ -62,6 +66,14 @@ pub fn open_in_app(url: &str, options: BrowserOptions) -> Result<(), PlatformErr
         Err(PlatformError::Unavailable(
             "no in-app browser backend installed by platform host".into(),
         ))
+    }
+}
+
+/// Dismisses the presented in-app browser (best-effort; a no-op where unsupported or when
+/// nothing is showing).
+pub fn dismiss_in_app() {
+    if let Some(h) = handler().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        h.dismiss();
     }
 }
 

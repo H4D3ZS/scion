@@ -67,6 +67,12 @@ pub fn install(provider: impl PermissionProvider + 'static) {
 /// when no backend is installed (desktop/test host).
 #[must_use]
 pub fn status(permission: Permission) -> PermissionStatus {
+    // Location authorization is owned by the `location` module (and its CoreLocation /
+    // LocationManager backend), consulted only when `sdk-location` is enabled.
+    #[cfg(feature = "sdk-location")]
+    if matches!(permission, Permission::LocationWhenInUse | Permission::LocationAlways) {
+        return super::location::permission_status();
+    }
     match registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
         Some(p) => p.status(permission),
         None => PermissionStatus::NotDetermined,
@@ -77,6 +83,16 @@ pub fn status(permission: Permission) -> PermissionStatus {
 /// [`PermissionStatus::NotDetermined`] when no backend is installed.
 #[must_use]
 pub fn request(permission: Permission) -> PermissionStatus {
+    #[cfg(feature = "sdk-location")]
+    if matches!(permission, Permission::LocationWhenInUse | Permission::LocationAlways) {
+        let access = if matches!(permission, Permission::LocationAlways) {
+            super::location::LocationAccess::Always
+        } else {
+            super::location::LocationAccess::WhenInUse
+        };
+        super::location::request_permission(access);
+        return super::location::permission_status();
+    }
     match registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
         Some(p) => p.request(permission),
         None => PermissionStatus::NotDetermined,

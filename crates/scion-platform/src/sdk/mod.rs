@@ -25,6 +25,53 @@ pub mod clipboard;
 pub mod device;
 #[cfg(feature = "sdk-network")]
 pub mod network;
+#[cfg(feature = "sdk-biometrics")]
+pub mod biometrics;
+#[cfg(feature = "sdk-location")]
+pub mod location;
+#[cfg(feature = "sdk-share")]
+pub mod share;
+#[cfg(feature = "sdk-browser")]
+pub mod browser;
+#[cfg(feature = "sdk-system-ui")]
+pub mod system_ui;
+#[cfg(feature = "sdk-document-picker")]
+pub mod document_picker;
+
+/// The error type the asynchronous SDK operations (biometrics, location, document picking) return.
+#[cfg(any(
+    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker"
+))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SdkError {
+    /// The capability or hardware is unavailable / not enrolled on this device.
+    Unavailable(String),
+    /// The user (or policy) denied the request.
+    Denied(String),
+    /// The user cancelled the native prompt.
+    Cancelled,
+    /// The operation failed for another reason.
+    Failed(String),
+}
+
+#[cfg(any(
+    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker"
+))]
+impl std::fmt::Display for SdkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(m) => write!(f, "unavailable: {m}"),
+            Self::Denied(m) => write!(f, "denied: {m}"),
+            Self::Cancelled => write!(f, "cancelled"),
+            Self::Failed(m) => write!(f, "failed: {m}"),
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker"
+))]
+impl std::error::Error for SdkError {}
 
 /// A coarse permission state shared by `permissions` and `push` (notification authorization).
 #[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
