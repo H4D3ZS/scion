@@ -39,6 +39,7 @@ graph TD
     scion-cli --> scion-ui
     scion-cli --> scion-wasm-abi
     scion-cli --> scion-web
+    scion-commerce-wasm --> scion-wasm-abi
     scion-core
     scion-framework --> scion-core
     scion-framework --> scion-layout
@@ -47,6 +48,9 @@ graph TD
     scion-gallery --> scion-android
     scion-gallery --> scion-ios
     scion-gallery --> scion-ui
+    scion-gallery-wasm --> scion-core
+    scion-gallery-wasm --> scion-gallery
+    scion-gallery-wasm --> scion-wasm-abi
     scion-go --> scion-agent-cockpit
     scion-go --> scion-agent-protocol
     scion-go --> scion-platform
@@ -99,9 +103,11 @@ The API digest changes with any public declaration.
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 24 | `d30835691bdb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 102 | `934580265da4` |
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 405 | `8fad8cec6246` |
+| `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 261 | `8f8483605c5d` |
 | `scion-framework` | # Scion, batteries included | 2 | `d7c4646debfd` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `e788dcdbfe92` |
+| `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
 | `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 12 | `693d3c366871` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 46 | `73e6391f9664` |
 | `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 71 | `ece92aada2ed` |

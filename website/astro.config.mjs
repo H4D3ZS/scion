@@ -84,8 +84,9 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Benchmarks',
+          label: 'Showcase & Benchmarks',
           items: [
+            { label: 'Live Wasm Showcase', link: '/showcase/' },
             { label: 'Hardware Benchmarks Lab', link: '/benchmarks/' },
             { label: 'Builder Portfolio', link: '/portfolio/' },
           ],

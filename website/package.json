@@ -5,6 +5,7 @@
   "private": true,
   "scripts": {
     "sync:assets": "node scripts/sync-docs-assets.mjs",
+    "build:demos": "node scripts/build-web-demos.mjs",
     "dev": "npm run sync:assets && astro dev",
     "build": "npm run sync:assets && astro build",
     "preview": "astro preview",

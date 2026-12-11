@@ -2,6 +2,7 @@
 import SiteLayout from '../layouts/SiteLayout.astro';
 import CodeShowcase from '../components/CodeShowcase';
 import CliQuickStrip from '../components/CliQuickStrip';
+import ScionDevicePlayground from '../components/ScionDevicePlayground';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (p: string) => `${base}${p}`;
@@ -31,6 +32,9 @@ const href = (p: string) => `${base}${p}`;
     <div class="mt-7 flex flex-wrap items-center gap-3">
       <a href={href('/guides/quick-start/')} class="scion-btn-primary">
         Quick Start
+      </a>
+      <a href={href('/showcase/')} class="scion-btn-secondary">
+        Live Wasm Showcase
       </a>
       <a href={href('/benchmarks/')} class="scion-btn-secondary">
         Hardware Benchmarks Lab
@@ -97,6 +101,33 @@ const href = (p: string) => `${base}${p}`;
         </p>
       </div>
     </div>
+  </section>
+
+  <!-- Interactive Live Wasm Mobile Showcase -->
+  <section class="mx-auto max-w-6xl px-5 py-10">
+    <div class="mb-5 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <div class="scion-mono text-xs uppercase tracking-wider" style="color: var(--scion-emerald);">
+          Interactive Rust → WebAssembly Preview
+        </div>
+        <h2 class="mt-1 mb-0 text-2xl font-bold tracking-tight">Try a live Scion app right here.</h2>
+        <p class="mt-1.5 mb-0 text-sm" style="color: var(--scion-ink-muted);">
+          Compiled directly from Safe Rust to <code class="scion-mono">wasm32-unknown-unknown</code> via <code class="scion-mono">scion-web</code>. Tap steppers, apply <code class="scion-mono">SAVE10</code>, toggle iOS / Android chrome, or inspect the Rust source.
+        </p>
+      </div>
+      <a href={href('/showcase/')} class="scion-mono text-xs no-underline shrink-0" style="color: var(--scion-accent);">
+        Open full 3-app showcase →
+      </a>
+    </div>
+
+    <ScionDevicePlayground
+      client:visible
+      baseUrl={import.meta.env.BASE_URL}
+      initialDemoId="scion-commerce"
+      showAppSwitcher={false}
+      compact={true}
+      showcaseHref={href('/showcase/')}
+    />
   </section>
 
   <!-- Interactive 3-Tab Code Showcase -->

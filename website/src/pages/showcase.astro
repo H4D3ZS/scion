@@ -1,0 +1,85 @@
+---
+import SiteLayout from '../layouts/SiteLayout.astro';
+import ScionDevicePlayground from '../components/ScionDevicePlayground';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p}`;
+---
+
+<SiteLayout
+  title="Live Wasm Showcase — Scion Framework"
+  description="Tap, scroll, and test real Scion Framework apps compiled from 100% Safe Rust to wasm32-unknown-unknown via scion-web, with iOS/Android chrome toggles and side-by-side Rust source."
+  activeNav="showcase"
+>
+  <section class="mx-auto max-w-6xl px-5 pt-12 pb-16">
+    <div class="mb-4 flex flex-wrap items-center gap-2">
+      <span class="scion-pill scion-pill-verified">Real Rust → wasm32-unknown-unknown</span>
+      <span class="scion-pill">SCOP Binary ABI v2</span>
+      <span class="scion-pill">Zero Mock UI</span>
+    </div>
+
+    <h1 class="m-0 max-w-4xl text-3xl font-bold tracking-tight sm:text-5xl leading-[1.12]">
+      Tap real <span style="color: var(--scion-accent);">Safe Rust</span> mobile apps in your browser.
+    </h1>
+
+    <p class="mt-4 max-w-3xl text-sm sm:text-base leading-relaxed" style="color: var(--scion-ink-muted);">
+      Every app below is genuinely compiled from Rust using <code class="scion-mono">cargo build --release --target wasm32-unknown-unknown</code> and mounted via <code class="scion-mono">scion-web</code> over Scion’s binary <code class="scion-mono">SCOP</code> mutation stream. Switch apps, toggle iOS / Android hardware chrome and Dark / Light mode, and inspect the exact Rust code driving each screen.
+    </p>
+
+    <div class="mt-8">
+      <ScionDevicePlayground
+        client:visible
+        baseUrl={import.meta.env.BASE_URL}
+        initialDemoId="scion-commerce"
+        showAppSwitcher={true}
+      />
+    </div>
+
+    <!-- Run on Your Real Phone Callout -->
+    <div class="scion-card mt-12 p-6 sm:p-8" style="background: var(--scion-surface-2);">
+      <div class="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
+        <div class="max-w-xl">
+          <div class="scion-mono text-xs uppercase tracking-wider" style="color: var(--scion-emerald);">
+            Same Rust Source · AOT Native Hardware
+          </div>
+          <h2 class="mt-2 mb-2 text-2xl font-bold tracking-tight">Run on Your Real Phone</h2>
+          <p class="m-0 text-sm leading-relaxed" style="color: var(--scion-ink-muted);">
+            The browser playground executes the exact <code class="scion-mono">scion-core</code> + <code class="scion-mono">scion-layout</code> (<code class="scion-mono">taffy</code>) engine in WebAssembly. When targeting real phones, Scion compiles ahead-of-time to native <code class="scion-mono">UIKit</code> and Android Views — zero WebView, zero Skia canvas, and zero Xcode or Gradle project files in your repo.
+          </p>
+          <div class="mt-5 flex flex-wrap gap-2.5">
+            <a href={href('/guides/quick-start/')} class="scion-btn-primary text-xs">
+              Quick Start Guide
+            </a>
+            <a href={href('/guides/ios-deploy/')} class="scion-btn-secondary text-xs">
+              Pure-Rust iOS Deploy
+            </a>
+            <a href={href('/guides/phonycode-vphone/')} class="scion-btn-secondary text-xs">
+              Phonycode &amp; vphone
+            </a>
+          </div>
+        </div>
+
+        <div class="grid w-full max-w-lg grid-cols-1 gap-3">
+          <div class="scion-card p-3.5" style="background: var(--scion-surface);">
+            <div class="scion-mono text-[11px] font-semibold" style="color: var(--scion-accent);">
+              iOS (Physical iPhone or Simulator · Pure-Rust Sign &amp; Install)
+            </div>
+            <pre class="scion-code-block mt-2 mb-0 py-2.5 text-xs">scion run --ios</pre>
+          </div>
+          <div class="scion-card p-3.5" style="background: var(--scion-surface);">
+            <div class="scion-mono text-[11px] font-semibold" style="color: var(--scion-emerald);">
+              Android (Zero-Gradle 941 KB arm64-v8a APK)
+            </div>
+            <pre class="scion-code-block mt-2 mb-0 py-2.5 text-xs">scion run --android</pre>
+          </div>
+          <div class="scion-card p-3.5" style="background: var(--scion-surface);">
+            <div class="scion-mono text-[11px] font-semibold" style="color: var(--scion-sky);">
+              Xcode-Free Cross-Platform iOS (Linux / Windows / macOS)
+            </div>
+            <pre class="scion-code-block mt-2 mb-0 py-2.5 text-xs">scion phonycode doctor --json &amp;&amp; scion phonycode build</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</SiteLayout>

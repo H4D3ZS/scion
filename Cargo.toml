@@ -23,6 +23,8 @@ members = [
     "examples/hot-fixture",
     "examples/hello-lippie-wasm",
     "examples/scion-gallery",
+    "examples/scion-gallery-wasm",
+    "examples/scion-commerce-wasm",
     "apps/scion-go",
     "apps/scion-remote",
 ]
