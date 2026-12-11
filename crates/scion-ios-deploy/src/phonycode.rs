@@ -20,8 +20,11 @@ use crate::target::{IosTarget, IosTargetKind};
 pub const PHONYCODE_ENV: &str = "SCION_IOS_PHONYCODE";
 /// Optional override for Scion's local SDK registry path (default `~/.scion/sdks.toml`).
 pub const SDKS_CONFIG_ENV: &str = "SCION_SDKS_CONFIG";
-/// Default iOS deployment target (`16.0` prevents `___chkstk_darwin` mismatches on Rust 1.83+).
+/// Default iOS deployment target (`16.0` prevents `___chkstk_darwin` mismatches on Rust 1.83+
+/// and runs on iOS 16+ / 18.x devices).
 pub const DEFAULT_DEPLOYMENT_TARGET: &str = "16.0";
+/// Environment variable overriding the minimum iOS deployment target (e.g. `17.0`, `18.0`).
+pub const DEPLOYMENT_TARGET_ENV: &str = "IPHONEOS_DEPLOYMENT_TARGET";
 
 /// Validated metadata for an external user-supplied `iPhoneOS*.sdk` directory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,14 +184,7 @@ fn parse_sdk_settings(sdk_dir: &Path) -> Result<(String, String, String), Deploy
             .and_then(JsonValue::as_str)
             .filter(|s| !s.is_empty())
             .map_or_else(|| format!("iphoneos{version}"), ToString::to_string);
-        let deployment_target = val
-            .get("DefaultDeploymentTarget")
-            .and_then(JsonValue::as_str)
-            .filter(|s| !s.is_empty())
-            .map_or_else(
-                || DEFAULT_DEPLOYMENT_TARGET.to_string(),
-                normalize_deployment_target,
-            );
+        let deployment_target = resolve_deployment_target(&version, None);
         return Ok((version, canonical_name, deployment_target));
     }
 
@@ -216,14 +212,7 @@ fn parse_sdk_settings(sdk_dir: &Path) -> Result<(String, String, String), Deploy
             .and_then(PlistValue::as_string)
             .filter(|s| !s.is_empty())
             .map_or_else(|| format!("iphoneos{version}"), ToString::to_string);
-        let deployment_target = dict
-            .get("DefaultDeploymentTarget")
-            .and_then(PlistValue::as_string)
-            .filter(|s| !s.is_empty())
-            .map_or_else(
-                || DEFAULT_DEPLOYMENT_TARGET.to_string(),
-                normalize_deployment_target,
-            );
+        let deployment_target = resolve_deployment_target(&version, None);
         return Ok((version, canonical_name, deployment_target));
     }
 
@@ -233,18 +222,36 @@ fn parse_sdk_settings(sdk_dir: &Path) -> Result<(String, String, String), Deploy
     )))
 }
 
-/// Ensures the minimum deployment target stays at least `16.0` (avoiding `___chkstk_darwin`
-/// mismatches on Rust 1.83+ and matching Scion's minimum iOS version).
-fn normalize_deployment_target(raw: &str) -> String {
-    let major = raw
+/// Resolves the effective minimum iOS deployment target (`IPHONEOS_DEPLOYMENT_TARGET` and
+/// `-target arm64-apple-ios<ver>`):
+/// 1. Explicit `--min-ios <ver>` override, if provided and non-empty.
+/// 2. `IPHONEOS_DEPLOYMENT_TARGET` environment variable, if set and non-empty.
+/// 3. Default `"16.0"`, capped at `sdk_version` only when the SDK itself is older than `16.0`.
+#[must_use]
+pub fn resolve_deployment_target(sdk_version: &str, explicit_min_ios: Option<&str>) -> String {
+    let env_override = std::env::var(DEPLOYMENT_TARGET_ENV).ok();
+    resolve_deployment_target_with_env(sdk_version, explicit_min_ios, env_override.as_deref())
+}
+
+fn resolve_deployment_target_with_env(
+    sdk_version: &str,
+    explicit_min_ios: Option<&str>,
+    env_override: Option<&str>,
+) -> String {
+    if let Some(v) = explicit_min_ios.map(str::trim).filter(|s| !s.is_empty()) {
+        return v.to_string();
+    }
+    if let Some(v) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return v.to_string();
+    }
+    let sdk_major = sdk_version
+        .trim()
         .split('.')
         .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(16);
-    if major < 16 {
-        DEFAULT_DEPLOYMENT_TARGET.to_string()
-    } else {
-        raw.to_string()
+        .and_then(|s| s.parse::<u32>().ok());
+    match sdk_major {
+        Some(major) if major < 16 => sdk_version.trim().to_string(),
+        _ => DEFAULT_DEPLOYMENT_TARGET.to_string(),
     }
 }
 
@@ -841,5 +848,61 @@ mod tests {
             validate_signing_policy(Some(&usb), true, true, true).unwrap(),
             SigningPolicy::DeveloperP12
         );
+    }
+
+    #[test]
+    fn deployment_target_defaults_to_16_0_for_newer_sdks_and_honors_overrides() {
+        // Newer SDKs (e.g. Xcode 26.2 or 18.2) default to 16.0 so binaries run on iOS 18.1 hardware.
+        assert_eq!(resolve_deployment_target_with_env("26.2", None, None), "16.0");
+        assert_eq!(resolve_deployment_target_with_env("18.2", None, None), "16.0");
+        assert_eq!(resolve_deployment_target_with_env("16.0", None, None), "16.0");
+
+        // Older SDKs (< 16.0) cap at the SDK version itself.
+        assert_eq!(resolve_deployment_target_with_env("15.5", None, None), "15.5");
+
+        // IPHONEOS_DEPLOYMENT_TARGET overrides the default.
+        assert_eq!(
+            resolve_deployment_target_with_env("26.2", None, Some("17.2")),
+            "17.2"
+        );
+
+        // Explicit --min-ios takes precedence over both env and default.
+        assert_eq!(
+            resolve_deployment_target_with_env("26.2", Some("18.0"), Some("17.2")),
+            "18.0"
+        );
+
+        // Synthetic SDK with DefaultDeploymentTarget = "26.2" still resolves deployment_target = "16.0".
+        let dir = temp_dir("sdk_26_2");
+        let sdk = dir.join("iPhoneOS26.2.sdk");
+        fs::create_dir_all(sdk.join("usr/lib")).unwrap();
+        fs::create_dir_all(sdk.join("usr/include")).unwrap();
+        fs::create_dir_all(sdk.join("System/Library/Frameworks/UIKit.framework")).unwrap();
+        fs::write(sdk.join("usr/lib/libSystem.tbd"), "--- !tapi-tbd\n").unwrap();
+        fs::write(
+            sdk.join("SDKSettings.json"),
+            r#"{"Version":"26.2","CanonicalName":"iphoneos26.2","DefaultDeploymentTarget":"26.2"}"#,
+        )
+        .unwrap();
+
+        let validated = validate_ios_sdk(&sdk).expect("validate 26.2 sdk");
+        assert_eq!(validated.version, "26.2");
+        assert_eq!(validated.deployment_target, "16.0");
+
+        let shims = materialize_shims(
+            &validated,
+            "/usr/bin/clang",
+            "/usr/bin/ld64.lld",
+            &dir.join("shims"),
+        )
+        .expect("shims");
+        let env = phonycode_build_env(&validated, &shims, "/usr/bin/clang", Some("/usr/bin"));
+        assert_eq!(env["IPHONEOS_DEPLOYMENT_TARGET"], "16.0");
+        assert!(env["CFLAGS_aarch64_apple_ios"].contains("-target arm64-apple-ios16.0"));
+        let linker_script = fs::read_to_string(&shims.linker_path).expect("read linker shim");
+        assert!(linker_script.contains("arm64-apple-ios16.0"), "{linker_script}");
+        assert!(!linker_script.contains("arm64-apple-ios26.2"), "{linker_script}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

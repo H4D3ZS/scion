@@ -88,11 +88,11 @@ The API digest changes with any public declaration.
 | `scion` | # Scion, batteries included | 2 | `922c31e15d59` |
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 24 | `d30835691bdb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 92 | `d1fe662e65e8` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 390 | `5f3e3cbc058e` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 390 | `3df86cf082ec` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 259 | `a3729019deca` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `e788dcdbfe92` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 45 | `dead801164e6` |
-| `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 69 | `e582ed216e18` |
+| `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 71 | `ece92aada2ed` |
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 61 | `3e28b0473e8c` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 30 | `e9a726836649` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 33 | `b86dd179bf68` |

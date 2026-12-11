@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use plist::Value;
 use scion_ios_deploy::{
-    DEFAULT_DEPLOYMENT_TARGET, IosTarget, IosTargetKind, IosTargetProvider, LaunchOptions,
+    DEPLOYMENT_TARGET_ENV, IosTarget, IosTargetKind, IosTargetProvider, LaunchOptions,
     PhonycodeToolchainStatus, ProviderDiscoveryStatus, SignOptions, SigningPolicy, UsbmuxdProvider,
     VPhoneProvider, XcodeSimProvider, check_release_252_compliance, default_phonycode_cache_dir,
     default_sdks_config_path, detect_phonycode_toolchain, discover_all_targets, install_profile,
     materialize_shims, package_app_to_ipa, parse_env_pair, phonycode_build_env,
-    resolve_p12_password, select_target, should_use_phonycode, sign_app_bundle,
-    sign_app_bundle_adhoc, stream_stdio, validate_signing_policy,
+    resolve_deployment_target, resolve_p12_password, select_target, should_use_phonycode,
+    sign_app_bundle, sign_app_bundle_adhoc, stream_stdio, validate_signing_policy,
 };
 use serde::Serialize;
 
@@ -50,6 +50,8 @@ pub struct IosDeployCliOptions {
     pub release: bool,
     /// Force Xcode-free Phonycode build mode (`clang` + `lld` + imported `iPhoneOS.sdk`).
     pub phonycode: bool,
+    /// Optional minimum iOS deployment target override (`--min-ios <ver>`, e.g. `16.0`, `18.0`).
+    pub min_ios: Option<String>,
     /// Optional `.ipa` output path to write after signing.
     pub out_ipa: Option<PathBuf>,
     /// Install the `.mobileprovision` profile on device via `misagent` before installing app.
@@ -235,6 +237,7 @@ pub fn parse_deploy_args(args: &[String]) -> Result<IosDeployCliOptions, String>
         target: None,
         release: false,
         phonycode: false,
+        min_ios: None,
         out_ipa: None,
         install_profile: false,
         sign_only: false,
@@ -288,6 +291,9 @@ pub fn parse_deploy_args(args: &[String]) -> Result<IosDeployCliOptions, String>
             }
             "--out" | "-o" => {
                 opts.out_ipa = Some(PathBuf::from(next_val(args, &mut i, flag)?));
+            }
+            "--min-ios" => {
+                opts.min_ios = Some(next_val(args, &mut i, flag)?.to_string());
             }
             "--release" => opts.release = true,
             "--phonycode" => opts.phonycode = true,
@@ -410,6 +416,7 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
                 opts.features.as_deref(),
                 opts.release,
                 opts.phonycode,
+                opts.min_ios.as_deref(),
             )?),
         }
     } else {
@@ -777,6 +784,7 @@ pub fn run_ios_device(args: &[String]) -> Result<(), String> {
             opts.features.as_deref(),
             opts.release,
             opts.phonycode,
+            opts.min_ios.as_deref(),
         )?,
     };
     let udid = opts
@@ -871,12 +879,16 @@ fn emit_summary(summary: &DeploySummary, as_json: bool) -> Result<(), String> {
 
 /// Synthesizes Phonycode cross-build environment variables when Phonycode mode is active
 /// (non-macOS host, `--phonycode`, or `SCION_IOS_PHONYCODE=1`).
-pub fn prepare_phonycode_env(force_phonycode: bool) -> Result<Vec<(String, String)>, String> {
+///
+/// Always resolves `IPHONEOS_DEPLOYMENT_TARGET` cleanly: explicit `min_ios` (`--min-ios`) >
+/// `IPHONEOS_DEPLOYMENT_TARGET` env var > `"16.0"` (capped at SDK version only if SDK < 16.0).
+pub fn prepare_phonycode_env(
+    force_phonycode: bool,
+    min_ios: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
     if !should_use_phonycode(force_phonycode) {
-        return Ok(vec![(
-            "IPHONEOS_DEPLOYMENT_TARGET".to_string(),
-            DEFAULT_DEPLOYMENT_TARGET.to_string(),
-        )]);
+        let deployment = resolve_deployment_target("16.0", min_ios);
+        return Ok(vec![(DEPLOYMENT_TARGET_ENV.to_string(), deployment)]);
     }
     let status = detect_phonycode_toolchain(&default_sdks_config_path());
     if !status.ready {
@@ -885,10 +897,11 @@ pub fn prepare_phonycode_env(force_phonycode: bool) -> Result<Vec<(String, Strin
             status.diagnostics.join("\n  - ")
         ));
     }
-    let sdk = status
+    let mut sdk = status
         .sdk
-        .as_ref()
+        .clone()
         .ok_or_else(|| "no iPhoneOS.sdk configured — run `scion sdk import-ios <path>`".to_string())?;
+    sdk.deployment_target = resolve_deployment_target(&sdk.version, min_ios);
     let clang = status
         .clang
         .as_deref()
@@ -898,11 +911,11 @@ pub fn prepare_phonycode_env(force_phonycode: bool) -> Result<Vec<(String, Strin
         .as_deref()
         .ok_or_else(|| "lld / rust-lld not found".to_string())?;
 
-    let shims = materialize_shims(sdk, clang, lld, &default_phonycode_cache_dir())
+    let shims = materialize_shims(&sdk, clang, lld, &default_phonycode_cache_dir())
         .map_err(|e| e.to_string())?;
     let existing_path = std::env::var("PATH").ok();
     Ok(
-        phonycode_build_env(sdk, &shims, clang, existing_path.as_deref())
+        phonycode_build_env(&sdk, &shims, clang, existing_path.as_deref())
             .into_iter()
             .collect(),
     )
@@ -919,8 +932,9 @@ pub fn build_ios_app_bundle(
     features: Option<&str>,
     release: bool,
     use_phonycode: bool,
+    min_ios: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let build_env = prepare_phonycode_env(use_phonycode)?;
+    let build_env = prepare_phonycode_env(use_phonycode, min_ios)?;
 
     let mut cmd = Command::new("cargo");
     cmd.args([
@@ -1098,6 +1112,8 @@ mod tests {
             "00008020-1234",
             "--release",
             "--phonycode",
+            "--min-ios",
+            "17.0",
             "--out",
             "/tmp/Demo.ipa",
             "--launch",
@@ -1126,6 +1142,7 @@ mod tests {
         assert_eq!(opts.target_selector(), Some("00008020-1234"));
         assert!(opts.release);
         assert!(opts.phonycode);
+        assert_eq!(opts.min_ios.as_deref(), Some("17.0"));
         assert_eq!(opts.out_ipa, Some(PathBuf::from("/tmp/Demo.ipa")));
         assert!(opts.launch);
         assert!(opts.logs);

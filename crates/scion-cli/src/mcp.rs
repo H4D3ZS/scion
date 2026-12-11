@@ -837,6 +837,10 @@ impl McpServer {
             target,
             release,
             phonycode,
+            min_ios: args
+                .get("min_ios")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
             out_ipa,
             install_profile: false,
             sign_only,
@@ -1210,7 +1214,8 @@ fn tool_definitions() -> Value {
                     "release": { "type": "boolean", "description": "Enable release mode (requires .p12 + .mobileprovision and enforces 2.5.2 audit; forbidden on vphone)." },
                     "sign_only": { "type": "boolean", "description": "Sign (and optionally package .ipa) without installing or launching." },
                     "launch": { "type": "boolean", "description": "Launch the app after installing (default true unless sign_only)." },
-                    "phonycode": { "type": "boolean", "description": "Force Xcode-free Phonycode clang/lld cross-build mode." }
+                    "phonycode": { "type": "boolean", "description": "Force Xcode-free Phonycode clang/lld cross-build mode." },
+                    "min_ios": { "type": "string", "description": "Optional minimum iOS deployment target override (defaults to 16.0)." }
                 },
                 "additionalProperties": false
             }

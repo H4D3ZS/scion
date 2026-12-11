@@ -375,6 +375,7 @@ fn release_guardrails_reject_vphone_adhoc_and_wasmi_binaries() {
         target: None,
         release: true,
         phonycode: false,
+        min_ios: None,
         out_ipa: None,
         install_profile: false,
         sign_only: true,

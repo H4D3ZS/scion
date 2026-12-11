@@ -2483,7 +2483,7 @@ pub fn build_release_with_symbols(opts: &ShipOptions) -> Result<BuildReport, Str
             let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
             let target_dir = runner.target_dir();
             let _ = fs::create_dir_all(target_dir);
-            let phonycode_env = crate::ios_deploy::prepare_phonycode_env(false)?;
+            let phonycode_env = crate::ios_deploy::prepare_phonycode_env(false, None)?;
             let mut cmd = runner.command();
             cmd.args(["build", "--release", "--target", "aarch64-apple-ios", "-p", &opts.package])
                 .args(local_ai_feature_args(opts.with_local_ai))

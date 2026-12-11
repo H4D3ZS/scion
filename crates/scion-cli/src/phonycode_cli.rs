@@ -62,12 +62,12 @@ SUBCOMMANDS:
     devices [--json]
         List all discovered iOS targets (usb, wifi, sim, vphone).
     build --package <pkg> [--release] [--out <ipa>] [--p12 <path> --profile <path>]
-          [--bundle-id <id>] [--features <csv>] [--phonycode] [--json]
+          [--bundle-id <id>] [--features <csv>] [--min-ios <ver>] [--phonycode] [--json]
         Cross-compile aarch64-apple-ios, sign (.p12 for --release, ad-hoc for dev),
         and package an .ipa archive.
     run --package <pkg> [--target <id|vphone|usb|sim>] [--release] [--logs]
         [--timeout <secs>] [--p12 <path> --profile <path>] [--bundle-id <id>]
-        [--phonycode] [--json]
+        [--min-ios <ver>] [--phonycode] [--json]
         Build, sign, install, launch, and optionally stream logs on the chosen iOS target.
     screenshot --target <id|vphone|sim> --out <png|jpg> [--json]
         Capture a screenshot from a running virtual iPhone (vphone) or Simulator.
