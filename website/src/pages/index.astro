@@ -1,0 +1,215 @@
+---
+import SiteLayout from '../layouts/SiteLayout.astro';
+import CodeShowcase from '../components/CodeShowcase';
+import CliQuickStrip from '../components/CliQuickStrip';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p}`;
+---
+
+<SiteLayout
+  title="Scion — Direct-Runtime Native Mobile UI in 100% Safe Rust"
+  description="Authentic UIKit and Android Views driven directly from Safe Rust. 0 dropped frames on 2018 iPhone XR, 10-15 MB RAM, 941 KB zero-Gradle Android APK, pure-Rust iOS deploy."
+  activeNav="home"
+>
+  <!-- Hero -->
+  <section class="mx-auto max-w-6xl px-5 pt-14 pb-12 sm:pt-20 sm:pb-16">
+    <div class="flex flex-wrap items-center gap-2 mb-5">
+      <span class="scion-pill scion-pill-verified">v0.1.0 Open-Source Release</span>
+      <span class="scion-pill">MIT OR Apache-2.0</span>
+      <span class="scion-pill">100% Safe Rust User Code</span>
+    </div>
+
+    <h1 class="m-0 max-w-4xl text-3xl font-bold tracking-tight sm:text-5xl leading-[1.12]">
+      Direct-runtime native mobile UI in <span style="color: var(--scion-accent);">100% Safe Rust</span>.
+    </h1>
+
+    <p class="mt-5 max-w-3xl text-base sm:text-lg leading-relaxed" style="color: var(--scion-ink-muted);">
+      Scion mounts authentic OS views at runtime — <code class="scion-mono">UIView</code> / <code class="scion-mono">ScionTextView</code> / <code class="scion-mono">ScionButton</code> on iOS via <code class="scion-mono">objc2</code>, and Android Views via a single direct-<code class="scion-mono">ByteBuffer</code> JNI flush — laid out by <code class="scion-mono">taffy</code>. Zero Skia canvas, zero JavaScript bridge, zero Xcode or Gradle project files in your app repository, and strict App Store Guideline 2.5.2 AOT release enforcement.
+    </p>
+
+    <div class="mt-7 flex flex-wrap items-center gap-3">
+      <a href={href('/guides/quick-start/')} class="scion-btn-primary">
+        Quick Start
+      </a>
+      <a href={href('/benchmarks/')} class="scion-btn-secondary">
+        Hardware Benchmarks Lab
+      </a>
+      <a href={href('/migrate/overview/')} class="scion-btn-secondary">
+        Migration Guides
+      </a>
+      <a href={href('/llms.txt')} class="scion-btn-secondary scion-mono text-xs">
+        /llms.txt
+      </a>
+    </div>
+
+    <!-- 4 Verified Metric Cards -->
+    <div class="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div class="scion-card p-5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-medium" style="color: var(--scion-ink-muted);">iOS Theme Rebuild</span>
+          <span class="scion-pill scion-pill-verified">A12 · 60 Hz</span>
+        </div>
+        <div class="scion-mono mt-3 text-3xl font-bold tracking-tight" style="color: var(--scion-ink);">
+          0 / 0 / 0
+        </div>
+        <p class="mt-2 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          Dropped frames across 3 runs on 2018 iPhone XR (ties Flutter 0/0/0; React Native 2/7/5).
+        </p>
+      </div>
+
+      <div class="scion-card p-5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-medium" style="color: var(--scion-ink-muted);">iOS Memory Footprint</span>
+          <span class="scion-pill scion-pill-verified">6–9× lower</span>
+        </div>
+        <div class="scion-mono mt-3 text-3xl font-bold tracking-tight" style="color: var(--scion-ink);">
+          10–15 MB
+        </div>
+        <p class="mt-2 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          iPhone XR <code class="scion-mono">phys_footprint</code> on list, theme &amp; hero vs. ~95 MB Flutter RSS.
+        </p>
+      </div>
+
+      <div class="scion-card p-5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-medium" style="color: var(--scion-ink-muted);">Android Release APK</span>
+          <span class="scion-pill scion-pill-verified">arm64-v8a</span>
+        </div>
+        <div class="scion-mono mt-3 text-3xl font-bold tracking-tight" style="color: var(--scion-ink);">
+          941 KB
+        </div>
+        <p class="mt-2 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          Zero-Gradle signed APK vs. ~15 MB Flutter &amp; ~18 MB React Native. Physical Android frame timings pending v0.1.1.
+        </p>
+      </div>
+
+      <div class="scion-card p-5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-medium" style="color: var(--scion-ink-muted);">Pure-Rust iOS Deploy</span>
+          <span class="scion-pill scion-pill-verified">macOS · Linux · Win</span>
+        </div>
+        <div class="scion-mono mt-3 text-3xl font-bold tracking-tight" style="color: var(--scion-ink);">
+          0 Xcode
+        </div>
+        <p class="mt-2 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          Sign (<code class="scion-mono">apple-codesign</code>), install &amp; stream logs (<code class="scion-mono">idevice</code>) with zero Keychain lockouts, plus <code class="scion-mono">phonycode</code> &amp; external <code class="scion-mono">vphone</code>.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Interactive 3-Tab Code Showcase -->
+  <section class="mx-auto max-w-6xl px-5 py-10">
+    <div class="mb-5 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <h2 class="m-0 text-2xl font-bold tracking-tight">Same native screen. Zero bridge overhead.</h2>
+        <p class="mt-1.5 mb-0 text-sm" style="color: var(--scion-ink-muted);">
+          Compare identical checkout stepper logic across Scion Rust, React Native, and Flutter. Every Scion API below is doctest-verified against <code class="scion-mono">use scion::prelude::*;</code>.
+        </p>
+      </div>
+      <a href={href('/migrate/overview/')} class="scion-mono text-xs no-underline" style="color: var(--scion-accent);">
+        Read migration guides →
+      </a>
+    </div>
+
+    <CodeShowcase client:load />
+  </section>
+
+  <!-- Architecture Blueprint -->
+  <section class="mx-auto max-w-6xl px-5 py-12">
+    <h2 class="m-0 text-2xl font-bold tracking-tight">Architecture: Single Geometry Authority, Authentic Views</h2>
+    <p class="mt-2 max-w-3xl text-sm leading-relaxed" style="color: var(--scion-ink-muted);">
+      No nested generic widget types (<code class="scion-mono">VStack&lt;HStack&lt;Text&gt;&gt;</code>), no proc-macros in app code, and no custom pixel canvas for standard controls. Everything lives in a flat generational <code class="scion-mono">SlotMap</code> arena and flushes minimal frame deltas to the OS.
+    </p>
+
+    <div class="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <div class="scion-card p-5">
+        <div class="scion-mono text-xs font-semibold" style="color: var(--scion-accent);">01 · SAFE RUST CORE</div>
+        <h3 class="mt-2 mb-2 text-base font-semibold">Flat Arena &amp; Copy Signals</h3>
+        <p class="m-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          <code class="scion-mono">SlotMap&lt;NodeId, UiNode&gt;</code>, fine-grained <code class="scion-mono">Copy</code> <code class="scion-mono">Signal&lt;T&gt;</code> handles, <code class="scion-mono">taffy</code> flexbox/grid with native font measurement, DPI pixel snapping, and deterministic <code class="scion-mono">VirtualClock</code>.
+        </p>
+      </div>
+
+      <div class="scion-card p-5">
+        <div class="scion-mono text-xs font-semibold" style="color: var(--scion-emerald);">02 · NATIVE OS MOUNTERS</div>
+        <h3 class="mt-2 mb-2 text-base font-semibold">UIKit &amp; Batched ByteBuffer JNI</h3>
+        <p class="m-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          <strong>iOS:</strong> Direct main-thread <code class="scion-mono">objc2-ui-kit</code>, off-main-thread CoreText <code class="scion-mono">ScionTextView</code>, <code class="scion-mono">ScionButton</code>, native VoiceOver.<br />
+          <strong>Android:</strong> Single direct-<code class="scion-mono">ByteBuffer</code> binary wire flush (1 JNI crossing per busy frame, 146–250 B avg) into precompiled <code class="scion-mono">ScionActivity.aar</code>.
+        </p>
+      </div>
+
+      <div class="scion-card p-5">
+        <div class="scion-mono text-xs font-semibold" style="color: var(--scion-sky);">03 · DEV PREVIEW VS. 2.5.2 RELEASE</div>
+        <h3 class="mt-2 mb-2 text-base font-semibold">Wasm Dev · AOT Production</h3>
+        <p class="m-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          Debug &amp; <code class="scion-mono">scion go</code> hot-reload swap a signed <code class="scion-mono">.wasm</code> guest in ~170 ms. Production <code class="scion-mono">--release</code> strips <code class="scion-mono">wasmi</code> completely — audited by <code class="scion-mono">SCION016</code> before <code class="scion-mono">apple-codesign</code> signs the <code class="scion-mono">.ipa</code>.
+        </p>
+      </div>
+    </div>
+
+    <div
+      class="scion-card mt-4 flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"
+      style="background: var(--scion-surface-2);"
+    >
+      <div>
+        <div class="text-sm font-semibold">Xcode-Free Cross-Platform iOS: <code class="scion-mono">scion phonycode</code> &amp; External <code class="scion-mono">vphone</code></div>
+        <p class="mt-1 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          Import your own external <code class="scion-mono">iPhoneOS.sdk</code> (<code class="scion-mono">scion sdk import-ios</code>) to cross-compile <code class="scion-mono">aarch64-apple-ios</code> via <code class="scion-mono">clang</code> + <code class="scion-mono">lld</code> on Linux, Windows, or macOS, and target physical iPhones, Simulators, or an external <code class="scion-mono">vphone</code> VM. Scion never bundles Apple SDKs, firmware, or private sideloading tools.
+        </p>
+      </div>
+      <a href={href('/guides/phonycode-vphone/')} class="scion-btn-secondary shrink-0 text-xs">
+        Phonycode Docs →
+      </a>
+    </div>
+  </section>
+
+  <!-- Quick Start CLI Strip -->
+  <section class="mx-auto max-w-6xl px-5 py-10">
+    <div class="mb-5 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <h2 class="m-0 text-2xl font-bold tracking-tight">60-Second Toolchain &amp; Agent Verification</h2>
+        <p class="mt-1.5 mb-0 text-sm" style="color: var(--scion-ink-muted);">
+          Every screen is machine-verified across 22 viewports before touching a simulator, and coding agents can fetch <a href={href('/SKILL.md')} style="color: var(--scion-accent);">/SKILL.md</a> or connect over <code class="scion-mono">scion mcp</code>.
+        </p>
+      </div>
+      <a href={href('/guides/ai-agents-mcp/')} class="scion-mono text-xs no-underline" style="color: var(--scion-accent);">
+        AI Agents &amp; MCP →
+      </a>
+    </div>
+
+    <CliQuickStrip client:load />
+  </section>
+
+  <!-- Concise Founder / Studio Strip -->
+  <section class="mx-auto max-w-6xl px-5 pt-6 pb-16">
+    <div class="scion-card flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:justify-between">
+      <div class="max-w-2xl">
+        <div class="scion-mono text-xs uppercase tracking-wider" style="color: var(--scion-accent);">
+          Built by H4D3ZS · Rolando H. Ferrer Jr.
+        </div>
+        <h2 class="mt-1.5 mb-2 text-lg font-semibold">
+          Systems engineering, native runtimes &amp; agentic developer tools.
+        </h2>
+        <p class="m-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+          Creator of <strong>Project Scion</strong>, <strong>Daedalus Studio / <code class="scion-mono">harness-cli</code></strong>, and <strong>VSCodium-Rust</strong>. Focused on zero-overhead native mobile UI, pure-Rust cross-platform build/signing toolchains, and deterministic verification harnesses for AI coding agents.
+        </p>
+      </div>
+      <div class="flex shrink-0 flex-wrap gap-2.5">
+        <a href={href('/portfolio/')} class="scion-btn-secondary text-xs">
+          View Portfolio →
+        </a>
+        <a
+          href="https://github.com/H4D3ZS"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="scion-btn-secondary text-xs"
+        >
+          GitHub
+        </a>
+      </div>
+    </div>
+  </section>
+</SiteLayout>

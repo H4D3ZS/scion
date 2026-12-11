@@ -1,0 +1,156 @@
+---
+import '../styles/custom.css';
+
+interface Props {
+  title: string;
+  description: string;
+  activeNav?: 'home' | 'docs' | 'migrate' | 'benchmarks' | 'portfolio';
+}
+
+const { title, description, activeNav = 'home' } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p}`;
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#0a0d12" />
+    <script is:inline>
+      (() => {
+        const stored = localStorage.getItem('starlight-theme');
+        const theme = stored === 'light' || stored === 'dark' ? stored : 'dark';
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+  </head>
+  <body
+    style="background: var(--scion-bg); color: var(--scion-ink); font-family: var(--sl-font); margin: 0; min-height: 100vh; display: flex; flex-direction: column;"
+  >
+    <header
+      style="position: sticky; top: 0; z-index: 40; border-bottom: 1px solid var(--scion-border); background: color-mix(in srgb, var(--scion-bg) 88%, transparent); backdrop-filter: blur(12px);"
+    >
+      <div
+        class="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-3.5"
+      >
+        <a
+          href={href('/')}
+          class="flex items-center gap-2.5 no-underline"
+          style="color: var(--scion-ink);"
+        >
+          <span
+            class="scion-mono inline-flex h-7 w-7 items-center justify-center rounded-md text-xs font-bold"
+            style="background: var(--scion-accent-soft); border: 1px solid rgba(245,158,11,0.4); color: var(--scion-accent);"
+          >
+            SC
+          </span>
+          <span class="text-base font-semibold tracking-tight">Scion</span>
+          <span class="scion-pill hidden sm:inline-flex">v0.1.0</span>
+        </a>
+
+        <nav aria-label="Primary" class="flex items-center gap-1 sm:gap-2 text-sm">
+          <a
+            href={href('/guides/quick-start/')}
+            class="rounded-md px-2.5 py-1.5 no-underline transition-colors"
+            style={`color: ${activeNav === 'docs' ? 'var(--scion-accent)' : 'var(--scion-ink-muted)'};`}
+          >
+            Docs
+          </a>
+          <a
+            href={href('/migrate/overview/')}
+            class="rounded-md px-2.5 py-1.5 no-underline transition-colors"
+            style={`color: ${activeNav === 'migrate' ? 'var(--scion-accent)' : 'var(--scion-ink-muted)'};`}
+          >
+            Migrate
+          </a>
+          <a
+            href={href('/benchmarks/')}
+            class="rounded-md px-2.5 py-1.5 no-underline transition-colors"
+            style={`color: ${activeNav === 'benchmarks' ? 'var(--scion-accent)' : 'var(--scion-ink-muted)'};`}
+          >
+            Benchmarks
+          </a>
+          <a
+            href={href('/portfolio/')}
+            class="rounded-md px-2.5 py-1.5 no-underline transition-colors"
+            style={`color: ${activeNav === 'portfolio' ? 'var(--scion-accent)' : 'var(--scion-ink-muted)'};`}
+          >
+            Portfolio
+          </a>
+          <a
+            href={href('/llms.txt')}
+            class="scion-mono hidden md:inline-block rounded-md px-2.5 py-1.5 text-xs no-underline"
+            style="color: var(--scion-ink-muted);"
+          >
+            llms.txt
+          </a>
+          <a
+            href="https://github.com/H4D3ZS/scion"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="hidden sm:inline-block rounded-md px-2.5 py-1.5 no-underline"
+            style="color: var(--scion-ink-muted);"
+          >
+            GitHub
+          </a>
+          <button
+            id="scion-theme-toggle"
+            type="button"
+            aria-label="Toggle light or dark theme"
+            class="scion-mono ml-1 cursor-pointer rounded-md px-2.5 py-1 text-xs"
+            style="border: 1px solid var(--scion-border); background: var(--scion-surface); color: var(--scion-ink-muted);"
+          >
+            Theme
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="flex-1">
+      <slot />
+    </main>
+
+    <footer style="border-top: 1px solid var(--scion-border); background: var(--scion-surface);">
+      <div
+        class="mx-auto flex max-w-6xl flex-col gap-4 px-5 py-8 text-xs sm:flex-row sm:items-center sm:justify-between"
+        style="color: var(--scion-ink-muted);"
+      >
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span class="font-semibold" style="color: var(--scion-ink);">Project Scion</span>
+          <span>Dual-licensed MIT OR Apache-2.0</span>
+          <span class="scion-mono">100% Safe Rust user code</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-4">
+          <a href={href('/guides/quick-start/')} class="no-underline hover:underline" style="color: var(--scion-ink-muted);">Quick Start</a>
+          <a href={href('/benchmarks/')} class="no-underline hover:underline" style="color: var(--scion-ink-muted);">Benchmarks</a>
+          <a href={href('/portfolio/')} class="no-underline hover:underline" style="color: var(--scion-ink-muted);">Portfolio</a>
+          <a href={href('/llms.txt')} class="scion-mono no-underline hover:underline" style="color: var(--scion-ink-muted);">/llms.txt</a>
+          <a href={href('/SKILL.md')} class="scion-mono no-underline hover:underline" style="color: var(--scion-ink-muted);">/SKILL.md</a>
+          <a href="https://github.com/H4D3ZS/scion" target="_blank" rel="noopener noreferrer" class="no-underline hover:underline" style="color: var(--scion-ink-muted);">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script is:inline>
+      (() => {
+        const btn = document.getElementById('scion-theme-toggle');
+        if (!btn) return;
+        const syncLabel = () => {
+          const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+          btn.textContent = cur === 'dark' ? 'Light' : 'Dark';
+        };
+        syncLabel();
+        btn.addEventListener('click', () => {
+          const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+          document.documentElement.dataset.theme = next;
+          localStorage.setItem('starlight-theme', next);
+          syncLabel();
+        });
+      })();
+    </script>
+  </body>
+</html>

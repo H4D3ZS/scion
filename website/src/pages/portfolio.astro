@@ -1,0 +1,217 @@
+---
+import SiteLayout from '../layouts/SiteLayout.astro';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p}`;
+
+const projects = [
+  {
+    name: 'Project Scion',
+    tag: 'Rust · UIKit · Android JNI · taffy',
+    status: 'v0.1.0 Open Source',
+    summary:
+      'Direct-runtime native mobile UI framework in 100% Safe Rust. Compiles flat SlotMap arenas and Copy Signal<T> reactivity directly onto authentic UIKit and Android Views with zero Skia canvas or JS bridge.',
+    highlights: [
+      '0 / 0 / 0 dropped frames on 2018 iPhone XR (A12) theme_rebuild at 10–15 MB RAM vs. ~95 MB Flutter',
+      '941 KB zero-Gradle arm64-v8a Android Release APK with single direct-ByteBuffer JNI wire flush',
+      'Pure-Rust iOS deploy (apple-codesign + idevice), Phonycode cross-build driver, external vphone backend, and 2.5.2 release audit',
+    ],
+    links: [
+      { label: 'GitHub Repo', url: 'https://github.com/H4D3ZS/scion', external: true },
+      { label: 'Benchmarks Lab', url: href('/benchmarks/'), external: false },
+      { label: 'Quick Start', url: href('/guides/quick-start/'), external: false },
+    ],
+  },
+  {
+    name: 'Daedalus Studio & harness-cli',
+    tag: 'Agentic Engineering · Verification Harnesses',
+    status: 'Active Systems R&D',
+    summary:
+      'Deterministic agent verification and orchestration tooling designed so autonomous coding models prove code correctness against real compilers, layout engines, and device harnesses instead of relying on unverified text claims.',
+    highlights: [
+      'Compiler-verified trajectory pipelines and structured pass/fail gate receipts',
+      'Root-confined MCP server patterns (--read-only enforcement, symlink-safe path confinement, atomic unified-diff patching)',
+      'Zero-sleep deterministic testing architectures using seekable VirtualClock primitives',
+    ],
+    links: [
+      { label: 'GitHub Profile', url: 'https://github.com/H4D3ZS', external: true },
+      { label: 'Scion MCP Guide', url: href('/guides/ai-agents-mcp/'), external: false },
+    ],
+  },
+  {
+    name: 'VSCodium-Rust',
+    tag: 'Rust · Systems Tooling · Native Editors',
+    status: 'Architecture & Exploration',
+    summary:
+      'Systems-level exploration into replacing heavyweight Electron/JS developer tool layers with memory-disciplined native Rust runtimes, incremental indexing, and sub-second edit-compile-verify feedback loops.',
+    highlights: [
+      'Designed around strict memory ceilings (8 GB developer machines) and zero background daemon bloat',
+      'Direct native OS integration without multi-hundred-megabyte bundled browser runtimes',
+      'Shared lessons directly informed Scion’s shared target cache, 941 KB APK target, and zero-DerivedData workflows',
+    ],
+    links: [
+      { label: 'GitHub Profile', url: 'https://github.com/H4D3ZS', external: true },
+    ],
+  },
+  {
+    name: 'scion-ios-deploy & Phonycode',
+    tag: 'apple-codesign · idevice · clang/lld',
+    status: 'Included in Scion Workspace',
+    summary:
+      'Pure-Rust, cross-platform Apple Developer signing, usbmuxd/CoreDevice/DVT deployment, and Xcode-free aarch64-apple-ios build orchestration for macOS, Linux, and Windows.',
+    highlights: [
+      'Eliminates macOS Keychain auto-lockouts by loading official .p12 + .mobileprovision directly in Rust',
+      'Unified IosTargetProvider across physical USB/Wi-Fi, macOS Simulators, and user-supplied external vphone VMs',
+      'Strictly scoped to official Apple Developer signing — enforces App Store Guideline 2.5.2 on every --release build',
+    ],
+    links: [
+      { label: 'iOS Deploy Docs', url: href('/guides/ios-deploy/'), external: false },
+      { label: 'Phonycode Docs', url: href('/guides/phonycode-vphone/'), external: false },
+    ],
+  },
+];
+---
+
+<SiteLayout
+  title="Portfolio — Rolando H. Ferrer Jr. (H4D3ZS) · Systems & Mobile Runtime Engineering"
+  description="Engineering portfolio of Rolando H. Ferrer Jr. (H4D3ZS): Project Scion, Daedalus Studio / harness-cli, VSCodium-Rust, and pure-Rust mobile toolchains."
+  activeNav="portfolio"
+>
+  <section class="mx-auto max-w-6xl px-5 pt-14 pb-16">
+    <div class="flex flex-wrap items-center gap-2 mb-4">
+      <span class="scion-pill">Founder &amp; Systems Engineer</span>
+      <span class="scion-pill scion-mono">H4D3ZS</span>
+    </div>
+
+    <h1 class="m-0 text-3xl font-bold tracking-tight sm:text-5xl">
+      Rolando H. Ferrer Jr.
+    </h1>
+
+    <p class="mt-4 max-w-3xl text-base leading-relaxed" style="color: var(--scion-ink-muted);">
+      Builder behind <strong>Project Scion</strong> and <strong>Daedalus Studio</strong>. I design low-overhead native mobile runtimes, pure-Rust cross-platform deployment toolchains, and deterministic verification harnesses that let humans and AI agents ship fast, authentic software without bloated abstraction layers.
+    </p>
+
+    <div class="mt-6 flex flex-wrap gap-3">
+      <a
+        href="https://github.com/H4D3ZS"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="scion-btn-primary text-xs"
+      >
+        GitHub (@H4D3ZS)
+      </a>
+      <a
+        href="https://huggingface.co/H4D3ZS"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="scion-btn-secondary text-xs"
+      >
+        Hugging Face (@H4D3ZS)
+      </a>
+      <a
+        href="https://github.com/H4D3ZS/scion/issues"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="scion-btn-secondary text-xs"
+      >
+        Collaborate / Open an Issue
+      </a>
+    </div>
+
+    <!-- Verified Engineering Receipts -->
+    <div class="mt-10 grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div class="scion-card p-4">
+        <div class="scion-mono text-xs" style="color: var(--scion-emerald);">VERIFIED · IPHONE XR (A12)</div>
+        <div class="scion-mono mt-1.5 text-2xl font-bold">0 / 0 / 0 drops · 10–15 MB</div>
+        <p class="mt-1 mb-0 text-xs" style="color: var(--scion-ink-muted);">
+          3-run equalized <code class="scion-mono">theme_rebuild</code> &amp; scrolling parity via shared <code class="scion-mono">CADisplayLink</code> probe.
+        </p>
+      </div>
+      <div class="scion-card p-4">
+        <div class="scion-mono text-xs" style="color: var(--scion-emerald);">VERIFIED · ANDROID ARM64-V8A</div>
+        <div class="scion-mono mt-1.5 text-2xl font-bold">941 KB APK · 1 JNI call</div>
+        <p class="mt-1 mb-0 text-xs" style="color: var(--scion-ink-muted);">
+          Zero-Gradle release packaging, 146–250 B/frame direct <code class="scion-mono">ByteBuffer</code> wire. Physical Android frame runs pending v0.1.1.
+        </p>
+      </div>
+      <div class="scion-card p-4">
+        <div class="scion-mono text-xs" style="color: var(--scion-accent);">VERIFIED · TEST DISCIPLINE</div>
+        <div class="scion-mono mt-1.5 text-2xl font-bold">686+ tests · 0 clippy warns</div>
+        <p class="mt-1 mb-0 text-xs" style="color: var(--scion-ink-muted);">
+          10-combo iOS target/feature matrix, Android &amp; wasm32 lints, JVM wire roundtrip, and strict 2.5.2 release binary audits.
+        </p>
+      </div>
+    </div>
+
+    <!-- Flagship Projects -->
+    <div class="mt-12">
+      <h2 class="m-0 text-2xl font-bold tracking-tight">Flagship Systems Projects</h2>
+      <p class="mt-1.5 mb-6 text-sm" style="color: var(--scion-ink-muted);">
+        Focused on eliminating unnecessary runtimes, closing feedback loops, and measuring every claim on real hardware.
+      </p>
+
+      <div class="grid grid-cols-1 gap-5 md:grid-cols-2">
+        {projects.map((p) => (
+          <article class="scion-card flex flex-col justify-between gap-4 p-6">
+            <div>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="scion-mono text-xs" style="color: var(--scion-accent);">{p.tag}</span>
+                <span class="scion-pill">{p.status}</span>
+              </div>
+              <h3 class="mt-2.5 mb-2 text-xl font-bold">{p.name}</h3>
+              <p class="m-0 text-sm leading-relaxed" style="color: var(--scion-ink-muted);">
+                {p.summary}
+              </p>
+              <ul class="mt-4 mb-0 space-y-1.5 pl-4 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
+                {p.highlights.map((h) => (
+                  <li>{h}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div class="flex flex-wrap gap-2 pt-2" style="border-top: 1px solid var(--scion-border);">
+              {p.links.map((l) => (
+                <a
+                  href={l.url}
+                  target={l.external ? '_blank' : undefined}
+                  rel={l.external ? 'noopener noreferrer' : undefined}
+                  class="scion-mono text-xs no-underline hover:underline"
+                  style="color: var(--scion-accent);"
+                >
+                  {l.label} →
+                </a>
+              ))}
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+
+    <!-- Collaboration CTA -->
+    <div
+      class="scion-card mt-12 p-6 sm:p-8"
+      style="background: var(--scion-surface-2);"
+    >
+      <div class="scion-mono text-xs uppercase tracking-wider" style="color: var(--scion-emerald);">
+        Open Source · Architecture · Advisory
+      </div>
+      <h2 class="mt-2 mb-2 text-xl font-bold">Interested in adopting Scion or collaborating on native Rust tooling?</h2>
+      <p class="m-0 max-w-2xl text-sm leading-relaxed" style="color: var(--scion-ink-muted);">
+        Whether you are evaluating incremental brownfield adoption inside an existing Swift/Kotlin app, contributing Android hardware benchmarks for <code class="scion-mono">v0.1.1</code>, or partnering on deterministic AI engineering workflows, reach out directly through GitHub Discussions or Issues on <code class="scion-mono">H4D3ZS/scion</code>.
+      </p>
+      <div class="mt-5 flex flex-wrap gap-3">
+        <a
+          href="https://github.com/H4D3ZS/scion"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="scion-btn-primary text-xs"
+        >
+          Explore H4D3ZS/scion
+        </a>
+        <a href={href('/benchmarks/')} class="scion-btn-secondary text-xs">
+          Inspect Benchmark Receipts
+        </a>
+      </div>
+    </div>
+  </section>
+</SiteLayout>
