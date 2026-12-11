@@ -203,16 +203,11 @@ fn base64_encode(bytes: &[u8]) -> String {
 fn poll_once_text(sock: &mut scion_net::ws::WebSocket) -> Option<scion_net::ws::Message> {
     use std::future::Future;
     use std::pin::Pin;
-    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    use std::task::{Context, Poll, Waker};
 
-    fn noop(_: *const ()) {}
-    fn clone(p: *const ()) -> RawWaker {
-        RawWaker::new(p, &VTABLE)
-    }
-    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-    // SAFETY: No-op waker for deterministic non-blocking test polling.
-    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
-    let mut cx = Context::from_waker(&waker);
+    // `Waker::noop()` gives a safe no-op waker for deterministic non-blocking test polling, so
+    // the test stays 100% safe Rust (SCION006).
+    let mut cx = Context::from_waker(Waker::noop());
 
     for _ in 0..100 {
         let mut fut = sock.next();
