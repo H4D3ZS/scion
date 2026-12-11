@@ -491,6 +491,11 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         }
         // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
         crate::secure_storage::KeystoreStorage::install(env.get_java_vm()?, env.new_global_ref(&activity)?);
+        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics"))]
+        {
+            crate::sdk::set_host(env.get_java_vm()?, env.new_global_ref(&activity)?);
+            crate::sdk::install_all();
+        }
         #[cfg(any(debug_assertions, feature = "devtools"))]
         {
             let vm = env.get_java_vm()?;
@@ -928,6 +933,83 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFlushFrame<'caller>
 ) {
     let outcome = unowned_env.with_env(|env| scion_core::crash::guard_mut("nativeFlushFrame", || Ok(()), || flush_active_state(env)));
     outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `onResume` -> hook bus.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnResume<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+) {
+    scion_core::crash::guard_mut("nativeOnResume", || (), || crate::hook_bus::fire(crate::hook_bus::RESUME, ""));
+}
+
+/// `onPause` -> hook bus.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnPause<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+) {
+    scion_core::crash::guard_mut("nativeOnPause", || (), || crate::hook_bus::fire(crate::hook_bus::PAUSE, ""));
+}
+
+/// `onNewIntent` with the intent's data URI -> hook bus.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnNewIntent<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    data: JString<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnNewIntent", || Ok(()), || {
+            let uri = data.try_to_string(env).unwrap_or_default();
+            crate::hook_bus::fire(crate::hook_bus::NEW_INTENT, &uri);
+            Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `onRequestPermissionsResult` -> hook bus (one `<permission>=granted|denied` event per result).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnRequestPermissionsResult<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    permissions: JObject<'caller>,
+    granted: JObject<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnRequestPermissionsResult", || Ok(()), || {
+            let perms = env.cast_local::<jni::objects::JObjectArray<JString>>(permissions)?;
+            let grants = env.cast_local::<jni::objects::JIntArray>(granted)?;
+            let count = perms.len(env)?.min(grants.len(env)?);
+            let mut grant_buf = vec![0i32; count];
+            if count > 0 {
+                grants.get_region(env, 0, &mut grant_buf)?;
+            }
+            for (i, &grant) in grant_buf.iter().enumerate() {
+                let name = perms.get_element(env, i)?.try_to_string(env).unwrap_or_default();
+                // `PackageManager.PERMISSION_GRANTED` is 0.
+                let state = if grant == 0 { "granted" } else { "denied" };
+                crate::hook_bus::fire(crate::hook_bus::PERMISSIONS_RESULT, &format!("{name}={state}"));
+            }
+            Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `onActivityResult` -> hook bus (`<requestCode>:<resultCode>`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnActivityResult<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    request_code: jint,
+    result_code: jint,
+) {
+    scion_core::crash::guard_mut("nativeOnActivityResult", || (), || {
+        crate::hook_bus::fire(crate::hook_bus::ACTIVITY_RESULT, &format!("{request_code}:{result_code}"));
+    });
 }
 
 /// `Choreographer` vsync tick (parity with the iOS `CADisplayLink` pump): advances the reactive

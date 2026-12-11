@@ -27,6 +27,13 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.pm.PackageManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 
 /**
  * The Scion runtime host: owns one root {@link FrameLayout}, forwards live safe-area/IME insets
@@ -217,6 +224,7 @@ public final class ScionHost extends ContextWrapper {
             devtools.resume();
         }
         setLifecycle(LIFECYCLE_FOREGROUND);
+        nativeOnResume();
     }
 
     /** The owning activity or fragment paused. */
@@ -229,6 +237,7 @@ public final class ScionHost extends ContextWrapper {
         if (devtools != null) {
             devtools.pause();
         }
+        nativeOnPause();
     }
 
     /** The owning activity or fragment stopped. */
@@ -670,6 +679,144 @@ public final class ScionHost extends ContextWrapper {
                 });
     }
 
+    /** Forwards {@code onNewIntent} (deep links) to the native hook bus. */
+    public void deliverNewIntent(Intent intent) {
+        String data = (intent != null && intent.getData() != null) ? intent.getData().toString() : "";
+        nativeOnNewIntent(data);
+    }
+
+    /** Forwards a runtime-permission result to the native hook bus. */
+    public void deliverPermissionResult(String[] permissions, int[] grantResults) {
+        if (permissions != null && grantResults != null) {
+            nativeOnRequestPermissionsResult(permissions, grantResults);
+        }
+    }
+
+    /** Forwards an activity result to the native hook bus. */
+    public void deliverActivityResult(int requestCode, int resultCode) {
+        nativeOnActivityResult(requestCode, resultCode);
+    }
+
+    // --- Wave 1 SDK native helpers (called from scion-android over JNI) ---
+
+    private static final String SDK_CHANNEL_ID = "scion_default";
+
+    /** Creates the default notification channel (API 26+); a no-op on older releases. */
+    void scionEnsureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && nm.getNotificationChannel(SDK_CHANNEL_ID) == null) {
+                NotificationChannel channel = new NotificationChannel(
+                        SDK_CHANNEL_ID, "Notifications", NotificationManager.IMPORTANCE_DEFAULT);
+                nm.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    /** Posts (or schedules after {@code delaySecs}) a local notification. */
+    void scionNotify(int id, String title, String body, int delaySecs, int badge) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        scionEnsureNotificationChannel();
+        final NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) {
+            return;
+        }
+        Notification.Builder builder = new Notification.Builder(this, SDK_CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setAutoCancel(true);
+        if (badge > 0) {
+            builder.setNumber(badge);
+        }
+        final Notification notification = builder.build();
+        if (delaySecs > 0) {
+            new Handler(Looper.getMainLooper())
+                    .postDelayed(() -> nm.notify(id, notification), delaySecs * 1000L);
+        } else {
+            nm.notify(id, notification);
+        }
+    }
+
+    /** Cancels one pending/posted notification. */
+    void scionCancelNotification(int id) {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.cancel(id);
+        }
+    }
+
+    /** Cancels every notification this app posted. */
+    void scionCancelAllNotifications() {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.cancelAll();
+        }
+    }
+
+    /** App-icon badges are launcher-specific on Android; recorded via {@code setNumber} per notification. */
+    void scionSetBadge(int count) {
+        // No standard Android app-icon badge API; intentionally a no-op.
+    }
+
+    /** Notification authorization: 1 granted, 2 denied. */
+    int scionNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            int result = checkSelfPermission("android.permission.POST_NOTIFICATIONS");
+            return result == PackageManager.PERMISSION_GRANTED ? 1 : 2;
+        }
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        return (nm != null && nm.areNotificationsEnabled()) ? 1 : 2;
+    }
+
+    /** Requests POST_NOTIFICATIONS (API 33+) via the owning activity; the result flows back through
+     * {@link #deliverPermissionResult}. */
+    void scionRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && getBaseContext() instanceof Activity) {
+            ((Activity) getBaseContext())
+                    .requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 9701);
+        }
+    }
+
+    /** Plays a haptic of the given kind (0-4 impact, 10-12 notification, 20 selection). */
+    void scionVibrate(int kind) {
+        Vibrator vibrator;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            vibrator = (vm != null) ? vm.getDefaultVibrator() : null;
+        } else {
+            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        }
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            return;
+        }
+        long ms;
+        int amplitude;
+        switch (kind) {
+            case 0: ms = 10; amplitude = 60; break;      // light impact
+            case 1: ms = 20; amplitude = 128; break;     // medium impact
+            case 2: ms = 35; amplitude = 255; break;     // heavy impact
+            case 3: ms = 12; amplitude = 200; break;     // rigid
+            case 4: ms = 25; amplitude = 80; break;      // soft
+            case 10: ms = 20; amplitude = 180; break;    // success
+            case 11: ms = 30; amplitude = 160; break;    // warning
+            case 12: ms = 45; amplitude = 255; break;    // error
+            default: ms = 8; amplitude = 40; break;      // selection (20)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createOneShot(ms, amplitude));
+        } else {
+            vibrateLegacy(vibrator, ms);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void vibrateLegacy(Vibrator vibrator, long ms) {
+        vibrator.vibrate(ms);
+    }
+
     public native void nativeInit(
             ScionViewMounter mounter,
             float widthDp,
@@ -743,6 +890,16 @@ public final class ScionHost extends ContextWrapper {
     public native void nativeUnmountPlatformView(View view, String slot);
 
     public native void nativeOnLifecycle(int code);
+
+    public native void nativeOnResume();
+
+    public native void nativeOnPause();
+
+    public native void nativeOnNewIntent(String data);
+
+    public native void nativeOnRequestPermissionsResult(String[] permissions, int[] grantResults);
+
+    public native void nativeOnActivityResult(int requestCode, int resultCode);
 
     public native void nativeFlushFrame();
 

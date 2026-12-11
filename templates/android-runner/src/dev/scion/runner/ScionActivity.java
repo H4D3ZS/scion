@@ -127,6 +127,32 @@ public class ScionActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (host != null) {
+            host.deliverNewIntent(intent);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (host != null) {
+            host.deliverPermissionResult(permissions, grantResults);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (host != null) {
+            host.deliverActivityResult(requestCode, resultCode);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         ScionFrameProbe.stop();
         if (host != null) {

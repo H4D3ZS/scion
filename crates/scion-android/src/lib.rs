@@ -17,6 +17,9 @@ compile_error!(
 
 pub mod pack;
 pub mod wire;
+pub mod hook_bus;
+#[cfg(all(target_os = "android", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics")))]
+pub mod sdk;
 
 #[cfg(target_os = "android")]
 pub mod jni_bridge;
