@@ -84,7 +84,7 @@ pub struct IosTargetCapabilities {
 pub struct IosTarget {
     /// Stable target identifier (device UDID, simulator UDID, or `vphone:<endpoint>`).
     pub id: String,
-    /// Human-readable target name (e.g. `"HADES"`, `"Scion-iPhone16Pro"`, `"vphone (iPhone 16)"`).
+    /// Human-readable target name (e.g. `"Dev-iPhone"`, `"Scion-iPhone16Pro"`, `"vphone (iPhone 16)"`).
     pub name: String,
     /// Target kind (`PhysicalUsb`, `PhysicalWifi`, `XcodeSimulator`, `VPhone`).
     pub kind: IosTargetKind,
@@ -476,16 +476,16 @@ mod tests {
     #[test]
     fn target_selector_resolves_by_id_kind_and_name() {
         let list = vec![
-            target("00008020-USB", "HADES", IosTargetKind::PhysicalUsb, "connected"),
+            target("00008020-USB", "Dev-iPhone", IosTargetKind::PhysicalUsb, "connected"),
             target("vphone:127.0.0.1:1339", "vphone (iPhone 16)", IosTargetKind::VPhone, "ready"),
             target("SIM-BOOTED", "Scion-iPhone16Pro", IosTargetKind::XcodeSimulator, "booted"),
             target("SIM-OFF", "iPhone 15", IosTargetKind::XcodeSimulator, "shutdown"),
         ];
 
-        assert_eq!(select_target(&list, Some("00008020-usb")).unwrap().name, "HADES");
+        assert_eq!(select_target(&list, Some("00008020-usb")).unwrap().name, "Dev-iPhone");
         assert_eq!(select_target(&list, Some("vphone")).unwrap().kind, IosTargetKind::VPhone);
         assert_eq!(select_target(&list, Some("sim")).unwrap().id, "SIM-BOOTED");
-        assert_eq!(select_target(&list, Some("HADES")).unwrap().id, "00008020-USB");
+        assert_eq!(select_target(&list, Some("Dev-iPhone")).unwrap().id, "00008020-USB");
         // Default prefers the single physical USB device.
         assert_eq!(select_target(&list, None).unwrap().id, "00008020-USB");
     }

@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(report.dropped, 0);
         assert!((report.interval_ms.p99 - 16.670).abs() < 1e-6);
 
-        let prefixed = format!("Dec 11 07:45:17 HADES scion-gallery[412] <Notice>: {bare}");
+        let prefixed = format!("Dec 11 07:45:17 Dev-iPhone scion-gallery[412] <Notice>: {bare}");
         let parsed = parse_scion_frames_line(&prefixed).expect("parse prefixed SCION_FRAMES");
         assert_eq!(parsed, report);
 
@@ -182,9 +182,9 @@ mod tests {
         assert_eq!(val["framework"], "scion");
 
         assert!(matches_log_filter(None, "SpringBoard", "anything"));
-        assert!(matches_log_filter(Some("com.ferrer.scion-gallery"), "scion-gallery", "hello"));
-        assert!(matches_log_filter(Some("com.ferrer.scion_gallery"), "scion-gallery", "hello"));
-        assert!(!matches_log_filter(Some("com.ferrer.scion-gallery"), "SpringBoard", "unrelated"));
+        assert!(matches_log_filter(Some("com.example.scion-gallery"), "scion-gallery", "hello"));
+        assert!(matches_log_filter(Some("com.example.scion_gallery"), "scion-gallery", "hello"));
+        assert!(!matches_log_filter(Some("com.example.scion-gallery"), "SpringBoard", "unrelated"));
     }
 
     #[test]

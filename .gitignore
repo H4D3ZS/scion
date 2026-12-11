@@ -1,4 +1,30 @@
 /target
 /t3code
+/dist
 **/*.rs.bk
 .DS_Store
+**/.DS_Store
+
+# Local agent / internal scratch directories
+.agents/
+.claude/
+doc/
+
+# Signing material, provisioning profiles & device build outputs (never commit)
+*.p12
+*.mobileprovision
+*.keychain-db
+*.ipa
+*.apk
+*.aab
+*.ipsw
+
+# External user-supplied Apple SDK exports
+iPhoneOS*.sdk/
+*.sdk/
+
+# Generated dataset runs & large output dumps (tracked prompt seeds live under prompts/)
+tools/scion-dataset/out/
+tools/scion-dataset/runs/
+tools/scion-dataset/*.jsonl
+!tools/scion-dataset/prompts/*.jsonl

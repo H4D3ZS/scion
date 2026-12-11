@@ -1173,8 +1173,8 @@ mod tests {
     fn formats_multi_provider_targets_table_and_json() {
         let targets = vec![
             IosTarget {
-                id: "00008020-HADES".to_string(),
-                name: "HADES".to_string(),
+                id: "00008020-DEV-PHONE".to_string(),
+                name: "Dev-iPhone".to_string(),
                 kind: IosTargetKind::PhysicalUsb,
                 ios_version: "18.3".to_string(),
                 product_type: "iPhone11,8".to_string(),
@@ -1224,7 +1224,7 @@ mod tests {
         assert!(table.contains("usb"));
         assert!(table.contains("sim"));
         assert!(table.contains("vphone"));
-        assert!(table.contains("HADES"));
+        assert!(table.contains("Dev-iPhone"));
         assert!(table.contains("iPhone Duo (vphone)"));
 
         let json_str = format_targets_json(&targets).expect("json");
@@ -1251,8 +1251,8 @@ mod tests {
             },
         };
         let usb_target = IosTarget {
-            id: "00008020-HADES".to_string(),
-            name: "HADES".to_string(),
+            id: "00008020-DEV-PHONE".to_string(),
+            name: "Dev-iPhone".to_string(),
             kind: IosTargetKind::PhysicalUsb,
             ios_version: "18.3".to_string(),
             product_type: "iPhone11,8".to_string(),

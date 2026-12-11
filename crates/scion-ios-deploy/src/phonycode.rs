@@ -818,7 +818,7 @@ mod tests {
         };
         let usb = IosTarget {
             id: "00008020-USB".into(),
-            name: "HADES".into(),
+            name: "Dev-iPhone".into(),
             kind: IosTargetKind::PhysicalUsb,
             ios_version: "18.1".into(),
             product_type: "iPhone11,8".into(),

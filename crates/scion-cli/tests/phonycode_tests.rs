@@ -254,8 +254,8 @@ fn multi_provider_aggregation_combines_usb_sim_and_live_mock_vphone() {
         let fake_usb = FakeProvider {
             name: "usbmuxd",
             targets: vec![IosTarget {
-                id: "00008020-HADES".to_string(),
-                name: "HADES".to_string(),
+                id: "00008020-DEV-PHONE".to_string(),
+                name: "Dev-iPhone".to_string(),
                 kind: IosTargetKind::PhysicalUsb,
                 ios_version: "18.3".to_string(),
                 product_type: "iPhone11,8".to_string(),
@@ -286,7 +286,7 @@ fn multi_provider_aggregation_combines_usb_sim_and_live_mock_vphone() {
         // Selector resolution by kind, id, and name.
         assert_eq!(select_target(&targets, Some("vphone")).unwrap().kind, IosTargetKind::VPhone);
         assert_eq!(select_target(&targets, Some("sim")).unwrap().id, "SIM-IPHONE-16-PRO");
-        assert_eq!(select_target(&targets, Some("HADES")).unwrap().id, "00008020-HADES");
+        assert_eq!(select_target(&targets, Some("Dev-iPhone")).unwrap().id, "00008020-DEV-PHONE");
 
         // Table & JSON formatting mirror `scion devices --ios [--json]`.
         let table = format_targets_table(&targets);
