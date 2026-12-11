@@ -1,0 +1,106 @@
+{
+  "schemaVersion": "1.0.0",
+  "source": "benchmarks/compare/README.md",
+  "releaseVersion": "v0.1.0",
+  "lastVerifiedDate": "2026-12-11",
+  "iosDevice": {
+    "status": "verified",
+    "deviceModel": "iPhone XR (2018, Apple A12 Bionic)",
+    "os": "iOS 18 (60 Hz, 16.67 ms budget)",
+    "buildMode": "Release (Scion AOT + devtools, Flutter AOT, React Native 0.89 Hermes Release)",
+    "probe": "Shared main-run-loop CADisplayLink (ScionFrameProbe.swift / crates/scion-ios/src/frame_probe.rs), 2 s warm-up + 10 s capture",
+    "memoryNote": "Scion reports phys_footprint; Flutter reports RSS; React Native does not emit device memory telemetry.",
+    "caveat": "On theme_rebuild Scion ties Flutter at 0/0/0 dropped frames, but Scion's Rust + UIKit main-thread work P99 (10.3-22.6 ms) is higher than Flutter's (3.2-3.4 ms) because Core Animation updates real native views.",
+    "scenarios": [
+      {
+        "id": "theme_rebuild",
+        "label": "theme_rebuild (3 runs)",
+        "description": "Product page (title + 24-card responsive grid) switching across 7 presets (colors, radii, type scale) every 400 ms",
+        "frameworks": [
+          { "name": "Scion", "droppedRuns": [0, 0, 0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "10.3–22.6", "memoryMb": 14.25, "memoryLabel": "13.5–15.0 MB" },
+          { "name": "Flutter", "droppedRuns": [0, 0, 0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "3.2–3.4", "memoryMb": 95.05, "memoryLabel": "95.0–95.1 MB" },
+          { "name": "React Native", "droppedRuns": [2, 7, 5], "droppedAvg": 4.7, "p99Ms": "16.67–33.78", "workP99Ms": "n/a", "memoryMb": null, "memoryLabel": "n/a" }
+        ]
+      },
+      {
+        "id": "virtual_list_1000",
+        "label": "virtual_list_1000",
+        "description": "1,000-row recycled list scrolled at 2,000 pt/s every frame",
+        "frameworks": [
+          { "name": "Scion", "droppedRuns": [0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "9.83", "memoryMb": 11.7, "memoryLabel": "11.7 MB" },
+          { "name": "Flutter", "droppedRuns": [0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "3.16", "memoryMb": 94.9, "memoryLabel": "94.9 MB" },
+          { "name": "React Native", "droppedRuns": [0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "n/a", "memoryMb": null, "memoryLabel": "n/a" }
+        ]
+      },
+      {
+        "id": "hero_morph",
+        "label": "hero_morph",
+        "description": "Photo hero flight open/close every 700 ms",
+        "frameworks": [
+          { "name": "Scion", "droppedRuns": [0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "1.23", "memoryMb": 10.0, "memoryLabel": "10.0 MB" },
+          { "name": "Flutter", "droppedRuns": [0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "3.44", "memoryMb": 95.4, "memoryLabel": "95.4 MB" },
+          { "name": "React Native", "droppedRuns": [0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "n/a", "memoryMb": null, "memoryLabel": "n/a" }
+        ]
+      },
+      {
+        "id": "glass_shader_scroll",
+        "label": "glass_shader_scroll",
+        "description": "400 blurred cards with a live aurora shader scrolled continuously",
+        "frameworks": [
+          { "name": "Scion", "droppedRuns": [0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "6.61", "memoryMb": 68.0, "memoryLabel": "68.0 MB" },
+          { "name": "Flutter", "droppedRuns": [0], "droppedAvg": 0, "p99Ms": "16.67", "workP99Ms": "3.59", "memoryMb": 95.4, "memoryLabel": "95.4 MB" },
+          { "name": "React Native", "droppedRuns": [], "droppedAvg": null, "p99Ms": "n/a (empty screen)", "workP99Ms": "n/a", "memoryMb": null, "memoryLabel": "n/a" }
+        ]
+      }
+    ]
+  },
+  "androidApk": {
+    "status": "verified",
+    "abi": "arm64-v8a",
+    "buildMode": "Release (Scion zero-Gradle aapt2/zipalign/apksigner; Flutter & RN release APKs)",
+    "entries": [
+      { "name": "Scion", "sizeKb": 941, "label": "941 KB", "delta": "Baseline (zero Gradle)" },
+      { "name": "Flutter", "sizeKb": 15360, "label": "~15 MB", "delta": "16.3× larger than Scion" },
+      { "name": "React Native", "sizeKb": 18432, "label": "~18 MB", "delta": "19.6× larger than Scion" }
+    ]
+  },
+  "androidJniWire": {
+    "status": "verified",
+    "tool": "cargo test -p scion-android --test frame_audit -- --nocapture (600 frames @ 60 Hz)",
+    "scenarios": [
+      {
+        "id": "virtual_list_1000",
+        "label": "virtual_list_1000",
+        "busyFrames": 304,
+        "beforeWorstJniCalls": 14,
+        "beforeAvgJniCalls": 7.1,
+        "afterBusyFrameJniCalls": 1,
+        "afterAvgJniCalls": 0.5,
+        "avgWireBytes": 146,
+        "worstWireBytes": 265,
+        "duplicateSetFrames": 0,
+        "unchangedSetFrames": 0
+      },
+      {
+        "id": "theme_rebuild",
+        "label": "theme_rebuild",
+        "busyFrames": 72,
+        "beforeWorstJniCalls": 12,
+        "beforeAvgJniCalls": 1.2,
+        "afterBusyFrameJniCalls": 1,
+        "afterAvgJniCalls": 0.1,
+        "avgWireBytes": 250,
+        "worstWireBytes": 5264,
+        "duplicateSetFrames": 0,
+        "unchangedSetFrames": 0
+      }
+    ]
+  },
+  "androidDeviceFramePacing": {
+    "status": "pending",
+    "targetRelease": "v0.1.1",
+    "probe": "Shared Choreographer probe (ScionFrameProbe.java / android_probe/ScionFrameProbe.kt)",
+    "script": "benchmarks/compare/run_android_device.sh",
+    "note": "Physical Android hardware Choreographer frame-time captures (P50/P95/P99 & dropped frames) are pending physical-device capture in v0.1.1. No emulator or estimated timings are published."
+  }
+}
