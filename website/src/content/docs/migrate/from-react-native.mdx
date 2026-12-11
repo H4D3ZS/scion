@@ -1,0 +1,189 @@
+---
+title: Migrate from React Native
+description: Side-by-side API, state, layout, list, navigation, native module, and bundle-size guide for React Native engineers adopting Scion.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Scion shares React Native's core thesis — **mount real OS views, lay them out with flexbox** — while replacing the JavaScript/Hermes runtime and JSI/Fabric bridge with compiled Safe Rust (`taffy` + direct `objc2` UIKit / batched `ByteBuffer` JNI).
+
+## Concept & Runtime Mapping
+
+| React Native | Scion (`v0.1.0`) | Notes |
+| --- | --- | --- |
+| `<View>`, `<SafeAreaView>` | `PageScaffold`, `Column`, `Row`, `Stack` | `PageScaffold` handles safe-area & IME keyboard insets automatically. |
+| `<Text>` | `cx.text(..)` / `cx.reactive_text(..)` | Uses off-main-thread CoreText (`ScionTextView`) on iOS and `TextView` on Android. |
+| `<Pressable>` / `<Button>` | `Pressable` / `button(cx, label, variant, theme)` | Enforces 44 pt hit targets (`theme.min_hit`) via `scion verify`. |
+| `<FlatList>` / FlashList | `VirtualList::builder(..)` / `VirtualGrid::builder(..)` | Pooled native recycling; `SCION011` flags unpooled lists. |
+| `useState`, `useMemo`, `useEffect` | `cx.use_state`, `cx.use_derived`, `cx.use_effect` | `Signal<T>` is `Copy` — capture directly in `move` closures with no dependency arrays. |
+| `StyleSheet.create({ ... })` | `Theme` tokens (`Preset::X.resolve(cx)`) + fluent builders | Raw hex color literals in screens fail `SCION009`. |
+| React Navigation | `Router::create(cx, AppRoute::Home)` + `tab_dock` | Typed Rust enum implementing `Route`; `.gate()` for auth guards. |
+| `fetch` / `WebSocket` | `scion::net::{fetch, sse, ws}` inside `cx.spawn` | Runs on UI thread async executor; auto-cancels when view unmounts. |
+| Native Modules / Fabric View | `PlatformView` (`cx.platform_view_with`) + `scion plugin add` | Supports `GestureOwnership::HostFirst` for maps/cameras. |
+| Expo Go | `scion go` | Live LAN/USB preview via `.wasm` guest with zero `.ipa`/`.apk` build. |
+| Release APK (arm64-v8a) | **941 KB** (zero Gradle) vs. **~18 MB** RN | Measured against `benchmarks/compare/rn_bench` (RN 0.89 / Hermes). |
+| iOS `theme_rebuild` (iPhone XR) | **0 / 0 / 0** dropped frames vs. **2 / 7 / 5** RN | 3-run equalized `CADisplayLink` measurement on A12 hardware. |
+
+## State & Derived Values
+
+<Tabs syncKey="origin">
+  <TabItem label="React Native (TS)">
+```tsx
+import React, { useMemo, useState } from 'react';
+import { View, Text, Pressable } from 'react-native';
+
+export function CartRow() {
+  const [qty, setQty] = useState(1);
+  const unitCents = 2400;
+  const total = useMemo(() => qty * unitCents, [qty]);
+
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      <Pressable onPress={() => setQty((n) => Math.max(1, n - 1))}><Text>-</Text></Pressable>
+      <Text>{qty}</Text>
+      <Pressable onPress={() => setQty((n) => Math.min(9, n + 1))}><Text>+</Text></Pressable>
+      <Text style={{ marginLeft: 'auto' }}>${(total / 100).toFixed(2)}</Text>
+    </View>
+  );
+}
+```
+  </TabItem>
+  <TabItem label="Scion (Rust)">
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Editorial.resolve(cx);
+        let qty = cx.use_state(1u8);
+        let unit_cents: i64 = 2_400;
+        let total = cx.use_derived(move || i64::from(qty.get()) * unit_cents);
+
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            Row::new(cx, move |cx| {
+                stepper(cx, qty, 1, 9, theme);
+                Spacer::new(cx);
+                cx.reactive_text(move || {
+                    let c = total.get();
+                    format!("${}.{:02}", c / 100, c % 100)
+                })
+                .text_style(TextStyle::title(theme).tabular());
+            })
+            .align_items(Align::Center)
+            .gap(theme.s);
+        });
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+## Virtualized Lists (`FlatList` → `VirtualList`)
+
+<Tabs syncKey="origin">
+  <TabItem label="React Native (TS)">
+```tsx
+<FlatList
+  data={orders}
+  keyExtractor={(item) => item}
+  getItemLayout={(_, index) => ({ length: 52, offset: 52 * index, index })}
+  renderItem={({ item }) => <Text>{item}</Text>}
+/>
+```
+  </TabItem>
+  <TabItem label="Scion (Rust)">
+```rust
+use scion::prelude::*;
+
+pub fn orders_screen(cx: &mut UiContext<'_>, theme: Theme, orders: Vec<String>) {
+    let count = orders.len();
+    PageScaffold::new(theme).scrollable(false).mount(cx, move |cx| {
+        app_bar(cx, "Orders", theme);
+        VirtualList::builder(move || count, 52.0)
+            .gap(1.0)
+            .build(cx, move |cx, index| {
+                let orders = orders.clone();
+                cx.reactive_text(move || orders[index.get()].clone())
+                    .text_style(TextStyle::body(theme));
+            });
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+## Typed Stack Navigation
+
+<Tabs syncKey="origin">
+  <TabItem label="React Native (TS)">
+```tsx
+// React Navigation stack screen
+navigation.navigate('Product', { id: 42 });
+// Back
+navigation.goBack();
+```
+  </TabItem>
+  <TabItem label="Scion (Rust)">
+```rust
+use scion::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AppRoute {
+    Home,
+    Product(u32),
+}
+
+impl Route for AppRoute {
+    fn route_id(&self) -> String {
+        match self {
+            Self::Home => "home".into(),
+            Self::Product(id) => format!("product/{id}"),
+        }
+    }
+}
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Shadcn.resolve(cx);
+        let router = Router::create(cx, AppRoute::Home);
+        let current = router.select_current();
+
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.vstack(move |cx| {
+                app_bar(cx, "Shop", theme);
+                list_row(cx, "bag", "Product 42", theme)
+                    .on_tap(move || router.push(AppRoute::Product(42)));
+            })
+            .reactive(move |patch| patch.set_hidden(current.get() != AppRoute::Home));
+
+            cx.vstack(move |cx| {
+                app_bar_with_back(cx, "Product", theme, move || router.pop());
+                cx.reactive_text(move || match current.get() {
+                    AppRoute::Product(id) => format!("Product {id}"),
+                    AppRoute::Home => String::new(),
+                })
+                .text_style(TextStyle::title(theme));
+            })
+            .reactive(move |patch| patch.set_hidden(current.get() == AppRoute::Home));
+        });
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+## Native SDK Views & Incremental Porting
+
+Need MapKit, Google Maps, or a camera SDK? Register a `PlatformView` on iOS/Android and mount it declaratively with `GestureOwnership::HostFirst`:
+
+```rust
+cx.platform_view_with("map", r#"{"lat":14.59,"lng":120.98,"zoom":12}"#)
+    .height(Dimension::Px(240.0))
+    .width(Dimension::Percent(100.0))
+    .corner_radius(theme.radius_card)
+    .gesture_ownership(GestureOwnership::HostFirst)
+    .test_id("store.map")
+    .on_dispose(|| {});
+```
+
+For migrating an existing React Native app route-by-route, see [Brownfield Adoption](/migrate/brownfield/).

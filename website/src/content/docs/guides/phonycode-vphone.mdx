@@ -1,0 +1,62 @@
+---
+title: Phonycode & External vphone
+description: Cross-compile aarch64-apple-ios without Xcode using clang, lld, and a user-supplied iPhoneOS.sdk, and test against external vphone virtual iPhones on Linux, Windows, and macOS.
+---
+
+Scion unifies target discovery (`IosTargetProvider`) across physical USB/Wi-Fi devices (`UsbmuxdProvider`), macOS Simulators (`XcodeSimProvider`), and external virtual iPhones (`VPhoneProvider`), paired with **Phonycode** — an Xcode-free `aarch64-apple-ios` cross-build driver.
+
+## External Runtime & Compliance Guardrails
+
+- **Bring your own SDK & VM:** Scion **never** bundles or downloads Apple SDKs, IPSWs, firmware, ROMs, QEMU forks, FairPlay/DRM tools, or private Apple ID sideloading endpoints. Treat `iPhoneOS.sdk` and `vphone` (`vphone-windows` / `vphone-linux` / `vphone-cli`) strictly as user-supplied external runtimes (like `ANDROID_HOME`).
+- **Production `--release` boundary:** `--release` builds **always** require an official Apple Developer `.p12` + `.mobileprovision` and enforce App Store Guideline 2.5.2. Ad-hoc signing and `vphone` guest installs are strictly limited to non-release dev builds — `--release` deploys targeting `vphone` are rejected.
+- **Benchmark caveat:** `vphone` runs under QEMU TCG emulation. Use it for **functional testing, layout checks, and foldable (`iPhone Duo`) iteration** — never for frame-pacing benchmarks. Always measure frame times on physical iOS hardware.
+
+## 1. Import an External `iPhoneOS.sdk`
+
+```bash
+# Validate SDKSettings.json/plist, usr/lib/libSystem.tbd, usr/include, and UIKit.framework.
+# Stores ONLY the external path in ~/.scion/sdks.toml (never copies SDK files into your repo).
+scion sdk import-ios /path/to/iPhoneOS18.2.sdk
+
+# Verify SDK, aarch64-apple-ios target, clang, lld, and live target providers
+scion sdk ios-status
+scion phonycode doctor --json
+```
+
+Phonycode defaults `IPHONEOS_DEPLOYMENT_TARGET` and `-target arm64-apple-ios<ver>` to **`16.0`** (capped at the SDK version only if the SDK itself is `< 16.0`), so binaries built against newer SDKs (such as Xcode 26.2) still boot on iOS 16–18 physical hardware. Override with `IPHONEOS_DEPLOYMENT_TARGET` or `--min-ios <ver>`.
+
+## 2. Build, Run, Screenshot & Stream Logs
+
+```bash
+# List all targets with KIND column (usb, wifi, sim, vphone)
+scion phonycode devices
+scion devices --ios --json
+
+# Cross-compile and package an ad-hoc dev .ipa (no Xcode required on Linux/Windows)
+scion phonycode build --package hello-lippie --out /tmp/hello-lippie.ipa
+
+# Build, ad-hoc sign, install, launch, and stream logs on a running vphone VM
+scion phonycode run --package hello-lippie --target vphone --logs
+
+# Capture a screenshot from vphone or Simulator
+scion phonycode screenshot --target vphone --out /tmp/vphone.png
+
+# Production release .ipa (enforces .p12 + .mobileprovision + Guideline 2.5.2)
+scion phonycode build --package hello-lippie --release \
+  --p12 "$SCION_IOS_P12" --profile "$SCION_IOS_PROFILE" \
+  --min-ios 16.0 --out /tmp/hello-lippie-release.ipa
+```
+
+## `vphone` & Phonycode Environment Variables
+
+| Variable | Purpose |
+| --- | --- |
+| `SCION_VPHONE_ADDR` | TCP `host:port` of `vphoned` (Windows `vphone-windows` or SSH-forwarded VM, e.g. `127.0.0.1:1339`). |
+| `SCION_VPHONE_CID` | Guest `AF_VSOCK` CID on Linux `vphone-linux` (default `3`, port `1339`). |
+| `SCION_VPHONE_HOME` | External `vphone` runtime directory (reads `runtime.json`/`vphone.json` or `vphoned.py` CLI bridge). |
+| `SCION_VPHONE_CLIENT` | Explicit path to an external `vphoned.py` adapter script when upstream wire framing differs. |
+| `SCION_VPHONE_LAUNCH_TIMEOUT_SECS` | Launch timeout in seconds (default `60` for QEMU TCG cold launches). |
+| `SCION_VPHONE_SSH` | Optional `user@host:port` SSH fallback for guest log streaming. |
+| `SCION_IOS_PHONYCODE` | Set to `1` to force Phonycode `clang`/`lld` shims on macOS (automatic on Linux/Windows). |
+| `SCION_SDKS_CONFIG` | Override path for Scion's external SDK registry (default `~/.scion/sdks.toml`). |
+| `IPHONEOS_DEPLOYMENT_TARGET` | Override minimum iOS deployment target (default `16.0`; CLI flag `--min-ios` takes precedence). |

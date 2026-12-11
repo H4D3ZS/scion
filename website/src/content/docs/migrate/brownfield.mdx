@@ -1,0 +1,60 @@
+---
+title: Brownfield Adoption
+description: Embed a single shared Scion screen inside an existing iOS (UIKit/SwiftUI) or Android (Fragment/Compose) app with typed JSON props, events, and a panic firewall.
+---
+
+Scion supports incremental adoption: link a single Rust library into your existing iOS and Android apps and mount individual screens through `scion::brownfield`.
+
+## 1. Register a Screen in Rust
+
+Props flow in from the host app as JSON via `host_props()`, and typed events flow back out via `emit_event(name, json_payload)`:
+
+```rust
+use scion::prelude::*;
+use scion::brownfield::{emit_event, host_props, register_screen};
+
+pub fn register() {
+    register_screen("checkout", |rt| {
+        rt.build(|cx| {
+            let theme = Preset::Material3.resolve(cx);
+            let props: serde_json::Value =
+                serde_json::from_str(&host_props()).unwrap_or_default();
+            let order_id = props["order_id"].as_str().unwrap_or("").to_string();
+
+            Column::new(cx, move |cx| {
+                cx.text(format!("Order {order_id}"))
+                    .text_style(TextStyle::title(theme));
+
+                let paid_id = order_id.clone();
+                button(cx, "Pay", ButtonVariant::Primary, theme)
+                    .test_id("checkout.pay")
+                    .on_tap(move || {
+                        emit_event("paid", format!(r#"{{"order_id":"{paid_id}"}}"#))
+                    });
+            })
+            .gap(theme.m);
+        });
+    });
+}
+```
+
+## 2. Mount Inside Existing Native Hosts
+
+### iOS (UIKit / SwiftUI)
+
+- Create a native `ScionViewController` via `scion_embed_view_controller("checkout", props_json)`.
+- Subscribe to events with `scion_embed_set_event_sink` and structured Rust panic reports with `scion_embed_set_crash_sink`.
+- Wrap `ScionViewController` in `UIViewControllerRepresentable` if your host app uses SwiftUI.
+
+### Android (Fragment / Jetpack Compose)
+
+- Instantiate `ScionFragment.newInstance("checkout", propsJson)`.
+- Attach `setEventListener` for screen events and `ScionHost.setCrashListener` for structured `CrashReport` callbacks.
+- Host inside an `AndroidViewBinding` / `FragmentContainerView` if your host app uses Jetpack Compose.
+
+## 3. Production Hardening & Observability
+
+- **UI test selectors:** `.test_id("checkout.pay")` maps to `accessibilityIdentifier` (XCUITest), the Android view tag + `resource-id` (`<package>:id/checkout.pay` for Espresso / UIAutomator / Appium), and `data-testid` on web — without overwriting the spoken `.a11y_label`.
+- **FFI panic firewall:** Every FFI boundary catches Rust panics and surfaces a structured `CrashReport` to the host callback rather than aborting the host process.
+- **Crash symbolication:** `scion build --release --platform ios|android` keeps the shipped binary stripped while exporting matching `.dSYM` bundles (iOS), unstripped `.so` files per ABI (Android), and `manifest.json` under `dist/symbols/`.
+- **Day-1 boundary:** One active Scion `Runtime` per host process.

@@ -1,0 +1,143 @@
+---
+title: Migrate from Flutter
+description: Side-by-side widget, state, rendering engine, memory, APK size, and PlatformView comparison for Flutter developers evaluating Scion.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Flutter replaces the OS UI toolkit with its own Dart runtime and Impeller/Skia rendering engine. Scion takes the opposite trade-off: **compile directly to native ARM64 Rust and drive authentic OS views**, trading custom canvas uniformity for smaller binaries, lower RAM, and native OS accessibility/input physics.
+
+## Trade-Offs & Measured Deltas
+
+| Dimension | Flutter (`flutter_bench`) | Scion (`v0.1.0`) |
+| --- | --- | --- |
+| **Rendering surface** | Impeller / Skia custom canvas | Authentic UIKit & Android Views (wgpu isolated to explicit shader/metal leaf) |
+| **iOS installed size (arm64)** | `13.7 MB` (`Flutter.framework` alone is `10.0 MB`) | **`1.4–1.8 MB`** (links only system frameworks) |
+| **Android Release APK (arm64-v8a)** | `~15 MB` | **`941 KB`** (zero Gradle in user repo) |
+| **iOS memory (iPhone XR A12)** | `94.9–95.4 MB` RSS | **`10.0–15.0 MB`** `phys_footprint` (`68.0 MB` on 400 blurred glass cards) |
+| **iOS `theme_rebuild` dropped frames** | `0 / 0 / 0` (work P99 `3.2–3.4 ms`) | **`0 / 0 / 0`** (work P99 `10.3–22.6 ms` — less headroom than Flutter on heavy swaps) |
+| **Hot reload (Simulator, debug)** | `194–310 ms` (`flutter run --machine`) | **`164–183 ms`** (`scion dev`, `.wasm` guest swap preserving state) |
+| **Business logic throughput (1M events)** | `163 ns/event` (Dart AOT) | **`84.6 ns/event`** (Rust AOT `Store<B>`, `1.9×` faster) |
+| **Warm logic test loop** | `1.31–1.37 s` (`flutter test`) | **`0.26–0.31 s`** (`cargo test`, `~5×` faster) |
+
+## Widget Tree & State Rebuilds
+
+In Flutter, calling `setState` rebuilds the enclosing `Widget` subtree and diffs `Element`s. In Scion, widgets are constructed once into a flat `SlotMap<NodeId, UiNode>` arena; mutating a `Copy` `Signal<T>` re-runs **only** the `reactive_text` or `.reactive(...)` closures subscribed to that signal.
+
+<Tabs syncKey="origin">
+  <TabItem label="Flutter (Dart)">
+```dart
+class AccountCard extends StatefulWidget {
+  const AccountCard({super.key});
+  @override
+  State<AccountCard> createState() => _AccountCardState();
+}
+
+class _AccountCardState extends State<AccountCard> {
+  bool inStockOnly = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Catalog')),
+      body: Column(
+        children: [
+          SwitchListTile(
+            title: const Text('In stock only'),
+            value: inStockOnly,
+            onChanged: (v) => setState(() => inStockOnly = v),
+          ),
+          Text(inStockOnly ? 'Showing available items' : 'Showing all items'),
+        ],
+      ),
+    );
+  }
+}
+```
+  </TabItem>
+  <TabItem label="Scion (Rust)">
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Material3.resolve(cx);
+        let in_stock = cx.use_state(false);
+
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            app_bar(cx, "Catalog", theme);
+            toggle_switch(cx, "In stock only", in_stock, theme);
+            cx.reactive_text(move || {
+                if in_stock.get() {
+                    "Showing available items".to_string()
+                } else {
+                    "Showing all items".to_string()
+                }
+            })
+            .text_style(TextStyle::body(theme));
+        });
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+## Async Data (`FutureBuilder` → `Query<T>` + `cx.spawn`)
+
+Scion's `SCION011` static lint verifies that every `Query<T>` screen explicitly handles all states (`Idle`, `Loading`, `Ready`, `Stale`, `Error`), preventing blank loading states or swallowed errors.
+
+<Tabs syncKey="origin">
+  <TabItem label="Flutter (Dart)">
+```dart
+FutureBuilder<User>(
+  future: fetchUser(),
+  builder: (context, snapshot) {
+    if (snapshot.connectionState == ConnectionState.waiting) {
+      return const Text('Loading…');
+    }
+    if (snapshot.hasError) {
+      return Text('Could not load: ${snapshot.error}');
+    }
+    return Text('Hello, ${snapshot.data!.name}');
+  },
+)
+```
+  </TabItem>
+  <TabItem label="Scion (Rust)">
+```rust
+use scion::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct User {
+    pub name: String,
+}
+
+pub fn profile_screen(cx: &mut UiContext<'_>, theme: Theme) {
+    let user = cx.use_query::<User>();
+    PageScaffold::new(theme).mount(cx, move |cx| {
+        cx.reactive_text(move || match user.state() {
+            QueryState::Idle => "Pull to load".to_string(),
+            QueryState::Loading => "Loading…".to_string(),
+            QueryState::Ready(u) | QueryState::Stale(u) => format!("Hello, {}", u.name),
+            QueryState::Error(e) => format!("Could not load: {e}"),
+        })
+        .text_style(TextStyle::title(theme));
+
+        user.begin_load();
+        cx.spawn(async move {
+            let res = fetch(Request::get("https://api.example.com/me")).await;
+            match res.and_then(|r| r.json::<User>()) {
+                Ok(u) => user.resolve(u),
+                Err(e) => user.fail(e.to_string()),
+            }
+        });
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+## Accessibility, Scroll Physics & PlatformViews
+
+- **Authentic OS semantics by default:** Because every text, button, input, and scroll container is a real UIKit / Android View, VoiceOver, TalkBack, Dynamic Type (`2.0×` audited by `scion verify`), rubber-banding, and IME selection handles work natively without semantic-tree emulation bugs.
+- **Zero texture-copy `PlatformView`:** Embedding MapKit or native video players via `cx.platform_view_with(slot, json_params)` places the real `UIView` / `android.view.View` directly in the native hierarchy without hybrid-composition texture overhead.

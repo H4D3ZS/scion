@@ -1,0 +1,51 @@
+---
+title: Pure-Rust iOS Deploy
+description: Sign, install, launch, and stream live logs on physical iOS devices from macOS, Linux, or Windows using apple-codesign and idevice — zero Xcode or macOS Keychain lockouts.
+---
+
+`crates/scion-ios-deploy` replaces Xcode signing, `xcrun devicectl`, and macOS temporary keychain scripts with a pure-Rust pipeline powered by `apple-codesign` and `idevice`.
+
+## Scope & Security Boundaries
+
+`scion-ios-deploy` is strictly scoped to **official Apple Developer signing** (`.p12` certificate + `.mobileprovision` provisioning profile):
+
+- **No** tweak injection or binary patching beyond official `Info.plist` and code-signature sealing.
+- **No** private Apple ID / anisette / sideloading authentication endpoints.
+- **No** FairPlay, DRM, or App Store decryption tooling.
+- **Strict `--release` enforcement:** Passing `--release` runs Scion's **App Store Guideline 2.5.2** binary audit before signing and rejects any Mach-O linking `wasmi`, `_dlopen`, `_dlsym`, or `NSBundle` dynamic loading.
+- **Secret hygiene:** Never commit `.p12` files, passwords, `.mobileprovision` profiles, or pairing records. Supply the password via `SCION_IOS_P12_PASSWORD`.
+
+## Commands
+
+```bash
+# 1. List connected physical iOS devices, Simulators, and vphone VMs
+scion devices --ios
+scion devices --ios --json
+
+# 2. Sign inside-out, install via AFC/installation_proxy, launch (CoreDevice/DVT), and stream logs
+export SCION_IOS_P12=/path/to/developer.p12
+export SCION_IOS_P12_PASSWORD='...'
+export SCION_IOS_PROFILE=/path/to/dev.mobileprovision
+
+scion deploy --ios --package hello-lippie --launch --logs
+
+# Or deploy an existing .app bundle with an explicit bundle-id and target selector
+scion deploy --ios \
+  --app /path/to/MyApp.app \
+  --p12 "$SCION_IOS_P12" \
+  --profile "$SCION_IOS_PROFILE" \
+  --bundle-id com.example.myapp \
+  --target usb \
+  --release --launch --logs
+
+# 3. `scion run --ios --device` automatically uses pure-Rust signing when
+#    --p12 or SCION_IOS_P12 is configured (falling back to xcrun devicectl on macOS).
+scion run --ios --device --package hello-lippie --logs
+```
+
+## Host & Device Prerequisites
+
+- **iOS device:** Connected via USB (or paired Wi-Fi), unlocked, trusted, with **Developer Mode** enabled (`Settings → Privacy & Security → Developer Mode`). iOS 17+ CoreDevice / DVT launch requires the Personalized Developer Disk Image (DDI) mounted on the device.
+- **macOS:** Built-in `/var/run/usbmuxd` works out of the box with zero Keychain prompts when using `.p12`.
+- **Linux:** Install and start `usbmuxd` (`sudo systemctl start usbmuxd`).
+- **Windows:** Install the Apple Devices app or iTunes USB driver so Apple Mobile Device Service exposes `usbmuxd` on `127.0.0.1:27015`.

@@ -1,0 +1,75 @@
+---
+title: Quick Start
+description: Install the Scion CLI, scaffold a Safe Rust mobile app, verify it across 22 viewports, and launch on Simulator, Android, or physical iOS hardware.
+---
+
+Get from clone to a verified, native iOS & Android screen in under a minute.
+
+## 1. Install `scion-cli`
+
+```bash
+git clone https://github.com/H4D3ZS/scion.git
+cd scion
+cargo install --path crates/scion-cli
+scion doctor
+```
+
+`scion doctor` checks your installed Rust targets, iOS/Android toolchains, and prints exact fix commands for any missing piece.
+
+## 2. Scaffold & Verify a Project
+
+```bash
+scion new my-shop --with-skills
+cd my-shop
+
+# Run static guardrails (SCION001-020), docs-sync & cargo check
+scion check --strict
+
+# Audit layout, overflow, 2.0x Dynamic Type, contrast & 44pt targets across 22 scenarios
+scion verify
+```
+
+> **Local checkout note:** Because Scion is not yet published on crates.io, `scion new` wires a local path dependency from `--scion-path <dir>`, `$SCION_SRC`, or the checkout `scion` was built from.
+
+## 3. Minimal App (`src/lib.rs`)
+
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Shadcn.resolve(cx);
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            app_bar(cx, "Home", theme);
+            cx.text("Welcome back").text_style(TextStyle::headline(theme));
+            cx.text("Native views, laid out by taffy.")
+                .text_style(TextStyle::body(theme));
+        });
+    });
+}
+
+scion::android_entry!(build_app);
+```
+
+## 4. Run & Hot-Reload
+
+```bash
+# Interactive hot reload on iOS Simulator (~170 ms .wasm guest swap, state preserved)
+scion dev --device sim
+
+# Live preview on a physical phone over LAN QR or USB forwarding (no .ipa / .apk needed)
+scion go
+
+# List all physical iOS devices (usbmuxd), Simulators, and running vphone VMs
+scion devices --ios
+```
+
+## 5. Add Typed Plugins Without Bloat
+
+```bash
+scion plugin search payments --tier a --json
+scion plugin info biometrics
+scion plugin add stripe supabase-auth sentry
+```
+
+Tier A plugins run over OS-native HTTP/WebSockets (`0 KB` runtime overhead) and generate deterministic `MockPlugin` doubles so `scion verify` runs with zero vendor API keys.

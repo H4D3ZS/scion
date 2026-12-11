@@ -1,0 +1,38 @@
+---
+title: AI Agents (SKILL.md + MCP)
+description: Equip Claude Code, Codex, Cursor, and ACP agents with Scion's compile-verified SKILL.md, /llms.txt, and root-confined scion mcp JSON-RPC server.
+---
+
+Scion is designed from day one so AI coding agents can write, verify, and inspect real native screens deterministically — without guessing APIs or relying on flaky `sleep()` scripts.
+
+## 1. Machine-Readable Docs & Agent Skills
+
+- **Install the official Scion skill pack:**
+  ```bash
+  npx skills add H4D3ZS/scion
+  ```
+  Or install directly from the compiled CLI into `.claude/`, `.codex/`, and `.agents/`:
+  ```bash
+  scion skills install
+  ```
+- **Fetch directly over HTTP:** Every deployment of this site serves the exact repo-synced files at [`/llms.txt`](/llms.txt) and [`/SKILL.md`](/SKILL.md). Every Rust recipe in `SKILL.md` runs as a compile-verified doctest in CI.
+
+## 2. Live Headless & Workspace MCP Server (`scion mcp`)
+
+```bash
+# Stdio JSON-RPC 2.0 server confined to your project root
+scion mcp --root /path/to/my-scion-app
+
+# Read-only inspection mode (refuses patch_apply and scion_ios_deploy)
+scion mcp --root /path/to/my-scion-app --read-only
+```
+
+### Exposed MCP Tools
+
+| Category | Tools | Security / Behavior |
+| --- | --- | --- |
+| **Live Runtime & VirtualClock** | `inspect_tree`, `get_signals`, `get_stores`, `get_viewport`, `set_viewport`, `advance_clock`, `tap_node`, `type_text`, `focus_node`, `submit_input`, `long_press_node`, `swipe_node`, `trigger_refresh`, `run_verify` | Deterministic `0 ms` clock advancement and DPI-snapped native bounds inspection. |
+| **Workspace Verification** | `search`, `patch_apply`, `scion_check`, `scion_verify`, `scion_imports` | Root-confined, symlink-safe path resolution (`..` and absolute paths rejected); `patch_apply` refused under `--read-only`. |
+| **Cross-Platform iOS Targets** | `scion_ios_devices`, `scion_ios_doctor`, `scion_ios_deploy` | `scion_ios_devices` and `scion_ios_doctor` are read-only. `scion_ios_deploy` is refused under `--read-only`, confines all paths (`app_path`, `p12_path`, `profile_path`, `out_ipa`) to the workspace root, forbids `p12_password` in MCP arguments (env var only), and enforces `--release` / 2.5.2 compliance. |
+
+When binding over HTTP on a non-loopback `--host`, `scion mcp` requires a random `Authorization: Bearer <SCION_MCP_TOKEN>` session header verified with constant-time comparison.

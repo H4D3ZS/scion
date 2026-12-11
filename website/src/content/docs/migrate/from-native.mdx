@@ -1,0 +1,127 @@
+---
+title: Migrate from SwiftUI & Jetpack Compose
+description: Dual SwiftUI and Jetpack Compose side-by-side comparison showing how native mobile teams share Rust UI and domain logic across iOS and Android.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Native iOS and Android teams often reject cross-platform frameworks because they refuse to give up real OS controls, native accessibility, or predictable memory footprints. Scion is built specifically for that bar: **one Safe Rust codebase mounting authentic UIKit and Android Views directly**, with zero transpilation to Swift or Kotlin.
+
+## Side-by-Side: SwiftUI vs. Jetpack Compose vs. Scion Rust
+
+<Tabs syncKey="origin">
+  <TabItem label="SwiftUI (iOS)">
+```swift
+struct AccountView: View {
+    @State private var showConfirm = false
+    @State private var saved = true
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Account").font(.largeTitle.bold())
+                VStack(alignment: .leading) {
+                    Text("Balance").font(.caption)
+                    Text("$1,204.50").font(.title.monospacedDigit())
+                }
+                .padding()
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+
+                Button("Delete draft", role: .destructive) {
+                    showConfirm = true
+                }
+            }
+            .padding()
+            .alert("Delete draft?", isPresented: $showConfirm) {
+                Button("Delete", role: .destructive) { saved = false }
+            }
+        }
+    }
+}
+```
+  </TabItem>
+  <TabItem label="Jetpack Compose (Android)">
+```kotlin
+@Composable
+fun AccountScreen() {
+    var showConfirm by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(true) }
+
+    Scaffold { padding ->
+        Column(
+            modifier = Modifier.padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text("Account", style = MaterialTheme.typography.headlineMedium)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Balance", style = MaterialTheme.typography.labelMedium)
+                    Text("$1,204.50", style = MaterialTheme.typography.displaySmall)
+                }
+            }
+            Button(onClick = { showConfirm = true }) {
+                Text("Delete draft")
+            }
+        }
+        if (showConfirm) {
+            AlertDialog(
+                onDismissRequest = { showConfirm = false },
+                title = { Text("Delete draft?") },
+                confirmButton = {
+                    TextButton(onClick = { saved = false; showConfirm = false }) {
+                        Text("Delete")
+                    }
+                }
+            )
+        }
+    }
+}
+```
+  </TabItem>
+  <TabItem label="Scion (Rust — iOS + Android)">
+```rust
+use scion::prelude::*;
+
+pub fn build_app(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let theme = Preset::Midnight.resolve(cx);
+        let confirm = cx.use_state(false);
+        let saved = cx.use_state(true);
+
+        PageScaffold::new(theme).mount(cx, move |cx| {
+            cx.text("Account").text_style(TextStyle::headline(theme));
+            card(cx, theme, move |cx| {
+                cx.text("Balance").text_style(TextStyle::label(theme));
+                cx.text("$1,204.50").text_style(TextStyle::display(theme).tabular());
+            });
+
+            button(cx, "Delete draft", ButtonVariant::Destructive, theme)
+                .on_tap(move || confirm.set(true));
+
+            alert_dialog(
+                cx,
+                "Delete draft?",
+                "This cannot be undone.",
+                "Delete",
+                confirm,
+                theme,
+                move || saved.set(false),
+            );
+        });
+    });
+}
+```
+  </TabItem>
+</Tabs>
+
+## Shared Clean Architecture (`SCION012`)
+
+Native teams moving to Scion keep business rules in pure Rust crates (`domain-*`) that have zero UI or I/O imports — enforced automatically by `scion check --strict` (`SCION012` pure domain, `SCION010` integer `i64` minor-unit money, `SCION017` no `.unwrap()` in production code).
+
+- **Same layout geometry on both platforms:** `taffy` computes exact `(x, y, width, height)` frames in Rust and snaps coordinates to physical pixels (`(v * scale_factor).round() / scale_factor`). Apple Auto Layout (`translatesAutoresizingMaskIntoConstraints = true`) and Android `ConstraintLayout` are bypassed for standard Scion trees so iOS and Android never diverge visually.
+- **No Xcode/Gradle repo drift:** Your repository stays pure Rust. When you want to profile in Xcode Instruments or archive from Xcode's GUI, `scion open ios` generates an ephemeral `.scion/ios/App.xcodeproj` on demand.
+- **Cross-platform iOS development for Android/Linux/Windows engineers:** With [Phonycode & external `vphone`](/guides/phonycode-vphone/), Android/Linux engineers can compile `aarch64-apple-ios` binaries (`scion phonycode build`) and run functional iOS verification without owning a dedicated Mac for every seat.
+
+## Adopt Incrementally
+
+You do not need a rewrite. Embed a single shared Scion screen (e.g., checkout, onboarding, or settings) inside your existing SwiftUI/UIKit or Compose/Android app via [Brownfield Adoption](/migrate/brownfield/).

@@ -1,0 +1,49 @@
+---
+title: Verification & App Store 2.5.2
+description: How Scion enforces static guardrails (SCION001-020), 22-viewport layout verification, Android 16 KB ELF alignment, and App Store Guideline 2.5.2 release compliance.
+---
+
+Scion shifts mobile QA left into fast, deterministic Rust CLI checks that run locally and in CI before an artifact ever reaches App Store Connect or Google Play.
+
+## The Four Verification Gates
+
+```bash
+# 1. Static guardrails (SCION001-020) + docs-sync + 2.5.2 binary audit + cargo check
+scion check --strict
+
+# 2. 22-scenario Device Matrix + 42 parity conformance checks + AOT-vs-wasmi parity
+scion verify
+
+# 3. Cross-platform frame identity & 44x44pt touch target audit
+scion identity --tolerance 0.5
+
+# 4. Store preflight: Android 16 KB ELF pages, android:exported, iOS PrivacyInfo.xcprivacy
+scion doctor
+
+# 5. Runner SHA-256 lockfile verification (scion.lock)
+scion sdk verify
+```
+
+## App Store Guideline 2.5.2 Compliance (`SCION016`)
+
+Scion cleanly separates **development iteration** from **production store binaries**:
+
+- **Dev & preview (`scion dev`, `scion go`):** Uses a `wasmi` `.wasm` guest sandbox for ~170 ms state-preserving hot reload and live LAN QR preview.
+- **Production (`--release`):** Compiles 100% ahead-of-time native ARM64 Rust with `wasmi` excluded. Before `scion-ios-deploy` or `scion ship` signs any `--release` bundle — and during `scion check --strict` (`SCION016`) — Scion scans every Mach-O binary in the `.app` (including `Frameworks/` and `PlugIns/`) and **hard-fails** if any of the following symbols are linked:
+  - `wasmi` (WebAssembly interpreter)
+  - `_dlopen` / `_dlsym` (dynamic code loading)
+  - `loadAndReturnError:` (`NSBundle` dynamic bundle loading)
+
+## Key Static Guardrails (`SCION001–SCION020`)
+
+| Rule | Enforces |
+| --- | --- |
+| `SCION006` | Zero `unsafe` in application code (all FFI quarantined inside `scion-ios` / `scion-android`). |
+| `SCION008` | Blocks storing secrets/tokens in plaintext `storage::kv()`. |
+| `SCION009` | Zero raw hex color literals inside UI screen modules (use `Theme` tokens). |
+| `SCION010` | Zero floating-point money fields (use `i64` minor units/cents). |
+| `SCION011` | `VirtualList` / pooled `.template_id(..)` for lists and exhaustive 4-state handling for `Query<T>`. |
+| `SCION012` | Pure `domain-*` crates (no `scion_*` UI or I/O imports). |
+| `SCION013` | `ARCHITECTURE.md` and `llms.txt` stay mechanically synchronized via `scion docs --write`. |
+| `SCION016` | App Store Guideline 2.5.2 release binary scan. |
+| `SCION017–020` | No `.unwrap()`/`.expect()` outside tests, `// SAFETY:` comments, `#[allow(..., reason = "...")]`, no blocking I/O in `async` files. |
