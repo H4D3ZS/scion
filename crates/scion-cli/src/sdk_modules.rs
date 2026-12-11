@@ -1,0 +1,773 @@
+//! Wave 1 of the Scion native SDK suite (`scion::sdk::*`): the module registry that drives
+//! `scion add <module...>` and the manifest/privacy generation.
+//!
+//! Each module maps to a Cargo feature plus the native capabilities it requires: the iOS
+//! frameworks it links, the `Info.plist` usage strings and entitlements it needs, the Apple
+//! Required-Reason API categories it declares in `PrivacyInfo.xcprivacy`, and the Android
+//! `<uses-permission>` / `<queries>` entries. The generators consume only the modules a project
+//! has **enabled** in `scion.toml`'s `[sdk]` block, so a project with no `[sdk]` entries links no
+//! optional framework, emits no usage description, and requests no permission — the strict
+//! feature-isolation guarantee.
+//!
+//! This module is pure data and pure functions, fully unit-tested on the host with no device.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::plugin::{AndroidPluginConfig, IosPluginConfig, PluginManifest};
+use crate::scion_toml::ScionToml;
+
+/// One Required-Reason API declaration: an Apple `NSPrivacyAccessedAPICategory*` type and the
+/// standard reason code justifying it (as stored in `IosPluginConfig::privacy_api_types`, joined
+/// by `=`).
+#[derive(Clone, Copy, Debug)]
+pub struct PrivacyApi {
+    /// The `NSPrivacyAccessedAPIType` value (e.g. `NSPrivacyAccessedAPICategoryFileTimestamp`).
+    pub category: &'static str,
+    /// The Apple reason code (e.g. `C617.1`).
+    pub reason: &'static str,
+}
+
+/// One `Info.plist` usage string a module requires.
+#[derive(Clone, Copy, Debug)]
+pub struct UsageString {
+    /// The plist key (e.g. `NSCameraUsageDescription`).
+    pub key: &'static str,
+    /// A clear default purpose string (an app may override it in `scion.toml`).
+    pub default: &'static str,
+}
+
+/// A declarative description of one Wave 1 SDK module's native requirements.
+#[derive(Clone, Copy, Debug)]
+pub struct SdkModule {
+    /// Canonical module name used by `scion add <name>` and the `[sdk]` block.
+    pub name: &'static str,
+    /// The Cargo feature that compiles this module's runtime (`scion/sdk-<slug>`).
+    pub feature: &'static str,
+    /// One-line description for `scion add --list`.
+    pub summary: &'static str,
+    /// iOS system frameworks this module links (only when enabled).
+    pub ios_frameworks: &'static [&'static str],
+    /// `Info.plist` usage strings this module requires.
+    pub ios_usage: &'static [UsageString],
+    /// iOS entitlement `key=value` pairs this module needs (e.g. `aps-environment=development`).
+    pub ios_entitlements: &'static [&'static str],
+    /// Apple Required-Reason APIs this module declares in `PrivacyInfo.xcprivacy`.
+    pub privacy_apis: &'static [PrivacyApi],
+    /// Android `<uses-permission android:name="..."/>` values (bare permission names).
+    pub android_permissions: &'static [&'static str],
+    /// Android `<queries>` `<intent>`/`<package>` fragments merged into the manifest.
+    pub android_queries: &'static [&'static str],
+}
+
+impl SdkModule {
+    /// The Cargo feature slug without the `sdk-` prefix (e.g. `secure-store`).
+    #[must_use]
+    pub fn slug(&self) -> &str {
+        self.feature.strip_prefix("sdk-").unwrap_or(self.feature)
+    }
+}
+
+const FILE_TIMESTAMP: PrivacyApi = PrivacyApi {
+    category: "NSPrivacyAccessedAPICategoryFileTimestamp",
+    reason: "C617.1",
+};
+const DISK_SPACE: PrivacyApi = PrivacyApi {
+    category: "NSPrivacyAccessedAPICategoryDiskSpace",
+    reason: "E174.1",
+};
+const SYSTEM_BOOT_TIME: PrivacyApi = PrivacyApi {
+    category: "NSPrivacyAccessedAPICategorySystemBootTime",
+    reason: "35F9.1",
+};
+const USER_DEFAULTS: PrivacyApi = PrivacyApi {
+    category: "NSPrivacyAccessedAPICategoryUserDefaults",
+    reason: "CA92.1",
+};
+
+/// The complete Wave 1 module registry. Names are stable; `scion add` only accepts these.
+pub const WAVE1_MODULES: &[SdkModule] = &[
+    SdkModule {
+        name: "permissions",
+        feature: "sdk-permissions",
+        summary: "Unified runtime permission status and request flow across iOS and Android.",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "push",
+        feature: "sdk-push",
+        summary: "Local + remote notifications (UserNotifications / NotificationManager).",
+        ios_frameworks: &["UserNotifications"],
+        ios_usage: &[],
+        ios_entitlements: &["aps-environment=development"],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.POST_NOTIFICATIONS"],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "camera",
+        feature: "sdk-camera",
+        summary: "Live camera preview, photo/video capture, torch, zoom and QR scanning.",
+        ios_frameworks: &["AVFoundation"],
+        ios_usage: &[UsageString {
+            key: "NSCameraUsageDescription",
+            default: "Capture photos and video, and scan QR codes.",
+        }],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.CAMERA"],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "photos",
+        feature: "sdk-photos",
+        summary: "System photo picker (PHPickerViewController / ACTION_PICK_IMAGES).",
+        ios_frameworks: &["PhotosUI", "Photos"],
+        ios_usage: &[UsageString {
+            key: "NSPhotoLibraryUsageDescription",
+            default: "Select photos and videos to use in the app.",
+        }],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.READ_MEDIA_IMAGES"],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "media-library",
+        feature: "sdk-media-library",
+        summary: "Save images and video to the device library (PHPhotoLibrary / MediaStore).",
+        ios_frameworks: &["Photos"],
+        ios_usage: &[UsageString {
+            key: "NSPhotoLibraryAddUsageDescription",
+            default: "Save photos and videos you create to your library.",
+        }],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+        ],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "audio",
+        feature: "sdk-audio",
+        summary: "Audio playback and recording (AVAudioPlayer/Recorder / MediaPlayer).",
+        ios_frameworks: &["AVFoundation"],
+        ios_usage: &[UsageString {
+            key: "NSMicrophoneUsageDescription",
+            default: "Record audio.",
+        }],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.RECORD_AUDIO"],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "video",
+        feature: "sdk-video",
+        summary: "Video playback surface (AVPlayerLayer / VideoView).",
+        ios_frameworks: &["AVFoundation", "AVKit"],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "secure-store",
+        feature: "sdk-secure-store",
+        summary: "Encrypted key/value store (Keychain / AndroidKeyStore).",
+        ios_frameworks: &["Security"],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "sqlite",
+        feature: "sdk-sqlite",
+        summary: "Embedded SQLite rooted in the app data directory.",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[FILE_TIMESTAMP],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "filesystem",
+        feature: "sdk-filesystem",
+        summary: "Standard document/cache/temp paths and file I/O.",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[FILE_TIMESTAMP, DISK_SPACE],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "document-picker",
+        feature: "sdk-document-picker",
+        summary: "System document picker (UIDocumentPickerViewController / ACTION_OPEN_DOCUMENT).",
+        ios_frameworks: &["UniformTypeIdentifiers"],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "biometrics",
+        feature: "sdk-biometrics",
+        summary: "Face ID / Touch ID / BiometricPrompt with passcode fallback.",
+        ios_frameworks: &["LocalAuthentication"],
+        ios_usage: &[UsageString {
+            key: "NSFaceIDUsageDescription",
+            default: "Authenticate with Face ID.",
+        }],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.USE_BIOMETRIC"],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "location",
+        feature: "sdk-location",
+        summary: "Current position and position watching (CoreLocation / LocationManager).",
+        ios_frameworks: &["CoreLocation"],
+        ios_usage: &[
+            UsageString {
+                key: "NSLocationWhenInUseUsageDescription",
+                default: "Use your location while the app is open.",
+            },
+            UsageString {
+                key: "NSLocationAlwaysAndWhenInUseUsageDescription",
+                default: "Use your location to provide location-aware features.",
+            },
+        ],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION",
+        ],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "haptics",
+        feature: "sdk-haptics",
+        summary: "Impact / notification / selection haptic feedback.",
+        ios_frameworks: &["CoreHaptics"],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.VIBRATE"],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "share",
+        feature: "sdk-share",
+        summary: "System share sheet (UIActivityViewController / ACTION_SEND).",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "clipboard",
+        feature: "sdk-clipboard",
+        summary: "Read and write the system clipboard (UIPasteboard / ClipboardManager).",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "browser",
+        feature: "sdk-browser",
+        summary: "In-app browser (SFSafariViewController / Custom Tabs).",
+        ios_frameworks: &["SafariServices"],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &["<intent><action android:name=\"android.intent.action.VIEW\"/><data android:scheme=\"https\"/></intent>"],
+    },
+    SdkModule {
+        name: "device",
+        feature: "sdk-device",
+        summary: "Device model, OS version, battery and thermal telemetry.",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[SYSTEM_BOOT_TIME, DISK_SPACE],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "network",
+        feature: "sdk-network",
+        summary: "Network reachability (NWPathMonitor / ConnectivityManager).",
+        ios_frameworks: &["Network"],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.ACCESS_NETWORK_STATE"],
+        android_queries: &[],
+    },
+    SdkModule {
+        name: "system-ui",
+        feature: "sdk-system-ui",
+        summary: "Status bar style, orientation lock, keep-awake, brightness, splash control.",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[USER_DEFAULTS],
+        android_permissions: &[],
+        android_queries: &[],
+    },
+];
+
+/// Looks up a module by its canonical name.
+#[must_use]
+pub fn module(name: &str) -> Option<&'static SdkModule> {
+    let name = name.trim();
+    WAVE1_MODULES.iter().find(|m| m.name == name)
+}
+
+/// Every module name, for `--list` and error messages.
+#[must_use]
+pub fn module_names() -> Vec<&'static str> {
+    WAVE1_MODULES.iter().map(|m| m.name).collect()
+}
+
+/// Converts a set of enabled module names into synthetic [`PluginManifest`]s so the enabled SDKs
+/// flow through the same `Info.plist` / `AndroidManifest.xml` / `PrivacyInfo.xcprivacy` generators
+/// as real plugins. Unknown names are skipped (validated separately by [`validate_modules`]).
+///
+/// `usage_overrides` maps a plist key to an app-supplied purpose string (from `scion.toml`),
+/// replacing the module default.
+#[must_use]
+pub fn manifests_for(
+    enabled: &[String],
+    usage_overrides: &BTreeMap<String, String>,
+) -> Vec<PluginManifest> {
+    let mut out = Vec::new();
+    for name in enabled {
+        let Some(m) = module(name) else { continue };
+        let mut info_plist = BTreeMap::new();
+        for usage in m.ios_usage {
+            let value = usage_overrides
+                .get(usage.key)
+                .cloned()
+                .unwrap_or_else(|| usage.default.to_string());
+            info_plist.insert(usage.key.to_string(), value);
+        }
+        let mut entitlements = BTreeMap::new();
+        for pair in m.ios_entitlements {
+            if let Some((k, v)) = pair.split_once('=') {
+                entitlements.insert(k.to_string(), v.to_string());
+            }
+        }
+        let privacy_api_types = m
+            .privacy_apis
+            .iter()
+            .map(|api| format!("{}={}", api.category, api.reason))
+            .collect();
+        out.push(PluginManifest {
+            name: format!("scion-sdk-{}", m.slug()),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            ios: IosPluginConfig {
+                info_plist,
+                entitlements,
+                privacy_api_types,
+                xcframework_url: None,
+                xcframework_sha256: None,
+            },
+            android: AndroidPluginConfig {
+                permissions: m.android_permissions.iter().map(|s| s.to_string()).collect(),
+                activities: m.android_queries.iter().map(|s| s.to_string()).collect(),
+                aar_url: None,
+                aar_sha256: None,
+            },
+        });
+    }
+    out
+}
+
+/// Partitions requested module names into (known, unknown).
+#[must_use]
+pub fn validate_modules(requested: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut known = Vec::new();
+    let mut unknown = Vec::new();
+    for name in requested {
+        if module(name).is_some() {
+            if !known.iter().any(|k| k == name) {
+                known.push(name.clone());
+            }
+        } else if !unknown.iter().any(|u| u == name) {
+            unknown.push(name.clone());
+        }
+    }
+    (known, unknown)
+}
+
+/// The union of all `Info.plist` usage keys any Wave 1 module can introduce, so `scion check` can
+/// flag a usage key present without an enabling module.
+#[must_use]
+pub fn all_usage_keys() -> Vec<&'static str> {
+    let mut keys: Vec<&str> = WAVE1_MODULES
+        .iter()
+        .flat_map(|m| m.ios_usage.iter().map(|u| u.key))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// The set of `Info.plist` usage keys the given enabled modules legitimately introduce.
+#[must_use]
+pub fn enabled_usage_keys(enabled: &[String]) -> Vec<&'static str> {
+    let mut keys: Vec<&str> = enabled
+        .iter()
+        .filter_map(|n| module(n))
+        .flat_map(|m| m.ios_usage.iter().map(|u| u.key))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// Reads an app's enabled `[sdk]` modules (`enabled = [...]`) from `scion.toml`.
+#[must_use]
+pub fn enabled_modules(project_root: &Path) -> Vec<String> {
+    ScionToml::load(project_root)
+        .map(|t| t.list("sdk.enabled"))
+        .unwrap_or_default()
+}
+
+/// Reads per-key `Info.plist` usage overrides from `scion.toml`'s `[sdk.usage]` table.
+#[must_use]
+pub fn usage_overrides(project_root: &Path) -> BTreeMap<String, String> {
+    let Ok(toml) = ScionToml::load(project_root) else {
+        return BTreeMap::new();
+    };
+    all_usage_keys()
+        .into_iter()
+        .filter_map(|key| toml.get(&format!("sdk.usage.{key}")).map(|v| (key.to_string(), v)))
+        .collect()
+}
+
+/// The synthetic [`PluginManifest`]s for an app's enabled `[sdk]` modules, so enabled SDKs flow
+/// through the same manifest/privacy generators as real plugins. Empty when `[sdk]` is empty.
+#[must_use]
+pub fn sdk_manifests(project_root: &Path) -> Vec<PluginManifest> {
+    let enabled = enabled_modules(project_root);
+    if enabled.is_empty() {
+        return Vec::new();
+    }
+    manifests_for(&enabled, &usage_overrides(project_root))
+}
+
+/// Rewrites `scion.toml`'s `[sdk]` block so `enabled` is exactly `modules` (sorted, deduped),
+/// preserving every other section and the `[sdk.usage]` table. Creates the file / block if absent.
+fn write_enabled_block(existing: &str, modules: &[String]) -> String {
+    let mut list: Vec<&str> = modules.iter().map(String::as_str).collect();
+    list.sort_unstable();
+    list.dedup();
+    let rendered = list
+        .iter()
+        .map(|m| format!("\"{m}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let enabled_line = format!("enabled = [{rendered}]");
+
+    let lines: Vec<&str> = existing.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut in_sdk = false;
+    let mut wrote_enabled = false;
+    let mut saw_sdk = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        let is_header = trimmed.starts_with('[') && trimmed.ends_with(']');
+        if is_header {
+            // Leaving the [sdk] table: make sure the enabled line was written.
+            if in_sdk && !wrote_enabled {
+                out.push(enabled_line.clone());
+                wrote_enabled = true;
+            }
+            in_sdk = trimmed == "[sdk]";
+            if in_sdk {
+                saw_sdk = true;
+            }
+            out.push(line.to_string());
+            i += 1;
+            continue;
+        }
+        if in_sdk && trimmed.starts_with("enabled") && trimmed[7..].trim_start().starts_with('=') {
+            // Replace the existing enabled assignment, skipping a multi-line array body.
+            out.push(enabled_line.clone());
+            wrote_enabled = true;
+            let mut rest = trimmed.to_string();
+            while !rest.contains(']') && i + 1 < lines.len() {
+                i += 1;
+                rest = lines[i].trim().to_string();
+            }
+            i += 1;
+            continue;
+        }
+        out.push(line.to_string());
+        i += 1;
+    }
+    if in_sdk && !wrote_enabled {
+        out.push(enabled_line.clone());
+    }
+    let mut text = out.join("\n");
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if !saw_sdk {
+        if !text.is_empty() && !text.ends_with("\n\n") {
+            text.push('\n');
+        }
+        text.push_str("[sdk]\n");
+        text.push_str(&enabled_line);
+        text.push('\n');
+    }
+    text
+}
+
+/// Runs `scion add <module...>` / `scion add --list`.
+///
+/// Enables each named Wave 1 module: unions it into `scion.toml`'s `[sdk] enabled` list and prints
+/// the Cargo feature to turn on plus the native frameworks, permissions, usage strings and
+/// Required-Reason privacy APIs the module introduces.
+///
+/// # Errors
+/// On unknown module names (listing the valid ones) or when `scion.toml` cannot be written.
+pub fn run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--list") || args.is_empty() {
+        println!("Wave 1 SDK modules (scion add <module...>):\n");
+        for m in WAVE1_MODULES {
+            println!("  {:<16} {}", m.name, m.summary);
+        }
+        return Ok(());
+    }
+
+    let requested: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
+    if requested.is_empty() {
+        return Err("usage: scion add <module...>  (see `scion add --list`)".to_string());
+    }
+    let (known, unknown) = validate_modules(&requested);
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown SDK module(s): {}. Valid modules: {}",
+            unknown.join(", "),
+            module_names().join(", ")
+        ));
+    }
+
+    let project_root = std::env::current_dir().map_err(|e| e.to_string())?;
+    let toml_path = project_root.join("scion.toml");
+    let existing = match std::fs::read_to_string(&toml_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("failed to read {}: {e}", toml_path.display())),
+    };
+
+    let mut union = enabled_modules(&project_root);
+    let mut added = Vec::new();
+    for m in &known {
+        if !union.iter().any(|u| u == m) {
+            union.push(m.clone());
+            added.push(m.clone());
+        }
+    }
+    let updated = write_enabled_block(&existing, &union);
+    std::fs::write(&toml_path, &updated).map_err(|e| format!("failed to write {}: {e}", toml_path.display()))?;
+
+    if added.is_empty() {
+        println!("Already enabled: {}", known.join(", "));
+    } else {
+        println!("Enabled SDK module(s): {}", added.join(", "));
+    }
+    println!("\nAdd these Cargo features to your app crate (scion = {{ ..., features = [...] }}):");
+    for m in &known {
+        if let Some(module) = module(m) {
+            println!("  scion/{}", module.feature);
+        }
+    }
+    for m in &known {
+        let Some(module) = module(m) else { continue };
+        println!("\n[{}]", module.name);
+        if !module.ios_frameworks.is_empty() {
+            println!("  iOS frameworks   : {}", module.ios_frameworks.join(", "));
+        }
+        for u in module.ios_usage {
+            println!("  Info.plist       : {} = \"{}\"", u.key, u.default);
+        }
+        for e in module.ios_entitlements {
+            println!("  Entitlement      : {e}");
+        }
+        for p in module.privacy_apis {
+            println!("  Privacy API      : {} ({})", p.category, p.reason);
+        }
+        for p in module.android_permissions {
+            println!("  Android perm     : {p}");
+        }
+    }
+    println!(
+        "\nGenerated into Info.plist / AndroidManifest.xml / PrivacyInfo.xcprivacy on the next \
+         `scion build` / `scion ship`. Override a usage string under [sdk.usage] in scion.toml."
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_is_complete_and_well_formed() {
+        assert_eq!(WAVE1_MODULES.len(), 20, "Wave 1 has 20 modules");
+        for m in WAVE1_MODULES {
+            assert!(m.feature.starts_with("sdk-"), "{} feature must be sdk-*", m.name);
+            assert_eq!(m.slug(), m.name.trim_start_matches(""), "slug derives from feature");
+            assert!(!m.summary.is_empty());
+            // Android permission names are fully qualified.
+            for p in m.android_permissions {
+                assert!(p.starts_with("android.permission."), "{p} must be fully qualified");
+            }
+            // Privacy reasons look like Apple codes (XXXX.N).
+            for api in m.privacy_apis {
+                assert!(api.category.starts_with("NSPrivacyAccessedAPICategory"));
+                assert!(api.reason.contains('.'));
+            }
+        }
+        // Names are unique.
+        let mut names = module_names();
+        let before = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), before, "module names are unique");
+    }
+
+    #[test]
+    fn empty_enabled_set_contributes_nothing() {
+        let manifests = manifests_for(&[], &BTreeMap::new());
+        assert!(manifests.is_empty(), "no [sdk] entries => no manifest contributions");
+        assert!(enabled_usage_keys(&[]).is_empty());
+    }
+
+    #[test]
+    fn camera_module_maps_to_framework_permission_and_usage() {
+        let enabled = vec!["camera".to_string()];
+        let manifests = manifests_for(&enabled, &BTreeMap::new());
+        assert_eq!(manifests.len(), 1);
+        let cam = &manifests[0];
+        assert_eq!(cam.name, "scion-sdk-camera");
+        assert_eq!(
+            cam.ios.info_plist.get("NSCameraUsageDescription").map(String::as_str),
+            Some("Capture photos and video, and scan QR codes.")
+        );
+        assert!(cam.android.permissions.iter().any(|p| p == "android.permission.CAMERA"));
+        assert_eq!(enabled_usage_keys(&enabled), ["NSCameraUsageDescription"]);
+    }
+
+    #[test]
+    fn usage_override_replaces_the_default_string() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "NSCameraUsageDescription".to_string(),
+            "Scan product barcodes at checkout.".to_string(),
+        );
+        let manifests = manifests_for(&["camera".to_string()], &overrides);
+        assert_eq!(
+            manifests[0].ios.info_plist.get("NSCameraUsageDescription").map(String::as_str),
+            Some("Scan product barcodes at checkout.")
+        );
+    }
+
+    #[test]
+    fn push_adds_aps_entitlement_and_post_notifications_permission() {
+        let manifests = manifests_for(&["push".to_string()], &BTreeMap::new());
+        let push = &manifests[0];
+        assert_eq!(push.ios.entitlements.get("aps-environment").map(String::as_str), Some("development"));
+        assert!(push.android.permissions.iter().any(|p| p == "android.permission.POST_NOTIFICATIONS"));
+        // Push needs no Info.plist usage string.
+        assert!(push.ios.info_plist.is_empty());
+    }
+
+    #[test]
+    fn filesystem_declares_required_reason_privacy_apis() {
+        let manifests = manifests_for(&["filesystem".to_string()], &BTreeMap::new());
+        let apis = &manifests[0].ios.privacy_api_types;
+        assert!(apis.iter().any(|a| a.starts_with("NSPrivacyAccessedAPICategoryFileTimestamp=")));
+        assert!(apis.iter().any(|a| a.starts_with("NSPrivacyAccessedAPICategoryDiskSpace=")));
+    }
+
+    #[test]
+    fn write_block_creates_appends_and_replaces_preserving_other_sections() {
+        // Create in an empty file.
+        let created = write_enabled_block("", &["camera".to_string(), "push".to_string()]);
+        assert!(created.contains("[sdk]"));
+        assert!(created.contains(r#"enabled = ["camera", "push"]"#));
+
+        // Append [sdk] to a file that has other sections, untouched.
+        let existing = "[ios]\nteam_id = \"ABC\"\n\n[android]\npackage = \"com.x\"\n";
+        let appended = write_enabled_block(existing, &["haptics".to_string()]);
+        assert!(appended.contains("[ios]"));
+        assert!(appended.contains("team_id = \"ABC\""));
+        assert!(appended.contains("[android]"));
+        assert!(appended.contains("[sdk]"));
+        assert!(appended.contains(r#"enabled = ["haptics"]"#));
+
+        // Replace a single-line enabled array inside an existing [sdk], preserving usage overrides.
+        let with_sdk = "[sdk]\nenabled = [\"camera\"]\n[sdk.usage]\nNSCameraUsageDescription = \"Scan.\"\n";
+        let replaced = write_enabled_block(with_sdk, &["camera".to_string(), "location".to_string()]);
+        assert!(replaced.contains(r#"enabled = ["camera", "location"]"#));
+        assert!(replaced.contains("[sdk.usage]"));
+        assert!(replaced.contains("NSCameraUsageDescription = \"Scan.\""));
+        assert_eq!(replaced.matches("enabled = ").count(), 1, "exactly one enabled line");
+
+        // Replace a multi-line enabled array.
+        let multiline = "[sdk]\nenabled = [\n  \"camera\",\n  \"push\",\n]\nother = 1\n";
+        let flattened = write_enabled_block(multiline, &["device".to_string()]);
+        assert!(flattened.contains(r#"enabled = ["device"]"#));
+        assert!(flattened.contains("other = 1"));
+        assert!(!flattened.contains("\"camera\","), "old multi-line body removed");
+    }
+
+    #[test]
+    fn write_block_is_idempotent_and_sorted() {
+        let once = write_enabled_block("", &["push".to_string(), "camera".to_string()]);
+        let twice = write_enabled_block(&once, &["camera".to_string(), "push".to_string()]);
+        assert_eq!(once, twice);
+        // Sorted regardless of input order.
+        assert!(once.contains(r#"enabled = ["camera", "push"]"#));
+    }
+
+    #[test]
+    fn validate_dedups_known_and_collects_unknown() {
+        let (known, unknown) = validate_modules(&[
+            "camera".to_string(),
+            "camera".to_string(),
+            "teleport".to_string(),
+        ]);
+        assert_eq!(known, ["camera"]);
+        assert_eq!(unknown, ["teleport"]);
+    }
+}

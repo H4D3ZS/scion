@@ -38,6 +38,7 @@ pub mod scaffold;
 pub mod templates;
 pub mod scion_toml;
 pub mod sdk;
+pub mod sdk_modules;
 pub mod shell_cache;
 pub mod skills;
 pub mod ship;

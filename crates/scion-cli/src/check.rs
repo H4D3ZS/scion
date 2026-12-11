@@ -199,6 +199,10 @@ pub const LINTS: &[LintDef] = &[
         code: "SCION020",
         summary: "Files with `async` code make no blocking calls (sleep, sync fs, `block_on`) (warning)",
     },
+    LintDef {
+        code: "SCION021",
+        summary: "`[sdk]` enables only known modules and sets no unused `[sdk.usage]` privacy keys (--strict)",
+    },
 ];
 
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "m", "mm"];
@@ -287,10 +291,23 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
                 ),
             }
         });
+        let before = errors_before(&diagnostics);
+        let warnings_before = diagnostics.len();
+        check_sdk_consistency(project_root, &mut diagnostics);
+        let sdk_ok = errors_before(&diagnostics) == before;
+        receipt.checks.push(GateCheck {
+            name: "sdk_consistency",
+            outcome: if sdk_ok { CheckOutcome::Pass } else { CheckOutcome::Fail },
+            detail: format!(
+                "[sdk] modules resolve and no unused privacy/usage keys (SCION021); {} note(s)",
+                diagnostics.len() - warnings_before
+            ),
+        });
     } else {
         for (name, detail) in [
             ("docs_sync", "needs --strict"),
             ("release_binary_audit", "needs --strict"),
+            ("sdk_consistency", "needs --strict"),
         ] {
             receipt.checks.push(GateCheck { name, outcome: CheckOutcome::Skipped, detail: detail.to_string() });
         }
@@ -455,6 +472,47 @@ fn check_release_binaries(project_root: &Path, diagnostics: &mut Vec<CheckDiagno
 }
 
 /// SCION013 — reports generated documentation that no longer matches the code.
+/// SCION021: the `[sdk]` block is internally consistent. Every enabled module must be a known
+/// Wave 1 module (else the generated Info.plist / manifest / privacy declarations are wrong), and
+/// every `[sdk.usage]` override key must belong to an enabled module (else it is a dead privacy
+/// key — a usage string Apple review will flag as unjustified).
+fn check_sdk_consistency(project_root: &Path, diagnostics: &mut Vec<CheckDiagnostic>) {
+    let toml = match crate::scion_toml::ScionToml::load(project_root) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    let enabled = toml.list("sdk.enabled");
+    if enabled.is_empty() {
+        return;
+    }
+    let (_, unknown) = crate::sdk_modules::validate_modules(&enabled);
+    for name in unknown {
+        diagnostics.push(CheckDiagnostic {
+            severity: Severity::Error,
+            code: "SCION021".to_string(),
+            file: "scion.toml".to_string(),
+            message: format!(
+                "[sdk] enables unknown module '{name}'; valid modules: {}",
+                crate::sdk_modules::module_names().join(", ")
+            ),
+        });
+    }
+    let allowed = crate::sdk_modules::enabled_usage_keys(&enabled);
+    for key in crate::sdk_modules::all_usage_keys() {
+        if toml.get(&format!("sdk.usage.{key}")).is_some() && !allowed.contains(&key) {
+            diagnostics.push(CheckDiagnostic {
+                severity: Severity::Warning,
+                code: "SCION021".to_string(),
+                file: "scion.toml".to_string(),
+                message: format!(
+                    "[sdk.usage] sets '{key}' but no enabled module introduces it; remove it or \
+                     enable the matching module (unused Info.plist usage strings fail App review)"
+                ),
+            });
+        }
+    }
+}
+
 fn check_docs_sync(project_root: &Path, diagnostics: &mut Vec<CheckDiagnostic>) {
     let mut report = |file: &str, message: String| {
         diagnostics.push(CheckDiagnostic {

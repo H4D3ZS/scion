@@ -102,7 +102,7 @@ The API digest changes with any public declaration.
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 24 | `d30835691bdb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 102 | `934580265da4` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 405 | `8fad8cec6246` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 419 | `7071eb009db0` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 261 | `8f8483605c5d` |
 | `scion-framework` | # Scion, batteries included | 2 | `d7c4646debfd` |
@@ -148,6 +148,7 @@ The API digest changes with any public declaration.
 | SCION018 | Every `unsafe` block or fn is preceded by a `// SAFETY:` comment |
 | SCION019 | `#[allow(..)]` carries a `reason = ".."` (warning) |
 | SCION020 | Files with `async` code make no blocking calls (sleep, sync fs, `block_on`) (warning) |
+| SCION021 | `[sdk]` enables only known modules and sets no unused `[sdk.usage]` privacy keys (--strict) |
 
 ## Plugins
 

@@ -58,6 +58,13 @@ fn main() -> ExitCode {
             }
         }
         "new" => cmd_new(&args[1..]),
+        "add" => match scion_cli::sdk_modules::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "doctor" => cmd_doctor(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "docs" => cmd_docs(&args[1..]),
@@ -117,6 +124,10 @@ COMMANDS:
     ai init|test                        Set up native AI, or run AI tests (--with-local-ai adds GGUF)
     new <name> [--dir <path>] [--scion-path <framework-dir>] [--with-skills]
                                         Scaffold a minimal Safe Rust app + .mcp.json
+    add <module...> | add --list        Enable native SDK modules (push, camera, photos, audio,
+                                        biometrics, location, secure-store, sqlite, ...): writes the
+                                        [sdk] block in scion.toml and reports the Cargo features,
+                                        frameworks, permissions and privacy keys they introduce
     doctor [--dir <path>] [--json]      Verify toolchains, and audit the app against store rules
                                         (16 KB pages, manifests, privacy; also gates `ship`)
     check [path] [--strict] [--static-only] [--json] [--require-tools]

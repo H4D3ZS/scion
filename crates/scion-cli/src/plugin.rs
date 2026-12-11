@@ -638,6 +638,9 @@ pub fn discover_app_plugins(
     {
         manifests.extend(discover_plugins(&dir)?);
     }
+    // Enabled `[sdk]` modules contribute their native requirements through the same path; an app
+    // with no `[sdk]` block adds nothing (strict feature isolation).
+    manifests.extend(crate::sdk_modules::sdk_manifests(project_root));
     Ok(manifests)
 }
 
