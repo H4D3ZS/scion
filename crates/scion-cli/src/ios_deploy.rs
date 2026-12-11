@@ -425,9 +425,7 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
     {
         if opts.release && opts.no_sign {
             // Even with `--no-sign`, never bypass App Store Guideline 2.5.2 on `--release`.
-            if let Some(exe) = read_bundle_executable(artifact) {
-                check_release_252_compliance(&exe).map_err(|e| e.to_string())?;
-            }
+            check_release_252_compliance(artifact).map_err(|e| e.to_string())?;
         }
         match signing_policy {
             Some(SigningPolicy::DeveloperP12) => {
@@ -860,17 +858,6 @@ fn read_bundle_id(app_dir: &Path) -> Option<String> {
         .get("CFBundleIdentifier")?
         .as_string()
         .map(ToString::to_string)
-}
-
-fn read_bundle_executable(app_dir: &Path) -> Option<PathBuf> {
-    let exe = Value::from_file(app_dir.join("Info.plist"))
-        .ok()?
-        .as_dictionary()?
-        .get("CFBundleExecutable")?
-        .as_string()?
-        .to_string();
-    let path = app_dir.join(exe);
-    path.is_file().then_some(path)
 }
 
 fn emit_summary(summary: &DeploySummary, as_json: bool) -> Result<(), String> {

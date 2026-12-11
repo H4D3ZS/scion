@@ -715,11 +715,13 @@ behind a panic firewall: a Rust panic becomes a structured `CrashReport` for the
 of a process abort, and `scion build --release --platform ios|android` writes the matching
 dSYM / unstripped `.so` under `dist/symbols/`.
 
-### Cross-platform iOS device deployment (`--p12` + `--profile`)
+### Cross-platform iOS deployment, Phonycode & virtual iOS (`vphone`)
 
-Deploy to physical iOS hardware on macOS, Linux, or Windows without Xcode or macOS Keychain:
+Deploy to physical iOS hardware, macOS Simulators, and external `vphone` virtual iPhones across macOS, Linux, and Windows without Xcode or macOS Keychain:
 
-- `scion devices --ios [--json]` lists connected physical iOS devices via `usbmuxd`.
-- `scion deploy --ios --p12 <path> --profile <path> [--app <bundle.app>|--package <name>] [--udid <udid>] [--release] [--launch] [--logs]` signs embedded frameworks/extensions and the main `.app` inside-out via `apple-codesign` (reading password from `--p12-password` or `SCION_IOS_P12_PASSWORD`), installs via AFC/`installation_proxy`, launches over iOS 17+ CoreDevice/DVT, and streams logs/stdio in real time.
-- `scion run --ios --device` uses `scion-ios-deploy` automatically when `--p12` / `SCION_IOS_P12` is set (falling back to `xcrun devicectl` on macOS).
-- Official Apple Developer signing only (`.p12` + `.mobileprovision`); never hardcode or commit credentials, and `--release` enforces App Store Guideline 2.5.2 (rejects `wasmi` / dynamic loaders). See `docs/IOS_DEPLOY.md`.
+- `scion devices --ios [--json]` aggregates all available targets with a `KIND` column (`usb`, `wifi`, `sim`, `vphone`); pass `--target <id|name|kind>` to `scion run --ios`, `scion deploy --ios`, or `scion phonycode`.
+- `scion sdk import-ios <path-to-iPhoneOS.sdk>` / `scion sdk ios-status` registers a user-supplied external `iPhoneOS.sdk` in `~/.scion/sdks.toml` (never copied into project repos) and verifies `aarch64-apple-ios`, `clang`, and `lld`.
+- `scion phonycode <doctor|devices|build|run|screenshot>` cross-compiles `aarch64-apple-ios` via `clang` + `lld` + minimal `xcrun` shim (auto-enabled on Linux/Windows or with `--phonycode`), signs, packages `.ipa`, runs, screenshots, and streams logs.
+- `scion deploy --ios --p12 <path> --profile <path> [--app <bundle.app>|--package <name>] [--target <id|name|kind>] [--release] [--launch] [--logs]` signs inside-out via `apple-codesign` (password from `SCION_IOS_P12_PASSWORD`), installs via AFC/`installation_proxy` (`usbmuxd`), `simctl`, or `vphoned`, launches, and streams logs in real time.
+- `scion mcp` exposes `scion_ios_devices`, `scion_ios_doctor`, and workspace-confined `scion_ios_deploy` (refused in `--read-only`).
+- Official Apple Developer signing only (`.p12` + `.mobileprovision`) for physical hardware and all `--release` builds (which enforce App Store Guideline 2.5.2 and reject `vphone` / ad-hoc-only release deploys); never bundle Apple SDKs/firmware or commit credentials. `vphone` is for functional/foldable iteration, not frame-pacing benchmarks. See `docs/IOS_DEPLOY.md`.
