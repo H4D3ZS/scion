@@ -8,6 +8,11 @@ on:
       - 'llms.txt'
       - 'skills/scion/SKILL.md'
       - 'benchmarks/compare/README.md'
+      - 'examples/hello-lippie/**'
+      - 'examples/hello-lippie-wasm/**'
+      - 'examples/scion-gallery/**'
+      - 'examples/scion-gallery-wasm/**'
+      - 'examples/scion-commerce-wasm/**'
       - '.github/workflows/website.yml'
   pull_request:
     paths:
@@ -15,6 +20,11 @@ on:
       - 'llms.txt'
       - 'skills/scion/SKILL.md'
       - 'benchmarks/compare/README.md'
+      - 'examples/hello-lippie/**'
+      - 'examples/hello-lippie-wasm/**'
+      - 'examples/scion-gallery/**'
+      - 'examples/scion-gallery-wasm/**'
+      - 'examples/scion-commerce-wasm/**'
       - '.github/workflows/website.yml'
   workflow_dispatch:
 
@@ -41,6 +51,12 @@ jobs:
           git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
 
+      - name: Setup Rust wasm32 toolchain
+        uses: ./.github/actions/scion-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+          components: ""
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -51,6 +67,10 @@ jobs:
       - name: Install website dependencies
         working-directory: website
         run: npm ci
+
+      - name: Build Wasm showcase demos
+        working-directory: website
+        run: npm run build:demos
 
       - name: Typecheck Astro & React islands
         working-directory: website
@@ -63,13 +83,20 @@ jobs:
           WEBSITE_BASE: ${{ vars.WEBSITE_BASE }}
         run: npm run build
 
-      - name: Verify machine-readable agent assets
+      - name: Verify machine-readable agent & Wasm showcase assets
         run: |
+          set -euo pipefail
           test -s website/dist/llms.txt
           test -s website/dist/SKILL.md
           test -s website/dist/.well-known/agent-skills/index.json
+          test -s website/dist/showcase/index.html
+          test -s website/dist/demos/demos-manifest.json
+          test -s website/dist/demos/scion-commerce/app.wasm
+          test -s website/dist/demos/scion-gallery/app.wasm
+          test -s website/dist/demos/hello-lippie/app.wasm
           cmp -s llms.txt website/dist/llms.txt
           cmp -s skills/scion/SKILL.md website/dist/SKILL.md
+          du -sh website/dist website/dist/demos
 
       - name: Setup GitHub Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

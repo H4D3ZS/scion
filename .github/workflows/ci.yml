@@ -107,4 +107,4 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - name: Clippy for wasm32-unknown-unknown
-        run: cargo clippy -p scion-core -p scion-layout -p scion-wasm-abi -p scion-web -p hello-lippie-wasm --target wasm32-unknown-unknown --no-deps -- -D warnings
+        run: cargo clippy -p scion-core -p scion-layout -p scion-wasm-abi -p scion-web -p hello-lippie-wasm -p scion-gallery-wasm -p scion-commerce-wasm --target wasm32-unknown-unknown --no-deps -- -D warnings
