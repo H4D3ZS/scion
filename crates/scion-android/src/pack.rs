@@ -1493,6 +1493,10 @@ impl FrameResolver {
 #[derive(Clone, Debug, Default)]
 pub struct AndroidFramePacker {
     resolver: FrameResolver,
+    /// The parent-relative frame last sent for each node, so a frame the view already has is
+    /// not sent again (a parent move re-deriving an unchanged child, a layout pass that lands on
+    /// the same snapped rectangle).
+    sent_frames: HashMap<NodeId, Frame>,
     /// Nodes whose staggered entrance already played (replayed when re-shown).
     entered: std::collections::HashSet<NodeId>,
     web_policies: WebPolicies,
@@ -1571,6 +1575,7 @@ impl AndroidFramePacker {
                 }
                 MutationOp::DestroyView { id } => {
                     self.resolver.remove(*id);
+                    self.sent_frames.remove(id);
                     self.web_policies.set(*id, None);
                     resolved.push(op.clone());
                 }
@@ -1617,7 +1622,39 @@ impl AndroidFramePacker {
                 other => resolved.push(other.clone()),
             }
         }
+        self.dedup_frames(&mut resolved);
         pack_raw(&resolved)
+    }
+
+    /// Keeps one `SetFrame` per node per frame (the last, where it keeps its place after the
+    /// node's `CreateView` / `AttachChild`) and drops frames equal to the one the view already
+    /// has. A parent move re-derives every child's local frame; when the child's own `SetFrame`
+    /// follows in the same batch, the mounter used to receive both.
+    fn dedup_frames(&mut self, ops: &mut Vec<MutationOp>) {
+        let mut last_index: HashMap<NodeId, usize> = HashMap::new();
+        let mut frame_ops = 0usize;
+        for (i, op) in ops.iter().enumerate() {
+            if let MutationOp::SetFrame { id, .. } = op {
+                last_index.insert(*id, i);
+                frame_ops += 1;
+            }
+        }
+        if frame_ops == 0 {
+            return;
+        }
+        let mut index = 0usize;
+        ops.retain(|op| {
+            let i = index;
+            index += 1;
+            let MutationOp::SetFrame { id, x, y, width, height, .. } = op else {
+                return true;
+            };
+            if last_index.get(id) != Some(&i) {
+                return false;
+            }
+            let frame = Frame { x: *x, y: *y, width: *width, height: *height };
+            self.sent_frames.insert(*id, frame) != Some(frame)
+        });
     }
 }
 

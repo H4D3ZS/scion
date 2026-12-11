@@ -13,7 +13,7 @@ import json
 import re
 import sys
 
-LINE = re.compile(r"(SCION_COMPARE|SCION_FRAMES) (\{.*\})")
+LINE = re.compile(r"(SCION_COMPARE|SCION_FRAMES|SCION_MEM) (\{.*\})")
 
 
 def main() -> int:
@@ -29,7 +29,7 @@ def main() -> int:
                 found.setdefault(kind, json.loads(body))
             except ValueError:
                 pass
-    app, probe = found.get("SCION_COMPARE"), found.get("SCION_FRAMES")
+    app, probe, mem = found.get("SCION_COMPARE"), found.get("SCION_FRAMES"), found.get("SCION_MEM")
     if app is None and probe is None:
         return 1
     row = dict(app or {})
@@ -39,9 +39,14 @@ def main() -> int:
             if key in row:
                 row["app_" + key] = row[key]
             row[key] = probe[key]
-        row["probe"] = "CADisplayLink (shared probe)"
+        probe_name = probe.get("probe") or "CADisplayLink"
+        row["probe"] = f"{probe_name} (shared probe)"
     else:
         row.setdefault("probe", "CADisplayLink (scion telemetry)" if framework == "scion" else "app")
+    if mem is not None:
+        for key in ("peak_pss_mb", "peak_rss_mb"):
+            if key in mem and mem[key] is not None:
+                row[key] = mem[key]
     print(json.dumps(row))
     return 0
 

@@ -27,14 +27,33 @@ public class ScionActivity extends Activity {
         super.onCreate(savedInstanceState);
         // `scion dev` / `scion bench` launch extras become the env the Rust DevTools reads.
         Intent intent = getIntent();
+        String bench = null;
+        double benchSeconds = 10.0;
         if (intent != null) {
             try {
                 if (intent.getBooleanExtra("scion.perf_overlay", false)) {
                     Os.setenv("SCION_PERF_OVERLAY", "1", true);
+                } else if (intent.hasExtra("scion.perf_overlay")) {
+                    Os.setenv("SCION_PERF_OVERLAY", "0", true);
                 }
-                String bench = intent.getStringExtra("scion.bench");
-                if (bench != null) {
+                bench = intent.getStringExtra("scion.bench");
+                if (bench == null) {
+                    bench = intent.getStringExtra("SCION_BENCH");
+                }
+                if (bench != null && !bench.isEmpty()) {
                     Os.setenv("SCION_BENCH", bench, true);
+                }
+                String secondsExtra = intent.getStringExtra("scion.bench_seconds");
+                if (secondsExtra == null) {
+                    secondsExtra = intent.getStringExtra("SCION_BENCH_REPORT_SECONDS");
+                }
+                if (secondsExtra != null && !secondsExtra.isEmpty()) {
+                    Os.setenv("SCION_BENCH_REPORT_SECONDS", secondsExtra, true);
+                    try {
+                        benchSeconds = Double.parseDouble(secondsExtra);
+                    } catch (NumberFormatException ignored) {
+                        benchSeconds = 10.0;
+                    }
                 }
             } catch (ErrnoException ignored) {
                 // DevTools defaults apply.
@@ -45,6 +64,9 @@ public class ScionActivity extends Activity {
         rootView = new FrameLayout(this);
         setContentView(rootView);
         host = new ScionHost(this, rootView, "", "");
+        if (bench != null && !bench.isEmpty() && host.nativeDevtoolsEnabled()) {
+            ScionFrameProbe.start(this, "scion", bench, benchSeconds);
+        }
 
         if (Build.VERSION.SDK_INT >= 34) {
             // Predictive back: gesture progress scales / rounds the visible predictive screen.
@@ -106,6 +128,7 @@ public class ScionActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ScionFrameProbe.stop();
         if (host != null) {
             host.destroy();
         }

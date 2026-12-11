@@ -38,8 +38,10 @@ mkdir -p "$TMP_OUT/classes" "$TMP_OUT/aar"
     "$RUNNER_DIR/src/dev/scion/runner/ScionHost.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionFragment.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionSecureStorage.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionWireDecoder.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionViewMounter.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionDevtools.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionFrameProbe.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionVelocity.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionNet.java"
 
