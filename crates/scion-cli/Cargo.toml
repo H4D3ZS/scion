@@ -33,6 +33,8 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 scion-web.workspace = true
 scion-ota.workspace = true
 scion-wasm-abi.workspace = true
+# `scion dev --qr` / `scion go` manifest hashing (shared workspace dep, already built by scion-ota).
+sha2.workspace = true
 plist = "1"
 quick-xml = "0.42"
 qrcode = { version = "0.14", default-features = false }

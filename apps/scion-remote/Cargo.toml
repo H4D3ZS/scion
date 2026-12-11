@@ -1,0 +1,24 @@
+[package]
+name = "scion-remote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Scion Remote — standalone 100% AOT pure-Rust native mobile coding-agent client (zero wasmi, App Store 2.5.2 clean)."
+
+[lib]
+name = "scion_remote"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "scion-remote"
+path = "src/main.rs"
+
+[dependencies]
+scion.workspace = true
+scion-agent-cockpit = { path = "../../crates/scion-agent-cockpit" }
+scion-agent-protocol = { path = "../../crates/scion-agent-protocol" }
+scion-platform.workspace = true
+
+[dev-dependencies]
+scion-layout.workspace = true

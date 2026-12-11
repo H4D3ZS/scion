@@ -430,7 +430,7 @@ fn check_release_binaries(project_root: &Path, diagnostics: &mut Vec<CheckDiagno
             .unwrap_or(&binary)
             .display()
             .to_string();
-        match crate::release_audit::audit_release_binary(&binary) {
+        match crate::release_audit::audit_release_binary_for_project(project_root, &binary) {
             Ok(found) => {
                 for pattern in found {
                     diagnostics.push(CheckDiagnostic {

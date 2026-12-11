@@ -1,0 +1,29 @@
+[package]
+name = "scion-go"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Scion Go — hardened Wasm QR live preview host + embedded coding-agent cockpit."
+
+[lib]
+name = "scion_go"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "scion-go"
+path = "src/main.rs"
+
+[dependencies]
+scion.workspace = true
+scion-agent-cockpit = { path = "../../crates/scion-agent-cockpit" }
+scion-agent-protocol = { path = "../../crates/scion-agent-protocol" }
+scion-platform.workspace = true
+scion-wasm-abi.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+wasmi.workspace = true
+
+[dev-dependencies]
+scion-layout.workspace = true

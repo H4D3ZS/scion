@@ -88,6 +88,49 @@ fn is_mach_o(path: &Path) -> bool {
         .is_ok_and(|()| magic == MACH_O_64)
 }
 
+/// Returns true when `binary` explicitly opted into the dev-host `wasmi` preview runtime via an
+/// adjacent `apps/<binary>/scion.toml` or project-root `scion.toml` containing `dev_host = true`.
+/// All other release binaries (including `scion-remote` and every user app) stay under strict
+/// App Store Guideline 2.5.2 zero-`wasmi` enforcement.
+#[must_use]
+pub fn is_explicit_dev_host_binary(project_root: &Path, binary: &Path) -> bool {
+    let Some(stem) = binary.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let candidates = [
+        project_root.join("apps").join(stem).join("scion.toml"),
+        project_root.join("scion.toml"),
+    ];
+    for cfg in candidates {
+        let Ok(text) = fs::read_to_string(&cfg) else {
+            continue;
+        };
+        let has_dev_host = text
+            .lines()
+            .any(|l| l.trim().replace(' ', "") == "dev_host=true");
+        let mentions_bin = text.contains(stem);
+        if has_dev_host && mentions_bin {
+            return true;
+        }
+    }
+    false
+}
+
+/// Audits `binary` under App Store Guideline 2.5.2, allowing `wasmi` only when
+/// [`is_explicit_dev_host_binary`] returns `true` (while still forbidding `dlopen`, `dlsym`,
+/// and `NSBundle.load`).
+pub fn audit_release_binary_for_project(
+    project_root: &Path,
+    binary: &Path,
+) -> Result<Vec<&'static ForbiddenPattern>, String> {
+    let found = audit_release_binary(binary)?;
+    if is_explicit_dev_host_binary(project_root, binary) {
+        Ok(found.into_iter().filter(|p| p.name != "wasmi").collect())
+    } else {
+        Ok(found)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +183,34 @@ mod tests {
     fn a_project_without_release_artifacts_has_nothing_to_audit() {
         let dir = temp_dir("none");
         assert!(ios_release_binaries(&dir).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_dev_host_opt_in_allows_wasmi_only_for_scion_go() {
+        let dir = temp_dir("devhost");
+        let release = dir.join("target/aarch64-apple-ios/release");
+        fs::create_dir_all(dir.join("apps/scion-go")).unwrap();
+        fs::write(
+            dir.join("apps/scion-go/scion.toml"),
+            "[dev_host]\ndev_host = true\nallow_wasmi_binaries = [\"scion-go\"]\n",
+        )
+        .unwrap();
+
+        let go_bin = release.join("scion-go");
+        let remote_bin = release.join("scion-remote");
+        fs::write(&go_bin, mach_o(b"wasmi::engine\0")).unwrap();
+        fs::write(&remote_bin, mach_o(b"wasmi::engine\0")).unwrap();
+
+        // scion-go passes wasmi check via explicit dev_host opt-in
+        assert!(audit_release_binary_for_project(&dir, &go_bin).unwrap().is_empty());
+        // scion-remote stays strictly rejected if wasmi ever appears
+        let remote_hits: Vec<&str> = audit_release_binary_for_project(&dir, &remote_bin)
+            .unwrap()
+            .iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(remote_hits, ["wasmi"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

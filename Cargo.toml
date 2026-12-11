@@ -23,6 +23,8 @@ members = [
     "examples/hot-fixture",
     "examples/hello-lippie-wasm",
     "examples/scion-gallery",
+    "apps/scion-go",
+    "apps/scion-remote",
 ]
 
 [workspace.package]

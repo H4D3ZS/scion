@@ -3423,6 +3423,7 @@ dependencies = [
  "scion-web",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -3459,6 +3460,22 @@ dependencies = [
  "scion-ios",
  "scion-layout",
  "scion-ui",
+]
+
+[[package]]
+name = "scion-go"
+version = "0.1.0"
+dependencies = [
+ "scion-agent-cockpit",
+ "scion-agent-protocol",
+ "scion-framework",
+ "scion-layout",
+ "scion-platform",
+ "scion-wasm-abi",
+ "serde",
+ "serde_json",
+ "sha2",
+ "wasmi",
 ]
 
 [[package]]
@@ -3558,6 +3575,17 @@ dependencies = [
  "scion-platform",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "scion-remote"
+version = "0.1.0"
+dependencies = [
+ "scion-agent-cockpit",
+ "scion-agent-protocol",
+ "scion-framework",
+ "scion-layout",
+ "scion-platform",
 ]
 
 [[package]]

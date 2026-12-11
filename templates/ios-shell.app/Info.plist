@@ -47,5 +47,22 @@
     </array>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>dev.scion.deeplink</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>scion</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSCameraUsageDescription</key>
+    <string>Scan QR codes to preview local Scion apps or pair with remote coding-agent hosts.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Dictate follow-up prompts to remote coding agents.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Convert spoken prompts into text inside the agent composer.</string>
 </dict>
 </plist>

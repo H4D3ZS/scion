@@ -704,6 +704,19 @@ fn cmd_dev(args: &[String]) -> ExitCode {
     let from_toml = |key: &str| toml.as_ref().and_then(|t| t.get(key)).map(|v| v.trim_matches('"').to_string());
     let package = flag_value(args, "--package").or_else(|| from_toml("dev.package")).unwrap_or_else(|| "hello-lippie".to_string());
     let once = has_flag(args, "--once");
+    if has_flag(args, "--qr") {
+        let port = flag_value(args, "--port")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(8787u16);
+        let host = flag_value(args, "--host");
+        return match scion_cli::go::run_dev_qr(&project_root, &package, host.as_deref(), port, once) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !once {
         return cmd_hot_dev(args, project_root, package, from_toml("dev.entry"), from_toml("dev.guest"));
     }
