@@ -2483,13 +2483,17 @@ pub fn build_release_with_symbols(opts: &ShipOptions) -> Result<BuildReport, Str
             let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
             let target_dir = runner.target_dir();
             let _ = fs::create_dir_all(target_dir);
-            let status = runner
-                .command()
-                .args(["build", "--release", "--target", "aarch64-apple-ios", "-p", &opts.package])
+            let phonycode_env = crate::ios_deploy::prepare_phonycode_env(false)?;
+            let mut cmd = runner.command();
+            cmd.args(["build", "--release", "--target", "aarch64-apple-ios", "-p", &opts.package])
                 .args(local_ai_feature_args(opts.with_local_ai))
                 .current_dir(&opts.project_root)
                 .env("IPHONEOS_DEPLOYMENT_TARGET", MIN_IOS_VERSION)
-                .envs(crate::symbols::ios_symbol_env())
+                .envs(crate::symbols::ios_symbol_env());
+            for (k, v) in &phonycode_env {
+                cmd.env(k, v);
+            }
+            let status = cmd
                 .status()
                 .map_err(|e| format!("failed to run cargo build --release for aarch64-apple-ios: {e}"))?;
             if !status.success() {

@@ -28,6 +28,7 @@ pub mod fingerprint;
 pub mod gradle;
 pub mod mcp;
 pub mod paths;
+pub mod phonycode_cli;
 pub mod plugin;
 pub mod project_docs;
 pub mod release;

@@ -11,6 +11,7 @@
 pub mod device;
 pub mod ipa;
 pub mod logs;
+pub mod phonycode;
 pub mod signing;
 pub mod sim;
 pub mod target;
@@ -58,6 +59,13 @@ pub use ipa::{IpaPackageReport, package_app_to_ipa};
 pub use logs::{
     IntervalPercentiles, ScionFrameReport, matches_log_filter, parse_env_pair,
     parse_scion_compare_line, parse_scion_frames_line, validate_deploy_args,
+};
+pub use phonycode::{
+    DEFAULT_DEPLOYMENT_TARGET, ImportedIosSdk, PHONYCODE_ENV, PhonycodeShims,
+    PhonycodeToolchainStatus, SDKS_CONFIG_ENV, SigningPolicy, default_phonycode_cache_dir,
+    default_sdks_config_path, detect_phonycode_toolchain, import_ios_sdk, load_imported_ios_sdk,
+    materialize_shims, phonycode_build_env, resolve_active_ios_sdk, should_use_phonycode,
+    validate_ios_sdk, validate_signing_policy,
 };
 pub use signing::{
     ForbiddenReleaseSymbol, P12_PASSWORD_ENV, ProvisioningProfile, SignOptions, SignedBundleReport,

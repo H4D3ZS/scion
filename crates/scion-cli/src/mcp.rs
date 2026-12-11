@@ -316,6 +316,9 @@ impl McpServer {
             "scion_check" => self.tool_scion_check(args),
             "scion_verify" => self.tool_scion_verify(args),
             "scion_imports" => Ok(tool_scion_imports(args)),
+            "scion_ios_devices" => tool_scion_ios_devices(),
+            "scion_ios_doctor" => tool_scion_ios_doctor(),
+            "scion_ios_deploy" => self.tool_scion_ios_deploy(args),
             other => Err(format!("unknown MCP tool '{other}'")),
         }
     }
@@ -748,6 +751,131 @@ impl McpServer {
         };
         Ok(compact_verify_report(full))
     }
+
+    fn tool_scion_ios_deploy(&self, args: &Value) -> Result<Value, String> {
+        let ws = self.workspace()?;
+        if ws.is_read_only() {
+            return Err("workspace is read-only: scion_ios_deploy is disabled".to_string());
+        }
+        if args.get("p12_password").is_some() {
+            return Err(
+                "passing `p12_password` in MCP arguments is forbidden; set SCION_IOS_P12_PASSWORD in the environment"
+                    .to_string(),
+            );
+        }
+
+        let app_path = match args.get("app_path").and_then(Value::as_str) {
+            Some(rel) => Some(ws.resolve(rel)?),
+            None => None,
+        };
+        let p12_path = match args.get("p12_path").and_then(Value::as_str) {
+            Some(rel) => Some(ws.resolve(rel)?),
+            None => None,
+        };
+        let profile_path = match args.get("profile_path").and_then(Value::as_str) {
+            Some(rel) => Some(ws.resolve(rel)?),
+            None => None,
+        };
+        let out_ipa = match args.get("out_ipa").and_then(Value::as_str) {
+            Some(rel) => Some(ws.resolve(rel)?),
+            None => None,
+        };
+
+        let package = match args.get("package").and_then(Value::as_str) {
+            Some(pkg) => {
+                validate_safe_package_name(pkg)?;
+                Some(pkg.to_string())
+            }
+            None => None,
+        };
+        if app_path.is_none() && package.is_none() {
+            return Err("scion_ios_deploy requires either `app_path` or `package`".to_string());
+        }
+
+        let bundle_id = match args.get("bundle_id").and_then(Value::as_str) {
+            Some(bid) => {
+                if bid.is_empty()
+                    || bid.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Err(format!("invalid bundle_id '{bid}'"));
+                }
+                Some(bid.to_string())
+            }
+            None => None,
+        };
+
+        let target = args
+            .get("target")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let release = args
+            .get("release")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let sign_only = args
+            .get("sign_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let launch = args
+            .get("launch")
+            .and_then(Value::as_bool)
+            .unwrap_or(!sign_only);
+        let phonycode = args
+            .get("phonycode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let opts = crate::ios_deploy::IosDeployCliOptions {
+            app_path,
+            package,
+            features: None,
+            p12_path,
+            p12_password: None,
+            profile_path,
+            bundle_id,
+            udid: None,
+            target,
+            release,
+            phonycode,
+            out_ipa,
+            install_profile: false,
+            sign_only,
+            no_sign: false,
+            no_install: false,
+            launch,
+            logs: false,
+            timeout_secs: None,
+            stop_on: None,
+            launch_args: Vec::new(),
+            launch_env: Vec::new(),
+            json: true,
+        };
+
+        let summary = crate::ios_deploy::run_deploy_ios(&opts)?;
+        serde_json::to_value(summary).map_err(|e| e.to_string())
+    }
+}
+
+fn validate_safe_package_name(pkg: &str) -> Result<(), String> {
+    if pkg.is_empty()
+        || pkg.starts_with('-')
+        || !pkg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("invalid Cargo package name '{pkg}'"));
+    }
+    Ok(())
+}
+
+fn tool_scion_ios_devices() -> Result<Value, String> {
+    let payload = crate::ios_deploy::discover_ios_targets_payload()?;
+    serde_json::to_value(payload).map_err(|e| e.to_string())
+}
+
+fn tool_scion_ios_doctor() -> Result<Value, String> {
+    let report = crate::ios_deploy::collect_ios_doctor_report()?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
 /// Keeps a verify report small enough for a tool result: failing scenarios in full, passing
@@ -1053,6 +1181,37 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": { "query": { "type": "string" } },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "scion_ios_devices",
+            "description": "Read-only discovery of all available iOS targets across physical USB/Wi-Fi devices (usbmuxd), macOS Xcode Simulators (simctl), and virtual iPhones (vphone).",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "scion_ios_doctor",
+            "description": "Read-only Phonycode iOS toolchain and target provider health check (imported iPhoneOS.sdk, aarch64-apple-ios Rust target, clang/lld, and usbmuxd/simctl/vphone provider status).",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "scion_ios_deploy",
+            "description": "Build, sign, install, and optionally launch an iOS app onto a physical device, Simulator, or vphone target. Refused under --read-only; all file paths (`app_path`, `p12_path`, `profile_path`, `out_ipa`) are strictly workspace-relative and symlink-confined. `--release` always requires `.p12` + `.mobileprovision` and enforces App Store Guideline 2.5.2.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "package": { "type": "string", "description": "Cargo binary package name to compile for aarch64-apple-ios." },
+                    "app_path": { "type": "string", "description": "Workspace-relative path to an existing .app bundle or .ipa archive." },
+                    "p12_path": { "type": "string", "description": "Workspace-relative path to a PKCS#12 developer signing identity (.p12)." },
+                    "profile_path": { "type": "string", "description": "Workspace-relative path to an embedded.mobileprovision profile." },
+                    "out_ipa": { "type": "string", "description": "Optional workspace-relative output path for the packaged .ipa." },
+                    "target": { "type": "string", "description": "Target selector: device ID, name, or kind (`usb`, `wifi`, `sim`, `vphone`)." },
+                    "bundle_id": { "type": "string", "description": "Optional CFBundleIdentifier override." },
+                    "release": { "type": "boolean", "description": "Enable release mode (requires .p12 + .mobileprovision and enforces 2.5.2 audit; forbidden on vphone)." },
+                    "sign_only": { "type": "boolean", "description": "Sign (and optionally package .ipa) without installing or launching." },
+                    "launch": { "type": "boolean", "description": "Launch the app after installing (default true unless sign_only)." },
+                    "phonycode": { "type": "boolean", "description": "Force Xcode-free Phonycode clang/lld cross-build mode." }
+                },
                 "additionalProperties": false
             }
         }

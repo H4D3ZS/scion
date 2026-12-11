@@ -67,6 +67,13 @@ fn main() -> ExitCode {
         "device" => cmd_device(&args[1..]),
         "devices" => cmd_devices(&args[1..]),
         "deploy" => cmd_deploy(&args[1..]),
+        "phonycode" => match scion_cli::phonycode_cli::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "run" => cmd_run(&args[1..]),
         "dev" => cmd_dev(&args[1..]),
         "mcp" => cmd_mcp(&args[1..]),
@@ -123,14 +130,17 @@ COMMANDS:
                                         guide
     docs --write [--dir <path>]         Regenerate ARCHITECTURE.md and llms.txt from the code
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
-    devices --ios [--json]              List connected physical iOS devices in pure Rust (usbmuxd, no Xcode)
-    deploy --ios --p12 <file> --profile <file> [--app <bundle.app>|--package <name>] [--udid <id>]
-                 [--bundle-id <id>] [--release] [--launch] [--logs] [--timeout <s|N>] [--json]
-                                        Sign (apple-codesign), install (AFC/installation_proxy), launch
-                                        (CoreDevice/DVT), and stream logs purely in Rust
-    run --ios --device [--p12 <file> --profile <file>] [--package <name>] [--release] [--logs]
-                                        Build and run on a physical iOS device (pure-Rust via scion-ios-deploy
-                                        when --p12/SCION_IOS_P12 is set; xcrun devicectl fallback on macOS)
+    devices --ios [--json]              List all iOS targets (usb, wifi, sim, vphone) purely in Rust
+    deploy --ios [--p12 <file> --profile <file>] [--app <bundle.app>|--package <name>]
+                 [--target <id|name|kind>] [--bundle-id <id>] [--release] [--phonycode]
+                 [--out <ipa>] [--launch] [--logs] [--timeout <N>] [--json]
+                                        Sign (apple-codesign), install (usbmuxd/simctl/vphone), launch,
+                                        and stream logs purely in Rust
+    phonycode <doctor|devices|build|run|screenshot>
+                                        Xcode-free cross-platform iOS build, signing & target driver
+    run --ios [--device | --target <id|vphone|usb|sim>] [--p12 <file> --profile <file>]
+              [--package <name>] [--release] [--phonycode] [--logs]
+                                        Build and run on a physical iPhone, Simulator, or vphone VM
     dev [--device <sim|ios|android|host:port>] [--package <name>] [--no-watch] [--no-install]
         [--guest <package>] [--entry <fn>] [--keys <rR...>] [--token <pairing token>]
         Interactive hot reload: r reload (keep state), R restart, p perf HUD, d DevTools,
@@ -172,8 +182,8 @@ COMMANDS:
     ship --status [--json]              List the cached native shells
     open ios [--package <name>] [--no-open]
                                         Generate .scion/ios/App.xcodeproj and open it in Xcode
-    sdk <status|verify|pin> [--dir <path>] [--json]
-                                        Inspect, pin, and verify scion.lock runner SHA-256 checksums
+    sdk <status|verify|pin|import-ios|ios-status> [--dir <path>] [--json]
+                                        Inspect/verify scion.lock runner checksums or import an external iPhoneOS.sdk
     plugin search [query] [--category <cat>] [--tier a|b|c] [--json]
                                         Search the 150-plugin catalog
     plugin info <slug>                  Show a plugin's permissions, secrets and Rust quickstart
@@ -526,9 +536,10 @@ fn cmd_devices(args: &[String]) -> ExitCode {
 fn cmd_deploy(args: &[String]) -> ExitCode {
     if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!(
-            "usage: scion deploy --ios --p12 <path> --profile <path> [--app <bundle.app>|--package <name>] \
-             [--udid <udid>] [--bundle-id <id>] [--release] [--install-profile] [--sign-only] [--no-sign] \
-             [--no-install] [--launch] [--logs] [--timeout <secs>] [--stop-on <marker>] \
+            "usage: scion deploy --ios [--p12 <path> --profile <path>] [--app <bundle.app>|--package <name>] \
+             [--target <id|name|kind>|--udid <udid>] [--bundle-id <id>] [--release] [--phonycode] \
+             [--out <ipa>] [--install-profile] [--sign-only] [--no-sign] [--no-install] \
+             [--launch] [--logs] [--timeout <secs>] [--stop-on <marker>] \
              [--env KEY=VAL]... [--arg ARG]... [--json]"
         );
         return ExitCode::SUCCESS;
@@ -551,8 +562,9 @@ fn cmd_deploy(args: &[String]) -> ExitCode {
 fn cmd_run(args: &[String]) -> ExitCode {
     if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!(
-            "usage: scion run --ios --device [--p12 <path> --profile <path>] [--package <name>] \
-             [--features <csv>] [--bundle-id <id>] [--udid <udid>] [--release] [--logs] \
+            "usage: scion run --ios [--device | --target <id|name|usb|sim|vphone>] \
+             [--p12 <path> --profile <path>] [--package <name>] [--features <csv>] \
+             [--bundle-id <id>] [--udid <udid>] [--release] [--phonycode] [--logs] \
              [--timeout <secs>] [--env KEY=VAL]... [--arg ARG]..."
         );
         return ExitCode::SUCCESS;
@@ -561,8 +573,14 @@ fn cmd_run(args: &[String]) -> ExitCode {
         eprintln!("error: `scion run` requires `--ios` (use `scion dev` for interactive hot reload)");
         return ExitCode::FAILURE;
     }
-    if !args.iter().any(|a| a == "--device") {
-        // Without `--device`, hand off to `scion dev --device sim`.
+    let has_target_route = args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--device" | "--target" | "-t" | "--udid" | "--p12" | "--phonycode"
+        )
+    });
+    if !has_target_route {
+        // Without `--device`/`--target`/`--phonycode`, hand off to `scion dev --device sim`.
         let mut dev_args = vec!["--device".to_string(), "sim".to_string()];
         for a in args {
             if a != "--ios" {
@@ -846,11 +864,21 @@ fn cmd_verify(args: &[String]) -> ExitCode {
     }
 }
 
+/// `scion build --ios [...]` (Phonycode/pure-Rust iOS `.app`+`.ipa` build) or
 /// `scion build --release --platform <ios|android>`: the release cross-compile `scion ship` does,
 /// stopping before packaging, with the symbols exported to `dist/symbols/`.
 fn cmd_build(args: &[String]) -> ExitCode {
+    if has_flag(args, "--ios") {
+        return match scion_cli::phonycode_cli::run_build(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !has_flag(args, "--release") {
-        eprintln!("usage: scion build --release --platform <ios|android> [--package <name>] [--dir <path>] [--abi <list>]\n  (debug builds: `scion dev`)");
+        eprintln!("usage: scion build --release --platform <ios|android> [--package <name>] [--dir <path>] [--abi <list>]\n       scion build --ios --package <name> [--release] [--phonycode] [--out <ipa>] [--p12 <path> --profile <path>]\n  (debug builds: `scion dev`)");
         return ExitCode::FAILURE;
     }
     let platform_raw = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
@@ -1059,7 +1087,7 @@ fn cmd_ship(args: &[String]) -> ExitCode {
 
 fn cmd_sdk(args: &[String]) -> ExitCode {
     let Some(action) = args.first().map(String::as_str) else {
-        eprintln!("usage: scion sdk <status|verify|pin> [--dir <path>] [--json]");
+        eprintln!("usage: scion sdk <status|verify|pin|import-ios|ios-status> [--dir <path>] [--json]");
         return ExitCode::FAILURE;
     };
     let rest = &args[1..];
@@ -1069,6 +1097,91 @@ fn cmd_sdk(args: &[String]) -> ExitCode {
     let as_json = has_flag(rest, "--json");
 
     match action {
+        "import-ios" => {
+            let Some(sdk_arg) = rest.iter().find(|a| !a.starts_with('-')) else {
+                eprintln!("usage: scion sdk import-ios <path-to-iPhoneOS.sdk> [--json]");
+                return ExitCode::FAILURE;
+            };
+            let config_path = scion_ios_deploy::default_sdks_config_path();
+            match scion_ios_deploy::import_ios_sdk(std::path::Path::new(sdk_arg), &config_path) {
+                Ok(imported) => {
+                    let toolchain = scion_ios_deploy::detect_phonycode_toolchain(&config_path);
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": true,
+                                "config_path": config_path.display().to_string(),
+                                "sdk": imported,
+                                "toolchain": toolchain,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Imported iPhoneOS SDK {} (deployment target >= {}) -> {}",
+                            imported.version,
+                            imported.deployment_target,
+                            config_path.display()
+                        );
+                        println!("  SDK path: {}", imported.path.display());
+                        if !toolchain.diagnostics.is_empty() {
+                            println!("  Remaining host setup:");
+                            for diag in &toolchain.diagnostics {
+                                println!("    - {diag}");
+                            }
+                        } else {
+                            println!("  Phonycode cross-build toolchain: READY");
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    if as_json {
+                        eprintln!("{}", serde_json::json!({ "ok": false, "error": err.to_string() }));
+                    } else {
+                        eprintln!("error: {err}");
+                    }
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "ios-status" => {
+            let config_path = scion_ios_deploy::default_sdks_config_path();
+            let status = scion_ios_deploy::detect_phonycode_toolchain(&config_path);
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&status).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "Phonycode iOS SDK status (ready={}, config={})",
+                    status.ready,
+                    config_path.display()
+                );
+                match &status.sdk {
+                    Some(sdk) => println!(
+                        "  SDK:    {} (iOS {}, deployment target {}, source={})",
+                        sdk.path.display(),
+                        sdk.version,
+                        sdk.deployment_target,
+                        sdk.source
+                    ),
+                    None => println!("  SDK:    <not configured>"),
+                }
+                println!(
+                    "  Target: aarch64-apple-ios ({})",
+                    if status.rust_ios_target_installed { "installed" } else { "missing" }
+                );
+                println!("  clang:  {}", status.clang.as_deref().unwrap_or("<missing>"));
+                println!("  lld:    {}", status.lld.as_deref().unwrap_or("<missing>"));
+                for diag in &status.diagnostics {
+                    println!("  hint:   {diag}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
         "status" => match inspect_sdk_status(&project_root) {
             Ok(report) => {
                 if as_json {
@@ -1145,7 +1258,7 @@ fn cmd_sdk(args: &[String]) -> ExitCode {
             }
         },
         other => {
-            eprintln!("unknown sdk subcommand '{other}' (expected status|verify|pin)");
+            eprintln!("unknown sdk subcommand '{other}' (expected status|verify|pin|import-ios|ios-status)");
             ExitCode::FAILURE
         }
     }
