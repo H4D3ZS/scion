@@ -36,10 +36,24 @@ mod ios {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
     use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
+    use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSString};
     use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 
     use super::{ProbeState, WARMUP_S, report};
+
+    /// Mirrors `SCION_FRAMES` to Apple's unified log (`os_trace_relay`) so pure-Rust
+    /// `scion deploy --ios --logs` captures it alongside `stderr`.
+    fn log_nslog(message: &str) {
+        unsafe extern "C" {
+            fn NSLog(format: &NSString, ...);
+        }
+        let fmt = NSString::from_str("%@");
+        let body = NSString::from_str(message);
+        // SAFETY: `NSLog` accepts valid `NSString` pointers matching `%@`.
+        unsafe {
+            NSLog(&fmt, &*body);
+        }
+    }
 
     #[derive(Default)]
     pub(crate) struct ProbeIvars {
@@ -79,7 +93,9 @@ mod ios {
                     link.invalidate();
                     let mut s = self.ivars().state.borrow_mut();
                     s.done = true;
-                    eprintln!("SCION_FRAMES {}", report(&s));
+                    let line = format!("SCION_FRAMES {}", report(&s));
+                    eprintln!("{line}");
+                    log_nslog(&line);
                 }
             }
         }

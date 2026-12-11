@@ -87,6 +87,7 @@ final class ScionFrameProbe: NSObject {
     guard let data = try? JSONSerialization.data(withJSONObject: summary),
           let json = String(data: data, encoding: .utf8) else { return }
     let line = "SCION_FRAMES \(json)\n"
+    NSLog("%@", line)
     FileHandle.standardError.write(line.data(using: .utf8)!)
     var request = URLRequest(url: URL(string: "http://127.0.0.1:9898/")!)
     request.httpMethod = "POST"
