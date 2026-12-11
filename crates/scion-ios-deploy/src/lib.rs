@@ -14,6 +14,7 @@ pub mod logs;
 pub mod signing;
 pub mod sim;
 pub mod target;
+pub mod vphone;
 
 use std::fmt;
 
@@ -68,3 +69,18 @@ pub use target::{
     BoxFuture, IosTarget, IosTargetCapabilities, IosTargetKind, IosTargetProvider, LogLineCb,
     ProgressCb, ProviderDiscoveryStatus, UsbmuxdProvider, discover_from_providers, select_target,
 };
+pub use vphone::{
+    DEFAULT_VPHONE_CID, DEFAULT_VPHONE_PORT, VPHONE_ADDR_ENV, VPHONE_CID_ENV, VPHONE_CLIENT_ENV,
+    VPHONE_HOME_ENV, VPHONE_LAUNCH_TIMEOUT_ENV, VPHONE_SSH_ENV, VPhoneConfig, VPhoneProvider,
+    VPhoneTransport,
+};
+
+/// Discovers all currently available iOS targets across physical devices (`usbmuxd`), macOS
+/// Xcode Simulators (`simctl`), and virtual iPhones (`vphone`).
+pub async fn discover_all_targets() -> (Vec<IosTarget>, Vec<ProviderDiscoveryStatus>) {
+    let usbmuxd = UsbmuxdProvider;
+    let sim = XcodeSimProvider;
+    let vphone = VPhoneProvider::from_env();
+    let providers: [&dyn IosTargetProvider; 3] = [&usbmuxd, &sim, &vphone];
+    discover_from_providers(&providers).await
+}

@@ -3401,6 +3401,7 @@ name = "scion-ios-deploy"
 version = "0.3.0"
 dependencies = [
  "apple-codesign",
+ "base64 0.22.1",
  "chrono",
  "cryptographic-message-syntax",
  "idevice",
