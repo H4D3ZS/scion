@@ -510,11 +510,16 @@ fn scan_directory(
             continue;
         }
 
-        // The framework comparison's Flutter and React Native twins (and the probe they share)
-        // are other frameworks' apps by design.
+        // The framework comparison's Flutter and React Native twins (and the probes they share)
+        // are other frameworks' apps by design; website build outputs are static web assets.
         if matches!(
             rel.as_str(),
-            "benchmarks/compare/flutter_bench" | "benchmarks/compare/rn_bench" | "benchmarks/compare/ios_probe"
+            "benchmarks/compare/flutter_bench"
+                | "benchmarks/compare/rn_bench"
+                | "benchmarks/compare/ios_probe"
+                | "benchmarks/compare/android_probe"
+                | "website/dist"
+                | "website/.astro"
         ) {
             continue;
         }
