@@ -64,5 +64,12 @@
     <string>Dictate follow-up prompts to remote coding agents.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Convert spoken prompts into text inside the agent composer.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Connect to Scion dev previews and coding-agent hosts on your local network.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
 </dict>
 </plist>

@@ -3,6 +3,6 @@ schema_version = 1
 sdk_version = "0.1.0"
 
 [runners]
-ios_shell_sha256 = "2de97f24837495400f8f7f777d0cb1b48c409c9514a332d210ff0328412d750e"
+ios_shell_sha256 = "215721360fd2721f73b52f498605b200a89db71553feb26d333c816d1173b516"
 android_aar_sha256 = "c576aa718dc30705a19a708419d6b68d345f18253b1591eec40e6ba1065eed04"
 android_dex_sha256 = "8ca2cbc1ed8bfbe852d5dba3b7626d6db2e1d774a777a6fcea81ec1121befe04"
