@@ -66,6 +66,12 @@ pub use scion_ui::virtualize;
 /// Styled, tappable runs of text.
 #[cfg(feature = "ui")]
 pub use scion_ui::rich;
+/// Streaming Markdown (`pulldown-cmark`) and collapsible unified-diff views.
+#[cfg(feature = "ui")]
+pub use scion_ui::markdown;
+/// Keyboard-aware multi-line composer with model pills, voice trigger, and Send/Stop.
+#[cfg(feature = "ui")]
+pub use scion_ui::composer;
 /// Shared-element hero morphs.
 #[cfg(feature = "ui")]
 pub use scion_ui::hero;

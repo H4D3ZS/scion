@@ -83,6 +83,70 @@ impl SecureStorage for DebugMemoryStorage {
     }
 }
 
+/// Explicit file-backed [`SecureStorage`] fallback for desktop CLI runs and host tests.
+/// Never auto-selected in mobile release builds (use [`install`] on iOS/Android instead).
+#[derive(Clone, Debug)]
+pub struct FileFallbackStorage {
+    path: std::path::PathBuf,
+}
+
+impl FileFallbackStorage {
+    /// Creates a file-backed store persisting key/value entries as JSON at `path`.
+    #[must_use]
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    fn load_map(&self) -> Result<std::collections::BTreeMap<String, Vec<u8>>, PlatformError> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| PlatformError::System(format!("corrupt credential store: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(std::collections::BTreeMap::new())
+            }
+            Err(e) => Err(PlatformError::System(e.to_string())),
+        }
+    }
+
+    fn save_map(
+        &self,
+        map: &std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), PlatformError> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| PlatformError::System(e.to_string()))?;
+        }
+        let bytes =
+            serde_json::to_vec_pretty(map).map_err(|e| PlatformError::System(e.to_string()))?;
+        std::fs::write(&self.path, bytes).map_err(|e| PlatformError::System(e.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+}
+
+impl SecureStorage for FileFallbackStorage {
+    type Error = PlatformError;
+
+    fn set(&mut self, key: &str, value: &[u8]) -> Result<(), Self::Error> {
+        let mut map = self.load_map()?;
+        map.insert(key.to_string(), value.to_vec());
+        self.save_map(&map)
+    }
+
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Self::Error> {
+        Ok(self.load_map()?.get(key).cloned())
+    }
+
+    fn delete(&mut self, key: &str) -> Result<(), Self::Error> {
+        let mut map = self.load_map()?;
+        map.remove(key);
+        self.save_map(&map)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

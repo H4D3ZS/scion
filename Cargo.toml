@@ -47,6 +47,8 @@ sha2 = "0.10.9"
 getrandom = "0.2"
 wasm-bindgen = "0.2"
 web-sys = "0.3"
+pulldown-cmark = { version = "0.12", default-features = false }
+rqrr = { version = "0.9", default-features = false }
 
 scion-core = { path = "crates/scion-core", version = "0.1.0" }
 scion-layout = { path = "crates/scion-layout", version = "0.1.0" }

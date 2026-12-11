@@ -20,6 +20,7 @@ hot-reload = ["ota", "scion-ios/hot-reload", "scion-android/hot-reload"]
 devtools = ["scion-core/devtools", "scion-ios/devtools", "scion-android/devtools"]
 
 [dependencies]
+pulldown-cmark.workspace = true
 scion-core.workspace = true
 scion-layout.workspace = true
 scion-platform.workspace = true

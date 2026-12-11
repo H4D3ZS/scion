@@ -48,6 +48,8 @@ pub mod ergonomics;
 pub mod perf;
 pub mod bench;
 pub mod brownfield;
+pub mod composer;
+pub mod markdown;
 pub mod virtualize;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
@@ -110,6 +112,12 @@ pub mod prelude {
     pub use crate::kit::data_table::{TableColumn, data_table};
     pub use crate::kit::navigation_bar::navigation_bar;
     pub use crate::kit::popover::{MenuItem, dropdown_menu, popover};
+    pub use crate::composer::{ComposerConfig, composer_dock};
+    pub use crate::markdown::{
+        InlineSpan, MarkdownBlock, MarkdownDoc, UnifiedDiffHunk, UnifiedDiffLine,
+        UnifiedDiffLineKind, diff_view, escape_single_tildes, markdown_view, parse_diff_hunks,
+        parse_markdown,
+    };
     pub use crate::rich::{RichText, Span, linkify, reactive_rich_text, rich_text, sale_price};
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
@@ -128,7 +136,7 @@ pub mod prelude {
     pub use scion_platform::{
         BiometricKind, Biometrics, CameraCapture, CapturedPhoto, Clipboard, Coordinates, DeepLinks,
         HapticStyle, Haptics, LifecycleEvent, Location, PermissionStatus, PlatformError, PushToken,
-        SecureStorage, WebAuth, storage,
+        SecureStorage, WebAuth, browser, qr, speech, storage,
     };
     // Host mocks of the capability traits: debug builds only, never in a shipped app.
     #[cfg(debug_assertions)]

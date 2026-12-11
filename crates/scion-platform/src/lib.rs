@@ -9,8 +9,11 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod browser;
 pub mod http;
+pub mod qr;
 pub mod secure;
+pub mod speech;
 pub mod storage;
 
 #[cfg(debug_assertions)]

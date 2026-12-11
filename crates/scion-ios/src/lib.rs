@@ -37,6 +37,8 @@ pub mod net;
 #[cfg(target_os = "ios")]
 pub mod observers;
 #[cfg(target_os = "ios")]
+pub mod platform_bridges;
+#[cfg(target_os = "ios")]
 pub(crate) mod rich;
 #[cfg(target_os = "ios")]
 pub(crate) mod images;

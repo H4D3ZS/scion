@@ -11,6 +11,7 @@ keywords = ["mobile", "ios", "android", "platform", "scion"]
 categories = ["os::ios-apis", "os::android-apis"]
 
 [dependencies]
+rqrr.workspace = true
 scion-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

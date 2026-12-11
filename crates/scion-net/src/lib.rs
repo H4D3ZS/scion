@@ -18,6 +18,7 @@
 
 pub mod bridge;
 pub mod host;
+pub mod reconnect;
 pub mod sse;
 pub mod ws;
 

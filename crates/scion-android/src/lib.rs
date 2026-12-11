@@ -26,6 +26,8 @@ pub mod secure_storage;
 pub mod measure;
 #[cfg(target_os = "android")]
 pub mod net;
+#[cfg(target_os = "android")]
+pub mod platform_bridges;
 
 #[cfg(target_os = "android")]
 pub use crate::jni_bridge::{
