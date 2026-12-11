@@ -1,0 +1,15 @@
+[package]
+name = "scion-gallery-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "WebAssembly browser showcase entrypoint for scion-gallery."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion-core.workspace = true
+scion-gallery = { path = "../scion-gallery" }
+scion-wasm-abi = { workspace = true, features = ["guest-exports"] }

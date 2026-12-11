@@ -36,3 +36,4 @@ website/.astro/
 website/public/llms.txt
 website/public/SKILL.md
 website/public/.well-known/
+website/public/demos/

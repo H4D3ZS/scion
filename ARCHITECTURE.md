@@ -36,6 +36,7 @@ graph TD
     scion-cli --> scion-ui
     scion-cli --> scion-wasm-abi
     scion-cli --> scion-web
+    scion-commerce-wasm --> scion-wasm-abi
     scion-core
     scion-framework --> scion-core
     scion-framework --> scion-layout
@@ -44,6 +45,9 @@ graph TD
     scion-gallery --> scion-android
     scion-gallery --> scion-ios
     scion-gallery --> scion-ui
+    scion-gallery-wasm --> scion-core
+    scion-gallery-wasm --> scion-gallery
+    scion-gallery-wasm --> scion-wasm-abi
     scion-ios --> scion-core
     scion-ios --> scion-layout
     scion-ios --> scion-net
@@ -87,9 +91,11 @@ The API digest changes with any public declaration.
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 24 | `d30835691bdb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 101 | `aa126a16a04a` |
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 394 | `d8b356f31186` |
+| `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 261 | `8f8483605c5d` |
 | `scion-framework` | # Scion, batteries included | 2 | `922c31e15d59` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `e788dcdbfe92` |
+| `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 45 | `dead801164e6` |
 | `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 71 | `ece92aada2ed` |
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 61 | `3e28b0473e8c` |

@@ -1,0 +1,17 @@
+[package]
+name = "scion-commerce-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Interactive Safe Rust mobile storefront & cart checkout demo compiled to wasm32-unknown-unknown."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion.workspace = true
+scion-wasm-abi = { workspace = true, features = ["guest-exports"] }
+
+[dev-dependencies]
+scion-layout.workspace = true

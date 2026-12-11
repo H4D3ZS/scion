@@ -3341,6 +3341,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-commerce-wasm"
+version = "0.1.0"
+dependencies = [
+ "scion-framework",
+ "scion-layout",
+ "scion-wasm-abi",
+]
+
+[[package]]
 name = "scion-core"
 version = "0.1.0"
 dependencies = [
@@ -3373,6 +3382,15 @@ dependencies = [
  "scion-ios",
  "scion-layout",
  "scion-ui",
+]
+
+[[package]]
+name = "scion-gallery-wasm"
+version = "0.1.0"
+dependencies = [
+ "scion-core",
+ "scion-gallery",
+ "scion-wasm-abi",
 ]
 
 [[package]]
