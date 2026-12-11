@@ -102,7 +102,7 @@ The API digest changes with any public declaration.
 | `scion-agent-cockpit` | Shared mobile coding-agent cockpit UI crate built in 100% Safe Scion Rust. | 7 | `2ecd479fefde` |
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 24 | `d30835691bdb` |
-| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 128 | `8102be7d8120` |
+| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 135 | `08d4c4d3c70e` |
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 419 | `7071eb009db0` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 261 | `8f8483605c5d` |

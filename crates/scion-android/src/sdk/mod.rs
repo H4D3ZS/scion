@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 use jni::objects::{Global, JObject};
-#[cfg(any(feature = "sdk-haptics", feature = "sdk-push", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker"))]
+#[cfg(any(feature = "sdk-haptics", feature = "sdk-push", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video"))]
 use jni::objects::JValue;
 use jni::JavaVM;
 use jni::jni_sig;
@@ -85,6 +85,69 @@ pub fn install_all() {
     scion_platform::sdk::location::install(AndroidLocation);
     #[cfg(feature = "sdk-document-picker")]
     scion_platform::sdk::document_picker::install(AndroidDocumentPicker);
+    #[cfg(feature = "sdk-audio")]
+    scion_platform::sdk::audio::install(AndroidAudio);
+    #[cfg(feature = "sdk-media-library")]
+    scion_platform::sdk::media_library::install(AndroidMediaLibrary);
+    #[cfg(feature = "sdk-photos")]
+    scion_platform::sdk::photos::install(AndroidPhotoPicker);
+    #[cfg(feature = "sdk-camera")]
+    {
+        // Camera + QR preview surfaces built by `ScionHost.scionCreateCameraPreview` (Camera2).
+        register_media_platform_view(scion_platform::sdk::camera::CAMERA_PREVIEW_SLOT, "scionCreateCameraPreview");
+        register_media_platform_view(scion_platform::sdk::camera::QR_SCANNER_SLOT, "scionCreateCameraPreview");
+        scion_platform::sdk::camera::install(AndroidCamera);
+    }
+    #[cfg(feature = "sdk-video")]
+    {
+        register_media_platform_view(scion_platform::sdk::video::VIDEO_VIEW_SLOT, "scionCreateVideoView");
+        scion_platform::sdk::video::install(AndroidVideo);
+    }
+
+    // Custom Tabs browser (`sdk-browser`) + `SpeechRecognizer` voice (`voice`) bridges.
+    #[cfg(any(feature = "sdk-browser", feature = "voice"))]
+    crate::platform_bridges::install_android_bridges();
+}
+
+/// Registers a platform-view slot whose `android.view.View` is built by a `ScionHost` factory
+/// method `method(String params) -> View`. Falls back to a plain `View` when the host is absent.
+#[cfg(any(feature = "sdk-camera", feature = "sdk-video"))]
+fn register_media_platform_view(slot: &'static str, method: &'static str) {
+    crate::jni_bridge::register_platform_view_with(
+        slot,
+        crate::jni_bridge::PlatformViewHandlers {
+            create: Box::new(move |env, activity, params| media_factory_view(env, activity, method, params)),
+            update: None,
+            unmount: None,
+        },
+    );
+}
+
+#[cfg(any(feature = "sdk-camera", feature = "sdk-video"))]
+fn media_factory_view<'local>(
+    env: &mut jni::Env<'local>,
+    activity: &JObject<'local>,
+    method: &str,
+    params: &str,
+) -> jni::errors::Result<JObject<'local>> {
+    if let Some(state) = SDK_HOST.get() {
+        let host = env.new_local_ref(state.host.as_obj())?;
+        let p = env.new_string(params)?;
+        let view = env
+            .call_method(
+                &host,
+                JNIString::new(method),
+                jni_sig!("(Ljava/lang/String;)Landroid/view/View;"),
+                &[JValue::Object(p.as_ref())],
+            )?
+            .l()?;
+        if !view.is_null() {
+            return Ok(view);
+        }
+    }
+    // Fallback: a plain View so the mount never fails.
+    let view_class = env.find_class(jni::jni_str!("android/view/View"))?;
+    env.new_object(view_class, jni_sig!("(Landroid/content/Context;)V"), &[JValue::Object(activity)])
 }
 
 #[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
@@ -240,7 +303,7 @@ impl PushProvider for AndroidPush {
 // Increment 2: filesystem dirs, clipboard, device, network over ScionHost JNI helpers.
 // ---------------------------------------------------------------------------
 
-#[cfg(any(feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network"))]
+#[cfg(any(feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video"))]
 use jni::strings::JNIString;
 
 /// Calls a no-arg `ScionHost` method returning a Java `String`, as an owned Rust `String`.
@@ -812,5 +875,299 @@ impl scion_platform::sdk::document_picker::DocumentPickerProvider for AndroidDoc
         if ok.is_none() {
             dispatch_documents_picked("");
         }
+    }
+}
+
+// ============================================================================================
+// Wave 1 media modules (camera, photos, media-library, audio, video) — Increment 4
+// ============================================================================================
+
+/// Calls a `ScionHost` method with a single `String` argument, returning a `String` (or `None`).
+#[cfg(any(feature = "sdk-media-library", feature = "sdk-video"))]
+fn call_string_1s(method: &str, arg: &str) -> Option<String> {
+    with_host(|env, host| {
+        let a = env.new_string(arg)?;
+        let value = env
+            .call_method(
+                host,
+                JNIString::new(method),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                &[JValue::Object(a.as_ref())],
+            )?
+            .l()?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        Ok(env.cast_local::<jni::objects::JString>(value)?.try_to_string(env).ok())
+    })
+    .flatten()
+}
+
+// --- audio (MediaPlayer / MediaRecorder) ---
+
+#[cfg(feature = "sdk-audio")]
+/// Android audio backend (`MediaPlayer` playback, `MediaRecorder` capture).
+pub struct AndroidAudio;
+
+#[cfg(feature = "sdk-audio")]
+impl scion_platform::sdk::audio::AudioBackend for AndroidAudio {
+    fn play(&self, id: scion_platform::sdk::audio::SoundId, path: &std::path::Path, looping: bool, volume: f32) -> Result<(), scion_platform::sdk::audio::SdkError> {
+        let ok = with_host(|env, host| {
+            let p = env.new_string(path.to_string_lossy())?;
+            env.call_method(
+                host,
+                JNIString::new("scionAudioPlay"),
+                jni_sig!("(ILjava/lang/String;ZF)Z"),
+                &[JValue::Int(id.0 as i32), JValue::Object(p.as_ref()), JValue::Bool(looping), JValue::Float(volume)],
+            )?
+            .z()
+        })
+        .unwrap_or(false);
+        if ok { Ok(()) } else { Err(scion_platform::sdk::audio::SdkError::Failed("Android MediaPlayer could not start".into())) }
+    }
+    fn pause(&self, id: scion_platform::sdk::audio::SoundId) {
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionAudioPause"), jni_sig!("(I)V"), &[JValue::Int(id.0 as i32)])?;
+            Ok(())
+        });
+    }
+    fn resume(&self, id: scion_platform::sdk::audio::SoundId) {
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionAudioResume"), jni_sig!("(I)V"), &[JValue::Int(id.0 as i32)])?;
+            Ok(())
+        });
+    }
+    fn stop(&self, id: scion_platform::sdk::audio::SoundId) {
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionAudioStop"), jni_sig!("(I)V"), &[JValue::Int(id.0 as i32)])?;
+            Ok(())
+        });
+    }
+    fn set_volume(&self, id: scion_platform::sdk::audio::SoundId, volume: f32) {
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionAudioSetVolume"), jni_sig!("(IF)V"), &[JValue::Int(id.0 as i32), JValue::Float(volume)])?;
+            Ok(())
+        });
+    }
+    fn start_recording(&self, path: &std::path::Path) -> Result<(), scion_platform::sdk::audio::SdkError> {
+        let ok = with_host(|env, host| {
+            let p = env.new_string(path.to_string_lossy())?;
+            env.call_method(host, JNIString::new("scionAudioStartRecording"), jni_sig!("(Ljava/lang/String;)Z"), &[JValue::Object(p.as_ref())])?.z()
+        })
+        .unwrap_or(false);
+        if ok { Ok(()) } else { Err(scion_platform::sdk::audio::SdkError::Failed("Android MediaRecorder could not start".into())) }
+    }
+    fn stop_recording(&self) -> Result<std::path::PathBuf, scion_platform::sdk::audio::SdkError> {
+        let path = with_host(|env, host| {
+            let value = env.call_method(host, JNIString::new("scionAudioStopRecording"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            if value.is_null() {
+                return Ok(None);
+            }
+            Ok(env.cast_local::<jni::objects::JString>(value)?.try_to_string(env).ok())
+        })
+        .flatten();
+        match path {
+            Some(p) if !p.is_empty() => Ok(std::path::PathBuf::from(p)),
+            _ => Err(scion_platform::sdk::audio::SdkError::Failed("no recording in progress".into())),
+        }
+    }
+    fn is_recording(&self) -> bool {
+        with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionAudioIsRecording"), jni_sig!("()Z"), &[])?.z()
+        })
+        .unwrap_or(false)
+    }
+}
+
+// --- media library (MediaStore) ---
+
+#[cfg(feature = "sdk-media-library")]
+/// Android media-library backend (`MediaStore` inserts).
+pub struct AndroidMediaLibrary;
+
+#[cfg(feature = "sdk-media-library")]
+impl scion_platform::sdk::media_library::MediaLibrary for AndroidMediaLibrary {
+    fn save_image(&self, path: &std::path::Path, callback: scion_platform::sdk::media_library::SaveCallback) {
+        match call_string_1s("scionSaveImage", &path.to_string_lossy()) {
+            Some(uri) if !uri.is_empty() => callback(Ok(uri)),
+            _ => callback(Err(scion_platform::sdk::media_library::SdkError::Failed("MediaStore image insert failed".into()))),
+        }
+    }
+    fn save_video(&self, path: &std::path::Path, callback: scion_platform::sdk::media_library::SaveCallback) {
+        match call_string_1s("scionSaveVideo", &path.to_string_lossy()) {
+            Some(uri) if !uri.is_empty() => callback(Ok(uri)),
+            _ => callback(Err(scion_platform::sdk::media_library::SdkError::Failed("MediaStore video insert failed".into()))),
+        }
+    }
+}
+
+// --- photos (ACTION_PICK_IMAGES / GET_CONTENT, async via nativeOnPhotosPicked) ---
+
+#[cfg(feature = "sdk-photos")]
+fn photos_slot() -> &'static std::sync::Mutex<Option<scion_platform::sdk::photos::PhotosPickCallback>> {
+    static S: OnceLock<std::sync::Mutex<Option<scion_platform::sdk::photos::PhotosPickCallback>>> = OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Fired by `ScionHost` after the photo picker returns, one `path\tmime\tisVideo` record per line
+/// (empty = cancelled).
+#[cfg(feature = "sdk-photos")]
+pub fn dispatch_photos_picked(records: &str) {
+    use scion_platform::sdk::photos::PickedMedia;
+    let cb = photos_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some(cb) = cb else { return };
+    let mut items = Vec::new();
+    for line in records.lines().filter(|l| !l.is_empty()) {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() >= 3 {
+            items.push(PickedMedia {
+                path: std::path::PathBuf::from(f[0]),
+                mime_type: f[1].to_string(),
+                is_video: f[2] == "1",
+            });
+        }
+    }
+    cb(Ok(items));
+}
+
+#[cfg(feature = "sdk-photos")]
+/// Android photo-picker backend.
+pub struct AndroidPhotoPicker;
+
+#[cfg(feature = "sdk-photos")]
+impl scion_platform::sdk::photos::PhotoPicker for AndroidPhotoPicker {
+    fn pick(&self, options: &scion_platform::sdk::photos::PhotoPickerOptions, callback: scion_platform::sdk::photos::PhotosPickCallback) {
+        use scion_platform::sdk::photos::MediaFilter;
+        *photos_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(callback);
+        let filter = match options.filter {
+            MediaFilter::Images => 0,
+            MediaFilter::Videos => 1,
+            MediaFilter::All => 2,
+        };
+        let ok = with_host(|env, host| {
+            env.call_method(
+                host,
+                JNIString::new("scionPickPhotos"),
+                jni_sig!("(IZI)V"),
+                &[JValue::Int(filter), JValue::Bool(options.allow_multiple), JValue::Int(options.max as i32)],
+            )?;
+            Ok(())
+        });
+        if ok.is_none() {
+            dispatch_photos_picked("");
+        }
+    }
+}
+
+// --- camera (torch + photo/video via Camera2 session; QR preview reuses nativeOnQrLumaFrame) ---
+
+#[cfg(feature = "sdk-camera")]
+fn camera_capture_slot() -> &'static std::sync::Mutex<Option<scion_platform::sdk::camera::CaptureCallback>> {
+    static S: OnceLock<std::sync::Mutex<Option<scion_platform::sdk::camera::CaptureCallback>>> = OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Fired by `ScionHost` when a still/clip capture finishes: `path` (empty = failure/cancel).
+#[cfg(feature = "sdk-camera")]
+pub fn dispatch_camera_capture(path: &str) {
+    use scion_platform::sdk::camera::{CapturedMedia, SdkError};
+    let cb = camera_capture_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some(cb) = cb else { return };
+    if path.is_empty() {
+        cb(Err(SdkError::Failed("Android capture failed".into())));
+    } else {
+        cb(Ok(CapturedMedia { path: std::path::PathBuf::from(path), width: 0, height: 0 }));
+    }
+}
+
+#[cfg(feature = "sdk-camera")]
+/// Android camera backend (`CameraManager` torch + `Camera2` capture session).
+pub struct AndroidCamera;
+
+#[cfg(feature = "sdk-camera")]
+impl scion_platform::sdk::camera::CameraController for AndroidCamera {
+    fn capture_photo(&self, callback: scion_platform::sdk::camera::CaptureCallback) {
+        *camera_capture_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(callback);
+        let ok = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionCameraCapturePhoto"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+        if ok.is_none() {
+            dispatch_camera_capture("");
+        }
+    }
+    fn start_recording(&self) -> Result<(), scion_platform::sdk::camera::SdkError> {
+        let ok = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionCameraStartRecording"), jni_sig!("()Z"), &[])?.z()
+        })
+        .unwrap_or(false);
+        if ok { Ok(()) } else { Err(scion_platform::sdk::camera::SdkError::Unavailable("camera recording unavailable".into())) }
+    }
+    fn stop_recording(&self, callback: scion_platform::sdk::camera::CaptureCallback) {
+        *camera_capture_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(callback);
+        let ok = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionCameraStopRecording"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+        if ok.is_none() {
+            dispatch_camera_capture("");
+        }
+    }
+    fn toggle_torch(&self, on: bool) {
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionCameraTorch"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
+            Ok(())
+        });
+    }
+    fn switch_camera(&self, facing: scion_platform::sdk::camera::CameraFacing) {
+        let front = matches!(facing, scion_platform::sdk::camera::CameraFacing::Front);
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionCameraSwitch"), jni_sig!("(Z)V"), &[JValue::Bool(front)])?;
+            Ok(())
+        });
+    }
+    fn set_zoom(&self, factor: f32) {
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionCameraSetZoom"), jni_sig!("(F)V"), &[JValue::Float(factor)])?;
+            Ok(())
+        });
+    }
+}
+
+// --- video (VideoView platform view + MediaPlayer transport) ---
+
+#[cfg(feature = "sdk-video")]
+/// Android video backend (`VideoView` driven via `ScionHost`).
+pub struct AndroidVideo;
+
+#[cfg(feature = "sdk-video")]
+impl scion_platform::sdk::video::VideoController for AndroidVideo {
+    fn load(&self, uri: &str) -> Result<(), scion_platform::sdk::video::SdkError> {
+        match call_string_1s("scionVideoLoad", uri) {
+            Some(r) if r == "ok" => Ok(()),
+            _ => Err(scion_platform::sdk::video::SdkError::Unavailable("no video surface mounted".into())),
+        }
+    }
+    fn play(&self) {
+        let _ = with_host(|env, host| { env.call_method(host, JNIString::new("scionVideoPlay"), jni_sig!("()V"), &[])?; Ok(()) });
+    }
+    fn pause(&self) {
+        let _ = with_host(|env, host| { env.call_method(host, JNIString::new("scionVideoPause"), jni_sig!("()V"), &[])?; Ok(()) });
+    }
+    fn seek(&self, position_ms: u64) {
+        let _ = with_host(|env, host| { env.call_method(host, JNIString::new("scionVideoSeek"), jni_sig!("(I)V"), &[JValue::Int(position_ms as i32)])?; Ok(()) });
+    }
+    fn set_muted(&self, muted: bool) {
+        let _ = with_host(|env, host| { env.call_method(host, JNIString::new("scionVideoSetMuted"), jni_sig!("(Z)V"), &[JValue::Bool(muted)])?; Ok(()) });
+    }
+    fn position_ms(&self) -> u64 {
+        with_host(|env, host| env.call_method(host, JNIString::new("scionVideoPosition"), jni_sig!("()I"), &[])?.i())
+            .map(|v| v.max(0) as u64)
+            .unwrap_or(0)
+    }
+    fn duration_ms(&self) -> u64 {
+        with_host(|env, host| env.call_method(host, JNIString::new("scionVideoDuration"), jni_sig!("()I"), &[])?.i())
+            .map(|v| v.max(0) as u64)
+            .unwrap_or(0)
     }
 }

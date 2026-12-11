@@ -55,6 +55,13 @@ import android.location.LocationManager;
 import android.net.Uri;
 import android.database.Cursor;
 import android.provider.OpenableColumns;
+import android.provider.MediaStore;
+import android.content.ContentValues;
+import android.media.MediaPlayer;
+import android.media.MediaRecorder;
+import android.widget.VideoView;
+import java.io.IOException;
+import java.util.HashMap;
 import android.content.pm.ActivityInfo;
 import java.util.concurrent.Executor;
 import java.io.InputStream;
@@ -1308,6 +1315,10 @@ public final class ScionHost extends ContextWrapper {
 
     /** Called from {@link ScionActivity#onActivityResult}: resolves picked documents and reports them. */
     void handleActivityResultData(int requestCode, int resultCode, Intent data) {
+        if (requestCode == PICK_PHOTOS_REQUEST) {
+            handlePhotosResult(resultCode, data);
+            return;
+        }
         if (requestCode != PICK_DOCUMENT_REQUEST) {
             return;
         }
@@ -1365,6 +1376,266 @@ public final class ScionHost extends ContextWrapper {
         records.append(name).append('\t').append(uri.toString()).append('\t')
                 .append(localPath).append('\t').append(mime).append('\t').append(size).append('\n');
     }
+
+    // ========================================================================================
+    // Wave 1 media modules (camera, photos, media-library, audio, video) — Increment 4
+    // ========================================================================================
+
+    private static final int PICK_PHOTOS_REQUEST = 9704;
+
+    // --- audio (MediaPlayer playback + MediaRecorder capture) ---
+
+    private final HashMap<Integer, MediaPlayer> audioPlayers = new HashMap<>();
+    private MediaRecorder audioRecorder;
+    private String audioRecordingPath;
+
+    boolean scionAudioPlay(int id, String path, boolean looping, float volume) {
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            mp.setDataSource(path);
+            mp.setLooping(looping);
+            mp.setVolume(volume, volume);
+            mp.prepare();
+            mp.start();
+            mp.setOnCompletionListener(p -> { if (!p.isLooping()) { scionAudioStop(id); } });
+            audioPlayers.put(id, mp);
+            return true;
+        } catch (IOException | IllegalStateException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    void scionAudioPause(int id) {
+        MediaPlayer mp = audioPlayers.get(id);
+        if (mp != null) { try { mp.pause(); } catch (IllegalStateException ignored) {} }
+    }
+
+    void scionAudioResume(int id) {
+        MediaPlayer mp = audioPlayers.get(id);
+        if (mp != null) { try { mp.start(); } catch (IllegalStateException ignored) {} }
+    }
+
+    void scionAudioStop(int id) {
+        MediaPlayer mp = audioPlayers.remove(id);
+        if (mp != null) { try { mp.stop(); } catch (IllegalStateException ignored) {} mp.release(); }
+    }
+
+    void scionAudioSetVolume(int id, float volume) {
+        MediaPlayer mp = audioPlayers.get(id);
+        if (mp != null) { try { mp.setVolume(volume, volume); } catch (IllegalStateException ignored) {} }
+    }
+
+    boolean scionAudioStartRecording(String path) {
+        if (audioRecorder != null) { return false; }
+        try {
+            MediaRecorder r = Build.VERSION.SDK_INT >= 31 ? new MediaRecorder(this) : newRecorderLegacy();
+            r.setAudioSource(MediaRecorder.AudioSource.MIC);
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            r.setOutputFile(path);
+            r.prepare();
+            r.start();
+            audioRecorder = r;
+            audioRecordingPath = path;
+            return true;
+        } catch (IOException | RuntimeException e) {
+            audioRecorder = null;
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private MediaRecorder newRecorderLegacy() {
+        return new MediaRecorder();
+    }
+
+    String scionAudioStopRecording() {
+        if (audioRecorder == null) { return null; }
+        String path = audioRecordingPath;
+        try { audioRecorder.stop(); } catch (RuntimeException ignored) {}
+        audioRecorder.release();
+        audioRecorder = null;
+        audioRecordingPath = null;
+        return path;
+    }
+
+    boolean scionAudioIsRecording() {
+        return audioRecorder != null;
+    }
+
+    // --- media library (MediaStore inserts) ---
+
+    String scionSaveImage(String path) {
+        return saveToMediaStore(path, false);
+    }
+
+    String scionSaveVideo(String path) {
+        return saveToMediaStore(path, true);
+    }
+
+    private String saveToMediaStore(String path, boolean isVideo) {
+        File src = new File(path);
+        if (!src.isFile()) { return ""; }
+        ContentResolver resolver = getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
+        Uri collection = isVideo
+                ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        Uri item = resolver.insert(collection, values);
+        if (item == null) { return ""; }
+        try (InputStream in = new java.io.FileInputStream(src); OutputStream out = resolver.openOutputStream(item)) {
+            if (out == null) { return ""; }
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); }
+            return item.toString();
+        } catch (Exception e) {
+            resolver.delete(item, null, null);
+            return "";
+        }
+    }
+
+    // --- photos (system picker via ACTION_GET_CONTENT) ---
+
+    void scionPickPhotos(int filter, boolean allowMultiple, int max) {
+        if (!(getBaseContext() instanceof Activity)) {
+            nativeOnPhotosPicked("");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        String type = filter == 1 ? "video/*" : filter == 2 ? "*/*" : "image/*";
+        intent.setType(type);
+        if (filter == 2) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/*", "video/*"});
+        }
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
+        ((Activity) getBaseContext()).startActivityForResult(intent, PICK_PHOTOS_REQUEST);
+    }
+
+    private void handlePhotosResult(int resultCode, Intent data) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            nativeOnPhotosPicked("");
+            return;
+        }
+        StringBuilder records = new StringBuilder();
+        if (data.getClipData() != null) {
+            android.content.ClipData clip = data.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                appendPhoto(records, clip.getItemAt(i).getUri());
+            }
+        } else if (data.getData() != null) {
+            appendPhoto(records, data.getData());
+        }
+        nativeOnPhotosPicked(records.toString());
+    }
+
+    private void appendPhoto(StringBuilder records, Uri uri) {
+        if (uri == null) { return; }
+        ContentResolver resolver = getContentResolver();
+        String mime = resolver.getType(uri);
+        if (mime == null) { mime = ""; }
+        boolean isVideo = mime.startsWith("video");
+        String ext = isVideo ? ".mp4" : ".jpg";
+        File dest = new File(getCacheDir(), "scion-media-" + System.nanoTime() + ext);
+        try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(dest)) {
+            if (in == null) { return; }
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); }
+        } catch (Exception e) {
+            return;
+        }
+        records.append(dest.getAbsolutePath()).append('\t').append(mime).append('\t')
+                .append(isVideo ? '1' : '0').append('\n');
+    }
+
+    // --- camera (Camera2 via ScionCamera) ---
+
+    private ScionCamera scionCamera;
+
+    private ScionCamera camera() {
+        if (scionCamera == null) {
+            scionCamera = new ScionCamera(getBaseContext(), this);
+        }
+        return scionCamera;
+    }
+
+    View scionCreateCameraPreview(String params) {
+        return camera().createPreview();
+    }
+
+    void scionCameraCapturePhoto() {
+        camera().capturePhoto();
+    }
+
+    boolean scionCameraStartRecording() {
+        // Camera movie recording is not wired on Android yet; the SDK reports Unavailable.
+        return false;
+    }
+
+    void scionCameraStopRecording() {
+        nativeOnCameraCapture("");
+    }
+
+    void scionCameraTorch(boolean on) {
+        camera().setTorch(on);
+    }
+
+    void scionCameraSwitch(boolean front) {
+        camera().switchCamera(front);
+    }
+
+    void scionCameraSetZoom(float factor) {
+        camera().setZoom(factor);
+    }
+
+    // --- video (VideoView platform view) ---
+
+    private VideoView scionVideoView;
+
+    View scionCreateVideoView(String params) {
+        VideoView v = new VideoView(getBaseContext());
+        scionVideoView = v;
+        if (params != null && !params.trim().isEmpty()) {
+            scionVideoLoad(params.trim());
+        }
+        return v;
+    }
+
+    String scionVideoLoad(String uri) {
+        if (scionVideoView == null) { return ""; }
+        try {
+            scionVideoView.setVideoURI(Uri.parse(uri));
+            return "ok";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    void scionVideoPlay() { if (scionVideoView != null) { scionVideoView.start(); } }
+
+    void scionVideoPause() { if (scionVideoView != null) { scionVideoView.pause(); } }
+
+    void scionVideoSeek(int positionMs) { if (scionVideoView != null) { scionVideoView.seekTo(positionMs); } }
+
+    void scionVideoSetMuted(boolean muted) {
+        // VideoView exposes no direct mute; a no-op keeps the surface alive. Volume control lands
+        // with the MediaPlayer-backed player in a later wave.
+    }
+
+    int scionVideoPosition() { return scionVideoView != null ? scionVideoView.getCurrentPosition() : 0; }
+
+    int scionVideoDuration() { int d = scionVideoView != null ? scionVideoView.getDuration() : 0; return Math.max(d, 0); }
+
+    // --- native callbacks for the media modules ---
+
+    public native void nativeOnPhotosPicked(String records);
+
+    public native void nativeOnCameraCapture(String path);
+
+    public native String nativeOnQrLumaFrame(int width, int height, byte[] luma, long timestampMs);
 
     public native void nativeInit(
             ScionViewMounter mounter,

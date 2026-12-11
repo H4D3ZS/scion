@@ -18,7 +18,7 @@ compile_error!(
 pub mod pack;
 pub mod wire;
 pub mod hook_bus;
-#[cfg(all(target_os = "android", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker")))]
+#[cfg(all(target_os = "android", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video")))]
 pub mod sdk;
 
 #[cfg(target_os = "android")]
@@ -29,7 +29,7 @@ pub mod secure_storage;
 pub mod measure;
 #[cfg(target_os = "android")]
 pub mod net;
-#[cfg(all(target_os = "android", any(feature = "sdk-browser", feature = "sdk-camera", feature = "voice")))]
+#[cfg(all(target_os = "android", any(feature = "sdk-browser", feature = "voice")))]
 pub mod platform_bridges;
 
 #[cfg(target_os = "android")]

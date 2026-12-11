@@ -493,7 +493,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         }
         // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
         crate::secure_storage::KeystoreStorage::install(env.get_java_vm()?, env.new_global_ref(&activity)?);
-        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker"))]
+        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video"))]
         {
             crate::sdk::set_host(env.get_java_vm()?, env.new_global_ref(&activity)?);
             crate::sdk::install_all();
@@ -1090,6 +1090,72 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnDocumentPicked<'c
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Photo-picker result -> `sdk::photos` (tab-separated `path\tmime\tisVideo` records, one per line).
+#[cfg(feature = "sdk-photos")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnPhotosPicked<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    records: JString<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnPhotosPicked", || Ok(()), || {
+            let records = records.try_to_string(env).unwrap_or_default();
+            crate::sdk::dispatch_photos_picked(&records);
+            Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Camera still/clip capture result -> `sdk::camera` (`path`, empty = failure/cancel).
+#[cfg(feature = "sdk-camera")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnCameraCapture<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    path: JString<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnCameraCapture", || Ok(()), || {
+            let path = path.try_to_string(env).unwrap_or_default();
+            crate::sdk::dispatch_camera_capture(&path);
+            Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `ScionCamera` `ImageReader` grayscale `Y`-plane frame -> pure-Rust `rqrr` QR decoding (zero
+/// MLKit / Play Services). Decoded payloads are delivered to [`scion_platform::qr`]; the decoded
+/// string (or null) is returned so the Java side can react immediately.
+#[cfg(feature = "sdk-camera")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnQrLumaFrame<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    width: jint,
+    height: jint,
+    luma_bytes: jni::objects::JByteArray<'caller>,
+    timestamp_ms: jlong,
+) -> jni::sys::jstring {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<jni::sys::jstring> {
+        scion_core::crash::guard_mut("nativeOnQrLumaFrame", || Ok(std::ptr::null_mut()), || {
+            let bytes = env.convert_byte_array(&luma_bytes)?;
+            let Some(decoded) = scion_platform::qr::decode_and_deliver_luma(
+                width.max(0) as usize,
+                height.max(0) as usize,
+                &bytes,
+                timestamp_ms.max(0) as u64,
+            ) else {
+                return Ok(std::ptr::null_mut());
+            };
+            Ok(env.new_string(decoded)?.into_raw())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// `Choreographer` vsync tick (parity with the iOS `CADisplayLink` pump): advances the reactive

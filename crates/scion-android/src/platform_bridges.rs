@@ -1,9 +1,10 @@
 //! Native Android platform bridges for Scion Framework, each gated behind its Cargo feature so a
-//! default build compiles and links none of them:
+//! default build compiles none of them:
 //! - Android Custom Tabs in-app browser launcher (`sdk-browser`).
-//! - Zero-bloat Camera2 luma frame -> pure-Rust `rqrr` QR decoding, zero MLKit / Play Services
-//!   (`sdk-camera`).
 //! - Android `SpeechRecognizer` dictation bridge with graceful permission fallback (`voice`).
+//!
+//! The Camera2 QR pipeline lives with the other SDK JNI natives in `jni_bridge.rs`
+//! (`nativeOnQrLumaFrame`, gated behind `sdk-camera`).
 
 #[cfg(any(feature = "sdk-browser", feature = "voice"))]
 use scion_platform::PlatformError;
@@ -24,35 +25,6 @@ pub fn install_android_bridges() {
     scion_platform::browser::install(AndroidCustomTabsBrowser);
     #[cfg(feature = "voice")]
     scion_platform::speech::install(|| Box::new(AndroidSpeechRecognizer::new()));
-}
-
-/// JNI entrypoint called by Android `Camera2` `ImageReader` with the grayscale `Y`-plane bytes.
-/// Decodes QR codes in pure Rust via `rqrr` (zero MLKit / Play Services) and delivers payloads to
-/// [`scion_platform::qr::deliver_scanned_qr`].
-#[cfg(feature = "sdk-camera")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_ScionActivity_nativeOnQrLumaFrame<'caller>(
-    mut unowned_env: jni::EnvUnowned<'caller>,
-    _class: jni::objects::JClass<'caller>,
-    width: jni::sys::jint,
-    height: jni::sys::jint,
-    luma_bytes: jni::objects::JByteArray<'caller>,
-    timestamp_ms: jni::sys::jlong,
-) -> jni::sys::jstring {
-    use scion_platform::qr::decode_and_deliver_luma;
-    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<jni::sys::jstring> {
-        let bytes = env.convert_byte_array(&luma_bytes)?;
-        let Some(decoded) = decode_and_deliver_luma(
-            width.max(0) as usize,
-            height.max(0) as usize,
-            &bytes,
-            timestamp_ms.max(0) as u64,
-        ) else {
-            return Ok(std::ptr::null_mut());
-        };
-        Ok(env.new_string(decoded)?.into_raw())
-    });
-    outcome.resolve::<jni::errors::LogErrorAndDefault>()
 }
 
 #[cfg(feature = "sdk-browser")]
