@@ -28,3 +28,10 @@ tools/scion-dataset/out/
 tools/scion-dataset/runs/
 tools/scion-dataset/*.jsonl
 !tools/scion-dataset/prompts/*.jsonl
+
+# Website build artifacts (isolated from Cargo workspace)
+website/node_modules/
+website/dist/
+website/.astro/
+website/public/llms.txt
+website/public/SKILL.md

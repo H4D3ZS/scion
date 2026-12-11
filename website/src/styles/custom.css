@@ -1,0 +1,162 @@
+@layer base, starlight, theme, components, utilities;
+
+@import '@astrojs/starlight-tailwind';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+/* Dark-first precision systems aesthetic — carbon slate, steel hairlines, restrained amber & emerald */
+:root {
+  --sl-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --sl-color-accent-low: #2b1d0b;
+  --sl-color-accent: #f59e0b;
+  --sl-color-accent-high: #fde68a;
+
+  --sl-color-white: #f4f6fa;
+  --sl-color-gray-1: #dce2ec;
+  --sl-color-gray-2: #a5b0c2;
+  --sl-color-gray-3: #768298;
+  --sl-color-gray-4: #444d5e;
+  --sl-color-gray-5: #232936;
+  --sl-color-gray-6: #141821;
+  --sl-color-black: #0a0d12;
+
+  --scion-bg: #0a0d12;
+  --scion-surface: #11151e;
+  --scion-surface-2: #171c27;
+  --scion-border: #252c3b;
+  --scion-border-strong: #374155;
+  --scion-ink: #f1f4f9;
+  --scion-ink-muted: #98a4b8;
+  --scion-accent: #f59e0b;
+  --scion-accent-soft: rgba(245, 158, 11, 0.14);
+  --scion-emerald: #10b981;
+  --scion-emerald-soft: rgba(16, 185, 129, 0.14);
+  --scion-sky: #38bdf8;
+  --scion-rose: #f43f5e;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fef3c7;
+  --sl-color-accent: #b45309;
+  --sl-color-accent-high: #78350f;
+
+  --sl-color-white: #0f141e;
+  --sl-color-gray-1: #1d2433;
+  --sl-color-gray-2: #3a4457;
+  --sl-color-gray-3: #5b667a;
+  --sl-color-gray-4: #99a3b5;
+  --sl-color-gray-5: #dde2ec;
+  --sl-color-gray-6: #f3f5f9;
+  --sl-color-black: #ffffff;
+
+  --scion-bg: #fafbfd;
+  --scion-surface: #ffffff;
+  --scion-surface-2: #f2f5fa;
+  --scion-border: #dce2ec;
+  --scion-border-strong: #bcc5d6;
+  --scion-ink: #0f141e;
+  --scion-ink-muted: #4b566a;
+  --scion-accent: #b45309;
+  --scion-accent-soft: rgba(180, 83, 9, 0.10);
+  --scion-emerald: #047857;
+  --scion-emerald-soft: rgba(4, 120, 87, 0.10);
+  --scion-sky: #0369a1;
+  --scion-rose: #be123c;
+}
+
+.scion-mono {
+  font-family: var(--sl-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.scion-card {
+  background: var(--scion-surface);
+  border: 1px solid var(--scion-border);
+  border-radius: 10px;
+}
+
+.scion-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 9999px;
+  border: 1px solid var(--scion-border);
+  background: var(--scion-surface-2);
+  font-family: var(--sl-font-mono);
+  font-size: 0.75rem;
+  color: var(--scion-ink-muted);
+}
+
+.scion-pill-verified {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: var(--scion-emerald-soft);
+  color: var(--scion-emerald);
+}
+
+.scion-pill-pending {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: var(--scion-accent-soft);
+  color: var(--scion-accent);
+}
+
+.scion-code-block {
+  background: #0d1118;
+  color: #e6edf3;
+  border: 1px solid var(--scion-border);
+  border-radius: 8px;
+  font-family: var(--sl-font-mono);
+  font-size: 0.82rem;
+  line-height: 1.55;
+  overflow-x: auto;
+  padding: 1rem 1.15rem;
+}
+
+.scion-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 1.15rem;
+  border-radius: 8px;
+  background: var(--scion-accent);
+  color: #090b0f;
+  font-weight: 600;
+  font-size: 0.9rem;
+  text-decoration: none;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+:root[data-theme='light'] .scion-btn-primary {
+  color: #ffffff;
+}
+
+.scion-btn-primary:hover {
+  opacity: 0.9;
+}
+
+.scion-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 1.15rem;
+  border-radius: 8px;
+  border: 1px solid var(--scion-border-strong);
+  background: var(--scion-surface);
+  color: var(--scion-ink);
+  font-weight: 500;
+  font-size: 0.9rem;
+  text-decoration: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.scion-btn-secondary:hover {
+  border-color: var(--scion-accent);
+  background: var(--scion-surface-2);
+}
+
+/* Keep Starlight tables crisp and tabular for benchmark figures */
+.sl-markdown-content table {
+  font-variant-numeric: tabular-nums;
+}
