@@ -27,6 +27,8 @@ members = [
 version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+description = "Scion Framework — direct-runtime native mobile UI framework in 100% Safe Rust."
+repository = "https://github.com/H4D3ZS/scion"
 
 [workspace.dependencies]
 slotmap = "1.0"

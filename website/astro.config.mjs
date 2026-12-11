@@ -8,9 +8,9 @@ export default defineConfig({
   base: process.env.WEBSITE_BASE || '/',
   integrations: [
     starlight({
-      title: 'Scion',
+      title: 'Scion Framework',
       description:
-        'Direct-runtime native mobile UI framework in 100% Safe Rust. Authentic UIKit and Android Views, taffy layout, Copy signals, zero Skia or JS bridge.',
+        'Scion Framework — direct-runtime native mobile UI framework in 100% Safe Rust. Authentic UIKit and Android Views, taffy layout, Copy signals, zero Skia or JS bridge.',
       tagline: '100% Safe Rust -> Native UIKit & Android Views',
       customCss: ['./src/styles/custom.css'],
       social: [
@@ -24,13 +24,20 @@ export default defineConfig({
             content: '#090b0f',
           },
         },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:site_name',
+            content: 'Scion Framework',
+          },
+        },
       ],
       sidebar: [
         {
           label: 'Start Here',
           items: [
             { label: 'Quick Start', slug: 'guides/quick-start' },
-            { label: 'Why Scion (Architecture)', slug: 'migrate/overview' },
+            { label: 'Why Scion Framework', slug: 'migrate/overview' },
           ],
         },
         {

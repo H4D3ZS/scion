@@ -19,6 +19,13 @@ const href = (p: string) => `${base}${p}`;
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{title}</title>
     <meta name="description" content={description} />
+    <meta property="og:site_name" content="Scion Framework" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
     <meta name="theme-color" content="#0a0d12" />
     <link rel="icon" type="image/svg+xml" href={href('/favicon.svg')} />
     <script is:inline>
@@ -49,7 +56,7 @@ const href = (p: string) => `${base}${p}`;
           >
             SC
           </span>
-          <span class="text-base font-semibold tracking-tight">Scion</span>
+          <span class="text-base font-semibold tracking-tight">Scion Framework</span>
           <span class="scion-pill hidden sm:inline-flex">v0.1.0</span>
         </a>
 
@@ -121,8 +128,8 @@ const href = (p: string) => `${base}${p}`;
         style="color: var(--scion-ink-muted);"
       >
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span class="font-semibold" style="color: var(--scion-ink);">Project Scion</span>
-          <span>Dual-licensed MIT OR Apache-2.0</span>
+          <span class="font-semibold" style="color: var(--scion-ink);">Scion Framework</span>
+          <span>© {new Date().getFullYear()} Scion Framework · Dual-licensed MIT OR Apache-2.0</span>
           <span class="scion-mono">100% Safe Rust user code</span>
         </div>
         <div class="flex flex-wrap items-center gap-4">

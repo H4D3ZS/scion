@@ -1,11 +1,11 @@
 ---
 name: scion
-description: Write and verify native iOS/Android screens and apps with Scion (100% Safe Rust, authentic UIKit / Android views, taffy layout, Copy signals). Use when generating, editing or fixing Scion app code; themes in references/themes/.
+description: Write and verify native iOS/Android screens and apps with Scion Framework (100% Safe Rust, authentic UIKit / Android views, taffy layout, Copy signals). Use when generating, editing or fixing Scion Framework app code; themes in references/themes/.
 ---
 
-# Writing Scion apps
+# Writing Scion Framework apps
 
-Scion apps are plain Rust. `build_app(rt: &mut Runtime)` builds a flat tree of native views
+Scion Framework apps are plain Rust. `build_app(rt: &mut Runtime)` builds a flat tree of native views
 (`UILabel`, `UIButton`, `TextView`, ...) through `UiContext` builders; `taffy` lays them out;
 `Signal<T>` handles re-run only the closures that read them. Every recipe below compiles and runs
 as a doctest of the `scion` crate (warnings denied), so the API shown here is the real one.

@@ -1,8 +1,8 @@
-# Project Scion
+# Scion Framework
 
-**Direct-runtime native mobile UI framework in 100% standard Rust.**
+**Direct-runtime native mobile UI framework in 100% Safe Rust.**
 
-Project Scion drives authentic OS views directly at runtime—`UIView`, `UILabel`, `UIButton`, `UITextField`, and `UIScrollView` on iOS via `objc2-ui-kit`, and `FrameLayout`, `TextView`, `Button`, `EditText`, and `ScrollView` on Android via a single-call 3-buffer packed-array JNI bridge—with zero Swift/Kotlin transpilation, zero Xcode/Gradle files in your repo, zero proc-macros in user code, and `taffy 0.16.1` as the single geometry authority.
+Scion Framework drives authentic OS views directly at runtime—`UIView`, `UILabel`, `UIButton`, `UITextField`, and `UIScrollView` on iOS via `objc2-ui-kit`, and `FrameLayout`, `TextView`, `Button`, `EditText`, and `ScrollView` on Android via a single-call direct-`ByteBuffer` JNI bridge—with zero Swift/Kotlin transpilation, zero Xcode/Gradle files in your repo, zero proc-macros in user code, and `taffy 0.16.1` as the single geometry authority.
 
 Dual-licensed **MIT OR Apache-2.0**. Current release: **v0.3.0** (open-core framework freeze) — see [CHANGELOG.md](CHANGELOG.md).
 
@@ -59,7 +59,7 @@ The Rust side stays this cheap because standard widgets are real OS views compos
 
 ## How it compares
 
-| | **Project Scion** | React Native | Flutter | RealNative-style |
+| | **Scion Framework** | React Native | Flutter | RealNative-style |
 | --- | --- | --- | --- | --- |
 | Language | 100% Safe Rust | JS/TS + native modules | Dart | Swift / Kotlin per platform |
 | Widgets | Authentic OS views, mounted at runtime | OS views via JS bridge / JSI | Custom Skia/Impeller canvas | Authentic OS views |

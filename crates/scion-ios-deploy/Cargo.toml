@@ -3,7 +3,8 @@ name = "scion-ios-deploy"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pure-Rust, cross-platform iOS developer code signing, device discovery, app installation, launch, and log streaming powered by apple-codesign and idevice."
+description = "Scion Framework pure-Rust, cross-platform iOS developer signing, device discovery, app installation, launch, and log streaming powered by apple-codesign and idevice."
+repository.workspace = true
 
 [dependencies]
 apple-codesign.workspace = true
