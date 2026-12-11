@@ -120,8 +120,8 @@ Native teams moving to Scion keep business rules in pure Rust crates (`domain-*`
 
 - **Same layout geometry on both platforms:** `taffy` computes exact `(x, y, width, height)` frames in Rust and snaps coordinates to physical pixels (`(v * scale_factor).round() / scale_factor`). Apple Auto Layout (`translatesAutoresizingMaskIntoConstraints = true`) and Android `ConstraintLayout` are bypassed for standard Scion trees so iOS and Android never diverge visually.
 - **No Xcode/Gradle repo drift:** Your repository stays pure Rust. When you want to profile in Xcode Instruments or archive from Xcode's GUI, `scion open ios` generates an ephemeral `.scion/ios/App.xcodeproj` on demand.
-- **Cross-platform iOS development for Android/Linux/Windows engineers:** With [Phonycode & external `vphone`](/guides/phonycode-vphone/), Android/Linux engineers can compile `aarch64-apple-ios` binaries (`scion phonycode build`) and run functional iOS verification without owning a dedicated Mac for every seat.
+- **Cross-platform iOS development for Android/Linux/Windows engineers:** With [Phonycode & external `vphone`](../../guides/phonycode-vphone/), Android/Linux engineers can compile `aarch64-apple-ios` binaries (`scion phonycode build`) and run functional iOS verification without owning a dedicated Mac for every seat.
 
 ## Adopt Incrementally
 
-You do not need a rewrite. Embed a single shared Scion screen (e.g., checkout, onboarding, or settings) inside your existing SwiftUI/UIKit or Compose/Android app via [Brownfield Adoption](/migrate/brownfield/).
+You do not need a rewrite. Embed a single shared Scion screen (e.g., checkout, onboarding, or settings) inside your existing SwiftUI/UIKit or Compose/Android app via [Brownfield Adoption](../brownfield/).

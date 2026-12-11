@@ -15,7 +15,7 @@ Scion is designed from day one so AI coding agents can write, verify, and inspec
   ```bash
   scion skills install
   ```
-- **Fetch directly over HTTP:** Every deployment of this site serves the exact repo-synced files at [`/llms.txt`](/llms.txt) and [`/SKILL.md`](/SKILL.md). Every Rust recipe in `SKILL.md` runs as a compile-verified doctest in CI.
+- **Fetch directly over HTTP:** Every deployment of this site serves the exact repo-synced files at [`llms.txt`](../../llms.txt), [`SKILL.md`](../../SKILL.md), and the discovery index at [`.well-known/agent-skills/index.json`](../../.well-known/agent-skills/index.json). Every Rust recipe in `SKILL.md` runs as a compile-verified doctest in CI.
 
 ## 2. Live Headless & Workspace MCP Server (`scion mcp`)
 

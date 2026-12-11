@@ -52,13 +52,15 @@ jobs:
       - name: Build static site
         working-directory: website
         env:
-          WEBSITE_BASE: ${{ vars.WEBSITE_BASE || '/scion' }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          WEBSITE_BASE: ${{ vars.WEBSITE_BASE }}
         run: npm run build
 
       - name: Verify machine-readable agent assets
         run: |
           test -s website/dist/llms.txt
           test -s website/dist/SKILL.md
+          test -s website/dist/.well-known/agent-skills/index.json
           cmp -s llms.txt website/dist/llms.txt
           cmp -s skills/scion/SKILL.md website/dist/SKILL.md
 

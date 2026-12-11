@@ -35,3 +35,4 @@ website/dist/
 website/.astro/
 website/public/llms.txt
 website/public/SKILL.md
+website/public/.well-known/

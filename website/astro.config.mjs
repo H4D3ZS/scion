@@ -1,17 +1,41 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import react from '@astrojs/react';
 import tailwindcss from '@tailwindcss/vite';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const cnamePath = path.join(__dirname, 'public', 'CNAME');
+const cname = fs.existsSync(cnamePath)
+  ? fs.readFileSync(cnamePath, 'utf8').trim()
+  : '';
+
+const envSiteUrl = (process.env.SITE_URL || '').trim().replace(/\/$/, '');
+const repoName = (process.env.GITHUB_REPOSITORY || 'H4D3ZS/scion')
+  .split('/')
+  .pop()
+  ?.trim() || 'scion';
+
+// Auto-switch: custom domain (`SITE_URL` or `public/CNAME`) serves from root `/`;
+// otherwise default to GitHub Pages project subpath `https://h4d3zs.github.io/<repo>`.
+const hasCustomDomain = Boolean(envSiteUrl || cname);
+const site = envSiteUrl || (cname ? `https://${cname}` : 'https://h4d3zs.github.io');
+const base =
+  process.env.WEBSITE_BASE?.trim() ||
+  (hasCustomDomain ? '/' : `/${repoName}`);
+
 export default defineConfig({
-  site: 'https://h4d3zs.github.io',
-  base: process.env.WEBSITE_BASE || '/',
+  site,
+  base,
   integrations: [
     starlight({
       title: 'Scion Framework',
       description:
         'Scion Framework — direct-runtime native mobile UI framework in 100% Safe Rust. Authentic UIKit and Android Views, taffy layout, Copy signals, zero Skia or JS bridge.',
       tagline: '100% Safe Rust -> Native UIKit & Android Views',
+      favicon: '/favicon.svg',
       customCss: ['./src/styles/custom.css'],
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/H4D3ZS/scion' },
