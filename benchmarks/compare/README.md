@@ -81,7 +81,7 @@ Each run edits one visible string and times request to applied frame: Flutter th
 Scion's reload: ~130ms incremental `wasm32` compile, ~2ms transfer of a 1.7MB guest, ~35ms
 to swap the `wasmi` guest, restore state and patch the native views in place.
 
-## Frame times on a device (measured 2026-12-11, iPhone XR "HADES", A12, iOS, 60 Hz, 10 s each)
+## Frame times on a device (measured 2026-12-11, iPhone XR, A12, iOS, 60 Hz, 10 s each)
 
 All three apps are release builds signed with one iOS development profile and installed under its
 bundle id, one after the other (an app already installed with that id is replaced): Scion release
@@ -166,3 +166,20 @@ against 20; with the shared display-link probe both drop 0. On the phone Scion t
 Flutter on `theme_rebuild` (0 dropped each in three runs, though with 3-7x Flutter's per-frame
 work) and drops fewer frames than React Native (2 / 7 / 5); it loses to plain `node --test` on the
 test loop.
+
+## Android (`arm64-v8a`, batched direct-`ByteBuffer` JNI & zero-Gradle Release APK)
+
+Android uses a single direct-`ByteBuffer` binary wire flush (`crates/scion-android/src/wire.rs` →
+`templates/android-runner/src/dev/scion/runner/ScionWireDecoder.java` → `ScionViewMounter.java`)
+with per-view skip caches and a shared `Choreographer` probe (`ScionFrameProbe.java` /
+`android_probe/ScionFrameProbe.kt`) across Scion, Flutter, and React Native (`run_android_device.sh`).
+
+| Metric | Scion | Flutter | React Native |
+|---|---|---|---|
+| Release APK (`arm64-v8a`) | **941 KB** (zero Gradle) | ~15 MB | ~18 MB |
+| JNI crossings per busy frame (`virtual_list_1000` / `theme_rebuild`) | **1** (was up to 14 / 12) | n/a | n/a |
+| Average wire payload (`frame_audit`, 600 frames) | **146 B/frame** (`virtual_list_1000`), **250 B/frame** (`theme_rebuild`), 0 duplicate/unchanged `SetFrame`s | n/a | n/a |
+| Physical Android `Choreographer` frame timings (P50/P95/P99 & dropped frames) | **Pending physical-device capture (`v0.1.1`)** | Pending (`v0.1.1`) | Pending (`v0.1.1`) |
+
+Physical Android hardware `Choreographer` frame-pacing captures via `benchmarks/compare/run_android_device.sh`
+are explicitly scheduled for `v0.1.1`; no emulator or estimated Android frame-time numbers are reported here.

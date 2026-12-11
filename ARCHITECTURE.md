@@ -87,9 +87,9 @@ The API digest changes with any public declaration.
 | `hot-fixture` | A small guest app built into several distinct `.wasm` modules (see the Cargo features) for the `scion dev` hot-reload contract tests in `scion-ota`. | 2 | `14b4f368e1cd` |
 | `scion` | # Scion, batteries included | 2 | `922c31e15d59` |
 | `scion-ai` | Project Scion's zero-bridge native AI runtime. | 24 | `d30835691bdb` |
-| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 92 | `d1fe662e65e8` |
+| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 101 | `aa126a16a04a` |
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 390 | `3df86cf082ec` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 259 | `a3729019deca` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 261 | `8f8483605c5d` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `e788dcdbfe92` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 45 | `dead801164e6` |
 | `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 71 | `ece92aada2ed` |
