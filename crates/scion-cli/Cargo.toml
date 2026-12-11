@@ -3,8 +3,13 @@ name = "scion-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description.workspace = true
+description = "Developer CLI for Scion Framework (`scion new`, `dev`, `check`, `verify`, `mcp`, `deploy --ios`, `phonycode`, `ship`)."
 repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["cli", "mobile", "ios", "android", "scion"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
+exclude = ["tests/**"]
 
 [lib]
 name = "scion_cli"
@@ -15,7 +20,6 @@ name = "scion"
 path = "src/main.rs"
 
 [dependencies]
-hello-lippie = { path = "../../examples/hello-lippie" }
 scion-core = { workspace = true, features = ["serde", "devtools"] }
 scion-layout.workspace = true
 scion-plugin.workspace = true

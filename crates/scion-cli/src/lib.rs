@@ -31,6 +31,7 @@ pub mod paths;
 pub mod phonycode_cli;
 pub mod plugin;
 pub mod project_docs;
+pub mod reference_app;
 pub mod release;
 pub mod release_audit;
 pub mod scaffold;

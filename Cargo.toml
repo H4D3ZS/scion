@@ -24,11 +24,11 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Scion Framework — direct-runtime native mobile UI framework in 100% Safe Rust."
 repository = "https://github.com/H4D3ZS/scion"
+homepage = "https://h4d3zs.github.io/scion/"
 
 [workspace.dependencies]
 slotmap = "1.0"
@@ -47,20 +47,20 @@ getrandom = "0.2"
 wasm-bindgen = "0.2"
 web-sys = "0.3"
 
-scion-core = { path = "crates/scion-core" }
-scion-layout = { path = "crates/scion-layout" }
-scion-ios = { path = "crates/scion-ios" }
-scion-android = { path = "crates/scion-android" }
-scion-platform = { path = "crates/scion-platform" }
-scion-plugin = { path = "crates/scion-plugin" }
-scion-router = { path = "crates/scion-router" }
-scion-wasm-abi = { path = "crates/scion-wasm-abi" }
-scion-ota = { path = "crates/scion-ota" }
-scion-web = { path = "crates/scion-web" }
-scion-ui = { path = "crates/scion-ui" }
-scion = { path = "crates/scion" }
-scion-net = { path = "crates/scion-net", default-features = false }
-scion-ios-deploy = { path = "crates/scion-ios-deploy" }
+scion-core = { path = "crates/scion-core", version = "0.1.0" }
+scion-layout = { path = "crates/scion-layout", version = "0.1.0" }
+scion-ios = { path = "crates/scion-ios", version = "0.1.0" }
+scion-android = { path = "crates/scion-android", version = "0.1.0" }
+scion-platform = { path = "crates/scion-platform", version = "0.1.0" }
+scion-plugin = { path = "crates/scion-plugin", version = "0.1.0" }
+scion-router = { path = "crates/scion-router", version = "0.1.0" }
+scion-wasm-abi = { path = "crates/scion-wasm-abi", version = "0.1.0" }
+scion-ota = { path = "crates/scion-ota", version = "0.1.0" }
+scion-web = { path = "crates/scion-web", version = "0.1.0" }
+scion-ui = { path = "crates/scion-ui", version = "0.1.0" }
+scion = { package = "scion-framework", path = "crates/scion", version = "0.1.0" }
+scion-net = { path = "crates/scion-net", version = "0.1.0", default-features = false }
+scion-ios-deploy = { path = "crates/scion-ios-deploy", version = "0.1.0" }
 
 [profile.dev]
 opt-level = 0

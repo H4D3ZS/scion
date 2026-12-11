@@ -8,10 +8,13 @@ Get from clone to a verified, native iOS & Android screen in under a minute.
 ## 1. Install `scion-cli`
 
 ```bash
-git clone https://github.com/H4D3ZS/scion.git
-cd scion
-cargo install --path crates/scion-cli
+# From crates.io (installs the `scion` binary)
+cargo install scion-cli
 scion doctor
+
+# Or from a local checkout
+git clone https://github.com/H4D3ZS/scion.git
+cd scion && cargo install --path crates/scion-cli
 ```
 
 `scion doctor` checks your installed Rust targets, iOS/Android toolchains, and prints exact fix commands for any missing piece.
@@ -22,6 +25,9 @@ scion doctor
 scion new my-shop --with-skills
 cd my-shop
 
+# In an existing Rust crate, add the umbrella crate (exposes `use scion::prelude::*;`):
+cargo add scion-framework
+
 # Run static guardrails (SCION001-020), docs-sync & cargo check
 scion check --strict
 
@@ -29,7 +35,7 @@ scion check --strict
 scion verify
 ```
 
-> **Local checkout note:** Because Scion is not yet published on crates.io, `scion new` wires a local path dependency from `--scion-path <dir>`, `$SCION_SRC`, or the checkout `scion` was built from.
+> **Crate naming note:** On crates.io the umbrella package is `scion-framework` with `[lib] name = "scion"`, so all examples keep `use scion::prelude::*;` unchanged. Local checkouts (`--scion-path <dir>` or `$SCION_SRC`) resolve via `scion = { package = "scion-framework", path = "..." }`.
 
 ## 3. Minimal App (`src/lib.rs`)
 

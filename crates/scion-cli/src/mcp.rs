@@ -51,7 +51,7 @@ impl McpServer {
     /// Creates an [`McpServer`] pre-loaded with the `examples/hello-lippie` reference app.
     pub fn new_hello_lippie() -> Self {
         Self::with_builder(|rt| {
-            let _ = hello_lippie::build_hello_lippie(rt);
+            let _ = crate::reference_app::build_hello_lippie(rt);
         })
     }
 
@@ -904,7 +904,7 @@ fn compact_verify_report(mut full: Value) -> Value {
 
 /// The verified import map (`ai/imports.rs`, compile-tested) with optional substring filter.
 fn tool_scion_imports(args: &Value) -> Value {
-    const IMPORTS: &str = include_str!("../../../ai/imports.rs");
+    const IMPORTS: &str = include_str!("../bundled/imports.rs");
     let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
     let matches: Vec<Value> = if query.is_empty() {
         Vec::new()

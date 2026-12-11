@@ -3,6 +3,12 @@ name = "scion-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Declarative native widgets, design tokens, springs, glass/shader surfaces, and platform facade for Scion Framework."
+keywords = ["mobile", "ios", "android", "ui", "scion"]
+categories = ["gui", "os::ios-apis", "os::android-apis"]
 
 [features]
 default = []

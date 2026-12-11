@@ -226,7 +226,15 @@ impl OtaManager {
             };
         }
 
-        // The OS releases this lock if boot terminates abruptly.
+        // The OS releases this lock if boot terminates abruptly. Unlocking explicitly on drop also
+        // prevents a concurrently `fork()`-ed child (before `exec()` closes O_CLOEXEC fds) from
+        // transiently keeping the flock alive past `boot_and_mount`'s return on Linux.
+        struct BootLock(fs::File);
+        impl Drop for BootLock {
+            fn drop(&mut self) {
+                let _ = self.0.unlock();
+            }
+        }
         let guard = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -234,7 +242,7 @@ impl OtaManager {
             .open(self.cache_dir.join("boot.lock"));
         let _guard = match guard.and_then(|file| {
             file.try_lock()?;
-            Ok(file)
+            Ok(BootLock(file))
         }) {
             Ok(file) => file,
             Err(err) => {

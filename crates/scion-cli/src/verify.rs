@@ -501,7 +501,7 @@ pub fn device_matrix() -> Vec<(String, Viewport)> {
 pub fn run_verify_hello_lippie() -> VerifyReport {
     let mut report = audit_hello_lippie();
     report.dual_target_parity = run_hello_lippie_parity(|rt| {
-        let _ = hello_lippie::build_hello_lippie(rt);
+        let _ = crate::reference_app::build_hello_lippie(rt);
     });
     if let Some(parity) = &report.dual_target_parity {
         report.passed &= parity.passed;
@@ -512,7 +512,7 @@ pub fn run_verify_hello_lippie() -> VerifyReport {
 /// Like [`run_verify_hello_lippie`], without compiling the wasm guest to check dual-target parity.
 pub fn audit_hello_lippie() -> VerifyReport {
     run_verify_with_builder("hello-lippie", |rt| {
-        let _ = hello_lippie::build_hello_lippie(rt);
+        let _ = crate::reference_app::build_hello_lippie(rt);
     })
 }
 
@@ -1418,7 +1418,7 @@ pub fn run_parity_conformance() -> ParityReport {
 
     // 1. hit-cases.json (12 cases)
     let hit_cases: Vec<HitCase> =
-        serde_json::from_str(include_str!("../../../conformance/hit-cases.json"))
+        serde_json::from_str(include_str!("../bundled/conformance/hit-cases.json"))
             .unwrap_or_default();
     let hit_total = hit_cases.len();
     let mut hit_passed = 0usize;
@@ -1448,7 +1448,7 @@ pub fn run_parity_conformance() -> ParityReport {
 
     // 2. snap-cases.json (12 cases)
     let snap_cases: Vec<SnapCase> =
-        serde_json::from_str(include_str!("../../../conformance/snap-cases.json"))
+        serde_json::from_str(include_str!("../bundled/conformance/snap-cases.json"))
             .unwrap_or_default();
     let snap_total = snap_cases.len();
     let mut snap_passed = 0usize;
@@ -1491,7 +1491,7 @@ pub fn run_parity_conformance() -> ParityReport {
 
     // 3. flex-cases.json (18 cases)
     let flex_cases: Vec<FlexCase> =
-        serde_json::from_str(include_str!("../../../conformance/flex-cases.json"))
+        serde_json::from_str(include_str!("../bundled/conformance/flex-cases.json"))
             .unwrap_or_default();
     let flex_total = flex_cases.len();
     let mut flex_passed = 0usize;
@@ -1751,7 +1751,7 @@ pub fn run_verify_project(root: &Path, screen: Option<&str>) -> Result<serde_jso
         .as_array()
         .into_iter()
         .flatten()
-        .any(|d| matches!(d["name"].as_str(), Some("scion" | "scion-ui")));
+        .any(|d| matches!(d["name"].as_str(), Some("scion" | "scion-framework" | "scion-ui")));
     if !depends_on_scion {
         return Err(format!("package `{package}` does not depend on `scion`"));
     }

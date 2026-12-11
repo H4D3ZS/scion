@@ -160,10 +160,10 @@ pub mod prelude {
 /// warnings denied, so neither the skill nor training data built from it can go stale.
 #[cfg(all(doctest, feature = "full", feature = "net"))]
 #[doc(test(attr(deny(warnings))))]
-#[doc = include_str!("../../../ai/SKILL.md")]
+#[doc = include_str!("../bundled/SKILL.md")]
 pub struct AiSkill;
 
 /// Compiles every Rust snippet in `docs/MIGRATION.md` as a doctest.
 #[cfg(all(doctest, feature = "full"))]
-#[doc = include_str!("../../../docs/MIGRATION.md")]
+#[doc = include_str!("../bundled/MIGRATION.md")]
 pub struct MigrationGuide;

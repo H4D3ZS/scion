@@ -221,7 +221,13 @@ fn devtools_feature(root: &Path, package: &str) -> String {
     let manifest = package_dir(root, package).and_then(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok()).unwrap_or_default();
     if manifest.lines().any(|l| l.trim_start().starts_with("devtools")) {
         "devtools".to_string()
-    } else if manifest.lines().any(|l| l.trim_start().starts_with("scion =") || l.trim_start().starts_with("scion.")) {
+    } else if manifest.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("scion =")
+            || t.starts_with("scion.")
+            || t.starts_with("scion-framework =")
+            || t.starts_with("scion-framework.")
+    }) {
         "scion/devtools".to_string()
     } else {
         "scion-ui/devtools".to_string()

@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use scion_platform::http::HttpMethod;
 use serde::{Serialize, Serializer};
 
-const CATALOG_TOML: &str = include_str!("../../../plugins/catalog.toml");
+const CATALOG_TOML: &str = include_str!("../catalog.toml");
 
 /// How a plugin reaches its service, and what it adds to the app binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

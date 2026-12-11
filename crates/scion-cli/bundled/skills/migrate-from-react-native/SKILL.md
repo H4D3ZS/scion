@@ -1,0 +1,1 @@
+../../../../../skills/migrate-from-react-native/SKILL.md

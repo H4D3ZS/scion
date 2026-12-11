@@ -1,10 +1,19 @@
 [package]
-name = "scion"
+name = "scion-framework"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Scion Framework, batteries included: native iOS/Android UI in 100% Safe Rust. `use scion::prelude::*;`"
 repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["mobile", "ios", "android", "ui", "gui"]
+categories = ["gui", "os::ios-apis", "os::android-apis"]
+exclude = ["tests/**"]
+
+[lib]
+name = "scion"
+path = "src/lib.rs"
 
 [features]
 # Everything: every widget, domain block, preset, animation, shader and glass surface, plus

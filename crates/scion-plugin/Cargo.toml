@@ -3,6 +3,12 @@ name = "scion-plugin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Curated 150-entry mobile plugin catalog, Tier A/B/C adapter generator, and MockPlugin runtime for Scion Framework."
+keywords = ["plugins", "mobile", "ios", "android", "scion"]
+categories = ["development-tools", "gui"]
 
 [dependencies]
 scion-core.workspace = true

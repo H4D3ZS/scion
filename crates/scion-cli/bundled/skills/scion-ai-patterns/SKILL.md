@@ -1,0 +1,1 @@
+../../../../../skills/scion-ai-patterns/SKILL.md

@@ -1111,7 +1111,12 @@ fn depends_on_scion(toml: &str) -> bool {
     toml.contains("scion-ui")
         || toml.lines().any(|line| {
             let line = line.trim_start();
-            line.starts_with("scion =") || line.starts_with("scion.") || line == "[dependencies.scion]"
+            line.starts_with("scion =")
+                || line.starts_with("scion.")
+                || line == "[dependencies.scion]"
+                || line.starts_with("scion-framework =")
+                || line.starts_with("scion-framework.")
+                || line == "[dependencies.scion-framework]"
         })
 }
 

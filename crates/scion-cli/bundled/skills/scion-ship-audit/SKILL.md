@@ -1,0 +1,1 @@
+../../../../../skills/scion-ship-audit/SKILL.md

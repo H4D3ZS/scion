@@ -71,7 +71,16 @@ fn docs_cover_every_crate_lint_and_plugin() {
         assert!(llms.contents.contains(lint.code));
     }
     for entry in fs::read_dir(workspace_root().join("crates")).expect("crates") {
-        let name = entry.expect("entry").file_name().into_string().expect("utf-8");
+        let path = entry.expect("entry").path();
+        let manifest = fs::read_to_string(path.join("Cargo.toml")).expect("crate Cargo.toml");
+        let name = manifest
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("name")?;
+                let rest = rest.trim_start().strip_prefix('=')?;
+                Some(rest.trim().trim_matches('"').to_string())
+            })
+            .expect("package name in Cargo.toml");
         assert!(architecture.contents.contains(&format!("| `{name}` |")), "{name}");
         assert!(llms.contents.contains(&format!("### {name} ")), "{name}");
     }

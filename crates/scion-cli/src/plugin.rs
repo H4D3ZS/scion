@@ -1649,7 +1649,14 @@ fn workspace_root(root: &Path) -> Option<PathBuf> {
 /// Works out where a crate generated into `crate_dir` gets its Scion dependencies, by copying how
 /// the app itself depends on Scion.
 fn scion_source(root: &Path, cargo: &str, crate_dir: &Path) -> Result<ScionSource, String> {
-    const SCION_CRATES: [&str; 5] = ["scion", "scion-ui", "scion-core", "scion-platform", "scion-plugin"];
+    const SCION_CRATES: [&str; 6] = [
+        "scion-framework",
+        "scion",
+        "scion-ui",
+        "scion-core",
+        "scion-platform",
+        "scion-plugin",
+    ];
     let find = |src: &str, section: &str| {
         SCION_CRATES
             .iter()

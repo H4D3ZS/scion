@@ -1,0 +1,1 @@
+../../../../../../skills/scion-ai-patterns/references/mobile-memory-and-ota.md

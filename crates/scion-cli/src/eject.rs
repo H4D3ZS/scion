@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 
 /// `(name, source)` for every ejectable component.
 pub const COMPONENTS: &[(&str, &str)] = &[
-    ("accordion", include_str!("../../scion-ui/src/kit/accordion.rs")),
-    ("breadcrumb", include_str!("../../scion-ui/src/kit/breadcrumb.rs")),
+    ("accordion", include_str!("../bundled/kit/accordion.rs")),
+    ("breadcrumb", include_str!("../bundled/kit/breadcrumb.rs")),
     ("button", include_str!("eject_templates/button.rs")),
-    ("command_palette", include_str!("../../scion-ui/src/kit/command_palette.rs")),
-    ("data_table", include_str!("../../scion-ui/src/kit/data_table.rs")),
-    ("navigation_bar", include_str!("../../scion-ui/src/kit/navigation_bar.rs")),
-    ("popover", include_str!("../../scion-ui/src/kit/popover.rs")),
+    ("command_palette", include_str!("../bundled/kit/command_palette.rs")),
+    ("data_table", include_str!("../bundled/kit/data_table.rs")),
+    ("navigation_bar", include_str!("../bundled/kit/navigation_bar.rs")),
+    ("popover", include_str!("../bundled/kit/popover.rs")),
     ("product_card", include_str!("eject_templates/product_card.rs")),
 ];
 
@@ -102,7 +102,12 @@ pub fn app_facade(root: &Path) -> &'static str {
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
     let umbrella = manifest.lines().any(|l| {
         let l = l.trim_start();
-        l.starts_with("scion =") || l.starts_with("scion.") || l == "[dependencies.scion]"
+        l.starts_with("scion =")
+            || l.starts_with("scion.")
+            || l == "[dependencies.scion]"
+            || l.starts_with("scion-framework =")
+            || l.starts_with("scion-framework.")
+            || l == "[dependencies.scion-framework]"
     });
     if !umbrella && manifest.contains("scion-ui") { "scion_ui" } else { "scion" }
 }

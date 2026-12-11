@@ -3,6 +3,12 @@ name = "scion-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Cross-platform OS capabilities (SecureStorage, biometrics, camera, SQLite, clipboard, haptics) for Scion Framework."
+keywords = ["mobile", "ios", "android", "platform", "scion"]
+categories = ["os::ios-apis", "os::android-apis"]
 
 [dependencies]
 scion-core.workspace = true

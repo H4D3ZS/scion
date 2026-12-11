@@ -1,6 +1,6 @@
 # Project Scion runner artifact lockfile — managed by `scion sdk pin` / `scion sdk verify`
 schema_version = 1
-sdk_version = "0.3.0"
+sdk_version = "0.1.0"
 
 [runners]
 ios_shell_sha256 = "27e381ba68931f7cdfd140910174f40966f8caeab076c17592125a6898f0a3d3"

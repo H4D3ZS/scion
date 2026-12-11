@@ -1,0 +1,1 @@
+../../../../crates/scion-ui/src/kit/navigation_bar.rs

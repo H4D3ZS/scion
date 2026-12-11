@@ -3,6 +3,12 @@ name = "scion-router"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Typed navigation stacks, tabs, sheets, auth gates, and deep-link routing for Scion Framework."
+keywords = ["router", "navigation", "mobile", "ui", "scion"]
+categories = ["gui"]
 
 [dependencies]
 scion-core.workspace = true

@@ -3,6 +3,12 @@ name = "scion-ios"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Direct UIKit mounter (objc2-ui-kit), off-main-thread CoreText ScionTextView, and native iOS runtime for Scion Framework."
+keywords = ["ios", "uikit", "objc2", "mobile", "scion"]
+categories = ["gui", "os::ios-apis"]
 
 [features]
 ota = ["dep:scion-ota"]

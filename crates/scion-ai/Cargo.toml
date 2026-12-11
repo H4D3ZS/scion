@@ -3,6 +3,12 @@ name = "scion-ai"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Zero-bridge on-device and hybrid LLM streaming engine (Apple Foundation Models, llama.cpp, OpenAI-compatible SSE) for Scion Framework."
+keywords = ["ai", "llm", "mobile", "streaming", "scion"]
+categories = ["gui", "os::ios-apis"]
 
 [dependencies]
 scion-core.workspace = true

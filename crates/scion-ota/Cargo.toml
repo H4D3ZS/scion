@@ -3,6 +3,13 @@ name = "scion-ota"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Ed25519-signed WebAssembly sandbox (wasmi) for dev hot-reload and live preview in Scion Framework."
+keywords = ["wasm", "ota", "hot-reload", "mobile", "scion"]
+categories = ["wasm", "cryptography"]
+exclude = ["tests/**"]
 
 [features]
 # `scion dev` hot reload in optimized builds (always on in debug).

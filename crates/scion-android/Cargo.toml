@@ -3,6 +3,13 @@ name = "scion-android"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Batched direct-ByteBuffer JNI bridge and native Android View mounter for Scion Framework."
+keywords = ["android", "jni", "mobile", "ui", "scion"]
+categories = ["gui", "os::android-apis"]
+exclude = ["tests/**"]
 
 [features]
 ota = ["dep:scion-ota"]
@@ -24,4 +31,6 @@ jni.workspace = true
 
 [dev-dependencies]
 # Host-side audit of the per-frame wire traffic for the comparison scenarios.
-scion-ui = { workspace = true, features = ["devtools"] }
+# Path-only so Cargo strips this dev-dependency on publish and breaks the
+# `scion-android` <-> `scion-ui` cycle (tests/** are excluded from the tarball).
+scion-ui = { path = "../scion-ui", features = ["devtools"] }

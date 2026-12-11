@@ -312,7 +312,10 @@ impl Project {
 
     /// The UI crate whose `hot-reload` feature the native app is built with.
     fn hot_feature(&self) -> Option<String> {
-        ["scion", "scion-ui"].into_iter().find(|d| self.app.deps.iter().any(|x| x == d)).map(|d| format!("{d}/hot-reload"))
+        ["scion-framework", "scion", "scion-ui"]
+            .into_iter()
+            .find(|d| self.app.deps.iter().any(|x| x == d))
+            .map(|d| format!("{d}/hot-reload"))
     }
 }
 

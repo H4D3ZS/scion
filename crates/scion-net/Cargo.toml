@@ -3,7 +3,12 @@ name = "scion-net"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "scion::net: async fetch, Server-Sent Events and WebSockets over the OS network stack."
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "OS-native async HTTP fetch, Server-Sent Events, and WebSockets for Scion Framework."
+keywords = ["http", "sse", "websocket", "mobile", "scion"]
+categories = ["network-programming"]
 
 [features]
 default = ["json"]

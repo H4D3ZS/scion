@@ -35,77 +35,77 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
     BundledSkill {
         name: "scion",
         description: "Write and verify a Scion app or screen: rules, workflow (cargo check, scion check --strict, scion verify), the compiler-checked error table, 16 compiled recipes, motion presets and six theme recipes. Read before generating any app code.",
-        body: include_str!("../../../skills/scion/SKILL.md"),
+        body: include_str!("../bundled/skills/scion/SKILL.md"),
         references: &[
             BundledReference {
                 name: "themes/liquid-glass.md",
-                body: include_str!("../../../skills/scion/references/themes/liquid-glass.md"),
+                body: include_str!("../bundled/skills/scion/references/themes/liquid-glass.md"),
             },
             BundledReference {
                 name: "themes/material-crisp.md",
-                body: include_str!("../../../skills/scion/references/themes/material-crisp.md"),
+                body: include_str!("../bundled/skills/scion/references/themes/material-crisp.md"),
             },
             BundledReference {
                 name: "themes/editorial-paper.md",
-                body: include_str!("../../../skills/scion/references/themes/editorial-paper.md"),
+                body: include_str!("../bundled/skills/scion/references/themes/editorial-paper.md"),
             },
             BundledReference {
                 name: "themes/dark-forge.md",
-                body: include_str!("../../../skills/scion/references/themes/dark-forge.md"),
+                body: include_str!("../bundled/skills/scion/references/themes/dark-forge.md"),
             },
             BundledReference {
                 name: "themes/high-contrast-utility.md",
-                body: include_str!("../../../skills/scion/references/themes/high-contrast-utility.md"),
+                body: include_str!("../bundled/skills/scion/references/themes/high-contrast-utility.md"),
             },
             BundledReference {
                 name: "themes/warm-commerce.md",
-                body: include_str!("../../../skills/scion/references/themes/warm-commerce.md"),
+                body: include_str!("../bundled/skills/scion/references/themes/warm-commerce.md"),
             },
         ],
     },
     BundledSkill {
         name: "scion-ui-craft",
         description: "Anti-slop native screens: token-only color, 4/8pt spacing, 4-state async, thumb-zone ergonomics, 120-200 FPS motion. Read before any UI screen/component.",
-        body: include_str!("../../../skills/scion-ui-craft/SKILL.md"),
+        body: include_str!("../bundled/skills/scion-ui-craft/SKILL.md"),
         references: &[BundledReference {
             name: "motion-and-gestures.md",
-            body: include_str!("../../../skills/scion-ui-craft/references/motion-and-gestures.md"),
+            body: include_str!("../bundled/skills/scion-ui-craft/references/motion-and-gestures.md"),
         }],
     },
     BundledSkill {
         name: "scion-rust-ddd",
         description: "Clean Architecture / DDD: pure domain crates, app-ports, infra ACLs, thin UI; i64 money, newtypes, closed enums, no unwrap. Read before designing crates/domain/BLoCs.",
-        body: include_str!("../../../skills/scion-rust-ddd/SKILL.md"),
+        body: include_str!("../bundled/skills/scion-rust-ddd/SKILL.md"),
         references: &[BundledReference {
             name: "bloc-and-ports.md",
-            body: include_str!("../../../skills/scion-rust-ddd/references/bloc-and-ports.md"),
+            body: include_str!("../bundled/skills/scion-rust-ddd/references/bloc-and-ports.md"),
         }],
     },
     BundledSkill {
         name: "scion-ai-patterns",
         description: "Zero-bridge local & hybrid AI: LlmEngine + AiEffect::stream_chat + HybridRouterEngine, thinking_budget, CancelToken, memory sizing, confirmation-gated tool calls. Read before any AI feature.",
-        body: include_str!("../../../skills/scion-ai-patterns/SKILL.md"),
+        body: include_str!("../bundled/skills/scion-ai-patterns/SKILL.md"),
         references: &[BundledReference {
             name: "mobile-memory-and-ota.md",
-            body: include_str!("../../../skills/scion-ai-patterns/references/mobile-memory-and-ota.md"),
+            body: include_str!("../bundled/skills/scion-ai-patterns/references/mobile-memory-and-ota.md"),
         }],
     },
     BundledSkill {
         name: "scion-ship-audit",
         description: "Pre-release checklist: scion check/verify/identity, Redacted<T>+SecureStorage hygiene, OTA anti-downgrade, PrivacyInfo.xcprivacy, 16 KB Android alignment. Read before cutting a release.",
-        body: include_str!("../../../skills/scion-ship-audit/SKILL.md"),
+        body: include_str!("../bundled/skills/scion-ship-audit/SKILL.md"),
         references: &[],
     },
     BundledSkill {
         name: "migrate-from-react-native",
         description: "Port a React Native / Expo app to Scion behind scion verify + scion mcp parity gates.",
-        body: include_str!("../../../skills/migrate-from-react-native/SKILL.md"),
+        body: include_str!("../bundled/skills/migrate-from-react-native/SKILL.md"),
         references: &[],
     },
     BundledSkill {
         name: "migrate-from-flutter",
         description: "Port a Flutter app to Scion behind scion verify + scion mcp parity gates.",
-        body: include_str!("../../../skills/migrate-from-flutter/SKILL.md"),
+        body: include_str!("../bundled/skills/migrate-from-flutter/SKILL.md"),
         references: &[],
     },
 ];

@@ -63,14 +63,17 @@ impl ScionSource {
         Ok(Self::LocalPath(abs))
     }
 
-    /// The `[dependencies]` line declaring the batteries-included `scion` crate from this source.
+    /// The `[dependencies]` line declaring the batteries-included `scion-framework` crate
+    /// (aliased as `scion` so `use scion::prelude::*;` works unchanged).
     pub fn scion_dependency(&self) -> String {
         match self {
             Self::GitTag { repo, tag } => {
-                format!(r#"scion = {{ git = "{repo}", tag = "{tag}" }}"#)
+                format!(
+                    r#"scion = {{ package = "scion-framework", git = "{repo}", tag = "{tag}" }}"#
+                )
             }
             Self::LocalPath(root) => format!(
-                r#"scion = {{ path = "{}" }}"#,
+                r#"scion = {{ package = "scion-framework", path = "{}" }}"#,
                 root.join("crates").join("scion").display()
             ),
         }

@@ -152,7 +152,8 @@ pub mod prelude {
 macro_rules! android_entry {
     ($builder:expr) => {
         #[cfg(target_os = "android")]
-        #[allow(unsafe_code)]
+        #[doc(hidden)]
+        #[allow(missing_docs, unsafe_code)]
         #[unsafe(no_mangle)]
         pub extern "system" fn JNI_OnLoad(
             vm: *mut ::std::ffi::c_void,
@@ -164,7 +165,8 @@ macro_rules! android_entry {
         }
 
         #[cfg(target_os = "ios")]
-        #[allow(unsafe_code)]
+        #[doc(hidden)]
+        #[allow(missing_docs, unsafe_code)]
         #[unsafe(no_mangle)]
         pub extern "C" fn scion_app_main() {
             $crate::run_app(|rt| {

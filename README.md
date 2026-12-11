@@ -4,27 +4,28 @@
 
 Scion Framework drives authentic OS views directly at runtime—`UIView`, `UILabel`, `UIButton`, `UITextField`, and `UIScrollView` on iOS via `objc2-ui-kit`, and `FrameLayout`, `TextView`, `Button`, `EditText`, and `ScrollView` on Android via a single-call direct-`ByteBuffer` JNI bridge—with zero Swift/Kotlin transpilation, zero Xcode/Gradle files in your repo, zero proc-macros in user code, and `taffy 0.16.1` as the single geometry authority.
 
-Dual-licensed **MIT OR Apache-2.0**. Current release: **v0.3.0** (open-core framework freeze) — see [CHANGELOG.md](CHANGELOG.md).
+Dual-licensed **MIT OR Apache-2.0**. Public release: **v0.1.0** — see [CHANGELOG.md](CHANGELOG.md).
 
 ## Quickstart
 
 ```bash
-cargo install --path crates/scion-cli          # the `scion` toolchain
+cargo install scion-cli                        # installs the `scion` toolchain (or `--path crates/scion-cli` from source)
 scion doctor                                   # verify Xcode CLI tools / Android SDK+NDK, print exact fixes
 scion new my-shop --with-skills                # Safe-Rust app + .mcp.json + 6 agent skills + AGENTS.md
 cd my-shop
+cargo add scion-framework                      # exposes `use scion::prelude::*;` (lib name `scion`)
 scion plugin add revenuecat paymongo posthog   # from the 150-plugin catalog; wires Cargo.toml + scion.toml
 scion dev --platform ios                       # shared-cache incremental build → simulator, no DerivedData
 scion go                                       # live preview on a real phone: scan the QR or `iproxy`, no .ipa
 scion check && scion verify && scion identity  # static guardrails · device-matrix audit · layout parity
 ```
 
-> **Dependency note:** Scion is not on crates.io, and its repository uses git's SHA-256 object format, which cargo cannot fetch as a git dependency. `scion new` therefore writes a **path dependency** on a local framework checkout — resolved from `--scion-path <dir>`, then `SCION_SRC`, then the checkout the `scion` binary was built from — and fails fast with guidance if none is found.
+> **Crate & checkout note:** The umbrella crate is published on crates.io as `scion-framework` with `[lib] name = "scion"`, so app code imports `use scion::prelude::*;` directly. When working from a local git checkout (`--scion-path <dir>` or `$SCION_SRC`), `scion new` writes a local path dependency (`scion = { package = "scion-framework", path = "..." }`).
 
 Write screens in plain Rust:
 
 ```rust
-use scion_ui::prelude::*;
+use scion::prelude::*;
 
 pub fn build_app(rt: &mut Runtime) {
     let count = rt.create_signal(0i32);

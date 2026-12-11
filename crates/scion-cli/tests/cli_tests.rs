@@ -285,7 +285,7 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
 #[test]
 fn dual_target_parity_catches_a_native_build_that_drifted_from_its_patch() {
     let report = run_hello_lippie_parity(|rt| {
-        let handles = hello_lippie::build_hello_lippie(rt);
+        let handles = scion_cli::reference_app::build_hello_lippie(rt);
         rt.remove_node(handles.cards[0]);
     })
     .expect("source tree is present");
@@ -1088,7 +1088,7 @@ fn scion_new_depends_on_the_framework_checkout_it_was_built_from_by_default() {
         .expect("checkout from CARGO_MANIFEST_DIR");
     let checkout = fs::canonicalize(checkout).expect("canonical checkout");
     let expected = format!(
-        "scion = {{ path = \"{}\" }}",
+        "scion = {{ package = \"scion-framework\", path = \"{}\" }}",
         checkout.join("crates").join("scion").display()
     );
 

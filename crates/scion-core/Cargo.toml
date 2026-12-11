@@ -3,6 +3,12 @@ name = "scion-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Core reactive arena, Copy Signal<T> graph, BLoC stores, VirtualClock, and MutationOp diff queue for Scion Framework."
+keywords = ["mobile", "ui", "signals", "reactive", "scion"]
+categories = ["gui", "data-structures"]
 
 [features]
 default = []

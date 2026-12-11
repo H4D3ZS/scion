@@ -414,33 +414,39 @@ fn anti_downgrade_rejects_patches_at_or_below_the_floor_even_when_validly_signed
     }
     // Equal version is also rejected (strict monotonic increase required).
     let equal_manifest = sign_patch(&secret, "2.0.0", &wasm);
-    assert!(matches!(
-        manager.boot_and_mount(
-            &equal_manifest,
-            &wasm,
-            phone_viewport(),
-            Box::new(MockTextMeasurer::new()),
-            |_ops| Ok(()),
-            |_vp| Vec::new(),
+    match manager.boot_and_mount(
+        &equal_manifest,
+        &wasm,
+        phone_viewport(),
+        Box::new(MockTextMeasurer::new()),
+        |_ops| Ok(()),
+        |_vp| Vec::new(),
+    ) {
+        OtaBootOutcome::NativeFallback { reason, .. } => assert!(
+            matches!(reason, OtaError::DowngradeRejected { .. }),
+            "expected DowngradeRejected for equal version, got {reason:?}"
         ),
-        OtaBootOutcome::NativeFallback { reason: OtaError::DowngradeRejected { .. }, .. }
-    ));
+        OtaBootOutcome::OtaActive { .. } => panic!("equal version must never boot"),
+    }
 
     // A persisted higher installed version raises the floor above the static base_version.
     fs::write(manager.installed_version_path(), "3.1.0").unwrap();
     assert_eq!(manager.downgrade_floor(), "3.1.0");
     let between = sign_patch(&secret, "2.5.0", &wasm);
-    assert!(matches!(
-        manager.boot_and_mount(
-            &between,
-            &wasm,
-            phone_viewport(),
-            Box::new(MockTextMeasurer::new()),
-            |_ops| Ok(()),
-            |_vp| Vec::new(),
+    match manager.boot_and_mount(
+        &between,
+        &wasm,
+        phone_viewport(),
+        Box::new(MockTextMeasurer::new()),
+        |_ops| Ok(()),
+        |_vp| Vec::new(),
+    ) {
+        OtaBootOutcome::NativeFallback { reason, .. } => assert!(
+            matches!(reason, OtaError::DowngradeRejected { .. }),
+            "expected DowngradeRejected below installed version, got {reason:?}"
         ),
-        OtaBootOutcome::NativeFallback { reason: OtaError::DowngradeRejected { .. }, .. }
-    ));
+        OtaBootOutcome::OtaActive { .. } => panic!("version below installed floor must never boot"),
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }

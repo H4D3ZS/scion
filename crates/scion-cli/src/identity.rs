@@ -37,7 +37,7 @@ fn collect_frames(width: f32) -> Vec<ElementFrame> {
         ..Viewport::default()
     };
     let mut rt = Runtime::with_viewport(vp);
-    let _ = hello_lippie::build_hello_lippie(&mut rt);
+    let _ = crate::reference_app::build_hello_lippie(&mut rt);
     let _ = rt.flush_mutations();
 
     let mut layout = LayoutEngine::new();

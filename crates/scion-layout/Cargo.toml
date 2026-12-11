@@ -3,6 +3,13 @@ name = "scion-layout"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+description = "Responsive taffy flexbox/grid layout engine with safe-area/IME insets, text measurement, and DPI pixel snapping for Scion Framework."
+keywords = ["layout", "flexbox", "taffy", "mobile", "scion"]
+categories = ["gui"]
+exclude = ["tests/**"]
 
 [dependencies]
 scion-core.workspace = true

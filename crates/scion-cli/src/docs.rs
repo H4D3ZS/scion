@@ -43,11 +43,11 @@ Agent skill with compiled recipes and an error-to-fix table: `ai/SKILL.md`.
 - Async: `cx.spawn(async move { .. })` runs on the UI thread; await `fetch` / `sse` / `ws::connect` and write results into signals; cancelled with its view.
 - Colors, spacing and type from `Theme` tokens (`Preset::X.resolve(cx)`), never hex literals in screens; money as `i64` cents; `unsafe` is forbidden in app code.
 
-## Import map (compiled by `cargo test -p scion --test ai_imports`)
+## Import map (compiled by `cargo test -p scion-framework --test ai_imports`)
 ```rust
 "#,
     );
-    s.push_str(include_str!("../../../ai/imports.rs"));
+    s.push_str(include_str!("../bundled/imports.rs"));
     s.push_str(
         r#"```
 
