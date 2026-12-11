@@ -37,4 +37,11 @@ sdk-location = []
 sdk-share = []
 sdk-browser = []
 sdk-system-ui = []
-sdk-document-picker = []
+# Document picking copies into the app cache, so it needs the filesystem helper.
+sdk-document-picker = ["sdk-filesystem"]
+# Camera + photo picking copy captured/picked media into the app cache (filesystem helper).
+sdk-camera = ["sdk-filesystem"]
+sdk-photos = ["sdk-filesystem"]
+sdk-media-library = []
+sdk-audio = []
+sdk-video = []

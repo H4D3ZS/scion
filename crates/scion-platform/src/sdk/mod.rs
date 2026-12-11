@@ -37,10 +37,23 @@ pub mod browser;
 pub mod system_ui;
 #[cfg(feature = "sdk-document-picker")]
 pub mod document_picker;
+#[cfg(feature = "sdk-camera")]
+pub mod camera;
+#[cfg(feature = "sdk-photos")]
+pub mod photos;
+#[cfg(feature = "sdk-media-library")]
+pub mod media_library;
+#[cfg(feature = "sdk-audio")]
+pub mod audio;
+#[cfg(feature = "sdk-video")]
+pub mod video;
 
-/// The error type the asynchronous SDK operations (biometrics, location, document picking) return.
+/// The error type the asynchronous SDK operations (biometrics, location, document picking, camera,
+/// photo picking, media-library saves, audio) return.
 #[cfg(any(
-    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker"
+    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker",
+    feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-media-library",
+    feature = "sdk-audio", feature = "sdk-video"
 ))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SdkError {
@@ -55,7 +68,9 @@ pub enum SdkError {
 }
 
 #[cfg(any(
-    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker"
+    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker",
+    feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-media-library",
+    feature = "sdk-audio", feature = "sdk-video"
 ))]
 impl std::fmt::Display for SdkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -69,7 +84,9 @@ impl std::fmt::Display for SdkError {
 }
 
 #[cfg(any(
-    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker"
+    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker",
+    feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-media-library",
+    feature = "sdk-audio", feature = "sdk-video"
 ))]
 impl std::error::Error for SdkError {}
 

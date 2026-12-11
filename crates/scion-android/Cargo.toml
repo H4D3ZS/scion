@@ -34,6 +34,14 @@ sdk-share = ["scion-platform/sdk-share"]
 sdk-browser = ["scion-platform/sdk-browser"]
 sdk-system-ui = ["scion-platform/sdk-system-ui"]
 sdk-document-picker = ["scion-platform/sdk-document-picker"]
+# Camera2 QR pipeline + photo picker + MediaStore + MediaPlayer/MediaRecorder + VideoView.
+sdk-camera = ["scion-platform/sdk-camera"]
+sdk-photos = ["scion-platform/sdk-photos"]
+sdk-media-library = ["scion-platform/sdk-media-library"]
+sdk-audio = ["scion-platform/sdk-audio"]
+sdk-video = ["scion-platform/sdk-video"]
+# Android `SpeechRecognizer` voice-dictation bridge.
+voice = []
 
 [dependencies]
 scion-core.workspace = true

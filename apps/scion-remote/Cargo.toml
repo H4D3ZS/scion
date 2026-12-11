@@ -15,7 +15,9 @@ name = "scion-remote"
 path = "src/main.rs"
 
 [dependencies]
-scion.workspace = true
+# The remote cockpit embeds the same QR scanner (camera), in-app browser and voice dictation
+# surfaces, so it opts into those native SDK features.
+scion = { workspace = true, features = ["sdk-camera", "sdk-browser", "voice"] }
 scion-agent-cockpit = { path = "../../crates/scion-agent-cockpit" }
 scion-agent-protocol = { path = "../../crates/scion-agent-protocol" }
 scion-platform.workspace = true

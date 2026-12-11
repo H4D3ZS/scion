@@ -33,6 +33,15 @@ sdk-share = ["scion-platform/sdk-share"]
 sdk-browser = ["scion-platform/sdk-browser"]
 sdk-system-ui = ["scion-platform/sdk-system-ui"]
 sdk-document-picker = ["scion-platform/sdk-document-picker"]
+# Camera/photo/media backends. iOS links AVFoundation / Photos / PhotosUI / AVKit via
+# module-scoped `#[link]` so a default build (all off) links none of them.
+sdk-camera = ["scion-platform/sdk-camera"]
+sdk-photos = ["scion-platform/sdk-photos"]
+sdk-media-library = ["scion-platform/sdk-media-library"]
+sdk-audio = ["scion-platform/sdk-audio"]
+sdk-video = ["scion-platform/sdk-video"]
+# Native `SFSpeechRecognizer` voice-dictation bridge (links the `Speech` framework only when on).
+voice = []
 
 [dependencies]
 scion-core.workspace = true

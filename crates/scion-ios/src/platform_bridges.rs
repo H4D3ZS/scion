@@ -1,54 +1,59 @@
 //! Native iOS platform bridges for Scion Framework:
-//! - In-app dismissible browser sheet (`SFSafariViewController` via `SafariServices`)
-//! - Zero-bloat QR scanner `PlatformView` slot (`"scion.qr_scanner"` via `AVCaptureSession`)
-//! - Native voice dictation bridge (`SFSpeechRecognizer`) with graceful permission fallback.
+//! - In-app dismissible browser sheet (`SFSafariViewController` via `SafariServices`) — gated
+//!   behind the `sdk-browser` feature so a default build never links `SafariServices`.
+//! - Native voice dictation bridge (`SFSpeechRecognizer` via `Speech`) — gated behind the `voice`
+//!   feature so a default build never links `Speech`.
+//!
+//! The QR scanner `PlatformView` (`"scion.qr_scanner"`) and its `AVFoundation` linkage live in the
+//! `sdk-camera` module ([`crate::sdk::camera`]); nothing here links `AVFoundation`.
 
+#[cfg(any(feature = "sdk-browser", feature = "voice"))]
+use scion_platform::PlatformError;
+
+#[cfg(any(feature = "sdk-browser", feature = "voice"))]
+use objc2::{class, msg_send};
+
+#[cfg(feature = "sdk-browser")]
 use objc2::rc::Retained;
+#[cfg(feature = "sdk-browser")]
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
-use objc2_core_foundation::CGRect;
+#[cfg(feature = "sdk-browser")]
+use objc2::MainThreadMarker;
+#[cfg(feature = "sdk-browser")]
 use objc2_foundation::{NSString, NSURL};
-use objc2_ui_kit::{UIApplication, UIColor, UIView};
+#[cfg(feature = "sdk-browser")]
+use objc2_ui_kit::UIApplication;
+#[cfg(feature = "sdk-browser")]
 use scion_platform::browser::{BrowserOptions, InAppBrowser};
-use scion_platform::qr::QR_SCANNER_SLOT;
+
+#[cfg(feature = "voice")]
+use scion_platform::PermissionStatus;
+#[cfg(feature = "voice")]
 use scion_platform::speech::{DictationEvent, DictationState, VoiceDictation};
-use scion_platform::{PermissionStatus, PlatformError};
 
-use crate::embed::{PlatformViewHandlers, register_platform_view_with};
-
+#[cfg(feature = "sdk-browser")]
 #[link(name = "SafariServices", kind = "framework")]
 unsafe extern "C" {}
 
-#[link(name = "AVFoundation", kind = "framework")]
-unsafe extern "C" {}
-
+#[cfg(feature = "voice")]
 #[link(name = "Speech", kind = "framework")]
 unsafe extern "C" {}
 
-/// Registers iOS native browser (`SFSafariViewController`), QR scanner `PlatformView`
-/// (`AVCaptureSession`), and `SFSpeechRecognizer` dictation bridges with `scion-platform`.
-pub fn install_ios_bridges(mtm: MainThreadMarker) {
+/// Registers the iOS native browser (`SFSafariViewController`) and `SFSpeechRecognizer` dictation
+/// bridges with `scion-platform`. Each arm compiles only when its feature is enabled, so a default
+/// build installs nothing here and links neither `SafariServices` nor `Speech`.
+#[cfg(any(feature = "sdk-browser", feature = "voice"))]
+pub fn install_ios_bridges() {
+    #[cfg(feature = "sdk-browser")]
     scion_platform::browser::install(IosSafariBrowser);
+    #[cfg(feature = "voice")]
     scion_platform::speech::install(|| Box::new(IosSpeechRecognizer::new()));
-
-    // Register the `scion.qr_scanner` PlatformView slot backed by an AVFoundation preview host.
-    register_platform_view_with(
-        QR_SCANNER_SLOT,
-        mtm,
-        PlatformViewHandlers {
-            create: Box::new(|_params, mtm| {
-                let view = UIView::initWithFrame(UIView::alloc(mtm), CGRect::ZERO);
-                view.setBackgroundColor(Some(&UIColor::blackColor()));
-                view
-            }),
-            update: None,
-            unmount: None,
-        },
-    );
 }
 
+#[cfg(feature = "sdk-browser")]
 struct IosSafariBrowser;
 
+#[cfg(feature = "sdk-browser")]
 impl InAppBrowser for IosSafariBrowser {
     fn open(&self, url: &str, _options: BrowserOptions) -> Result<(), PlatformError> {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -87,11 +92,13 @@ impl InAppBrowser for IosSafariBrowser {
     }
 }
 
+#[cfg(feature = "voice")]
 struct IosSpeechRecognizer {
     state: DictationState,
     events: Vec<DictationEvent>,
 }
 
+#[cfg(feature = "voice")]
 impl IosSpeechRecognizer {
     fn new() -> Self {
         Self {
@@ -101,6 +108,7 @@ impl IosSpeechRecognizer {
     }
 }
 
+#[cfg(feature = "voice")]
 impl VoiceDictation for IosSpeechRecognizer {
     fn permission_status(&self) -> PermissionStatus {
         // SFSpeechRecognizerAuthorizationStatus: 0=NotDetermined, 1=Denied, 2=Restricted, 3=Authorized

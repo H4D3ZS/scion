@@ -52,7 +52,9 @@ pub use scion_platform;
     feature = "sdk-secure-store", feature = "sdk-filesystem", feature = "sdk-sqlite",
     feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network",
     feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share",
-    feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker"
+    feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker",
+    feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-media-library",
+    feature = "sdk-audio", feature = "sdk-video"
 ))]
 pub mod sdk {
     #[cfg(feature = "sdk-haptics")]
@@ -85,6 +87,16 @@ pub mod sdk {
     pub use scion_platform::sdk::system_ui;
     #[cfg(feature = "sdk-document-picker")]
     pub use scion_platform::sdk::document_picker;
+    #[cfg(feature = "sdk-camera")]
+    pub use scion_platform::sdk::camera;
+    #[cfg(feature = "sdk-photos")]
+    pub use scion_platform::sdk::photos;
+    #[cfg(feature = "sdk-media-library")]
+    pub use scion_platform::sdk::media_library;
+    #[cfg(feature = "sdk-audio")]
+    pub use scion_platform::sdk::audio;
+    #[cfg(feature = "sdk-video")]
+    pub use scion_platform::sdk::video;
 }
 
 #[cfg(feature = "ui")]

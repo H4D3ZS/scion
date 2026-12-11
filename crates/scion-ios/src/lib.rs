@@ -39,7 +39,7 @@ pub mod mounter;
 pub mod net;
 #[cfg(target_os = "ios")]
 pub mod observers;
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", any(feature = "sdk-browser", feature = "voice")))]
 pub mod platform_bridges;
 #[cfg(target_os = "ios")]
 pub(crate) mod rich;

@@ -29,6 +29,16 @@ pub mod system_ui;
 pub mod location;
 #[cfg(feature = "sdk-document-picker")]
 pub mod document_picker;
+#[cfg(feature = "sdk-camera")]
+pub mod camera;
+#[cfg(feature = "sdk-photos")]
+pub mod photos;
+#[cfg(feature = "sdk-media-library")]
+pub mod media_library;
+#[cfg(feature = "sdk-audio")]
+pub mod audio;
+#[cfg(feature = "sdk-video")]
+pub mod video;
 
 /// Installs every enabled native SDK backend into the `scion_platform::sdk` registries. Called
 /// once from `boot_state`. Each arm is compiled only when its feature is on.
@@ -57,10 +67,25 @@ pub fn install_all() {
     location::install();
     #[cfg(feature = "sdk-document-picker")]
     scion_platform::sdk::document_picker::install(document_picker::IosDocumentPicker);
+    #[cfg(feature = "sdk-camera")]
+    camera::install();
+    #[cfg(feature = "sdk-photos")]
+    scion_platform::sdk::photos::install(photos::IosPhotoPicker);
+    #[cfg(feature = "sdk-media-library")]
+    scion_platform::sdk::media_library::install(media_library::IosMediaLibrary);
+    #[cfg(feature = "sdk-audio")]
+    scion_platform::sdk::audio::install(audio::IosAudio);
+    #[cfg(feature = "sdk-video")]
+    video::install();
+
+    // Browser (`SFSafariViewController`) and voice (`SFSpeechRecognizer`) bridges register only
+    // when their features are enabled; the module compiles under the same gate.
+    #[cfg(any(feature = "sdk-browser", feature = "voice"))]
+    crate::platform_bridges::install_ios_bridges();
 }
 
 /// The topmost presented view controller of the key window (for presenting sheets/pickers).
-#[cfg(any(feature = "sdk-share", feature = "sdk-document-picker"))]
+#[cfg(any(feature = "sdk-share", feature = "sdk-document-picker", feature = "sdk-photos"))]
 pub(crate) fn top_view_controller(
     mtm: objc2::MainThreadMarker,
 ) -> Option<objc2::rc::Retained<objc2_ui_kit::UIViewController>> {

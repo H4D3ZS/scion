@@ -29,7 +29,7 @@ pub mod secure_storage;
 pub mod measure;
 #[cfg(target_os = "android")]
 pub mod net;
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", any(feature = "sdk-browser", feature = "sdk-camera", feature = "voice")))]
 pub mod platform_bridges;
 
 #[cfg(target_os = "android")]
