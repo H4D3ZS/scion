@@ -17,7 +17,7 @@ use idevice::provider::UsbmuxdProvider;
 use idevice::rsd::RsdHandshake;
 use idevice::syslog_relay::SyslogRelayClient;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice};
-use idevice::{IdeviceService, ReadWrite, RsdService, core_device_proxy::CoreDeviceProxy};
+use idevice::{IdeviceService, ReadWrite, core_device_proxy::CoreDeviceProxy};
 use plist::{Dictionary, Value};
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -328,18 +328,30 @@ pub async fn launch_app(
             "failed to connect to Remote Service Discovery (RSD) port {rsd_port}: {e}"
         ))
     })?;
-    let mut handshake = RsdHandshake::new(rsd_stream).await.map_err(|e| {
+    let handshake = RsdHandshake::new(rsd_stream).await.map_err(|e| {
         DeployError::Device(format!("RSD handshake failed: {e}"))
     })?;
 
     // Primary path: iOS 17+ CoreDevice AppService (supports arguments, environment, and PTY stdio).
-    if let Ok(mut app_service) = AppServiceClient::connect_rsd(&mut handle, &mut handshake).await {
-        let (stdio_uuid, stdio_stream) = if opts.attach_stdio {
-            match OpenStdioSocketClient::connect_rsd(&mut handle, &mut handshake).await {
-                Ok(mut stdio_client) => match stdio_client.read_uuid().await {
-                    Ok(uuid) => (Some(uuid), Some(stdio_client.inner)),
-                    Err(_) => (None, None),
-                },
+    if let Some(app_port) = handshake
+        .services
+        .get("com.apple.coredevice.appservice")
+        .map(|s| s.port)
+        && let Ok(app_stream) = handle.connect(app_port).await
+        && let Ok(mut app_service) = AppServiceClient::new(Box::new(app_stream) as Box<dyn ReadWrite>).await
+    {
+        let (stdio_uuid, stdio_stream) = if opts.attach_stdio
+            && let Some(stdio_port) = handshake
+                .services
+                .get("com.apple.coredevice.openstdiosocket")
+                .map(|s| s.port)
+            && let Ok(stdio_raw) = handle.connect(stdio_port).await
+        {
+            let mut stdio_client = OpenStdioSocketClient {
+                inner: Box::new(stdio_raw),
+            };
+            match stdio_client.read_uuid().await {
+                Ok(uuid) => (Some(uuid), Some(stdio_client.inner)),
                 Err(_) => (None, None),
             }
         } else {
@@ -385,14 +397,23 @@ pub async fn launch_app(
     }
 
     // Fallback path: DVT RemoteServerClient + ProcessControlClient over RSD.
-    let mut dvt = RemoteServerClient::connect_rsd(&mut handle, &mut handshake)
-        .await
-        .map_err(|e| {
-            DeployError::Device(format!(
-                "neither CoreDevice AppService nor DVT RemoteServer is available on device: {e}. \
+    let dvt_port = handshake
+        .services
+        .get("com.apple.instruments.dtservicehub")
+        .map(|s| s.port)
+        .ok_or_else(|| {
+            DeployError::Device(
+                "neither CoreDevice AppService nor DVT RemoteServer is advertised on device. \
                  Ensure Developer Mode is enabled and the Developer Disk Image (DDI) is mounted."
-            ))
+                    .into(),
+            )
         })?;
+    let dvt_stream = handle.connect(dvt_port).await.map_err(|e| {
+        DeployError::Device(format!(
+            "failed to connect to DVT RemoteServer port {dvt_port}: {e}"
+        ))
+    })?;
+    let mut dvt = RemoteServerClient::new(Box::new(dvt_stream) as Box<dyn ReadWrite>);
     dvt.read_message(0)
         .await
         .map_err(|e| DeployError::Device(format!("DVT handshake failed: {e}")))?;

@@ -12,6 +12,8 @@ pub mod device;
 pub mod ipa;
 pub mod logs;
 pub mod signing;
+pub mod sim;
+pub mod target;
 
 use std::fmt;
 
@@ -59,5 +61,10 @@ pub use logs::{
 pub use signing::{
     ForbiddenReleaseSymbol, P12_PASSWORD_ENV, ProvisioningProfile, SignOptions, SignedBundleReport,
     SigningIdentity, check_release_252_compliance, load_p12_identity, parse_mobileprovision,
-    resolve_p12_password, sign_app_bundle,
+    resolve_p12_password, sign_app_bundle, sign_app_bundle_adhoc,
+};
+pub use sim::{XcodeSimProvider, parse_simctl_devices_json};
+pub use target::{
+    BoxFuture, IosTarget, IosTargetCapabilities, IosTargetKind, IosTargetProvider, LogLineCb,
+    ProgressCb, ProviderDiscoveryStatus, UsbmuxdProvider, discover_from_providers, select_target,
 };

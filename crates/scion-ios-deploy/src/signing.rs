@@ -592,6 +592,94 @@ pub fn sign_app_bundle(options: &SignOptions) -> Result<SignedBundleReport, Depl
     })
 }
 
+/// Signs an iOS `.app` bundle ad-hoc via `apple-codesign` (strictly for dev / `vphone` /
+/// emulator targets — NEVER permitted for `--release` production signing).
+pub fn sign_app_bundle_adhoc(
+    app_path: &Path,
+    bundle_id_override: Option<&str>,
+) -> Result<SignedBundleReport, DeployError> {
+    if !app_path.is_dir() {
+        return Err(DeployError::Signing(format!(
+            "app bundle directory does not exist: {}",
+            app_path.display()
+        )));
+    }
+    let mut info_dict = read_info_plist(app_path)?;
+    if let Some(override_id) = bundle_id_override {
+        if override_id.trim().is_empty() {
+            return Err(DeployError::Signing(
+                "--bundle-id override cannot be empty".into(),
+            ));
+        }
+        info_dict.insert(
+            "CFBundleIdentifier".to_string(),
+            Value::String(override_id.to_string()),
+        );
+        write_info_plist(app_path, &info_dict)?;
+    }
+
+    let bundle_id = info_dict
+        .get("CFBundleIdentifier")
+        .and_then(Value::as_string)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            DeployError::Signing(format!(
+                "{} is missing CFBundleIdentifier",
+                app_path.join("Info.plist").display()
+            ))
+        })?
+        .to_string();
+
+    remove_stale_code_signatures(app_path)?;
+
+    let nested_items = discover_nested_signable_items(app_path)?;
+    let mut signed_nested_items = Vec::with_capacity(nested_items.len());
+    for item in &nested_items {
+        let mut settings = SigningSettings::default();
+        if item.is_dir()
+            && let Ok(nested_info) = read_info_plist(item)
+            && let Some(nested_id) = nested_info
+                .get("CFBundleIdentifier")
+                .and_then(Value::as_string)
+        {
+            settings.set_binary_identifier(SettingsScope::Main, nested_id);
+        }
+        UnifiedSigner::new(settings)
+            .sign_path_in_place(item)
+            .map_err(|e| {
+                DeployError::Signing(format!(
+                    "apple-codesign failed ad-hoc signing {}: {e}",
+                    item.display()
+                ))
+            })?;
+        signed_nested_items.push(
+            item.strip_prefix(app_path)
+                .unwrap_or(item)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+
+    let mut main_settings = SigningSettings::default();
+    main_settings.set_binary_identifier(SettingsScope::Main, &bundle_id);
+    UnifiedSigner::new(main_settings)
+        .sign_path_in_place(app_path)
+        .map_err(|e| {
+            DeployError::Signing(format!(
+                "apple-codesign failed ad-hoc signing {}: {e}",
+                app_path.display()
+            ))
+        })?;
+
+    Ok(SignedBundleReport {
+        bundle_id,
+        team_id: "ad-hoc".to_string(),
+        profile_name: "ad-hoc (dev/emulator only)".to_string(),
+        signed_nested_items,
+        release_audited: false,
+    })
+}
+
 fn build_base_settings<'a>(
     identity: &'a SigningIdentity,
     fallback_team_id: &str,
