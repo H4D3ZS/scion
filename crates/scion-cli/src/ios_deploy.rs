@@ -381,6 +381,22 @@ pub fn resolve_deploy_signing_policy(
 /// Executes `scion deploy --ios`: resolves the target across `usbmuxd`/`simctl`/`vphone`,
 /// optionally builds (via Xcode or Phonycode), enforces signing/2.5.2 policy, signs, packages
 /// `.ipa` when `--out` is given, installs, launches, and streams logs purely in Rust.
+/// Whether the project's `scion.toml` enables the `push` SDK module (`[sdk] enabled = [... "push"]`).
+fn push_enabled_in_project() -> bool {
+    std::env::current_dir()
+        .ok()
+        .and_then(|dir| crate::scion_toml::ScionToml::load(&dir).ok())
+        .map(|toml| push_enabled(&toml))
+        .unwrap_or(false)
+}
+
+/// Whether a parsed `scion.toml` enables the `push` SDK module.
+fn push_enabled(toml: &crate::scion_toml::ScionToml) -> bool {
+    toml.list("sdk.enabled").iter().any(|m| m == "push")
+}
+
+/// Executes `scion deploy --ios`: resolves the target, signs (or ad-hoc signs) the bundle, warns
+/// when a push-enabled app is deployed unsigned, installs, optionally launches, and streams logs.
 pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, String> {
     let selected_target: Option<IosTarget> = if opts.sign_only {
         None
@@ -489,6 +505,18 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
             }
             None => {}
         }
+    }
+
+    // A signed `.mobileprovision` with `aps-environment` is required for APNs; an ad-hoc or
+    // unsigned deploy of a push-enabled app cannot register for remote notifications.
+    if signing_mode != "p12" && push_enabled_in_project() {
+        eprintln!(
+            "[scion deploy] warning: `push` is enabled in scion.toml but this is a {} deploy. \
+             Remote notifications (APNs device tokens) need a signed deploy with a \
+             `.mobileprovision` that carries `aps-environment`; pass --p12 and --profile. \
+             Local notifications and the rest of the app still work.",
+            if signing_mode == "none" { "unsigned" } else { "ad-hoc" }
+        );
     }
 
     if bundle_id.is_none()
@@ -1093,6 +1121,16 @@ fn default_ios_info_plist(executable: &str) -> String {
 mod tests {
     use super::*;
     use scion_ios_deploy::IosTargetCapabilities;
+
+    #[test]
+    fn push_warning_triggers_only_when_push_is_enabled() {
+        let with_push = crate::scion_toml::ScionToml::parse("[sdk]\nenabled = [\"camera\", \"push\"]\n");
+        assert!(push_enabled(&with_push));
+        let without = crate::scion_toml::ScionToml::parse("[sdk]\nenabled = [\"camera\", \"haptics\"]\n");
+        assert!(!push_enabled(&without));
+        let none = crate::scion_toml::ScionToml::parse("[ios]\nteam_id = \"ABC\"\n");
+        assert!(!push_enabled(&none));
+    }
 
     #[test]
     fn parses_deploy_ios_flags_cleanly() {

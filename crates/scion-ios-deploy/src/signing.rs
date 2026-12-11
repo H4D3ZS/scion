@@ -986,6 +986,39 @@ mod tests {
     }
 
     #[test]
+    fn merges_aps_environment_and_keychain_groups_into_resolved_entitlements() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>Name</key><string>Push Profile</string>
+    <key>UUID</key><string>22222222-3333-4444-5555-666666666666</string>
+    <key>TeamIdentifier</key><array><string>TEAM123456</string></array>
+    <key>ApplicationIdentifierPrefix</key><array><string>TEAM123456</string></array>
+    <key>Entitlements</key>
+    <dict>
+        <key>application-identifier</key><string>TEAM123456.dev.scion.*</string>
+        <key>aps-environment</key><string>development</string>
+        <key>keychain-access-groups</key>
+        <array><string>TEAM123456.dev.scion.shared</string></array>
+        <key>get-task-allow</key><true/>
+    </dict>
+</dict>
+</plist>"#;
+        // Raw XML plist is accepted directly (test fixtures), no CMS wrapper required.
+        let profile = parse_mobileprovision(xml.as_bytes()).expect("parse profile");
+        let resolved = profile
+            .resolved_entitlements_xml("dev.scion.demo")
+            .expect("resolved entitlements");
+        // The wildcard application-identifier resolves to the concrete bundle id, and the
+        // push + keychain entitlements survive the merge into the Mach-O signature.
+        assert!(resolved.contains("TEAM123456.dev.scion.demo"), "resolved app id: {resolved}");
+        assert!(resolved.contains("aps-environment"), "aps-environment preserved");
+        assert!(resolved.contains("development"));
+        assert!(resolved.contains("keychain-access-groups"), "keychain groups preserved");
+        assert!(resolved.contains("TEAM123456.dev.scion.shared"));
+    }
+
+    #[test]
     fn rejects_bundle_id_mismatch_before_signing() {
         let dir = temp_dir("mismatch");
         let app = dir.join("Demo.app");
