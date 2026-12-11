@@ -1,0 +1,185 @@
+---
+title: Native SDK Reference (Wave 1) — Scion Framework
+description: The 20 Wave 1 scion::sdk::* capabilities — camera, photos, media library, audio, video, biometrics, location, push, permissions, secure store, SQLite, filesystem, document picker, haptics, share, clipboard, browser, device, network, and system UI — with real native iOS and Android backends, copy-pasteable Rust, required frameworks and permissions, APNs setup, and honest platform caveats.
+---
+
+Scion's native SDK suite gives 100% Safe Rust app code one portable surface — `scion::sdk::*` — backed by **real** native implementations on each platform (objc2/UIKit + `AVFoundation`/`Photos`/`PHPicker`/`AVPlayer`/`LocalAuthentication`/`CoreLocation`/`UserNotifications` on iOS; packed-array JNI + `Camera2`/`MediaStore`/`MediaPlayer`/`BiometricPrompt`/`VideoView` on Android). No capability links an OS framework unless you opt into it — a default app links **none** of the optional frameworks.
+
+See every capability live in **Scion Go → SDK Lab** (`apps/scion-go`), which enables all 20 modules and drives each one with interactive controls.
+
+## 1. Quick start
+
+Enable the capabilities you use with `scion add` (idempotent — it edits `scion.toml`, never your Rust):
+
+```bash
+scion add camera photos location haptics
+scion add --list          # show the full Wave 1 catalogue
+```
+
+That writes a `[sdk]` block plus editable usage strings to `scion.toml`:
+
+```toml
+[sdk]
+enabled = ["camera", "photos", "location", "haptics"]
+
+[sdk.usage]
+NSCameraUsageDescription = "Scan receipts and attach photos."
+NSPhotoLibraryUsageDescription = "Pick images to attach."
+NSLocationWhenInUseUsageDescription = "Show stores near you."
+```
+
+From the `[sdk]` block Scion **generates**, with zero Xcode/Gradle:
+
+- iOS `Info.plist` usage descriptions (every privacy key you set above),
+- iOS `PrivacyInfo.xcprivacy` Required-Reason API declarations (e.g. `FileTimestamp`, `DiskSpace`, `SystemBootTime`),
+- Android `AndroidManifest.xml` `<uses-permission>` / `<queries>` entries,
+
+and threads the matching Cargo features (`sdk-<module>`) through `scion-platform → scion-ios/scion-android → scion-ui → scion`. An empty `[sdk]` contributes nothing, so a default build (like `scion-gallery`) links no optional framework. `scion check --strict` (SCION021) fails the build if a usage key has no enabling module, or a module name is unknown.
+
+Then call the portable API from Safe Rust:
+
+```rust
+use scion::sdk;
+
+let status = sdk::permissions::request(sdk::permissions::Permission::Camera);
+sdk::haptics::impact(sdk::haptics::ImpactStyle::Medium);
+```
+
+## 2. The 20 Wave 1 modules
+
+| Module | `scion::sdk::` | iOS framework(s) | Android permission | Summary |
+| --- | --- | --- | --- | --- |
+| permissions | `permissions` | — | — | Unified runtime permission status/request |
+| push | `push` | UserNotifications | POST_NOTIFICATIONS | Local + remote (APNs/FCM seam) notifications |
+| haptics | `haptics` | CoreHaptics | VIBRATE | Impact / notification / selection feedback |
+| secure-store | `secure_store` | Security | — | Keychain / Android KeyStore key-value |
+| filesystem | `filesystem` | — | — | App container dirs + std::fs helpers |
+| sqlite | `sqlite` | — | — | Embedded SQLite rooted in app data |
+| clipboard | `clipboard` | — | — | Copy / paste text |
+| device | `device` | — | — | Device + battery + thermal info |
+| network | `network` | Network | ACCESS_NETWORK_STATE | Reachability + change subscriptions |
+| biometrics | `biometrics` | LocalAuthentication | USE_BIOMETRIC | Face ID / Touch ID / BiometricPrompt |
+| location | `location` | CoreLocation | ACCESS_FINE/COARSE_LOCATION | One-shot + watched geolocation |
+| share | `share` | — | — | System share sheet |
+| browser | `browser` | SafariServices | — | In-app browser (SFSafariVC / Custom Tabs) |
+| system-ui | `system_ui` | — | — | Keep-awake, brightness, orientation, status bar |
+| document-picker | `document_picker` | UniformTypeIdentifiers | — | System document picker |
+| camera | `camera` | AVFoundation | CAMERA | Preview, photo/video capture, torch/zoom, QR |
+| photos | `photos` | PhotosUI, Photos | READ_MEDIA_IMAGES | System photo/video picker |
+| media-library | `media_library` | Photos | READ_MEDIA_IMAGES/VIDEO | Save images/videos to the library |
+| audio | `audio` | AVFoundation | RECORD_AUDIO | Playback + recording |
+| video | `video` | AVFoundation, AVKit | — | Native video playback surface |
+
+## 3. Copy-pasteable snippets
+
+### Permissions & push
+
+```rust
+use scion::sdk::{permissions::{self, Permission}, push};
+
+let _ = permissions::request(Permission::Notifications);
+
+// Local notification in 5 seconds.
+let _ = push::schedule_local(&push::LocalNotification {
+    id: 1, title: "Hello".into(), body: "From Scion".into(),
+    delay_secs: 5, badge: Some(1),
+});
+
+// Remote APNs/FCM token (async — arrives on the callback).
+push::on_token(|t| println!("{} token = {}", t.platform, t.token));
+let _ = push::register();
+```
+
+### Camera, photos, media library
+
+```rust
+use scion::sdk::{camera, photos, media_library};
+
+// Preview is a PlatformView:
+cx.platform_view(camera::CAMERA_PREVIEW_SLOT).width_pct(100.0).height(Dimension::Px(220.0));
+
+camera::toggle_torch(true);
+camera::switch_camera(camera::CameraFacing::Front);
+camera::set_zoom(2.0);
+camera::capture_photo(Box::new(|res| {
+    if let Ok(m) = res { println!("photo at {}", m.path.display()); }
+}));
+
+photos::pick(photos::PhotoPickerOptions { filter: photos::MediaFilter::All, allow_multiple: true, max: 5 },
+    Box::new(|res| { if let Ok(items) = res { println!("picked {}", items.len()); } }));
+
+media_library::save_image("/path/to/photo.jpg", Box::new(|res| { let _ = res; }));
+```
+
+### Audio & video
+
+```rust
+use scion::sdk::{audio, video};
+
+let id = audio::play("/path/clip.m4a", false, 1.0)?;
+audio::set_volume(id, 0.5);
+
+audio::start_recording("/path/out.m4a")?;
+let saved = audio::stop_recording()?;
+
+// Video surface is a PlatformView:
+cx.platform_view(video::VIDEO_VIEW_SLOT).width_pct(100.0).height(Dimension::Px(200.0));
+video::load("https://example.com/clip.mp4")?;
+video::play();
+```
+
+### Biometrics & location
+
+```rust
+use scion::sdk::{biometrics, location};
+
+let a = biometrics::availability();          // kind + can_authenticate
+biometrics::authenticate(biometrics::BiometricPromptOptions {
+    reason: "Unlock".into(), fallback_to_passcode: true,
+    title: "App".into(), subtitle: String::new(),
+}, Box::new(|res| { let _ = res; }));
+
+location::current_position(location::LocationOptions::default(),
+    Box::new(|res| { if let Ok(l) = res { println!("{},{}", l.latitude, l.longitude); } }));
+```
+
+### Storage, files, device
+
+```rust
+use scion::sdk::{secure_store, sqlite, filesystem, device, network, clipboard, share, browser};
+
+secure_store::set("token", "s3cr3t")?;
+let token = secure_store::get("token")?;
+
+let mut db = sqlite::Database::open("app.db")?;
+db.execute("CREATE TABLE t(id INTEGER, name TEXT)", &[])?;
+
+let docs = filesystem::documents_dir();
+let d = device::info();          // brand/model/os/locale
+let n = network::status();       // kind + is_connected
+clipboard::set_string("copied");
+let _ = share::share_text("Hi", "Title");
+let _ = browser::open("https://scion.dev", browser::BrowserOptions::default());
+```
+
+## 4. APNs remote push provisioning (iOS)
+
+Remote tokens require a **real signing identity** — ad-hoc builds will not receive one:
+
+1. Enable the Push Notifications capability and set `aps-environment` (`development` / `production`) in your entitlements.
+2. Ship with a signed `.mobileprovision` whose App ID has Push enabled (pass a real `--p12` + `--profile` to `scion ship`, not `--ad-hoc`).
+3. `push::register()` triggers `registerForRemoteNotifications`; the device-token bytes are delivered to `push::on_token` as a lowercase hex string.
+4. Wire your server/FCM transport behind the `RemotePushProvider` seam (no transport ships in Wave 1).
+
+`scion ship` emits `PrivacyInfo.xcprivacy` automatically from the enabled modules' Required-Reason APIs, and refuses an ad-hoc/unsigned push build with a warning rather than a silent no-op.
+
+## 5. Honest platform caveats
+
+Scion never papers over a platform gap — each degrades to a typed error or documented no-op, never a silent stub:
+
+- **Android `camera::start_recording`** returns `SdkError::Unavailable` — Camera2 movie recording is not wired yet (photo capture, preview, torch, zoom, switch, and QR all work).
+- **Android `video` mute** (`video::set_muted`) is a **no-op** — `VideoView` exposes no direct mute; per-stream volume lands with the `MediaPlayer`-backed player in a later wave.
+- **Android local notifications** fire via `Handler.postDelayed` — the delay is **process-lived** (an exact-alarm `AlarmManager` path is a later wave).
+- **iOS remote push tokens** require a signed `.mobileprovision` with `aps-environment`; the Simulator and ad-hoc builds never deliver one.
+- **iOS default-build framework footprint:** a default app links **none** of `AVFoundation`, `Photos`, `PhotosUI`, `LocalAuthentication`, `SafariServices`, `Speech`, or `Network`. `otool -L` on a default binary does still show `UserNotifications`, `CoreLocation`, `CoreData`, `CloudKit`, and `CoreImage` — these are **base Apple-SDK reexports** surfaced by linking `UIKit`/`Foundation`, present with zero SDK features enabled, not introduced by any Scion SDK module (the `objc2-user-notifications` / `objc2-core-location` crates are optional and compiled only under `sdk-push`/`sdk-permissions` / `sdk-location`).
+- **Android biometrics** reports `Fingerprint` when any enrolled biometric can authenticate — the platform API hides the exact modality below `BiometricManager`.

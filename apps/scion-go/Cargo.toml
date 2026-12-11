@@ -15,9 +15,15 @@ name = "scion-go"
 path = "src/main.rs"
 
 [dependencies]
-# Scion Go drives a live QR scanner (camera), the in-app browser, and voice dictation via the
-# embedded agent cockpit, so it opts into exactly those native SDK features.
-scion = { workspace = true, features = ["sdk-camera", "sdk-browser", "voice"] }
+# Scion Go hosts the built-in interactive SDK & Hardware Lab, so it opts into the ENTIRE Wave 1
+# native SDK suite (all 20 modules) plus voice dictation. apps/scion-remote stays lean and only
+# enables the surfaces its cockpit uses.
+scion = { workspace = true, features = [
+    "sdk-permissions", "sdk-push", "sdk-haptics", "sdk-secure-store", "sdk-filesystem",
+    "sdk-sqlite", "sdk-clipboard", "sdk-device", "sdk-network", "sdk-biometrics",
+    "sdk-location", "sdk-share", "sdk-browser", "sdk-system-ui", "sdk-document-picker",
+    "sdk-camera", "sdk-photos", "sdk-media-library", "sdk-audio", "sdk-video", "voice",
+] }
 scion-agent-cockpit = { path = "../../crates/scion-agent-cockpit" }
 scion-agent-protocol = { path = "../../crates/scion-agent-protocol" }
 scion-platform.workspace = true

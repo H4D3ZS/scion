@@ -674,7 +674,7 @@ fn physics_page(cx: &mut UiContext<'_>, theme: Theme) {
         })
         .align_items(Align::Center)
         .width(Dimension::Percent(100.0));
-        let (spatial, effects) = (spatial.expect("dot"), effects.expect("dot"));
+        let (Some(spatial), Some(effects)) = (spatial, effects) else { return };
         button(cx, "Animate", ButtonVariant::Secondary, theme).on_tap(move || {
             let on = !flipped.get_untracked();
             flipped.set(on);
@@ -828,7 +828,7 @@ fn lists_page(cx: &mut UiContext<'_>, theme: Theme) {
 /// One captioned shader panel: `height` tall, rounded, painted by `shader`.
 /// `base` is the solid background under the shader: the first-frame / no-GPU fallback, and what
 /// the contrast audit measures `ink` against.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "a shader panel needs its geometry, colors, caption and shader as distinct inputs")]
 fn shader_panel(
     cx: &mut UiContext<'_>,
     title: &str,

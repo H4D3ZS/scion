@@ -187,10 +187,10 @@ Appearance, GalleryHandles, GalleryState, LAB_PAGES, MAX_CONTENT_WIDTH, NATIVE_S
 
 build_wasm_app
 
-### scion-go (API 693d3c366871)
+### scion-go (API ab57268c0377)
 Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit.
 
-ScionGoHandles, ScionGoTab, build_scion_go, preview_host::DEFAULT_FRAME_FUEL, preview_host::MAX_MEMORY_BYTES, preview_host::MAX_OPS_PER_FRAME, preview_host::MAX_WASM_BYTES, preview_host::PreviewBootResult, preview_host::RedBoxTrap, preview_host::boot_sandboxed_preview, preview_host::parse_preview_link, preview_host::sha256_hex
+ScionGoHandles, ScionGoTab, build_scion_go, preview_host::DEFAULT_FRAME_FUEL, preview_host::MAX_MEMORY_BYTES, preview_host::MAX_OPS_PER_FRAME, preview_host::MAX_WASM_BYTES, preview_host::PreviewBootResult, preview_host::RedBoxTrap, preview_host::boot_sandboxed_preview, preview_host::parse_preview_link, preview_host::sha256_hex, sdk_lab::LabBus, sdk_lab::LabHandles, sdk_lab::LabState, sdk_lab::build_sdk_lab, sdk_lab::new_bus
 
 ### scion-ios (API 86040715e266)
 Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`.

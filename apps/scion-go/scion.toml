@@ -4,3 +4,22 @@
 [dev_host]
 dev_host = true
 allow_wasmi_binaries = ["scion-go"]
+
+# The built-in SDK & Hardware Lab exercises every Wave 1 capability, so Scion Go enables the full
+# suite. `scion add` keeps this list and the usage strings below in sync with Info.plist /
+# AndroidManifest / PrivacyInfo.xcprivacy generation.
+[sdk]
+enabled = [
+    "permissions", "push", "haptics", "secure-store", "filesystem",
+    "sqlite", "clipboard", "device", "network", "biometrics",
+    "location", "share", "browser", "system-ui", "document-picker",
+    "camera", "photos", "media-library", "audio", "video",
+]
+
+[sdk.usage]
+NSCameraUsageDescription = "Scion Go's SDK Lab previews the live camera, captures photos, and scans QR codes."
+NSMicrophoneUsageDescription = "Scion Go's SDK Lab records short audio clips to demonstrate the audio API."
+NSPhotoLibraryUsageDescription = "Scion Go's SDK Lab lets you pick photos and videos from your library."
+NSPhotoLibraryAddUsageDescription = "Scion Go's SDK Lab saves captured photos back to your library."
+NSFaceIDUsageDescription = "Scion Go's SDK Lab demonstrates Face ID / Touch ID authentication."
+NSLocationWhenInUseUsageDescription = "Scion Go's SDK Lab reads your current location to demonstrate the geolocation API."

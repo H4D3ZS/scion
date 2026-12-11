@@ -77,6 +77,7 @@ export default defineConfig({
         {
           label: 'Tooling & Deploy',
           items: [
+            { label: 'Native SDK Reference (Wave 1)', slug: 'guides/sdk-reference' },
             { label: 'Pure-Rust iOS Deploy', slug: 'guides/ios-deploy' },
             { label: 'Phonycode & External vphone', slug: 'guides/phonycode-vphone' },
             { label: 'Verification & App Store 2.5.2', slug: 'guides/verification-252' },

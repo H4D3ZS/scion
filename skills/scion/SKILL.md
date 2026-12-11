@@ -715,6 +715,55 @@ behind a panic firewall: a Rust panic becomes a structured `CrashReport` for the
 of a process abort, and `scion build --release --platform ios|android` writes the matching
 dSYM / unstripped `.so` under `dist/symbols/`.
 
+### 17. Native OS capabilities (`scion::sdk::*`)
+
+Twenty Wave 1 capabilities ship with **real** native iOS + Android backends behind one Safe-Rust surface. Opt in with `scion add` (never hand-edit Info.plist / AndroidManifest / PrivacyInfo — they are generated from `scion.toml` `[sdk]`):
+
+```bash
+scion add camera photos location haptics push    # idempotent; --list shows all 20
+```
+
+```toml
+# scion.toml (written by `scion add`)
+[sdk]
+enabled = ["camera", "photos", "location", "haptics", "push"]
+[sdk.usage]
+NSCameraUsageDescription = "Scan receipts."
+NSLocationWhenInUseUsageDescription = "Show nearby stores."
+```
+
+Then call the portable API (100% Safe Rust); a module links its OS framework only when enabled, so a default app links none:
+
+```rust,ignore
+use scion::sdk;
+
+// Sync capabilities return immediately.
+let _ = sdk::permissions::request(sdk::permissions::Permission::Camera);
+sdk::haptics::impact(sdk::haptics::ImpactStyle::Medium);
+sdk::clipboard::set_string("copied");
+let dev = sdk::device::info();
+let net = sdk::network::status();
+sdk::secure_store::set("token", "s3cr3t")?;
+let mut db = sdk::sqlite::Database::open("app.db")?;
+
+// Camera / video previews are PlatformViews; capture/transport go through the controller.
+cx.platform_view(sdk::camera::CAMERA_PREVIEW_SLOT).width_pct(100.0).height(Dimension::Px(220.0));
+sdk::camera::capture_photo(Box::new(|res| { let _ = res; }));   // async -> callback
+sdk::camera::toggle_torch(true);
+
+// Async capabilities deliver on an OS callback thread — route results through your own
+// Send-safe channel/Mutex and update Signals on the UI thread (never set a Signal from the
+// callback thread directly).
+sdk::biometrics::authenticate(opts, Box::new(|res| { let _ = res; }));
+sdk::location::current_position(Default::default(), Box::new(|res| { let _ = res; }));
+sdk::push::on_token(|t| { /* lowercase hex APNs token / FCM id */ let _ = t; });
+let _ = sdk::push::register();
+```
+
+Full catalogue (module → `scion::sdk::` path → framework/permission) and copy-pasteable snippets per module: `website/.../guides/sdk-reference.mdx`. The 20 modules: `permissions`, `push`, `haptics`, `secure_store`, `filesystem`, `sqlite`, `clipboard`, `device`, `network`, `biometrics`, `location`, `share`, `browser`, `system_ui`, `document_picker`, `camera`, `photos`, `media_library`, `audio`, `video`. See `apps/scion-go` → **SDK Lab** for a live driver of every one.
+
+Honest caveats (degrade to typed errors / documented no-ops, never silent stubs): Android `camera::start_recording` → `SdkError::Unavailable` (photo/preview/torch/zoom/switch/QR work); Android `video::set_muted` is a no-op; Android local-notification delay is process-lived (`Handler.postDelayed`); iOS remote push tokens need a signed `.mobileprovision` with `aps-environment` (never Simulator/ad-hoc).
+
 ### Cross-platform iOS deployment, Phonycode & virtual iOS (`vphone`)
 
 Deploy to physical iOS hardware, macOS Simulators, and external `vphone` virtual iPhones across macOS, Linux, and Windows without Xcode or macOS Keychain:
