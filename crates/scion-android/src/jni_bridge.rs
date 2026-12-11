@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{Global, JByteBuffer, JObject, JString, JValue};
 use jni::sys::{JNI_VERSION_1_6, JavaVM, jboolean, jfloat, jint, jlong};
+#[cfg(feature = "sdk-location")]
+use jni::sys::jdouble;
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 use scion_core::{
     EventPayload, Insets, LayoutDirection, LifecycleEvent, MainThreadWaker, NativeViewSlot,
@@ -491,7 +493,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         }
         // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
         crate::secure_storage::KeystoreStorage::install(env.get_java_vm()?, env.new_global_ref(&activity)?);
-        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network"))]
+        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker"))]
         {
             crate::sdk::set_host(env.get_java_vm()?, env.new_global_ref(&activity)?);
             crate::sdk::install_all();
@@ -1020,6 +1022,74 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnNetworkChange<'ca
     _activity: JObject<'caller>,
 ) {
     scion_core::crash::guard_mut("nativeOnNetworkChange", || (), crate::sdk::dispatch_network_change);
+}
+
+/// BiometricPrompt result -> `sdk::biometrics`. `code`: 0 success, 1 success-with-device-credential,
+/// 2 cancelled, otherwise failed.
+#[cfg(feature = "sdk-biometrics")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnBiometricResult<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    code: jint,
+) {
+    scion_core::crash::guard_mut("nativeOnBiometricResult", || (), || crate::sdk::dispatch_biometric_result(code));
+}
+
+/// A `LocationListener` fix -> `sdk::location`.
+#[cfg(feature = "sdk-location")]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLocationUpdate<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    lat: jdouble,
+    lng: jdouble,
+    accuracy: jdouble,
+    altitude: jdouble,
+    speed: jdouble,
+    heading: jdouble,
+    timestamp_ms: jlong,
+) {
+    scion_core::crash::guard_mut("nativeOnLocationUpdate", || (), || {
+        crate::sdk::dispatch_location_update(lat, lng, accuracy, altitude, speed, heading, timestamp_ms);
+    });
+}
+
+/// A location error -> `sdk::location`.
+#[cfg(feature = "sdk-location")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLocationError<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    message: JString<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnLocationError", || Ok(()), || {
+            let msg = message.try_to_string(env).unwrap_or_default();
+            crate::sdk::dispatch_location_error(msg);
+            Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Document picker result -> `sdk::document_picker` (tab-separated records, one per line).
+#[cfg(feature = "sdk-document-picker")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnDocumentPicked<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    records: JString<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnDocumentPicked", || Ok(()), || {
+            let records = records.try_to_string(env).unwrap_or_default();
+            crate::sdk::dispatch_documents_picked(&records);
+            Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
 /// `Choreographer` vsync tick (parity with the iOS `CADisplayLink` pump): advances the reactive

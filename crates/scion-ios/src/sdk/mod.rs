@@ -19,6 +19,16 @@ pub mod clipboard;
 pub mod device;
 #[cfg(feature = "sdk-network")]
 pub mod network;
+#[cfg(feature = "sdk-biometrics")]
+pub mod biometrics;
+#[cfg(feature = "sdk-share")]
+pub mod share;
+#[cfg(feature = "sdk-system-ui")]
+pub mod system_ui;
+#[cfg(feature = "sdk-location")]
+pub mod location;
+#[cfg(feature = "sdk-document-picker")]
+pub mod document_picker;
 
 /// Installs every enabled native SDK backend into the `scion_platform::sdk` registries. Called
 /// once from `boot_state`. Each arm is compiled only when its feature is on.
@@ -37,4 +47,44 @@ pub fn install_all() {
     scion_platform::sdk::device::install(device::IosDevice);
     #[cfg(feature = "sdk-network")]
     network::install();
+    #[cfg(feature = "sdk-biometrics")]
+    scion_platform::sdk::biometrics::install(biometrics::IosBiometrics);
+    #[cfg(feature = "sdk-share")]
+    scion_platform::sdk::share::install(share::IosShare);
+    #[cfg(feature = "sdk-system-ui")]
+    scion_platform::sdk::system_ui::install(system_ui::IosSystemUi);
+    #[cfg(feature = "sdk-location")]
+    location::install();
+    #[cfg(feature = "sdk-document-picker")]
+    scion_platform::sdk::document_picker::install(document_picker::IosDocumentPicker);
+}
+
+/// The topmost presented view controller of the key window (for presenting sheets/pickers).
+#[cfg(any(feature = "sdk-share", feature = "sdk-document-picker"))]
+pub(crate) fn top_view_controller(
+    mtm: objc2::MainThreadMarker,
+) -> Option<objc2::rc::Retained<objc2_ui_kit::UIViewController>> {
+    use objc2::runtime::AnyObject;
+    use objc2::msg_send;
+    let app = objc2_ui_kit::UIApplication::sharedApplication(mtm);
+    // SAFETY: walk keyWindow -> rootViewController -> presentedViewController chain.
+    unsafe {
+        let key_window: *mut AnyObject = msg_send![&*app, keyWindow];
+        if key_window.is_null() {
+            return None;
+        }
+        let mut vc: *mut AnyObject = msg_send![key_window, rootViewController];
+        if vc.is_null() {
+            return None;
+        }
+        loop {
+            let presented: *mut AnyObject = msg_send![vc, presentedViewController];
+            if presented.is_null() {
+                break;
+            }
+            vc = presented;
+        }
+        let retained: *mut objc2_ui_kit::UIViewController = vc.cast();
+        objc2::rc::Retained::retain(retained)
+    }
 }

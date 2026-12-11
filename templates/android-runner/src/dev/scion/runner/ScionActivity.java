@@ -149,6 +149,7 @@ public class ScionActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (host != null) {
             host.deliverActivityResult(requestCode, resultCode);
+            host.handleActivityResultData(requestCode, resultCode, data);
         }
     }
 

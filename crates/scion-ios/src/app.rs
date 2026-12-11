@@ -975,7 +975,7 @@ fn boot_state(
     crate::net::install();
     crate::secure_storage::KeychainStorage::install();
     scion_core::crash::install_panic_hook();
-    #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network"))]
+    #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker"))]
     crate::sdk::install_all();
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
     let mut runtime = Runtime::with_viewport(viewport);

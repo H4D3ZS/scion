@@ -18,7 +18,7 @@ compile_error!(
 
 pub mod common;
 pub mod hook_bus;
-#[cfg(all(target_os = "ios", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network")))]
+#[cfg(all(target_os = "ios", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker")))]
 pub mod sdk;
 
 #[cfg(target_os = "ios")]

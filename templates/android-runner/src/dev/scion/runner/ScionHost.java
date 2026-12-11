@@ -36,6 +36,7 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.os.PowerManager;
@@ -45,6 +46,21 @@ import android.net.NetworkCapabilities;
 import android.text.TextUtils;
 import java.util.Locale;
 import java.util.TimeZone;
+import android.hardware.biometrics.BiometricPrompt;
+import android.hardware.biometrics.BiometricManager;
+import android.os.CancellationSignal;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.net.Uri;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
+import android.content.pm.ActivityInfo;
+import java.util.concurrent.Executor;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 
 /**
  * The Scion runtime host: owns one root {@link FrameLayout}, forwards live safe-area/IME insets
@@ -1023,6 +1039,333 @@ public final class ScionHost extends ContextWrapper {
         }
     }
 
+    // --- share ---
+
+    void scionShareText(String text, String mime, String title) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType(mime == null || mime.isEmpty() ? "text/plain" : mime);
+        send.putExtra(Intent.EXTRA_TEXT, text);
+        startChooser(send, title);
+    }
+
+    void scionShareFile(String path, String mime, String title) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType(mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+        send.putExtra(Intent.EXTRA_STREAM, Uri.fromFile(new File(path)));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startChooser(send, title);
+    }
+
+    private void startChooser(Intent send, String title) {
+        Intent chooser = Intent.createChooser(send, title);
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(chooser);
+    }
+
+    // --- system UI ---
+
+    private float savedBrightness = -1f;
+
+    void scionSetStatusBar(int content, boolean hidden) {
+        Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        View decor = window.getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = decor.getWindowInsetsController();
+            if (controller != null) {
+                int light = content == 2 ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0;
+                controller.setSystemBarsAppearance(light, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                if (hidden) {
+                    controller.hide(WindowInsets.Type.statusBars());
+                } else {
+                    controller.show(WindowInsets.Type.statusBars());
+                }
+            }
+        }
+    }
+
+    void scionSetOrientation(int code) {
+        Window window = getWindow();
+        android.content.Context base = getBaseContext();
+        if (!(base instanceof Activity)) {
+            return;
+        }
+        int orientation;
+        switch (code) {
+            case 1: orientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT; break;
+            case 2: orientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE; break;
+            default: orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED; break;
+        }
+        ((Activity) base).setRequestedOrientation(orientation);
+    }
+
+    void scionSetKeepAwake(boolean keepAwake) {
+        Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        if (keepAwake) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    float scionGetBrightness() {
+        Window window = getWindow();
+        if (window == null) {
+            return -1f;
+        }
+        float b = window.getAttributes().screenBrightness;
+        return b < 0f ? -1f : b;
+    }
+
+    void scionSetBrightness(float value, boolean reset) {
+        Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        WindowManager.LayoutParams lp = window.getAttributes();
+        lp.screenBrightness = reset ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : Math.max(0.01f, Math.min(1f, value));
+        window.setAttributes(lp);
+    }
+
+    // --- biometrics ---
+
+    private Executor mainExecutor() {
+        return cmd -> new Handler(Looper.getMainLooper()).post(cmd);
+    }
+
+    int scionBiometricKind() {
+        // Platform APIs don't expose the sensor modality directly; report a generic fingerprint
+        // when biometric hardware can authenticate, else none.
+        return scionBiometricCanAuthenticate() ? 1 : 0;
+    }
+
+    boolean scionBiometricCanAuthenticate() {
+        if (Build.VERSION.SDK_INT < 29) {
+            return false;
+        }
+        BiometricManager bm = (BiometricManager) getSystemService(Context.BIOMETRIC_SERVICE);
+        return bm != null && bm.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
+    }
+
+    void scionBiometricAuthenticate(String title, String subtitle, String reason, boolean allowFallback) {
+        if (Build.VERSION.SDK_INT < 28 || !(getBaseContext() instanceof Activity)) {
+            nativeOnBiometricResult(-1);
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                BiometricPrompt.Builder builder = new BiometricPrompt.Builder(this)
+                        .setTitle(title == null || title.isEmpty() ? "Authenticate" : title)
+                        .setSubtitle(subtitle == null ? reason : subtitle);
+                if (allowFallback && Build.VERSION.SDK_INT >= 30) {
+                    builder.setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                    | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+                } else {
+                    builder.setNegativeButton("Cancel", mainExecutor(), (d, w) -> nativeOnBiometricResult(2));
+                }
+                BiometricPrompt prompt = builder.build();
+                prompt.authenticate(new CancellationSignal(), mainExecutor(),
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) {
+                                nativeOnBiometricResult(0);
+                            }
+                            @Override public void onAuthenticationError(int code, CharSequence msg) {
+                                // BIOMETRIC_ERROR_USER_CANCELED = 10, BIOMETRIC_ERROR_NEGATIVE_BUTTON = 13.
+                                nativeOnBiometricResult(code == 10 || code == 13 ? 2 : 3);
+                            }
+                            @Override public void onAuthenticationFailed() { /* ret--retry; final error arrives via onAuthenticationError */ }
+                        });
+            } catch (Exception e) {
+                nativeOnBiometricResult(3);
+            }
+        });
+    }
+
+    // --- location ---
+
+    private LocationListener locationListener;
+
+    private LocationManager locationManager() {
+        return (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+    }
+
+    void scionLocationRequestPermission(boolean always) {
+        if (Build.VERSION.SDK_INT >= 23 && getBaseContext() instanceof Activity) {
+            ((Activity) getBaseContext()).requestPermissions(
+                    new String[] {"android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"}, 9702);
+        }
+    }
+
+    int scionLocationPermission() {
+        int fine = checkSelfPermission("android.permission.ACCESS_FINE_LOCATION");
+        int coarse = checkSelfPermission("android.permission.ACCESS_COARSE_LOCATION");
+        return (fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED) ? 1 : 2;
+    }
+
+    private String bestProvider(boolean highAccuracy) {
+        LocationManager lm = locationManager();
+        if (lm == null) {
+            return null;
+        }
+        if (highAccuracy && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            return LocationManager.GPS_PROVIDER;
+        }
+        if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            return LocationManager.NETWORK_PROVIDER;
+        }
+        return lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ? LocationManager.GPS_PROVIDER : null;
+    }
+
+    private void emitLocation(Location l) {
+        nativeOnLocationUpdate(l.getLatitude(), l.getLongitude(),
+                l.hasAccuracy() ? l.getAccuracy() : -1.0, l.getAltitude(),
+                l.hasSpeed() ? l.getSpeed() : -1.0, l.hasBearing() ? l.getBearing() : -1.0, l.getTime());
+    }
+
+    @SuppressWarnings("MissingPermission")
+    void scionLocationCurrent(boolean highAccuracy) {
+        if (scionLocationPermission() != 1) {
+            nativeOnLocationError("location permission not granted");
+            return;
+        }
+        LocationManager lm = locationManager();
+        String provider = bestProvider(highAccuracy);
+        if (lm == null || provider == null) {
+            nativeOnLocationError("no location provider available");
+            return;
+        }
+        Location last = lm.getLastKnownLocation(provider);
+        if (last != null) {
+            emitLocation(last);
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(() ->
+                lm.requestSingleUpdate(provider, new LocationListener() {
+                    @Override public void onLocationChanged(Location l) { emitLocation(l); }
+                    @Override public void onProviderDisabled(String p) {}
+                    @Override public void onProviderEnabled(String p) {}
+                }, Looper.getMainLooper()));
+    }
+
+    @SuppressWarnings("MissingPermission")
+    void scionLocationStartUpdates(boolean highAccuracy, int minDistance) {
+        if (scionLocationPermission() != 1) {
+            nativeOnLocationError("location permission not granted");
+            return;
+        }
+        LocationManager lm = locationManager();
+        String provider = bestProvider(highAccuracy);
+        if (lm == null || provider == null) {
+            nativeOnLocationError("no location provider available");
+            return;
+        }
+        if (locationListener == null) {
+            locationListener = new LocationListener() {
+                @Override public void onLocationChanged(Location l) { emitLocation(l); }
+                @Override public void onProviderDisabled(String p) {}
+                @Override public void onProviderEnabled(String p) {}
+            };
+        }
+        final String p = provider;
+        new Handler(Looper.getMainLooper()).post(() ->
+                lm.requestLocationUpdates(p, 1000L, (float) minDistance, locationListener, Looper.getMainLooper()));
+    }
+
+    void scionLocationStopUpdates() {
+        LocationManager lm = locationManager();
+        if (lm != null && locationListener != null) {
+            lm.removeUpdates(locationListener);
+        }
+    }
+
+    // --- document picker ---
+
+    private static final int PICK_DOCUMENT_REQUEST = 9703;
+    private boolean pickCopyToCache;
+
+    void scionPickDocuments(String mimeCsv, boolean allowMultiple, boolean copyToCache) {
+        if (!(getBaseContext() instanceof Activity)) {
+            nativeOnDocumentPicked("");
+            return;
+        }
+        pickCopyToCache = copyToCache;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        String[] mimes = (mimeCsv == null || mimeCsv.isEmpty()) ? new String[] {"*/*"} : mimeCsv.split(",");
+        intent.setType(mimes.length == 1 ? mimes[0] : "*/*");
+        if (mimes.length > 1) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
+        }
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
+        ((Activity) getBaseContext()).startActivityForResult(intent, PICK_DOCUMENT_REQUEST);
+    }
+
+    /** Called from {@link ScionActivity#onActivityResult}: resolves picked documents and reports them. */
+    void handleActivityResultData(int requestCode, int resultCode, Intent data) {
+        if (requestCode != PICK_DOCUMENT_REQUEST) {
+            return;
+        }
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            nativeOnDocumentPicked("");
+            return;
+        }
+        StringBuilder records = new StringBuilder();
+        if (data.getClipData() != null) {
+            android.content.ClipData clip = data.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                appendDocument(records, clip.getItemAt(i).getUri());
+            }
+        } else if (data.getData() != null) {
+            appendDocument(records, data.getData());
+        }
+        nativeOnDocumentPicked(records.toString());
+    }
+
+    private void appendDocument(StringBuilder records, Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        String name = "document";
+        long size = 0;
+        ContentResolver resolver = getContentResolver();
+        try (Cursor c = resolver.query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int sizeIdx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (nameIdx >= 0) { name = c.getString(nameIdx); }
+                if (sizeIdx >= 0 && !c.isNull(sizeIdx)) { size = c.getLong(sizeIdx); }
+            }
+        } catch (Exception ignored) {
+            // fall through with defaults
+        }
+        String mime = resolver.getType(uri);
+        if (mime == null) { mime = ""; }
+        String localPath = "";
+        if (pickCopyToCache) {
+            File dest = new File(getCacheDir(), name);
+            try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(dest)) {
+                if (in != null) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    long copied = 0;
+                    while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); copied += n; }
+                    if (size == 0) { size = copied; }
+                    localPath = dest.getAbsolutePath();
+                }
+            } catch (Exception ignored) {
+                localPath = "";
+            }
+        }
+        records.append(name).append('\t').append(uri.toString()).append('\t')
+                .append(localPath).append('\t').append(mime).append('\t').append(size).append('\n');
+    }
+
     public native void nativeInit(
             ScionViewMounter mounter,
             float widthDp,
@@ -1108,6 +1451,14 @@ public final class ScionHost extends ContextWrapper {
     public native void nativeOnActivityResult(int requestCode, int resultCode);
 
     public native void nativeOnNetworkChange();
+
+    public native void nativeOnBiometricResult(int code);
+
+    public native void nativeOnLocationUpdate(double lat, double lng, double accuracy, double altitude, double speed, double heading, long timestampMs);
+
+    public native void nativeOnLocationError(String message);
+
+    public native void nativeOnDocumentPicked(String records);
 
     public native void nativeFlushFrame();
 

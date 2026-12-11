@@ -50,7 +50,9 @@ pub use scion_platform;
 #[cfg(any(
     feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics",
     feature = "sdk-secure-store", feature = "sdk-filesystem", feature = "sdk-sqlite",
-    feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network"
+    feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network",
+    feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share",
+    feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker"
 ))]
 pub mod sdk {
     #[cfg(feature = "sdk-haptics")]
@@ -71,6 +73,18 @@ pub mod sdk {
     pub use scion_platform::sdk::device;
     #[cfg(feature = "sdk-network")]
     pub use scion_platform::sdk::network;
+    #[cfg(feature = "sdk-biometrics")]
+    pub use scion_platform::sdk::biometrics;
+    #[cfg(feature = "sdk-location")]
+    pub use scion_platform::sdk::location;
+    #[cfg(feature = "sdk-share")]
+    pub use scion_platform::sdk::share;
+    #[cfg(feature = "sdk-browser")]
+    pub use scion_platform::sdk::browser;
+    #[cfg(feature = "sdk-system-ui")]
+    pub use scion_platform::sdk::system_ui;
+    #[cfg(feature = "sdk-document-picker")]
+    pub use scion_platform::sdk::document_picker;
 }
 
 #[cfg(feature = "ui")]

@@ -27,6 +27,12 @@ sdk-sqlite = ["scion-platform/sdk-sqlite"]
 sdk-clipboard = ["scion-platform/sdk-clipboard"]
 sdk-device = ["scion-platform/sdk-device"]
 sdk-network = ["scion-platform/sdk-network"]
+sdk-biometrics = ["scion-platform/sdk-biometrics"]
+sdk-location = ["scion-platform/sdk-location", "dep:objc2-core-location"]
+sdk-share = ["scion-platform/sdk-share"]
+sdk-browser = ["scion-platform/sdk-browser"]
+sdk-system-ui = ["scion-platform/sdk-system-ui"]
+sdk-document-picker = ["scion-platform/sdk-document-picker"]
 
 [dependencies]
 scion-core.workspace = true
@@ -48,6 +54,10 @@ objc2-core-graphics = "0.3.2"
 objc2-core-text = { version = "0.3.2", features = ["objc2-core-graphics"] }
 # Only linked when `sdk-push` is on (UserNotifications framework).
 objc2-user-notifications = { version = "0.3.2", optional = true }
+# Gated SDK framework (typed CoreLocation bindings); linked only with sdk-location. Biometrics
+# (LocalAuthentication) and the document picker (UIKit + UTI strings) link via module-scoped
+# `#[link]` / existing UIKit, so no extra framework crate is pulled.
+objc2-core-location = { version = "0.3.2", optional = true }
 
 [dev-dependencies]
 scion-net.workspace = true

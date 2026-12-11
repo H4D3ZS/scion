@@ -73,8 +73,8 @@ impl std::fmt::Display for SdkError {
 ))]
 impl std::error::Error for SdkError {}
 
-/// A coarse permission state shared by `permissions` and `push` (notification authorization).
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
+/// A coarse permission state shared by `permissions`, `push` and `location`.
+#[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-location"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionStatus {
     /// The user granted the capability.

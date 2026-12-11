@@ -28,6 +28,12 @@ sdk-sqlite = ["scion-platform/sdk-sqlite", "scion-ios/sdk-sqlite", "scion-androi
 sdk-clipboard = ["scion-platform/sdk-clipboard", "scion-ios/sdk-clipboard", "scion-android/sdk-clipboard"]
 sdk-device = ["scion-platform/sdk-device", "scion-ios/sdk-device", "scion-android/sdk-device"]
 sdk-network = ["scion-platform/sdk-network", "scion-ios/sdk-network", "scion-android/sdk-network"]
+sdk-biometrics = ["scion-platform/sdk-biometrics", "scion-ios/sdk-biometrics", "scion-android/sdk-biometrics"]
+sdk-location = ["scion-platform/sdk-location", "scion-ios/sdk-location", "scion-android/sdk-location"]
+sdk-share = ["scion-platform/sdk-share", "scion-ios/sdk-share", "scion-android/sdk-share"]
+sdk-browser = ["scion-platform/sdk-browser", "scion-ios/sdk-browser", "scion-android/sdk-browser"]
+sdk-system-ui = ["scion-platform/sdk-system-ui", "scion-ios/sdk-system-ui", "scion-android/sdk-system-ui"]
+sdk-document-picker = ["scion-platform/sdk-document-picker", "scion-ios/sdk-document-picker", "scion-android/sdk-document-picker"]
 
 [dependencies]
 pulldown-cmark.workspace = true

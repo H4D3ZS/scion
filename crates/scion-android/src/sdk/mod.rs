@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 use jni::objects::{Global, JObject};
-#[cfg(any(feature = "sdk-haptics", feature = "sdk-push", feature = "sdk-filesystem", feature = "sdk-clipboard"))]
+#[cfg(any(feature = "sdk-haptics", feature = "sdk-push", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-document-picker"))]
 use jni::objects::JValue;
 use jni::JavaVM;
 use jni::jni_sig;
@@ -75,6 +75,16 @@ pub fn install_all() {
     scion_platform::sdk::device::install(AndroidDevice);
     #[cfg(feature = "sdk-network")]
     scion_platform::sdk::network::install(AndroidNetwork);
+    #[cfg(feature = "sdk-share")]
+    scion_platform::sdk::share::install(AndroidShare);
+    #[cfg(feature = "sdk-system-ui")]
+    scion_platform::sdk::system_ui::install(AndroidSystemUi);
+    #[cfg(feature = "sdk-biometrics")]
+    scion_platform::sdk::biometrics::install(AndroidBiometrics);
+    #[cfg(feature = "sdk-location")]
+    scion_platform::sdk::location::install(AndroidLocation);
+    #[cfg(feature = "sdk-document-picker")]
+    scion_platform::sdk::document_picker::install(AndroidDocumentPicker);
 }
 
 #[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
@@ -455,6 +465,352 @@ impl scion_platform::sdk::network::NetworkProvider for AndroidNetwork {
                 env.call_method(host, JNIString::new("scionNetworkStopMonitoring"), jni_sig!("()V"), &[])?;
                 Ok(())
             });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Increment 3: biometrics, location, share, system_ui, document_picker.
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "sdk-share")]
+fn call_string_arg(method: &str, arg: &str, arg2: &str, arg3: &str) -> bool {
+    with_host(|env, host| {
+        let a = env.new_string(arg)?;
+        let b = env.new_string(arg2)?;
+        let c = env.new_string(arg3)?;
+        env.call_method(
+            host,
+            JNIString::new(method),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+            &[JValue::Object(a.as_ref()), JValue::Object(b.as_ref()), JValue::Object(c.as_ref())],
+        )?;
+        Ok(())
+    })
+    .is_some()
+}
+
+#[cfg(feature = "sdk-share")]
+/// Android share backend (`Intent.ACTION_SEND` chooser).
+pub struct AndroidShare;
+
+#[cfg(feature = "sdk-share")]
+impl scion_platform::sdk::share::ShareProvider for AndroidShare {
+    fn share_text(&self, text: &str, title: &str) -> Result<(), scion_platform::PlatformError> {
+        share_ok(call_string_arg("scionShareText", text, "text/plain", title))
+    }
+    fn share_url(&self, url: &str, title: &str) -> Result<(), scion_platform::PlatformError> {
+        share_ok(call_string_arg("scionShareText", url, "text/plain", title))
+    }
+    fn share_file(&self, path: &str, mime_type: &str, title: &str) -> Result<(), scion_platform::PlatformError> {
+        share_ok(call_string_arg("scionShareFile", path, mime_type, title))
+    }
+}
+
+#[cfg(feature = "sdk-share")]
+fn share_ok(sent: bool) -> Result<(), scion_platform::PlatformError> {
+    if sent {
+        Ok(())
+    } else {
+        Err(scion_platform::PlatformError::Unavailable("share host unavailable".to_string()))
+    }
+}
+
+#[cfg(feature = "sdk-system-ui")]
+/// Android system-UI backend (window flags, brightness, orientation).
+pub struct AndroidSystemUi;
+
+#[cfg(feature = "sdk-system-ui")]
+impl scion_platform::sdk::system_ui::SystemUiProvider for AndroidSystemUi {
+    fn set_status_bar(&self, style: scion_platform::sdk::system_ui::StatusBarStyle) {
+        use scion_platform::sdk::system_ui::StatusBarContent;
+        let content = match style.content {
+            StatusBarContent::LightContent => 1,
+            StatusBarContent::DarkContent => 2,
+            StatusBarContent::Default => 0,
+        };
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionSetStatusBar"), jni_sig!("(IZ)V"), &[JValue::Int(content), JValue::Bool(style.hidden)])?;
+            Ok(())
+        });
+    }
+    fn set_orientation(&self, lock: scion_platform::sdk::system_ui::OrientationLock) {
+        use scion_platform::sdk::system_ui::OrientationLock;
+        let code = match lock {
+            OrientationLock::Portrait => 1,
+            OrientationLock::Landscape => 2,
+            OrientationLock::All => 0,
+        };
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionSetOrientation"), jni_sig!("(I)V"), &[JValue::Int(code)])?;
+            Ok(())
+        });
+    }
+    fn set_keep_awake(&self, keep_awake: bool) {
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionSetKeepAwake"), jni_sig!("(Z)V"), &[JValue::Bool(keep_awake)])?;
+            Ok(())
+        });
+    }
+    fn get_brightness(&self) -> f32 {
+        call_float("scionGetBrightness").unwrap_or(-1.0)
+    }
+    fn set_brightness(&self, brightness: Option<f32>) {
+        let (value, reset) = match brightness {
+            Some(v) => (v, false),
+            None => (-1.0, true),
+        };
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionSetBrightness"), jni_sig!("(FZ)V"), &[JValue::Float(value), JValue::Bool(reset)])?;
+            Ok(())
+        });
+    }
+}
+
+// --- biometrics (async via nativeOnBiometricResult) ---
+
+#[cfg(feature = "sdk-biometrics")]
+type BiometricCb = scion_platform::sdk::biometrics::AuthCallback;
+#[cfg(feature = "sdk-biometrics")]
+fn biometric_slot() -> &'static std::sync::Mutex<Option<BiometricCb>> {
+    static S: OnceLock<std::sync::Mutex<Option<BiometricCb>>> = OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Fired by `ScionHost`'s BiometricPrompt callback (via `nativeOnBiometricResult`).
+/// `code`: 0 success, 1 success-with-passcode, 2 cancelled, otherwise failed.
+#[cfg(feature = "sdk-biometrics")]
+pub fn dispatch_biometric_result(code: i32) {
+    use scion_platform::sdk::biometrics::{BiometricOutcome, SdkError};
+    let cb = biometric_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(cb) = cb {
+        cb(match code {
+            0 => Ok(BiometricOutcome::Authenticated),
+            1 => Ok(BiometricOutcome::AuthenticatedWithFallback),
+            2 => Err(SdkError::Cancelled),
+            _ => Err(SdkError::Failed("biometric authentication failed".to_string())),
+        });
+    }
+}
+
+#[cfg(feature = "sdk-biometrics")]
+/// Android biometric backend (`BiometricPrompt`).
+pub struct AndroidBiometrics;
+
+#[cfg(feature = "sdk-biometrics")]
+impl scion_platform::sdk::biometrics::BiometricProvider for AndroidBiometrics {
+    fn availability(&self) -> scion_platform::sdk::biometrics::BiometricAvailability {
+        use scion_platform::sdk::biometrics::{BiometricAvailability, BiometricKind};
+        let kind = match call_int("scionBiometricKind").unwrap_or(0) {
+            1 => BiometricKind::Fingerprint,
+            2 => BiometricKind::FaceId,
+            3 => BiometricKind::Iris,
+            _ => BiometricKind::None,
+        };
+        BiometricAvailability { kind, can_authenticate: call_bool("scionBiometricCanAuthenticate").unwrap_or(false) }
+    }
+
+    fn authenticate(
+        &self,
+        options: &scion_platform::sdk::biometrics::BiometricPromptOptions,
+        callback: scion_platform::sdk::biometrics::AuthCallback,
+    ) {
+        *biometric_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(callback);
+        let ok = with_host(|env, host| {
+            let title = env.new_string(&options.title)?;
+            let subtitle = env.new_string(&options.subtitle)?;
+            let reason = env.new_string(&options.reason)?;
+            env.call_method(
+                host,
+                JNIString::new("scionBiometricAuthenticate"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"),
+                &[
+                    JValue::Object(title.as_ref()),
+                    JValue::Object(subtitle.as_ref()),
+                    JValue::Object(reason.as_ref()),
+                    JValue::Bool(options.fallback_to_passcode),
+                ],
+            )?;
+            Ok(())
+        });
+        if ok.is_none() {
+            dispatch_biometric_result(-1);
+        }
+    }
+}
+
+// --- location (async via nativeOnLocationUpdate / nativeOnLocationError) ---
+
+#[cfg(feature = "sdk-location")]
+type LocWatch = std::sync::Arc<dyn Fn(scion_platform::sdk::location::Location) + Send + Sync>;
+
+#[cfg(feature = "sdk-location")]
+struct LocState {
+    one_shot: Option<scion_platform::sdk::location::PositionCallback>,
+    watchers: Vec<(u64, LocWatch)>,
+    next: u64,
+}
+
+#[cfg(feature = "sdk-location")]
+fn loc_state() -> &'static std::sync::Mutex<LocState> {
+    static S: OnceLock<std::sync::Mutex<LocState>> = OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(LocState { one_shot: None, watchers: Vec::new(), next: 1 }))
+}
+
+/// Fired by `ScionHost`'s LocationListener (via `nativeOnLocationUpdate`).
+#[cfg(feature = "sdk-location")]
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_location_update(
+    lat: f64,
+    lng: f64,
+    accuracy: f64,
+    altitude: f64,
+    speed: f64,
+    heading: f64,
+    timestamp_ms: i64,
+) {
+    let location = scion_platform::sdk::location::Location {
+        latitude: lat,
+        longitude: lng,
+        accuracy_m: accuracy,
+        altitude_m: altitude,
+        speed_mps: speed,
+        heading_deg: heading,
+        timestamp_ms,
+    };
+    let (one_shot, watchers) = {
+        let mut st = loc_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (st.one_shot.take(), st.watchers.iter().map(|(_, c)| std::sync::Arc::clone(c)).collect::<Vec<_>>())
+    };
+    if let Some(cb) = one_shot {
+        cb(Ok(location));
+    }
+    for cb in watchers {
+        cb(location);
+    }
+}
+
+/// Fired on a location error (via `nativeOnLocationError`).
+#[cfg(feature = "sdk-location")]
+pub fn dispatch_location_error(message: String) {
+    let cb = loc_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner).one_shot.take();
+    if let Some(cb) = cb {
+        cb(Err(scion_platform::sdk::location::SdkError::Failed(message)));
+    }
+}
+
+#[cfg(feature = "sdk-location")]
+/// Android location backend (`LocationManager`).
+pub struct AndroidLocation;
+
+#[cfg(feature = "sdk-location")]
+impl scion_platform::sdk::location::LocationProvider for AndroidLocation {
+    fn request_permission(&self, access: scion_platform::sdk::location::LocationAccess) {
+        let always = matches!(access, scion_platform::sdk::location::LocationAccess::Always);
+        let _ = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionLocationRequestPermission"), jni_sig!("(Z)V"), &[JValue::Bool(always)])?;
+            Ok(())
+        });
+    }
+    fn permission_status(&self) -> scion_platform::sdk::PermissionStatus {
+        match call_int("scionLocationPermission").unwrap_or(0) {
+            1 => scion_platform::sdk::PermissionStatus::Granted,
+            2 => scion_platform::sdk::PermissionStatus::Denied,
+            _ => scion_platform::sdk::PermissionStatus::NotDetermined,
+        }
+    }
+    fn current_position(&self, options: scion_platform::sdk::location::LocationOptions, callback: scion_platform::sdk::location::PositionCallback) {
+        loc_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner).one_shot = Some(callback);
+        let ok = with_host(|env, host| {
+            env.call_method(host, JNIString::new("scionLocationCurrent"), jni_sig!("(Z)V"), &[JValue::Bool(options.high_accuracy)])?;
+            Ok(())
+        });
+        if ok.is_none() {
+            dispatch_location_error("location host unavailable".to_string());
+        }
+    }
+    fn watch_position(&self, options: scion_platform::sdk::location::LocationOptions, callback: scion_platform::sdk::location::WatchCallback) -> u64 {
+        let mut st = loc_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let token = st.next;
+        st.next += 1;
+        let first = st.watchers.is_empty();
+        st.watchers.push((token, callback));
+        if first {
+            let _ = with_host(|env, host| {
+                env.call_method(host, JNIString::new("scionLocationStartUpdates"), jni_sig!("(ZI)V"), &[JValue::Bool(options.high_accuracy), JValue::Int(options.distance_filter_m as i32)])?;
+                Ok(())
+            });
+        }
+        token
+    }
+    fn stop(&self, token: u64) {
+        let mut st = loc_state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.watchers.retain(|(t, _)| *t != token);
+        if st.watchers.is_empty() {
+            let _ = with_host(|env, host| {
+                env.call_method(host, JNIString::new("scionLocationStopUpdates"), jni_sig!("()V"), &[])?;
+                Ok(())
+            });
+        }
+    }
+}
+
+// --- document picker (async via nativeOnDocumentPicked) ---
+
+#[cfg(feature = "sdk-document-picker")]
+fn picker_slot() -> &'static std::sync::Mutex<Option<scion_platform::sdk::document_picker::PickCallback>> {
+    static S: OnceLock<std::sync::Mutex<Option<scion_platform::sdk::document_picker::PickCallback>>> = OnceLock::new();
+    S.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Fired by `ScionHost` after `onActivityResult` (via `nativeOnDocumentPicked`), one record per
+/// picked document as tab-separated `name\turi\tlocalPath\tmime\tsize` lines (empty = cancelled).
+#[cfg(feature = "sdk-document-picker")]
+pub fn dispatch_documents_picked(records: &str) {
+    use scion_platform::sdk::document_picker::PickedDocument;
+    let cb = picker_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some(cb) = cb else { return };
+    let mut docs = Vec::new();
+    for line in records.lines().filter(|l| !l.is_empty()) {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() >= 5 {
+            docs.push(PickedDocument {
+                name: f[0].to_string(),
+                uri: f[1].to_string(),
+                local_path: (!f[2].is_empty()).then(|| std::path::PathBuf::from(f[2])),
+                mime_type: f[3].to_string(),
+                size_bytes: f[4].parse().unwrap_or(0),
+            });
+        }
+    }
+    cb(Ok(docs));
+}
+
+#[cfg(feature = "sdk-document-picker")]
+/// Android document-picker backend (`ACTION_OPEN_DOCUMENT`).
+pub struct AndroidDocumentPicker;
+
+#[cfg(feature = "sdk-document-picker")]
+impl scion_platform::sdk::document_picker::DocumentPickerProvider for AndroidDocumentPicker {
+    fn pick(&self, options: &scion_platform::sdk::document_picker::DocumentPickerOptions, callback: scion_platform::sdk::document_picker::PickCallback) {
+        *picker_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(callback);
+        let mimes = if options.allowed_mime_types.is_empty() {
+            "*/*".to_string()
+        } else {
+            options.allowed_mime_types.join(",")
+        };
+        let ok = with_host(|env, host| {
+            let m = env.new_string(&mimes)?;
+            env.call_method(
+                host,
+                JNIString::new("scionPickDocuments"),
+                jni_sig!("(Ljava/lang/String;ZZ)V"),
+                &[JValue::Object(m.as_ref()), JValue::Bool(options.allow_multiple), JValue::Bool(options.copy_to_cache)],
+            )?;
+            Ok(())
+        });
+        if ok.is_none() {
+            dispatch_documents_picked("");
         }
     }
 }

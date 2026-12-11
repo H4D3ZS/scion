@@ -59,6 +59,12 @@ sdk-sqlite = ["scion-platform/sdk-sqlite", "scion-ui?/sdk-sqlite"]
 sdk-clipboard = ["scion-platform/sdk-clipboard", "scion-ui?/sdk-clipboard"]
 sdk-device = ["scion-platform/sdk-device", "scion-ui?/sdk-device"]
 sdk-network = ["scion-platform/sdk-network", "scion-ui?/sdk-network"]
+sdk-biometrics = ["scion-platform/sdk-biometrics", "scion-ui?/sdk-biometrics"]
+sdk-location = ["scion-platform/sdk-location", "scion-ui?/sdk-location"]
+sdk-share = ["scion-platform/sdk-share", "scion-ui?/sdk-share"]
+sdk-browser = ["scion-platform/sdk-browser", "scion-ui?/sdk-browser"]
+sdk-system-ui = ["scion-platform/sdk-system-ui", "scion-ui?/sdk-system-ui"]
+sdk-document-picker = ["scion-platform/sdk-document-picker", "scion-ui?/sdk-document-picker"]
 
 [dependencies]
 scion-core.workspace = true
