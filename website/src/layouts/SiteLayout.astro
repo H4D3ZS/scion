@@ -4,7 +4,7 @@ import '../styles/custom.css';
 interface Props {
   title: string;
   description: string;
-  activeNav?: 'home' | 'docs' | 'migrate' | 'benchmarks' | 'portfolio';
+  activeNav?: 'home' | 'showcase' | 'docs' | 'migrate' | 'benchmarks' | 'portfolio';
 }
 
 const { title, description, activeNav = 'home' } = Astro.props;
@@ -61,6 +61,13 @@ const href = (p: string) => `${base}${p}`;
         </a>
 
         <nav aria-label="Primary" class="flex items-center gap-1 sm:gap-2 text-sm">
+          <a
+            href={href('/showcase/')}
+            class="rounded-md px-2.5 py-1.5 no-underline transition-colors"
+            style={`color: ${activeNav === 'showcase' ? 'var(--scion-accent)' : 'var(--scion-ink-muted)'};`}
+          >
+            Showcase
+          </a>
           <a
             href={href('/guides/quick-start/')}
             class="rounded-md px-2.5 py-1.5 no-underline transition-colors"
@@ -133,6 +140,7 @@ const href = (p: string) => `${base}${p}`;
           <span class="scion-mono">100% Safe Rust user code</span>
         </div>
         <div class="flex flex-wrap items-center gap-4">
+          <a href={href('/showcase/')} class="no-underline hover:underline" style="color: var(--scion-ink-muted);">Showcase</a>
           <a href={href('/guides/quick-start/')} class="no-underline hover:underline" style="color: var(--scion-ink-muted);">Quick Start</a>
           <a href={href('/benchmarks/')} class="no-underline hover:underline" style="color: var(--scion-ink-muted);">Benchmarks</a>
           <a href={href('/portfolio/')} class="no-underline hover:underline" style="color: var(--scion-ink-muted);">Portfolio</a>
