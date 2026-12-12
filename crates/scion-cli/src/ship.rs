@@ -634,6 +634,58 @@ pub fn to_pascal_case(name: &str) -> String {
         .collect()
 }
 
+/// Reads `[package].name` from `<project_root>/Cargo.toml`, scanning only the `[package]`
+/// table so a `name = ` key under any other section (e.g. `[[bin]]`) is never mistaken for
+/// the crate name. Returns `None` when the manifest is missing or declares no package name.
+pub fn package_name_from_manifest(project_root: &Path) -> Option<String> {
+    let raw = fs::read_to_string(project_root.join("Cargo.toml")).ok()?;
+    let mut in_package = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_package = trimmed == "[package]";
+            continue;
+        }
+        if in_package
+            && let Some(value) = trimmed
+                .strip_prefix("name")
+                .and_then(|r| r.trim_start().strip_prefix('='))
+        {
+            return Some(value.trim().trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+/// Resolves the Cargo package to ship/build: an explicit `--package` wins; otherwise the
+/// `[package].name` declared in `<project_root>/Cargo.toml` (so `--dir examples/scion-gallery`
+/// ships `scion-gallery`, not a hardcoded default); falling back to `hello-lippie` only when no
+/// manifest package name can be read.
+pub fn resolve_package(project_root: &Path, explicit: Option<String>) -> String {
+    explicit
+        .or_else(|| package_name_from_manifest(project_root))
+        .unwrap_or_else(|| "hello-lippie".to_string())
+}
+
+/// Locates the precompiled Android runner `classes.dex`, searching `project_root` and then each
+/// ancestor directory for `templates/android-runner/classes.dex`. Walking up lets in-workspace
+/// example apps shipped via `--dir examples/<app>` find the runner that lives at the workspace
+/// root, while a standalone (ejected) app keeps its own `templates/` beside `Cargo.toml`.
+pub fn android_runner_dex(project_root: &Path) -> Option<PathBuf> {
+    let mut dir = Some(project_root);
+    while let Some(current) = dir {
+        let candidate = current
+            .join("templates")
+            .join("android-runner")
+            .join("classes.dex");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        dir = current.parent();
+    }
+    None
+}
+
 /// Verifies that `[profile.release]` in `project_root/Cargo.toml` configures size optimization,
 /// LTO, and symbol stripping (`opt-level = "z"`, `lto = "thin"`, `strip = "symbols"`).
 pub fn verify_release_profile(project_root: &Path) -> ReleaseProfileCheck {
@@ -1952,17 +2004,17 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
     let aapt2 = find_android_build_tool(&sdk, "aapt2")
         .ok_or("aapt2 not found in Android SDK build-tools")?;
 
-    let runner_dex = opts
-        .project_root
-        .join("templates")
-        .join("android-runner")
-        .join("classes.dex");
-    if !runner_dex.is_file() {
-        return Err(format!(
-            "precompiled Android runner classes.dex not found at {}",
-            runner_dex.display()
-        ));
-    }
+    let runner_dex = android_runner_dex(&opts.project_root).ok_or_else(|| {
+        format!(
+            "precompiled Android runner classes.dex not found at {} (nor in any ancestor \
+             templates/android-runner)",
+            opts.project_root
+                .join("templates")
+                .join("android-runner")
+                .join("classes.dex")
+                .display()
+        )
+    })?;
 
     // 1. Cross-compile the `--release` cdylib for each requested ABI (unstripped symbols go to
     //    `dist/symbols/`, the APK gets the stripped copy).
@@ -2522,4 +2574,61 @@ pub fn build_release_with_symbols(opts: &ShipOptions) -> Result<BuildReport, Str
         symbols_manifest: manifest_path.display().to_string(),
         symbols: symbols.artifacts,
     })
+}
+
+#[cfg(test)]
+mod package_resolution_tests {
+    use super::*;
+
+    /// Absolute path to a workspace `examples/<name>` crate directory.
+    fn example_dir(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(name)
+    }
+
+    #[test]
+    fn dir_resolves_package_from_its_own_manifest() {
+        // Regression: `scion ship --dir examples/scion-gallery` must ship `scion-gallery`,
+        // not the hardcoded `hello-lippie` default (the bug this test guards against).
+        assert_eq!(
+            resolve_package(&example_dir("scion-gallery"), None),
+            "scion-gallery"
+        );
+        assert_eq!(
+            resolve_package(&example_dir("hello-lippie"), None),
+            "hello-lippie"
+        );
+    }
+
+    #[test]
+    fn explicit_package_flag_overrides_manifest() {
+        assert_eq!(
+            resolve_package(&example_dir("scion-gallery"), Some("override-pkg".to_string())),
+            "override-pkg"
+        );
+    }
+
+    #[test]
+    fn missing_manifest_falls_back_to_default() {
+        let tmp = std::env::temp_dir().join(format!("scion_pkg_res_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        assert_eq!(resolve_package(&tmp, None), "hello-lippie");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn name_under_other_section_is_not_mistaken_for_package_name() {
+        let tmp = std::env::temp_dir().join(format!("scion_pkg_bin_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("Cargo.toml"),
+            "[package]\nname = \"real-pkg\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"decoy-bin\"\n",
+        )
+        .unwrap();
+        assert_eq!(package_name_from_manifest(&tmp), Some("real-pkg".to_string()));
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -713,7 +713,10 @@ fn cmd_dev(args: &[String]) -> ExitCode {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let toml = scion_cli::scion_toml::ScionToml::load(&project_root).ok();
     let from_toml = |key: &str| toml.as_ref().and_then(|t| t.get(key)).map(|v| v.trim_matches('"').to_string());
-    let package = flag_value(args, "--package").or_else(|| from_toml("dev.package")).unwrap_or_else(|| "hello-lippie".to_string());
+    let package = scion_cli::ship::resolve_package(
+        &project_root,
+        flag_value(args, "--package").or_else(|| from_toml("dev.package")),
+    );
     let once = has_flag(args, "--once");
     if has_flag(args, "--qr") {
         let port = flag_value(args, "--port")
@@ -916,16 +919,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let project_root = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let package = flag_value(args, "--package").unwrap_or_else(|| {
-        std::fs::read_to_string(project_root.join("Cargo.toml"))
-            .ok()
-            .and_then(|toml| {
-                toml.lines()
-                    .skip_while(|l| l.trim() != "[package]")
-                    .find_map(|l| l.trim().strip_prefix("name").and_then(|r| r.trim().strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_string()))
-            })
-            .unwrap_or_else(|| "hello-lippie".to_string())
-    });
+    let package = scion_cli::ship::resolve_package(&project_root, flag_value(args, "--package"));
     let mut opts = ShipOptions::new(platform, package, project_root);
     opts.with_local_ai = has_flag(args, "--with-local-ai");
     if let Some(abi_raw) = flag_value(args, "--abi") {
@@ -1011,10 +1005,10 @@ fn cmd_ship(args: &[String]) -> ExitCode {
         }
     };
 
-    let package = flag_value(args, "--package").unwrap_or_else(|| "hello-lippie".to_string());
     let project_root = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let package = scion_cli::ship::resolve_package(&project_root, flag_value(args, "--package"));
 
     let mut opts = ShipOptions::new(platform, package, project_root);
     if let Some(out) = flag_value(args, "--out-dir") {
