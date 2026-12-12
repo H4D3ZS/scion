@@ -803,6 +803,9 @@ struct Track {
     priority: MotionPriority,
     generation: u32,
     active: bool,
+    /// `Some` when this track is an exit animation belonging to a ghost; the ghost is reported
+    /// complete once every one of its exit tracks has settled.
+    exit_ghost: Option<GhostId>,
 }
 
 /// A stable handle to a started track, invalidated when the track settles or is stopped.
@@ -811,6 +814,13 @@ pub struct TrackId {
     index: u32,
     generation: u32,
 }
+
+/// Identifies a node that has left the tree but whose native view the host keeps mounted in its
+/// ghost pool while an exit animation plays. Wraps the departed node's [`NodeId`] — safe to reuse
+/// because a replacement node receives a fresh generational id, so a live node and a ghost never
+/// collide. The host keys its `ghosts` map by this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GhostId(pub NodeId);
 
 /// The adaptive refresh hint the frame clock should request this step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -832,6 +842,10 @@ pub struct MotionEngine {
     batch: MotionBatch,
     reduce_policy: ReduceMotionPolicy,
     system_reduce: bool,
+    /// Count of still-active exit tracks per ghost; a ghost completes when its count hits zero.
+    ghost_counts: Vec<(GhostId, u32)>,
+    /// Ghosts whose exit animation finished this step, drained by [`MotionEngine::take_completed_exits`].
+    completed_exits: Vec<GhostId>,
 }
 
 impl Default for MotionEngine {
@@ -851,6 +865,8 @@ impl MotionEngine {
             batch: MotionBatch::default(),
             reduce_policy: ReduceMotionPolicy::System,
             system_reduce: false,
+            ghost_counts: Vec::new(),
+            completed_exits: Vec::new(),
         }
     }
 
@@ -940,6 +956,7 @@ impl MotionEngine {
             priority,
             generation: 0,
             active: true,
+            exit_ghost: None,
         })
     }
 
@@ -956,7 +973,59 @@ impl MotionEngine {
             priority,
             generation: 0,
             active: true,
+            exit_ghost: None,
         })
+    }
+
+    /// Starts one exit track for `ghost` (a departed node the host keeps in its ghost pool),
+    /// driving `channel` from `from` toward `to`. Call once per channel in the exit preset; the
+    /// ghost is reported by [`take_completed_exits`](Self::take_completed_exits) once every one of
+    /// its exit tracks has settled. Under active reduced motion the track settles in one step, so
+    /// the ghost completes on the next step (immediate teardown).
+    #[allow(clippy::too_many_arguments, reason = "an exit track needs ghost, channel, live value+velocity, target, driver, and priority as distinct inputs")]
+    pub fn start_exit(&mut self, ghost: GhostId, channel: Channel, value: f32, velocity: f32, to: f32, driver: Driver, priority: MotionPriority) -> TrackId {
+        let reduce = self.reduce_motion_active();
+        let (driver, velocity) = if reduce { (Driver::Timing(Timing::new(0.0, Curve::linear())), 0.0) } else { (seed_velocity(driver, velocity), velocity) };
+        match self.ghost_counts.iter_mut().find(|(g, _)| *g == ghost) {
+            Some((_, n)) => *n += 1,
+            None => self.ghost_counts.push((ghost, 1)),
+        }
+        self.alloc(Track {
+            node: ghost.0,
+            kind: TrackKind::Scalar { channel, from: value, to, value, velocity },
+            driver,
+            state: DriverState::fresh(),
+            priority,
+            generation: 0,
+            active: true,
+            exit_ghost: Some(ghost),
+        })
+    }
+
+    /// Takes the ghosts whose exit animation finished since the last call; the host removes and
+    /// frees each one's native view. Also returns ghosts collapsed immediately by reduced motion.
+    #[must_use]
+    pub fn take_completed_exits(&mut self) -> Vec<GhostId> {
+        std::mem::take(&mut self.completed_exits)
+    }
+
+    /// Whether `ghost` still has an in-flight exit animation.
+    #[must_use]
+    pub fn ghost_active(&self, ghost: GhostId) -> bool {
+        self.ghost_counts.iter().any(|(g, n)| *g == ghost && *n > 0)
+    }
+
+    /// Records that an exit track for `ghost` settled, queuing the ghost for teardown once its
+    /// last exit track finishes.
+    fn on_exit_track_settled(&mut self, ghost: GhostId) {
+        if let Some(pos) = self.ghost_counts.iter().position(|(g, _)| *g == ghost) {
+            let n = &mut self.ghost_counts[pos].1;
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.ghost_counts.swap_remove(pos);
+                self.completed_exits.push(ghost);
+            }
+        }
     }
 
     /// Stops a track immediately (does not emit a final frame). A no-op for stale handles.
@@ -1046,6 +1115,9 @@ impl MotionEngine {
                 self.tracks[i].active = false;
                 self.active_count -= 1;
                 self.free.push(u32::try_from(i).expect("index within u32"));
+                if let Some(ghost) = self.tracks[i].exit_ghost {
+                    self.on_exit_track_settled(ghost);
+                }
             }
         }
         &self.batch
@@ -1444,6 +1516,75 @@ mod tests {
             Driver::Spring(cfg) => assert_eq!(cfg.initial_velocity, -900.0),
             other => panic!("expected spring, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn ghost_pool_spawns_batches_and_drains_on_completion() {
+        let mut e = MotionEngine::new();
+        let ghost = GhostId(node(42));
+        // A FadeOutDown exit = opacity 1->0 + translateY 0->offset (two tracks).
+        let plan = Preset::FadeOutDown(24.0).resolve(100.0, 40.0);
+        assert!(plan.frees_on_settle);
+        for t in &plan.tracks {
+            e.start_exit(ghost, t.channel, t.from, 0.0, t.to, plan.driver.clone(), plan.priority);
+        }
+        assert!(e.ghost_active(ghost));
+        let mut saw_ghost_frame = false;
+        let mut completed = Vec::new();
+        for _ in 0..600 {
+            let batch = e.step(1.0 / 120.0);
+            if batch.frames().iter().any(|f| f.node == ghost.0) {
+                saw_ghost_frame = true;
+            }
+            completed.extend(e.take_completed_exits());
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(saw_ghost_frame, "ghost received batch frames during its exit");
+        assert_eq!(completed, vec![ghost], "ghost reported complete exactly once");
+        assert!(!e.ghost_active(ghost));
+        assert!(e.is_idle());
+    }
+
+    #[test]
+    fn ghost_collapses_immediately_under_reduce_motion() {
+        let mut e = MotionEngine::new();
+        e.set_reduce_policy(ReduceMotionPolicy::Always);
+        let ghost = GhostId(node(7));
+        let plan = Preset::FadeOut.resolve(50.0, 50.0);
+        for t in &plan.tracks {
+            e.start_exit(ghost, t.channel, t.from, 0.0, t.to, plan.driver.clone(), plan.priority);
+        }
+        // One step lands the exit and queues the ghost for teardown on the following step.
+        e.step(1.0 / 120.0);
+        let done = e.take_completed_exits();
+        assert_eq!(done, vec![ghost], "reduced motion tears the ghost down immediately");
+        assert!(e.is_idle());
+    }
+
+    #[test]
+    fn repeated_mount_unmount_churn_leaves_no_leak() {
+        let mut e = MotionEngine::new();
+        for i in 0..50u64 {
+            let ghost = GhostId(node(i));
+            let plan = Preset::ZoomOut(0.8).resolve(80.0, 80.0);
+            for t in &plan.tracks {
+                e.start_exit(ghost, t.channel, t.from, 0.0, t.to, plan.driver.clone(), plan.priority);
+            }
+            for _ in 0..600 {
+                e.step(1.0 / 120.0);
+                let _ = e.take_completed_exits();
+                if e.is_idle() {
+                    break;
+                }
+            }
+        }
+        assert!(e.is_idle());
+        assert!(e.ghost_counts.is_empty(), "no ghost bookkeeping left: {}", e.ghost_counts.len());
+        assert!(e.completed_exits.is_empty());
+        // Settled slots are recycled: the arena never grows past a small working set.
+        assert!(e.tracks.len() <= 4, "arena recycled, len={}", e.tracks.len());
     }
 
     #[test]
