@@ -696,7 +696,12 @@ impl IosMounter {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         for frame in batch.frames() {
-            let Some(view) = self.views.get(&frame.node) else {
+            // Live node, or a ghost still playing its exit (moved out of `views` into `ghosts`).
+            let Some(view) = self
+                .views
+                .get(&frame.node)
+                .or_else(|| self.ghosts.get(&scion_core::GhostId(frame.node)))
+            else {
                 continue;
             };
             if frame.has_transform() {

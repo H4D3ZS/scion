@@ -870,6 +870,17 @@ impl MotionEngine {
         }
     }
 
+    /// Drops every track and all ghost/exit bookkeeping (e.g. a full tree teardown on theme
+    /// rebuild), returning the engine to idle. Retains allocated capacity for reuse.
+    pub fn clear(&mut self) {
+        self.tracks.clear();
+        self.free.clear();
+        self.active_count = 0;
+        self.ghost_counts.clear();
+        self.completed_exits.clear();
+        self.batch.clear();
+    }
+
     /// Pre-reserves capacity for `n` concurrent tracks so warm-up frames never allocate.
     pub fn reserve(&mut self, n: usize) {
         self.tracks.reserve(n);

@@ -107,6 +107,11 @@ impl IosAppState {
             self.events = EventQueue::new();
             return;
         }
+        // A full teardown replaces the whole tree: clear motion state first so the destroy batch
+        // below does not spawn spurious exit ghosts, and reset the engine to idle.
+        self.mounter.clear_motion_state();
+        self.motion_engine.clear();
+        self.motion_clock.reset();
         let destroy: Vec<scion_core::MutationOp> = self
             .runtime
             .nodes()
@@ -243,6 +248,10 @@ impl IosAppState {
             let dt = self.motion_clock.tick(target_s);
             let batch = self.motion_engine.step(dt);
             self.mounter.apply_motion_batch(batch);
+            // Free any ghost whose exit animation finished this tick.
+            for ghost in self.motion_engine.take_completed_exits() {
+                self.mounter.remove_ghost(ghost);
+            }
         }
         #[cfg(any(debug_assertions, feature = "devtools"))]
         self.devtools.after_vsync(&self.runtime, &self.mounter, timestamp_s);
@@ -302,26 +311,56 @@ impl IosAppState {
     /// transitions are not yet wired on iOS (tracked for Turn-2 continuation) and are dropped here.
     fn drain_motion_requests(&mut self) {
         let newly = self.mounter.take_newly_created();
-        let requests = scion_core::drain_requests();
-        for req in requests {
-            if let scion_core::MotionRequest::Enter { node, preset } = req {
-                if !newly.contains(&node) {
-                    continue;
+        for req in scion_core::drain_requests() {
+            match req {
+                scion_core::MotionRequest::Enter { node, preset } => {
+                    // Entrances play exactly once per (re-)mount.
+                    if !newly.contains(&node) {
+                        continue;
+                    }
+                    let (w, h) = self.mounter.node_size(node).unwrap_or((0.0, 0.0));
+                    let plan = preset.resolve(w, h);
+                    for track in &plan.tracks {
+                        self.motion_engine.start_scalar(
+                            node,
+                            track.channel,
+                            track.from,
+                            0.0,
+                            track.to,
+                            plan.driver.clone(),
+                            plan.priority,
+                        );
+                    }
                 }
-                let (w, h) = self.mounter.node_size(node).unwrap_or((0.0, 0.0));
-                let plan = preset.resolve(w, h);
-                for track in &plan.tracks {
-                    self.motion_engine.start_scalar(
-                        node,
-                        track.channel,
-                        track.from,
-                        0.0,
-                        track.to,
-                        plan.driver.clone(),
-                        plan.priority,
-                    );
+                // Register the exit / FLIP policy; the mounter consults it at destroy / SetFrame.
+                scion_core::MotionRequest::Exit { node, preset } => self.mounter.register_exit(node, preset),
+                scion_core::MotionRequest::LayoutTransition { node, spring } => {
+                    self.mounter.register_layout_transition(node, spring);
                 }
             }
+        }
+        // Start exit tracks for ghosts the mounter rescued from this flush's teardown.
+        for (ghost, preset, (w, h)) in self.mounter.take_pending_ghost_exits() {
+            let plan = preset.resolve(w, h);
+            for track in &plan.tracks {
+                self.motion_engine.start_exit(
+                    ghost,
+                    track.channel,
+                    track.from,
+                    0.0,
+                    track.to,
+                    plan.driver.clone(),
+                    plan.priority,
+                );
+            }
+        }
+        // Launch FLIP play-backs: spring every inverted channel back to identity.
+        for (node, inv, spring) in self.mounter.take_pending_flips() {
+            let driver = scion_core::Driver::Spring(spring);
+            self.motion_engine.start_scalar(node, scion_core::Channel::TranslateX, inv.translate_x, 0.0, 0.0, driver.clone(), scion_core::MotionPriority::HighImpact);
+            self.motion_engine.start_scalar(node, scion_core::Channel::TranslateY, inv.translate_y, 0.0, 0.0, driver.clone(), scion_core::MotionPriority::HighImpact);
+            self.motion_engine.start_scalar(node, scion_core::Channel::ScaleX, inv.scale_x, 0.0, 1.0, driver.clone(), scion_core::MotionPriority::HighImpact);
+            self.motion_engine.start_scalar(node, scion_core::Channel::ScaleY, inv.scale_y, 0.0, 1.0, driver, scion_core::MotionPriority::HighImpact);
         }
     }
 

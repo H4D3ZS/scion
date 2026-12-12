@@ -466,6 +466,19 @@ pub struct IosMounter {
     /// Nodes whose view was created during the pass being applied, drained by the host so an
     /// `.entering(..)` entrance plays exactly once on (re-)mount rather than every rebuild.
     newly_created: RefCell<Vec<NodeId>>,
+    /// Exit presets registered by `.exiting(..)`, consulted when the node is destroyed.
+    exit_registry: HashMap<NodeId, scion_core::Preset>,
+    /// Departed `.exiting(..)` views kept mounted (interaction disabled) while their exit plays;
+    /// ownership lives strictly in this Rust map — never captured by an ObjC completion closure.
+    ghosts: HashMap<scion_core::GhostId, Retained<UIView>>,
+    /// Ghosts awaiting their exit tracks to be started on the engine (drained by the host).
+    pending_ghost_exits: Vec<(scion_core::GhostId, scion_core::Preset, (f32, f32))>,
+    /// FLIP springs registered by `.layout_transition(..)`, consulted on `SetFrame`.
+    layout_transitions: HashMap<NodeId, scion_core::SpringConfig>,
+    /// Last real (pre-transform) frame applied to a `.layout_transition(..)` node, for FLIP deltas.
+    prev_frames: HashMap<NodeId, Frame>,
+    /// Pending FLIP inversions to launch on the engine: `(node, inverted transform)`.
+    pending_flips: Vec<(NodeId, scion_core::MotionTransform, scion_core::SpringConfig)>,
     /// Nodes rendered as soft-shadow cards (rounded + bordered containers); value = radius.
     cards: HashMap<NodeId, f32>,
     root_container: Retained<UIView>,
@@ -627,6 +640,13 @@ fn liquid_glass_available() -> bool {
     AnyClass::get(c"UIGlassEffect").is_some()
 }
 
+impl Drop for IosMounter {
+    fn drop(&mut self) {
+        // Free any ghost still mid-exit so no detached view outlives the mounter.
+        self.drop_all_ghosts();
+    }
+}
+
 impl IosMounter {
     /// Mounts an interpreted frame using its viewport and an isolated runtime with no native hooks.
     pub fn apply_guest_frame(&mut self, ops: &[MutationOp], viewport: scion_core::Viewport) {
@@ -658,6 +678,12 @@ impl IosMounter {
             applied_frames: RefCell::new(HashMap::new()),
             frames_ahead: HashSet::new(),
             newly_created: RefCell::new(Vec::new()),
+            exit_registry: HashMap::new(),
+            ghosts: HashMap::new(),
+            pending_ghost_exits: Vec::new(),
+            layout_transitions: HashMap::new(),
+            prev_frames: HashMap::new(),
+            pending_flips: Vec::new(),
             cards: HashMap::new(),
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
@@ -1228,6 +1254,44 @@ impl IosMounter {
         self.applied_frames.borrow().get(&node).map(|f| (f.width, f.height))
     }
 
+    /// Registers `preset` as `node`'s exit animation (from a drained `.exiting(..)` request),
+    /// consulted when the node is later destroyed. Idempotent across rebuilds.
+    pub(crate) fn register_exit(&mut self, node: NodeId, preset: scion_core::Preset) {
+        self.exit_registry.insert(node, preset);
+    }
+
+    /// Registers `spring` as `node`'s FLIP layout-transition (from a drained
+    /// `.layout_transition(..)` request), consulted when the node's layout rect changes.
+    pub(crate) fn register_layout_transition(&mut self, node: NodeId, spring: scion_core::SpringConfig) {
+        self.layout_transitions.insert(node, spring);
+    }
+
+    /// Takes the ghost exits queued since the last call, so the host can start their exit tracks
+    /// on the engine: `(ghost, exit preset, view size)`.
+    pub(crate) fn take_pending_ghost_exits(&mut self) -> Vec<(scion_core::GhostId, scion_core::Preset, (f32, f32))> {
+        std::mem::take(&mut self.pending_ghost_exits)
+    }
+
+    /// Takes the FLIP inversions queued this flush: `(node, inverted transform, spring)`.
+    pub(crate) fn take_pending_flips(&mut self) -> Vec<(NodeId, scion_core::MotionTransform, scion_core::SpringConfig)> {
+        std::mem::take(&mut self.pending_flips)
+    }
+
+    /// Removes and frees a finished ghost's native view (`removeFromSuperview` + drop). A no-op if
+    /// the ghost was already removed (e.g. by [`Self::drop_all_ghosts`]).
+    pub(crate) fn remove_ghost(&mut self, ghost: scion_core::GhostId) {
+        if let Some(view) = self.ghosts.remove(&ghost) {
+            view.removeFromSuperview();
+        }
+    }
+
+    /// Tears down every remaining ghost immediately (root teardown / `Drop`): no exit plays.
+    pub(crate) fn drop_all_ghosts(&mut self) {
+        for (_, view) in self.ghosts.drain() {
+            view.removeFromSuperview();
+        }
+    }
+
     /// Builds a frosted-glass `UIVisualEffectView` (floating dock / translucent chrome) backed by
     /// the live `systemChromeMaterial` blur, with a `0.5pt` hairline top border. Children attached
     /// to this node are routed into the effect view's `contentView` so they sit *in* the blur.
@@ -1294,6 +1358,32 @@ impl IosMounter {
     }
 
     fn destroy_view(&mut self, id: NodeId) {
+        self.layout_transitions.remove(&id);
+        self.prev_frames.remove(&id);
+        // Ghost-pool interception: a node with a registered `.exiting(..)` keeps its native view
+        // mounted (interaction off, still in its superview so z-order / clipping stay intact) until
+        // its exit animation settles. The view's ownership moves into `ghosts`, never into an ObjC
+        // closure, so there is no retain cycle. All other logical bookkeeping is cleared below.
+        match self.exit_registry.remove(&id) {
+            Some(preset) => {
+                if let Some(view) = self.views.remove(&id) {
+                    view.setUserInteractionEnabled(false);
+                    let size = self
+                        .applied_frames
+                        .borrow()
+                        .get(&id)
+                        .map_or((0.0, 0.0), |f| (f.width, f.height));
+                    let ghost = scion_core::GhostId(id);
+                    self.pending_ghost_exits.push((ghost, preset, size));
+                    self.ghosts.insert(ghost, view);
+                }
+            }
+            None => {
+                if let Some(view) = self.views.remove(&id) {
+                    view.removeFromSuperview();
+                }
+            }
+        }
         if let Some(mounted) = self.platform_views.remove(&id) {
             crate::embed::unmount_platform_view(mounted, self.mtm);
         }
@@ -1301,9 +1391,6 @@ impl IosMounter {
         self.applied_corners.borrow_mut().remove(&id);
         self.applied_backgrounds.remove(&id);
         self.applied_frames.borrow_mut().remove(&id);
-        if let Some(view) = self.views.remove(&id) {
-            view.removeFromSuperview();
-        }
         self.kinds.remove(&id);
         self.list_slots.remove(&id);
         self.glass_content.remove(&id);
@@ -1333,6 +1420,17 @@ impl IosMounter {
         self.scroll_axes.remove(&id);
         self.text_alerts.remove(&id);
         self.frames.remove(id);
+    }
+
+    /// Clears all exit/FLIP bookkeeping and tears down every remaining ghost view — called on a
+    /// live rebuild (theme switch) and on `Drop`, so no ghost outlives the view tree it belonged to.
+    pub(crate) fn clear_motion_state(&mut self) {
+        self.drop_all_ghosts();
+        self.exit_registry.clear();
+        self.pending_ghost_exits.clear();
+        self.layout_transitions.clear();
+        self.prev_frames.clear();
+        self.pending_flips.clear();
     }
 
     fn attach_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
@@ -1376,6 +1474,52 @@ impl IosMounter {
                 self.apply_cg_frame(child_id, child_local);
             }
         }
+        self.detect_flip(id, local);
+    }
+
+    /// FLIP (First-Last-Invert-Play) for a node opted into `.layout_transition(..)`: with the new
+    /// real frame already applied, invert via a `CGAffineTransform` so the view still appears at its
+    /// previous rect, queue the play-back for the engine to spring back to identity, and record the
+    /// new rect. `CGAffineTransform` pivots about the layer centre, so the top-left-anchored delta
+    /// from [`scion_core::flip_delta`] is converted to a centre-anchored translation here.
+    fn detect_flip(&mut self, id: NodeId, local: Frame) {
+        let Some(&spring) = self.layout_transitions.get(&id) else {
+            return;
+        };
+        if let Some(&old) = self.prev_frames.get(&id) {
+            let moved = (old.x - local.x).abs() > 0.5
+                || (old.y - local.y).abs() > 0.5
+                || (old.width - local.width).abs() > 0.5
+                || (old.height - local.height).abs() > 0.5;
+            if moved {
+                let d = scion_core::flip_delta(
+                    (old.x, old.y, old.width, old.height),
+                    (local.x, local.y, local.width, local.height),
+                );
+                // Top-left → centre-anchored translation (scale is anchor-independent).
+                let inv = scion_core::MotionTransform {
+                    translate_x: d.translate_x + (old.width - local.width) * 0.5,
+                    translate_y: d.translate_y + (old.height - local.height) * 0.5,
+                    scale_x: d.scale_x,
+                    scale_y: d.scale_y,
+                    rotate_deg: 0.0,
+                    anchor_x: 0.5,
+                    anchor_y: 0.5,
+                };
+                if let Some(view) = self.views.get(&id) {
+                    view.setTransform(CGAffineTransform {
+                        a: inv.scale_x as CGFloat,
+                        b: 0.0,
+                        c: 0.0,
+                        d: inv.scale_y as CGFloat,
+                        tx: inv.translate_x as CGFloat,
+                        ty: inv.translate_y as CGFloat,
+                    });
+                }
+                self.pending_flips.push((id, inv, spring));
+            }
+        }
+        self.prev_frames.insert(id, local);
     }
 
     fn apply_cg_frame(&self, id: NodeId, frame: Frame) {
