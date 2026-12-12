@@ -233,8 +233,10 @@ impl IosAppState {
         let _ = timestamp_s;
         // Clocks advance on the presentation timestamp of the frame being prepared.
         self.advance_vsync(target_s);
-        // Step the Rust-driven motion engine on the same vsync and mutate layers directly. An idle
-        // engine makes this a no-op (zero per-frame cost); the clock re-bases `dt` on resume.
+        // Drain builder-enqueued motion requests (`.entering`/`.exiting`/`.layout_transition`) into
+        // the engine, then step the engine on the same vsync and mutate layers directly. An idle
+        // engine makes the step a no-op (zero per-frame cost); the clock re-bases `dt` on resume.
+        self.drain_motion_requests();
         if self.motion_engine.is_idle() {
             self.motion_clock.reset();
         } else {
@@ -290,6 +292,37 @@ impl IosAppState {
             link.setPreferredFrameRateRange(CAFrameRateRange { minimum: 0.0, maximum: 0.0, preferred: 0.0 });
         }
         self.pace();
+    }
+
+    /// Drains the thread-local [`scion_core::MotionRequest`] queue produced by the
+    /// `.entering`/`.exiting`/`.layout_transition` builder modifiers and starts engine tracks.
+    ///
+    /// Entrances play exactly once per (re-)mount: only nodes whose view was created this flush
+    /// (reported by [`IosMounter::take_newly_created`]) start. Exit ghost-pool and FLIP layout
+    /// transitions are not yet wired on iOS (tracked for Turn-2 continuation) and are dropped here.
+    fn drain_motion_requests(&mut self) {
+        let newly = self.mounter.take_newly_created();
+        let requests = scion_core::drain_requests();
+        for req in requests {
+            if let scion_core::MotionRequest::Enter { node, preset } = req {
+                if !newly.contains(&node) {
+                    continue;
+                }
+                let (w, h) = self.mounter.node_size(node).unwrap_or((0.0, 0.0));
+                let plan = preset.resolve(w, h);
+                for track in &plan.tracks {
+                    self.motion_engine.start_scalar(
+                        node,
+                        track.channel,
+                        track.from,
+                        0.0,
+                        track.to,
+                        plan.driver.clone(),
+                        plan.priority,
+                    );
+                }
+            }
+        }
     }
 
     fn advance_vsync(&mut self, presented_s: f64) {

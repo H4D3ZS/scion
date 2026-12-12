@@ -463,6 +463,9 @@ pub struct IosMounter {
     /// Nodes whose own `SetFrame` is still ahead in the pass being applied: a parent's move does
     /// not re-frame them first with a stale rect.
     frames_ahead: HashSet<NodeId>,
+    /// Nodes whose view was created during the pass being applied, drained by the host so an
+    /// `.entering(..)` entrance plays exactly once on (re-)mount rather than every rebuild.
+    newly_created: RefCell<Vec<NodeId>>,
     /// Nodes rendered as soft-shadow cards (rounded + bordered containers); value = radius.
     cards: HashMap<NodeId, f32>,
     root_container: Retained<UIView>,
@@ -654,6 +657,7 @@ impl IosMounter {
             applied_backgrounds: HashMap::new(),
             applied_frames: RefCell::new(HashMap::new()),
             frames_ahead: HashSet::new(),
+            newly_created: RefCell::new(Vec::new()),
             cards: HashMap::new(),
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
@@ -1209,6 +1213,19 @@ impl IosMounter {
         self.applied_frames.borrow_mut().remove(&id);
         self.views.insert(id, view);
         self.kinds.insert(id, kind);
+        self.newly_created.borrow_mut().push(id);
+    }
+
+    /// Takes the nodes whose views were created since the last call (so the host plays each
+    /// `.entering(..)` entrance exactly once per mount).
+    pub(crate) fn take_newly_created(&self) -> Vec<NodeId> {
+        std::mem::take(&mut self.newly_created.borrow_mut())
+    }
+
+    /// The last-applied size (points) of `node`'s view, used to resolve entrance/exit presets
+    /// (e.g. a slide offset defaulting to the node's own width).
+    pub(crate) fn node_size(&self, node: NodeId) -> Option<(f32, f32)> {
+        self.applied_frames.borrow().get(&node).map(|f| (f.width, f.height))
     }
 
     /// Builds a frosted-glass `UIVisualEffectView` (floating dock / translucent chrome) backed by

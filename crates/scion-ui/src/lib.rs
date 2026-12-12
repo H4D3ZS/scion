@@ -94,9 +94,9 @@ pub mod prelude {
     };
     pub use crate::blocks::{Tone, icon_button, ink_on, status_pill};
     pub use crate::motion::{
-        DEFAULT_STAGGER_MS, Kinetic, MotionKind, MotionTransform, Spring, SwipeAction,
-        animate_to, animated_counter, scroll_to, like_burst, parallax_scroll_header, pull_to_refresh, staggered_entrance,
-        swipe_action_row,
+        DEFAULT_STAGGER_MS, Kinetic, MotionKind, MotionModifiers, MotionTransform, Spring,
+        SwipeAction, animate_to, animated_counter, scroll_to, like_burst, parallax_scroll_header,
+        pull_to_refresh, staggered_entrance, swipe_action_row,
     };
     pub use crate::presets::{MATERIAL3_BASELINE_SEED, Preset};
     pub use crate::shader::{Shaded, Shader, ShaderPreset};

@@ -28,6 +28,16 @@ use scion_core::{
 };
 pub use scion_layout::motion::{MotionCommand, MotionKind, MotionTransform, Spring};
 
+// Canonical Rust-driven motion engine (`scion::motion::*`). `MotionTransform` is intentionally not
+// re-exported here — the layout one above keeps that name; reach the engine transform via
+// `scion_core::MotionTransform` when needed.
+pub use scion_core::motion::{
+    flip_delta, pan_release, Channel, Curve, Decay, DerivedMotion, Driver, Extrapolate,
+    FrameRateHint, MotionBatch, MotionClock, MotionColor, MotionEngine, MotionFrame, MotionPriority,
+    MotionRequest, Preset, PresetTrack, ReduceMotionPolicy, RepeatCount, ResolvedPreset,
+    SpringConfig, Timing, TrackId,
+};
+
 use crate::icon::Icon;
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
@@ -121,6 +131,37 @@ impl<'a> Kinetic<'a> for NodeBuilder<'a> {
 
     fn entrance(self, index: usize, stagger_ms: u32) -> Self {
         self.entrance_stagger(index, stagger_ms)
+    }
+}
+
+/// Declarative entrance / exit / layout-transition modifiers driving the retained
+/// [`MotionEngine`]. Each enqueues a [`MotionRequest`] the platform host drains after the frame's
+/// mutation ops: `.entering` plays once when the node first mounts, `.exiting` registers the exit
+/// the host plays from the ghost pool when the node is removed, and `.layout_transition` registers
+/// the FLIP spring the host plays when the node's layout rect changes.
+pub trait MotionModifiers<'a> {
+    /// Plays `preset` when this node first appears (fade/slide/zoom in).
+    fn entering(self, preset: Preset) -> Self;
+    /// Registers `preset` to play (from the host ghost pool) when this node is removed.
+    fn exiting(self, preset: Preset) -> Self;
+    /// Registers a FLIP spring so layout rect changes animate smoothly instead of snapping.
+    fn layout_transition(self, spring: SpringConfig) -> Self;
+}
+
+impl<'a> MotionModifiers<'a> for NodeBuilder<'a> {
+    fn entering(self, preset: Preset) -> Self {
+        scion_core::request_motion(MotionRequest::Enter { node: self.id(), preset });
+        self
+    }
+
+    fn exiting(self, preset: Preset) -> Self {
+        scion_core::request_motion(MotionRequest::Exit { node: self.id(), preset });
+        self
+    }
+
+    fn layout_transition(self, spring: SpringConfig) -> Self {
+        scion_core::request_motion(MotionRequest::LayoutTransition { node: self.id(), spring });
+        self
     }
 }
 
