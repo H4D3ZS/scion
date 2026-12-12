@@ -25,6 +25,7 @@ mod locale;
 mod media;
 pub mod motion;
 mod mutation;
+pub mod responsive;
 mod node;
 mod perf;
 mod query;
@@ -78,6 +79,10 @@ pub use crate::motion::{
     DECELERATION_NORMAL, MAX_FRAME_DT_SECS,
 };
 pub use crate::motion::{drain_requests, pending_requests, request as request_motion};
+pub use crate::responsive::{
+    column_width, columns_for_min_width, fluid_font, HeightClass, ResponsiveValue, WidthClass,
+    WindowSizeClass,
+};
 pub use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
