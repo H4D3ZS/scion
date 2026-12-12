@@ -974,7 +974,18 @@ define_class!(
                 });
             }
             // Cold-launch deep links arrive through the connection options, not `scene:openURLContexts:`.
-            fire_open_url_contexts(&connection_options.URLContexts());
+            //
+            // `-[UISceneConnectionOptions URLContexts]` returns `nil` on a normal (non-URL) home-screen
+            // launch, but the objc2-ui-kit 0.3.2 generated accessor models it as non-null and panics on
+            // that `nil` (→ `std::terminate` → SIGABRT before the first frame). Read it nullably via a
+            // raw `msg_send!` so a normal launch skips it and only an actual URL launch fires.
+            // SAFETY: `URLContexts` is a valid nullary selector on `UISceneConnectionOptions`; the
+            // nullable `Option<Retained<_>>` return correctly models its documented `nil`.
+            let url_contexts: Option<Retained<NSSet<UIOpenURLContext>>> =
+                unsafe { msg_send![connection_options, URLContexts] };
+            if let Some(url_contexts) = url_contexts {
+                fire_open_url_contexts(&url_contexts);
+            }
         }
 
         #[unsafe(method(sceneDidBecomeActive:))]
