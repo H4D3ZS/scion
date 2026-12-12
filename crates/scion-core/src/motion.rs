@@ -1098,6 +1098,188 @@ pub enum Preset {
     LayoutSpring(SpringConfig),
 }
 
+/// One scalar channel start resolved from a [`Preset`]: drive `channel` from `from` to `to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresetTrack {
+    /// The channel to animate.
+    pub channel: Channel,
+    /// Starting value.
+    pub from: f32,
+    /// Target value.
+    pub to: f32,
+}
+
+/// A [`Preset`] resolved against a node's bounds into concrete tracks plus the driver that plays
+/// them, the priority, and whether the node is freed once the motion settles (an exit).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedPreset {
+    /// The scalar channel starts (opacity/translate/scale) composing the preset.
+    pub tracks: Vec<PresetTrack>,
+    /// The driver every track in this preset plays on.
+    pub driver: Driver,
+    /// The priority for the started tracks.
+    pub priority: MotionPriority,
+    /// `true` for exits: the host frees the node's native view once the motion settles.
+    pub frees_on_settle: bool,
+}
+
+impl Preset {
+    /// A gentle landing spring for entrances.
+    fn enter_driver() -> Driver {
+        Driver::Spring(SpringConfig { mass: 1.0, stiffness: 220.0, damping: 26.0, initial_velocity: 0.0, rest_displacement: 0.1, rest_velocity: 0.5 })
+    }
+
+    /// A quick, critically-damped spring for exits (shorter than the entrance, no overshoot).
+    fn exit_driver() -> Driver {
+        Driver::Spring(SpringConfig { mass: 1.0, stiffness: 420.0, damping: 42.0, initial_velocity: 0.0, rest_displacement: 0.05, rest_velocity: 0.5 })
+    }
+
+    /// Resolves this preset against a node `width`/`height` (points) into concrete channel tracks.
+    ///
+    /// [`Preset::LayoutSpring`] is not an enter/exit effect and resolves to no tracks (it is applied
+    /// via the FLIP path, see [`flip_delta`]).
+    #[must_use]
+    pub fn resolve(self, width: f32, height: f32) -> ResolvedPreset {
+        let (tracks, is_exit) = match self {
+            Preset::FadeIn => (vec![PresetTrack { channel: Channel::Opacity, from: 0.0, to: 1.0 }], false),
+            Preset::FadeOut => (vec![PresetTrack { channel: Channel::Opacity, from: 1.0, to: 0.0 }], true),
+            Preset::FadeInUp(offset) => (
+                vec![
+                    PresetTrack { channel: Channel::Opacity, from: 0.0, to: 1.0 },
+                    PresetTrack { channel: Channel::TranslateY, from: offset, to: 0.0 },
+                ],
+                false,
+            ),
+            Preset::FadeOutDown(offset) => (
+                vec![
+                    PresetTrack { channel: Channel::Opacity, from: 1.0, to: 0.0 },
+                    PresetTrack { channel: Channel::TranslateY, from: 0.0, to: offset },
+                ],
+                true,
+            ),
+            Preset::SlideInRight(offset) => {
+                let from = if offset == 0.0 { width } else { offset };
+                (vec![PresetTrack { channel: Channel::TranslateX, from, to: 0.0 }], false)
+            }
+            Preset::SlideOutRight(offset) => {
+                let to = if offset == 0.0 { width } else { offset };
+                (vec![PresetTrack { channel: Channel::TranslateX, from: 0.0, to }], true)
+            }
+            Preset::ZoomIn(from) => (
+                vec![
+                    PresetTrack { channel: Channel::Opacity, from: 0.0, to: 1.0 },
+                    PresetTrack { channel: Channel::ScaleX, from, to: 1.0 },
+                    PresetTrack { channel: Channel::ScaleY, from, to: 1.0 },
+                ],
+                false,
+            ),
+            Preset::ZoomOut(to) => (
+                vec![
+                    PresetTrack { channel: Channel::Opacity, from: 1.0, to: 0.0 },
+                    PresetTrack { channel: Channel::ScaleX, from: 1.0, to },
+                    PresetTrack { channel: Channel::ScaleY, from: 1.0, to },
+                ],
+                true,
+            ),
+            Preset::LayoutSpring(_) => (Vec::new(), false),
+        };
+        let _ = height;
+        ResolvedPreset {
+            tracks,
+            driver: if is_exit { Self::exit_driver() } else { Self::enter_driver() },
+            priority: MotionPriority::Standard,
+            frees_on_settle: is_exit,
+        }
+    }
+}
+
+/// The inverted transform a node must start at so it appears to still be at its `pre` layout
+/// rect, given its new `post` rect — the "Invert" step of a FLIP (First-Last-Invert-Play) layout
+/// transition. The host applies this immediately, then springs every channel back to identity.
+///
+/// Rects are `(x, y, width, height)` in points; scale is taken about the top-left anchor so the
+/// translation and scale compose without drift.
+#[must_use]
+pub fn flip_delta(pre: (f32, f32, f32, f32), post: (f32, f32, f32, f32)) -> MotionTransform {
+    let (px, py, pw, ph) = pre;
+    let (qx, qy, qw, qh) = post;
+    MotionTransform {
+        translate_x: px - qx,
+        translate_y: py - qy,
+        scale_x: if qw.abs() < f32::EPSILON { 1.0 } else { pw / qw },
+        scale_y: if qh.abs() < f32::EPSILON { 1.0 } else { ph / qh },
+        rotate_deg: 0.0,
+        anchor_x: 0.0,
+        anchor_y: 0.0,
+    }
+}
+
+/// Builds the driver a released pan hands off to: a momentum [`Decay`] seeded with the release
+/// velocity (optionally rubber-band-clamped to `[min, max]`), or — when `snap_to` is `Some` — a
+/// [`Spring`](Driver::Spring) toward the snap target carrying that velocity in cleanly.
+#[must_use]
+pub fn pan_release(velocity: f32, snap_to: Option<f32>, bounds: Option<(f32, f32)>) -> Driver {
+    match snap_to {
+        Some(_) => Driver::Spring(SpringConfig::snappy().with_velocity(velocity)),
+        None => {
+            let mut d = Decay::new(velocity);
+            if let Some((min, max)) = bounds {
+                d = d.clamped(min, max);
+            }
+            Driver::Decay(d)
+        }
+    }
+}
+
+/// A request to the host's [`MotionEngine`], enqueued by a builder modifier (`.entering`,
+/// `.exiting`, `.layout_transition`, or an explicit start) and drained by each platform mounter
+/// after it applies the frame's mutation ops — the same hand-off shape as `scion_layout::motion`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MotionRequest {
+    /// Play an entrance [`Preset`] on `node` (resolved by the host against the node's bounds).
+    Enter {
+        /// Target node.
+        node: NodeId,
+        /// Entrance preset.
+        preset: Preset,
+    },
+    /// Play an exit [`Preset`] on `node`, then move it to the ghost pool and free it on settle.
+    Exit {
+        /// Target node.
+        node: NodeId,
+        /// Exit preset.
+        preset: Preset,
+    },
+    /// FLIP-animate `node` back to identity from a just-measured layout delta with `spring`.
+    LayoutTransition {
+        /// Target node.
+        node: NodeId,
+        /// Spring used for the play-back.
+        spring: SpringConfig,
+    },
+}
+
+thread_local! {
+    static REQUESTS: std::cell::RefCell<Vec<MotionRequest>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Enqueues a [`MotionRequest`] for the host mounter's next drain.
+pub fn request(req: MotionRequest) {
+    REQUESTS.with(|q| q.borrow_mut().push(req));
+}
+
+/// Takes every pending [`MotionRequest`] (called by mounters after a frame's ops, and by tests).
+#[must_use]
+pub fn drain_requests() -> Vec<MotionRequest> {
+    REQUESTS.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+/// Number of pending [`MotionRequest`]s.
+#[must_use]
+pub fn pending_requests() -> usize {
+    REQUESTS.with(|q| q.borrow().len())
+}
+
 /// Longest frame delta (seconds) the clock will report: a frame longer than this (a hitch, or
 /// returning from the background) is clamped so stiff springs can't explode on resume.
 pub const MAX_FRAME_DT_SECS: f32 = 1.0 / 15.0;
@@ -1185,6 +1367,96 @@ mod tests {
         assert_eq!(MotionClock::demand_for(FrameRateHint::Idle), Demand::Idle);
         assert_eq!(MotionClock::demand_for(FrameRateHint::Standard), Demand::Interactive);
         assert_eq!(MotionClock::demand_for(FrameRateHint::HighImpact), Demand::Interactive);
+    }
+
+    #[test]
+    fn preset_resolution_enter_and_exit() {
+        let fade = Preset::FadeIn.resolve(100.0, 50.0);
+        assert_eq!(fade.tracks, vec![PresetTrack { channel: Channel::Opacity, from: 0.0, to: 1.0 }]);
+        assert!(!fade.frees_on_settle);
+
+        let up = Preset::FadeInUp(16.0).resolve(100.0, 50.0);
+        assert_eq!(up.tracks.len(), 2);
+        assert!(up.tracks.iter().any(|t| t.channel == Channel::TranslateY && t.from == 16.0 && t.to == 0.0));
+
+        // SlideOutRight with 0 offset uses the node width and frees on settle.
+        let out = Preset::SlideOutRight(0.0).resolve(320.0, 50.0);
+        assert!(out.frees_on_settle);
+        assert_eq!(out.tracks[0], PresetTrack { channel: Channel::TranslateX, from: 0.0, to: 320.0 });
+
+        let zoom = Preset::ZoomIn(0.8).resolve(100.0, 100.0);
+        assert_eq!(zoom.tracks.len(), 3);
+        assert!(zoom.tracks.iter().any(|t| t.channel == Channel::ScaleX && t.from == 0.8 && t.to == 1.0));
+
+        // LayoutSpring resolves to no enter/exit tracks (it drives the FLIP path).
+        assert!(Preset::LayoutSpring(SpringConfig::gentle()).resolve(10.0, 10.0).tracks.is_empty());
+    }
+
+    #[test]
+    fn preset_runs_to_completion_on_engine() {
+        let mut e = MotionEngine::new();
+        let plan = Preset::FadeInUp(20.0).resolve(100.0, 40.0);
+        let mut ids = Vec::new();
+        for t in &plan.tracks {
+            ids.push(e.start_scalar(node(1), t.channel, t.from, 0.0, t.to, plan.driver.clone(), plan.priority));
+        }
+        for _ in 0..600 {
+            e.step(1.0 / 120.0);
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(e.is_idle(), "entrance preset settles");
+        for id in ids {
+            assert!(!e.is_active(id));
+        }
+    }
+
+    #[test]
+    fn flip_delta_inverts_move_and_resize() {
+        // Node moved (10,20)->(60,70) and grew 100x40 -> 200x80.
+        let d = flip_delta((10.0, 20.0, 100.0, 40.0), (60.0, 70.0, 200.0, 80.0));
+        assert!((d.translate_x - (-50.0)).abs() < 1e-4, "tx={}", d.translate_x);
+        assert!((d.translate_y - (-50.0)).abs() < 1e-4, "ty={}", d.translate_y);
+        assert!((d.scale_x - 0.5).abs() < 1e-4, "sx={}", d.scale_x);
+        assert!((d.scale_y - 0.5).abs() < 1e-4, "sy={}", d.scale_y);
+        assert_eq!((d.anchor_x, d.anchor_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn flip_degenerate_size_is_identity_scale() {
+        let d = flip_delta((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!((d.scale_x, d.scale_y), (1.0, 1.0));
+    }
+
+    #[test]
+    fn pan_release_decays_or_snaps_with_velocity() {
+        // No snap: a clamped decay carrying the release velocity.
+        match pan_release(1500.0, None, Some((-100.0, 100.0))) {
+            Driver::Decay(d) => {
+                assert_eq!(d.initial_velocity, 1500.0);
+                assert_eq!((d.min, d.max), (Some(-100.0), Some(100.0)));
+            }
+            other => panic!("expected decay, got {other:?}"),
+        }
+        // Snap: a spring seeded with the release velocity (clean mid-flight hand-off).
+        match pan_release(-900.0, Some(0.0), None) {
+            Driver::Spring(cfg) => assert_eq!(cfg.initial_velocity, -900.0),
+            other => panic!("expected spring, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn motion_request_queue_enqueue_and_drain() {
+        assert_eq!(pending_requests(), 0);
+        request(MotionRequest::Enter { node: node(1), preset: Preset::FadeIn });
+        request(MotionRequest::Exit { node: node(2), preset: Preset::FadeOut });
+        request(MotionRequest::LayoutTransition { node: node(3), spring: SpringConfig::gentle() });
+        assert_eq!(pending_requests(), 3);
+        let drained = drain_requests();
+        assert_eq!(drained.len(), 3);
+        assert_eq!(pending_requests(), 0, "drain empties the queue");
+        assert!(matches!(drained[1], MotionRequest::Exit { .. }));
     }
 
     #[test]
