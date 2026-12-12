@@ -34,8 +34,9 @@ pub use scion_layout::motion::{MotionCommand, MotionKind, MotionTransform, Sprin
 pub use scion_core::motion::{
     flip_delta, pan_release, Channel, Curve, Decay, DerivedMotion, Driver, Extrapolate,
     FrameRateHint, MotionBatch, MotionClock, MotionColor, MotionEngine, MotionFrame, MotionPriority,
-    MotionRequest, Preset, PresetTrack, ReduceMotionPolicy, RepeatCount, ResolvedPreset,
-    SpringConfig, Timing, TrackId,
+    MotionRequest, PanMotionAxis, PanMotionConfig, Preset, PresetTrack, ReduceMotionPolicy,
+    ReleasePhysics, RepeatCount, ResolvedPreset, ScrollMotionBinding, ScrollStop, SpringConfig,
+    Timing, TrackId,
 };
 
 use crate::icon::Icon;
@@ -146,6 +147,14 @@ pub trait MotionModifiers<'a> {
     fn exiting(self, preset: Preset) -> Self;
     /// Registers a FLIP spring so layout rect changes animate smoothly instead of snapping.
     fn layout_transition(self, spring: SpringConfig) -> Self;
+
+    /// Makes this node draggable with a velocity-preserving release (spring snap or momentum
+    /// decay). The host attaches a native pan recognizer; see [`PanMotionConfig`].
+    fn on_pan_motion(self, config: PanMotionConfig) -> Self;
+
+    /// Links this scroll container's offset to derived channel animations on a target node
+    /// (collapsing header, parallax hero, fade-in bar); see [`ScrollMotionBinding`].
+    fn on_scroll_motion(self, binding: ScrollMotionBinding) -> Self;
 }
 
 impl<'a> MotionModifiers<'a> for NodeBuilder<'a> {
@@ -161,6 +170,16 @@ impl<'a> MotionModifiers<'a> for NodeBuilder<'a> {
 
     fn layout_transition(self, spring: SpringConfig) -> Self {
         scion_core::request_motion(MotionRequest::LayoutTransition { node: self.id(), spring });
+        self
+    }
+
+    fn on_pan_motion(self, config: PanMotionConfig) -> Self {
+        scion_core::request_motion(MotionRequest::PanMotion { node: self.id(), config });
+        self
+    }
+
+    fn on_scroll_motion(self, binding: ScrollMotionBinding) -> Self {
+        scion_core::request_motion(MotionRequest::ScrollMotion { node: self.id(), binding });
         self
     }
 }

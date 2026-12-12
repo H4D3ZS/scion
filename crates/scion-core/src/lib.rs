@@ -74,9 +74,10 @@ pub use crate::mutation::{
 pub use crate::motion::{
     flip_delta, pan_release, Channel, Curve, Decay, DerivedMotion, Driver, Extrapolate,
     FrameRateHint, GhostId, MotionBatch, MotionClock, MotionColor, MotionEngine, MotionFrame,
-    MotionPriority, MotionRequest, MotionTransform, Preset, PresetTrack, ReduceMotionPolicy,
-    RepeatCount, ResolvedPreset, SpringConfig, Timing, TrackId, DECELERATION_FAST,
-    DECELERATION_NORMAL, MAX_FRAME_DT_SECS,
+    MotionPriority, MotionRequest, MotionTransform, PanMotionAxis, PanMotionConfig, Preset, PresetTrack,
+    ReduceMotionPolicy, ReleasePhysics, RepeatCount, ResolvedPreset, ScrollMotionBinding,
+    ScrollStop, SpringConfig, Timing, TrackId, DECELERATION_FAST, DECELERATION_NORMAL,
+    MAX_FRAME_DT_SECS,
 };
 pub use crate::motion::{drain_requests, pending_requests, request as request_motion};
 pub use crate::responsive::{

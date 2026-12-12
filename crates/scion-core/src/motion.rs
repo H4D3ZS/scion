@@ -846,6 +846,8 @@ pub struct MotionEngine {
     ghost_counts: Vec<(GhostId, u32)>,
     /// Ghosts whose exit animation finished this step, drained by [`MotionEngine::take_completed_exits`].
     completed_exits: Vec<GhostId>,
+    /// One-shot driverless channel values (live drag offsets) emitted on the next [`step`](Self::step).
+    immediates: Vec<(NodeId, Channel, f32)>,
 }
 
 impl Default for MotionEngine {
@@ -867,6 +869,7 @@ impl MotionEngine {
             system_reduce: false,
             ghost_counts: Vec::new(),
             completed_exits: Vec::new(),
+            immediates: Vec::new(),
         }
     }
 
@@ -878,6 +881,7 @@ impl MotionEngine {
         self.active_count = 0;
         self.ghost_counts.clear();
         self.completed_exits.clear();
+        self.immediates.clear();
         self.batch.clear();
     }
 
@@ -908,10 +912,11 @@ impl MotionEngine {
         }
     }
 
-    /// Whether no track is animating (the frame clock should pause itself).
+    /// Whether no track is animating and no immediate value is pending (the frame clock should
+    /// pause itself).
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.active_count == 0
+        self.active_count == 0 && self.immediates.is_empty()
     }
 
     /// The refresh range the frame clock should request this step.
@@ -1059,6 +1064,35 @@ impl MotionEngine {
             .is_some_and(|t| t.active && t.generation == id.generation)
     }
 
+    /// Stops every in-flight **live** (non-exit) track driving `node`'s `channel`, leaving the
+    /// value where it is — so a touch-down / active drag catches a moving spring or decay mid-flight
+    /// with zero snap. Returns the value at the moment of interruption, if a track was stopped.
+    pub fn stop_channel(&mut self, node: NodeId, channel: Channel) -> Option<f32> {
+        let mut stopped = None;
+        for i in 0..self.tracks.len() {
+            let t = &self.tracks[i];
+            if !t.active || t.exit_ghost.is_some() || t.node != node {
+                continue;
+            }
+            if let TrackKind::Scalar { channel: c, value, .. } = t.kind
+                && c == channel
+            {
+                stopped = Some(value);
+                self.tracks[i].active = false;
+                self.active_count -= 1;
+                self.free.push(u32::try_from(i).expect("index within u32"));
+            }
+        }
+        stopped
+    }
+
+    /// Sets `node`'s `channel` to `value` for the next [`step`](Self::step) only (no driver) — the
+    /// live drag offset applied straight to the layer on the frame clock. Overrides any value a
+    /// track would emit for the same channel this frame (drag wins over a settling spring).
+    pub fn set_channel_immediate(&mut self, node: NodeId, channel: Channel, value: f32) {
+        self.immediates.push((node, channel, value));
+    }
+
     /// The live value of a scalar track, if still active.
     #[must_use]
     pub fn value_of(&self, id: TrackId) -> Option<f32> {
@@ -1077,7 +1111,7 @@ impl MotionEngine {
     /// Reuses internal buffers — performs no heap allocation in steady state.
     pub fn step(&mut self, dt_secs: f32) -> &MotionBatch {
         self.batch.clear();
-        if self.active_count == 0 {
+        if self.active_count == 0 && self.immediates.is_empty() {
             return &self.batch;
         }
         let dt = dt_secs.max(0.0);
@@ -1129,6 +1163,21 @@ impl MotionEngine {
                 if let Some(ghost) = self.tracks[i].exit_ghost {
                     self.on_exit_track_settled(ghost);
                 }
+            }
+        }
+        // One-shot immediate values (live drag offsets) are written last, so a drag overrides any
+        // track still settling on the same channel this frame. Drained each step.
+        for (node, channel, value) in self.immediates.drain(..) {
+            let frame = self.batch.frame_mut(node);
+            frame.changed |= channel.mask();
+            match channel {
+                Channel::TranslateX => frame.translate_x = value,
+                Channel::TranslateY => frame.translate_y = value,
+                Channel::ScaleX => frame.scale_x = value,
+                Channel::ScaleY => frame.scale_y = value,
+                Channel::RotateDeg => frame.rotate_deg = value,
+                Channel::Opacity => frame.opacity = value,
+                Channel::CornerRadius => frame.corner_radius = value,
             }
         }
         &self.batch
@@ -1315,6 +1364,153 @@ pub fn pan_release(velocity: f32, snap_to: Option<f32>, bounds: Option<(f32, f32
 }
 
 /// A request to the host's [`MotionEngine`], enqueued by a builder modifier (`.entering`,
+/// Which translation axes a [`PanMotionConfig`] drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanMotionAxis {
+    /// Horizontal drag only (`TranslateX`).
+    X,
+    /// Vertical drag only (`TranslateY`).
+    Y,
+    /// Both axes.
+    Both,
+}
+
+impl PanMotionAxis {
+    /// Whether this axis set drives `TranslateX`.
+    #[must_use]
+    pub fn has_x(self) -> bool {
+        matches!(self, PanMotionAxis::X | PanMotionAxis::Both)
+    }
+
+    /// Whether this axis set drives `TranslateY`.
+    #[must_use]
+    pub fn has_y(self) -> bool {
+        matches!(self, PanMotionAxis::Y | PanMotionAxis::Both)
+    }
+}
+
+/// The physics a released pan hands off to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReleasePhysics {
+    /// Spring toward the nearest snap point (or origin) carrying the release velocity.
+    Spring(SpringConfig),
+    /// Momentum decay (friction), rubber-band-clamped to the configured bounds.
+    Decay(f32),
+}
+
+impl Default for ReleasePhysics {
+    fn default() -> Self {
+        Self::Spring(SpringConfig::snappy())
+    }
+}
+
+/// Configures a velocity-preserving pan: which axes to drag, optional rubber-band bounds and snap
+/// detents per axis, and the release physics fed into [`pan_release`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanMotionConfig {
+    /// Axes the drag drives.
+    pub axis: PanMotionAxis,
+    /// Rubber-band `[min, max]` bounds for the X offset (points), if clamped.
+    pub bounds_x: Option<(f32, f32)>,
+    /// Rubber-band `[min, max]` bounds for the Y offset (points), if clamped.
+    pub bounds_y: Option<(f32, f32)>,
+    /// Snap detents (points) the X offset springs to on release; empty = free.
+    pub snap_x: Vec<f32>,
+    /// Snap detents (points) the Y offset springs to on release; empty = free.
+    pub snap_y: Vec<f32>,
+    /// Release physics.
+    pub release: ReleasePhysics,
+}
+
+impl PanMotionConfig {
+    /// A free pan on `axis` with snappy spring-back to the origin.
+    #[must_use]
+    pub fn new(axis: PanMotionAxis) -> Self {
+        Self { axis, bounds_x: None, bounds_y: None, snap_x: Vec::new(), snap_y: Vec::new(), release: ReleasePhysics::default() }
+    }
+
+    /// Sets the X rubber-band bounds.
+    #[must_use]
+    pub fn bounds_x(mut self, min: f32, max: f32) -> Self {
+        self.bounds_x = Some((min, max));
+        self
+    }
+
+    /// Sets the Y rubber-band bounds.
+    #[must_use]
+    pub fn bounds_y(mut self, min: f32, max: f32) -> Self {
+        self.bounds_y = Some((min, max));
+        self
+    }
+
+    /// Sets the X snap detents.
+    #[must_use]
+    pub fn snap_x(mut self, detents: Vec<f32>) -> Self {
+        self.snap_x = detents;
+        self
+    }
+
+    /// Sets the Y snap detents.
+    #[must_use]
+    pub fn snap_y(mut self, detents: Vec<f32>) -> Self {
+        self.snap_y = detents;
+        self
+    }
+
+    /// Sets the release physics.
+    #[must_use]
+    pub fn release(mut self, release: ReleasePhysics) -> Self {
+        self.release = release;
+        self
+    }
+}
+
+/// One channel driven by a scroll offset: `channel` interpolated through `input` scroll-offset
+/// stops onto `output` values with [`Extrapolate::Clamp`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollStop {
+    /// The target channel to drive.
+    pub channel: Channel,
+    /// Monotonic scroll-offset input stops (points).
+    pub input: Vec<f32>,
+    /// Output values for each input stop.
+    pub output: Vec<f32>,
+}
+
+impl ScrollStop {
+    /// Builds a scroll→channel mapping.
+    #[must_use]
+    pub fn new(channel: Channel, input: Vec<f32>, output: Vec<f32>) -> Self {
+        Self { channel, input, output }
+    }
+
+    /// Resolves this mapping for a scroll `offset` using clamped multi-stop interpolation.
+    #[must_use]
+    pub fn resolve(&self, offset: f32) -> f32 {
+        DerivedMotion::interpolate(offset, &self.input, &self.output, Extrapolate::Clamp)
+    }
+}
+
+/// Links a scroll container's offset to derived channel animations on a `target` node (collapsing
+/// headers, parallax heroes, fade-in bars) — stepped directly on the UI thread with no re-render.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollMotionBinding {
+    /// The node whose channels the scroll offset drives.
+    pub target: NodeId,
+    /// The scroll axis whose offset is read (`ScrollAxis::Vertical` → `contentOffset.y`).
+    pub axis: crate::node::ScrollAxis,
+    /// The channel mappings.
+    pub maps: Vec<ScrollStop>,
+}
+
+impl ScrollMotionBinding {
+    /// Builds a binding driving `target`'s channels from the `axis` scroll offset.
+    #[must_use]
+    pub fn new(target: NodeId, axis: crate::node::ScrollAxis, maps: Vec<ScrollStop>) -> Self {
+        Self { target, axis, maps }
+    }
+}
+
 /// `.exiting`, `.layout_transition`, or an explicit start) and drained by each platform mounter
 /// after it applies the frame's mutation ops — the same hand-off shape as `scion_layout::motion`.
 #[derive(Clone, Debug, PartialEq)]
@@ -1339,6 +1535,20 @@ pub enum MotionRequest {
         node: NodeId,
         /// Spring used for the play-back.
         spring: SpringConfig,
+    },
+    /// Attach a velocity-preserving pan driver to `node` (the host wires the gesture recognizer).
+    PanMotion {
+        /// The node that becomes draggable.
+        node: NodeId,
+        /// Pan configuration (axes, bounds, snap, release physics).
+        config: PanMotionConfig,
+    },
+    /// Link a scroll container `node`'s offset to derived channel animations on a target node.
+    ScrollMotion {
+        /// The scroll container whose offset drives the binding.
+        node: NodeId,
+        /// The scroll→channel binding.
+        binding: ScrollMotionBinding,
     },
 }
 
@@ -1596,6 +1806,74 @@ mod tests {
         assert!(e.completed_exits.is_empty());
         // Settled slots are recycled: the arena never grows past a small working set.
         assert!(e.tracks.len() <= 4, "arena recycled, len={}", e.tracks.len());
+    }
+
+    #[test]
+    fn stop_channel_interrupts_midflight_preserving_position() {
+        let mut e = MotionEngine::new();
+        let id = e.start_scalar(node(1), Channel::TranslateX, 0.0, 0.0, 200.0, Driver::Spring(SpringConfig::gentle()), MotionPriority::HighImpact);
+        for _ in 0..15 {
+            e.step(1.0 / 120.0);
+        }
+        let live = e.value_of(id).unwrap();
+        assert!(live > 1.0 && live < 199.0, "mid-flight, got {live}");
+        let stopped_at = e.stop_channel(node(1), Channel::TranslateX);
+        assert_eq!(stopped_at, Some(live), "stop returns the live value");
+        assert!(!e.is_active(id), "track stopped");
+        assert!(e.is_idle(), "no track left running after interrupt");
+    }
+
+    #[test]
+    fn set_channel_immediate_overrides_and_keeps_clock_alive() {
+        let mut e = MotionEngine::new();
+        // A drag offset with no track: the engine is non-idle for the frame and emits it.
+        e.set_channel_immediate(node(5), Channel::TranslateX, 42.0);
+        assert!(!e.is_idle(), "pending immediate keeps the clock alive");
+        let batch = e.step(1.0 / 120.0);
+        let f = batch.frames().iter().find(|f| f.node == node(5)).expect("frame");
+        assert!(f.has(Channel::TranslateX) && (f.translate_x - 42.0).abs() < 1e-4);
+        // One-shot: after the step the engine is idle again.
+        assert!(e.is_idle());
+    }
+
+    #[test]
+    fn immediate_drag_wins_over_settling_track_same_frame() {
+        let mut e = MotionEngine::new();
+        e.start_scalar(node(9), Channel::TranslateX, 0.0, 0.0, 300.0, Driver::Spring(SpringConfig::gentle()), MotionPriority::HighImpact);
+        e.set_channel_immediate(node(9), Channel::TranslateX, 7.0);
+        let batch = e.step(1.0 / 120.0);
+        let f = batch.frames().iter().find(|f| f.node == node(9)).unwrap();
+        assert!((f.translate_x - 7.0).abs() < 1e-4, "drag immediate overrides the spring, got {}", f.translate_x);
+    }
+
+    #[test]
+    fn pan_release_from_config_decay_and_snap() {
+        // No snap, bounded -> clamped decay carrying velocity.
+        let cfg = PanMotionConfig::new(PanMotionAxis::Y).bounds_y(-80.0, 80.0).release(ReleasePhysics::Decay(DECELERATION_NORMAL));
+        assert!(cfg.axis.has_y() && !cfg.axis.has_x());
+        match pan_release(2000.0, None, cfg.bounds_y) {
+            Driver::Decay(d) => {
+                assert_eq!(d.initial_velocity, 2000.0);
+                assert_eq!((d.min, d.max), (Some(-80.0), Some(80.0)));
+            }
+            other => panic!("expected decay, got {other:?}"),
+        }
+        // Snap point -> velocity-seeded spring.
+        match pan_release(-1200.0, Some(0.0), None) {
+            Driver::Spring(c) => assert_eq!(c.initial_velocity, -1200.0),
+            other => panic!("expected spring, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scroll_stop_interpolates_clamped() {
+        // Collapsing header: scale 1.0 -> 0.6 over the first 120pt of scroll, clamped past.
+        let s = ScrollStop::new(Channel::ScaleY, vec![0.0, 120.0], vec![1.0, 0.6]);
+        assert!((s.resolve(0.0) - 1.0).abs() < 1e-4);
+        assert!((s.resolve(60.0) - 0.8).abs() < 1e-4);
+        assert!((s.resolve(120.0) - 0.6).abs() < 1e-4);
+        assert!((s.resolve(500.0) - 0.6).abs() < 1e-4, "clamped past the last stop");
+        assert!((s.resolve(-50.0) - 1.0).abs() < 1e-4, "clamped before the first stop");
     }
 
     #[test]
