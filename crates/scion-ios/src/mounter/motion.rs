@@ -681,3 +681,50 @@ impl ScionSwipeController {
         }
     }
 }
+
+impl IosMounter {
+    /// Applies one frame of the Rust-driven [`scion_core::MotionEngine`] directly to native layers.
+    ///
+    /// The physics already ran in Rust, so each changed property is written inside a
+    /// `CATransaction` with implicit animations disabled: the composed affine transform (when any
+    /// translate/scale/rotate channel changed), opacity, corner radius, and background color. Nodes
+    /// without a mounted view (detached/exiting) are skipped. No tree re-diff or layout runs here.
+    pub(crate) fn apply_motion_batch(&self, batch: &scion_core::MotionBatch) {
+        if batch.is_empty() {
+            return;
+        }
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        for frame in batch.frames() {
+            let Some(view) = self.views.get(&frame.node) else {
+                continue;
+            };
+            if frame.has_transform() {
+                let t = frame.transform();
+                let (sin, cos) = (f64::from(t.rotate_deg.to_radians()) as CGFloat).sin_cos();
+                let sx = f64::from(t.scale_x) as CGFloat;
+                let sy = f64::from(t.scale_y) as CGFloat;
+                view.setTransform(CGAffineTransform {
+                    a: sx * cos,
+                    b: sx * sin,
+                    c: -sy * sin,
+                    d: sy * cos,
+                    tx: f64::from(t.translate_x) as CGFloat,
+                    ty: f64::from(t.translate_y) as CGFloat,
+                });
+            }
+            if frame.has(scion_core::Channel::Opacity) {
+                view.setAlpha(f64::from(frame.opacity.clamp(0.0, 1.0)) as CGFloat);
+            }
+            if frame.has(scion_core::Channel::CornerRadius) {
+                let layer = view.layer();
+                layer.setCornerRadius(f64::from(frame.corner_radius.max(0.0)) as CGFloat);
+                layer.setMasksToBounds(true);
+            }
+            if frame.has_color() {
+                view.setBackgroundColor(Some(&uicolor_from_rgba(frame.color_rgba)));
+            }
+        }
+        CATransaction::commit();
+    }
+}

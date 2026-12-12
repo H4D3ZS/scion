@@ -58,6 +58,10 @@ struct IosAppState {
     keyboard_height: f32,
     /// Presentation-timestamp clock: drift-free whole-ms steps at any refresh rate.
     frame_clock: scion_core::display::FrameClock,
+    /// Rust-driven physics engine stepped once per vsync; emits a per-frame layer-mutation batch.
+    motion_engine: scion_core::MotionEngine,
+    /// Adaptive clock feeding clamped `dt` to [`Self::motion_engine`]; reset across idle pauses.
+    motion_clock: scion_core::MotionClock,
     /// Retained ProMotion-paced vsync run loop; kept alive for the app's lifetime.
     _display_link: Option<Retained<CADisplayLink>>,
     _display_target: Option<Retained<ScionDisplayLinkTarget>>,
@@ -229,6 +233,15 @@ impl IosAppState {
         let _ = timestamp_s;
         // Clocks advance on the presentation timestamp of the frame being prepared.
         self.advance_vsync(target_s);
+        // Step the Rust-driven motion engine on the same vsync and mutate layers directly. An idle
+        // engine makes this a no-op (zero per-frame cost); the clock re-bases `dt` on resume.
+        if self.motion_engine.is_idle() {
+            self.motion_clock.reset();
+        } else {
+            let dt = self.motion_clock.tick(target_s);
+            let batch = self.motion_engine.step(dt);
+            self.mounter.apply_motion_batch(batch);
+        }
         #[cfg(any(debug_assertions, feature = "devtools"))]
         self.devtools.after_vsync(&self.runtime, &self.mounter, timestamp_s);
         self.pace();
@@ -245,6 +258,7 @@ impl IosAppState {
             || self.runtime.pending_restyles() > 0
             || deferred
             || input_recent
+            || !self.motion_engine.is_idle()
         {
             return Demand::Interactive;
         }
@@ -1016,6 +1030,8 @@ fn boot_state(
         _observer: observer,
         keyboard_height: 0.0,
         frame_clock: scion_core::display::FrameClock::new(),
+        motion_engine: scion_core::MotionEngine::new(),
+        motion_clock: scion_core::MotionClock::new(),
         _display_link: Some(display_link),
         _display_target: Some(display_target),
         builder,
@@ -1024,6 +1040,8 @@ fn boot_state(
         devtools: crate::devtools::IosDevtools::install(window.clone(), mtm),
     };
     state.runtime.set_waker(std::sync::Arc::new(IosWaker));
+    // Mirror the OS "Reduce Motion" setting into the physics engine (collapses to instant settles).
+    state.motion_engine.set_system_reduce_motion(UIAccessibilityIsReduceMotionEnabled());
     #[cfg(scion_hot)]
     {
         scion_core::devtools::set_hot_reload_supported(true);

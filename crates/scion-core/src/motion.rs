@@ -381,6 +381,10 @@ impl Channel {
 /// Bit for the color channel in a [`MotionFrame`]'s changed mask.
 const COLOR_MASK: u16 = 1 << 7;
 
+/// Mask of the five transform channels (translate x/y, scale x/y, rotate) that compose into a
+/// single affine matrix and so must be applied together.
+const TRANSFORM_MASK: u16 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4);
+
 /// A gamma-correct, linear-space RGBA color that interpolates without muddy midpoints.
 ///
 /// Channels are stored in **linear** light (`0..=1`); construct from / convert to packed sRGB
@@ -715,6 +719,28 @@ impl MotionFrame {
     #[must_use]
     pub fn has_color(&self) -> bool {
         self.changed & COLOR_MASK != 0
+    }
+
+    /// Whether any transform channel (translate/scale/rotate) changed — these compose into one
+    /// affine matrix and must be applied together from [`transform`](Self::transform).
+    #[must_use]
+    pub fn has_transform(&self) -> bool {
+        self.changed & TRANSFORM_MASK != 0
+    }
+
+    /// The composed transform state for this frame. Channels that did not animate are at their
+    /// identity resting value (the engine owns the layer's transform while a track is live).
+    #[must_use]
+    pub fn transform(&self) -> MotionTransform {
+        MotionTransform {
+            translate_x: self.translate_x,
+            translate_y: self.translate_y,
+            scale_x: self.scale_x,
+            scale_y: self.scale_y,
+            rotate_deg: self.rotate_deg,
+            anchor_x: 0.5,
+            anchor_y: 0.5,
+        }
     }
 }
 
