@@ -296,12 +296,13 @@ enforces the width rule (SCION022) and the orientation rule (SCION023).
   1200..1600`, `ExtraLarge ≥1600`) and `HeightClass` (`Compact <480`, `Medium 480..900`,
   `Expanded ≥900`). Use `fluid_font(base, min, max, &metrics)` so type honors Dynamic Type
   without clipping.
-- **Motion is built in**: core overlays/containers (`Toast`, `Modal`, `Dialog`, `Sheet`,
-  `Accordion`, dynamic cards) already carry calibrated `.entering(..)` / `.exiting(..)` /
-  `.layout_transition(..)` via `scion::motion`. Opt out explicitly only when needed; all of
-  it collapses automatically under OS Reduce Motion. For bespoke motion use the presets:
+- **Motion is built in**: reactive-visibility overlays (`Toast`, `Dialog`, `BottomSheet`)
+  already animate via a calibrated `Spring` transition, and `ListDetailPane` carries a
+  `.layout_transition` by default. For nodes that actually mount/unmount — list add/remove,
+  FLIP reorder, dynamically shown cards — reach for the `scion::motion` presets directly:
   `.entering(Preset::FadeInUp(16.0))`, `.exiting(Preset::FadeOutDown(24.0))`,
-  `.layout_transition(SpringConfig::snappy())`.
+  `.layout_transition(SpringConfig::snappy())`. All of it collapses automatically under OS
+  Reduce Motion.
 
 ### 6. Bottom tabs
 

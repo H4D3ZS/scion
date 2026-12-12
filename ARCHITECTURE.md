@@ -119,7 +119,7 @@ The API digest changes with any public declaration.
 | `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 35 | `cfb2aa2d6eda` |
 | `scion-remote` | Scion Remote — standalone 100% AOT (`--release`, zero `wasmi`, App Store Guideline 2.5.2 clean) native mobile coding-agent client built in Safe Rust. | 2 | `57e2d76b570a` |
 | `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 9 | `fd6ce0b31fff` |
-| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 260 | `caab3e4623f2` |
+| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 264 | `13a8bee85d3c` |
 | `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 42 | `13528fe00d0e` |
 | `scion-web` | Browser "Website View" DOM mounter, responsive mobile device preview shell (`375x812`, `393x852`, `834x1194`, light/dark toggle), and `scion mcp`-compatible browser AI agent bridge. | 6 | `8616ac0084fc` |
 

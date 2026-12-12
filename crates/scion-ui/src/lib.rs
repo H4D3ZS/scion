@@ -123,7 +123,12 @@ pub mod prelude {
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
     };
     pub use crate::responsive::{
-        Breakpoint, MasterDetail, PageScaffold, ResponsiveExt, ResponsiveGrid,
+        AdaptiveScaffold, Breakpoint, ListDetailPane, MasterDetail, NavChrome, PageScaffold,
+        ReadableContainer, ResponsiveExt, ResponsiveGrid,
+    };
+    pub use scion_core::{
+        columns_for_min_width, fluid_font, HeightClass, ResponsiveValue, WidthClass,
+        WindowSizeClass,
     };
     pub use crate::theme::{Theme, contrast_ratio, relative_luminance};
     pub use crate::run_app;

@@ -8,10 +8,11 @@
 //! (stacked on `Compact`, split-pane on `Expanded`).
 
 use scion_core::{
-    Align, Dimension, Insets, KeyboardBehavior, NodeBuilder, ScrollAxis, SizeClass,
-    UiContext, Viewport,
+    Align, Dimension, Insets, KeyboardBehavior, NodeBuilder, ScrollAxis, SizeClass, SpringConfig,
+    UiContext, Viewport, WidthClass,
 };
 
+use crate::motion::MotionModifiers;
 use crate::theme::Theme;
 
 /// Three-tier responsive width breakpoint matching iOS, Android, and tablet/desktop form factors.
@@ -583,11 +584,18 @@ pub struct MasterDetail {
     master_width: f32,
     split_at: f32,
     gap: f32,
+    layout_spring: Option<SpringConfig>,
 }
 
+/// The modern name for the adaptive list/detail navigation container: a single column that stacks
+/// list over detail on [`WidthClass::Compact`] and splits into side-by-side panes on
+/// [`WidthClass::Expanded`] and wider. An alias of [`MasterDetail`].
+pub type ListDetailPane = MasterDetail;
+
 impl MasterDetail {
-    /// Creates a [`MasterDetail`] container using `theme` defaults (`320pt` master column,
-    /// splitting at `840pt` / [`Breakpoint::Expanded`]).
+    /// Creates a [`MasterDetail`] / [`ListDetailPane`] using `theme` defaults (`320pt` master
+    /// column, splitting at `840pt` / [`Breakpoint::Expanded`]) with a snappy FLIP layout
+    /// transition when the split engages on resize / rotation.
     #[must_use]
     pub const fn new(theme: Theme) -> Self {
         Self {
@@ -595,7 +603,23 @@ impl MasterDetail {
             master_width: 320.0,
             split_at: Breakpoint::MEDIUM_MAX_EXCLUSIVE,
             gap: theme.l,
+            layout_spring: Some(SpringConfig::snappy()),
         }
+    }
+
+    /// Sets the FLIP [`SpringConfig`] the panes animate with when the layout changes
+    /// (resize / rotation / split engage). Defaults to [`SpringConfig::snappy`].
+    #[must_use]
+    pub const fn layout_transition(mut self, spring: SpringConfig) -> Self {
+        self.layout_spring = Some(spring);
+        self
+    }
+
+    /// Disables the FLIP layout transition (panes snap instantly to the new layout).
+    #[must_use]
+    pub const fn no_layout_transition(mut self) -> Self {
+        self.layout_spring = None;
+        self
     }
 
     /// Sets the fixed logical width of the master pane when split side-by-side (default `320pt`).
@@ -631,6 +655,7 @@ impl MasterDetail {
         let master_w = self.master_width;
         let gap = self.gap;
         let split_on_medium = self.split_at <= Breakpoint::COMPACT_MAX_EXCLUSIVE;
+        let layout_spring = self.layout_spring;
         let _ = self.theme;
 
         cx.adaptive_stack(self.split_at, move |cx| {
@@ -643,6 +668,10 @@ impl MasterDetail {
             if split_on_medium {
                 master_node =
                     master_node.on_medium(move |s| s.width(Dimension::Px(master_w)).flex_shrink(0.0));
+            }
+            // FLIP: the pane springs from its old rect to the new one when the split engages.
+            if let Some(spring) = layout_spring {
+                master_node = master_node.layout_transition(spring);
             }
             let _ = master_node;
 
@@ -663,10 +692,143 @@ impl MasterDetail {
                         .min_width(Dimension::Px(0.0))
                 });
             }
+            if let Some(spring) = layout_spring {
+                detail_node = detail_node.layout_transition(spring);
+            }
             let _ = detail_node;
         })
         .gap(gap)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
+    }
+}
+
+/// Centers content at a comfortable reading measure with responsive horizontal padding, so forms,
+/// feeds, and long text never stretch edge-to-edge on tablets or desktop web. Below the max width
+/// it is full-bleed (minus padding); above it the column is capped and centered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReadableContainer {
+    theme: Theme,
+    max_width: f32,
+    padding: f32,
+}
+
+impl ReadableContainer {
+    /// Default reading measure: `680pt` wide with `theme.m` horizontal padding.
+    #[must_use]
+    pub const fn new(theme: Theme) -> Self {
+        Self { theme, max_width: 680.0, padding: theme.m }
+    }
+
+    /// Sets the maximum content width in logical points (common values `680` / `720`).
+    #[must_use]
+    pub const fn max_width(mut self, max_width: f32) -> Self {
+        self.max_width = max_width;
+        self
+    }
+
+    /// Sets the horizontal padding applied at every width.
+    #[must_use]
+    pub const fn padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    /// Mounts `body` as a centered, max-width-capped column.
+    pub fn mount<'a>(self, cx: &'a mut UiContext<'_>, body: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'a> {
+        let max_w = self.max_width;
+        let pad = self.padding;
+        let gap = self.theme.m;
+        cx.vstack(move |cx| {
+            cx.vstack(body)
+                .gap(gap)
+                .width(Dimension::Percent(100.0))
+                .max_width(Dimension::Px(max_w))
+                .min_width(Dimension::Px(0.0))
+                .align_self(Align::Center)
+                .padding(Insets::symmetric(0.0, pad));
+        })
+        .width(Dimension::Percent(100.0))
+        .align_items(Align::Center)
+    }
+}
+
+/// Adaptive navigation chrome that switches by [`WidthClass`]: a bottom tab bar on `Compact`, a
+/// vertical navigation rail on `Medium`, and a persistent side drawer/rail on `Expanded` and
+/// wider — with automatic safe-area handling. A thin, size-class-driven wrapper over
+/// [`crate::adaptive::adaptive_nav`].
+#[derive(Clone, Copy, Debug)]
+pub struct AdaptiveScaffold {
+    theme: Theme,
+}
+
+impl AdaptiveScaffold {
+    /// Creates an adaptive scaffold using `theme`.
+    #[must_use]
+    pub const fn new(theme: Theme) -> Self {
+        Self { theme }
+    }
+
+    /// The navigation chrome placement this scaffold uses for a given viewport width.
+    #[must_use]
+    pub fn chrome_for(width: f32) -> NavChrome {
+        match WidthClass::from_width(width) {
+            WidthClass::Compact => NavChrome::BottomBar,
+            WidthClass::Medium => NavChrome::Rail,
+            WidthClass::Expanded | WidthClass::Large | WidthClass::ExtraLarge => NavChrome::Drawer,
+        }
+    }
+
+    /// Mounts `content` with adaptive navigation built from `(symbol, label)` `items`, driven by
+    /// `is_active` / `on_select`. The chrome placement follows [`WidthClass`] via the underlying
+    /// [`crate::adaptive::adaptive_nav`] (bottom dock on `Compact`, rail/drawer when wider).
+    pub fn mount<'a>(
+        self,
+        cx: &'a mut UiContext<'_>,
+        brand: impl Into<String>,
+        items: &[(&str, &str)],
+        is_active: impl Fn(usize) -> bool + Clone + 'static,
+        on_select: impl Fn(usize) + Clone + 'static,
+        content: impl FnOnce(&mut UiContext<'_>),
+    ) -> NodeBuilder<'a> {
+        crate::adaptive::adaptive_nav(cx, brand, items, self.theme, is_active, on_select, content)
+    }
+}
+
+/// Where [`AdaptiveScaffold`] places its navigation chrome for the current [`WidthClass`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NavChrome {
+    /// Bottom tab bar (Compact phones).
+    BottomBar,
+    /// Vertical navigation rail (Medium foldables / Split View).
+    Rail,
+    /// Persistent side drawer / rail (Expanded tablets and wider).
+    Drawer,
+}
+
+#[cfg(test)]
+mod adaptive_layout_tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_scaffold_chrome_follows_width_class() {
+        assert_eq!(AdaptiveScaffold::chrome_for(375.0), NavChrome::BottomBar);
+        assert_eq!(AdaptiveScaffold::chrome_for(700.0), NavChrome::Rail);
+        assert_eq!(AdaptiveScaffold::chrome_for(1024.0), NavChrome::Drawer);
+        assert_eq!(AdaptiveScaffold::chrome_for(1600.0), NavChrome::Drawer);
+    }
+
+    #[test]
+    fn list_detail_pane_defaults_carry_a_layout_transition() {
+        let ld = ListDetailPane::new(Theme::light());
+        assert!(ld.layout_spring.is_some());
+        assert!(ld.no_layout_transition().layout_spring.is_none());
+    }
+
+    #[test]
+    fn window_size_class_is_reachable_for_scaffold() {
+        // Smoke: the scaffold's classification matches the core engine.
+        let wsc = scion_core::WindowSizeClass::from_size(1024.0, 768.0);
+        assert_eq!(wsc.width, WidthClass::Expanded);
     }
 }
