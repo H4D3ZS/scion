@@ -23,6 +23,7 @@ mod identity;
 mod lifecycle;
 mod locale;
 mod media;
+pub mod motion;
 mod mutation;
 mod node;
 mod perf;
@@ -68,6 +69,12 @@ pub use crate::mutation::{
     A11yRole, ContentMode, EventKind, EventPayload, FontAsset, FontWeight, HapticStyle,
     ImageSource, IntoFontWeight, MutationOp, PanEvent, ProgressValue, ReturnKeyType, SpringSpec,
     SwipeDirection, TransitionSpec, WIRE_VERSION, WidgetKind,
+};
+pub use crate::motion::{
+    Channel, Curve, Decay, DerivedMotion, Driver, Extrapolate, FrameRateHint, MotionBatch,
+    MotionColor, MotionEngine, MotionFrame, MotionPriority, MotionTransform, Preset,
+    ReduceMotionPolicy, RepeatCount, SpringConfig, Timing, TrackId, DECELERATION_FAST,
+    DECELERATION_NORMAL,
 };
 pub use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,

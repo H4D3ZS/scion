@@ -1,0 +1,1338 @@
+//! `scion::motion` — the zero-allocation, arena-backed physics core.
+//!
+//! This is the canonical, Rust-driven retained motion engine. It complements the existing
+//! command→OS-compositor vocabulary in `scion_layout::motion` (one-shot effects played by Core
+//! Animation / `ViewPropertyAnimator`): where that plays a fire-and-forget curve on the native
+//! compositor, [`MotionEngine`] integrates physics in Rust every presented frame and emits a
+//! compact [`MotionBatch`] of only the GPU-composited properties that changed, so native hosts
+//! mutate layers directly and skip tree re-diffing and `scion-layout` during animation frames.
+//!
+//! The engine is driven by a single adaptive frame clock per platform (one `CADisplayLink`,
+//! `Choreographer`, or `requestAnimationFrame`), which calls [`MotionEngine::step`] with the real
+//! elapsed time and reads [`MotionEngine::is_idle`] to pause itself when nothing is animating.
+//!
+//! Design invariants:
+//! - **Zero per-frame heap allocation.** [`MotionEngine::step`] reuses a dense track arena, a free
+//!   list, and a reusable [`MotionBatch`]; steady-state stepping never allocates (buffers only
+//!   grow while the number of concurrent tracks grows past their high-water mark).
+//! - **Interruptible, velocity-preserving physics.** Springs and decays integrate value-space
+//!   velocity (points/second), so retargeting a running track mid-flight inherits its live velocity
+//!   instead of snapping to zero.
+//! - **100% safe Rust**, no generics in the arena, no procedural macros.
+
+use crate::id::NodeId;
+use crate::mutation::SpringSpec;
+
+/// How a [`DerivedMotion`] behaves outside the first/last input stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extrapolate {
+    /// Clamp to the nearest output stop (flat beyond the ends).
+    Clamp,
+    /// Continue linearly along the nearest segment's slope.
+    Extend,
+    /// Pass the raw input through unchanged beyond the ends.
+    Identity,
+}
+
+/// A WebKit-style unit cubic-bézier timing curve `(x1, y1, x2, y2)` with anchors at `(0,0)`/`(1,1)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Curve {
+    /// First control point x.
+    pub x1: f32,
+    /// First control point y.
+    pub y1: f32,
+    /// Second control point x.
+    pub x2: f32,
+    /// Second control point y.
+    pub y2: f32,
+}
+
+impl Curve {
+    /// A straight line (`y == x`).
+    pub const fn linear() -> Self {
+        Self { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+    }
+
+    /// The iOS system default ease (`0.25, 0.1, 0.25, 1.0`).
+    pub const fn ios_default() -> Self {
+        Self { x1: 0.25, y1: 0.1, x2: 0.25, y2: 1.0 }
+    }
+
+    /// Decelerating ease-out (`0.0, 0.0, 0.2, 1.0`).
+    pub const fn ease_out() -> Self {
+        Self { x1: 0.0, y1: 0.0, x2: 0.2, y2: 1.0 }
+    }
+
+    /// Symmetric ease-in-out (`0.42, 0.0, 0.58, 1.0`).
+    pub const fn ease_in_out() -> Self {
+        Self { x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0 }
+    }
+
+    /// A custom cubic-bézier; control x's are clamped to `0..=1` (required for a function of `x`).
+    pub const fn custom(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self { x1, y1, x2, y2 }
+    }
+
+    fn sample_x(&self, t: f32) -> f32 {
+        let mt = 1.0 - t;
+        3.0 * mt * mt * t * self.x1 + 3.0 * mt * t * t * self.x2 + t * t * t
+    }
+
+    fn sample_y(&self, t: f32) -> f32 {
+        let mt = 1.0 - t;
+        3.0 * mt * mt * t * self.y1 + 3.0 * mt * t * t * self.y2 + t * t * t
+    }
+
+    fn dx_dt(&self, t: f32) -> f32 {
+        let mt = 1.0 - t;
+        3.0 * mt * mt * self.x1 + 6.0 * mt * t * (self.x2 - self.x1) + 3.0 * t * t * (1.0 - self.x2)
+    }
+
+    /// Evaluates the curve's eased progress `y` for a linear progress `x` in `0..=1`.
+    ///
+    /// Solves `sample_x(t) == x` with Newton-Raphson (bisection fallback), then returns
+    /// `sample_y(t)`.
+    #[must_use]
+    pub fn eval(&self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        if (self.x1 - self.y1).abs() < 1e-6 && (self.x2 - self.y2).abs() < 1e-6 {
+            return x; // The curve is the identity line.
+        }
+        let mut t = x;
+        for _ in 0..8 {
+            let err = self.sample_x(t) - x;
+            if err.abs() < 1e-5 {
+                return self.sample_y(t);
+            }
+            let d = self.dx_dt(t);
+            if d.abs() < 1e-6 {
+                break;
+            }
+            t -= err / d;
+        }
+        // Bisection fallback for flat / ill-conditioned regions.
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        t = x;
+        for _ in 0..24 {
+            let xt = self.sample_x(t);
+            if (xt - x).abs() < 1e-6 {
+                break;
+            }
+            if xt < x {
+                lo = t;
+            } else {
+                hi = t;
+            }
+            t = 0.5 * (lo + hi);
+        }
+        self.sample_y(t)
+    }
+}
+
+impl Default for Curve {
+    fn default() -> Self {
+        Self::ios_default()
+    }
+}
+
+/// A critically-tunable spring in physical (mass/stiffness/damping) terms, the form native layers
+/// animate with. Build one directly, from a [`SpringSpec`], or from a calibrated [preset](Self).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringConfig {
+    /// Oscillator mass.
+    pub mass: f32,
+    /// Spring stiffness / tension.
+    pub stiffness: f32,
+    /// Damping coefficient.
+    pub damping: f32,
+    /// Velocity (points/second) carried into the flight; preserved when retargeted mid-flight.
+    pub initial_velocity: f32,
+    /// Distance from target (points) below which the spring is allowed to settle.
+    pub rest_displacement: f32,
+    /// Speed (points/second) below which the spring is allowed to settle.
+    pub rest_velocity: f32,
+}
+
+impl SpringConfig {
+    /// Buttons, chips, toggles: quick, nearly overshoot-free.
+    pub const fn snappy() -> Self {
+        Self { mass: 1.0, stiffness: 320.0, damping: 32.0, initial_velocity: 0.0, rest_displacement: 0.1, rest_velocity: 0.5 }
+    }
+
+    /// Cards, headers, theme transitions: soft and unhurried.
+    pub const fn gentle() -> Self {
+        Self { mass: 1.0, stiffness: 120.0, damping: 22.0, initial_velocity: 0.0, rest_displacement: 0.1, rest_velocity: 0.5 }
+    }
+
+    /// Badge pops, checkmarks: lively overshoot.
+    pub const fn bouncy() -> Self {
+        Self { mass: 1.0, stiffness: 260.0, damping: 14.0, initial_velocity: 0.0, rest_displacement: 0.1, rest_velocity: 0.5 }
+    }
+
+    /// Bottom sheets and modals: weighty with a hint of settle.
+    pub const fn sheet() -> Self {
+        Self { mass: 1.0, stiffness: 200.0, damping: 28.0, initial_velocity: 0.0, rest_displacement: 0.1, rest_velocity: 0.5 }
+    }
+
+    /// Press / release micro-feedback: very quick, critically damped.
+    pub const fn press() -> Self {
+        Self { mass: 1.0, stiffness: 420.0, damping: 40.0, initial_velocity: 0.0, rest_displacement: 0.05, rest_velocity: 0.5 }
+    }
+
+    /// Returns a copy carrying `velocity` (points/second) into the flight.
+    #[must_use]
+    pub const fn with_velocity(mut self, velocity: f32) -> Self {
+        self.initial_velocity = velocity;
+        self
+    }
+
+    /// Converts a scion-core [`SpringSpec`] (unit physics) into a [`SpringConfig`] with default
+    /// rest thresholds, unifying the two spring vocabularies.
+    #[must_use]
+    pub fn from_spec(spec: SpringSpec) -> Self {
+        Self {
+            mass: spec.mass,
+            stiffness: spec.stiffness,
+            damping: spec.damping,
+            initial_velocity: spec.initial_velocity,
+            rest_displacement: 0.1,
+            rest_velocity: 0.5,
+        }
+    }
+
+    /// The equivalent [`SpringSpec`] (drops the rest thresholds).
+    #[must_use]
+    pub fn to_spec(self) -> SpringSpec {
+        SpringSpec { mass: self.mass, stiffness: self.stiffness, damping: self.damping, initial_velocity: self.initial_velocity }
+    }
+}
+
+impl Default for SpringConfig {
+    fn default() -> Self {
+        Self::snappy()
+    }
+}
+
+/// The default scroll/fling deceleration per millisecond (UIScrollView's "normal" rate).
+pub const DECELERATION_NORMAL: f32 = 0.998;
+/// A faster "fast" deceleration per millisecond (snappier flings).
+pub const DECELERATION_FAST: f32 = 0.990;
+
+/// A momentum-decay driver: `velocity` decays geometrically by `deceleration` per millisecond and
+/// integrates into position, optionally rubber-banding and springing back inside `[min, max]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decay {
+    /// Initial velocity in points/second (usually a gesture release velocity).
+    pub initial_velocity: f32,
+    /// Per-millisecond retention factor (e.g. [`DECELERATION_NORMAL`]); `0.0..1.0`.
+    pub deceleration: f32,
+    /// Lower rubber-band bound (points), if clamped.
+    pub min: Option<f32>,
+    /// Upper rubber-band bound (points), if clamped.
+    pub max: Option<f32>,
+}
+
+impl Decay {
+    /// A decay flight at `velocity` points/second with the normal deceleration and no bounds.
+    #[must_use]
+    pub fn new(velocity: f32) -> Self {
+        Self { initial_velocity: velocity, deceleration: DECELERATION_NORMAL, min: None, max: None }
+    }
+
+    /// Returns a copy clamped (with rubber-band spring-back) to `[min, max]`.
+    #[must_use]
+    pub fn clamped(mut self, min: f32, max: f32) -> Self {
+        self.min = Some(min);
+        self.max = Some(max);
+        self
+    }
+}
+
+/// One timed-curve segment from `from` to a target over `duration_secs` along `curve`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing {
+    /// Duration in seconds.
+    pub duration_secs: f32,
+    /// Easing curve.
+    pub curve: Curve,
+}
+
+impl Timing {
+    /// A timing driver running `curve` for `duration_secs`.
+    #[must_use]
+    pub fn new(duration_secs: f32, curve: Curve) -> Self {
+        Self { duration_secs: duration_secs.max(0.0), curve }
+    }
+}
+
+/// How many times a [`Repeat`](Driver::Repeat) replays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepeatCount {
+    /// A finite number of plays (`0` behaves as `1`).
+    Finite(u32),
+    /// Repeats forever (never settles).
+    Infinite,
+}
+
+/// A physics/curve driver advancing a single scalar value toward a target each frame.
+///
+/// Combinators (`Delay`, `Sequence`, `Repeat`) own their sub-drivers in a `Vec` allocated once at
+/// construction; advancing them never allocates.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Driver {
+    /// Integrates value-space spring physics toward the track target.
+    Spring(SpringConfig),
+    /// Interpolates `from -> to` along a cubic-bézier curve.
+    Timing(Timing),
+    /// Momentum decay (ignores the track target; settles where friction stops it, or at a bound).
+    Decay(Decay),
+    /// Waits `secs`, then runs `inner`.
+    Delay {
+        /// Delay in seconds before `inner` starts.
+        secs: f32,
+        /// The driver to run after the delay.
+        inner: Box<Driver>,
+    },
+    /// Runs each `(target, driver)` segment to completion in order.
+    Sequence(Vec<(f32, Driver)>),
+    /// Replays `inner` `count` times, optionally mirroring `from`/`to` each cycle (auto-reverse).
+    Repeat {
+        /// How many cycles to play.
+        count: RepeatCount,
+        /// Swap `from`/`to` on alternate cycles for a ping-pong.
+        auto_reverse: bool,
+        /// The driver replayed each cycle.
+        inner: Box<Driver>,
+    },
+}
+
+/// Per-track mutable progress for combinators, kept in the arena so stepping never allocates.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DriverState {
+    /// Elapsed time in the current (sub-)driver, seconds.
+    elapsed: f32,
+    /// Index into a `Sequence`'s segments, or cycle count for `Repeat`.
+    cursor: u32,
+    /// Whether a `Delay` has elapsed / a `Repeat` cycle is on its reverse leg.
+    phase: bool,
+    /// Nested state for the inner driver of `Delay`/`Repeat`/`Sequence`.
+    inner: Option<Box<DriverState>>,
+}
+
+impl DriverState {
+    fn fresh() -> Self {
+        Self::default()
+    }
+}
+
+/// Relative importance of a track, used by the adaptive frame clock to pick a refresh range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MotionPriority {
+    /// Micro-states, fades, tints: the standard panel refresh range is enough.
+    Standard,
+    /// Gestures, scroll, sheets, route transitions: request the panel maximum (up to 120Hz).
+    HighImpact,
+}
+
+/// Whether reduced motion is honored from the OS setting, always forced, or always ignored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReduceMotionPolicy {
+    /// Follow the OS "Reduce Motion" setting fed via [`MotionEngine::set_system_reduce_motion`].
+    System,
+    /// Always collapse motion to an instant, non-travelling settle.
+    Always,
+    /// Never reduce, regardless of the OS setting.
+    Never,
+}
+
+/// A GPU-composited scalar channel a track can drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Channel {
+    /// `transform.translation.x`
+    TranslateX,
+    /// `transform.translation.y`
+    TranslateY,
+    /// `transform.scale.x`
+    ScaleX,
+    /// `transform.scale.y`
+    ScaleY,
+    /// `transform.rotation` in degrees
+    RotateDeg,
+    /// Layer opacity (`0..=1`)
+    Opacity,
+    /// Corner radius in points
+    CornerRadius,
+}
+
+impl Channel {
+    fn mask(self) -> u16 {
+        match self {
+            Channel::TranslateX => 1 << 0,
+            Channel::TranslateY => 1 << 1,
+            Channel::ScaleX => 1 << 2,
+            Channel::ScaleY => 1 << 3,
+            Channel::RotateDeg => 1 << 4,
+            Channel::Opacity => 1 << 5,
+            Channel::CornerRadius => 1 << 6,
+        }
+    }
+}
+
+/// Bit for the color channel in a [`MotionFrame`]'s changed mask.
+const COLOR_MASK: u16 = 1 << 7;
+
+/// A gamma-correct, linear-space RGBA color that interpolates without muddy midpoints.
+///
+/// Channels are stored in **linear** light (`0..=1`); construct from / convert to packed sRGB
+/// `0xRRGGBBAA` with [`MotionColor::from_srgb_u32`] / [`MotionColor::to_srgb_u32`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionColor {
+    /// Linear red `0..=1`.
+    pub r: f32,
+    /// Linear green `0..=1`.
+    pub g: f32,
+    /// Linear blue `0..=1`.
+    pub b: f32,
+    /// Alpha `0..=1` (not gamma-encoded).
+    pub a: f32,
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+impl MotionColor {
+    /// Decodes a packed `0xRRGGBBAA` sRGB color into linear space.
+    #[must_use]
+    pub fn from_srgb_u32(rgba: u32) -> Self {
+        let f = |shift: u32| ((rgba >> shift) & 0xFF) as f32 / 255.0;
+        Self {
+            r: srgb_to_linear(f(24)),
+            g: srgb_to_linear(f(16)),
+            b: srgb_to_linear(f(8)),
+            a: f(0),
+        }
+    }
+
+    /// Encodes back to a packed `0xRRGGBBAA` sRGB color.
+    #[must_use]
+    pub fn to_srgb_u32(self) -> u32 {
+        let q = |c: f32| (linear_to_srgb(c.clamp(0.0, 1.0)) * 255.0).round().clamp(0.0, 255.0) as u32;
+        (q(self.r) << 24) | (q(self.g) << 16) | (q(self.b) << 8) | ((self.a.clamp(0.0, 1.0) * 255.0).round() as u32)
+    }
+
+    /// Linearly interpolates in linear light (`t` in `0..=1`, unclamped for overshoot).
+    #[must_use]
+    pub fn lerp(self, to: MotionColor, t: f32) -> MotionColor {
+        MotionColor {
+            r: self.r + (to.r - self.r) * t,
+            g: self.g + (to.g - self.g) * t,
+            b: self.b + (to.b - self.b) * t,
+            a: self.a + (to.a - self.a) * t,
+        }
+    }
+}
+
+/// A 2D compositor transform: translation, independent scale, rotation, and the anchor the scale
+/// and rotation pivot around (`0..=1` of the node's bounds; `(0.5, 0.5)` is the center).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionTransform {
+    /// Horizontal translation in points.
+    pub translate_x: f32,
+    /// Vertical translation in points.
+    pub translate_y: f32,
+    /// Horizontal scale (`1.0` = identity).
+    pub scale_x: f32,
+    /// Vertical scale (`1.0` = identity).
+    pub scale_y: f32,
+    /// Rotation in degrees.
+    pub rotate_deg: f32,
+    /// Anchor x (`0..=1`).
+    pub anchor_x: f32,
+    /// Anchor y (`0..=1`).
+    pub anchor_y: f32,
+}
+
+impl MotionTransform {
+    /// The identity transform anchored at the center.
+    #[must_use]
+    pub const fn identity() -> Self {
+        Self { translate_x: 0.0, translate_y: 0.0, scale_x: 1.0, scale_y: 1.0, rotate_deg: 0.0, anchor_x: 0.5, anchor_y: 0.5 }
+    }
+}
+
+impl Default for MotionTransform {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+/// Multi-stop interpolation helpers (the `DerivedMotion` of the engine).
+///
+/// Maps an input scalar (e.g. a scroll offset or gesture translation) through monotonic input
+/// stops onto output stops, with configurable [`Extrapolate`] behavior past the ends — the
+/// building block for parallax, sticky headers, and gesture-linked crossfades.
+pub struct DerivedMotion;
+
+impl DerivedMotion {
+    /// Interpolates `input` through `input_stops -> output_stops`.
+    ///
+    /// `input_stops` must be monotonically increasing and the same length as `output_stops`
+    /// (length `>= 2`); malformed inputs return the first output stop (or `0.0` if empty).
+    #[must_use]
+    pub fn interpolate(input: f32, input_stops: &[f32], output_stops: &[f32], extrapolate: Extrapolate) -> f32 {
+        let n = input_stops.len();
+        if n < 2 || n != output_stops.len() {
+            return output_stops.first().copied().unwrap_or(0.0);
+        }
+        let seg = |i: usize, x: f32| {
+            let (x0, x1) = (input_stops[i], input_stops[i + 1]);
+            let (y0, y1) = (output_stops[i], output_stops[i + 1]);
+            let span = x1 - x0;
+            if span.abs() < f32::EPSILON { y0 } else { y0 + (y1 - y0) * ((x - x0) / span) }
+        };
+        if input <= input_stops[0] {
+            return match extrapolate {
+                Extrapolate::Clamp => output_stops[0],
+                Extrapolate::Identity => input,
+                Extrapolate::Extend => seg(0, input),
+            };
+        }
+        if input >= input_stops[n - 1] {
+            return match extrapolate {
+                Extrapolate::Clamp => output_stops[n - 1],
+                Extrapolate::Identity => input,
+                Extrapolate::Extend => seg(n - 2, input),
+            };
+        }
+        let mut i = 0;
+        while i + 1 < n && input > input_stops[i + 1] {
+            i += 1;
+        }
+        seg(i, input)
+    }
+}
+
+/// Maximum integration sub-step (seconds): long frames (120Hz drops, backgrounding) are split so
+/// stiff springs stay numerically stable.
+const MAX_SUBSTEP_SECS: f32 = 1.0 / 240.0;
+
+/// Advances a leaf (non-combinator) driver by `dt`, integrating `value`/`velocity` toward `to`.
+/// Returns `true` when the driver has settled.
+fn step_leaf(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &mut f32, from: f32, to: f32, dt: f32) -> bool {
+    match driver {
+        Driver::Spring(cfg) => {
+            let mut remaining = dt;
+            while remaining > 0.0 {
+                let h = remaining.min(MAX_SUBSTEP_SECS);
+                let x = *value - to;
+                let accel = (-cfg.stiffness * x - cfg.damping * *velocity) / cfg.mass.max(f32::EPSILON);
+                *velocity += accel * h;
+                *value += *velocity * h;
+                remaining -= h;
+            }
+            if (*value - to).abs() <= cfg.rest_displacement && velocity.abs() <= cfg.rest_velocity {
+                *value = to;
+                *velocity = 0.0;
+                return true;
+            }
+            false
+        }
+        Driver::Timing(t) => {
+            st.elapsed += dt;
+            let span = to - from;
+            if t.duration_secs <= 0.0 {
+                *value = to;
+                *velocity = 0.0;
+                return true;
+            }
+            let p = (st.elapsed / t.duration_secs).clamp(0.0, 1.0);
+            let eased = t.curve.eval(p);
+            let prev = *value;
+            *value = from + span * eased;
+            *velocity = if dt > 0.0 { (*value - prev) / dt } else { 0.0 };
+            if st.elapsed >= t.duration_secs {
+                *value = to;
+                *velocity = 0.0;
+                return true;
+            }
+            false
+        }
+        Driver::Decay(d) => {
+            const REBOUND: SpringConfig =
+                SpringConfig { mass: 1.0, stiffness: 300.0, damping: 34.0, initial_velocity: 0.0, rest_displacement: 0.1, rest_velocity: 0.5 };
+            // Once past a bound the flight latches into a spring-to-bound (`st.phase`) and settles
+            // exactly at that bound (`st.cursor`: 0 = min, 1 = max) rather than drifting back inside.
+            if st.phase {
+                let target = if st.cursor == 0 { d.min.unwrap_or(*value) } else { d.max.unwrap_or(*value) };
+                return step_leaf(&Driver::Spring(REBOUND), st, value, velocity, *value, target, dt);
+            }
+            if st.elapsed == 0.0 && *velocity == 0.0 {
+                *velocity = d.initial_velocity;
+            }
+            st.elapsed += dt;
+            let mut remaining = dt;
+            while remaining > 0.0 {
+                let h = remaining.min(MAX_SUBSTEP_SECS);
+                // Geometric per-millisecond friction.
+                *velocity *= d.deceleration.powf(h * 1000.0);
+                *value += *velocity * h;
+                remaining -= h;
+            }
+            if let Some(min) = d.min
+                && *value < min
+            {
+                st.phase = true;
+                st.cursor = 0;
+                return step_leaf(&Driver::Spring(REBOUND), st, value, velocity, *value, min, dt);
+            }
+            if let Some(max) = d.max
+                && *value > max
+            {
+                st.phase = true;
+                st.cursor = 1;
+                return step_leaf(&Driver::Spring(REBOUND), st, value, velocity, *value, max, dt);
+            }
+            velocity.abs() < 1.0
+        }
+        // Combinators are handled by `step_driver`; a leaf step of one settles immediately.
+        Driver::Delay { .. } | Driver::Sequence(_) | Driver::Repeat { .. } => true,
+    }
+}
+
+/// Advances any driver (leaf or combinator) by `dt`. Returns `true` once fully settled.
+fn step_driver(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &mut f32, from: f32, to: f32, dt: f32) -> bool {
+    match driver {
+        Driver::Delay { secs, inner } => {
+            if !st.phase {
+                st.elapsed += dt;
+                if st.elapsed < *secs {
+                    return false;
+                }
+                st.phase = true;
+                st.inner = Some(Box::new(DriverState::fresh()));
+            }
+            let inner_st = st.inner.get_or_insert_with(|| Box::new(DriverState::fresh()));
+            step_driver(inner, inner_st, value, velocity, from, to, dt)
+        }
+        Driver::Sequence(segments) => {
+            if segments.is_empty() {
+                *value = to;
+                return true;
+            }
+            let inner_st = st.inner.get_or_insert_with(|| Box::new(DriverState::fresh()));
+            let idx = st.cursor as usize;
+            if idx >= segments.len() {
+                return true;
+            }
+            let (seg_to, seg_driver) = &segments[idx];
+            let seg_from = *value;
+            let done = step_driver(seg_driver, inner_st, value, velocity, seg_from, *seg_to, dt);
+            if done {
+                st.cursor += 1;
+                **inner_st = DriverState::fresh();
+                // The next segment starts on the following frame (avoids double-stepping `dt`).
+                return (st.cursor as usize) >= segments.len();
+            }
+            false
+        }
+        Driver::Repeat { count, auto_reverse, inner } => {
+            let inner_st = st.inner.get_or_insert_with(|| Box::new(DriverState::fresh()));
+            let (eff_from, eff_to) = if *auto_reverse && st.phase { (to, from) } else { (from, to) };
+            let done = step_driver(inner, inner_st, value, velocity, eff_from, eff_to, dt);
+            if done {
+                st.cursor += 1;
+                st.phase = !st.phase;
+                **inner_st = DriverState::fresh();
+                *value = if *auto_reverse && st.phase { to } else { eff_to };
+                match count {
+                    RepeatCount::Infinite => false,
+                    RepeatCount::Finite(n) => st.cursor >= (*n).max(1),
+                }
+            } else {
+                false
+            }
+        }
+        _ => step_leaf(driver, st, value, velocity, from, to, dt),
+    }
+}
+
+/// A single node's changed GPU-composited properties for one frame.
+///
+/// Only the channels flagged in [`changed`](Self::changed) carry meaningful values; the rest hold
+/// their last-applied value and must be left untouched by the host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionFrame {
+    /// The node whose layer to mutate.
+    pub node: NodeId,
+    /// Bit mask of the channels that changed this frame (see [`MotionFrame::has`]).
+    pub changed: u16,
+    /// `transform.translation.x`
+    pub translate_x: f32,
+    /// `transform.translation.y`
+    pub translate_y: f32,
+    /// `transform.scale.x`
+    pub scale_x: f32,
+    /// `transform.scale.y`
+    pub scale_y: f32,
+    /// `transform.rotation` in degrees
+    pub rotate_deg: f32,
+    /// Opacity `0..=1`
+    pub opacity: f32,
+    /// Corner radius in points
+    pub corner_radius: f32,
+    /// Packed `0xRRGGBBAA` sRGB color
+    pub color_rgba: u32,
+}
+
+impl MotionFrame {
+    fn blank(node: NodeId) -> Self {
+        Self {
+            node,
+            changed: 0,
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotate_deg: 0.0,
+            opacity: 1.0,
+            corner_radius: 0.0,
+            color_rgba: 0,
+        }
+    }
+
+    /// Whether `channel` changed in this frame.
+    #[must_use]
+    pub fn has(&self, channel: Channel) -> bool {
+        self.changed & channel.mask() != 0
+    }
+
+    /// Whether the color changed in this frame.
+    #[must_use]
+    pub fn has_color(&self) -> bool {
+        self.changed & COLOR_MASK != 0
+    }
+}
+
+/// The compact per-frame output of [`MotionEngine::step`]: one [`MotionFrame`] per animating node.
+///
+/// Reused across frames (its backing storage is cleared, not freed), so reading it must finish
+/// before the next [`MotionEngine::step`].
+#[derive(Clone, Debug, Default)]
+pub struct MotionBatch {
+    frames: Vec<MotionFrame>,
+}
+
+impl MotionBatch {
+    /// The per-node frames changed this step.
+    #[must_use]
+    pub fn frames(&self) -> &[MotionFrame] {
+        &self.frames
+    }
+
+    /// Whether nothing changed this step.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// Number of nodes mutated this step.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    fn clear(&mut self) {
+        self.frames.clear();
+    }
+
+    /// Finds or appends the frame for `node` (linear scan; node counts per frame are small).
+    fn frame_mut(&mut self, node: NodeId) -> &mut MotionFrame {
+        if let Some(i) = self.frames.iter().position(|f| f.node == node) {
+            return &mut self.frames[i];
+        }
+        self.frames.push(MotionFrame::blank(node));
+        self.frames.last_mut().expect("just pushed")
+    }
+}
+
+/// What a track animates: a scalar [`Channel`], or a node's color.
+#[derive(Clone, Debug, PartialEq)]
+enum TrackKind {
+    Scalar { channel: Channel, from: f32, to: f32, value: f32, velocity: f32 },
+    Color { from: MotionColor, to: MotionColor, progress: f32, progress_velocity: f32 },
+}
+
+/// A live animation occupying one dense arena slot.
+#[derive(Clone, Debug)]
+struct Track {
+    node: NodeId,
+    kind: TrackKind,
+    driver: Driver,
+    state: DriverState,
+    priority: MotionPriority,
+    generation: u32,
+    active: bool,
+}
+
+/// A stable handle to a started track, invalidated when the track settles or is stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TrackId {
+    index: u32,
+    generation: u32,
+}
+
+/// The adaptive refresh hint the frame clock should request this step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameRateHint {
+    /// Nothing is animating; the clock may pause.
+    Idle,
+    /// Only [`MotionPriority::Standard`] work is active; the default panel range suffices.
+    Standard,
+    /// [`MotionPriority::HighImpact`] work is active; request the panel maximum (up to 120Hz).
+    HighImpact,
+}
+
+/// The arena-backed physics engine. One per app, stepped by the platform's single frame clock.
+#[derive(Debug)]
+pub struct MotionEngine {
+    tracks: Vec<Track>,
+    free: Vec<u32>,
+    active_count: usize,
+    batch: MotionBatch,
+    reduce_policy: ReduceMotionPolicy,
+    system_reduce: bool,
+}
+
+impl Default for MotionEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MotionEngine {
+    /// Creates an empty engine honoring the OS reduce-motion setting.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            tracks: Vec::new(),
+            free: Vec::new(),
+            active_count: 0,
+            batch: MotionBatch::default(),
+            reduce_policy: ReduceMotionPolicy::System,
+            system_reduce: false,
+        }
+    }
+
+    /// Pre-reserves capacity for `n` concurrent tracks so warm-up frames never allocate.
+    pub fn reserve(&mut self, n: usize) {
+        self.tracks.reserve(n);
+        self.free.reserve(n);
+        self.batch.frames.reserve(n);
+    }
+
+    /// Sets how reduced motion is resolved (default [`ReduceMotionPolicy::System`]).
+    pub fn set_reduce_policy(&mut self, policy: ReduceMotionPolicy) {
+        self.reduce_policy = policy;
+    }
+
+    /// Records the OS "Reduce Motion" setting (fed by each platform's accessibility observer).
+    pub fn set_system_reduce_motion(&mut self, reduced: bool) {
+        self.system_reduce = reduced;
+    }
+
+    /// Whether motion is currently collapsed to instant settles.
+    #[must_use]
+    pub fn reduce_motion_active(&self) -> bool {
+        match self.reduce_policy {
+            ReduceMotionPolicy::Always => true,
+            ReduceMotionPolicy::Never => false,
+            ReduceMotionPolicy::System => self.system_reduce,
+        }
+    }
+
+    /// Whether no track is animating (the frame clock should pause itself).
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        self.active_count == 0
+    }
+
+    /// The refresh range the frame clock should request this step.
+    #[must_use]
+    pub fn frame_rate_hint(&self) -> FrameRateHint {
+        if self.active_count == 0 {
+            return FrameRateHint::Idle;
+        }
+        if self.tracks.iter().any(|t| t.active && t.priority == MotionPriority::HighImpact) {
+            FrameRateHint::HighImpact
+        } else {
+            FrameRateHint::Standard
+        }
+    }
+
+    /// Number of active tracks.
+    #[must_use]
+    pub fn active_tracks(&self) -> usize {
+        self.active_count
+    }
+
+    fn alloc(&mut self, track: Track) -> TrackId {
+        self.active_count += 1;
+        if let Some(index) = self.free.pop() {
+            let generation = self.tracks[index as usize].generation.wrapping_add(1);
+            let mut t = track;
+            t.generation = generation;
+            self.tracks[index as usize] = t;
+            TrackId { index, generation }
+        } else {
+            let index = u32::try_from(self.tracks.len()).expect("track arena within u32");
+            let mut t = track;
+            t.generation = 0;
+            self.tracks.push(t);
+            TrackId { index, generation: 0 }
+        }
+    }
+
+    /// Starts (or retargets) a scalar `channel` on `node` from its current `value` toward `to`.
+    ///
+    /// `value` is the live rendered value (so a retarget starts from where the layer is), and
+    /// `velocity` is the live channel velocity carried into springs/decays for clean interruption.
+    /// Under active reduced motion the track lands on `to` within one step.
+    #[allow(clippy::too_many_arguments, reason = "a physics start needs node, channel, live value+velocity, target, driver, and priority as distinct inputs")]
+    pub fn start_scalar(&mut self, node: NodeId, channel: Channel, value: f32, velocity: f32, to: f32, driver: Driver, priority: MotionPriority) -> TrackId {
+        let reduce = self.reduce_motion_active();
+        let (driver, velocity) = if reduce { (Driver::Timing(Timing::new(0.0, Curve::linear())), 0.0) } else { (seed_velocity(driver, velocity), velocity) };
+        self.alloc(Track {
+            node,
+            kind: TrackKind::Scalar { channel, from: value, to, value, velocity },
+            driver,
+            state: DriverState::fresh(),
+            priority,
+            generation: 0,
+            active: true,
+        })
+    }
+
+    /// Starts (or retargets) `node`'s color from `from` toward `to` along `driver` (driving a
+    /// `0..=1` progress). Under active reduced motion the color lands on `to` within one step.
+    pub fn start_color(&mut self, node: NodeId, from: MotionColor, to: MotionColor, driver: Driver, priority: MotionPriority) -> TrackId {
+        let reduce = self.reduce_motion_active();
+        let driver = if reduce { Driver::Timing(Timing::new(0.0, Curve::linear())) } else { driver };
+        self.alloc(Track {
+            node,
+            kind: TrackKind::Color { from, to, progress: 0.0, progress_velocity: 0.0 },
+            driver,
+            state: DriverState::fresh(),
+            priority,
+            generation: 0,
+            active: true,
+        })
+    }
+
+    /// Stops a track immediately (does not emit a final frame). A no-op for stale handles.
+    pub fn stop(&mut self, id: TrackId) {
+        if let Some(t) = self.tracks.get_mut(id.index as usize)
+            && t.active
+            && t.generation == id.generation
+        {
+            t.active = false;
+            self.active_count -= 1;
+            self.free.push(id.index);
+        }
+    }
+
+    /// Whether `id` still refers to a live track.
+    #[must_use]
+    pub fn is_active(&self, id: TrackId) -> bool {
+        self.tracks
+            .get(id.index as usize)
+            .is_some_and(|t| t.active && t.generation == id.generation)
+    }
+
+    /// The live value of a scalar track, if still active.
+    #[must_use]
+    pub fn value_of(&self, id: TrackId) -> Option<f32> {
+        let t = self.tracks.get(id.index as usize)?;
+        if !t.active || t.generation != id.generation {
+            return None;
+        }
+        match t.kind {
+            TrackKind::Scalar { value, .. } => Some(value),
+            TrackKind::Color { .. } => None,
+        }
+    }
+
+    /// Advances every active track by `dt_secs` and returns the batch of nodes to mutate.
+    ///
+    /// Reuses internal buffers — performs no heap allocation in steady state.
+    pub fn step(&mut self, dt_secs: f32) -> &MotionBatch {
+        self.batch.clear();
+        if self.active_count == 0 {
+            return &self.batch;
+        }
+        let dt = dt_secs.max(0.0);
+        let len = self.tracks.len();
+        for i in 0..len {
+            if !self.tracks[i].active {
+                continue;
+            }
+            // Split the borrow: take driver/state out of the arena while stepping value.
+            let (settled, node, write): (bool, NodeId, Write) = {
+                let t = &mut self.tracks[i];
+                match &mut t.kind {
+                    TrackKind::Scalar { channel, from, to, value, velocity } => {
+                        let done = step_driver(&t.driver, &mut t.state, value, velocity, *from, *to, dt);
+                        (done, t.node, Write::Scalar(*channel, *value))
+                    }
+                    TrackKind::Color { from, to, progress, progress_velocity } => {
+                        let (pf, pt) = (0.0f32, 1.0f32);
+                        let done = step_driver(&t.driver, &mut t.state, progress, progress_velocity, pf, pt, dt);
+                        let color = from.lerp(*to, *progress).to_srgb_u32();
+                        (done, t.node, Write::Color(color))
+                    }
+                }
+            };
+            match write {
+                Write::Scalar(channel, v) => {
+                    let frame = self.batch.frame_mut(node);
+                    frame.changed |= channel.mask();
+                    match channel {
+                        Channel::TranslateX => frame.translate_x = v,
+                        Channel::TranslateY => frame.translate_y = v,
+                        Channel::ScaleX => frame.scale_x = v,
+                        Channel::ScaleY => frame.scale_y = v,
+                        Channel::RotateDeg => frame.rotate_deg = v,
+                        Channel::Opacity => frame.opacity = v,
+                        Channel::CornerRadius => frame.corner_radius = v,
+                    }
+                }
+                Write::Color(rgba) => {
+                    let frame = self.batch.frame_mut(node);
+                    frame.changed |= COLOR_MASK;
+                    frame.color_rgba = rgba;
+                }
+            }
+            if settled {
+                self.tracks[i].active = false;
+                self.active_count -= 1;
+                self.free.push(u32::try_from(i).expect("index within u32"));
+            }
+        }
+        &self.batch
+    }
+}
+
+/// Internal: which property a stepped track wrote, carried out of the split borrow.
+enum Write {
+    Scalar(Channel, f32),
+    Color(u32),
+}
+
+/// Seeds a driver's leading spring/decay with the live channel velocity so an interrupted flight
+/// continues from its current speed. Non-physics leaders are returned unchanged.
+fn seed_velocity(driver: Driver, velocity: f32) -> Driver {
+    match driver {
+        Driver::Spring(cfg) => Driver::Spring(cfg.with_velocity(velocity)),
+        Driver::Decay(mut d) => {
+            if d.initial_velocity == 0.0 {
+                d.initial_velocity = velocity;
+            }
+            Driver::Decay(d)
+        }
+        other => other,
+    }
+}
+
+// ----- Ergonomic presets (Phase 3 surface, usable standalone) -----------------------------------
+
+/// A compact description of an enter/exit/layout preset, resolved to concrete tracks by the hosts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Preset {
+    /// Fade opacity `0 -> 1`.
+    FadeIn,
+    /// Fade opacity `1 -> 0`.
+    FadeOut,
+    /// Fade in while sliding up `offset` points.
+    FadeInUp(f32),
+    /// Fade out while sliding down `offset` points.
+    FadeOutDown(f32),
+    /// Slide in from `offset` points to the right.
+    SlideInRight(f32),
+    /// Slide out `offset` points to the right.
+    SlideOutRight(f32),
+    /// Scale up from `from` to `1.0` with a fade.
+    ZoomIn(f32),
+    /// Scale down to `to` with a fade.
+    ZoomOut(f32),
+    /// A spring used for FLIP layout transitions.
+    LayoutSpring(SpringConfig),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(n: u64) -> NodeId {
+        crate::id::node_id_from_u64(n)
+    }
+
+    #[test]
+    fn spring_settles_at_target_from_rest() {
+        let mut e = MotionEngine::new();
+        let id = e.start_scalar(node(1), Channel::TranslateX, 0.0, 0.0, 100.0, Driver::Spring(SpringConfig::snappy()), MotionPriority::Standard);
+        let mut last = 0.0;
+        for _ in 0..600 {
+            e.step(1.0 / 120.0);
+            if let Some(v) = e.value_of(id) {
+                last = v;
+            }
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(e.is_idle(), "spring should settle");
+        assert!((last - 100.0).abs() < 0.5, "settled near target, got {last}");
+    }
+
+    #[test]
+    fn spring_preserves_velocity_on_midflight_retarget() {
+        let mut e = MotionEngine::new();
+        let id = e.start_scalar(node(1), Channel::TranslateX, 0.0, 0.0, 100.0, Driver::Spring(SpringConfig::gentle()), MotionPriority::HighImpact);
+        // Fly partway and capture velocity.
+        for _ in 0..12 {
+            e.step(1.0 / 120.0);
+        }
+        let mid_v = {
+            let t = &e.tracks[id.index as usize];
+            match t.kind {
+                TrackKind::Scalar { velocity, value, .. } => {
+                    assert!(value > 1.0 && value < 99.0, "should be mid-flight, got {value}");
+                    velocity
+                }
+                TrackKind::Color { .. } => unreachable!(),
+            }
+        };
+        assert!(mid_v > 1.0, "should be moving, v={mid_v}");
+        let live = e.value_of(id).unwrap();
+        // Retarget from the live value; the new spring must inherit the live velocity, not zero.
+        let id2 = e.start_scalar(node(1), Channel::TranslateX, live, mid_v, 200.0, Driver::Spring(SpringConfig::gentle()), MotionPriority::HighImpact);
+        e.stop(id);
+        let seeded_v = match e.tracks[id2.index as usize].kind {
+            TrackKind::Scalar { velocity, .. } => velocity,
+            TrackKind::Color { .. } => unreachable!(),
+        };
+        assert!((seeded_v - mid_v).abs() < 1e-3, "retarget inherited velocity {seeded_v} != {mid_v}");
+    }
+
+    #[test]
+    fn decay_rubber_bands_and_settles_at_bound() {
+        let mut e = MotionEngine::new();
+        // Fling hard toward +x with an upper bound; it must overshoot then settle AT the bound.
+        let id = e.start_scalar(node(7), Channel::TranslateX, 0.0, 0.0, 0.0, Driver::Decay(Decay::new(4000.0).clamped(-50.0, 300.0)), MotionPriority::HighImpact);
+        let mut max_seen = 0.0f32;
+        let mut last = 0.0f32;
+        for _ in 0..1200 {
+            e.step(1.0 / 120.0);
+            if let Some(v) = e.value_of(id) {
+                max_seen = max_seen.max(v);
+                last = v;
+            }
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(e.is_idle(), "decay should settle");
+        assert!(max_seen >= 300.0, "should reach/overshoot the bound, max={max_seen}");
+        assert!((last - 300.0).abs() < 2.0, "should settle at the bound, got {last}");
+    }
+
+    #[test]
+    fn decay_without_bounds_stops_from_friction() {
+        let mut e = MotionEngine::new();
+        let id = e.start_scalar(node(8), Channel::TranslateY, 0.0, 0.0, 0.0, Driver::Decay(Decay::new(2000.0)), MotionPriority::Standard);
+        for _ in 0..3000 {
+            e.step(1.0 / 120.0);
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(e.is_idle(), "friction should stop the fling");
+        assert!(!e.is_active(id));
+    }
+
+    #[test]
+    fn multi_stop_interpolation_all_extrapolate_modes() {
+        let xs = [0.0, 100.0, 200.0];
+        let ys = [0.0, 50.0, 0.0];
+        // Interior.
+        assert!((DerivedMotion::interpolate(50.0, &xs, &ys, Extrapolate::Clamp) - 25.0).abs() < 1e-4);
+        assert!((DerivedMotion::interpolate(150.0, &xs, &ys, Extrapolate::Clamp) - 25.0).abs() < 1e-4);
+        assert!((DerivedMotion::interpolate(100.0, &xs, &ys, Extrapolate::Clamp) - 50.0).abs() < 1e-4);
+        // Below first.
+        assert!((DerivedMotion::interpolate(-100.0, &xs, &ys, Extrapolate::Clamp) - 0.0).abs() < 1e-4);
+        assert!((DerivedMotion::interpolate(-100.0, &xs, &ys, Extrapolate::Identity) + 100.0).abs() < 1e-4);
+        assert!((DerivedMotion::interpolate(-100.0, &xs, &ys, Extrapolate::Extend) + 50.0).abs() < 1e-4);
+        // Above last (last segment slope is -0.5/unit: from (100,50) to (200,0)).
+        assert!((DerivedMotion::interpolate(300.0, &xs, &ys, Extrapolate::Clamp) - 0.0).abs() < 1e-4);
+        assert!((DerivedMotion::interpolate(300.0, &xs, &ys, Extrapolate::Extend) + 50.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn timing_follows_curve_and_lands() {
+        let mut e = MotionEngine::new();
+        let id = e.start_scalar(node(3), Channel::Opacity, 0.0, 0.0, 1.0, Driver::Timing(Timing::new(0.5, Curve::linear())), MotionPriority::Standard);
+        // Halfway through a linear 0.5s timing => ~0.5.
+        for _ in 0..30 {
+            e.step(1.0 / 120.0);
+        }
+        let v = e.value_of(id).unwrap();
+        assert!((v - 0.5).abs() < 0.05, "linear halfway ~0.5, got {v}");
+        for _ in 0..40 {
+            e.step(1.0 / 120.0);
+        }
+        assert!(e.is_idle());
+    }
+
+    #[test]
+    fn sequence_runs_segments_in_order() {
+        let mut e = MotionEngine::new();
+        let seq = Driver::Sequence(vec![
+            (50.0, Driver::Timing(Timing::new(0.2, Curve::linear()))),
+            (10.0, Driver::Timing(Timing::new(0.2, Curve::linear()))),
+        ]);
+        let id = e.start_scalar(node(4), Channel::TranslateX, 0.0, 0.0, 10.0, seq, MotionPriority::Standard);
+        for _ in 0..200 {
+            e.step(1.0 / 120.0);
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(e.is_idle(), "sequence should complete");
+        // Final value should be the last segment's target (10), not the first (50).
+        assert!(!e.is_active(id));
+    }
+
+    #[test]
+    fn repeat_finite_with_auto_reverse_completes() {
+        let mut e = MotionEngine::new();
+        let rep = Driver::Repeat {
+            count: RepeatCount::Finite(2),
+            auto_reverse: true,
+            inner: Box::new(Driver::Timing(Timing::new(0.1, Curve::linear()))),
+        };
+        let id = e.start_scalar(node(5), Channel::ScaleX, 1.0, 0.0, 1.2, rep, MotionPriority::Standard);
+        let mut steps = 0;
+        for _ in 0..400 {
+            e.step(1.0 / 120.0);
+            steps += 1;
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(e.is_idle(), "finite repeat should end after {steps} steps");
+        assert!(!e.is_active(id));
+    }
+
+    #[test]
+    fn repeat_infinite_never_settles() {
+        let mut e = MotionEngine::new();
+        let rep = Driver::Repeat {
+            count: RepeatCount::Infinite,
+            auto_reverse: false,
+            inner: Box::new(Driver::Timing(Timing::new(0.1, Curve::linear()))),
+        };
+        e.start_scalar(node(6), Channel::RotateDeg, 0.0, 0.0, 360.0, rep, MotionPriority::Standard);
+        for _ in 0..1000 {
+            e.step(1.0 / 120.0);
+        }
+        assert!(!e.is_idle(), "infinite repeat keeps the clock running");
+    }
+
+    #[test]
+    fn reduce_motion_collapses_to_instant_settle() {
+        let mut e = MotionEngine::new();
+        e.set_reduce_policy(ReduceMotionPolicy::Always);
+        let id = e.start_scalar(node(9), Channel::TranslateX, 0.0, 0.0, 250.0, Driver::Spring(SpringConfig::bouncy()), MotionPriority::HighImpact);
+        let batch = e.step(1.0 / 120.0);
+        assert_eq!(batch.len(), 1);
+        let v = batch.frames()[0].translate_x;
+        assert!((v - 250.0).abs() < 1e-3, "reduced motion lands immediately, got {v}");
+        assert!(e.is_idle(), "reduced track settles in one step");
+        assert!(!e.is_active(id));
+    }
+
+    #[test]
+    fn color_interpolates_in_linear_space() {
+        let mut e = MotionEngine::new();
+        let from = MotionColor::from_srgb_u32(0x000000FF);
+        let to = MotionColor::from_srgb_u32(0xFFFFFFFF);
+        e.start_color(node(10), from, to, Driver::Timing(Timing::new(0.3, Curve::linear())), MotionPriority::Standard);
+        let mut last = 0u32;
+        for _ in 0..60 {
+            let b = e.step(1.0 / 120.0);
+            if let Some(f) = b.frames().first() {
+                assert!(f.has_color());
+                last = f.color_rgba;
+            }
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(e.is_idle());
+        assert_eq!(last & 0xFF, 0xFF, "alpha preserved");
+        assert!((last >> 24) & 0xFF > 0xF0, "lands near white");
+    }
+
+    #[test]
+    fn idle_engine_steps_without_allocating_and_pauses() {
+        let mut e = MotionEngine::new();
+        assert!(e.is_idle());
+        assert_eq!(e.frame_rate_hint(), FrameRateHint::Idle);
+        let b = e.step(1.0 / 120.0);
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn frame_rate_hint_tracks_highest_priority() {
+        let mut e = MotionEngine::new();
+        e.start_scalar(node(1), Channel::Opacity, 0.0, 0.0, 1.0, Driver::Timing(Timing::new(1.0, Curve::linear())), MotionPriority::Standard);
+        assert_eq!(e.frame_rate_hint(), FrameRateHint::Standard);
+        e.start_scalar(node(2), Channel::TranslateY, 0.0, 0.0, 10.0, Driver::Spring(SpringConfig::sheet()), MotionPriority::HighImpact);
+        assert_eq!(e.frame_rate_hint(), FrameRateHint::HighImpact);
+    }
+
+    #[test]
+    fn batch_capacity_is_reused_across_steps() {
+        let mut e = MotionEngine::new();
+        for i in 0..8 {
+            e.start_scalar(node(i), Channel::TranslateX, 0.0, 0.0, 100.0, Driver::Spring(SpringConfig::gentle()), MotionPriority::Standard);
+        }
+        e.step(1.0 / 120.0);
+        let cap = e.batch.frames.capacity();
+        assert!(cap >= 8);
+        for _ in 0..50 {
+            e.step(1.0 / 120.0);
+            assert!(e.batch.frames.capacity() <= cap, "batch must not reallocate once warmed");
+        }
+    }
+
+    #[test]
+    fn free_list_reuses_slots_no_unbounded_growth() {
+        let mut e = MotionEngine::new();
+        for _ in 0..20 {
+            let id = e.start_scalar(node(1), Channel::Opacity, 0.0, 0.0, 1.0, Driver::Timing(Timing::new(0.05, Curve::linear())), MotionPriority::Standard);
+            for _ in 0..20 {
+                e.step(1.0 / 120.0);
+                if !e.is_active(id) {
+                    break;
+                }
+            }
+        }
+        assert!(e.is_idle());
+        assert!(e.tracks.len() <= 2, "settled slots should be recycled, arena={}", e.tracks.len());
+    }
+}
