@@ -384,6 +384,49 @@ impl DomMounter {
         }
         Ok(())
     }
+
+    /// Applies one frame of the Rust-driven [`scion_core::MotionEngine`] directly to DOM element
+    /// styles — `transform` (`translate3d`/`scale`/`rotate`), `opacity`, `background-color`, and
+    /// `border-radius` — without re-diffing or re-laying-out the tree. Nodes without a mounted
+    /// element (detached/exiting and already freed) are skipped.
+    pub fn apply_motion_batch(&self, batch: &scion_core::MotionBatch) {
+        for frame in batch.frames() {
+            let Some(el) = self.elements.get(&frame.node) else {
+                continue;
+            };
+            let Ok(html) = el.clone().dyn_into::<HtmlElement>() else {
+                continue;
+            };
+            let style = html.style();
+            if frame.has_transform() {
+                let t = frame.transform();
+                let css = format!(
+                    "translate3d({}px, {}px, 0) scale({}, {}) rotate({}deg)",
+                    t.translate_x, t.translate_y, t.scale_x, t.scale_y, t.rotate_deg
+                );
+                let _ = style.set_property("transform", &css);
+            }
+            if frame.has(scion_core::Channel::Opacity) {
+                let _ = style.set_property("opacity", &format!("{}", frame.opacity.clamp(0.0, 1.0)));
+            }
+            if frame.has(scion_core::Channel::CornerRadius) {
+                let _ = style.set_property("border-radius", &format!("{}px", frame.corner_radius.max(0.0)));
+            }
+            if frame.has_color() {
+                let _ = style.set_property("background-color", &rgba_to_css(frame.color_rgba));
+            }
+        }
+    }
+}
+
+/// Whether the browser requests reduced motion (`prefers-reduced-motion: reduce`); defaults to
+/// `false` when the media query is unavailable. Feed the result into
+/// [`MotionEngine::set_system_reduce_motion`](scion_core::MotionEngine::set_system_reduce_motion).
+#[must_use]
+pub fn prefers_reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+        .is_some_and(|mql| mql.matches())
 }
 
 fn rgba_to_css(rgba: u32) -> String {
