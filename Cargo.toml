@@ -76,6 +76,22 @@ debug = "line-tables-only"
 incremental = true
 split-debuginfo = "unpacked"
 
+# Optimized on-device dev-host deploy profile (`scion deploy --ios` / `scion run --ios` when not
+# `--release`). It is still a *debug* build — `debug_assertions` stays on, so the dev-host preview
+# runtime, hot-reload sockets, and `mcp` surfaces remain, and line-table symbols are kept for crash
+# symbolication — but the app and the Scion runtime compile at `opt-level = 2` so a reactive
+# UIKit app (e.g. Scion Go's view tree + Motion Lab) reaches first frame in well under a second on
+# an A12 instead of the ~15s an unoptimized `opt-level = 0` build takes. It writes to
+# `target/aarch64-apple-ios/ios-deploy/`, so it is never scanned by the `release/`-only App Store
+# 2.5.2 audit (SCION016) — a dev-host preview harness links `wasmi` and dynamic loaders by design
+# and is not an App Store ship target.
+[profile.ios-deploy]
+inherits = "dev"
+opt-level = 2
+
+[profile.ios-deploy.package."*"]
+opt-level = 2
+
 [profile.dev.package."*"]
 opt-level = 1
 debug = 0

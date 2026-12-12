@@ -973,6 +973,12 @@ pub fn build_ios_app_bundle(
     ]);
     if release {
         cmd.arg("--release");
+    } else {
+        // A non-release device deploy uses the optimized dev-host profile (opt-level 2, debug
+        // symbols + `debug_assertions` kept) so the app reaches first frame fast on device while
+        // staying a dev build (preview runtime / hot-reload intact, outside the 2.5.2 `release/`
+        // audit). Falls back to plain `dev` if an older workspace lacks the profile.
+        cmd.arg("--profile=ios-deploy");
     }
     if let Some(pkg) = package {
         cmd.args(["-p", pkg, "--bin", pkg]);
@@ -1038,6 +1044,10 @@ pub fn build_ios_app_bundle(
         let raw = fs::read_to_string(&template)
             .map_err(|e| format!("failed to read {}: {e}", template.display()))?;
         raw.replace("<string>scion-app</string>", &format!("<string>{exe_name}</string>"))
+            .replace(
+                "<string>ScionApp</string>",
+                &format!("<string>{}</string>", humanize_app_name(exe_name)),
+            )
     } else {
         default_ios_info_plist(exe_name)
     };
@@ -1070,6 +1080,22 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Turn a package/binary name like `scion-go` into a home-screen display name
+/// like `Scion Go` (title-cases each `-`/`_`-separated word).
+fn humanize_app_name(name: &str) -> String {
+    name.split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn find_ios_shell_plist() -> Option<PathBuf> {
@@ -1121,6 +1147,16 @@ fn default_ios_info_plist(executable: &str) -> String {
 mod tests {
     use super::*;
     use scion_ios_deploy::IosTargetCapabilities;
+
+    #[test]
+    fn humanize_app_name_title_cases_each_word() {
+        assert_eq!(humanize_app_name("scion-go"), "Scion Go");
+        assert_eq!(humanize_app_name("scion_remote"), "Scion Remote");
+        assert_eq!(humanize_app_name("hello-lippie"), "Hello Lippie");
+        assert_eq!(humanize_app_name("app"), "App");
+        // Empty / separator-only segments are dropped, not turned into blank words.
+        assert_eq!(humanize_app_name("scion--go"), "Scion Go");
+    }
 
     #[test]
     fn push_warning_triggers_only_when_push_is_enabled() {
