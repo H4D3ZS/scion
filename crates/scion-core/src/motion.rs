@@ -1072,12 +1072,93 @@ pub enum Preset {
     LayoutSpring(SpringConfig),
 }
 
+/// Longest frame delta (seconds) the clock will report: a frame longer than this (a hitch, or
+/// returning from the background) is clamped so stiff springs can't explode on resume.
+pub const MAX_FRAME_DT_SECS: f32 = 1.0 / 15.0;
+
+/// The single adaptive frame clock shared by every platform driver (one `CADisplayLink`,
+/// `Choreographer`, or `requestAnimationFrame`).
+///
+/// Each platform feeds the frame's presentation timestamp to [`MotionClock::tick`] and gets back a
+/// clean, clamped `dt` to pass to [`MotionEngine::step`]. When the engine reports idle the driver
+/// pauses itself and calls [`MotionClock::reset`] so the next resumed frame measures `dt` from
+/// that tick rather than across the whole pause.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MotionClock {
+    last_s: Option<f64>,
+}
+
+impl MotionClock {
+    /// A fresh clock whose first [`tick`](Self::tick) returns `0.0`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { last_s: None }
+    }
+
+    /// Drops the last timestamp so the next [`tick`](Self::tick) returns `0.0` (call on resume
+    /// after an idle pause, so `dt` is not measured across the gap).
+    pub fn reset(&mut self) {
+        self.last_s = None;
+    }
+
+    /// Returns the clamped delta (seconds) since the previous tick. The first tick after
+    /// construction or [`reset`](Self::reset) returns `0.0`; long frames are clamped to
+    /// [`MAX_FRAME_DT_SECS`].
+    pub fn tick(&mut self, now_s: f64) -> f32 {
+        let dt = match self.last_s {
+            Some(prev) if now_s > prev => ((now_s - prev) as f32).min(MAX_FRAME_DT_SECS),
+            _ => 0.0,
+        };
+        self.last_s = Some(now_s);
+        dt
+    }
+
+    /// Maps the engine's [`FrameRateHint`] to a display [`Demand`](crate::display::Demand) for the
+    /// shared pacing path; `Idle` tells the driver to pause.
+    #[must_use]
+    pub fn demand_for(hint: FrameRateHint) -> crate::display::Demand {
+        match hint {
+            FrameRateHint::Idle => crate::display::Demand::Idle,
+            // Both tiers animate; the iOS layer may still request a narrower range for Standard.
+            FrameRateHint::Standard | FrameRateHint::HighImpact => crate::display::Demand::Interactive,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn node(n: u64) -> NodeId {
         crate::id::node_id_from_u64(n)
+    }
+
+    #[test]
+    fn clock_first_tick_is_zero_then_clamped_delta() {
+        let mut c = MotionClock::new();
+        assert_eq!(c.tick(10.0), 0.0, "first tick has no previous frame");
+        let dt = c.tick(10.0 + 1.0 / 120.0);
+        assert!((dt - 1.0 / 120.0).abs() < 1e-5, "120Hz delta, got {dt}");
+        // A huge gap (backgrounded) is clamped.
+        let big = c.tick(10.0 + 1.0 / 120.0 + 5.0);
+        assert!((big - MAX_FRAME_DT_SECS).abs() < 1e-5, "long frame clamped, got {big}");
+    }
+
+    #[test]
+    fn clock_reset_measures_from_next_tick() {
+        let mut c = MotionClock::new();
+        c.tick(1.0);
+        c.tick(1.1);
+        c.reset();
+        assert_eq!(c.tick(100.0), 0.0, "reset drops the pause gap");
+    }
+
+    #[test]
+    fn clock_demand_mapping() {
+        use crate::display::Demand;
+        assert_eq!(MotionClock::demand_for(FrameRateHint::Idle), Demand::Idle);
+        assert_eq!(MotionClock::demand_for(FrameRateHint::Standard), Demand::Interactive);
+        assert_eq!(MotionClock::demand_for(FrameRateHint::HighImpact), Demand::Interactive);
     }
 
     #[test]

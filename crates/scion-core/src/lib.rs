@@ -72,9 +72,9 @@ pub use crate::mutation::{
 };
 pub use crate::motion::{
     Channel, Curve, Decay, DerivedMotion, Driver, Extrapolate, FrameRateHint, MotionBatch,
-    MotionColor, MotionEngine, MotionFrame, MotionPriority, MotionTransform, Preset,
+    MotionClock, MotionColor, MotionEngine, MotionFrame, MotionPriority, MotionTransform, Preset,
     ReduceMotionPolicy, RepeatCount, SpringConfig, Timing, TrackId, DECELERATION_FAST,
-    DECELERATION_NORMAL,
+    DECELERATION_NORMAL, MAX_FRAME_DT_SECS,
 };
 pub use crate::node::{
     Align, BackgroundStyle, ContainerKind, Dimension, Frame, Justify, KeyboardBehavior,
