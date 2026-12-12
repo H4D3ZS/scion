@@ -10,8 +10,17 @@
 //!   `.layout_transition(SpringConfig::snappy())` FLIP cards that spring between collapsed and
 //!   expanded heights. All motion collapses automatically under OS Reduce Motion.
 
-use scion::motion::{MotionModifiers, Preset, SpringConfig};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use scion::motion::{
+    Channel, MotionModifiers, PanMotionAxis, PanMotionConfig, Preset, ReleasePhysics,
+    ScrollMotionBinding, ScrollStop, SpringConfig,
+};
 use scion::prelude::*;
+
+/// Maximum items in the Ghost Pool add/remove demo.
+const MAX_GHOST_ITEMS: usize = 8;
 
 /// Copy-able reactive handles for the Motion & Responsive Lab.
 #[derive(Clone, Copy)]
@@ -20,6 +29,8 @@ pub struct MotionLabHandles {
     pub selected: Signal<usize>,
     /// Whether the FLIP demo card is expanded.
     pub expanded: Signal<bool>,
+    /// Number of items in the Ghost Pool add/remove list.
+    pub ghost_items: Signal<usize>,
 }
 
 impl MotionLabHandles {
@@ -29,6 +40,7 @@ impl MotionLabHandles {
         Self {
             selected: rt.create_signal(0usize),
             expanded: rt.create_signal(false),
+            ghost_items: rt.create_signal(3usize),
         }
     }
 }
@@ -62,8 +74,31 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
         vp.width, vp.height, vp.scale_factor, wsc.width, wsc.height, vp.font_scale, vp.safe_insets.top
     );
 
-    cx.scroll_view(ScrollAxis::Vertical, move |cx| {
+    // The collapsing-header target id, captured during the build so the scroll binding (applied to
+    // the scroll container after the closure runs) can address it.
+    let header_id: Rc<Cell<Option<NodeId>>> = Rc::new(Cell::new(None));
+    let hid = Rc::clone(&header_id);
+
+    let scroller = cx.scroll_view(ScrollAxis::Vertical, move |cx| {
         cx.vstack(move |cx| {
+            // --- Collapsing header (driven by .on_scroll_motion) ----------------------------
+            let header = cx.vstack(|cx| {
+                cx.text("Collapsing Header")
+                    .font_size(20.0)
+                    .font_weight(800)
+                    .text_color(0xFFFFFFFF);
+                cx.text("scroll up — I scale, fade, and parallax-shift")
+                    .font_size(12.0)
+                    .text_color(0xFFFFFFCC);
+            })
+            .gap(4.0)
+            .padding(Insets::all(18.0))
+            .background(theme.accent)
+            .corner_radius(16.0)
+            .width(Dimension::Percent(100.0))
+            .min_height(120.0);
+            hid.set(Some(header.id()));
+
             cx.text("Motion & Responsive Lab")
                 .font_size(22.0)
                 .font_weight(800)
@@ -175,12 +210,100 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
                 patch.set_min_height(if expanded.get() { 160.0 } else { 64.0 });
             });
 
+            // --- Interruptible flick card (.on_pan_motion) -----------------------------------
+            section(cx, theme, "FLICK CARD (drag / flick to snap, catch mid-flight)");
+            cx.vstack(|cx| {
+                cx.text("← drag me →")
+                    .font_size(15.0)
+                    .font_weight(800)
+                    .text_color(0xFFFFFFFF);
+                cx.text("flick to snap to a detent; grab it mid-spring")
+                    .font_size(11.0)
+                    .text_color(0xFFFFFFCC);
+            })
+            .gap(4.0)
+            .padding(Insets::all(16.0))
+            .background(theme.accent)
+            .corner_radius(14.0)
+            .min_height(72.0)
+            .width(Dimension::Percent(100.0))
+            .on_pan_motion(
+                PanMotionConfig::new(PanMotionAxis::X)
+                    .bounds_x(-150.0, 150.0)
+                    .snap_x(vec![-120.0, 0.0, 120.0])
+                    .release(ReleasePhysics::Spring(SpringConfig::snappy())),
+            );
+
+            // --- Ghost Pool add / remove list (.entering + .exiting + .layout_transition) ----
+            section(cx, theme, "GHOST POOL LIST (add / remove — exit + sibling FLIP)");
+            let items = h.ghost_items;
+            cx.hstack(move |cx| {
+                cx.button("+ Add")
+                    .font_size(14.0)
+                    .font_weight(700)
+                    .min_height(40.0)
+                    .corner_radius(10.0)
+                    .flex_grow(1.0)
+                    .on_tap(move || {
+                        items.update(|n| *n = (*n + 1).min(MAX_GHOST_ITEMS));
+                        request_rebuild();
+                    });
+                cx.button("– Remove")
+                    .font_size(14.0)
+                    .font_weight(700)
+                    .min_height(40.0)
+                    .corner_radius(10.0)
+                    .flex_grow(1.0)
+                    .on_tap(move || {
+                        items.update(|n| *n = n.saturating_sub(1));
+                        request_rebuild();
+                    });
+            })
+            .gap(10.0)
+            .width(Dimension::Percent(100.0));
+
+            let count = h.ghost_items.get().min(MAX_GHOST_ITEMS);
+            cx.vstack(move |cx| {
+                for i in 0..count {
+                    cx.hstack(move |cx| {
+                        cx.text(format!("Item {}", i + 1))
+                            .font_size(14.0)
+                            .font_weight(700)
+                            .text_color(theme.ink)
+                            .flex_grow(1.0);
+                    })
+                    .align_items(Align::Center)
+                    .padding(Insets::all(14.0))
+                    .background(theme.surface_elevated)
+                    .corner_radius(12.0)
+                    .width(Dimension::Percent(100.0))
+                    .entering(Preset::FadeInUp(16.0))
+                    .exiting(Preset::FadeOutDown(24.0))
+                    .layout_transition(SpringConfig::snappy());
+                }
+            })
+            .gap(8.0)
+            .width(Dimension::Percent(100.0));
+
             cx.view(|_| {}).height(Dimension::Px(40.0));
         })
         .gap(12.0)
         .padding(Insets::all(16.0))
         .width(Dimension::Percent(100.0));
     });
+
+    // Link the scroll offset to the collapsing header's scale / opacity / parallax shift.
+    if let Some(header) = header_id.get() {
+        scroller.on_scroll_motion(ScrollMotionBinding::new(
+            header,
+            ScrollAxis::Vertical,
+            vec![
+                ScrollStop::new(Channel::ScaleY, vec![0.0, 160.0], vec![1.0, 0.75]),
+                ScrollStop::new(Channel::Opacity, vec![0.0, 120.0], vec![1.0, 0.3]),
+                ScrollStop::new(Channel::TranslateY, vec![0.0, 160.0], vec![0.0, -24.0]),
+            ],
+        ));
+    }
 }
 
 fn entrance_card(cx: &mut UiContext<'_>, theme: Theme, label: &str, preset: Preset) {
