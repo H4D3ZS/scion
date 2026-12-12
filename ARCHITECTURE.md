@@ -109,7 +109,7 @@ The API digest changes with any public declaration.
 | `scion-framework` | # Scion, batteries included | 2 | `7b884efe530d` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `e788dcdbfe92` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
-| `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 17 | `ab57268c0377` |
+| `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 19 | `e3e779e7f06e` |
 | `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 86 | `86040715e266` |
 | `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 71 | `ece92aada2ed` |
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 61 | `3e28b0473e8c` |

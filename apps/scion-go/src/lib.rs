@@ -10,6 +10,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod motion_lab;
 pub mod preview_host;
 pub mod sdk_lab;
 
@@ -20,6 +21,7 @@ use scion::prelude::*;
 use scion_agent_cockpit::{CockpitController, create_handles, mount_cockpit};
 use scion_platform::qr::QR_SCANNER_SLOT;
 
+use crate::motion_lab::{MotionLabHandles, build_motion_lab};
 use crate::preview_host::{RedBoxTrap, parse_preview_link};
 use crate::sdk_lab::{LabHandles, build_sdk_lab, new_bus};
 
@@ -33,6 +35,8 @@ pub enum ScionGoTab {
     Agents,
     /// Interactive SDK & Hardware Lab exercising every Wave 1 `scion::sdk::*` capability.
     SdkLab,
+    /// Interactive Motion & Responsive Lab (`scion::responsive` + `scion::motion`).
+    MotionLab,
 }
 
 /// Interactive handles exposed by [`build_scion_go`] for tests and automation.
@@ -56,6 +60,7 @@ pub fn build_scion_go(rt: &mut Runtime) -> ScionGoHandles {
     let cockpit_handles = create_handles(rt, &controller);
     let lab = LabHandles::new(rt);
     let lab_bus = new_bus();
+    let motion_lab = MotionLabHandles::new(rt);
     let handles = ScionGoHandles {
         tab: rt.create_signal(ScionGoTab::Preview),
         preview_url: rt.create_signal(String::new()),
@@ -305,12 +310,21 @@ pub fn build_scion_go(rt: &mut Runtime) -> ScionGoHandles {
                 .flex_grow(1.0)
                 .reactive(move |patch| patch.set_hidden(handles.tab.get() != ScionGoTab::SdkLab));
 
-                // Bottom Navigation Dock (Preview | Agents | SDK Lab)
+                // Motion & Responsive Lab tab
+                cx.vstack(move |cx| {
+                    build_motion_lab(cx, theme, motion_lab);
+                })
+                .width_pct(100.0)
+                .flex_grow(1.0)
+                .reactive(move |patch| patch.set_hidden(handles.tab.get() != ScionGoTab::MotionLab));
+
+                // Bottom Navigation Dock (Preview | Agents | SDK Lab | Motion)
                 cx.hstack(move |cx| {
                     for (tab_target, label) in [
                         (ScionGoTab::Preview, "Preview"),
                         (ScionGoTab::Agents, "Agents"),
                         (ScionGoTab::SdkLab, "SDK Lab"),
+                        (ScionGoTab::MotionLab, "Motion"),
                     ] {
                         cx.button(label)
                             .tag(format!("scion_go_tab_{label}"))
