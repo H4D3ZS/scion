@@ -395,9 +395,53 @@ fn push_enabled(toml: &crate::scion_toml::ScionToml) -> bool {
     toml.list("sdk.enabled").iter().any(|m| m == "push")
 }
 
+/// Whether a parsed `scion.toml` opts into the dev-host preview runtime (`[dev_host] dev_host = true`).
+fn is_dev_host(toml: &crate::scion_toml::ScionToml) -> bool {
+    toml.get("dev_host.dev_host").is_some_and(|v| v.trim() == "true")
+}
+
+/// The error a dev-host package must see if it asks for a `--release` iOS deploy, else `None`.
+///
+/// A dev-host preview harness (Scion Go) links the `wasmi` interpreter and dynamic loaders by
+/// design, so a `--release` build can never satisfy App Store Guideline 2.5.2 — it only writes a
+/// stale `target/aarch64-apple-ios/release/` artifact that later trips the `SCION016` audit. The
+/// non-release deploy already uses the optimized `ios-deploy` profile, so `--release` buys nothing.
+fn dev_host_release_conflict(toml: &crate::scion_toml::ScionToml, release: bool) -> Option<String> {
+    (release && is_dev_host(toml)).then(|| {
+        "`scion deploy --ios --release` is refused for a dev-host package (`[dev_host] dev_host = \
+         true` in scion.toml): a dev-host preview harness links the wasmi interpreter and dynamic \
+         code loaders and can never satisfy App Store Guideline 2.5.2, so a `--release` build only \
+         leaves a stale `release/` artifact that trips `scion check --strict` (SCION016). Drop \
+         `--release`: the normal deploy already builds the optimized `ios-deploy` profile \
+         (opt-level 2, debug symbols kept) for a fast on-device dev build."
+            .to_string()
+    })
+}
+
+/// Loads the `scion.toml` for `package` (preferring `apps/<pkg>/scion.toml`, then the current
+/// directory), for the dev-host deploy guard.
+fn load_package_scion_toml(package: Option<&str>) -> Option<crate::scion_toml::ScionToml> {
+    let cwd = std::env::current_dir().ok()?;
+    if let Some(pkg) = package {
+        for root in [cwd.join("apps").join(pkg), cwd.join(pkg)] {
+            if let Ok(toml) = crate::scion_toml::ScionToml::load(&root) {
+                return Some(toml);
+            }
+        }
+    }
+    crate::scion_toml::ScionToml::load(&cwd).ok()
+}
+
 /// Executes `scion deploy --ios`: resolves the target, signs (or ad-hoc signs) the bundle, warns
 /// when a push-enabled app is deployed unsigned, installs, optionally launches, and streams logs.
 pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, String> {
+    // Fail fast: a dev-host package cannot be `--release`-deployed (2.5.2 / SCION016). Reject
+    // before building so no stale `release/` artifact is ever written.
+    if let Some(toml) = load_package_scion_toml(opts.package.as_deref())
+        && let Some(msg) = dev_host_release_conflict(&toml, opts.release)
+    {
+        return Err(msg);
+    }
     let selected_target: Option<IosTarget> = if opts.sign_only {
         None
     } else {
@@ -1147,6 +1191,20 @@ fn default_ios_info_plist(executable: &str) -> String {
 mod tests {
     use super::*;
     use scion_ios_deploy::IosTargetCapabilities;
+
+    #[test]
+    fn dev_host_release_deploy_is_refused_but_debug_and_non_dev_host_pass() {
+        let dev_host = crate::scion_toml::ScionToml::parse("[dev_host]\ndev_host = true\nallow_wasmi_binaries = [\"scion-go\"]\n");
+        // --release on a dev-host package is refused with an actionable message.
+        let err = dev_host_release_conflict(&dev_host, true).expect("should refuse");
+        assert!(err.contains("2.5.2") && err.contains("ios-deploy"));
+        // A non-release (debug / ios-deploy) deploy of the same package is allowed.
+        assert!(dev_host_release_conflict(&dev_host, false).is_none());
+        // A normal App Store ship app (no dev_host) may still --release.
+        let ship = crate::scion_toml::ScionToml::parse("[ios]\nteam_id = \"ABC\"\n");
+        assert!(!is_dev_host(&ship));
+        assert!(dev_host_release_conflict(&ship, true).is_none());
+    }
 
     #[test]
     fn humanize_app_name_title_cases_each_word() {
