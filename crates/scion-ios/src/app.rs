@@ -242,6 +242,7 @@ impl IosAppState {
         // the engine, then step the engine on the same vsync and mutate layers directly. An idle
         // engine makes the step a no-op (zero per-frame cost); the clock re-bases `dt` on resume.
         self.drain_motion_requests();
+        self.drain_gesture_motion();
         if self.motion_engine.is_idle() {
             self.motion_clock.reset();
         } else {
@@ -337,6 +338,9 @@ impl IosAppState {
                 scion_core::MotionRequest::LayoutTransition { node, spring } => {
                     self.mounter.register_layout_transition(node, spring);
                 }
+                // Attach the native pan recognizer / arm the scroll delegate.
+                scion_core::MotionRequest::PanMotion { node, config } => self.mounter.attach_pan_motion(node, config),
+                scion_core::MotionRequest::ScrollMotion { node, binding } => self.mounter.register_scroll_motion(node, binding),
             }
         }
         // Start exit tracks for ghosts the mounter rescued from this flush's teardown.
@@ -361,6 +365,95 @@ impl IosAppState {
             self.motion_engine.start_scalar(node, scion_core::Channel::TranslateY, inv.translate_y, 0.0, 0.0, driver.clone(), scion_core::MotionPriority::HighImpact);
             self.motion_engine.start_scalar(node, scion_core::Channel::ScaleX, inv.scale_x, 0.0, 1.0, driver.clone(), scion_core::MotionPriority::HighImpact);
             self.motion_engine.start_scalar(node, scion_core::Channel::ScaleY, inv.scale_y, 0.0, 1.0, driver, scion_core::MotionPriority::HighImpact);
+        }
+    }
+
+    /// Drains the deferred pan / scroll gesture samples (pushed by the native recognizer and
+    /// scroll delegate on the UI thread) and drives the engine: a drag sets the live offset as an
+    /// immediate, touch-down interrupts in-flight springs, release hands off to spring/decay, and
+    /// a scroll offset drives its binding's derived channels. Called on the display-link tick.
+    fn drain_gesture_motion(&mut self) {
+        use scion_core::{Channel, Driver, MotionPriority};
+
+        // Rubber-band resistance past a configured bound (points).
+        fn rubber(offset: f32, bounds: Option<(f32, f32)>) -> f32 {
+            match bounds {
+                Some((min, max)) => {
+                    if offset < min {
+                        min + (offset - min) * 0.55
+                    } else if offset > max {
+                        max + (offset - max) * 0.55
+                    } else {
+                        offset
+                    }
+                }
+                None => offset,
+            }
+        }
+        // Nearest snap detent to `from`, if any.
+        fn nearest(from: f32, snaps: &[f32]) -> Option<f32> {
+            snaps
+                .iter()
+                .copied()
+                .min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()))
+        }
+
+        for s in crate::mounter::motion::drain_pan_samples() {
+            let node = scion_core::node_id_from_u64(s.node);
+            let Some(cfg) = self.mounter.pan_config(node) else {
+                continue;
+            };
+            let mut axis = Vec::new();
+            if cfg.axis.has_x() {
+                axis.push((Channel::TranslateX, s.tx, s.vx, cfg.bounds_x, cfg.snap_x.clone()));
+            }
+            if cfg.axis.has_y() {
+                axis.push((Channel::TranslateY, s.ty, s.vy, cfg.bounds_y, cfg.snap_y.clone()));
+            }
+            for (channel, translation, velocity, bounds, snaps) in axis {
+                match s.phase {
+                    crate::mounter::motion::PanPhase::Began => {
+                        // Catch a moving card mid-flight: cancel any in-flight spring/decay.
+                        self.motion_engine.stop_channel(node, channel);
+                    }
+                    crate::mounter::motion::PanPhase::Changed => {
+                        self.motion_engine.set_channel_immediate(node, channel, rubber(translation, bounds));
+                    }
+                    crate::mounter::motion::PanPhase::Ended => {
+                        let from = rubber(translation, bounds);
+                        let driver = match cfg.release {
+                            scion_core::ReleasePhysics::Decay(decel) => {
+                                let mut d = scion_core::Decay::new(velocity);
+                                d.deceleration = decel;
+                                if let Some((min, max)) = bounds {
+                                    d = d.clamped(min, max);
+                                }
+                                Driver::Decay(d)
+                            }
+                            scion_core::ReleasePhysics::Spring(spring) => Driver::Spring(spring.with_velocity(velocity)),
+                        };
+                        let to = match cfg.release {
+                            scion_core::ReleasePhysics::Spring(_) => nearest(from, &snaps).unwrap_or(0.0),
+                            scion_core::ReleasePhysics::Decay(_) => from,
+                        };
+                        self.motion_engine.start_scalar(node, channel, from, velocity, to, driver, MotionPriority::HighImpact);
+                    }
+                }
+            }
+        }
+
+        for s in crate::mounter::motion::drain_scroll_samples() {
+            let node = scion_core::node_id_from_u64(s.node);
+            let Some(binding) = self.mounter.scroll_binding(node) else {
+                continue;
+            };
+            let offset = match binding.axis {
+                scion_core::ScrollAxis::Horizontal => s.x,
+                scion_core::ScrollAxis::Vertical | scion_core::ScrollAxis::Both => s.y,
+            };
+            for map in &binding.maps {
+                self.motion_engine.set_channel_immediate(binding.target, map.channel, map.resolve(offset));
+            }
         }
     }
 

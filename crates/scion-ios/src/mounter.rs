@@ -10,7 +10,7 @@ mod backdrop;
 mod button;
 mod feedback;
 mod hero;
-mod motion;
+pub(crate) mod motion;
 pub(crate) mod shader;
 mod velocity;
 mod textview;
@@ -329,6 +329,8 @@ pub struct ScrollDelegateIvars {
     header_h: Cell<CGFloat>,
     /// Report every scroll tick, not just settled offsets (`scion:live-scroll` recyclers).
     live: Cell<bool>,
+    /// Scroll container node id for `.on_scroll_motion` sample forwarding (`0` = not armed).
+    motion_node: Cell<u64>,
 }
 
 define_class!(
@@ -348,6 +350,17 @@ define_class!(
         #[unsafe(method(scrollViewDidScroll:))]
         fn did_scroll(&self, scroll_view: &UIScrollView) {
             self.apply_parallax(scroll_view.contentOffset().y);
+            // `.on_scroll_motion`: forward the live offset to the deferred queue (UI thread, no
+            // Rust re-render); the app drains it on the display link and drives derived channels.
+            let motion_node = self.ivars().motion_node.get();
+            if motion_node != 0 {
+                let offset = scroll_view.contentOffset();
+                crate::mounter::motion::push_scroll_sample(crate::mounter::motion::ScrollSample {
+                    node: motion_node,
+                    x: offset.x as f32,
+                    y: offset.y as f32,
+                });
+            }
             if self.ivars().live.get() {
                 self.emit(scroll_view);
             }
@@ -376,6 +389,7 @@ impl ScionScrollDelegate {
             title: RefCell::new(None),
             header_h: Cell::new(0.0),
             live: Cell::new(false),
+            motion_node: Cell::new(0),
         });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         unsafe { msg_send![super(this), init] }
@@ -383,6 +397,11 @@ impl ScionScrollDelegate {
 
     fn set_handler(&self, handler_id: HandlerId) {
         self.ivars().handler_id.set(Some(handler_id));
+    }
+
+    /// Arms `.on_scroll_motion` forwarding with the scroll container's node id (`0` disarms).
+    pub(crate) fn set_motion_node(&self, node: u64) {
+        self.ivars().motion_node.set(node);
     }
 
     fn set_live(&self, live: bool) {
@@ -479,6 +498,12 @@ pub struct IosMounter {
     prev_frames: HashMap<NodeId, Frame>,
     /// Pending FLIP inversions to launch on the engine: `(node, inverted transform)`.
     pending_flips: Vec<(NodeId, scion_core::MotionTransform, scion_core::SpringConfig)>,
+    /// `.on_pan_motion` nodes: the retained recognizer + its node-only target (kept alive here).
+    pan_motion: HashMap<NodeId, (objc2::rc::Retained<crate::mounter::motion::ScionPanMotionTarget>, objc2::rc::Retained<objc2_ui_kit::UIPanGestureRecognizer>)>,
+    /// `.on_pan_motion` configs consulted when draining pan samples (axes/bounds/snap/release).
+    pan_configs: HashMap<NodeId, scion_core::PanMotionConfig>,
+    /// `.on_scroll_motion` bindings consulted when draining scroll samples (target/axis/maps).
+    scroll_bindings: HashMap<NodeId, scion_core::ScrollMotionBinding>,
     /// Nodes rendered as soft-shadow cards (rounded + bordered containers); value = radius.
     cards: HashMap<NodeId, f32>,
     root_container: Retained<UIView>,
@@ -684,6 +709,9 @@ impl IosMounter {
             layout_transitions: HashMap::new(),
             prev_frames: HashMap::new(),
             pending_flips: Vec::new(),
+            pan_motion: HashMap::new(),
+            pan_configs: HashMap::new(),
+            scroll_bindings: HashMap::new(),
             cards: HashMap::new(),
             glass_content: HashMap::new(),
             glass_hairlines: HashMap::new(),
@@ -1266,6 +1294,50 @@ impl IosMounter {
         self.layout_transitions.insert(node, spring);
     }
 
+    /// Attaches a native pan recognizer to `node`'s view (idempotent) and stores its config. The
+    /// recognizer target holds only the node id and pushes samples to the deferred queue.
+    pub(crate) fn attach_pan_motion(&mut self, node: NodeId, config: scion_core::PanMotionConfig) {
+        self.pan_configs.insert(node, config);
+        if self.pan_motion.contains_key(&node) {
+            return;
+        }
+        let Some(view) = self.views.get(&node).cloned() else {
+            return;
+        };
+        let target = crate::mounter::motion::ScionPanMotionTarget::new(scion_core::node_id_to_u64(node), self.mtm);
+        // SAFETY: `target` is retained in `self.pan_motion` for the recognizer's lifetime and
+        // implements `handlePanMotion:`.
+        let pan = unsafe {
+            objc2_ui_kit::UIPanGestureRecognizer::initWithTarget_action(
+                self.mtm.alloc(),
+                Some(target.as_ref()),
+                Some(objc2::sel!(handlePanMotion:)),
+            )
+        };
+        view.setUserInteractionEnabled(true);
+        view.addGestureRecognizer(&pan);
+        self.pan_motion.insert(node, (target, pan));
+    }
+
+    /// Registers a scroll-motion binding on scroll container `node` and arms its delegate so
+    /// `scrollViewDidScroll` pushes offset samples.
+    pub(crate) fn register_scroll_motion(&mut self, node: NodeId, binding: scion_core::ScrollMotionBinding) {
+        self.scroll_bindings.insert(node, binding);
+        if let Some(delegate) = self.scroll_delegate(node) {
+            delegate.set_motion_node(scion_core::node_id_to_u64(node));
+        }
+    }
+
+    /// The pan config registered for `node`, if any (read by the host when draining samples).
+    pub(crate) fn pan_config(&self, node: NodeId) -> Option<scion_core::PanMotionConfig> {
+        self.pan_configs.get(&node).cloned()
+    }
+
+    /// The scroll-motion binding registered for scroll container `node`, if any.
+    pub(crate) fn scroll_binding(&self, node: NodeId) -> Option<scion_core::ScrollMotionBinding> {
+        self.scroll_bindings.get(&node).cloned()
+    }
+
     /// Takes the ghost exits queued since the last call, so the host can start their exit tracks
     /// on the engine: `(ghost, exit preset, view size)`.
     pub(crate) fn take_pending_ghost_exits(&mut self) -> Vec<(scion_core::GhostId, scion_core::Preset, (f32, f32))> {
@@ -1360,6 +1432,11 @@ impl IosMounter {
     fn destroy_view(&mut self, id: NodeId) {
         self.layout_transitions.remove(&id);
         self.prev_frames.remove(&id);
+        // Pan recognizer + configs/bindings are dropped with the node (the recognizer releases
+        // with its view; we only need to drop our retained references and plain-data config).
+        self.pan_motion.remove(&id);
+        self.pan_configs.remove(&id);
+        self.scroll_bindings.remove(&id);
         // Ghost-pool interception: a node with a registered `.exiting(..)` keeps its native view
         // mounted (interaction off, still in its superview so z-order / clipping stay intact) until
         // its exit animation settles. The view's ownership moves into `ghosts`, never into an ObjC
@@ -1431,6 +1508,9 @@ impl IosMounter {
         self.layout_transitions.clear();
         self.prev_frames.clear();
         self.pending_flips.clear();
+        self.pan_motion.clear();
+        self.pan_configs.clear();
+        self.scroll_bindings.clear();
     }
 
     fn attach_child(&mut self, parent: NodeId, child: NodeId, index: usize) {

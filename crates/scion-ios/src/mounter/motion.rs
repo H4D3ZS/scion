@@ -733,3 +733,128 @@ impl IosMounter {
         CATransaction::commit();
     }
 }
+
+// ===== UI-thread scroll & pan motion drivers (Phase 4A) =========================================
+//
+// Gesture callbacks push plain-data samples into thread-local queues (the same safe deferred shape
+// as `DEFERRED_EVENTS` / `MotionRequest`); the app drains them on the `CADisplayLink` tick and
+// drives the `MotionEngine`. The recognizer target stores only a `NodeId` as a `u64` ivar — never a
+// view or mounter pointer — so there is no retain cycle.
+
+/// Phase of a pan sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanPhase {
+    /// Touch-down past slop: interrupt any in-flight spring/decay and capture the start offset.
+    Began,
+    /// Active drag: apply the live offset to the layer.
+    Changed,
+    /// Lift / cancel: hand off to spring or decay with the release velocity.
+    Ended,
+}
+
+/// A pan gesture sample (translation + velocity in the superview's point coordinate space).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PanSample {
+    /// Target node (`node_id_to_u64`).
+    pub node: u64,
+    /// Gesture phase.
+    pub phase: PanPhase,
+    /// Cumulative X translation in points.
+    pub tx: f32,
+    /// Cumulative Y translation in points.
+    pub ty: f32,
+    /// X velocity in points/second.
+    pub vx: f32,
+    /// Y velocity in points/second.
+    pub vy: f32,
+}
+
+/// A scroll offset sample from a scroll container bound via `.on_scroll_motion`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollSample {
+    /// The scroll container node (`node_id_to_u64`).
+    pub node: u64,
+    /// `contentOffset.x` in points.
+    pub x: f32,
+    /// `contentOffset.y` in points.
+    pub y: f32,
+}
+
+thread_local! {
+    static PAN_SAMPLES: RefCell<Vec<PanSample>> = const { RefCell::new(Vec::new()) };
+    static SCROLL_SAMPLES: RefCell<Vec<ScrollSample>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn push_pan_sample(sample: PanSample) {
+    PAN_SAMPLES.with(|q| q.borrow_mut().push(sample));
+}
+
+/// Takes the pan samples queued since the last tick (called by the app on the display link).
+pub(crate) fn drain_pan_samples() -> Vec<PanSample> {
+    PAN_SAMPLES.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+pub(crate) fn push_scroll_sample(sample: ScrollSample) {
+    SCROLL_SAMPLES.with(|q| q.borrow_mut().push(sample));
+}
+
+/// Takes the scroll-motion samples queued since the last tick.
+pub(crate) fn drain_scroll_samples() -> Vec<ScrollSample> {
+    SCROLL_SAMPLES.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+/// Ivars of [`ScionPanMotionTarget`]: just the target node id (a `u64`, never a pointer).
+pub struct PanMotionIvars {
+    node: Cell<u64>,
+}
+
+define_class!(
+    /// Action target for a `.on_pan_motion` node's [`UIPanGestureRecognizer`]. Reads translation /
+    /// velocity in the superview's point space and pushes a [`PanSample`] into the deferred queue;
+    /// it holds only the node id, so it captures no view or mounter.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionPanMotionTarget"]
+    #[ivars = PanMotionIvars]
+    pub struct ScionPanMotionTarget;
+
+    unsafe impl NSObjectProtocol for ScionPanMotionTarget {}
+
+    impl ScionPanMotionTarget {
+        #[unsafe(method(handlePanMotion:))]
+        fn handle_pan_motion(&self, sender: Option<&AnyObject>) {
+            let Some(pan) = sender.and_then(|s| s.downcast_ref::<UIPanGestureRecognizer>()) else {
+                return;
+            };
+            let phase = match pan.state() {
+                UIGestureRecognizerState::Began => PanPhase::Began,
+                UIGestureRecognizerState::Changed => PanPhase::Changed,
+                UIGestureRecognizerState::Ended
+                | UIGestureRecognizerState::Cancelled
+                | UIGestureRecognizerState::Failed => PanPhase::Ended,
+                _ => return,
+            };
+            // Translation / velocity in the superview's coordinate space (points, points/sec) to
+            // match the engine's point units.
+            let space = pan.view().and_then(|v| v.superview());
+            let t = pan.translationInView(space.as_deref());
+            let v = pan.velocityInView(space.as_deref());
+            push_pan_sample(PanSample {
+                node: self.ivars().node.get(),
+                phase,
+                tx: t.x as f32,
+                ty: t.y as f32,
+                vx: v.x as f32,
+                vy: v.y as f32,
+            });
+        }
+    }
+);
+
+impl ScionPanMotionTarget {
+    pub(crate) fn new(node: u64, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(PanMotionIvars { node: Cell::new(node) });
+        // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
