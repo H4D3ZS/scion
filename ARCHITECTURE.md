@@ -150,6 +150,8 @@ The API digest changes with any public declaration.
 | SCION019 | `#[allow(..)]` carries a `reason = ".."` (warning) |
 | SCION020 | Files with `async` code make no blocking calls (sleep, sync fs, `block_on`) (warning) |
 | SCION021 | `[sdk]` enables only known modules and sets no unused `[sdk.usage]` privacy keys (--strict) |
+| SCION022 | No hardcoded fixed width `> 360.0` without `max_width` / flex / a responsive helper (clips on 320-375pt phones) (warning) |
+| SCION023 | No orientation lock / `resizeableActivity="false"` (breaks Android 16+ large-screen compliance) (warning) |
 
 ## Plugins
 

@@ -203,6 +203,14 @@ pub const LINTS: &[LintDef] = &[
         code: "SCION021",
         summary: "`[sdk]` enables only known modules and sets no unused `[sdk.usage]` privacy keys (--strict)",
     },
+    LintDef {
+        code: "SCION022",
+        summary: "No hardcoded fixed width `> 360.0` without `max_width` / flex / a responsive helper (clips on 320-375pt phones) (warning)",
+    },
+    LintDef {
+        code: "SCION023",
+        summary: "No orientation lock / `resizeableActivity=\"false\"` (breaks Android 16+ large-screen compliance) (warning)",
+    },
 ];
 
 const FORBIDDEN_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "m", "mm"];
@@ -261,7 +269,7 @@ fn check_project(project_root: &Path, run_cargo_check: bool, strict: bool) -> Ch
     receipt.checks.push(GateCheck {
         name: "static_rules",
         outcome: if static_errors == 0 { CheckOutcome::Pass } else { CheckOutcome::Fail },
-        detail: format!("SCION001-SCION012, SCION017-SCION020 over {rust_files_scanned} Rust files"),
+        detail: format!("SCION001-SCION012, SCION017-SCION020, SCION022-SCION023 over {rust_files_scanned} Rust files"),
     });
 
     if strict && manifest.is_file() {
@@ -668,6 +676,7 @@ fn inspect_rust_file(
         flag_query_and_lazylist(&content, rel, diagnostics); // SCION011
         flag_domain_purity(&content, rel, diagnostics); // SCION012
         flag_production_hygiene(&content, rel, diagnostics); // SCION017-SCION020
+        flag_responsive_hazards(&content, rel, diagnostics); // SCION022-SCION023
     }
 
     // Validate explicit `assets/...` string literals resolve on disk.
@@ -993,6 +1002,93 @@ fn is_hex_digit(b: u8) -> bool {
     b.is_ascii_hexdigit()
 }
 
+/// Orientation-lock values that break Android 16+ large-screen (foldable / tablet / desktop)
+/// resizability compliance when pinned.
+const LOCKED_ORIENTATIONS: &[&str] = &[
+    "portrait",
+    "landscape",
+    "sensorPortrait",
+    "sensorLandscape",
+    "reversePortrait",
+    "reverseLandscape",
+    "userPortrait",
+    "userLandscape",
+];
+
+/// SCION022 — hardcoded fixed widths `> 360.0` set without a `max_width` / flex / responsive
+/// helper (they clip on 320–375pt phones like the iPhone SE / mini). SCION023 — orientation lock
+/// or `resizeableActivity="false"`, which breaks Android 16+ large-screen compliance. Both are
+/// warnings, scoped to user app code (the framework trees are exempt via the caller).
+fn flag_responsive_hazards(content: &str, rel: &str, diagnostics: &mut Vec<CheckDiagnostic>) {
+    if is_test_path(rel) {
+        return;
+    }
+    for (i, line) in production_source(content).lines().enumerate() {
+        let code = code_of(line);
+        if code.is_empty() {
+            continue;
+        }
+        // SCION022: a `.width(<literal>)` over 360.0 with no responsive escape on the same line.
+        let responsive_escape = code.contains("max_width")
+            || code.contains("Fill")
+            || code.contains("flex")
+            || code.contains("fluid")
+            || code.contains("responsive")
+            || code.contains("ResponsiveValue")
+            || code.contains("column_width")
+            || code.contains(".min(");
+        if !responsive_escape
+            && let Some(w) = fixed_width_literal(code)
+            && w > 360.0
+        {
+            diagnostics.push(CheckDiagnostic {
+                severity: Severity::Warning,
+                code: "SCION022".to_string(),
+                file: format!("{rel}:{}", i + 1),
+                message: format!(
+                    "hardcoded fixed width {w} > 360.0 will clip on 320-375pt phones: use `max_width`, flex/`Fill`, or a `scion::responsive` helper (ResponsiveValue / columns_for_min_width)"
+                ),
+            });
+        }
+        // SCION023: orientation lock / non-resizeable activity antipatterns.
+        let orientation_locked = LOCKED_ORIENTATIONS
+            .iter()
+            .any(|o| code.contains(&format!("screenOrientation=\"{o}\"")) || code.contains(&format!("screenOrientation=\\\"{o}\\\"")));
+        if orientation_locked
+            || code.contains("resizeableActivity=\"false\"")
+            || code.contains("resizeableActivity=\\\"false\\\"")
+        {
+            diagnostics.push(CheckDiagnostic {
+                severity: Severity::Warning,
+                code: "SCION023".to_string(),
+                file: format!("{rel}:{}", i + 1),
+                message: "orientation lock / resizeableActivity=\"false\" breaks Android 16+ large-screen (foldable/tablet/desktop) compliance: keep activities resizeable and orientation-agnostic".to_string(),
+            });
+        }
+    }
+}
+
+/// Parses the numeric literal in the first `.width( <literal> )` call on a line, if the argument is
+/// a plain float/int literal (not a variable, token, or responsive expression). Returns `None`
+/// otherwise so only genuinely hardcoded widths are flagged.
+fn fixed_width_literal(code: &str) -> Option<f32> {
+    let start = code.find(".width(")? + ".width(".len();
+    let rest = &code[start..];
+    let arg: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    if arg.is_empty() {
+        return None;
+    }
+    // Require the argument to end the call (a bare literal), e.g. `.width(420.0)`.
+    let after = rest[arg.len()..].trim_start();
+    if !after.starts_with(')') {
+        return None;
+    }
+    arg.parse::<f32>().ok()
+}
+
 /// SCION009 — flags raw hex color literals (`0xRRGGBB[AA]` or `"#rrggbb[aa]"`) inside UI
 /// screen/component modules, outside theme/token definitions. Colors must come from
 /// `ThemeStyle` semantic tokens.
@@ -1204,6 +1300,51 @@ mod lint_tests {
 
     fn codes(diags: &[CheckDiagnostic]) -> Vec<&str> {
         diags.iter().map(|d| d.code.as_str()).collect()
+    }
+
+    #[test]
+    fn scion022_flags_hardcoded_wide_fixed_width() {
+        let mut d = Vec::new();
+        flag_responsive_hazards("cx.view(..).width(420.0);", "apps/shop/src/screens/home.rs", &mut d);
+        assert!(codes(&d).contains(&"SCION022"), "wide hardcoded width should flag");
+
+        // A narrow fixed width (<= 360) is fine on phones.
+        let mut ok = Vec::new();
+        flag_responsive_hazards("cx.view(..).width(320.0);", "apps/shop/src/screens/home.rs", &mut ok);
+        assert!(!codes(&ok).contains(&"SCION022"));
+
+        // A wide width WITH a responsive escape (max_width) is intentional, not flagged.
+        let mut escaped = Vec::new();
+        flag_responsive_hazards("card.width(680.0).max_width(680.0);", "apps/shop/src/screens/home.rs", &mut escaped);
+        assert!(!codes(&escaped).contains(&"SCION022"));
+
+        // A non-literal width (a variable or responsive expression) is not flagged.
+        let mut dyn_w = Vec::new();
+        flag_responsive_hazards("row.width(col_w);", "apps/shop/src/screens/home.rs", &mut dyn_w);
+        assert!(!codes(&dyn_w).contains(&"SCION022"));
+    }
+
+    #[test]
+    fn scion023_flags_orientation_lock_and_non_resizeable() {
+        let mut d = Vec::new();
+        flag_responsive_hazards("let m = \"screenOrientation=\\\"portrait\\\"\";", "apps/app/src/android.rs", &mut d);
+        assert!(codes(&d).contains(&"SCION023"), "orientation lock should flag");
+
+        let mut d2 = Vec::new();
+        flag_responsive_hazards("xml.push(\"resizeableActivity=\\\"false\\\"\");", "apps/app/src/android.rs", &mut d2);
+        assert!(codes(&d2).contains(&"SCION023"));
+
+        // Resizeable / unspecified orientation is fine.
+        let mut ok = Vec::new();
+        flag_responsive_hazards("let m = \"resizeableActivity=\\\"true\\\"\";", "apps/app/src/android.rs", &mut ok);
+        assert!(!codes(&ok).contains(&"SCION023"));
+    }
+
+    #[test]
+    fn responsive_hazards_exempt_tests() {
+        let mut d = Vec::new();
+        flag_responsive_hazards("foo.width(999.0);", "apps/app/tests/layout.rs", &mut d);
+        assert!(d.is_empty(), "test files are exempt");
     }
 
     #[test]
