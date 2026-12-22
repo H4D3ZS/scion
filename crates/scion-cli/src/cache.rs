@@ -471,6 +471,37 @@ fn lock_profile_dir(profile_dir: &Path) -> Option<Vec<File>> {
     Some(held)
 }
 
+/// Whether a Cargo build is currently holding a lock anywhere under `root`.
+///
+/// Used to mark a storage root as in-use so it is never reported as reclaimable. The lock is
+/// released immediately: this only answers "is someone building here right now?". Filesystems
+/// without lock support report `false`, matching how Cargo itself builds there.
+pub(crate) fn build_is_active(root: &Path) -> bool {
+    fn probe(dir: &Path, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        for path in children(dir) {
+            if is_cargo_lock(&path) {
+                let Ok(file) = File::open(&path) else {
+                    continue;
+                };
+                match file.try_lock() {
+                    Ok(()) => drop(file),
+                    Err(TryLockError::Error(err))
+                        if err.kind() == std::io::ErrorKind::Unsupported => {}
+                    Err(_) => return true,
+                }
+            } else if path.is_dir() && probe(&path, depth - 1) {
+                return true;
+            }
+        }
+        false
+    }
+    // Locks live at a target root or one profile below it; two levels covers both layouts.
+    probe(root, 3)
+}
+
 /// Whether `path` is one of Cargo's build locks (`.cargo-lock`, `.cargo-build-lock`, …).
 fn is_cargo_lock(path: &Path) -> bool {
     let name = file_name(path);
@@ -486,7 +517,7 @@ fn unlocked_children(profile_dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Cargo target directories directly under `cache`.
-fn cargo_roots(cache: &Path) -> Vec<PathBuf> {
+pub(crate) fn cargo_roots(cache: &Path) -> Vec<PathBuf> {
     children(cache)
         .into_iter()
         .filter(|p| matches!(file_name(p), "target" | "wasm-target") || is_cargo_target(p))
@@ -594,7 +625,7 @@ pub fn spawn_background_eviction(shipped: Option<&str>) {
 }
 
 /// The `SCION_CACHE_MAX_GB` ceiling: [`DEFAULT_MAX_GB`] when unset or invalid, `None` when `0`.
-fn configured_max_bytes() -> Option<u64> {
+pub(crate) fn configured_max_bytes() -> Option<u64> {
     let raw = std::env::var("SCION_CACHE_MAX_GB").ok();
     max_bytes_from(raw.as_deref())
 }

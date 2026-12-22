@@ -39,12 +39,13 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
-        "web" | "ota" | "ai" | "go" | "cache" | "clean" | "plugin" => {
+        "web" | "ota" | "ai" | "go" | "cache" | "storage" | "clean" | "plugin" => {
             let result = match args[0].as_str() {
                 "web" => scion_cli::web::run(&args[1..]),
                 "ota" => scion_cli::ota::run(&args[1..]),
                 "ai" => scion_cli::ai::run(&args[1..]),
                 "cache" => scion_cli::cache::run(&args[1..]),
+                "storage" => scion_cli::storage::run(&args[1..]),
                 "clean" => scion_cli::cache::run_clean(&args[1..]),
                 "plugin" => scion_cli::plugin::run(&args[1..]).map_err(Into::into),
                 _ => scion_cli::go::run(&args[1..]),

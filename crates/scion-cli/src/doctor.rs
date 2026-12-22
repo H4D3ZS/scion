@@ -47,6 +47,7 @@ pub fn run_doctor() -> DoctorReport {
 /// Like [`run_doctor`], auditing the project in `project_root`.
 pub fn run_doctor_in(project_root: &Path) -> DoctorReport {
     let mut checks = run_toolchain_checks();
+    checks.extend(run_build_health_checks(project_root));
     checks.extend(run_store_checks(project_root));
     let all_ok = checks.iter().all(|c| c.ok || c.optional);
     DoctorReport {
@@ -57,6 +58,199 @@ pub fn run_doctor_in(project_root: &Path) -> DoctorReport {
             .to_string(),
         checks,
     }
+}
+
+/// Diagnoses the build/artifact environment: destructive Cargo GC, artifact eviction, disk
+/// pressure, orphaned legacy caches, Cargo-fork compatibility and optional compiler acceleration.
+///
+/// Each failing check names the root cause and the affected artifacts, and carries a copy-paste
+/// `fix`. None of these checks mutate configuration.
+pub fn run_build_health_checks(project_root: &Path) -> Vec<DoctorCheck> {
+    let mut checks = Vec::new();
+    let runner = ScionCargoRunner::detect(BuildKind::Host, project_root);
+
+    // --- Destructive Cargo build GC -------------------------------------------------------
+    let gc_off = crate::storage::build_gc_disabled(project_root);
+    checks.push(DoctorCheck {
+        name: "build:gc".to_string(),
+        ok: gc_off,
+        optional: false,
+        detail: if gc_off {
+            "[build.gc] enabled = false — host builds cannot evict cross-target artifacts"
+                .to_string()
+        } else {
+            "the Cargo build GC is active: an ordinary host build sweeps 'stale' units across \
+             every target triple, deleting iOS, Android, wasm and CLI artifacts it never built"
+                .to_string()
+        },
+        fix: (!gc_off).then(|| {
+            "printf '[build.gc]\\nenabled = false\\n' >> .cargo/config.toml".to_string()
+        }),
+    });
+
+    // --- Evidence of an eviction that already happened -------------------------------------
+    let evicted = evicted_target_dirs(project_root);
+    checks.push(DoctorCheck {
+        name: "build:eviction".to_string(),
+        ok: evicted.is_empty(),
+        optional: false,
+        detail: if evicted.is_empty() {
+            "no emptied target directories".to_string()
+        } else {
+            format!(
+                "emptied by a sweep, rebuild required: {}",
+                evicted.join(", ")
+            )
+        },
+        fix: (!evicted.is_empty())
+            .then(|| "scion doctor --json  # then rebuild the affected targets".to_string()),
+    });
+
+    // --- Disk pressure ----------------------------------------------------------------------
+    let report_budget = crate::storage::load_budget();
+    let free = free_gb(project_root);
+    let disk_ok = free >= report_budget.min_free_gb;
+    checks.push(DoctorCheck {
+        name: "build:disk".to_string(),
+        ok: disk_ok,
+        optional: false,
+        detail: format!("{free:.1} GiB free, reserve {:.1} GiB", report_budget.min_free_gb),
+        fix: (!disk_ok).then(|| "scion storage clean --dry-run".to_string()),
+    });
+
+    // --- Orphaned legacy caches ---------------------------------------------------------------
+    let legacy = legacy_cache_dirs();
+    checks.push(DoctorCheck {
+        name: "build:legacy-cache".to_string(),
+        ok: legacy.is_empty(),
+        optional: false,
+        detail: if legacy.is_empty() {
+            "no pre-versioning cache layouts left behind".to_string()
+        } else {
+            format!("legacy layout no longer written to: {}", legacy.join(", "))
+        },
+        fix: (!legacy.is_empty()).then(|| "scion storage inspect".to_string()),
+    });
+
+    // --- Cargo fork compatibility --------------------------------------------------------------
+    let version = cargo_version();
+    let fork = version.contains("huacnlee");
+    let upstream = upstream_cargo().is_some();
+    checks.push(DoctorCheck {
+        name: "build:cargo".to_string(),
+        ok: !fork || upstream,
+        optional: false,
+        detail: if fork && upstream {
+            format!("{version} (fork; upstream fallback available)")
+        } else if fork {
+            format!("{version} (fork, and NO upstream cargo fallback found)")
+        } else {
+            version.clone()
+        },
+        fix: (fork && !upstream)
+            .then(|| "rustup toolchain install stable  # restores an upstream cargo".to_string()),
+    });
+
+    // --- Optional compiler acceleration --------------------------------------------------------
+    let wrapper = runner.rustc_wrapper().map(|p| p.display().to_string());
+    checks.push(DoctorCheck {
+        name: "build:sccache".to_string(),
+        ok: wrapper.is_some(),
+        optional: true,
+        detail: wrapper.unwrap_or_else(|| "not installed; compiler cache layer inactive".to_string()),
+        fix: Some("brew install sccache".to_string()),
+    });
+
+    checks
+}
+
+/// Target triple directories that exist but hold no artifacts — the signature of a GC sweep.
+fn evicted_target_dirs(project_root: &Path) -> Vec<String> {
+    let target = project_root.join("target");
+    let mut out = Vec::new();
+    for child in crate::cache::children(&target) {
+        if !child.is_dir() {
+            continue;
+        }
+        let name = crate::cache::file_name(&child).to_string();
+        // Only real target triples (`aarch64-apple-ios`, `wasm32-unknown-unknown`, …). Profile
+        // directories (`debug`, `release`, `ios-deploy`) and generated output are never triples,
+        // and an unused profile directory being empty is normal rather than evidence of a sweep.
+        let is_triple = name.matches('-').count() >= 2 && !name.ends_with("-deploy");
+        if !is_triple || name == "flycheck0" {
+            continue;
+        }
+        // A swept triple keeps Cargo's bookkeeping (`CACHEDIR.TAG`, `.rustc_info.json`, locks) but
+        // loses every profile's artifacts, so emptiness is measured per profile, not on the triple.
+        let has_artifacts = crate::cache::children(&child)
+            .iter()
+            .any(|profile| profile.is_dir() && crate::cache::disk_usage(profile) > 0);
+        if !has_artifacts {
+            out.push(format!("target/{name}"));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Pre-versioning Scion cache layouts that the current CLI no longer writes to.
+fn legacy_cache_dirs() -> Vec<String> {
+    let cache = crate::paths::scion_home().join("cache");
+    let mut out = Vec::new();
+    // `~/.scion/cache/target` is versioned (`v<cli version>`) now; a bare `debug/` is the old shape.
+    let target = cache.join("target");
+    if target.join("debug").is_dir()
+        && !crate::cache::children(&target)
+            .iter()
+            .any(|p| crate::cache::file_name(p).starts_with('v') && p.is_dir())
+    {
+        out.push("~/.scion/cache/target/debug".to_string());
+    }
+    // The wasm fixture is built under per-workspace hashed roots; a bare triple dir is the old shape.
+    let fixture = cache.join("wasm-fixture");
+    if fixture.join("wasm32-unknown-unknown").is_dir() {
+        out.push("~/.scion/cache/wasm-fixture/wasm32-unknown-unknown".to_string());
+    }
+    out
+}
+
+/// Free space in GiB on the volume holding `path`.
+fn free_gb(path: &Path) -> f64 {
+    let Ok(out) = Command::new("df").arg("-k").arg(path).output() else {
+        return f64::INFINITY;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .nth(1)
+        .and_then(|l| l.split_whitespace().nth(3))
+        .and_then(|kb| kb.parse::<f64>().ok())
+        .map_or(f64::INFINITY, |kb| kb / (1024.0 * 1024.0))
+}
+
+/// `cargo --version`, or a placeholder when Cargo cannot be run.
+fn cargo_version() -> String {
+    Command::new("cargo")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "cargo not found".to_string())
+}
+
+/// An upstream (non-fork) Cargo shipped by a rustup toolchain, if one is installed.
+fn upstream_cargo() -> Option<std::path::PathBuf> {
+    let toolchains = crate::paths::home_dir().join(".rustup").join("toolchains");
+    for toolchain in crate::cache::children(&toolchains) {
+        let candidate = toolchain.join("bin").join("cargo");
+        if candidate.is_file() {
+            let out = Command::new(&candidate).arg("--version").output().ok()?;
+            if !String::from_utf8_lossy(&out.stdout).contains("huacnlee") {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 /// Audits the project in `project_root` as `scion ship` would submit it to each store.
@@ -327,4 +521,45 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
     });
 
     checks
+}
+
+#[cfg(test)]
+mod build_health_tests {
+    use super::*;
+    use std::fs;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("scion_doctor_{}_{name}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        dir
+    }
+
+    #[test]
+    fn swept_triple_is_reported_and_populated_triple_is_not() {
+        let root = temp("sweep");
+        let target = root.join("target");
+        // A swept triple keeps only Cargo bookkeeping.
+        let swept = target.join("aarch64-apple-ios");
+        fs::create_dir_all(swept.join("release")).expect("mkdir swept");
+        fs::write(swept.join("CACHEDIR.TAG"), "Signature: created by cargo").expect("tag");
+        // A healthy triple still has an artifact under a profile.
+        let healthy = target.join("aarch64-linux-android");
+        fs::create_dir_all(healthy.join("release")).expect("mkdir healthy");
+        fs::write(healthy.join("release").join("libapp.so"), vec![0u8; 64]).expect("artifact");
+
+        let evicted = evicted_target_dirs(&root);
+        assert_eq!(evicted, vec!["target/aarch64-apple-ios".to_string()]);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn profile_dirs_are_never_mistaken_for_swept_triples() {
+        let root = temp("profiles");
+        let target = root.join("target");
+        for name in ["debug", "release", "ios-deploy"] {
+            fs::create_dir_all(target.join(name)).expect("mkdir profile");
+        }
+        assert!(evicted_target_dirs(&root).is_empty());
+        fs::remove_dir_all(&root).ok();
+    }
 }

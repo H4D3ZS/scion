@@ -42,6 +42,7 @@ pub mod sdk_modules;
 pub mod shell_cache;
 pub mod skills;
 pub mod ship;
+pub mod storage;
 pub mod store_audit;
 pub mod supply_chain;
 pub mod symbols;

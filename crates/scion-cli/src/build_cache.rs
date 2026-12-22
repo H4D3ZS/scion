@@ -66,6 +66,9 @@ pub fn resolve_target_dir(env: EnvLookup<'_>, is_wasm: bool) -> PathBuf {
     }
 }
 
+/// Ceiling Scion gives `sccache` when it installs it as `RUSTC_WRAPPER` (its own default is 10 GiB).
+pub const DEFAULT_SCCACHE_CACHE_SIZE: &str = "2G";
+
 /// Decides whether `sccache` should be installed as `RUSTC_WRAPPER`.
 ///
 /// Returns `None` when the user already configured a wrapper through the environment (an empty
@@ -175,6 +178,12 @@ impl ScionCargoRunner {
         cmd.env("CARGO_TARGET_DIR", &self.target_dir);
         if let Some(wrapper) = &self.rustc_wrapper {
             cmd.env("RUSTC_WRAPPER", wrapper);
+            // `sccache` defaults to a 10 GiB cache, which is more than Scion's whole artifact
+            // budget and is read only when its server first starts. Cap it unless the user chose
+            // a size, so enabling the compiler cache can never quietly outgrow the disk reserve.
+            if std::env::var_os("SCCACHE_CACHE_SIZE").is_none() {
+                cmd.env("SCCACHE_CACHE_SIZE", DEFAULT_SCCACHE_CACHE_SIZE);
+            }
         }
         cmd
     }
@@ -334,7 +343,14 @@ mod tests {
         // Cross builds must not run under `mold -run`.
         assert_eq!(cmd.get_program(), "cargo");
         let envs: Vec<_> = cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
-        assert_eq!(envs, ["CARGO_TARGET_DIR", "RUSTC_WRAPPER"]);
+        assert!(envs.contains(&OsString::from("CARGO_TARGET_DIR")));
+        assert!(envs.contains(&OsString::from("RUSTC_WRAPPER")));
+        // The wrapper is capped so it cannot outgrow the disk reserve, unless the user picked a
+        // size themselves — in which case Scion must not override it.
+        let capped = envs.contains(&OsString::from("SCCACHE_CACHE_SIZE"));
+        assert_eq!(capped, std::env::var_os("SCCACHE_CACHE_SIZE").is_none());
+        // RUSTFLAGS is never touched: changing it would invalidate every fingerprint.
+        assert!(!envs.contains(&OsString::from("RUSTFLAGS")));
 
         let host = ScionCargoRunner {
             kind: BuildKind::Host,
