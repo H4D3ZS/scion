@@ -1,3 +1,22 @@
+# Keep the Cargo fork's automatic build-unit GC away from our cross-compiled artifacts.
+#
+# `huacnlee/cargo` sweeps "stale" build units on an ordinary build and does not scope the sweep to
+# the triple being built. A measured `cargo build -p scion-core --lib` reported
+# "Cleaned 12 stale build units, 207.0MiB freed (build.gc)" and removed, in one pass:
+# `target/debug/scion` (the 61 MB CLI), all of `target/wasm32-unknown-unknown` (80M -> 4K), all of
+# `target/aarch64-apple-ios` including the `release/` binary SCION016 audits (18M -> 4K), and
+# `target/aarch64-linux-android/debug` (47M -> 0B). Those artifacts are deleted, not relocated:
+# none of the cross triples appear under `~/.cargo/targets`. Restoring just the `scion` CLI cost
+# 2m30s and 740 MiB peak RSS, so the sweep trades a large amount of CPU for a small amount of disk
+# and silently invalidates platform artifacts that a host-side build never touched.
+#
+# `build.gc` is a table (setting it to a bool is a hard error) and `enabled` is the kill switch;
+# `max-age` is NOT a valid key here, `frequency` is. Disk is instead bounded deliberately by
+# `scion storage budget` / `scion cache prune`, which evict per Cargo unit with explicit reasons
+# and never cross into another triple's artifacts.
+[build.gc]
+enabled = false
+
 # Leave macOS debug info in the object files so incremental links skip `dsymutil`.
 #
 # This is a profile key: Cargo ignores `split-debuginfo` under `[target.*]` ("unused key"), and
