@@ -69,7 +69,18 @@ pub fn resolve_target_dir(env: EnvLookup<'_>, is_wasm: bool) -> PathBuf {
 /// Ceiling Scion gives `sccache` when it installs it as `RUSTC_WRAPPER` (its own default is 10 GiB).
 pub const DEFAULT_SCCACHE_CACHE_SIZE: &str = "2G";
 
+/// Environment switch that opts a host into the `sccache` compiler cache.
+pub const SCCACHE_OPT_IN: &str = "SCION_SCCACHE";
+
 /// Decides whether `sccache` should be installed as `RUSTC_WRAPPER`.
+///
+/// **Opt-in.** Merely having `sccache` on `PATH` is not enough: `SCION_SCCACHE` must be set to `1`
+/// or `true`. Benchmarking on the reference host measured the cache reaching almost nothing while
+/// costing 0.03–0.06 s per incremental build, because `[profile.dev] incremental = true` makes every
+/// workspace crate non-cacheable and the Cargo fork's `shared-deps` store already keeps
+/// dependencies from recompiling. Forcing that cost on every developer who happens to have
+/// `sccache` installed is not justified; cold/CI builds that do benefit can opt in.
+/// See `docs/RSI_BUILD_GC_INCIDENT.md` for the measurements.
 ///
 /// Returns `None` when the user already configured a wrapper through the environment (an empty
 /// value counts: it is how wrappers are disabled) or through any of `cargo_configs`, because
@@ -80,6 +91,7 @@ pub fn resolve_rustc_wrapper(
     cargo_configs: &[String],
     sccache: Option<PathBuf>,
 ) -> Option<PathBuf> {
+    let opted_in = env(SCCACHE_OPT_IN).is_some_and(|v| v == "1" || v == "true");
     let configured = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]
         .iter()
         .any(|var| env(var).is_some())
@@ -87,7 +99,7 @@ pub fn resolve_rustc_wrapper(
     let forced_incremental = ["CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL"]
         .iter()
         .any(|var| env(var).is_some_and(|v| v == "1"));
-    if configured || forced_incremental {
+    if !opted_in || configured || forced_incremental {
         None
     } else {
         sccache
@@ -304,16 +316,32 @@ mod tests {
                 sccache.clone(),
             )
         };
-        assert_eq!(wrapper(&[], ""), sccache);
-        assert_eq!(wrapper(&[], "[build]\n# rustc-wrapper = \"x\"\n"), sccache);
-        assert_eq!(wrapper(&[], "[build]\nrustc-wrapper = \"kache\"\n"), None);
-        assert_eq!(wrapper(&[], "build.rustc-wrapper = \"kache\"\n"), None);
-        assert_eq!(wrapper(&[("RUSTC_WRAPPER", "")], ""), None);
-        assert_eq!(wrapper(&[("CARGO_BUILD_RUSTC_WRAPPER", "x")], ""), None);
-        assert_eq!(wrapper(&[("CARGO_INCREMENTAL", "1")], ""), None);
-        assert_eq!(wrapper(&[("CARGO_INCREMENTAL", "0")], ""), sccache);
+        let on = (SCCACHE_OPT_IN, "1");
+        assert_eq!(wrapper(&[on], ""), sccache);
+        assert_eq!(wrapper(&[on], "[build]\n# rustc-wrapper = \"x\"\n"), sccache);
+        assert_eq!(wrapper(&[on], "[build]\nrustc-wrapper = \"kache\"\n"), None);
+        assert_eq!(wrapper(&[on], "build.rustc-wrapper = \"kache\"\n"), None);
+        assert_eq!(wrapper(&[on, ("RUSTC_WRAPPER", "")], ""), None);
+        assert_eq!(wrapper(&[on, ("CARGO_BUILD_RUSTC_WRAPPER", "x")], ""), None);
+        assert_eq!(wrapper(&[on, ("CARGO_INCREMENTAL", "1")], ""), None);
+        assert_eq!(wrapper(&[on, ("CARGO_INCREMENTAL", "0")], ""), sccache);
         // Absent sccache is simply not used.
-        assert_eq!(resolve_rustc_wrapper(&|_| None, &[], None), None);
+        assert_eq!(resolve_rustc_wrapper(&|_| lookup(&[on], "x"), &[], None), None);
+    }
+
+    #[test]
+    fn sccache_is_opt_in_not_merely_installed() {
+        let sccache = Some(PathBuf::from("/bin/sccache"));
+        let wrapper = |vars: &[(&str, &str)]| {
+            resolve_rustc_wrapper(&|key| lookup(vars, key), &[], sccache.clone())
+        };
+        // Installed but not opted in: measured to cost more than it saves on this workload.
+        assert_eq!(wrapper(&[]), None);
+        assert_eq!(wrapper(&[(SCCACHE_OPT_IN, "0")]), None);
+        assert_eq!(wrapper(&[(SCCACHE_OPT_IN, "")]), None);
+        // Explicit opt-in, in either accepted spelling.
+        assert_eq!(wrapper(&[(SCCACHE_OPT_IN, "1")]), sccache);
+        assert_eq!(wrapper(&[(SCCACHE_OPT_IN, "true")]), sccache);
     }
 
     #[test]

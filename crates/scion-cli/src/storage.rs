@@ -32,8 +32,9 @@ const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 pub const DEFAULT_MIN_FREE_GB: f64 = 10.0;
 
 const USAGE: &str = "usage: scion storage [inspect] [--json]\n       \
-                     scion storage clean [--days 7] [--max-gb 8] [--all] [--dry-run] [--json]\n       \
-                     scion storage budget [--max-gb N] [--min-free-gb N] [--reset] [--json]";
+                     scion storage clean [--days 7] [--max-gb 8] [--all] [--cargo] [--dry-run] [--json]\n       \
+                     scion storage budget [--max-gb N] [--min-free-gb N] [--reset] [--json]\n       \
+                     scion storage preflight [--target <triple>] [--json]";
 
 /// Who owns a storage root, which decides whether Scion may delete it at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -78,6 +79,8 @@ pub struct StorageEntry {
     pub allocated_bytes: Option<u64>,
     /// Why it carries this ownership and reclaim classification.
     pub reason: String,
+    /// Sub-paths reported as their own entries and therefore excluded from this one's sizes.
+    pub excluded: Vec<String>,
 }
 
 /// Persisted storage budget.
@@ -138,16 +141,24 @@ pub fn inspect(project_root: &Path) -> StorageReport {
         if !cand.path.exists() {
             continue;
         }
-        // Never report a root that overlaps one already reported, in either direction: the shared
-        // bytes would be counted twice and a `clean` reading the report could delete the same tree
-        // twice. The enumeration above is non-overlapping by construction; this is the backstop.
-        if entries.iter().any(|kept| {
-            let kept = Path::new(&kept.path);
-            is_within(&cand.path, kept) || is_within(kept, &cand.path)
-        }) {
+        // Never double-count overlapping roots. A child of an already-reported parent is skipped
+        // unless that parent explicitly excluded it; a parent that contains an already-reported
+        // child is kept only when it excludes that child, so its remainder is still accounted for
+        // instead of silently vanishing from the report.
+        let overlaps = entries.iter().any(|kept| {
+            let kept_path = Path::new(&kept.path);
+            let child_of_kept =
+                is_within(&cand.path, kept_path) && cand.path != *kept_path;
+            let parent_of_kept =
+                is_within(kept_path, &cand.path) && cand.path != *kept_path;
+            cand.path == *kept_path
+                || (child_of_kept && !kept.excluded.iter().any(|ex| Path::new(ex) == cand.path))
+                || (parent_of_kept && !cand.exclude.iter().any(|ex| is_within(kept_path, ex)))
+        });
+        if overlaps {
             continue;
         }
-        let (logical, allocated) = measure(&cand.path);
+        let (logical, allocated) = measure(&cand.path, &cand.exclude);
         if logical == 0 {
             continue;
         }
@@ -165,6 +176,7 @@ pub fn inspect(project_root: &Path) -> StorageReport {
             } else {
                 cand.reason
             },
+            excluded: cand.exclude.iter().map(|p| p.display().to_string()).collect(),
         });
     }
     // Biggest first: the point of the report is to show where the disk went.
@@ -217,6 +229,9 @@ struct Candidate {
     ownership: Ownership,
     reclaim: Reclaim,
     reason: String,
+    /// Sub-paths reported as their own entries, so this one measures only the remainder. Without
+    /// this a parent would either double-count its children or be dropped entirely.
+    exclude: Vec<PathBuf>,
 }
 
 fn candidate(
@@ -234,6 +249,7 @@ fn candidate(
         ownership,
         reclaim,
         reason: reason.into(),
+        exclude: Vec::new(),
     }
 }
 
@@ -260,14 +276,55 @@ fn candidate_roots(project_root: &Path) -> Vec<Candidate> {
         if file_name(&ws) == "shared-deps" || !ws.is_dir() {
             continue;
         }
-        out.push(candidate(
-            format!("cargo build-dir {}", file_name(&ws)),
-            ws,
-            "cargo-workspace-intermediates",
-            Ownership::Shared,
-            Reclaim::Reclaimable,
-            "workspace intermediates (deps, incremental, build scripts) for one Cargo workspace",
-        ));
+        let wsname = file_name(&ws).to_string();
+        let ours = owns_workspace_root(project_root, &wsname);
+        let ephemeral = is_ephemeral_sandbox(&wsname);
+        // Incremental caches are reported separately from compiled units: they are the largest
+        // and most freely reclaimable category (pure compiler cache, never an input to release
+        // evidence), and lumping them in hides where the disk actually went.
+        for inc in incremental_dirs(&ws) {
+            let label = inc
+                .strip_prefix(&targets)
+                .map_or_else(|_| inc.display().to_string(), |r| r.display().to_string());
+            out.push(candidate(
+                format!("incremental {label}"),
+                inc,
+                "cargo-incremental-cache",
+                Ownership::Shared,
+                Reclaim::Reclaimable,
+                "incremental compilation cache; pure cache, rebuilt on the next edit",
+            ));
+        }
+        let incremental = incremental_dirs(&ws);
+        for target in children(&ws) {
+            if !target.is_dir() {
+                continue;
+            }
+            // Measure the remainder only: this target's incremental caches are their own entries.
+            let nested: Vec<PathBuf> =
+                incremental.iter().filter(|i| i.starts_with(&target)).cloned().collect();
+            let mut c = candidate(
+                format!("cargo {wsname}/{}", file_name(&target)),
+                target,
+                if ephemeral {
+                    "cargo-ephemeral-sandbox"
+                } else {
+                    "cargo-workspace-intermediates"
+                },
+                Ownership::Shared,
+                // Ownership that cannot be attributed is never auto-evicted.
+                if ephemeral || ours { Reclaim::Reclaimable } else { Reclaim::Protected },
+                if ephemeral {
+                    "throwaway workspace created by the test suite; regenerated on demand"
+                } else if ours {
+                    "compiled units for this workspace; rebuilt on demand"
+                } else {
+                    "belongs to another Cargo workspace on this machine; ownership not established"
+                },
+            );
+            c.exclude = nested;
+            out.push(c);
+        }
     }
     out.push(candidate(
         "cargo registry",
@@ -389,6 +446,50 @@ fn candidate_roots(project_root: &Path) -> Vec<Candidate> {
     out
 }
 
+/// Prefixes the test suite uses for throwaway Cargo workspaces inside the fork's store.
+const EPHEMERAL_SANDBOX_PREFIXES: [&str; 3] = ["demo-", "plugin-fixture-", "scion-fixture-"];
+
+/// Whether `name` is a throwaway workspace root created by the test suite.
+fn is_ephemeral_sandbox(name: &str) -> bool {
+    EPHEMERAL_SANDBOX_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Whether the fork's workspace root `name` belongs to the project at `project_root`.
+///
+/// The fork names roots `<workspace-dir>-<hash>`, so attribution is by directory name. Anything
+/// that cannot be attributed is treated as another project's and left alone.
+fn owns_workspace_root(project_root: &Path, name: &str) -> bool {
+    let Ok(abs) = fs::canonicalize(project_root) else {
+        return false;
+    };
+    let Some(dir) = abs.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name.strip_prefix(dir).is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// Every `incremental/` directory under a Cargo target root.
+fn incremental_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for target in children(root) {
+        if !target.is_dir() {
+            continue;
+        }
+        let direct = target.join("incremental");
+        if direct.is_dir() {
+            out.push(direct);
+        }
+        // Cross-compiled roots nest one level deeper: `<triple>/<profile>/incremental`.
+        for profile in children(&target) {
+            let nested = profile.join("incremental");
+            if profile.is_dir() && nested.is_dir() {
+                out.push(nested);
+            }
+        }
+    }
+    out
+}
+
 /// Whether `dir` is a Cargo profile directory (`debug`, `release`, `ios-deploy`, …).
 fn is_profile_dir(dir: &Path) -> bool {
     let name = file_name(dir);
@@ -479,34 +580,40 @@ fn is_within(needle: &Path, haystack: &Path) -> bool {
     needle == haystack || needle.starts_with(haystack)
 }
 
-/// Logical bytes (hard links counted once) and allocated blocks for `path`.
-fn measure(path: &Path) -> (u64, Option<u64>) {
-    let logical = disk_usage(path);
-    (logical, allocated_bytes(path))
-}
-
-#[cfg(unix)]
-fn allocated_bytes(path: &Path) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    let mut seen: HashSet<(u64, u64)> = HashSet::new();
-    let mut total = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(meta) = fs::symlink_metadata(&dir) else {
-            continue;
-        };
-        if meta.is_dir() {
-            stack.extend(children(&dir));
-        } else if meta.is_file() && (meta.nlink() == 1 || seen.insert((meta.dev(), meta.ino()))) {
-            total = total.saturating_add(meta.blocks().saturating_mul(512));
+/// Logical bytes and allocated blocks for `path`, skipping any subtree in `exclude`.
+///
+/// Both figures come from one walk sharing a single inode set, so a hard-linked file is counted
+/// once in each total. `exclude` holds sub-paths reported as their own entries.
+fn measure(path: &Path, exclude: &[PathBuf]) -> (u64, Option<u64>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut seen: HashSet<(u64, u64)> = HashSet::new();
+        let (mut logical, mut allocated) = (0u64, 0u64);
+        let mut stack = vec![path.to_path_buf()];
+        while let Some(entry) = stack.pop() {
+            if exclude.contains(&entry) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&entry) else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.extend(children(&entry));
+            } else if meta.is_file()
+                && (meta.nlink() == 1 || seen.insert((meta.dev(), meta.ino())))
+            {
+                logical = logical.saturating_add(meta.len());
+                allocated = allocated.saturating_add(meta.blocks().saturating_mul(512));
+            }
         }
+        (logical, Some(allocated))
     }
-    Some(total)
-}
-
-#[cfg(not(unix))]
-fn allocated_bytes(_path: &Path) -> Option<u64> {
-    None
+    #[cfg(not(unix))]
+    {
+        let _ = exclude;
+        (disk_usage(path), None)
+    }
 }
 
 /// Free bytes on the volume holding `path`, via `df -k`.
@@ -558,6 +665,157 @@ fn gc_disabled_in_config(text: &str) -> bool {
     false
 }
 
+/// What is known about one target triple's artifacts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactState {
+    /// Artifacts are present.
+    Present,
+    /// A build is holding a lock here.
+    Active,
+    /// Never observed with artifacts, so absence proves nothing.
+    NeverBuilt,
+    /// Removed by `scion storage clean` on purpose.
+    IntentionallyCleaned,
+    /// Observed with artifacts before, now empty, with the destructive GC active: an eviction.
+    EvictedByGc,
+    /// Observed with artifacts before and now empty, cause unknown.
+    MissingUnknown,
+}
+
+/// One triple's recorded artifact history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetRecord {
+    /// Logical bytes the last time artifacts were seen.
+    pub last_seen_bytes: u64,
+    /// Unix seconds of that observation.
+    pub last_seen_secs: u64,
+    /// `built` when last seen with artifacts, `cleaned` when Scion removed them deliberately.
+    pub outcome: String,
+}
+
+/// Durable per-target artifact history, keyed `<project dir>/<triple>`.
+///
+/// Without this, an empty `target/<triple>` is ambiguous: a target that was never built looks
+/// exactly like one whose artifacts were swept. Recording observations lets the eviction
+/// diagnostic claim an eviction only when there is evidence of one.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ArtifactHistory {
+    /// Records by `<project dir>/<triple>`.
+    pub targets: std::collections::BTreeMap<String, TargetRecord>,
+}
+
+fn history_path() -> PathBuf {
+    scion_home().join("artifact-history.json")
+}
+
+/// Reads the recorded artifact history (empty when absent or unreadable).
+pub fn load_history() -> ArtifactHistory {
+    fs::read_to_string(history_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_history(history: &ArtifactHistory) {
+    let path = history_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(history) {
+        let _ = fs::write(path, text);
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// History key for one target triple of `project_root`.
+pub fn history_key(project_root: &Path, triple: &str) -> String {
+    let dir = fs::canonicalize(project_root)
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "unknown".to_string());
+    format!("{dir}/{triple}")
+}
+
+/// Records which target triples currently hold artifacts, so a later absence is attributable.
+///
+/// Only ever upgrades knowledge: a triple seen with artifacts is recorded as `built`; a triple
+/// that is empty is left as-is, because this function cannot tell why it is empty.
+pub fn record_observations(project_root: &Path, observed: &[(String, u64)]) {
+    if observed.is_empty() {
+        return;
+    }
+    let mut history = load_history();
+    let secs = now_secs();
+    for (triple, bytes) in observed {
+        if *bytes == 0 {
+            continue;
+        }
+        history.targets.insert(
+            history_key(project_root, triple),
+            TargetRecord {
+                last_seen_bytes: *bytes,
+                last_seen_secs: secs,
+                outcome: "built".to_string(),
+            },
+        );
+    }
+    save_history(&history);
+}
+
+/// Marks `triples` as deliberately cleaned so the eviction diagnostic does not blame the GC.
+pub fn record_cleaned(project_root: &Path, triples: &[String]) {
+    if triples.is_empty() {
+        return;
+    }
+    let mut history = load_history();
+    let secs = now_secs();
+    for triple in triples {
+        let key = history_key(project_root, triple);
+        let bytes = history.targets.get(&key).map_or(0, |r| r.last_seen_bytes);
+        history.targets.insert(
+            key,
+            TargetRecord {
+                last_seen_bytes: bytes,
+                last_seen_secs: secs,
+                outcome: "cleaned".to_string(),
+            },
+        );
+    }
+    save_history(&history);
+}
+
+/// Classifies one triple's current artifact state against its recorded history.
+pub fn classify_target(
+    project_root: &Path,
+    triple: &str,
+    has_artifacts: bool,
+    is_active: bool,
+    gc_active: bool,
+    history: &ArtifactHistory,
+) -> ArtifactState {
+    if is_active {
+        return ArtifactState::Active;
+    }
+    if has_artifacts {
+        return ArtifactState::Present;
+    }
+    match history.targets.get(&history_key(project_root, triple)) {
+        // No record at all: absence is not evidence of eviction. This is what keeps an
+        // never-built target (an iOS simulator we deliberately do not build on this host) from
+        // being reported as a sweep.
+        None => ArtifactState::NeverBuilt,
+        Some(rec) if rec.outcome == "cleaned" => ArtifactState::IntentionallyCleaned,
+        Some(_) if gc_active => ArtifactState::EvictedByGc,
+        Some(_) => ArtifactState::MissingUnknown,
+    }
+}
+
 /// Where the storage budget is persisted.
 fn budget_path() -> PathBuf {
     scion_home().join("storage.json")
@@ -601,6 +859,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "inspect" | "status" => run_inspect(rest),
         "clean" => run_clean(rest),
         "budget" => run_budget(rest),
+        "preflight" => run_preflight(rest),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             Ok(())
@@ -679,12 +938,13 @@ fn run_clean(args: &[String]) -> Result<()> {
     let json = args.iter().any(|a| a == "--json");
     let dry_run = args.iter().any(|a| a == "--dry-run");
     let all = args.iter().any(|a| a == "--all");
+    let cargo = args.iter().any(|a| a == "--cargo");
     let mut max_age_days = Some(cache::DEFAULT_MAX_AGE_DAYS);
     let mut max_bytes = load_budget();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--json" | "--dry-run" | "--all" => {}
+            "--json" | "--dry-run" | "--all" | "--cargo" => {}
             "--days" => {
                 let v = it.next().ok_or("--days needs a value")?;
                 max_age_days = Some(v.parse::<u64>().map_err(|_| "--days needs a number")?);
@@ -703,6 +963,22 @@ fn run_clean(args: &[String]) -> Result<()> {
         dry_run,
     };
     let report = cache::prune_cache(&scion_home().join("cache"), &opts);
+    if cargo {
+        let freed = reclaim_cargo_artifacts(Path::new("."), dry_run);
+        if json {
+            println!("{}", serde_json::to_string_pretty(&freed)?);
+        } else {
+            println!(
+                "{} {} cargo artifact root(s), {}",
+                if dry_run { "would reclaim" } else { "reclaimed" },
+                freed.len(),
+                format_bytes(freed.iter().map(|r| r.bytes).sum())
+            );
+            for item in &freed {
+                println!("  {}  {} — {}", format_bytes(item.bytes), item.path, item.reason);
+            }
+        }
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -720,6 +996,168 @@ fn run_clean(args: &[String]) -> Result<()> {
         for err in &report.errors {
             println!("  error: {err}");
         }
+    }
+    Ok(())
+}
+
+/// One Cargo-owned artifact root that `scion storage clean --cargo` may reclaim.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReclaimedRoot {
+    /// Absolute path.
+    pub path: String,
+    /// Logical bytes freed (or that would be freed in dry-run mode).
+    pub bytes: u64,
+    /// Why this root was eligible.
+    pub reason: String,
+}
+
+/// `true` when `path` sits inside one of `roots` other than itself. Removing that outer root
+/// already removes `path`, so counting it separately would overstate what a clean frees.
+fn nested_in_another_root(path: &Path, roots: &[PathBuf]) -> bool {
+    roots
+        .iter()
+        .any(|root| root.as_path() != path && is_within(path, root))
+}
+
+/// Reclaims Cargo fork artifacts that are safe to rebuild: incremental caches and the test
+/// suite's throwaway workspaces.
+///
+/// Deliberately conservative — it never touches `shared-deps` (live cross-project dependency
+/// artifacts), the registry, release profiles, or a workspace root whose ownership cannot be
+/// attributed, and it skips any root a build currently holds a lock in.
+pub fn reclaim_cargo_artifacts(project_root: &Path, dry_run: bool) -> Vec<ReclaimedRoot> {
+    let mut eligible: Vec<Candidate> = candidate_roots(project_root)
+        .into_iter()
+        .filter(|cand| {
+            matches!(cand.kind, "cargo-incremental-cache" | "cargo-ephemeral-sandbox")
+                && cand.reclaim == Reclaim::Reclaimable
+                && cand.path.exists()
+                && !cache::build_is_active(&cand.path)
+        })
+        .collect();
+    // Removing a root removes everything under it, so a nested candidate must not be reported
+    // or measured a second time: that would overstate what the clean actually frees.
+    let roots: Vec<PathBuf> = eligible.iter().map(|cand| cand.path.clone()).collect();
+    eligible.retain(|cand| !nested_in_another_root(&cand.path, &roots));
+
+    let mut out = Vec::new();
+    for cand in eligible {
+        let bytes = disk_usage(&cand.path);
+        if bytes == 0 {
+            continue;
+        }
+        if !dry_run && fs::remove_dir_all(&cand.path).is_err() {
+            continue;
+        }
+        out.push(ReclaimedRoot {
+            path: cand.path.display().to_string(),
+            bytes,
+            reason: cand.reason,
+        });
+    }
+    out.sort_by_key(|r| std::cmp::Reverse(r.bytes));
+    out
+}
+
+/// Estimate of whether the next build fits inside the free-disk reserve.
+#[derive(Clone, Debug, Serialize)]
+pub struct Preflight {
+    /// Free bytes right now.
+    pub free_bytes: u64,
+    /// Bytes the configured reserve requires to stay free.
+    pub reserve_bytes: u64,
+    /// Estimated additional bytes this build will write.
+    pub estimated_bytes: u64,
+    /// Free bytes expected to remain after the build.
+    pub projected_free_bytes: u64,
+    /// `true` when the build is projected to breach the reserve.
+    pub violates_reserve: bool,
+    /// How `estimated_bytes` was derived.
+    pub basis: String,
+    /// Bytes that `scion storage clean --cargo` could reclaim first.
+    pub reclaimable_bytes: u64,
+}
+
+/// Estimates the storage a build into `target` will need, from what that target already occupies.
+pub fn preflight(project_root: &Path, target: Option<&str>) -> Preflight {
+    let budget = load_budget();
+    let free_bytes = free_disk_bytes(&home_dir());
+    let reserve_bytes = (budget.min_free_gb * GIB) as u64;
+
+    // Estimate from the measured footprint of this workspace's existing artifacts for the same
+    // target: a rebuild writes roughly what the last one did. With no history, fall back to the
+    // largest target footprint seen, which over- rather than under-estimates.
+    let roots = candidate_roots(project_root);
+    let mut same_target = 0u64;
+    let mut largest = 0u64;
+    for cand in &roots {
+        if !cand.kind.starts_with("cargo-") || !cand.path.exists() {
+            continue;
+        }
+        let bytes = disk_usage(&cand.path);
+        largest = largest.max(bytes);
+        if let Some(t) = target
+            && cand.path.to_string_lossy().contains(t)
+        {
+            same_target = same_target.saturating_add(bytes);
+        }
+    }
+    let (estimated_bytes, basis) = if same_target > 0 {
+        (same_target, format!("measured footprint of existing {} artifacts", target.unwrap_or("")))
+    } else if largest > 0 {
+        (largest, "largest existing per-target artifact footprint (no history for this target)".to_string())
+    } else {
+        // A cold machine: the reference workspace measured ~6 GiB of intermediates.
+        (6 * 1024 * 1024 * 1024, "cold-cache default for a full workspace build".to_string())
+    };
+
+    let projected_free_bytes = free_bytes.saturating_sub(estimated_bytes);
+    Preflight {
+        free_bytes,
+        reserve_bytes,
+        estimated_bytes,
+        projected_free_bytes,
+        violates_reserve: budget.min_free_gb > 0.0 && projected_free_bytes < reserve_bytes,
+        basis,
+        reclaimable_bytes: roots
+            .iter()
+            .filter(|c| {
+                matches!(c.kind, "cargo-incremental-cache" | "cargo-ephemeral-sandbox")
+                    && c.reclaim == Reclaim::Reclaimable
+            })
+            .map(|c| disk_usage(&c.path))
+            .sum(),
+    }
+}
+
+fn run_preflight(args: &[String]) -> Result<()> {
+    let json = args.iter().any(|a| a == "--json");
+    let mut target = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--json" => {}
+            "--target" => target = it.next().map(String::as_str),
+            other => return Err(format!("unexpected argument `{other}`\n{USAGE}").into()),
+        }
+    }
+    let report = preflight(Path::new("."), target);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("Build storage preflight");
+    println!("  free now        {}", format_bytes(report.free_bytes));
+    println!("  estimated build {}  ({})", format_bytes(report.estimated_bytes), report.basis);
+    println!("  projected free  {}", format_bytes(report.projected_free_bytes));
+    println!("  reserve         {}", format_bytes(report.reserve_bytes));
+    if report.violates_reserve {
+        println!(
+            "  VIOLATES RESERVE — `scion storage clean --cargo` can reclaim {} first",
+            format_bytes(report.reclaimable_bytes)
+        );
+    } else {
+        println!("  OK — build fits inside the reserve");
     }
     Ok(())
 }
@@ -832,6 +1270,76 @@ mod tests {
         assert_eq!(release.reclaim, Reclaim::Protected);
         assert_eq!(debug.reclaim, Reclaim::Reclaimable);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn workspace_ownership_is_attributed_by_directory_name() {
+        let dir = std::env::temp_dir().join(format!("scion_own_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let name = dir.file_name().and_then(|n| n.to_str()).expect("name").to_string();
+        assert!(owns_workspace_root(&dir, &format!("{name}-9a7cab63")));
+        // A different workspace, or a name that merely starts with ours, is not ours.
+        assert!(!owns_workspace_root(&dir, "somethingelse-9a7cab63"));
+        assert!(!owns_workspace_root(&dir, &format!("{name}extra-9a7cab63")));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ephemeral_sandboxes_are_recognised() {
+        assert!(is_ephemeral_sandbox("demo-c92895c9"));
+        assert!(is_ephemeral_sandbox("plugin-fixture-0e88eda6-ff3ebe46"));
+        assert!(!is_ephemeral_sandbox("scion-9a7cab63"));
+        assert!(!is_ephemeral_sandbox("shared-deps"));
+    }
+
+    #[test]
+    fn incremental_dirs_found_at_host_and_cross_depths() {
+        let root = std::env::temp_dir().join(format!("scion_inc_{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        fs::create_dir_all(root.join("debug").join("incremental")).expect("host");
+        fs::create_dir_all(root.join("aarch64-apple-ios").join("debug").join("incremental"))
+            .expect("cross");
+        fs::create_dir_all(root.join("debug").join("deps")).expect("deps");
+        let found = incremental_dirs(&root);
+        assert_eq!(found.len(), 2, "both layouts: {found:?}");
+        assert!(found.iter().all(|p| file_name(p) == "incremental"));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn excluding_a_child_keeps_the_parent_remainder() {
+        let root = std::env::temp_dir().join(format!("scion_excl_{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let inc = root.join("incremental");
+        fs::create_dir_all(&inc).expect("mkdir inc");
+        fs::write(root.join("unit.rlib"), vec![0u8; 2048]).expect("parent file");
+        fs::write(inc.join("cache.bin"), vec![0u8; 4096]).expect("child file");
+
+        let (all, _) = measure(&root, &[]);
+        let (remainder, _) = measure(&root, std::slice::from_ref(&inc));
+        let (child, _) = measure(&inc, &[]);
+        assert_eq!(all, 6144);
+        assert_eq!(child, 4096);
+        // The parent's own bytes survive exclusion rather than vanishing from the report.
+        assert_eq!(remainder, 2048);
+        assert_eq!(remainder + child, all, "no bytes lost and none double-counted");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_reclaim_root_inside_another_is_not_counted_twice() {
+        let parent = PathBuf::from("/c/targets/demo-abc/debug");
+        let child = parent.join("incremental");
+        let other = PathBuf::from("/c/targets/scion-1/debug/incremental");
+        let roots = vec![parent.clone(), child.clone(), other.clone()];
+
+        // The parent is removed wholesale, so its incremental child must drop out of the report.
+        assert!(nested_in_another_root(&child, &roots));
+        assert!(!nested_in_another_root(&parent, &roots));
+        // An unrelated incremental cache is still reclaimed on its own.
+        assert!(!nested_in_another_root(&other, &roots));
+        // A path is never considered nested inside itself.
+        assert!(!nested_in_another_root(&parent, std::slice::from_ref(&parent)));
     }
 
     #[test]

@@ -128,6 +128,42 @@ const CARGO_CONFIG: &str = r#"# Leave macOS debug info in the object files so in
 split-debuginfo = "unpacked"
 "#;
 
+/// Guard appended only when the `huacnlee/cargo` fork is the active Cargo.
+///
+/// Upstream Cargo has no `build.gc` table and would warn `unused config key` on every single
+/// command, so this is never emitted blindly — see `cargo_gc_guard`.
+const CARGO_CONFIG_GC_GUARD: &str = r#"
+# This machine's Cargo is the `huacnlee/cargo` fork, which garbage-collects "stale" build units
+# during an ordinary build without scoping the sweep to the triple being built -- measured deleting
+# iOS, Android and wasm artifacts that the triggering build never touched. Disk is bounded by
+# `scion storage budget` / `scion storage clean` instead. Harmless to delete if you switch to
+# upstream Cargo; `scion doctor` re-checks this.
+[build.gc]
+enabled = false
+"#;
+
+/// The scaffolded `.cargo/config.toml`, including the fork guard when the fork is in use.
+///
+/// `detect_fork` reports whether the active `cargo` is the artifact-sweeping fork. Emitting the
+/// guard unconditionally would hand upstream users a config key their Cargo rejects.
+pub fn cargo_gc_guard(detect_fork: impl Fn() -> bool) -> String {
+    if detect_fork() {
+        format!("{CARGO_CONFIG}{CARGO_CONFIG_GC_GUARD}")
+    } else {
+        CARGO_CONFIG.to_string()
+    }
+}
+
+/// Whether the `cargo` on `PATH` is a fork that sweeps build artifacts.
+pub fn active_cargo_sweeps_artifacts() -> bool {
+    std::process::Command::new("cargo")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("huacnlee"))
+}
+
 const MCP_JSON: &str = r#"{
   "mcpServers": {
     "scion": {
@@ -196,7 +232,7 @@ fn main() {{
 
     let files = [
         ("Cargo.toml", cargo_toml),
-        (".cargo/config.toml", CARGO_CONFIG.to_string()),
+        (".cargo/config.toml", cargo_gc_guard(active_cargo_sweeps_artifacts)),
         ("src/lib.rs", lib_rs),
         ("src/main.rs", main_rs),
         ("README.md", readme(name, template)),
@@ -285,7 +321,7 @@ name = "{lib}"
 
     let files = [
         ("Cargo.toml", cargo_toml),
-        (".cargo/config.toml", CARGO_CONFIG.to_string()),
+        (".cargo/config.toml", cargo_gc_guard(active_cargo_sweeps_artifacts)),
         ("src/lib.rs", lib_rs),
         ("src/main.rs", main_rs),
         (
@@ -417,4 +453,22 @@ fn validate_package_name(name: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod gc_guard_tests {
+    use super::*;
+
+    #[test]
+    fn fork_hosts_get_the_guard_and_upstream_hosts_do_not() {
+        let forked = cargo_gc_guard(|| true);
+        assert!(forked.contains("[build.gc]"), "fork host must be protected");
+        assert!(forked.contains("enabled = false"));
+        // Upstream Cargo rejects `build.gc`, so emitting it would warn on every command.
+        let upstream = cargo_gc_guard(|| false);
+        assert!(!upstream.contains("build.gc"), "upstream must not get fork-only keys");
+        // Both keep the shared profile settings.
+        assert!(forked.contains("split-debuginfo"));
+        assert!(upstream.contains("split-debuginfo"));
+    }
 }

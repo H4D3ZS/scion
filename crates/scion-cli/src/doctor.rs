@@ -88,22 +88,61 @@ pub fn run_build_health_checks(project_root: &Path) -> Vec<DoctorCheck> {
         }),
     });
 
-    // --- Evidence of an eviction that already happened -------------------------------------
-    let evicted = evicted_target_dirs(project_root);
+    // --- Artifact history: distinguish eviction from "never built" -------------------------
+    //
+    // An empty `target/<triple>` is ambiguous on its own. Classified against the recorded
+    // history, only a triple that was *observed with artifacts* and is now empty counts as a
+    // problem; a target this host deliberately never builds (an iOS simulator, say) is reported
+    // as never-built and does not fail the gate or demand a pointless build to clear it.
+    let states = classify_target_dirs(project_root, !gc_off);
+    let mut evicted = Vec::new();
+    let mut unknown = Vec::new();
+    let mut never = Vec::new();
+    let mut cleaned = Vec::new();
+    for (triple, state) in &states {
+        match state {
+            crate::storage::ArtifactState::EvictedByGc => evicted.push(triple.clone()),
+            crate::storage::ArtifactState::MissingUnknown => unknown.push(triple.clone()),
+            crate::storage::ArtifactState::NeverBuilt => never.push(triple.clone()),
+            crate::storage::ArtifactState::IntentionallyCleaned => cleaned.push(triple.clone()),
+            _ => {}
+        }
+    }
+    // Record what is present now, so a future disappearance is attributable.
+    crate::storage::record_observations(
+        project_root,
+        &states
+            .iter()
+            .filter(|(_, s)| matches!(s, crate::storage::ArtifactState::Present))
+            .map(|(t, _)| (t.clone(), crate::cache::disk_usage(&project_root.join("target").join(t))))
+            .collect::<Vec<_>>(),
+    );
+    let mut detail = Vec::new();
+    if !evicted.is_empty() {
+        detail.push(format!("evicted by the Cargo GC: {}", evicted.join(", ")));
+    }
+    if !unknown.is_empty() {
+        detail.push(format!("previously built, now missing, cause unknown: {}", unknown.join(", ")));
+    }
+    if !cleaned.is_empty() {
+        detail.push(format!("intentionally cleaned: {}", cleaned.join(", ")));
+    }
+    if !never.is_empty() {
+        detail.push(format!("never built on this host: {}", never.join(", ")));
+    }
+    if detail.is_empty() {
+        detail.push("all target artifacts present".to_string());
+    }
+    let anomalous = !evicted.is_empty() || !unknown.is_empty();
     checks.push(DoctorCheck {
         name: "build:eviction".to_string(),
-        ok: evicted.is_empty(),
+        ok: !anomalous,
         optional: false,
-        detail: if evicted.is_empty() {
-            "no emptied target directories".to_string()
-        } else {
-            format!(
-                "emptied by a sweep, rebuild required: {}",
-                evicted.join(", ")
-            )
-        },
-        fix: (!evicted.is_empty())
-            .then(|| "scion doctor --json  # then rebuild the affected targets".to_string()),
+        detail: detail.join("; "),
+        fix: anomalous.then(|| {
+            "rebuild the affected targets; `scion storage clean` records deliberate removals"
+                .to_string()
+        }),
     });
 
     // --- Disk pressure ----------------------------------------------------------------------
@@ -152,21 +191,48 @@ pub fn run_build_health_checks(project_root: &Path) -> Vec<DoctorCheck> {
     });
 
     // --- Optional compiler acceleration --------------------------------------------------------
+    // `sccache` is opt-in: measured to cost more than it saves on this workload, so "installed but
+    // inactive" is the intended healthy state, not a problem to fix.
     let wrapper = runner.rustc_wrapper().map(|p| p.display().to_string());
+    let installed = find_tool_in_path("sccache");
+    let (detail, fix) = match (&wrapper, &installed) {
+        (Some(active), _) => (format!("active: {active}"), None),
+        (None, Some(path)) => (
+            format!(
+                "installed at {} but not enabled; opt in with {}=1 (measured ~0.03-0.06s slower \
+                 per incremental build on this workload)",
+                path.display(),
+                crate::build_cache::SCCACHE_OPT_IN
+            ),
+            None,
+        ),
+        (None, None) => (
+            "not installed; optional compiler cache unavailable".to_string(),
+            Some(format!(
+                "brew install sccache && export {}=1",
+                crate::build_cache::SCCACHE_OPT_IN
+            )),
+        ),
+    };
     checks.push(DoctorCheck {
         name: "build:sccache".to_string(),
-        ok: wrapper.is_some(),
+        // Optional, and inactive-by-design counts as healthy.
+        ok: true,
         optional: true,
-        detail: wrapper.unwrap_or_else(|| "not installed; compiler cache layer inactive".to_string()),
-        fix: Some("brew install sccache".to_string()),
+        detail,
+        fix,
     });
 
     checks
 }
 
-/// Target triple directories that exist but hold no artifacts — the signature of a GC sweep.
-fn evicted_target_dirs(project_root: &Path) -> Vec<String> {
+/// Classifies every target triple directory under `project_root/target` against its history.
+fn classify_target_dirs(
+    project_root: &Path,
+    gc_active: bool,
+) -> Vec<(String, crate::storage::ArtifactState)> {
     let target = project_root.join("target");
+    let history = crate::storage::load_history();
     let mut out = Vec::new();
     for child in crate::cache::children(&target) {
         if !child.is_dir() {
@@ -185,11 +251,17 @@ fn evicted_target_dirs(project_root: &Path) -> Vec<String> {
         let has_artifacts = crate::cache::children(&child)
             .iter()
             .any(|profile| profile.is_dir() && crate::cache::disk_usage(profile) > 0);
-        if !has_artifacts {
-            out.push(format!("target/{name}"));
-        }
+        let state = crate::storage::classify_target(
+            project_root,
+            &name,
+            has_artifacts,
+            crate::cache::build_is_active(&child),
+            gc_active,
+            &history,
+        );
+        out.push((name, state));
     }
-    out.sort();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
 
@@ -535,11 +607,11 @@ mod build_health_tests {
     }
 
     #[test]
-    fn swept_triple_is_reported_and_populated_triple_is_not() {
+    fn empty_triple_without_history_is_never_built_not_evicted() {
         let root = temp("sweep");
         let target = root.join("target");
-        // A swept triple keeps only Cargo bookkeeping.
-        let swept = target.join("aarch64-apple-ios");
+        // An empty triple with Cargo bookkeeping only.
+        let swept = target.join("aarch64-apple-ios-sim");
         fs::create_dir_all(swept.join("release")).expect("mkdir swept");
         fs::write(swept.join("CACHEDIR.TAG"), "Signature: created by cargo").expect("tag");
         // A healthy triple still has an artifact under a profile.
@@ -547,19 +619,66 @@ mod build_health_tests {
         fs::create_dir_all(healthy.join("release")).expect("mkdir healthy");
         fs::write(healthy.join("release").join("libapp.so"), vec![0u8; 64]).expect("artifact");
 
-        let evicted = evicted_target_dirs(&root);
-        assert_eq!(evicted, vec!["target/aarch64-apple-ios".to_string()]);
+        let states = classify_target_dirs(&root, true);
+        let by = |t: &str| {
+            states.iter().find(|(n, _)| n == t).map(|(_, s)| *s).expect("classified")
+        };
+        // With no recorded history, absence is NOT evidence of eviction: this is what stops the
+        // gate demanding an iOS simulator build that this host deliberately never performs.
+        assert_eq!(by("aarch64-apple-ios-sim"), crate::storage::ArtifactState::NeverBuilt);
+        assert_eq!(by("aarch64-linux-android"), crate::storage::ArtifactState::Present);
         fs::remove_dir_all(&root).ok();
     }
 
     #[test]
-    fn profile_dirs_are_never_mistaken_for_swept_triples() {
+    fn profile_dirs_are_never_classified_as_triples() {
         let root = temp("profiles");
         let target = root.join("target");
         for name in ["debug", "release", "ios-deploy"] {
             fs::create_dir_all(target.join(name)).expect("mkdir profile");
         }
-        assert!(evicted_target_dirs(&root).is_empty());
+        assert!(classify_target_dirs(&root, true).is_empty());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn history_separates_eviction_from_deliberate_cleaning() {
+        use crate::storage::{ArtifactHistory, ArtifactState, TargetRecord, classify_target};
+        let root = temp("history");
+        fs::create_dir_all(&root).expect("mkdir");
+        let mut history = ArtifactHistory::default();
+        let seen = |outcome: &str| TargetRecord {
+            last_seen_bytes: 4096,
+            last_seen_secs: 1,
+            outcome: outcome.to_string(),
+        };
+        history
+            .targets
+            .insert(crate::storage::history_key(&root, "aarch64-apple-ios"), seen("built"));
+        history
+            .targets
+            .insert(crate::storage::history_key(&root, "wasm32-unknown-unknown"), seen("cleaned"));
+
+        // Previously built, now empty, GC active -> a confirmed eviction.
+        assert_eq!(
+            classify_target(&root, "aarch64-apple-ios", false, false, true, &history),
+            ArtifactState::EvictedByGc
+        );
+        // Same, but the GC is disabled -> missing for an unknown reason, not blamed on the GC.
+        assert_eq!(
+            classify_target(&root, "aarch64-apple-ios", false, false, false, &history),
+            ArtifactState::MissingUnknown
+        );
+        // Removed on purpose by `scion storage clean` -> not an anomaly.
+        assert_eq!(
+            classify_target(&root, "wasm32-unknown-unknown", false, false, true, &history),
+            ArtifactState::IntentionallyCleaned
+        );
+        // An active build outranks every other classification.
+        assert_eq!(
+            classify_target(&root, "aarch64-apple-ios", false, true, true, &history),
+            ArtifactState::Active
+        );
         fs::remove_dir_all(&root).ok();
     }
 }
