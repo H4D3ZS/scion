@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "id": "0001-build-artifact-lifecycle",
+  "version": "1.0.0",
+  "title": "Destructive Cargo build GC, the storage regression it hid, and the artifact lifecycle that replaced it",
+  "recorded": "2026-12-22",
+  "status": "resolved",
+  "severity": "high",
+  "area": ["build", "storage", "tooling"],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "jobs": "CARGO_BUILD_JOBS=4",
+    "cargo": "1.102.0 (6ac1245fa 2026-12-14), huacnlee/cargo fork 0.103.0-3",
+    "upstream_fallback": "cargo 1.98.1 (797e8a9bc 2026-08-05)"
+  },
+
+  "symptoms": [
+    "Cross-platform build artifacts disappeared during an ordinary unrelated build, forcing full recompiles.",
+    "A measured 207 MiB of build units were swept across four target directories in a single build.",
+    "Restoring them cost 2m30s of compilation and 740 MiB of disk.",
+    "`scion cache status` reported only about 20% of the real on-disk footprint, so the loss was invisible to Scion's own tooling.",
+    "`cargo test --workspace` once reported 14 failing targets while every emitted `test result:` line said `ok`."
+  ],
+
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "`~/.cargo/targets` was created by the audit's own builds.",
+      "correction": "It is the fork's permanent split-artifact store; resolved by reading real out-dir paths from `cargo build -v` instead of inferring from directory listings."
+    },
+    {
+      "assumption": "The artifact-class census returning 0 MB for deps/incremental/build indicated a measurement bug.",
+      "correction": "Correct output. Under the fork, project `target/` holds only final binaries; intermediates live in `~/.cargo/targets`."
+    },
+    {
+      "assumption": "`build.gc` relocated artifacts rather than deleting them.",
+      "correction": "Deletion, verified by their absence from every root in `~/.cargo/targets` after the sweep."
+    },
+    {
+      "assumption": "`build.gc = false` and a `max-age` key would configure it.",
+      "correction": "`build.gc` is a table; `build.gc = false` is a hard error and `max-age` is not a valid key. Only `enabled` and `frequency` were accepted when probed."
+    },
+    {
+      "assumption": "Phase 3's proposed custom 'Scion Artifact Store' was needed.",
+      "correction": "It already exists as `~/.cargo/targets/shared-deps`, content-addressed and isolated by triple then profile then unit hash. No custom store was built."
+    },
+    {
+      "assumption": "The workspace-test failure was an intermittent flake caused by memory pressure on the 8 GB host.",
+      "correction": "A verified concurrency defect in the gate sequence. See root_causes[1]."
+    },
+    {
+      "assumption": "sccache would reduce compile time on this workload.",
+      "correction": "Measured near-zero benefit. See negative_results[0]."
+    }
+  ],
+
+  "root_causes": [
+    {
+      "id": "gc-sweep",
+      "statement": "The Cargo fork runs an automatic `build.gc` sweep during ordinary builds that deletes build units it considers stale across ALL target triples, not just the one being built.",
+      "verified_by": "Observed sweep of 207 MiB across four target directories during an unrelated build; confirmed deletion rather than relocation."
+    },
+    {
+      "id": "clippy-test-artifact-race",
+      "statement": "`cargo clippy --all-targets` occupies the same unit artifact slots as `cargo test` but emits metadata only, never linking a test executable. Two concurrent cargo invocations against the shared workspace root do not serialise (no `Blocking waiting for file lock`), so an overlapping clippy run removes the test binaries a test run is about to execute.",
+      "trigger": "Piping a long cargo invocation into an early-exiting filter such as `head`. The shell pipeline ends when `head` exits, so the command appears finished while cargo keeps writing artifacts; the next command then races it.",
+      "signature": "error: test failed, to rerun pass `-p <pkg> --test <target>` / Caused by: could not execute process `<path>` (never executed) / Caused by: No such file or directory (os error 2) — with no `test result:` line at all.",
+      "verified_by": "Controlled reproduction: `cargo clippy --workspace --all-targets | head -1` followed immediately by `cargo test --workspace --no-fail-fast` reproduced the original signature on the same leading targets (66 targets affected, 29 result lines, 0 lock-blocking messages)."
+    }
+  ],
+
+  "reproduction": {
+    "gc-sweep": [
+      "Enable the fork's default `build.gc` (omit the guard from `.cargo/config.toml`).",
+      "Build for one triple, then build for another, then return to the first.",
+      "Observe units removed from the triple not currently being built."
+    ],
+    "clippy-test-artifact-race": [
+      "cargo clippy --workspace --all-targets --no-deps 2>&1 | head -1",
+      "cargo test --workspace --no-fail-fast",
+      "Expect: many targets report failure with `(never executed)` and emit no `test result:` line."
+    ]
+  },
+
+  "remediations": [
+    {
+      "order": 1,
+      "label": "first remediation",
+      "change": "Added a `[build.gc] enabled = false` guard to `.cargo/config.toml`, documented inline with the measured penalty.",
+      "verification": "12 consecutive builds produced zero artifact churn and a byte-identical `.so` (SHA-256 match).",
+      "note": "Disabling GC removes the only bound on cache growth, which is what produced the secondary regression below."
+    },
+    {
+      "order": 2,
+      "label": "secondary storage regression",
+      "observation": "With GC disabled and verification builds running, free disk fell from 11.11 GiB to 9.3 GiB — a net 1.8 GiB reduction that blocked storage acceptance even though compilation improved.",
+      "cause": "Unbounded incremental-cache growth. The workspace incremental cache reached 3.4 GB of a 4.4 GB dev root, and roughly 600 MB regrows within a handful of builds after a clean."
+    },
+    {
+      "order": 3,
+      "label": "final remediation",
+      "change": "Replaced automatic GC with an explicit, ownership-aware artifact lifecycle: `scion storage inspect|clean|budget|preflight`, extending `cache.rs` rather than competing with it. Reclamation is restricted to incremental caches and the test suite's throwaway workspaces; `shared-deps`, the registry, release profiles, debug symbols, active builds and any root whose ownership cannot be attributed are never evicted.",
+      "verification": "Accounting matches `du` within 0.2%. `scion storage clean --cargo` reclaimed 2.93 GiB measured by `df`, taking free disk from 9.35 GiB to 12.29 GiB."
+    },
+    {
+      "order": 4,
+      "label": "gate sequencing",
+      "change": "Gates run `cargo clippy --all-targets` and `cargo test` strictly sequentially, and long cargo invocations are redirected to a file and filtered afterwards instead of being piped into `head`.",
+      "verification": "`cargo test --workspace --no-fail-fast` → 832 passed, 0 failed, 119 targets, exit 0, zero `never executed`."
+    }
+  ],
+
+  "benchmark_methodology": {
+    "principles": [
+      "Measure with `df` deltas on the data volume, not only `du`, and `sync` before reading the after value.",
+      "Size directories hardlink-aware: dedup by (dev, ino) and report allocated (blocks*512) alongside logical (len).",
+      "Alternate A/B runs rather than comparing a cold run against a warm one.",
+      "`du -sh dir/*` skips dotfiles; use explicit enumeration or the directory itself."
+    ],
+    "compilation": "`/usr/bin/time -l` for wall time and maximum resident set size, with CARGO_BUILD_JOBS=4 held constant.",
+    "corrections_applied": [
+      "An initial sccache A/B (0.80s vs 0.14s) was invalid — cold versus warm. Re-run alternating: 0.20/0.21/0.29 s without sccache versus 0.17/0.15/0.24 s with it.",
+      "A first benchmarks-directory pass missed 362 MiB in `.dart_tool` because `du -sh dir/*` skipped the dotfile."
+    ]
+  },
+
+  "negative_results": [
+    {
+      "subject": "sccache 0.22.0",
+      "finding": "Near-zero benefit on this workload and therefore not retained as an automatic layer.",
+      "why": "Workspace crates are non-cacheable because `[profile.dev]` sets `incremental = true`, and dependencies never recompile anyway thanks to the fork's `shared-deps` store, so there is nothing left for sccache to accelerate.",
+      "policy": "Kept as an explicit opt-in only: `resolve_rustc_wrapper` returns a wrapper solely when `SCION_SCCACHE=1|true`; `SCCACHE_CACHE_SIZE` is capped at 2G when unset. Never activated by mere installation.",
+      "measurements": "alternating incremental edit: 0.20/0.21/0.29 s off versus 0.17/0.15/0.24 s on"
+    },
+    {
+      "subject": "Preview / Dev / Diagnose / Ship profiles",
+      "finding": "Rejected; the three existing profiles already cover these roles and each extra profile duplicates a full artifact set.",
+      "why": "Materialising one cold profile for a single crate's lib cost 87 MB in the profile root and a 520 MB total disk delta; the whole-workspace dev root is 4.4 GB. `[profile.ios-deploy]` is retained because it is the only profile that is both optimised and symbolicatable — `release` strips symbols."
+    },
+    {
+      "subject": "Sequential clippy followed by test",
+      "finding": "Does not reproduce the artifact race. Concurrency, not ordering, is the trigger."
+    }
+  ],
+
+  "regression_coverage": [
+    "storage::tests::gc_disabled_detected_as_table_and_dotted_key — the guard is recognised as a table, a dotted key and with comments.",
+    "storage::tests::gc_enabled_or_absent_is_not_mistaken_for_disabled",
+    "storage::tests::excluding_a_child_keeps_the_parent_remainder — no bytes lost and none double-counted when a child root is reported separately.",
+    "storage::tests::a_reclaim_root_inside_another_is_not_counted_twice — a dry run cannot overstate what a clean frees.",
+    "storage::tests::release_profiles_are_protected_and_debug_is_not",
+    "storage::tests::registry_is_external_and_protected",
+    "doctor::build_health_tests::empty_triple_without_history_is_never_built_not_evicted — a never-built target must not fail the gate.",
+    "doctor::build_health_tests::profile_dirs_are_never_classified_as_triples",
+    "doctor::build_health_tests::history_separates_eviction_from_deliberate_cleaning",
+    "build_cache::tests::sccache_is_opt_in_not_merely_installed",
+    "build_cache::tests::command_carries_the_policy_without_touching_rustflags",
+    "scaffold::gc_guard_tests::fork_hosts_get_the_guard_and_upstream_hosts_do_not"
+  ],
+
+  "known_limitations": [
+    "Concurrent cargo invocations against the shared workspace root were observed not to serialise. Scion tooling must consult `cache::build_is_active()` or `scion storage preflight` rather than assuming mutual exclusion.",
+    "`cargo clean --profile <name>` leaves `~/.cargo/targets/shared-deps/<name>/` behind; reclaiming a profile fully requires removing both.",
+    "The fork's configuration schema is undocumented upstream and was derived by probing; it may change silently. `scion doctor` detects only the GC state.",
+    "The fork install overwrites a rustup-managed path and has no pinned, reproducible install procedure in this repository; its binary origin, signature and licence text are not independently audited.",
+    "The iOS simulator target is deliberately unverified on the 8 GB reference host. `build:eviction` distinguishes never-built from evicted via durable artifact history so no simulator build is needed to clear the diagnostic.",
+    "The 15 GiB free-disk aim is not reached while the 4.4 GB dev artifact root and 2.4 GB shared-deps store stay warm; both are protected or active and were not deleted."
+  ],
+
+  "evidence": [
+    {"path": "docs/RSI_BUILD_GC_INCIDENT.md", "contents": "incident narrative, measured penalty, validated remediation"},
+    {"path": "docs/BUILD_TOOLCHAIN.md", "contents": "fork identity, upstream parity, profile measurements, concurrency hazard"},
+    {"path": "benchmarks/compare/EVIDENCE.md", "contents": "competitor comparison evidence retained after reclaiming 3.34 GiB"},
+    {"path": "~/.scion/evidence/transient-test-failure-2026-12/", "contents": "14 numbered artifacts: original capture, hypothesis elimination, mechanism probe, reproduction, post-fix green run"},
+    {"path": "~/.scion/evidence/profile-evaluation-2026-12/measurements.txt", "contents": "profile cost measurements"}
+  ],
+
+  "scope_note": "This entry is a durable record for agents and humans to read. It confers no authority to modify the framework autonomously; every change above was made under explicit owner authorisation."
+}

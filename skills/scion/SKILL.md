@@ -118,6 +118,9 @@ all of them to an instant step, so never hand-roll durations.
 | verify `sibling_overlap` / `interactive_overlap` | Remove fixed sizes or negative margins in `Row`/`Column`; overlap only inside `Stack` (ZStack). |
 | verify `zero_area` | Give empty decorative views a size (`.width(..)` + `.height(..)`) or remove them. |
 | verify `missing_a11y_label` | `.a11y_label("Close")` on icon-only controls. |
+| `error: test failed ... could not execute process (never executed)` / `No such file or directory (os error 2)`, with no `test result:` line | Two cargo invocations raced over one artifact store. Never pipe a long cargo command into `head` — the shell returns while cargo keeps writing; redirect to a file and filter that. Run `cargo clippy --all-targets` and `cargo test` strictly one after the other. See `ai/knowledge/0001-build-artifact-lifecycle.json`. |
+| Artifacts for another target vanished, or an unrelated build triggers full recompiles | The Cargo fork's automatic `build.gc` sweeps every triple. Keep `[build.gc] enabled = false` in `.cargo/config.toml` and bound disk with `scion storage clean --cargo` / `scion storage budget` instead. |
+| Free disk falling during development | The incremental cache, not the compiled units: `scion storage inspect` attributes it, `scion storage clean --cargo` reclaims only pure cache and test sandboxes. Never delete `shared-deps` or the registry. |
 
 ## Recipes
 

@@ -55,6 +55,25 @@ rustup run stable cargo build          # upstream cargo, same toolchain rustup r
 `scion doctor` now asserts this: the `build:cargo` check fails if the fork is in use and **no**
 upstream fallback is installed.
 
+### Verified parity — a scaffolded project builds under both
+
+A fresh `scion new` project was built with each implementation, from the same source tree:
+
+| Implementation | Result | Wall time | Notes |
+| --- | --- | --- | --- |
+| Fork `1.102.0` (huacnlee `0.103.0-3`) | `Finished dev profile` | 13.87 s | artifacts split into `~/.cargo/targets` |
+| Upstream `cargo 1.98.1` | `Finished dev profile` | 17.88 s | one cosmetic warning, build succeeds |
+
+The only behavioural difference upstream is a diagnostic:
+
+```
+warning: unused config key `build.gc` in `.../.cargo/config.toml`
+```
+
+Upstream ignores unknown config keys, so the fork-only GC guard is inert rather than fatal
+there. `scion new` still only writes that guard when the active Cargo actually sweeps artifacts
+(`scaffold::cargo_gc_guard`), so upstream-only hosts get a clean config and no warning.
+
 ## What the fork changes, and what Scion relies on
 
 ### 1. Split artifact layout (relied upon implicitly, not by API)
@@ -128,3 +147,63 @@ Scion must keep building on upstream Cargo. The fork is an optimisation, never a
 - no Scion code may read, write or parse `~/.cargo/targets` paths directly;
 - no Scion feature may require a `build.gc` / `build.build-dir` key to exist;
 - `scion doctor` must keep failing when the fork is used without an upstream fallback present.
+
+## Build profiles — measured, and why there are only three
+
+Every additional Cargo profile materialises a **complete duplicate artifact set** for the crates
+it covers. Measured on the 8 GB M1 reference host (`CARGO_BUILD_JOBS=4`):
+
+| Measurement | Value |
+| --- | --- |
+| Host `dev` artifact root, whole workspace | 4.4 GB (3.4 GB of it incremental cache) |
+| `wasm32-unknown-unknown` `dev` root | 759 MB |
+| Materialising one cold profile for **a single crate's lib** (`scion-core`, `ios-deploy`) | 87 MB in the profile root, 520 MB total disk delta |
+| `dev` incremental rebuild after a one-line edit | 2.55 s, 359 MiB peak RSS |
+| Same crate, cold at `opt-level = 2` (`ios-deploy`) | 10.83 s, 389 MiB peak RSS |
+
+A profile set covering the whole workspace is therefore GB-scale per profile. Four extra
+profiles would cost more than the configured 10 GiB free-disk reserve while duplicating
+behaviour the three existing profiles already provide:
+
+| Proposed | Already provided by | Evidence |
+| --- | --- | --- |
+| Preview | `dev` (`opt-level = 0`, deps at `1`, `incremental = true`) | fastest measured edit-rebuild at 2.55 s |
+| Dev | `dev` — identical settings | a second profile would be a pure duplicate artifact set |
+| Diagnose | `ios-deploy` (inherits `dev`, so it keeps `debug_assertions` and `debug = "line-tables-only"`, at `opt-level = 2`) | symbolicatable **and** fast enough on device |
+| Ship | `release` (`opt-level = "z"`, thin LTO, one codegen unit, `strip = "symbols"`, `panic = "abort"`) | the profile `SCION016` audits for App Store 2.5.2 |
+
+`[profile.ios-deploy]` is retained unchanged: nothing measured here beats it for its purpose, and
+it is the only profile that is both optimised and symbolicatable (`release` strips symbols, so it
+cannot symbolicate a crash).
+
+### Two fork storage behaviours this exposed
+
+1. `cargo clean --profile <name>` removes the workspace profile root but **leaves**
+   `~/.cargo/targets/shared-deps/<name>/` in place. Reclaiming a profile fully needs both.
+2. The incremental cache grows very fast — 3.4 GB across the workspace, and ~600 MB regrows
+   within a handful of builds after a clean. It is pure cache, which is why
+   `scion storage clean --cargo` targets it first and `[profile.dev.package."*"]` sets
+   `incremental = false` for dependencies.
+
+### Concurrency hazard — cargo invocations are not mutually exclusive here
+
+Two concurrent cargo invocations against the shared workspace root were observed to **not**
+serialise (no `Blocking waiting for file lock` message), and `cargo clippy --all-targets`
+occupies the same unit artifact slots as `cargo test` while emitting metadata only — no linked
+test executable. An overlapping clippy run therefore deletes the test binaries a test run is
+about to execute, which surfaces as:
+
+```
+error: test failed, to rerun pass `-p <pkg> --test <target>`
+Caused by:
+  could not execute process `.../<target>-<hash>` (never executed)
+Caused by:
+  No such file or directory (os error 2)
+```
+
+with **no `test result:` line at all**. Gates must therefore run `cargo clippy --all-targets` and
+`cargo test` strictly one after another, and long cargo invocations must never be piped into an
+early-exiting filter such as `head` — the shell command returns while cargo is still writing
+artifacts, so the next command races it. Redirect to a file and filter the file instead.
+Scion tooling that shells out to cargo should consult `cache::build_is_active()` /
+`scion storage preflight` rather than assuming mutual exclusion.

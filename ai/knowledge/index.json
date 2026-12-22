@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "description": "Versioned engineering knowledge entries for Scion. Each entry records a verified investigation: symptoms, assumptions that proved wrong, verified root cause, reproduction, remediations, negative results, regression coverage and known limitations. Read these before re-investigating build, storage or toolchain behaviour.",
+  "entries": [
+    {
+      "id": "0001-build-artifact-lifecycle",
+      "file": "0001-build-artifact-lifecycle.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-22",
+      "status": "resolved",
+      "area": ["build", "storage", "tooling"],
+      "summary": "The Cargo fork's automatic build.gc deleted cross-target artifacts during ordinary builds; disabling it exposed unbounded incremental-cache growth, which an ownership-aware `scion storage` lifecycle now bounds. Includes the verified clippy/test artifact race and the negative sccache result."
+    }
+  ]
+}
