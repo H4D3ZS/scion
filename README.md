@@ -132,6 +132,7 @@ Every change should pass the same quality gates CI runs:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --no-deps -- -D warnings
 cargo nextest run --workspace
+cargo test --doc --workspace
 cargo audit
 cargo deny check
 cargo machete
