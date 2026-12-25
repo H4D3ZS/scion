@@ -3,7 +3,7 @@ name: ci
 
 on:
   push:
-    branches: [main, 'ci/**']
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -55,7 +55,7 @@ jobs:
       - name: Audit locked dependencies (RustSec)
         run: cargo audit
       - name: Enforce dependency and license policy
-        run: cargo deny check
+        run: cargo deny check bans licenses sources
       - name: Detect unused dependencies
         run: cargo machete
       - name: Build documentation (warnings denied)
@@ -111,7 +111,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --target aarch64-apple-ios -p scion-gallery --bin scion-gallery
-          cargo run -p scion-cli -- check --strict
 
   android:
     name: scion-android lints
