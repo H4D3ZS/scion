@@ -41,10 +41,10 @@ jobs:
       - name: Install Rust CI tools
         run: |
           set -euo pipefail
-          cargo install --locked cargo-nextest
-          cargo install --locked cargo-audit
-          cargo install --locked cargo-deny
-          cargo install --locked cargo-machete
+          env -u RUSTFLAGS cargo install --locked cargo-nextest
+          env -u RUSTFLAGS cargo install --locked cargo-audit
+          env -u RUSTFLAGS cargo install --locked cargo-deny
+          env -u RUSTFLAGS cargo install --locked cargo-machete
       - name: Clippy, every target, warnings denied
         run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
       - name: Tests (nextest)
