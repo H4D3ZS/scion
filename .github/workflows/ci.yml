@@ -47,8 +47,10 @@ jobs:
           env -u RUSTFLAGS cargo install --locked cargo-machete
       - name: Clippy, every target, warnings denied
         run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
-      - name: Tests (nextest)
+      - name: Unit and integration tests (nextest)
         run: cargo nextest run --workspace --no-fail-fast
+      - name: Documentation tests
+        run: cargo test --doc --workspace --no-fail-fast
       - name: Audit locked dependencies (RustSec)
         run: cargo audit
       - name: Enforce dependency and license policy
