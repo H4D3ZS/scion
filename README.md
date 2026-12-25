@@ -131,10 +131,10 @@ Every change should pass the same quality gates CI runs:
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --no-deps -- -D warnings
-cargo nextest run --workspace
-cargo test --doc --workspace
+cargo nextest run --workspace --no-fail-fast
+cargo test --doc --workspace --no-fail-fast
 cargo audit
-cargo deny check
+cargo deny check bans licenses sources
 cargo machete
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 scion check --strict
