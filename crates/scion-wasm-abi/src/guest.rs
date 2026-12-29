@@ -529,7 +529,15 @@ pub mod wasm_exports {
             #[cfg(debug_assertions)]
             let value=serde_json::json!({"ok":true,"store_count":rt.store_count(),"stores":rt.store_snapshots(),"history":rt.store_history()});
             #[cfg(not(debug_assertions))]
-            let value=serde_json::json!({"ok":true,"store_count":rt.store_count(),"stores":[],"history":[]});
+            // An empty list would say that no store exists or that nothing has happened.
+            let value=serde_json::json!({
+                "ok":false,
+                "status":"unsupported",
+                "reason":"this guest is a release build, and those hold no snapshots or history of stores; a debug build does",
+                "store_count":rt.store_count(),
+                "stores":null,
+                "history":null,
+            });
             alloc_and_write(value.to_string().as_bytes())
         })
     }

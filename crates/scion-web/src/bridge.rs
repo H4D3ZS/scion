@@ -334,11 +334,14 @@ impl WebBridge {
         }
         #[cfg(not(debug_assertions))]
         {
+            // An empty list would say that no store exists or that nothing has happened.
             json!({
-                "ok": true,
+                "ok": false,
+                "status": "unsupported",
+                "reason": "this page is a release build, and those hold no snapshots or history of stores; a debug build does",
                 "store_count": self.runtime.store_count(),
-                "stores": [],
-                "history": [],
+                "stores": null,
+                "history": null,
             })
         }
     }
