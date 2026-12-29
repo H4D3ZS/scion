@@ -31,6 +31,8 @@ open entries, local incidents, and the next executable action. No conversation i
 const MAX_COMMITS: usize = 40;
 /// Most incidents listed.
 const MAX_INCIDENTS: usize = 8;
+/// Most knowledge entries given with their findings, the newest. The ones before them are listed by title.
+const MAX_ENTRIES_IN_FULL: usize = 5;
 
 /// The record.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -48,7 +50,9 @@ pub struct Handoff {
     pub dirty: bool,
     /// The base the commits are counted from.
     pub base: String,
-    /// `<short sha> <subject>` since the base, newest first.
+    /// How many commits there are since the base.
+    pub commit_count: usize,
+    /// `<short sha> <subject>` of the newest of them, newest first.
     pub commits: Vec<String>,
     /// Knowledge entries added or changed on the branch.
     pub knowledge: Vec<KnowledgeNote>,
@@ -76,6 +80,8 @@ pub struct KnowledgeNote {
     pub do_not_repeat: Vec<String>,
     /// Known limitations: outstanding defects or gaps.
     pub outstanding: Vec<String>,
+    /// Whether the three lists were left out to keep the record small. Empty lists do not say that.
+    pub title_only: bool,
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -100,6 +106,7 @@ pub fn note(value: &Value) -> KnowledgeNote {
         findings: cap(items(value, "root_causes").map(|c| format!("{}: {}", text(c, "id"), text(c, "statement"))).collect(), MAX_LINES),
         do_not_repeat: cap(do_not_repeat, MAX_LINES),
         outstanding: cap(items(value, "known_limitations").filter_map(Value::as_str).map(str::to_string).collect(), MAX_LINES),
+        title_only: false,
     }
 }
 
@@ -137,12 +144,9 @@ pub fn build(root: &Path, base: Option<&str>, objective: Option<&str>, next: Opt
     let dirty = !git(root, &["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty();
     let base = base.map_or_else(|| default_base(root), str::to_string);
     let range = format!("{base}..HEAD");
-    let commits: Vec<String> = git(root, &["log", "--format=%h %s", &range])
-        .unwrap_or_default()
-        .lines()
-        .take(MAX_COMMITS)
-        .map(str::to_string)
-        .collect();
+    let log = git(root, &["log", "--format=%h %s", &range]).unwrap_or_default();
+    let commit_count = log.lines().count();
+    let commits: Vec<String> = log.lines().take(MAX_COMMITS).map(str::to_string).collect();
     let changed: BTreeSet<String> = git(root, &["diff", "--name-only", &range, "--", KNOWLEDGE_DIR])
         .unwrap_or_default()
         .lines()
@@ -158,6 +162,17 @@ pub fn build(root: &Path, base: Option<&str>, objective: Option<&str>, next: Opt
         if let Ok(value) = serde_json::from_str::<Value>(&text) {
             knowledge.push(note(&value));
         }
+    }
+    // The files are in the order of their numbers, so the newest are last.
+    let earlier = knowledge.len().saturating_sub(MAX_ENTRIES_IN_FULL);
+    for entry in &mut knowledge[..earlier] {
+        *entry = KnowledgeNote {
+            id: std::mem::take(&mut entry.id),
+            title: std::mem::take(&mut entry.title),
+            status: std::mem::take(&mut entry.status),
+            title_only: true,
+            ..KnowledgeNote::default()
+        };
     }
     let open_entries: Vec<String> = kb
         .entries
@@ -178,6 +193,7 @@ pub fn build(root: &Path, base: Option<&str>, objective: Option<&str>, next: Opt
         commit,
         dirty,
         base,
+        commit_count,
         commits,
         knowledge,
         open_entries,
@@ -195,7 +211,8 @@ pub fn render(h: &Handoff) -> String {
     }
     let _ = writeln!(out, "Branch `{}` at `{}`{}; base `{}`.", h.branch, h.commit, if h.dirty { " (uncommitted changes)" } else { "" }, h.base);
     if !h.commits.is_empty() {
-        let _ = writeln!(out, "\n## Done ({} commits)", h.commits.len());
+        let shown = if h.commits.len() < h.commit_count { format!(", the newest {} listed", h.commits.len()) } else { String::new() };
+        let _ = writeln!(out, "\n## Done ({} commits{shown})", h.commit_count);
         for c in &h.commits {
             let _ = writeln!(out, "- {c}");
         }
@@ -203,7 +220,8 @@ pub fn render(h: &Handoff) -> String {
     if !h.knowledge.is_empty() {
         out.push_str("\n## Verified on this branch\n");
         for k in &h.knowledge {
-            let _ = writeln!(out, "- **{}** ({}): {}", k.id, k.status, k.title);
+            let rest = if k.title_only { " (title only)" } else { "" };
+            let _ = writeln!(out, "- **{}** ({}): {}{rest}", k.id, k.status, k.title);
             for f in &k.findings {
                 let _ = writeln!(out, "  - finding: {f}");
             }
@@ -289,6 +307,42 @@ mod tests {
         assert_eq!(n.outstanding, ["L"]);
         let text = render(&Handoff { knowledge: vec![n], next: Some("run x".into()), ..Handoff::default() });
         assert!(text.contains("do not repeat: A -> C") && text.contains("## Next\nrun x"), "{text}");
+    }
+
+    /// A branch can change every entry in one commit, as the first public one of this repository did.
+    #[test]
+    fn the_record_of_a_large_branch_is_small_and_says_what_it_left_out() {
+        let dir = crate::ship::TempDirGuard::new("handoff").unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+            let out = std::process::Command::new("git").arg("-C").arg(root).args(who).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["tag", "base"]);
+        fs::create_dir_all(root.join(KNOWLEDGE_DIR)).unwrap();
+        for n in 1..=60 {
+            let lines: Vec<Value> = (0..6).map(|i| json!(format!("{i} {}", "a limitation ".repeat(15)))).collect();
+            let entry = json!({ "id": format!("{n:04}-entry"), "title": "T", "status": "resolved", "known_limitations": lines });
+            fs::write(root.join(KNOWLEDGE_DIR).join(format!("{n:04}-entry.json")), entry.to_string()).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "every entry at once"]);
+        for n in 0..MAX_COMMITS {
+            git(&["commit", "-q", "--allow-empty", "-m", &format!("change {n}")]);
+        }
+
+        let h = build(root, Some("base"), None, None).unwrap();
+        let text = render(&h);
+        assert!(text.len() < 20_000, "{} bytes", text.len());
+        assert_eq!((h.commit_count, h.commits.len()), (MAX_COMMITS + 1, MAX_COMMITS));
+        assert!(text.contains(&format!("## Done ({} commits, the newest {MAX_COMMITS} listed)", MAX_COMMITS + 1)), "{text}");
+        assert_eq!(h.knowledge.len(), 60, "every entry is named");
+        let (titles, full) = h.knowledge.split_at(60 - MAX_ENTRIES_IN_FULL);
+        assert!(titles.iter().all(|k| k.title_only) && full.iter().all(|k| !k.title_only && k.outstanding.len() == 6));
+        assert!(text.contains("- **0001-entry** (resolved): T (title only)"), "{text}");
     }
 
     #[test]
