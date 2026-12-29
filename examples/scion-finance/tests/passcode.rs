@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use common::{Harness, viewport};
+use common::{Harness, Scratch, viewport};
 use scion::scion_platform::secure;
 use scion_finance::data::Day;
 use scion_finance::routes::Route;
@@ -36,11 +36,8 @@ fn kept() -> Option<String> {
     secure::open().unwrap().get(KEY).unwrap().map(|bytes| String::from_utf8(bytes).unwrap())
 }
 
-fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("scion-finance-passcode-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn dir(name: &str) -> Scratch {
+    Scratch::new(&format!("passcode-{name}"))
 }
 
 fn on_disk(dir: &Path) -> String {

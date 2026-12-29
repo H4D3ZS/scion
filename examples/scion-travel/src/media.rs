@@ -289,6 +289,7 @@ mod tests {
         assert_eq!(plate_in(&dir, 11 + PLATES), path, "a seed past the last plate is the same plate again");
         assert_eq!(fs::metadata(&path).and_then(|m| m.modified()).expect("its time"), written, "drawn twice");
         assert_eq!(fs::read_dir(&dir).expect("the directory").count(), 1, "something was left beside it");
+        fs::remove_dir_all(&dir).expect("cleaned up");
     }
 
     #[test]
@@ -297,6 +298,7 @@ mod tests {
         let whole = plate_png(4);
         fs::write(dir.join("scion-travel-plate-4.png"), &whole[..whole.len() / 2]).expect("half a plate");
         assert_eq!(fs::read(plate_in(&dir, 4)).expect("the plate"), whole, "half a picture was kept for good");
+        fs::remove_dir_all(&dir).expect("cleaned up");
     }
 
     /// The name a guest asks for has to be relative, and has to be the name of the file a host can
@@ -318,6 +320,7 @@ mod tests {
             let found = fs::read(dir.join(&asked)).expect(&asked);
             assert_eq!(found, plate_png(seed), "{asked} is not the plate");
         }
+        fs::remove_dir_all(&dir).expect("cleaned up");
     }
 
     #[test]

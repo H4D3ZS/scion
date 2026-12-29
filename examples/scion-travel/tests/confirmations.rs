@@ -8,7 +8,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{Harness, viewport};
+use common::{Harness, Scratch, viewport};
 use scion_travel::data::{Day, PlaceKind, PlaceRef};
 use scion_travel::routes::Route;
 use scion_travel::store::Store;
@@ -19,12 +19,10 @@ use scion_ui::prelude::*;
 const TODAY: Day = Day::new(2026, 12, 12);
 
 /// The whole application over a save of its own, on `route`.
-fn launched(name: &str, route: Route) -> (Harness, Store, App, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("scion-travel-confirm-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+fn launched(name: &str, route: Route) -> (Scratch, Harness, Store, App) {
+    let dir = Scratch::new(&format!("confirm-{name}"));
     let (h, store, app) = relaunched(&dir, route);
-    (h, store, app, dir)
+    (dir, h, store, app)
 }
 
 fn relaunched(dir: &Path, route: Route) -> (Harness, Store, App) {
@@ -60,7 +58,7 @@ fn toast(h: &Harness) -> Option<String> {
 
 #[test]
 fn a_change_the_disk_took_is_confirmed() {
-    let (mut h, store, _app, _dir) = launched("taken", Route::City(1));
+    let (_dir, mut h, store, _app) = launched("taken", Route::City(1));
     assert_eq!(toast(&h), None);
     assert!(h.tap("Save Lisbon", A11yRole::Button));
     assert!(store.is_saved(PlaceRef::new(PlaceKind::City, 1)));
@@ -69,7 +67,7 @@ fn a_change_the_disk_took_is_confirmed() {
 
 #[test]
 fn a_change_the_disk_refused_is_not_called_saved() {
-    let (mut h, _store, _app, dir) = launched("refused", Route::City(1));
+    let (dir, mut h, _store, _app) = launched("refused", Route::City(1));
     let part = jam(&dir);
     assert!(h.tap("Save Lisbon", A11yRole::Button));
     assert_eq!(toast(&h).as_deref(), Some("Your last change is not saved"));
@@ -97,7 +95,7 @@ fn no_screen_claims_a_save_the_disk_refused() {
         }),
     ];
     for (name, route, drive) in cases {
-        let (mut h, _store, _app, dir) = launched(name, route);
+        let (dir, mut h, _store, _app) = launched(name, route);
         jam(&dir);
         assert!(drive(&mut h), "{name}: the screen could not be driven: {:?}", h.texts());
         assert_eq!(toast(&h).as_deref(), Some("Your last change is not saved"), "{name}");
@@ -107,7 +105,7 @@ fn no_screen_claims_a_save_the_disk_refused() {
 #[test]
 fn a_save_that_was_set_aside_does_not_cast_doubt_on_the_ones_after_it() {
     // `storage_fault()` keeps reporting the damaged save for the whole session, and saving works.
-    let (_h, _store, _app, dir) = launched("aside", Route::City(1));
+    let (dir, _h, _store, _app) = launched("aside", Route::City(1));
     fs::write(dir.join("scion-kv.json"), "{ not json").unwrap();
     let (mut h, store, _app) = relaunched(&dir, Route::City(1));
     assert!(store.storage_fault().is_some(), "the damage was not noticed");

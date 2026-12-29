@@ -8,6 +8,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use common::Scratch;
 use scion::storage::StorageFault;
 use scion_travel::data::Day;
 use scion_travel::routes::Route;
@@ -19,11 +20,8 @@ use scion_ui::prelude::*;
 const TODAY: Day = Day::new(2026, 12, 12);
 
 /// An empty directory for one test.
-fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("scion-travel-persistence-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn dir(name: &str) -> Scratch {
+    Scratch::new(&format!("persistence-{name}"))
 }
 
 /// The file `scion::storage` keeps everything in.
@@ -349,7 +347,7 @@ fn every_screen_opens_on_an_empty_document() {
             let vp = common::viewport(375.0, dark);
             let h = common::Harness::mount(vp, theme_for(dark).surface, |rt| {
                 rt.build(|cx| {
-                    let store = Store::at(cx, TODAY, &dir);
+                    let store = Store::at(cx, TODAY, &*dir);
                     build_screen(cx, store, &route);
                 });
             });
