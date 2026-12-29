@@ -22,6 +22,33 @@ use scion::prelude::*;
 /// Maximum items in the Ghost Pool add/remove demo.
 const MAX_GHOST_ITEMS: usize = 8;
 
+thread_local! {
+    /// The ids the Ghost Pool list shows, in order, and the id the next one gets. Kept outside the
+    /// runtime because `request_rebuild` starts over with fresh signals. Ids are never reused, so a
+    /// row's `.tag` names one item for good.
+    static GHOST_ITEMS: std::cell::RefCell<(Vec<usize>, usize)> =
+        std::cell::RefCell::new((vec![1, 2, 3], 4));
+}
+
+/// Appends one item to the Ghost Pool list, up to [`MAX_GHOST_ITEMS`].
+fn add_ghost_item() {
+    GHOST_ITEMS.with_borrow_mut(|(items, next)| {
+        if items.len() < MAX_GHOST_ITEMS {
+            items.push(*next);
+            *next += 1;
+        }
+    });
+}
+
+/// Removes the item at the index `pick` chooses from the current length.
+fn remove_ghost_item(pick: impl FnOnce(usize) -> usize) {
+    GHOST_ITEMS.with_borrow_mut(|(items, _)| {
+        if !items.is_empty() {
+            items.remove(pick(items.len()));
+        }
+    });
+}
+
 /// Copy-able reactive handles for the Motion & Responsive Lab.
 #[derive(Clone, Copy)]
 pub struct MotionLabHandles {
@@ -29,8 +56,6 @@ pub struct MotionLabHandles {
     pub selected: Signal<usize>,
     /// Whether the FLIP demo card is expanded.
     pub expanded: Signal<bool>,
-    /// Number of items in the Ghost Pool add/remove list.
-    pub ghost_items: Signal<usize>,
 }
 
 impl MotionLabHandles {
@@ -40,7 +65,6 @@ impl MotionLabHandles {
         Self {
             selected: rt.create_signal(0usize),
             expanded: rt.create_signal(false),
-            ghost_items: rt.create_signal(3usize),
         }
     }
 }
@@ -181,7 +205,7 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
                 );
 
             // --- Entrance presets ------------------------------------------------------------
-            section(cx, theme, "ENTRANCE PRESETS (play on mount; collapse under Reduce Motion)");
+            section(cx, theme, "ENTRANCE PRESETS (play on mount; only fade under Reduce Motion)");
             entrance_card(cx, theme, "FadeInUp", Preset::FadeInUp(16.0));
             entrance_card(cx, theme, "ZoomIn", Preset::ZoomIn(0.85));
             entrance_card(cx, theme, "SlideInRight", Preset::SlideInRight(0.0));
@@ -236,7 +260,6 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
 
             // --- Ghost Pool add / remove list (.entering + .exiting + .layout_transition) ----
             section(cx, theme, "GHOST POOL LIST (add / remove — exit + sibling FLIP)");
-            let items = h.ghost_items;
             cx.hstack(move |cx| {
                 cx.button("+ Add")
                     .font_size(14.0)
@@ -245,7 +268,7 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
                     .corner_radius(10.0)
                     .flex_grow(1.0)
                     .on_tap(move || {
-                        items.update(|n| *n = (*n + 1).min(MAX_GHOST_ITEMS));
+                        add_ghost_item();
                         request_rebuild();
                     });
                 cx.button("– Remove")
@@ -255,18 +278,28 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
                     .corner_radius(10.0)
                     .flex_grow(1.0)
                     .on_tap(move || {
-                        items.update(|n| *n = n.saturating_sub(1));
+                        remove_ghost_item(|len| len - 1);
+                        request_rebuild();
+                    });
+                cx.button("Remove middle")
+                    .font_size(14.0)
+                    .font_weight(700)
+                    .min_height(40.0)
+                    .corner_radius(10.0)
+                    .flex_grow(1.0)
+                    .on_tap(move || {
+                        remove_ghost_item(|len| len / 2);
                         request_rebuild();
                     });
             })
             .gap(10.0)
             .width(Dimension::Percent(100.0));
 
-            let count = h.ghost_items.get().min(MAX_GHOST_ITEMS);
+            let items = GHOST_ITEMS.with_borrow(|(items, _)| items.clone());
             cx.vstack(move |cx| {
-                for i in 0..count {
+                for id in items {
                     cx.hstack(move |cx| {
-                        cx.text(format!("Item {}", i + 1))
+                        cx.text(format!("Item {id}"))
                             .font_size(14.0)
                             .font_weight(700)
                             .text_color(theme.ink)
@@ -277,6 +310,7 @@ pub fn build_motion_lab(cx: &mut UiContext<'_>, theme: Theme, h: MotionLabHandle
                     .background(theme.surface_elevated)
                     .corner_radius(12.0)
                     .width(Dimension::Percent(100.0))
+                    .tag(format!("ghost-item-{id}"))
                     .entering(Preset::FadeInUp(16.0))
                     .exiting(Preset::FadeOutDown(24.0))
                     .layout_transition(SpringConfig::snappy());

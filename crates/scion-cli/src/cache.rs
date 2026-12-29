@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
@@ -19,6 +20,7 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 
 use crate::build_cache::{BuildKind, FastLinker, ScionCargoRunner};
+use crate::build_lock::{FileLock, TOKEN_ENV, hold_for_cleanup, hold_for_cleanup_within};
 use crate::paths::scion_home;
 use crate::shell_cache;
 use crate::ship::format_bytes;
@@ -35,6 +37,9 @@ pub const DEFAULT_MAX_AGE_DAYS: u64 = 7;
 
 /// Units used within this long of the newest one belong to the most recent build and are kept.
 const HOT_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// How long an unattended prune waits for running builds.
+const AUTO_PRUNE_WAIT: Duration = Duration::from_secs(60);
 
 const USAGE: &str = "usage: scion cache status [--json]\n       \
                      scion cache prune [--days 7] [--max-gb 8] [--all] [--dry-run] [--json]";
@@ -102,6 +107,8 @@ pub struct PruneReport {
     pub after_bytes: u64,
     /// Units evicted (or that would be evicted in dry-run mode).
     pub evicted_units: usize,
+    /// How many of them an earlier version of the sources left behind.
+    pub superseded_units: usize,
     /// Units kept.
     pub retained_units: usize,
     /// Native shells of `scion ship --stage` evicted (or that would be evicted in dry-run mode).
@@ -158,7 +165,8 @@ pub fn cache_status(scion_home: &Path, project_root: &Path) -> CacheStatus {
 
 /// Evicts Cargo artifacts under `cache` (normally `~/.scion/cache`) according to `opts`.
 pub fn prune_cache(cache: &Path, opts: &PruneOptions) -> PruneReport {
-    let mut report = prune(cache, &cargo_roots(cache), opts);
+    let dirs = cargo_roots(cache).iter().flat_map(|root| profile_dirs(root)).collect();
+    let mut report = prune(cache, dirs, opts, None);
     prune_shells(cache, opts, &mut report);
     report
 }
@@ -184,14 +192,28 @@ fn prune_shells(cache: &Path, opts: &PruneOptions, report: &mut PruneReport) {
 pub fn prune_target_dir(target_dir: &Path, max_age_days: u64, dry_run: bool) -> PruneReport {
     prune(
         target_dir,
-        &[target_dir.to_path_buf()],
+        profile_dirs(target_dir),
         &PruneOptions {
             max_age_days: Some(max_age_days),
             max_bytes: None,
             all: false,
             dry_run,
         },
+        None,
     )
+}
+
+/// Evicts from the build directory of one workspace, except its release profiles: first the units
+/// that an earlier version of the sources left, if they are older than `superseded_after`, then
+/// what `opts` says.
+pub(crate) fn prune_build_dir(
+    build_dir: &Path,
+    superseded_after: Duration,
+    opts: &PruneOptions,
+) -> PruneReport {
+    let mut dirs = profile_dirs(build_dir);
+    dirs.retain(|dir| file_name(dir) != "release");
+    prune(build_dir, dirs, opts, Some(superseded_after))
 }
 
 /// Records that the newest release build of `package` under `cache` is in use.
@@ -215,22 +237,28 @@ fn mark_release_used(cache: &Path, package: &str) {
     }
 }
 
-fn prune(measured: &Path, roots: &[PathBuf], opts: &PruneOptions) -> PruneReport {
+fn prune(
+    measured: &Path,
+    profiles: Vec<PathBuf>,
+    opts: &PruneOptions,
+    superseded_after: Option<Duration>,
+) -> PruneReport {
+    let mut left = Contents::of(measured);
     let mut report = PruneReport {
-        before_bytes: cache_usage(measured),
+        before_bytes: left.bytes,
+        after_bytes: left.bytes,
         dry_run: opts.dry_run,
         ..PruneReport::default()
     };
-    report.after_bytes = report.before_bytes;
     let over_ceiling = opts.max_bytes.is_some_and(|max| report.before_bytes > max);
-    if !(opts.all || opts.max_age_days.is_some() || over_ceiling) {
+    if !(opts.all || opts.max_age_days.is_some() || over_ceiling || superseded_after.is_some()) {
         return report;
     }
 
     // Locks are held until the end of the prune so no build can start on a half-evicted directory.
     let mut locks = Vec::new();
     let mut units = Vec::new();
-    for dir in roots.iter().flat_map(|root| profile_dirs(root)) {
+    for dir in profiles {
         match lock_profile_dir(&dir) {
             Some(held) => {
                 locks.extend(held);
@@ -244,18 +272,30 @@ fn prune(measured: &Path, roots: &[PathBuf], opts: &PruneOptions) -> PruneReport
         }
     }
     propagate_last_use(&mut units);
+    let mut evict = Vec::new();
+    if let Some(cutoff) = superseded_after.and_then(|age| SystemTime::now().checked_sub(age)) {
+        let mut old = superseded(&units);
+        old.retain(|&i| units[i].last_used <= cutoff);
+        old.sort_unstable_by_key(|&i| std::cmp::Reverse(i));
+        evict.extend(old.into_iter().map(|i| units.swap_remove(i)));
+        report.superseded_units = evict.len();
+    }
 
-    let evict = plan_eviction(&units, report.before_bytes, opts);
+    for unit in &evict {
+        left.remove(unit);
+    }
+    let mut plan = plan_eviction(&units, &mut left, opts);
+    plan.sort_unstable_by_key(|&i| std::cmp::Reverse(i));
+    evict.extend(plan.into_iter().map(|i| units.swap_remove(i)));
     report.evicted_units = evict.len();
-    report.retained_units = units.len() - evict.len();
-    let estimated: u64 = evict.iter().map(|&i| units[i].bytes).sum();
-    report.after_bytes = report.before_bytes.saturating_sub(estimated);
-    if opts.dry_run {
+    report.retained_units = units.len();
+    report.after_bytes = left.bytes;
+    if opts.dry_run || evict.is_empty() {
         return report;
     }
 
-    for &i in &evict {
-        for path in &units[i].paths {
+    for unit in &evict {
+        for path in &unit.paths {
             if let Err(err) = remove_path(path) {
                 report.errors.push(format!("{}: {err}", path.display()));
             }
@@ -270,9 +310,12 @@ fn prune(measured: &Path, roots: &[PathBuf], opts: &PruneOptions) -> PruneReport
     report
 }
 
-/// Chooses which `units` to evict, given the current cache size.
-fn plan_eviction(units: &[Unit], total_bytes: u64, opts: &PruneOptions) -> Vec<usize> {
+/// Chooses which `units` to evict, and takes them out of `left`.
+fn plan_eviction(units: &[Unit], left: &mut Contents, opts: &PruneOptions) -> Vec<usize> {
     if opts.all {
+        for unit in units {
+            left.remove(unit);
+        }
         return (0..units.len()).collect();
     }
     let Some(newest) = units.iter().map(|u| u.last_used).max() else {
@@ -287,17 +330,87 @@ fn plan_eviction(units: &[Unit], total_bytes: u64, opts: &PruneOptions) -> Vec<u
     let expired_before = opts.max_age_days.and_then(|days| {
         SystemTime::now().checked_sub(Duration::from_secs(days.saturating_mul(86_400)))
     });
-    let mut remaining = total_bytes;
     cold.retain(|&i| {
         let expired = expired_before.is_some_and(|cutoff| units[i].last_used < cutoff);
-        let over_ceiling = opts.max_bytes.is_some_and(|max| remaining > max);
+        let over_ceiling = opts.max_bytes.is_some_and(|max| left.bytes > max);
         let evict = expired || over_ceiling;
         if evict {
-            remaining = remaining.saturating_sub(units[i].bytes);
+            left.remove(&units[i]);
         }
         evict
     });
     cold
+}
+
+/// The units that a newer one replaces: compiled the same way from another version of the source.
+///
+/// The Cargo fork names a unit after the contents of its sources, so every edit leaves the previous
+/// one behind, with everything built on it. Going back to that version later compiles it again.
+fn superseded(units: &[Unit]) -> Vec<usize> {
+    let mut by_hash = HashMap::new();
+    for unit in units {
+        by_hash.extend(unit.prints.iter().map(|print| (print.hash, (unit, print))));
+    }
+    let mut shapes = HashMap::new();
+    let mut alike: HashMap<(&Path, Vec<u64>), Vec<usize>> = HashMap::new();
+    for (i, unit) in units.iter().enumerate() {
+        let Some(package) = unit.paths.first().and_then(|dir| dir.parent()) else {
+            continue;
+        };
+        let mut shape: Vec<u64> =
+            unit.prints.iter().map(|print| shape(print.hash, &by_hash, &mut shapes)).collect();
+        shape.sort_unstable();
+        if !shape.is_empty() {
+            alike.entry((package, shape)).or_default().push(i);
+        }
+    }
+    let mut old = Vec::new();
+    for group in alike.into_values() {
+        let newest = group.iter().map(|&i| units[i].last_used).max();
+        old.extend(group.into_iter().filter(|&i| Some(units[i].last_used) < newest));
+    }
+    old
+}
+
+/// A hash of how a unit was compiled that leaves out the contents of its sources and of the units
+/// it depends on. One that is not in `by_hash` stands for itself, which keeps what depends on it.
+fn shape(
+    hash: u64,
+    by_hash: &HashMap<u64, (&Unit, &Print)>,
+    shapes: &mut HashMap<u64, u64>,
+) -> u64 {
+    if let Some(&known) = shapes.get(&hash) {
+        return known;
+    }
+    let Some((unit, print)) = by_hash.get(&hash) else {
+        return hash;
+    };
+    let mut json = print.json.clone();
+    for dep in json["deps"].as_array_mut().into_iter().flatten() {
+        if let Some(fingerprint) = dep[3].as_u64() {
+            dep[3] = shape(fingerprint, by_hash, shapes).into();
+        }
+    }
+    for input in json["local"].as_array_mut().into_iter().flatten() {
+        // `{"<kind>": <what it saw>}`. A variable is a setting, not a source.
+        if input.get("RerunIfEnvChanged").is_none() {
+            *input = input.as_object().and_then(|kind| kind.keys().next().cloned()).into();
+        }
+    }
+    let mut hasher = DefaultHasher::new();
+    (&unit.checkout, &print.role, json.to_string()).hash(&mut hasher);
+    let shape = hasher.finish();
+    shapes.insert(hash, shape);
+    shape
+}
+
+/// What Cargo recorded about one thing a unit compiles.
+#[derive(Debug)]
+struct Print {
+    hash: u64,
+    /// Such as `lib-app` or `test-lib-app`.
+    role: String,
+    json: serde_json::Value,
 }
 
 /// One evictable Cargo unit.
@@ -305,28 +418,42 @@ fn plan_eviction(units: &[Unit], total_bytes: u64, opts: &PruneOptions) -> Vec<u
 struct Unit {
     /// Files and directories making up the unit.
     paths: Vec<PathBuf>,
+    /// Bytes of its files, except those in `links`.
     bytes: u64,
+    /// Its files that have other names too, with their sizes. Units and incremental data share
+    /// the object files that an edit did not change.
+    links: Vec<(FileId, u64)>,
     /// When the unit was compiled, raised by [`propagate_last_use`].
     last_used: SystemTime,
     /// Fingerprints identifying this unit.
     fingerprints: Vec<u64>,
     /// Fingerprints of the units it was compiled against.
     deps: Vec<u64>,
+    /// What [`superseded`] compares. Empty in Cargo's older layout, which reuses a unit's name.
+    prints: Vec<Print>,
+    /// The checkout that built it, where worktrees share a build directory.
+    checkout: String,
 }
 
 impl Unit {
     fn new(paths: Vec<PathBuf>) -> Self {
         let mut unit = Self {
             bytes: 0,
+            links: Vec::new(),
             last_used: SystemTime::UNIX_EPOCH,
             fingerprints: Vec::new(),
             deps: Vec::new(),
+            prints: Vec::new(),
+            checkout: String::new(),
             paths,
         };
         for path in &unit.paths {
             let mut newest = SystemTime::UNIX_EPOCH;
             walk(path, &mut |meta| {
-                unit.bytes = unit.bytes.saturating_add(meta.len());
+                match hard_link(meta) {
+                    Some(file) => unit.links.push((file, meta.len())),
+                    None => unit.bytes = unit.bytes.saturating_add(meta.len()),
+                }
                 if let Ok(modified) = meta.modified() {
                     newest = newest.max(modified);
                 }
@@ -334,6 +461,10 @@ impl Unit {
             unit.last_used = unit.last_used.max(newest);
         }
         unit
+    }
+
+    fn size(&self) -> u64 {
+        self.links.iter().fold(self.bytes, |sum, (_, len)| sum.saturating_add(*len))
     }
 
     /// Name of the package this unit belongs to.
@@ -352,13 +483,12 @@ impl Unit {
             if path.extension() != Some(OsStr::new("json")) {
                 continue;
             }
-            if let Some(hash) = fs::read_to_string(path.with_extension(""))
+            // Cargo hex-encodes the little-endian bytes.
+            let hash = fs::read_to_string(path.with_extension(""))
                 .ok()
                 .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
-            {
-                // Cargo hex-encodes the little-endian bytes.
-                self.fingerprints.push(hash.swap_bytes());
-            }
+                .map(u64::swap_bytes);
+            self.fingerprints.extend(hash);
             let Some(json) = fs::read(&path)
                 .ok()
                 .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
@@ -368,6 +498,9 @@ impl Unit {
             // Each entry is `[package id hash, name, public, fingerprint]`.
             let deps = json["deps"].as_array().into_iter().flatten();
             self.deps.extend(deps.filter_map(|dep| dep[3].as_u64()));
+            if let Some(hash) = hash.filter(|_| file_name(dir) == "fingerprint") {
+                self.prints.push(Print { hash, role: file_name(&path).to_string(), json });
+            }
         }
     }
 }
@@ -417,6 +550,8 @@ fn collect_units(profile_dir: &Path) -> Vec<Unit> {
                     if is_unit_hash(file_name(&unit_dir)) {
                         let mut unit = Unit::new(vec![unit_dir.clone()]);
                         unit.read_fingerprints(&unit_dir.join("fingerprint"));
+                        unit.checkout =
+                            fs::read_to_string(unit_dir.join(".cargo-checkout")).unwrap_or_default();
                         units.push(unit);
                     }
                 }
@@ -438,6 +573,51 @@ fn collect_units(profile_dir: &Path) -> Vec<Unit> {
     units
 }
 
+/// Bytes that one build into `profile_dir` writes: the largest unit of each crate and role (such as
+/// a library or its tests), without the ones that earlier builds left beside it.
+pub(crate) fn one_build_bytes(profile_dir: &Path) -> u64 {
+    let mut units = collect_units(profile_dir);
+    propagate_last_use(&mut units);
+    let old: HashSet<usize> = superseded(&units).into_iter().collect();
+    let current = units.into_iter().enumerate().filter(|(i, _)| !old.contains(i));
+    let mut largest: BTreeMap<Vec<String>, Unit> = BTreeMap::new();
+    for (_, unit) in current {
+        let area = unit
+            .paths
+            .first()
+            .and_then(|path| path.parent())
+            .map(file_name);
+        let mut role = vec![
+            (area == Some("incremental")).to_string(),
+            unit.package().unwrap_or_default().to_string(),
+        ];
+        // Cargo names a unit's fingerprint after its role: `lib-app.json`, `test-lib-app.json`.
+        let fingerprints = unit
+            .paths
+            .iter()
+            .flat_map(|path| [path.clone(), path.join("fingerprint")]);
+        role.extend(
+            fingerprints
+                .flat_map(|dir| children(&dir))
+                .filter(|path| path.extension() == Some(OsStr::new("json")))
+                .map(|path| file_name(&path).to_string()),
+        );
+        if largest.get(&role).is_none_or(|known| known.size() < unit.size()) {
+            largest.insert(role, unit);
+        }
+    }
+    // The finished artifacts may be copies.
+    let finished = Unit::new(children(profile_dir).into_iter().filter(|p| p.is_file()).collect());
+    let mut written = Contents::default();
+    for unit in largest.values().chain([&finished]) {
+        written.add_file(None, unit.bytes);
+        for &(file, len) in &unit.links {
+            written.add_file(Some(file), len);
+        }
+    }
+    written.bytes
+}
+
 /// The `<hash>` in a `<name>-<hash>[.<ext>]` artifact name.
 fn trailing_hash(name: &str) -> Option<&str> {
     let (_, hash) = name.split('.').next()?.rsplit_once('-')?;
@@ -453,16 +633,17 @@ fn is_package_dir(path: &Path) -> bool {
     path.parent().is_some_and(|p| file_name(p) == "build") && trailing_hash(file_name(path)).is_none()
 }
 
-/// Takes every Cargo lock in `profile_dir`, or returns `None` if a build holds one.
-fn lock_profile_dir(profile_dir: &Path) -> Option<Vec<File>> {
+/// Takes every Cargo lock in `profile_dir`, or returns `None` if a build holds one. The list is
+/// empty when there is no lock to take.
+pub(crate) fn lock_profile_dir(profile_dir: &Path) -> Option<Vec<FileLock>> {
     let mut held = Vec::new();
     for path in children(profile_dir) {
         if !is_cargo_lock(&path) {
             continue;
         }
         let file = File::open(&path).ok()?;
-        match file.try_lock() {
-            Ok(()) => held.push(file),
+        match FileLock::try_exclusive(file) {
+            Ok(lock) => held.push(lock),
             // Cargo itself builds unlocked on filesystems without lock support.
             Err(TryLockError::Error(err)) if err.kind() == std::io::ErrorKind::Unsupported => {}
             Err(_) => return None,
@@ -486,8 +667,8 @@ pub(crate) fn build_is_active(root: &Path) -> bool {
                 let Ok(file) = File::open(&path) else {
                     continue;
                 };
-                match file.try_lock() {
-                    Ok(()) => drop(file),
+                match FileLock::try_exclusive(file) {
+                    Ok(lock) => drop(lock),
                     Err(TryLockError::Error(err))
                         if err.kind() == std::io::ErrorKind::Unsupported => {}
                     Err(_) => return true,
@@ -528,23 +709,32 @@ pub(crate) fn cargo_roots(cache: &Path) -> Vec<PathBuf> {
 /// rustc info cache is disabled, the second when the directory existed before Cargo used it.
 const TARGET_MARKERS: [&str; 2] = [".rustc_info.json", "CACHEDIR.TAG"];
 
-fn is_cargo_target(dir: &Path) -> bool {
+pub(crate) fn is_cargo_target(dir: &Path) -> bool {
     let [rustc_info, cachedir_tag] = TARGET_MARKERS.map(|name| dir.join(name));
     rustc_info.is_file()
         || fs::read_to_string(cachedir_tag).is_ok_and(|tag| tag.contains("created by cargo"))
 }
 
+/// Whether Cargo has built into `dir` as a profile directory.
+fn is_used_profile(dir: &Path) -> bool {
+    children(dir)
+        .iter()
+        .any(|path| is_cargo_lock(path) || file_name(path) == ".fingerprint")
+}
+
+/// Whether `dir` is a profile directory or, as that of a target triple, holds one.
+pub(crate) fn holds_profile(dir: &Path) -> bool {
+    is_used_profile(dir) || children(dir).iter().any(|path| is_real_dir(path) && is_used_profile(path))
+}
+
 /// Finds Cargo profile directories (`debug`, `v0.1.0/<triple>/release`, …) under a target root.
-fn profile_dirs(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn profile_dirs(root: &Path) -> Vec<PathBuf> {
     fn visit(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         for path in children(dir) {
             if !is_real_dir(&path) {
                 continue;
             }
-            if children(&path)
-                .iter()
-                .any(|p| is_cargo_lock(p) || file_name(p) == ".fingerprint")
-            {
+            if is_used_profile(&path) {
                 out.push(path);
             } else if depth > 0 {
                 visit(&path, depth - 1, out);
@@ -617,6 +807,8 @@ pub fn spawn_background_eviction(shipped: Option<&str>) {
     };
     let _ = Command::new(exe)
         .args(["cache", "prune", "--auto"])
+        // It outlives this process, so it must not count as part of this process's build.
+        .env_remove(TOKEN_ENV)
         .args(shipped.iter().flat_map(|package| ["--shipped", package]))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -717,16 +909,16 @@ fn run_status(args: &[String]) -> Result<()> {
     }
     println!(
         "Scion cache: {} of {} (builds go to {})",
-        human(status.total_bytes),
-        status.max_bytes.map_or("unlimited".to_string(), human),
+        format_bytes(status.total_bytes),
+        status.max_bytes.map_or("unlimited".to_string(), format_bytes),
         status.active_target_dir
     );
     for dir in &status.dirs {
-        println!("  {:>10}  {}", human(dir.bytes), dir.path);
+        println!("  {:>10}  {}", format_bytes(dir.bytes), dir.path);
     }
     for target in &status.local_targets {
         let note = if target.stale { " (stale; run `scion clean`)" } else { "" };
-        println!("  {:>10}  {}{note}", human(target.bytes), target.path);
+        println!("  {:>10}  {}{note}", format_bytes(target.bytes), target.path);
     }
     if let Some(wrapper) = &status.rustc_wrapper {
         println!("Compiler cache: {wrapper}");
@@ -746,6 +938,15 @@ fn run_prune(args: &[String]) -> Result<()> {
     if let Some(package) = &args.shipped {
         mark_release_used(&cache, package);
     }
+    let _lock = match (args.opts.dry_run, args.opts.max_age_days) {
+        (true, _) => None,
+        // `--auto` runs unattended and will run again after the next build.
+        (_, None) => match hold_for_cleanup_within("scion cache prune --auto", AUTO_PRUNE_WAIT) {
+            Ok(lock) => Some(lock),
+            Err(_) => return Ok(()),
+        },
+        _ => Some(hold_for_cleanup("scion cache prune")?),
+    };
     let report = prune_cache(&cache, &args.opts);
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -753,8 +954,8 @@ fn run_prune(args: &[String]) -> Result<()> {
         println!(
             "scion cache prune: {}{} -> {} ({} units and {} native shells evicted, {} units kept)",
             if report.dry_run { "[dry run] " } else { "" },
-            human(report.before_bytes),
-            human(report.after_bytes),
+            format_bytes(report.before_bytes),
+            format_bytes(report.after_bytes),
             report.evicted_units,
             report.evicted_shells,
             report.retained_units
@@ -777,18 +978,21 @@ pub fn run_clean(args: &[String]) -> Result<()> {
         [path] if !path.starts_with('-') => PathBuf::from(path),
         _ => return Err("usage: scion clean [path]".into()),
     };
+    let lock = hold_for_cleanup("scion clean")?;
+    let mut triples: Vec<String> = children(&root.join("target"))
+        .iter()
+        .map(|dir| file_name(dir).to_string())
+        .collect();
+    // Target triples, by the rule `scion doctor` finds them by.
+    triples.retain(|name| name.matches('-').count() >= 2 && !name.ends_with("-deploy"));
     let reclaimed = clean_local_target(&root)?;
-    println!("scion clean: reclaimed {} from {}", human(reclaimed), root.join("target").display());
+    if reclaimed > 0 {
+        crate::storage::record_cleaned(&root, &triples);
+    }
+    drop(lock);
+    println!("scion clean: reclaimed {} from {}", format_bytes(reclaimed), root.join("target").display());
     spawn_background_eviction(None);
     Ok(())
-}
-
-pub(crate) fn human(bytes: u64) -> String {
-    if bytes as f64 >= GIB {
-        format!("{:.2} GB", bytes as f64 / GIB)
-    } else {
-        format_bytes(bytes)
-    }
 }
 
 /// Directory entries of `dir`, or nothing if it cannot be read.
@@ -831,32 +1035,79 @@ fn walk(path: &Path, visit: &mut dyn FnMut(&fs::Metadata)) {
 
 /// Bytes used under `path`, counting hard-linked files (Cargo's uplifted artifacts) once.
 pub(crate) fn disk_usage(path: &Path) -> u64 {
-    let mut seen = HashSet::new();
-    let mut total = 0u64;
-    if let Ok(path) = fs::canonicalize(path) {
-        walk(&path, &mut |meta| {
-            if first_link(meta, &mut seen) {
-                total = total.saturating_add(meta.len());
-            }
-        });
-    }
-    total
+    let mut contents = Contents::default();
+    contents.add(path);
+    contents.bytes
 }
 
 /// Bytes used by the entries of `cache`, following any that are symlinked to another disk.
 fn cache_usage(cache: &Path) -> u64 {
-    children(cache).iter().map(|path| disk_usage(path)).sum()
+    Contents::of(cache).bytes
 }
 
+/// What directories hold. A file with several names counts once, until the last of them goes.
+#[derive(Default)]
+struct Contents {
+    bytes: u64,
+    /// How many names of each file that has several are left here.
+    names: HashMap<FileId, u64>,
+}
+
+impl Contents {
+    /// The entries of `dir`, following any that are symlinked to another disk.
+    fn of(dir: &Path) -> Self {
+        let mut contents = Self::default();
+        for path in children(dir) {
+            contents.add(&path);
+        }
+        contents
+    }
+
+    fn add(&mut self, path: &Path) {
+        let Ok(path) = fs::canonicalize(path) else {
+            return;
+        };
+        walk(&path, &mut |meta| self.add_file(hard_link(meta), meta.len()));
+    }
+
+    fn add_file(&mut self, linked: Option<FileId>, len: u64) {
+        if let Some(file) = linked {
+            let names = self.names.entry(file).or_default();
+            *names += 1;
+            if *names > 1 {
+                return;
+            }
+        }
+        self.bytes = self.bytes.saturating_add(len);
+    }
+
+    fn remove(&mut self, unit: &Unit) {
+        self.bytes = self.bytes.saturating_sub(unit.bytes);
+        for (file, len) in &unit.links {
+            if let Some(names) = self.names.get_mut(file) {
+                *names = names.saturating_sub(1);
+                if *names == 0 {
+                    self.names.remove(file);
+                    self.bytes = self.bytes.saturating_sub(*len);
+                }
+            }
+        }
+    }
+}
+
+/// The device and number of a file.
+type FileId = (u64, u64);
+
+/// Which file `meta` describes, if it has more than one name.
 #[cfg(unix)]
-fn first_link(meta: &fs::Metadata, seen: &mut HashSet<(u64, u64)>) -> bool {
+fn hard_link(meta: &fs::Metadata) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
-    meta.nlink() == 1 || seen.insert((meta.dev(), meta.ino()))
+    (meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-fn first_link(_meta: &fs::Metadata, _seen: &mut HashSet<(u64, u64)>) -> bool {
-    true
+fn hard_link(_meta: &fs::Metadata) -> Option<FileId> {
+    None
 }
 
 #[cfg(test)]
@@ -907,6 +1158,172 @@ mod tests {
             self.file(&format!("{dir}/out/lib{pkg}.rlib"), 1000, age);
             self.0.join(dir)
         }
+    }
+
+    /// A library compiled from the source text `source` with `features` against `deps`, in the
+    /// layout of the Cargo fork. Returns its directory and its fingerprint.
+    fn compiled(
+        t: &Temp,
+        profile: &str,
+        pkg: &str,
+        [source, features]: [&str; 2],
+        deps: &[u64],
+        age: Duration,
+    ) -> (PathBuf, u64) {
+        let mut hasher = DefaultHasher::new();
+        (profile, pkg, source, features, deps).hash(&mut hasher);
+        let id = hasher.finish();
+        let dir = t.unit(profile, pkg, id, &[], age);
+        let deps: Vec<_> = deps.iter().map(|fp| serde_json::json!([7, "dep", false, fp])).collect();
+        let json = serde_json::json!({
+            "features": features,
+            "deps": deps,
+            "local": [{ "Precalculated": source }],
+        });
+        let print = format!("{profile}/build/{pkg}/{id:016x}/fingerprint/lib-{pkg}.json");
+        t.write(&print, json.to_string().as_bytes(), age);
+        (dir, id)
+    }
+
+    fn prune_superseded(t: &Temp, after: Duration) -> PruneReport {
+        prune_build_dir(&t.0.join("root"), after, &opts())
+    }
+
+    #[test]
+    fn an_edit_leaves_only_the_newest_version_and_what_was_built_on_it() {
+        let t = Temp::new();
+        let debug = "root/debug";
+        let mut old = Vec::new();
+        for (source, age) in [("one", 4), ("two", 3)] {
+            let (lib, id) = compiled(&t, debug, "lib", [source, ""], &[], DAY * age);
+            // Its own source never changed, but it was compiled again after each edit.
+            let (app, _) = compiled(&t, debug, "app", ["main", ""], &[id], DAY * age);
+            old.extend([lib, app]);
+        }
+        let (lib, id) = compiled(&t, debug, "lib", ["three", ""], &[], DAY * 2);
+        let (app, _) = compiled(&t, debug, "app", ["main", ""], &[id], DAY * 2);
+
+        assert_eq!(prune_superseded(&t, DAY * 5).evicted_units, 0, "younger than asked");
+        let oldest = prune_superseded(&t, DAY * 7 / 2);
+        assert_eq!(oldest.evicted_units, 2, "the oldest version: {oldest:?}");
+        let report = prune_superseded(&t, Duration::ZERO);
+
+        assert_eq!((report.superseded_units, report.evicted_units), (2, 2), "{report:?}");
+        assert!(old.iter().all(|dir| !dir.exists()));
+        assert!(lib.exists() && app.exists());
+    }
+
+    #[test]
+    fn an_old_unit_the_last_build_used_again_is_not_superseded() {
+        let t = Temp::new();
+        let (restored, id) = compiled(&t, "root/debug", "lib", ["first", ""], &[], DAY * 9);
+        let (tried, _) = compiled(&t, "root/debug", "lib", ["second", ""], &[], DAY * 5);
+        compiled(&t, "root/debug", "app", ["main", ""], &[id], DAY);
+
+        assert_eq!(prune_superseded(&t, Duration::ZERO).evicted_units, 1);
+        assert!(restored.exists() && !tried.exists());
+    }
+
+    #[test]
+    fn units_compiled_another_way_do_not_replace_each_other() {
+        let t = Temp::new();
+        let mut kept = vec![
+            compiled(&t, "root/debug", "lib", ["old", "std"], &[], DAY * 9).0,
+            compiled(&t, "root/debug", "lib", ["new", ""], &[], DAY).0,
+            // For another platform, of another package, and on a dependency nothing is known of.
+            compiled(&t, "root/wasm32/debug", "lib", ["old", ""], &[], DAY * 9).0,
+            compiled(&t, "root/debug", "lib2", ["old", ""], &[], DAY * 9).0,
+            compiled(&t, "root/debug", "app", ["main", ""], &[1], DAY * 9).0,
+            compiled(&t, "root/debug", "app", ["main", ""], &[2], DAY).0,
+        ];
+        // Of another worktree.
+        let (elsewhere, _) = compiled(&t, "root/debug", "lib", ["other", ""], &[], DAY * 9);
+        fs::write(elsewhere.join(".cargo-checkout"), "worktree").unwrap();
+        kept.push(elsewhere);
+
+        assert_eq!(prune_superseded(&t, Duration::ZERO).evicted_units, 0);
+        assert!(kept.iter().all(|dir| dir.exists()));
+    }
+
+    #[test]
+    fn release_builds_running_builds_and_finished_programs_are_left_alone() {
+        let t = Temp::new();
+        for profile in ["root/release", "root/ios/release", "root/debug"] {
+            compiled(&t, profile, "lib", ["old", ""], &[], DAY * 9);
+            compiled(&t, profile, "lib", ["new", ""], &[], DAY);
+        }
+        let program = t.file("root/debug/app", 10, DAY * 9);
+        let lock = File::open(t.0.join("root/debug/.cargo-lock")).unwrap();
+        lock.try_lock().unwrap();
+        let busy = prune_superseded(&t, Duration::ZERO);
+        assert_eq!((busy.evicted_units, busy.skipped_busy.len()), (0, 1));
+        lock.unlock().unwrap();
+
+        let everything = PruneOptions { max_age_days: Some(0), max_bytes: Some(0), ..opts() };
+        let report = prune_build_dir(&t.0.join("root"), Duration::ZERO, &everything);
+        assert_eq!((report.superseded_units, report.evicted_units), (1, 1), "{report:?}");
+        assert!(program.exists());
+        for profile in ["root/release", "root/ios/release"] {
+            assert_eq!(children(&t.0.join(profile).join("build/lib")).len(), 2);
+        }
+    }
+
+    /// Three versions of a library, oldest first, that share an object file with their incremental
+    /// data. The older two share another, which that data no longer has.
+    #[cfg(unix)]
+    fn edited_twice(t: &Temp) -> [PathBuf; 3] {
+        let units = [("one", 4), ("two", 3), ("three", 2)]
+            .map(|(source, age)| compiled(t, "root/debug", "lib", [source, ""], &[], DAY * age).0);
+        // A link keeps the time of the file.
+        let same = t.file("root/debug/incremental/lib-1abc/s-1/same.o", 50_000, DAY * 4);
+        for unit in &units {
+            fs::hard_link(&same, unit.join("out/same.o")).unwrap();
+        }
+        let before = t.file(&format!("{}/out/before.o", units[0].display()), 7_000, DAY * 4);
+        fs::hard_link(before, units[1].join("out/before.o")).unwrap();
+        units
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dry_run_foresees_what_is_left_when_units_share_files() {
+        let t = Temp::new();
+        let units = edited_twice(&t);
+        let root = t.0.join("root");
+
+        let foreseen = prune_build_dir(&root, Duration::ZERO, &PruneOptions { dry_run: true, ..opts() });
+        assert!(units.iter().all(|unit| unit.exists()));
+        let done = prune_superseded(&t, Duration::ZERO);
+
+        assert_eq!(done.evicted_units, 2, "{done:?}");
+        assert_eq!((foreseen.before_bytes, foreseen.after_bytes), (done.before_bytes, done.after_bytes));
+        let gone = done.before_bytes - done.after_bytes;
+        assert!((9_000..10_000).contains(&gone), "two libraries and the file only they had: {gone}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ceiling_is_not_met_by_files_that_stay_under_another_name() {
+        let t = Temp::new();
+        let units = edited_twice(&t);
+        let root = t.0.join("root");
+        let max = cache_usage(&root) - 5_000;
+
+        // The oldest is a tenth of that without what it shares, and six times as much with it.
+        let report = prune(&root, profile_dirs(&root), &PruneOptions { max_bytes: Some(max), ..opts() }, None);
+
+        assert_eq!(units.map(|unit| unit.exists()), [false, false, true]);
+        assert!(report.after_bytes <= max, "{report:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_writes_a_shared_file_once_and_nothing_for_earlier_versions() {
+        let t = Temp::new();
+        let [_, _, newest] = edited_twice(&t);
+        let object = 50_000;
+        let unit = disk_usage(&newest) - object;
+        assert_eq!(one_build_bytes(&t.0.join("root/debug")), unit + object);
     }
 
     impl Drop for Temp {
@@ -1033,6 +1450,23 @@ mod tests {
 
         prune_cache(&t.0, &PruneOptions { all: true, ..opts() });
         assert!(busy.exists());
+    }
+
+    /// The tests of this binary start processes while others prune, and `scion mcp` does both too.
+    #[test]
+    fn a_directory_is_free_once_released_though_a_child_is_still_starting() {
+        let t = Temp::new();
+        t.unit("target/debug", "a", 1, &[], DAY);
+        let profile = t.0.join("target/debug");
+        let held = lock_profile_dir(&profile).unwrap();
+        assert!(lock_profile_dir(&profile).is_none() && build_is_active(&t.0));
+
+        let children: Vec<File> = held.iter().map(FileLock::inherited).collect();
+        assert_eq!(children.len(), 1, "the lock Cargo takes");
+        drop(held);
+
+        assert!(!build_is_active(&t.0));
+        assert!(lock_profile_dir(&profile).is_some());
     }
 
     #[test]

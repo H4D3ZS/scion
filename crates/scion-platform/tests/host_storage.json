@@ -1,0 +1,28 @@
+{
+  "about": "What every host answers to host_storage, as [what is checked, op, name, bytes or size of the buffer, answer, bytes that came back]. Ops: 1 read, 2 replace, 3 remove, 4 list. `fill` makes the host full, `other` lets another tab save.",
+  "steps": [
+    ["nothing was ever saved", 1, "data/a.json", 64, -1, null],
+    ["a file is kept", 2, "data/a.json", [123, 125], 0, null],
+    ["and read back", 1, "data/a.json", 64, 2, [123, 125]],
+    ["one that is larger than the buffer tells its size and fills nothing in", 1, "data/a.json", 1, 2, []],
+    ["every byte survives", 2, "data/b.0.corrupt", [0, 127, 128, 195, 40, 255], 0, null],
+    ["and comes back as it was", 1, "data/b.0.corrupt", 64, 6, [0, 127, 128, 195, 40, 255]],
+    ["an empty file is not a missing one", 2, "data/deep/c.json", [], 0, null],
+    ["it has no bytes", 1, "data/deep/c.json", 64, 0, []],
+    ["a directory lists its own files and not those below", 4, "data", 64, 18, "a.json\nb.0.corrupt"],
+    ["and not those of one whose name starts the same", 4, "dat", 64, 0, ""],
+    ["a file is replaced", 2, "data/a.json", [91, 93], 0, null],
+    ["the new one is there", 1, "data/a.json", 64, 2, [91, 93]],
+    ["a file is removed", 3, "data/a.json", 0, 0, null],
+    ["it is gone", 1, "data/a.json", 64, -1, null],
+    ["removing nothing is fine", 3, "data/a.json", 0, 0, null],
+    ["there is no fifth thing to ask for", 5, "data/a.json", 0, -2, null],
+    ["a full host", "fill"],
+    ["refuses a write", 2, "data/b.0.corrupt", [1, 2, 3, 4, 5, 6, 7, 8], -3, null],
+    ["and has what it had", 1, "data/b.0.corrupt", 64, 6, [0, 127, 128, 195, 40, 255]],
+    ["another tab", "other"],
+    ["keeps this one from writing", 2, "data/a.json", [1], -5, null],
+    ["and from removing", 3, "data/b.0.corrupt", 0, -5, null],
+    ["and not from reading", 1, "data/b.0.corrupt", 64, 6, [0, 127, 128, 195, 40, 255]]
+  ]
+}

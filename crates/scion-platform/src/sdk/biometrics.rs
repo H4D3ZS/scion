@@ -2,7 +2,7 @@
 //! `LocalAuthentication`, Android `BiometricPrompt`). Authentication is asynchronous: the result
 //! is delivered to a one-shot callback, never blocking the UI thread.
 
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use super::SdkError;
 
@@ -35,7 +35,7 @@ pub struct BiometricAvailability {
 pub struct BiometricPromptOptions {
     /// Reason shown to the user (iOS `localizedReason`, Android subtitle fallback).
     pub reason: String,
-    /// Allow the device passcode / PIN as a fallback.
+    /// Allow the device passcode / PIN as a fallback (Android: API 30 and later).
     pub fallback_to_passcode: bool,
     /// Prompt title (Android).
     pub title: String,
@@ -63,22 +63,31 @@ pub trait BiometricProvider: Send + Sync {
     fn authenticate(&self, options: &BiometricPromptOptions, callback: AuthCallback);
 }
 
-type Provider = Box<dyn BiometricProvider>;
+type Provider = Arc<dyn BiometricProvider>;
 
 fn registry() -> &'static Mutex<Option<Provider>> {
     static PROVIDER: OnceLock<Mutex<Option<Provider>>> = OnceLock::new();
     PROVIDER.get_or_init(|| Mutex::new(None))
 }
 
+/// The installed backend. The lock is released before it is called, because a backend may run a
+/// callback at once and that callback may use this module again.
+fn backend() -> Option<Provider> {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Installs the native biometric backend (host only).
 pub fn install(provider: impl BiometricProvider + 'static) {
-    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(provider));
+    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(provider));
 }
 
 /// Reports biometric availability. Without a backend: [`BiometricKind::None`], not authenticatable.
 #[must_use]
 pub fn availability() -> BiometricAvailability {
-    match registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+    match backend() {
         Some(p) => p.availability(),
         None => BiometricAvailability { kind: BiometricKind::None, can_authenticate: false },
     }
@@ -87,8 +96,7 @@ pub fn availability() -> BiometricAvailability {
 /// Authenticates the device owner, delivering the result to `callback` asynchronously. Without a
 /// backend, `callback` is invoked immediately with [`SdkError::Unavailable`].
 pub fn authenticate(options: BiometricPromptOptions, callback: AuthCallback) {
-    let guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-    match guard.as_ref() {
+    match backend() {
         Some(p) => p.authenticate(&options, callback),
         None => callback(Err(SdkError::Unavailable("no biometric backend installed".to_string()))),
     }

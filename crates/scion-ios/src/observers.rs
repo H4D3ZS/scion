@@ -9,14 +9,21 @@ use objc2_foundation::{
     NSObjectProtocol, NSProcessInfoPowerStateDidChangeNotification, NSValue,
 };
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UIApplication, UIApplicationDidReceiveMemoryWarningNotification,
+    NSValueUIGeometryExtensions, UIAccessibilityIsReduceMotionEnabled,
+    UIAccessibilityReduceMotionStatusDidChangeNotification,
+    UIAccessibilityReduceTransparencyStatusDidChangeNotification, UIApplication, UIApplicationDidBecomeActiveNotification,
+    UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
+    UIApplicationWillResignActiveNotification,
     UIContentSizeCategoryDidChangeNotification,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification, UIScreen,
-    UITraitEnvironment, UIUserInterfaceStyle, UIView, UIWindow,
+    UITraitEnvironment, UIUserInterfaceStyle, UIView, UIViewController, UIWindow,
 };
 use scion_core::{Insets, LayoutDirection, LifecycleEvent, Viewport};
 
-use crate::app::{handle_content_size_change, handle_keyboard_height_change, handle_lifecycle};
+use crate::app::{
+    handle_content_size_change, handle_host_app_state, handle_keyboard_height_change, handle_lifecycle,
+    handle_reduce_motion_change,
+};
 use crate::common::{content_size_category_to_font_scale, normalize_viewport};
 
 define_class!(
@@ -67,9 +74,35 @@ define_class!(
             dispatch2::DispatchQueue::main().exec_async(crate::app::handle_display_change);
         }
 
+        #[unsafe(method(reduceMotionStatusDidChange:))]
+        fn reduce_motion_status_did_change(&self, _notification: &NSNotification) {
+            handle_reduce_motion_change(UIAccessibilityIsReduceMotionEnabled());
+        }
+
+        #[unsafe(method(reduceTransparencyStatusDidChange:))]
+        fn reduce_transparency_status_did_change(&self, _notification: &NSNotification) {
+            // On the next turn of the main queue, when no flush holds the mounter.
+            dispatch2::DispatchQueue::main().exec_async(crate::app::handle_reduce_transparency_change);
+        }
+
         #[unsafe(method(didReceiveMemoryWarning:))]
         fn did_receive_memory_warning(&self, _notification: &NSNotification) {
             handle_lifecycle(LifecycleEvent::LowMemory);
+        }
+
+        #[unsafe(method(hostAppDidBecomeActive:))]
+        fn host_app_did_become_active(&self, _notification: &NSNotification) {
+            handle_host_app_state(LifecycleEvent::Foreground);
+        }
+
+        #[unsafe(method(hostAppWillResignActive:))]
+        fn host_app_will_resign_active(&self, _notification: &NSNotification) {
+            handle_host_app_state(LifecycleEvent::Inactive);
+        }
+
+        #[unsafe(method(hostAppDidEnterBackground:))]
+        fn host_app_did_enter_background(&self, _notification: &NSNotification) {
+            handle_host_app_state(LifecycleEvent::Background);
         }
     }
 );
@@ -83,7 +116,7 @@ impl ScionNotificationObserver {
             unsafe { msg_send![mtm.alloc::<Self>(), init] };
 
         let center = NSNotificationCenter::defaultCenter();
-        // SAFETY: `observer` is kept retained for the app lifetime and implements all three selectors.
+        // SAFETY: `observer` is kept retained for the app lifetime and implements every selector registered here.
         unsafe {
             center.addObserver_selector_name_object(
                 observer.as_ref(),
@@ -105,6 +138,18 @@ impl ScionNotificationObserver {
             );
             center.addObserver_selector_name_object(
                 observer.as_ref(),
+                sel!(reduceMotionStatusDidChange:),
+                Some(UIAccessibilityReduceMotionStatusDidChangeNotification),
+                None,
+            );
+            center.addObserver_selector_name_object(
+                observer.as_ref(),
+                sel!(reduceTransparencyStatusDidChange:),
+                Some(UIAccessibilityReduceTransparencyStatusDidChangeNotification),
+                None,
+            );
+            center.addObserver_selector_name_object(
+                observer.as_ref(),
                 sel!(didReceiveMemoryWarning:),
                 Some(UIApplicationDidReceiveMemoryWarningNotification),
                 None,
@@ -112,6 +157,22 @@ impl ScionNotificationObserver {
         }
 
         observer
+    }
+
+    /// Also follows the whole app to the front and to the background. Only an embedded screen needs
+    /// it: in an app of ours the scene delegate is told.
+    pub(crate) fn watch_app_state(&self) {
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: as in [`Self::register`]; the names are constants of UIKit.
+        unsafe {
+            for (name, selector) in [
+                (UIApplicationDidBecomeActiveNotification, sel!(hostAppDidBecomeActive:)),
+                (UIApplicationWillResignActiveNotification, sel!(hostAppWillResignActive:)),
+                (UIApplicationDidEnterBackgroundNotification, sel!(hostAppDidEnterBackground:)),
+            ] {
+                center.addObserver_selector_name_object(self.as_ref(), selector, Some(name), None);
+            }
+        }
     }
 }
 
@@ -162,17 +223,12 @@ pub(crate) fn read_viewport_from_window(
         right: view.right.max(win.right) as f32,
     };
 
-    // SAFETY: Reading `userInterfaceStyle` on the main thread from `traitCollection` is safe.
-    let dark_mode = unsafe {
-        root_view.traitCollection().userInterfaceStyle() == UIUserInterfaceStyle::Dark
-    };
-
     let viewport = normalize_viewport(
         width,
         height,
         scale_factor,
         font_scale,
-        dark_mode,
+        is_dark(root_view),
         safe_insets,
         keyboard_height,
     );
@@ -180,6 +236,22 @@ pub(crate) fn read_viewport_from_window(
         direction: read_layout_direction(),
         ..viewport
     }
+}
+
+/// Whether `root_view` is dark, as the view controller that owns it has it. UIKit gives a controller its new
+/// traits before it gives them to the view, so during `traitCollectionDidChange:` the view still names the old
+/// appearance, and no later callback is certain to come.
+fn is_dark(root_view: &UIView) -> bool {
+    let traits = match root_view.nextResponder().map(|owner| owner.downcast::<UIViewController>()) {
+        Some(Ok(controller)) => controller.traitCollection(),
+        _ => root_view.traitCollection(),
+    };
+    // SAFETY: reading `userInterfaceStyle` of a trait collection on the main thread.
+    let style = match root_view.overrideUserInterfaceStyle() {
+        UIUserInterfaceStyle::Unspecified => unsafe { traits.userInterfaceStyle() },
+        set => set,
+    };
+    style == UIUserInterfaceStyle::Dark
 }
 
 /// Reads the reading direction of the OS language. UIKit's own layout direction stays left-to-right

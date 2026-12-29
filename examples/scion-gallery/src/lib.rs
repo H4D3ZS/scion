@@ -16,6 +16,9 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use scion_ui::prelude::*;
 use scion_ui::virtualize::{virtual_grid, virtual_list};
 
@@ -29,7 +32,8 @@ pub const TABS: [(&str, &str); 5] = [
 ];
 
 /// Lab sub-pages, in segmented-control order.
-pub const LAB_PAGES: [&str; 8] = ["Themes", "Motion", "Components", "Shaders", "Lists", "Physics", "Display", "Native"];
+pub const LAB_PAGES: [&str; 9] =
+    ["Themes", "Motion", "Recipes", "Components", "Shaders", "Lists", "Physics", "Display", "Native"];
 
 /// Live appearance choice in the theme lab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,14 +131,11 @@ pub fn build_app(rt: &mut Runtime) {
         state.preset = p;
         STATE.with(|s| s.set(state));
     }
-    let dark = match state.appearance {
-        Appearance::System => rt.viewport().dark_mode,
-        Appearance::Light => false,
-        Appearance::Dark => true,
-    };
-    let mut vp = rt.viewport();
-    vp.dark_mode = dark;
-    rt.set_viewport(vp);
+    rt.set_appearance(match state.appearance {
+        Appearance::System => scion_ui::prelude::Appearance::System,
+        Appearance::Light => scion_ui::prelude::Appearance::Light,
+        Appearance::Dark => scion_ui::prelude::Appearance::Dark,
+    });
     let handles = build_gallery(rt, state.preset);
     handles.tab.set(state.tab);
     handles.catalog.set(state.lab);
@@ -319,9 +320,10 @@ fn header(cx: &mut UiContext<'_>, eyebrow: &str, title: &str, theme: Theme) {
 fn catalog_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
     // Eight sub-pages: a scrolling chip rail keeps every target 44pt on a 320pt phone.
     filter_chip_rail(cx, &LAB_PAGES, h.catalog, theme);
-    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 8] = [
+    let pages: [fn(&mut UiContext<'_>, Theme, GalleryHandles); 9] = [
         |cx, t, _| themes_page(cx, t),
         motion_page,
+        |cx, t, _| recipes_page(cx, t),
         components_page,
         |cx, t, _| shaders_page(cx, t),
         |cx, t, _| lists_page(cx, t),
@@ -801,8 +803,9 @@ fn lists_page(cx: &mut UiContext<'_>, theme: Theme) {
             format!("{STRESS_ITEMS} rows on {cells} recycled native cells; photos decode off the main thread at their exact size."),
             TextStyle::caption(theme),
         );
+        // No tag here: a virtual list already carries `scion:live-scroll`, and a second tag would
+        // replace it, so the list would stop reporting every tick and nothing would say why.
         virtual_list(cx, || STRESS_ITEMS, row, gap, height, move |cx, i| stress_row(cx, i, theme))
-            .tag("stress-list")
             .width(Dimension::Percent(100.0));
     });
     let columns = match vp.size_class() {
@@ -820,7 +823,7 @@ fn lists_page(cx: &mut UiContext<'_>, theme: Theme) {
                 .height(Dimension::Percent(100.0))
                 .reactive(move |patch| patch.set_image(ImageSource::Url(photo_url(i.get())), ContentMode::Cover));
         })
-        .tag("stress-grid")
+        // As above: a second tag would replace the list's own `scion:live-scroll`.
         .width(Dimension::Percent(100.0));
     });
 }
@@ -983,6 +986,142 @@ fn motion_page(cx: &mut UiContext<'_>, theme: Theme, h: GalleryHandles) {
         button(cx, "Open bottom sheet", ButtonVariant::Primary, theme)
             .interactive_press()
             .on_tap(move || h.sheet.set(true));
+    });
+}
+
+/// One recipe: a tile that plays the named motion when tapped, with the call written under it.
+///
+/// The node id is read back out of the build (the `Rc<Cell<..>>` idiom every animated component
+/// here uses), so a theme rebuild re-registers it instead of animating a view that is gone.
+fn recipe_tile(cx: &mut UiContext<'_>, theme: Theme, code: &'static str, symbol: &'static str, play: impl Fn(NodeId) + 'static) {
+    let target: Rc<Cell<Option<NodeId>>> = Rc::new(Cell::new(None));
+    let for_tap = Rc::clone(&target);
+    cx.vstack(move |cx| {
+        let id = cx
+            .zstack(move |cx| {
+                Icon::system(symbol, 24.0, theme.accent_ink).mount(cx);
+            })
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .height(Dimension::Px(64.0))
+            .width(Dimension::Percent(100.0))
+            .corner_radius(theme.radius_card)
+            .background(theme.accent)
+            .id();
+        target.set(Some(id));
+        cx.text(code).text_style(TextStyle::caption(theme).family("monospace")).width(Dimension::Percent(100.0));
+    })
+    .gap(theme.xs)
+    .width(Dimension::Percent(100.0))
+    .min_width(Dimension::Px(0.0))
+    .on_tap(move || {
+        if let Some(id) = for_tap.get() {
+            play(id);
+        }
+    });
+}
+
+/// The motions that have a name, each one call and nothing else (P5), and the compositions that
+/// build on them: a sequence, a parallel pair, a stagger, and a replay that interrupts itself.
+fn recipes_page(cx: &mut UiContext<'_>, theme: Theme) {
+    header(cx, "Motion", "Motions by name", theme);
+    cx.text("Tap a tile to play it. Each caption is the whole call: no timeline, no ownership, no frame scheduling.")
+        .text_style(TextStyle::body(theme))
+        .width(Dimension::Percent(100.0));
+
+    section(cx, "Entrances", theme, move |cx| {
+        ResponsiveGrid::with_min_width(140.0).gap(theme.s).mount(cx, move |cx| {
+            recipe_tile(cx, theme, "fade_in(card)", "sun.max", |node| {
+                fade_in(node).play();
+            });
+            recipe_tile(cx, theme, "scale_in(card)", "arrow.up.left.and.arrow.down.right", |node| {
+                scale_in(node).play();
+            });
+            recipe_tile(cx, theme, "spring_entrance(card)", "sparkles", |node| {
+                spring_entrance(node).play();
+            });
+            recipe_tile(cx, theme, "slide_in(card, Side::Leading, 24.0)", "arrow.right", |node| {
+                slide_in(node, Side::Leading, 24.0).play();
+            });
+        });
+    });
+
+    section(cx, "Exits", theme, move |cx| {
+        ResponsiveGrid::with_min_width(140.0).gap(theme.s).mount(cx, move |cx| {
+            // Each exit is followed by its entrance, so the tile comes back for the next tap.
+            recipe_tile(cx, theme, "fade_out(card)", "moon", |node| {
+                sequence([fade_out(node), fade_in(node).delay_ms(220)]).play();
+            });
+            recipe_tile(cx, theme, "scale_out(card)", "arrow.down.right.and.arrow.up.left", |node| {
+                sequence([scale_out(node), scale_in(node).delay_ms(220)]).play();
+            });
+            recipe_tile(cx, theme, "slide_out(card, Side::Trailing, 24.0)", "arrow.left", |node| {
+                sequence([slide_out(node, Side::Trailing, 24.0), slide_in(node, Side::Trailing, 24.0).delay_ms(220)]).play();
+            });
+            recipe_tile(cx, theme, "collapse(card) then expand(card)", "chevron.up.chevron.down", |node| {
+                sequence([collapse(node), expand(node).delay_ms(220)]).play();
+            });
+        });
+    });
+
+    section(cx, "Feedback", theme, move |cx| {
+        ResponsiveGrid::with_min_width(140.0).gap(theme.s).mount(cx, move |cx| {
+            recipe_tile(cx, theme, "press_down then press_up", "hand.tap", |node| {
+                sequence([press_down(node), press_up(node)]).play();
+            });
+            recipe_tile(cx, theme, "bounce(card)", "arrow.up", |node| {
+                bounce(node).play();
+            });
+            recipe_tile(cx, theme, "shake_motion(card)", "exclamationmark.triangle", |node| {
+                shake_motion(node).play();
+            });
+            recipe_tile(cx, theme, "sheet_in(card, 64.0)", "tray.full", |node| {
+                sheet_in(node, 64.0).play();
+            });
+        });
+    });
+
+    section(cx, "Compositions", theme, move |cx| {
+        ResponsiveGrid::with_min_width(140.0).gap(theme.s).mount(cx, move |cx| {
+            recipe_tile(cx, theme, "parallel([bounce, fade_in])", "square.stack", |node| {
+                parallel([bounce(node), fade_in(node)]).play();
+            });
+            recipe_tile(cx, theme, "bounce.repeat_times(3)", "repeat", |node| {
+                bounce(node).repeat_times(3).play();
+            });
+            recipe_tile(cx, theme, "keyframes along the way", "waveform.path", |node| {
+                animate(node)
+                    .keyframes(Channel::TranslateY, &[(0.0, 0.0), (0.25, -18.0), (0.6, 6.0), (1.0, 0.0)], 700, Curve::ease_in_out())
+                    .play();
+            });
+            recipe_tile(cx, theme, "tap again mid-flight: it reverses", "arrow.triangle.2.circlepath", |node| {
+                // The engine owns the property, so a second tap retargets from where the view is
+                // instead of starting over or fighting the first play.
+                animate(node).translate_y(-28.0).duration_bounce(0.9, 0.3).auto_reverse().play();
+            });
+        });
+    });
+
+    let shown = cx.create_signal(true);
+    section(cx, "Stagger", theme, move |cx| {
+        let rows: Rc<RefCell<Vec<NodeId>>> = Rc::new(RefCell::new(Vec::new()));
+        let for_tap = Rc::clone(&rows);
+        button(cx, "Replay stagger_entrance", ButtonVariant::Secondary, theme)
+            .interactive_press()
+            .on_tap(move || {
+                shown.set(!shown.get());
+                shown.set(true);
+                stagger_entrance(for_tap.borrow().iter().copied(), DEFAULT_STAGGER_MS).play();
+            });
+        cx.vstack(move |cx| {
+            rows.borrow_mut().clear();
+            for (symbol, title) in [("figure.run", "Morning run"), ("paintbrush", "Design review"), ("fork.knife", "Lunch"), ("paperplane", "Ship v0.4")] {
+                let id = list_row(cx, symbol, title, theme).on_tap(|| {}).id();
+                rows.borrow_mut().push(id);
+            }
+        })
+        .gap(theme.s)
+        .width(Dimension::Percent(100.0));
     });
 }
 

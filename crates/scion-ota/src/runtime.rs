@@ -8,7 +8,7 @@ use scion_layout::TextMeasurer;
 use scion_wasm_abi::{
     ABI_VERSION, CHANNEL_AI, EXPORT_ABI_VERSION, EXPORT_ADVANCE_CLOCK, EXPORT_ALLOC, EXPORT_DISPATCH_EVENT,
     EXPORT_FREE, EXPORT_INIT, EXPORT_NET_DELIVER, EXPORT_ON_LIFECYCLE, EXPORT_ON_VIEWPORT, GuestEvent, HOST_MODULE,
-    HostEffectRequest, IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, IMPORT_NET, decode_host_effect, decode_mutation_ops_capped,
+    HostEffectRequest, IMPORT_EMIT_EFFECT, IMPORT_LOG, IMPORT_MEASURE_TEXT, IMPORT_NET, IMPORT_STORAGE, decode_host_effect, decode_mutation_ops_capped,
     encode_guest_event, encode_viewport, pack_size_f32, unpack_ptr_len,
 };
 use scion_net::bridge::HostBridge;
@@ -89,6 +89,9 @@ pub struct OtaSession {
     init_fn: TypedFunc<(u32, u32), u64>,
     dispatch_fn: TypedFunc<(u32, u32), u64>,
     advance_clock_fn: TypedFunc<u64, u64>,
+    clock_pending_fn: Option<TypedFunc<(), u32>>,
+    /// Whether the guest had timers waiting when its last call returned.
+    clock_pending: bool,
     on_viewport_fn: TypedFunc<(u32, u32), u64>,
     on_lifecycle_fn: Option<TypedFunc<u32, u64>>,
     net_deliver_fn: Option<TypedFunc<(u32, u32), u64>>,
@@ -118,15 +121,14 @@ impl OtaSession {
 
     /// Instantiates `wasm_bytes` inside `wasmi` (pure bytecode interpreter, zero JIT) with
     /// strictly sandboxed `scion_host` imports (`host_measure_text`, `host_emit_effect`, `host_log`,
-    /// `host_net`)
+    /// `host_net`, `host_storage`)
     /// and the given [`OtaLimits`] (fuel metering + linear-memory cap).
     pub fn instantiate_with_limits(
         wasm_bytes: &[u8],
         measurer: Box<dyn TextMeasurer>,
         limits: OtaLimits,
     ) -> Result<Self, OtaError> {
-        // wasmi's default (lazy translation, charged to fuel): what shipped OTA patches have
-        // always run with, and what `OtaLimits::fuel_per_dispatch` budgets are tuned for.
+        // wasmi's default: a function is translated when it is first called.
         Self::instantiate_inner(wasm_bytes, measurer, limits, wasmi::CompilationMode::default())
     }
 
@@ -146,6 +148,13 @@ impl OtaSession {
         let mut config = wasmi::Config::default();
         config.consume_fuel(true);
         config.compilation_mode(mode);
+        // Fuel bounds what a call executes. Translating a function happens once and is bounded by the module's
+        // size, so charging it to the call that happens to come first would shrink the budget of larger apps.
+        config.fuel_cost(wasmi::CustomFuelCosts {
+            bytes_copied_per_fuel: 64,
+            fuel_per_bytes_translated: 0,
+            fuel_per_bytes_validated: 0,
+        });
         let engine = Engine::new(&config);
         let module = Module::new(&engine, wasm_bytes)
             .map_err(|e| OtaError::WasmTrap(format!("module validation failed: {e}")))?;
@@ -182,12 +191,8 @@ impl OtaSession {
                     } else {
                         Some(max_width)
                     };
-                    let (w, h) = caller.data_mut().measurer.measure(
-                        &text,
-                        font_size,
-                        weight.min(u16::MAX as u32) as u16,
-                        max_w,
-                    );
+                    let measurer = caller.data_mut().measurer.as_mut();
+                    let (w, h) = scion_wasm_abi::measure_for_guest(measurer, &text, font_size, weight, max_w);
                     Ok(pack_size_f32(w, h))
                 },
             )
@@ -286,6 +291,12 @@ impl OtaSession {
             )
             .map_err(|e| OtaError::WasmTrap(format!("failed binding host_net: {e}")))?;
 
+        // 5. `host_storage(op, name_ptr, name_len, ptr, len) -> i32`: -4, this host keeps nothing. A development
+        // guest gets its state from the hot-reload snapshot, and must not write into the installed app's files.
+        linker
+            .func_wrap(HOST_MODULE, IMPORT_STORAGE, |_: u32, _: u32, _: u32, _: u32, _: u32| -> i32 { -4 })
+            .map_err(|e| OtaError::WasmTrap(format!("failed binding host_storage: {e}")))?;
+
         let mut store = Store::new(
             &engine,
             HostState {
@@ -343,6 +354,7 @@ impl OtaSession {
         let advance_clock_fn = instance
             .get_typed_func(&store, EXPORT_ADVANCE_CLOCK)
             .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ADVANCE_CLOCK}: {e}")))?;
+        let clock_pending_fn = instance.get_typed_func(&store, scion_wasm_abi::EXPORT_CLOCK_PENDING).ok();
         let on_viewport_fn = instance
             .get_typed_func(&store, EXPORT_ON_VIEWPORT)
             .map_err(|e| OtaError::WasmTrap(format!("missing {EXPORT_ON_VIEWPORT}: {e}")))?;
@@ -366,6 +378,8 @@ impl OtaSession {
             init_fn,
             dispatch_fn,
             advance_clock_fn,
+            clock_pending_fn,
+            clock_pending: false,
             on_viewport_fn,
             on_lifecycle_fn,
             net_deliver_fn,
@@ -452,6 +466,12 @@ impl OtaSession {
             .map_err(|e| OtaError::WasmTrap(format!("scion_advance_clock trapped: {e}")))?;
         self.record_fuel();
         self.read_and_free_ops(packed)
+    }
+
+    /// Whether the guest has timers waiting: the host then calls [`Self::advance_clock`] with each
+    /// frame's elapsed time. Always `false` for a guest built before the signal existed.
+    pub fn clock_pending(&self) -> bool {
+        self.clock_pending
     }
 
     /// Calls `scion_on_viewport` with an updated `viewport` and returns layout/style diffs.
@@ -601,6 +621,10 @@ impl OtaSession {
     }
 
     fn read_and_free_ops(&mut self, packed: u64) -> Result<Vec<MutationOp>, OtaError> {
+        // Every call that can start or finish a timer ends here.
+        self.clock_pending = self
+            .clock_pending_fn
+            .is_some_and(|f| f.call(&mut self.store, ()).is_ok_and(|waiting| waiting != 0));
         let (out_ptr, out_len) = unpack_ptr_len(packed);
         if out_len == 0 {
             return Ok(Vec::new());

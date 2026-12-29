@@ -1,32 +1,11 @@
-//! `scion::sdk::browser` — a dismissible in-app browser, a typed facade over the canonical
-//! [`crate::browser`] handler (iOS `SFSafariViewController`, Android Custom Tabs) the platform
-//! hosts already register. This module only re-shapes the options; it does not duplicate the
+//! `scion::sdk::browser` — a dismissible in-app browser on iOS (`SFSafariViewController`), the
+//! default browser on Android. A typed facade over the canonical [`crate::browser`] handler the
+//! platform hosts already register. This module only re-shapes the options; it does not duplicate the
 //! native presentation.
 
 use crate::PlatformError;
 use crate::browser::{self, BrowserOptions as CoreOptions};
-
-/// How to present the in-app browser.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Presentation {
-    /// A modal sheet / card over the app (the default).
-    #[default]
-    Sheet,
-    /// Full screen.
-    FullScreen,
-}
-
-/// The dismiss button style (iOS `SFSafariViewController.dismissButtonStyle`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DismissButtonStyle {
-    /// "Done" (default).
-    #[default]
-    Done,
-    /// "Close".
-    Close,
-    /// "Cancel".
-    Cancel,
-}
+pub use crate::browser::{DismissButtonStyle, Presentation};
 
 /// Options for [`open`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,7 +20,8 @@ pub struct BrowserOptions {
     pub prefers_reader: bool,
 }
 
-/// Opens `url` (http/https) in the dismissible in-app browser.
+/// Opens `url` (http/https) in the dismissible in-app browser on iOS, or in the default browser on
+/// Android, where the options have no effect.
 ///
 /// # Errors
 /// When the URL is not http(s), no browser handler is installed, or presentation fails.
@@ -51,14 +31,15 @@ pub fn open(url: &str, options: BrowserOptions) -> Result<(), PlatformError> {
         CoreOptions {
             prefers_reader: options.prefers_reader,
             accent_rgba: options.toolbar_color,
+            dismiss_button_style: options.dismiss_button_style,
+            presentation: options.presentation,
         },
     )
 }
 
 /// Dismisses the in-app browser if one is showing.
 ///
-/// On iOS the sheet also dismisses via its own Done button; this is a best-effort programmatic
-/// dismiss. A no-op when nothing is presented.
+/// On Android the page is in another app, so there is nothing to dismiss.
 pub fn dismiss() {
     browser::dismiss_in_app();
 }

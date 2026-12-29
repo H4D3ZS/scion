@@ -2,12 +2,40 @@
 //!
 //! [`Icon::system`] names a platform symbol — SF Symbols on iOS (`UIImage::systemImageNamed`
 //! with a point-size + weight configuration, e.g. `"house.fill"`, `"magnifyingglass"`,
-//! `"bag.fill"`, `"heart"`), Material Icons on Android — rendered as a template image tinted
-//! with the given color. It rides on the existing `ImageSource::Asset` channel using the
-//! `sf:<name>` naming convention, so no core protocol change is needed; on hosts without a
-//! symbol provider the asset simply resolves to nothing (clean fallback, layout unaffected).
+//! `"bag.fill"`, `"heart"`) — rendered as a template image tinted with the given color. It rides on
+//! the existing `ImageSource::Asset` channel using the `sf:<name>` naming convention, so no core
+//! protocol change is needed. Android and the web draw the same names from a bundled set of
+//! Material Symbols ([`scion_core::SYMBOL_NAMES`]); a name outside it stays empty there, which
+//! `scion check` reports.
 
 use scion_core::{ContentMode, Dimension, ImageSource, NodeBuilder, UiContext};
+
+/// Says so, once per name, when a symbol only iOS can draw is asked for: everywhere else it leaves
+/// an empty square, which is easy to miss in a screenshot and hard to explain in a bug report.
+/// `scion check` catches the names written as literals at the call; this catches the ones that
+/// arrive through a variable. Debug builds only — a shipped app says nothing.
+#[cfg(debug_assertions)]
+fn warn_if_unknown(name: &str) {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    thread_local! {
+        static SAID: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    }
+    if name.is_empty() || scion_core::has_symbol(name) {
+        return;
+    }
+    let fresh = SAID.with(|said| said.borrow_mut().insert(name.to_string()));
+    if fresh {
+        eprintln!(
+            "scion: the system symbol `{name}` is drawn on iOS only and stays empty on Android and the web. \
+             Use a name from `scion_core::SYMBOL_NAMES`, or an image."
+        );
+    }
+}
+
+/// Release builds say nothing and pay nothing.
+#[cfg(not(debug_assertions))]
+const fn warn_if_unknown(_name: &str) {}
 
 /// Asset-name prefix that marks a platform system symbol.
 pub const SYSTEM_SYMBOL_PREFIX: &str = "sf:";
@@ -25,8 +53,10 @@ impl Icon {
     /// A platform system symbol by name, regular weight.
     #[must_use]
     pub fn system(name: impl Into<String>, size: f32, color_rgba: u32) -> Self {
+        let name = name.into();
+        warn_if_unknown(&name);
         Self {
-            name: name.into(),
+            name,
             size,
             weight: 400,
             color_rgba,

@@ -1,7 +1,11 @@
 //! Embedded native content: `PlatformView` factories, the sandboxed `WKWebView`, and the
 //! `UITextView` behind `RichTextInput`.
 //!
+//! The plugins' native halves, which can make such views too, are in [`plugins`].
+//!
 //! `objc2-web-kit` binds `WKWebView` for macOS only, so WebKit is messaged directly here.
+
+pub(crate) mod plugins;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -10,13 +14,16 @@ use std::rc::Rc;
 use block2::Block;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send};
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
-use objc2_ui_kit::{UIScrollView, UIScrollViewDelegate, UITextView, UITextViewDelegate, UIView, UIViewAutoresizing};
+use objc2_ui_kit::{
+    UIButton, UIScrollView, UIScrollViewDelegate, UITextField, UITextView, UITextViewDelegate, UIView,
+    UIViewAutoresizing,
+};
 use scion_core::{
-    EventPayload, GestureOwnership, HandlerId, NavigationDecision, NavigationEvent, NavigationPhase,
-    NativeViewSlot, WebViewConfig, WebViewPolicy,
+    EventKind, EventPayload, GestureOwnership, HandlerId, NativeViewSlot, NavigationDecision,
+    NavigationEvent, NavigationPhase, WebViewConfig, WebViewPolicy,
 };
 
 use crate::app::enqueue_event_and_flush;
@@ -92,8 +99,8 @@ pub(crate) struct MountedPlatformView {
 
 /// Fills `container` with the view registered for `slot`, if there is one. The view fills the
 /// container (which clips to its frame and sits in z-order where the node sits), and with
-/// [`GestureOwnership::HostFirst`] the nearest enclosing `UIScrollView` stops cancelling touches
-/// that begin on it, so a pan on the view never scrolls the page.
+/// [`GestureOwnership::HostFirst`] the enclosing scroll views leave it the touches that begin on it,
+/// so a pan on the view never scrolls the page.
 pub(crate) fn mount_platform_view(
     container: &UIView,
     slot: &NativeViewSlot,
@@ -107,18 +114,43 @@ pub(crate) fn mount_platform_view(
     view.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
     container.addSubview(&view);
     if gestures == GestureOwnership::HostFirst {
+        // Read by `ScionScrollView` for each touch.
         container.setExclusiveTouch(true);
-        let mut ancestor = container.superview();
-        while let Some(current) = ancestor {
-            if let Some(scroll) = current.downcast_ref::<UIScrollView>() {
-                scroll.setCanCancelContentTouches(false);
-                scroll.setDelaysContentTouches(false);
-                break;
-            }
-            ancestor = current.superview();
-        }
     }
     Some(MountedPlatformView { slot: slot.name().to_string(), view })
+}
+
+define_class!(
+    /// The scroll container. Content gets its touches at once, so this decides which of them a drag
+    /// takes back to scroll with.
+    #[unsafe(super(UIScrollView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionScrollView"]
+    pub struct ScionScrollView;
+
+    impl ScionScrollView {
+        /// UIKit keeps every touch that begins on a `UIControl`, so a drag from a button or a text
+        /// field would not scroll. A slider still keeps its touch, and so does a host-first view.
+        #[unsafe(method(touchesShouldCancelInContentView:))]
+        fn touches_should_cancel(&self, view: &UIView) -> bool {
+            let host_first = std::iter::successors(Some(view.retain()), |v| v.superview())
+                .any(|v| v.isExclusiveTouch());
+            let tappable = view.downcast_ref::<UIButton>().is_some()
+                || view.downcast_ref::<UITextField>().is_some();
+            // SAFETY: `UIScrollView` implements this method with this signature.
+            !host_first
+                && (tappable || unsafe { msg_send![super(self), touchesShouldCancelInContentView: view] })
+        }
+    }
+);
+
+impl ScionScrollView {
+    /// Allocates a scroll view with an empty frame.
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: `initWithFrame:` is `UIScrollView`'s designated initializer; this subclass has
+        // `()` ivars.
+        unsafe { msg_send![mtm.alloc::<Self>(), initWithFrame: CGRect::ZERO] }
+    }
 }
 
 /// Hands `params` to the update handler of the slot `mounted` came from.
@@ -316,11 +348,12 @@ fn current_url(web_view: &AnyObject) -> String {
 
 /// Instance variables stored inside [`ScionTextViewDelegate`].
 pub struct TextViewDelegateIvars {
-    handler_id: HandlerId,
+    text_handler: Cell<Option<HandlerId>>,
+    focus_handler: Cell<Option<HandlerId>>,
 }
 
 define_class!(
-    /// `UITextViewDelegate` forwarding edits to Rust.
+    /// `UITextViewDelegate` forwarding edits and focus to Rust.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "ScionTextViewDelegate"]
@@ -333,18 +366,45 @@ define_class!(
     unsafe impl UITextViewDelegate for ScionTextViewDelegate {
         #[unsafe(method(textViewDidChange:))]
         fn text_view_did_change(&self, text_view: &UITextView) {
-            let text = text_view.text().to_string();
-            enqueue_event_and_flush(self.ivars().handler_id, EventPayload::Text(text));
+            if let Some(handler) = self.ivars().text_handler.get() {
+                enqueue_event_and_flush(handler, EventPayload::Text(text_view.text().to_string()));
+            }
+        }
+
+        #[unsafe(method(textViewDidBeginEditing:))]
+        fn text_view_did_begin_editing(&self, _text_view: &UITextView) {
+            self.focus_changed(true);
+        }
+
+        #[unsafe(method(textViewDidEndEditing:))]
+        fn text_view_did_end_editing(&self, _text_view: &UITextView) {
+            self.focus_changed(false);
         }
     }
 );
 
 impl ScionTextViewDelegate {
-    pub(crate) fn new(handler_id: HandlerId, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = mtm
-            .alloc::<Self>()
-            .set_ivars(TextViewDelegateIvars { handler_id });
+    pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(TextViewDelegateIvars {
+            text_handler: Cell::new(None),
+            focus_handler: Cell::new(None),
+        });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Sends `event` (`TextChanged` or `FocusChanged`) to `handler_id`.
+    pub(crate) fn set_handler(&self, event: EventKind, handler_id: HandlerId) {
+        match event {
+            EventKind::TextChanged => self.ivars().text_handler.set(Some(handler_id)),
+            EventKind::FocusChanged => self.ivars().focus_handler.set(Some(handler_id)),
+            _ => {}
+        }
+    }
+
+    fn focus_changed(&self, focused: bool) {
+        if let Some(handler) = self.ivars().focus_handler.get() {
+            enqueue_event_and_flush(handler, EventPayload::Focus(focused));
+        }
     }
 }

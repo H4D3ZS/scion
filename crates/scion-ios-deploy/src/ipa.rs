@@ -194,7 +194,7 @@ mod tests {
         let file = File::open(&ipa).unwrap();
         let mut archive = ZipArchive::new(file).unwrap();
         let mut names: Vec<String> = (0..archive.len())
-            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .map(|i| archive.by_index(i).unwrap().name().unwrap().to_string())
             .collect();
         names.sort();
         assert!(names.contains(&"Payload/".to_string()));
@@ -203,6 +203,46 @@ mod tests {
         assert!(names.contains(&"Payload/Demo.app/Demo".to_string()));
         assert!(names.contains(&"Payload/Demo.app/_CodeSignature/CodeResources".to_string()));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Reads the archive back with Info-ZIP, not with the crate that wrote it. An app whose
+    /// executable bit or framework links are lost installs and then does not start.
+    #[cfg(unix)]
+    #[test]
+    fn unzip_restores_modes_links_and_content() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!("scion_ipa_unzip_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let app = dir.join("Demo.app");
+        fs::create_dir_all(app.join("Versions/A")).unwrap();
+        fs::write(app.join("Demo"), b"binary").unwrap();
+        fs::set_permissions(app.join("Demo"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(app.join("logo.txt"), b"logo").unwrap();
+        fs::set_permissions(app.join("logo.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+        symlink("A", app.join("Versions/Current")).unwrap();
+
+        let ipa = dir.join("Demo.ipa");
+        package_app_to_ipa(&app, &ipa).unwrap();
+        let out = dir.join("out");
+        let status = std::process::Command::new("unzip")
+            .arg("-q")
+            .arg(&ipa)
+            .arg("-d")
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let unpacked = out.join("Payload/Demo.app");
+        let mode = |name: &str| {
+            fs::metadata(unpacked.join(name)).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!(fs::read(unpacked.join("Demo")).unwrap(), b"binary");
+        assert_eq!(mode("Demo"), 0o755);
+        assert_eq!(mode("logo.txt"), 0o644);
+        assert_eq!(fs::read_link(unpacked.join("Versions/Current")).unwrap(), Path::new("A"));
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use scion_cli::check::{GateStatus, run_check, run_check_strict};
+use scion_cli::check::{GateStatus, Skip, run_check, run_check_strict};
 use scion_cli::dev::{DevOptions, run_dev, run_gc};
 use scion_cli::device::{boot_device, list_devices, screenshot_device, tap_device};
 use scion_cli::docs::{
@@ -15,7 +15,9 @@ use scion_cli::doctor::run_doctor_in;
 use scion_cli::mcp::McpServer;
 use scion_cli::project_docs::write_project_docs;
 use scion_cli::paths::shared_target_dir;
-use scion_cli::scaffold::{ScionSource, scaffold_project_with_template};
+use scion_cli::scaffold::{
+    Architecture, ScionSource, scaffold_project_with_architecture, scaffold_project_with_template,
+};
 use scion_cli::templates::Template;
 use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
 use scion_cli::skills::{
@@ -24,10 +26,19 @@ use scion_cli::skills::{
 use scion_cli::release::{BuildStage, run_release};
 use scion_cli::ship::{AndroidFormat, ShipOptions, ShipPlatform, run_ship};
 use scion_cli::verify::{
-    is_framework_checkout, run_verify_hello_lippie, run_verify_hello_lippie_on_screen, run_verify_project,
+    VerifyScope, audit_hello_lippie_scoped, is_framework_checkout, resolve_initial_screen, run_verify_hello_lippie,
+    run_verify_project_scoped,
 };
 
 fn main() -> ExitCode {
+    let code = dispatch();
+    if code != ExitCode::SUCCESS && scion_cli::build_lock::contended() {
+        return ExitCode::from(scion_cli::build_lock::CONTENTION_EXIT);
+    }
+    code
+}
+
+fn dispatch() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         print_help();
@@ -37,10 +48,29 @@ fn main() -> ExitCode {
         println!("scion {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if let Some(usage) = scion_cli::help::requested(&help_text(), &args) {
+        print!("{usage}");
+        return ExitCode::SUCCESS;
+    }
 
+    if let Err(err) = known_options(&args) {
+        if args[0] == "verify" {
+            // Its stdout is a report either way.
+            println!("{}", serde_json::json!({ "passed": false, "error": err }));
+        }
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
+
+    if args[0] == "storage" && args.get(1).is_some_and(|sub| sub == "guard") {
+        // Its exit code is that of the command it runs.
+        return ExitCode::from(u8::try_from(scion_cli::storage::guard::run(&args[2..])).unwrap_or(1));
+    }
     match args[0].as_str() {
-        "web" | "ota" | "ai" | "go" | "cache" | "storage" | "clean" | "plugin" => {
+        "api" | "web" | "ota" | "ai" | "go" | "cache" | "storage" | "clean" | "plugin" | "diagnose"
+        | "knowledge" | "compose" | "handoff" => {
             let result = match args[0].as_str() {
+                "api" => scion_cli::api::run(&args[1..]).map_err(|err| format!("error: {err}").into()),
                 "web" => scion_cli::web::run(&args[1..]),
                 "ota" => scion_cli::ota::run(&args[1..]),
                 "ai" => scion_cli::ai::run(&args[1..]),
@@ -48,6 +78,10 @@ fn main() -> ExitCode {
                 "storage" => scion_cli::storage::run(&args[1..]),
                 "clean" => scion_cli::cache::run_clean(&args[1..]),
                 "plugin" => scion_cli::plugin::run(&args[1..]).map_err(Into::into),
+                "diagnose" => scion_cli::diagnose::run(&args[1..]),
+                "knowledge" => scion_cli::knowledge::run(&args[1..]),
+                "compose" => scion_cli::compose::run(&args[1..]),
+                "handoff" => scion_cli::handoff::run(&args[1..]),
                 _ => scion_cli::go::run(&args[1..]),
             };
             match result {
@@ -99,16 +133,35 @@ fn main() -> ExitCode {
         "sdk" => cmd_sdk(&args[1..]),
         "skills" => cmd_skills(&args[1..]),
         "gc" => cmd_gc(&args[1..]),
+        "build-lock" => ExitCode::from(u8::try_from(scion_cli::build_lock::run(&args[1..])).unwrap_or(1)),
         other => {
-            eprintln!("error: unknown subcommand '{other}'\n");
-            print_help();
+            eprintln!("{}", scion_cli::help::unknown_command(&help_text(), other));
             ExitCode::FAILURE
         }
     }
 }
 
+/// Refuses options that the command would ignore, and a password among them before anything repeats it.
+fn known_options(args: &[String]) -> Result<(), String> {
+    if args[0] == "ship" {
+        scion_cli::signing::refuse_secret_arguments(&args[1..])?;
+    }
+    scion_cli::help::operands(args).map(|_| ())
+}
+
+/// The path among the arguments of `command`, else the current directory.
+fn path_operand(command: &[&str], args: &[String]) -> PathBuf {
+    let line: Vec<String> = command.iter().map(ToString::to_string).chain(args.iter().cloned()).collect();
+    let given = scion_cli::help::operands(&line).ok().flatten().and_then(|found| found.first().map(PathBuf::from));
+    given.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
 fn print_help() {
-    println!(
+    println!("{}", help_text());
+}
+
+fn help_text() -> String {
+    format!(
         r#"scion {} — Project Scion direct-runtime mobile UI CLI
 
 USAGE:
@@ -122,9 +175,16 @@ COMMANDS:
     ota publish --stage <post-dev|production> --version <v> [--package <name>|--wasm <file>] [--push]
                                         Sign a .wasm patch onto the stage's OTA channel, without
                                         Xcode or Gradle
-    ai init|test                        Set up native AI, or run AI tests (--with-local-ai adds GGUF)
+    ai init|test                        `init` sets up nothing yet and says why; `test` runs AI tests (no --with-local-ai: unsupported)
+    new screen <name> [--feature <name>]
+                                        Add a screen and its test to a feature of this app
+    new feature <name>                  Add a feature crate with a screen, a test and a tab
     new <name> [--dir <path>] [--scion-path <framework-dir>] [--with-skills]
-                                        Scaffold a minimal Safe Rust app + .mcp.json
+        [--architecture <starter|standard|enterprise|fullstack>]
+                                        Scaffold a minimal Safe Rust app + .mcp.json. An architecture
+                                        adds crates for its layers: standard has the rules (domain),
+                                        enterprise also ports and stores (app-core, infra-device),
+                                        fullstack also a server (backend, api-contract, infra-api)
     add <module...> | add --list        Enable native SDK modules (push, camera, photos, audio,
                                         biometrics, location, secure-store, sqlite, ...): writes the
                                         [sdk] block in scion.toml and reports the Cargo features,
@@ -134,32 +194,52 @@ COMMANDS:
     check [path] [--strict] [--static-only] [--json] [--require-tools]
                                         Static guardrails + cargo check with a gate receipt
                                         (--strict adds docs-sync and the 2.5.2 release-binary
-                                        audit; a missing SDK reports DEGRADED, --require-tools
-                                        makes that a failure)
+                                        audit; a check that could not run here, for want of an
+                                        SDK or a built iOS release, reports DEGRADED, and
+                                        --require-tools makes that a failure)
+    diagnose [--log <file>|-] [--json] [--full] [--save]
+                                        Classify a failed build, test or deploy from its log
+                                        (--save keeps a local, unverified incident)
+    knowledge search|show|list|validate|record|receipt|incidents|evaluate
+                                        Verified past investigations, offline (--help for options)
+    compose --plan <plan.json|-> [--out <path>] | --example <name> [--v2] | --schema [--v2] | --json-schema
+                                        Render a screen from a plan of validated operations
+                                        (state, derived, inputs, buttons, forms, grids, actions)
+    handoff [--base <ref>] [--next <text>] [--out <file>] [--json]
+                                        A compact record for the next session: commits, verified
+                                        knowledge, what not to repeat, open items, next action
+    api search <words> | show <item> | platforms [name] [--json]
+                                        Look up the real API: signature, source line, example and
+                                        iOS / Android / Web support (exit 1 when it does not exist)
+    docs --task <text|file|-> [--budget <tokens>] [--error <log|text>] [--have <names>] [--json]
+                                        What one task needs from the guide and the API: a recipe,
+                                        exact signatures, platform limits (--section <name>, --guide)
     docs --llms [--index | --topic <name>]
-                                        Emit llms.txt reference, root index, or a topic-scoped
-                                        (layout|state|navigation|data|ai|security|ota|shipping|plugins)
-                                        guide
+                                        Emit llms.txt reference, root index, or one topic guide
+                                        (an unknown topic lists them all)
     docs --write [--dir <path>]         Regenerate ARCHITECTURE.md and llms.txt from the code
     device <list|boot|screenshot|tap>   Unified JSON device hub (iOS simctl + Android adb/emulator)
-    devices --ios [--json]              List all iOS targets (usb, wifi, sim, vphone) purely in Rust
+    devices --ios [--json]              List all iOS targets (usb, wifi, sim) purely in Rust
     deploy --ios [--p12 <file> --profile <file>] [--app <bundle.app>|--package <name>]
                  [--target <id|name|kind>] [--bundle-id <id>] [--release] [--phonycode]
                  [--out <ipa>] [--launch] [--logs] [--timeout <N>] [--json]
-                                        Sign (apple-codesign), install (usbmuxd/simctl/vphone), launch,
+                                        Sign (apple-codesign), install (usbmuxd/simctl), launch,
                                         and stream logs purely in Rust
     phonycode <doctor|devices|build|run|screenshot>
-                                        Xcode-free cross-platform iOS build, signing & target driver
-    run --ios [--device | --target <id|vphone|usb|sim>] [--p12 <file> --profile <file>]
+                                        Xcode-free iOS build and signing (on a Mac) & target driver
+    run --ios [--device | --target <id|usb|sim>] [--p12 <file> --profile <file>]
               [--package <name>] [--release] [--phonycode] [--logs]
-                                        Build and run on a physical iPhone, Simulator, or vphone VM
+                                        Build and run on a physical iPhone or Simulator, from a Mac.
+                                        A virtual iPhone is blocked, pending legal review
     dev [--device <sim|ios|android|host:port>] [--package <name>] [--no-watch] [--no-install]
         [--guest <package>] [--entry <fn>] [--keys <rR...>] [--token <pairing token>]
         Interactive hot reload: r reload (keep state), R restart, p perf HUD, d DevTools,
-        c clear, q quit. Saving .rs reloads; *.tokens.json / .metal / .agsl patch live.
+        c clear, q quit. Builds, installs and launches the app on sim and android first
+        (ANDROID_SERIAL names one of several). Saving .rs reloads; *.tokens.json / .metal / .agsl patch live.
     dev --once --platform <ios|android> [--package <name>] [--screen <route>]
-                                        Incremental build/package loop using the shared cache
-                                        (--screen deep-launches a single screen)
+                                        Build and package a debug app once, and install and launch it
+                                        on the booted Simulator or attached Android device, if there is
+                                        one (--screen deep-launches a single screen, iOS only)
     mcp [--root <dir>] [--read-only] [--host <addr>] [--port <n>]
                                         Start the JSON-RPC 2.0 MCP server (stdio by default;
                                         HTTP when --host is set; non-loopback hosts require a
@@ -170,9 +250,13 @@ COMMANDS:
     build --release --platform <ios|android> [--package <name>] [--dir <path>] [--abi <list>]
                                         Release cross-compile with crash symbols exported to
                                         dist/symbols/ (iOS .dSYM, Android unstripped .so, manifest)
-    verify [--dir <path>] [--screen <route>] [--reference]
+    ui list | eject <name>              List or copy a component's source into the app
+    verify [--dir <path>] [--screen <route> | --all-screens] [--reference] [--summary]
                                         Multi-viewport + accessibility + parity layout audit (JSON)
-                                        of the app in the current project (--reference: hello-lippie)
+                                        of every screen the app in the current project declares in
+                                        Route::every_route (--all-screens: fail when it declares
+                                        none; --screen: only that one; --reference: hello-lippie;
+                                        --summary: failing scenarios in full, passing ones by name)
     devtools [--port 9339] [--http-port 9340] [--tui | --json [--seconds N]] [--no-open]
                                         Live profiler + inspector for a running debug app (browser
                                         dashboard; adb forward for Android, direct for Simulator)
@@ -181,18 +265,20 @@ COMMANDS:
     bench [SCENARIO...] [--platform <ios|android|host>] [--seconds N] [--max-p99-ms 8.33]
           [--budget-multiplier 1.0] [--max-dropped N] [--hz 120 (host)] [--json]
                                         Frame-time benchmark: P50/P95/P99/P99.9, dropped vsyncs,
+                                        motion-step and touch-to-frame time, CPU (device), startup,
                                         peak RSS; scenarios virtual_list_1000, theme_rebuild,
-                                        hero_morph, glass_shader_scroll
+                                        hero_morph, glass_shader_scroll, motion_single,
+                                        motion_swarm, scroll_motion_state, navigation_churn
     identity [--tolerance 0.5] [--width 360.0] [--json]
                                         Cross-platform frame-identity & 44x44 touch-target audit
-    ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload] [--with-local-ai]
+    ship --platform <ios|android> [--format apk|aab] [--abi <list>] [--ad-hoc] [--dry-run] [--cloud] [--upload]
                                         Pre-flight audit, release build, pure-Rust iOS/Android signing
     ship --stage <dev|post-dev|production> --platform <ios|android> [--go] [--guest <pkg>|--wasm <file>] [--force-rebuild]
                                         Staged release: local build, TestFlight/Play Internal, or
                                         store. Reuses the cached native shell when nothing native
                                         changed
     ship --status [--json]              List the cached native shells
-    open ios [--package <name>] [--no-open]
+    open ios [--package <name>] [--new-extension <name>] [--no-open]
                                         Generate .scion/ios/App.xcodeproj and open it in Xcode
     sdk <status|verify|pin|import-ios|ios-status> [--dir <path>] [--json]
                                         Inspect/verify scion.lock runner checksums or import an external iPhoneOS.sdk
@@ -202,15 +288,23 @@ COMMANDS:
     plugin add <slug>... [--dir <app>] [--force]
                                         Install plugins into Cargo.toml and scion.toml
     skills list | install [path] [--target claude|codex|agents|all] [--skill <name>|all]
-                                        List or install the 6 bundled skills + references + AGENTS.md
+                                        List or install the bundled skills + references + AGENTS.md
     cache status [--json]               Show disk usage of the shared caches and local target/ dirs
     cache prune [--days 7] [--max-gb 8] [--all] [--dry-run] [--json]
                                         Evict least-recently-used build artifacts
+    storage [inspect|clean|reclaim|duplicates|budget|preflight|guard] [--json]
+                                        What Scion and Cargo keep on disk, what of it can go, and the
+                                        free space a build must leave (--help for options)
     clean [path]                        Remove a project's local target/ (keeps target/ship)
     gc [--max-age-days <N>] [--dry-run] Prune stale target cache & unavailable simulators
+    build-lock run [--dir <path>] [--timeout <secs> | --no-wait] [--json] -- <command...>
+                                        Run a cargo command that no scion build or cleanup can overlap
+                                        (exits 75 if the lock stays busy)
+    build-lock status [--dir <path>] [--json]
+                                        Show who holds the build lock
 "#,
         env!("CARGO_PKG_VERSION")
-    );
+    )
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -223,9 +317,35 @@ fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
-fn cmd_new(args: &[String]) -> ExitCode {
+/// `scion new screen` and `scion new feature`, in the app the current directory is in.
+fn cmd_new_part(kind: &str, args: &[String]) -> ExitCode {
     let Some(name) = args.first().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: scion new <name> [--dir <parent>] [--scion-path <framework-dir>] [--template <blank|commerce|social|dashboard>] [--with-skills]");
+        eprintln!("usage: scion new screen <name> [--feature <name>]\n       scion new feature <name>");
+        return ExitCode::FAILURE;
+    };
+    let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let added = match kind {
+        "screen" => scion_cli::grow::add_screen(&dir, name, flag_value(args, "--feature").as_deref()),
+        _ => scion_cli::grow::add_feature(&dir, name),
+    };
+    match added {
+        Ok(added) => {
+            print!("{added}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_new(args: &[String]) -> ExitCode {
+    if let Some(kind @ ("screen" | "feature")) = args.first().map(String::as_str) {
+        return cmd_new_part(kind, &args[1..]);
+    }
+    let Some(name) = args.first().filter(|a| !a.starts_with('-')) else {
+        eprintln!("usage: scion new <name> [--dir <parent>] [--scion-path <framework-dir>] [--template <blank|commerce|social|dashboard>] [--architecture <starter|standard|enterprise|fullstack>] [--with-skills]");
         return ExitCode::FAILURE;
     };
     let parent = flag_value(args, "--dir")
@@ -258,12 +378,31 @@ fn cmd_new(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match scaffold_project_with_template(&parent, name, &source, template) {
+    let architecture = match flag_value(args, "--architecture") {
+        Some(_) if template != Template::Blank => {
+            Err(format!("the {} template is one crate, so it takes no --architecture", template.name()))
+        }
+        Some(raw) => Architecture::parse(&raw).map(Some),
+        None => Ok(None),
+    };
+    let architecture = match architecture {
+        Ok(architecture) => architecture,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let created = match architecture {
+        Some(architecture) => scaffold_project_with_architecture(&parent, name, &source, architecture),
+        None => scaffold_project_with_template(&parent, name, &source, template),
+    };
+    match created {
         Ok(res) => {
             println!(
-                "Created Scion project at {} (template: {})",
+                "Created Scion project at {} (template: {}{})",
                 res.root.display(),
-                template.name()
+                template.name(),
+                architecture.map(|profile| format!(", architecture: {profile}")).unwrap_or_default()
             );
             for f in &res.files {
                 println!("  + {f}");
@@ -321,11 +460,7 @@ fn cmd_skills(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         "install" => {
-            let project_root = rest
-                .iter()
-                .find(|a| !a.starts_with('-'))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let project_root = path_operand(&["skills", "install"], rest);
             let target_raw = flag_value(rest, "--target").unwrap_or_else(|| "all".to_string());
             let targets = match SkillTarget::parse(&target_raw) {
                 Ok(t) => t,
@@ -417,11 +552,7 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
 }
 
 fn cmd_check(args: &[String]) -> ExitCode {
-    let project_root = args
-        .iter()
-        .find(|a| !a.starts_with('-'))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let project_root = path_operand(&["check"], args);
     let static_only = has_flag(args, "--static-only");
     if let Some(backend) = resolve_dev_backend(args) {
         eprintln!("scion check: codegen backend -> {}", backend.label());
@@ -451,6 +582,11 @@ fn cmd_check(args: &[String]) -> ExitCode {
             report.rust_files_scanned,
             report.diagnostics.len()
         );
+        let not_run = report.receipt.checks.iter().filter(|check| check.skip == Some(Skip::NotRun));
+        let not_run: Vec<&str> = not_run.map(|check| check.name).collect();
+        if !not_run.is_empty() {
+            println!("  NOT RUN: {}", not_run.join(", "));
+        }
         // The receipt: which tree, and what ran or was skipped and why.
         let tree = match (&report.receipt.git_head, report.receipt.git_dirty) {
             (Some(head), dirty) => format!(
@@ -464,6 +600,9 @@ fn cmd_check(args: &[String]) -> ExitCode {
         for check in &report.receipt.checks {
             println!("    {:<22} {:<8} {}", check.name, format!("{:?}", check.outcome).to_lowercase(), check.detail);
         }
+        for binary in &report.receipt.release_binaries {
+            println!("    audited {}  {}", binary.sha256, binary.path);
+        }
     }
 
     match report.status {
@@ -475,6 +614,20 @@ fn cmd_check(args: &[String]) -> ExitCode {
 }
 
 fn cmd_docs(args: &[String]) -> ExitCode {
+    if scion_cli::task_context::handles(args) {
+        return match scion_cli::task_context::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    const FLAGS: &[&str] = &["--llms", "--index", "--topic", "--write", "--dir"];
+    if let Some(flag) = args.iter().find(|a| a.starts_with('-') && !FLAGS.contains(&a.as_str())) {
+        eprintln!("error: unknown option '{flag}' (expected one of: {})", FLAGS.join(" "));
+        return ExitCode::FAILURE;
+    }
     if has_flag(args, "--write") {
         let project_root = flag_value(args, "--dir")
             .map(PathBuf::from)
@@ -497,7 +650,7 @@ fn cmd_docs(args: &[String]) -> ExitCode {
         };
     }
     if !(has_flag(args, "--llms") || args.is_empty()) {
-        eprintln!("usage: scion docs --llms [--index | --topic <name>] | --write [--dir <path>]");
+        eprintln!("usage: scion docs --task <text> | --llms [--index | --topic <name>] | --write [--dir <path>]");
         return ExitCode::FAILURE;
     }
     if let Some(topic) = flag_value(args, "--topic") {
@@ -574,7 +727,7 @@ fn cmd_deploy(args: &[String]) -> ExitCode {
 fn cmd_run(args: &[String]) -> ExitCode {
     if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!(
-            "usage: scion run --ios [--device | --target <id|name|usb|sim|vphone>] \
+            "usage: scion run --ios [--device | --target <id|name|usb|sim>] \
              [--p12 <path> --profile <path>] [--package <name>] [--features <csv>] \
              [--bundle-id <id>] [--udid <udid>] [--release] [--phonycode] [--logs] \
              [--timeout <secs>] [--env KEY=VAL]... [--arg ARG]..."
@@ -598,6 +751,11 @@ fn cmd_run(args: &[String]) -> ExitCode {
             if a != "--ios" {
                 dev_args.push(a.clone());
             }
+        }
+        let line: Vec<String> = std::iter::once("dev".to_string()).chain(dev_args.iter().cloned()).collect();
+        if let Err(err) = scion_cli::help::operands(&line) {
+            eprintln!("error: {err}\n  Without --device or --target, `scion run --ios` is `scion dev` on the Simulator.");
+            return ExitCode::FAILURE;
         }
         return cmd_dev(&dev_args);
     }
@@ -869,23 +1027,54 @@ fn cmd_verify(args: &[String]) -> ExitCode {
     let project_root = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let screen = flag_value(args, "--screen");
+    let scope = match resolve_initial_screen(flag_value(args, "--screen").as_deref()) {
+        Some(_) if has_flag(args, "--all-screens") => {
+            let err = "--screen and --all-screens ask for different things: give one of them";
+            println!("{}", serde_json::json!({ "passed": false, "error": err }));
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+        Some(id) => VerifyScope::Screen(id),
+        None if has_flag(args, "--all-screens") => VerifyScope::AllScreens,
+        None => VerifyScope::Declared,
+    };
+    let covered = |routes: Option<String>| {
+        if let Some(line) = routes {
+            eprintln!("scion verify: {line}");
+        }
+    };
+    let print = |report: serde_json::Value| {
+        // A failed audit names what it is and what is known about it, on stderr so stdout stays JSON.
+        if report["passed"] == false {
+            let found = scion_cli::diagnose::retrieve(&report.to_string(), Some(&project_root));
+            if !found.is_empty() {
+                eprint!("{}", found.render());
+            }
+        }
+        let report = if has_flag(args, "--summary") { scion_cli::mcp::compact_verify_report(report) } else { report };
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    };
     // Inside the framework checkout (or with --reference) the audit covers the reference app;
     // in an app it covers that app's `build_app`.
     if has_flag(args, "--reference") || is_framework_checkout(&project_root) {
-        let report = match screen {
-            Some(screen) => run_verify_hello_lippie_on_screen(Some(&screen)),
-            None => run_verify_hello_lippie(),
+        let report = match scope {
+            VerifyScope::Declared => run_verify_hello_lippie(),
+            other => audit_hello_lippie_scoped(&other),
         };
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        covered(Some(report.routes.summary.clone()));
+        print(serde_json::to_value(&report).unwrap_or_default());
         return if report.passed { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
-    match run_verify_project(&project_root, screen.as_deref()) {
+    match run_verify_project_scoped(&project_root, &scope) {
         Ok(report) => {
-            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
-            if report["passed"] == true { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            let passed = report["passed"] == true;
+            covered(report["routes"]["summary"].as_str().map(str::to_string));
+            print(report);
+            if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
         Err(err) => {
+            // stdout is JSON either way: an app that does not compile has a report too.
+            print(serde_json::json!({ "passed": false, "error": err }));
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
@@ -896,6 +1085,10 @@ fn cmd_verify(args: &[String]) -> ExitCode {
 /// `scion build --release --platform <ios|android>`: the release cross-compile `scion ship` does,
 /// stopping before packaging, with the symbols exported to `dist/symbols/`.
 fn cmd_build(args: &[String]) -> ExitCode {
+    if has_flag(args, "--with-local-ai") {
+        eprintln!("error: {}", scion_cli::ai::local_ai_refusal("scion build"));
+        return ExitCode::FAILURE;
+    }
     if has_flag(args, "--ios") {
         return match scion_cli::phonycode_cli::run_build(args) {
             Ok(()) => ExitCode::SUCCESS,
@@ -921,8 +1114,13 @@ fn cmd_build(args: &[String]) -> ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let package = scion_cli::ship::resolve_package(&project_root, flag_value(args, "--package"));
-    let mut opts = ShipOptions::new(platform, package, project_root);
-    opts.with_local_ai = has_flag(args, "--with-local-ai");
+    let mut opts = match ShipOptions::for_app(platform, package, project_root) {
+        Ok(opts) => opts,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Some(abi_raw) = flag_value(args, "--abi") {
         opts.android_abis = abi_raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
     }
@@ -973,6 +1171,10 @@ fn cmd_ship_status(args: &[String]) -> ExitCode {
 }
 
 fn cmd_ship(args: &[String]) -> ExitCode {
+    if has_flag(args, "--with-local-ai") {
+        eprintln!("error: {}", scion_cli::ai::local_ai_refusal("scion ship"));
+        return ExitCode::FAILURE;
+    }
     if has_flag(args, "--status") {
         return cmd_ship_status(args);
     }
@@ -1011,33 +1213,56 @@ fn cmd_ship(args: &[String]) -> ExitCode {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let package = scion_cli::ship::resolve_package(&project_root, flag_value(args, "--package"));
 
-    let mut opts = ShipOptions::new(platform, package, project_root);
+    if let Err(err) = scion_cli::signing::refuse_secret_arguments(args) {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
+    let mut opts = match ShipOptions::for_app(platform, package, project_root) {
+        Ok(opts) => opts,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Some(out) = flag_value(args, "--out-dir") {
         opts.out_dir = PathBuf::from(out);
     }
     if let Some(ver) = flag_value(args, "--version") {
         opts.version = ver;
     }
-    if let Some(bn) = flag_value(args, "--build-number").and_then(|v| v.parse::<u32>().ok()) {
-        opts.build_number = bn;
+    if has_flag(args, "--build-number") {
+        let Some(number) = flag_value(args, "--build-number").and_then(|v| v.parse::<u32>().ok())
+        else {
+            eprintln!(
+                "error: --build-number expects a whole number from 0 to {}",
+                u32::MAX
+            );
+            return ExitCode::FAILURE;
+        };
+        opts.build_number = number;
     }
-    opts.bundle_id = flag_value(args, "--bundle-id");
+    if let Some(id) = flag_value(args, "--bundle-id") {
+        if let Err(err) = scion_cli::app_identity::check_bundle_id(&id, platform) {
+            eprintln!("error: --bundle-id: {err}");
+            return ExitCode::FAILURE;
+        }
+        opts.bundle_id = Some(id);
+    }
     opts.dry_run = has_flag(args, "--dry-run");
     opts.strict = has_flag(args, "--strict");
     opts.ad_hoc = has_flag(args, "--ad-hoc");
     opts.static_check_only = has_flag(args, "--static-only");
-    opts.with_local_ai = has_flag(args, "--with-local-ai");
     opts.cloud = has_flag(args, "--cloud");
     if let Some(img) = flag_value(args, "--tart-image") {
         opts.tart_image = img;
     }
     opts.p12_path = flag_value(args, "--p12").map(PathBuf::from);
-    opts.p12_password = flag_value(args, "--p12-password");
     opts.cert_path = flag_value(args, "--cert").map(PathBuf::from);
     opts.key_path = flag_value(args, "--key").map(PathBuf::from);
     opts.provisioning_profile = flag_value(args, "--provisioning-profile").map(PathBuf::from);
     opts.export_archive = has_flag(args, "--export-archive");
     opts.upload = has_flag(args, "--upload");
+    opts.allow_provisioning_updates = has_flag(args, "--allow-provisioning-updates");
 
     if let Some(fmt_raw) = flag_value(args, "--format") {
         match AndroidFormat::parse(&fmt_raw) {
@@ -1058,8 +1283,6 @@ fn cmd_ship(args: &[String]) -> ExitCode {
     }
     opts.keystore_path = flag_value(args, "--keystore").map(PathBuf::from);
     opts.keystore_alias = flag_value(args, "--ks-alias");
-    opts.keystore_pass = flag_value(args, "--ks-pass");
-    opts.key_pass = flag_value(args, "--key-pass");
 
     opts.stage = stage;
     opts.force_rebuild = has_flag(args, "--force-rebuild");
@@ -1071,6 +1294,10 @@ fn cmd_ship(args: &[String]) -> ExitCode {
         opts.android_format = AndroidFormat::Aab;
     }
 
+    if let Err(err) = scion_cli::ios_deploy::require_ship_host(std::env::consts::OS, &opts) {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
     let shipped = match stage {
         Some(_) => run_release(&opts).map(|report| (report.ok, serde_json::to_string_pretty(&report))),
         None => run_ship(&opts).map(|report| (report.ok, serde_json::to_string_pretty(&report))),
@@ -1116,90 +1343,19 @@ fn cmd_sdk(args: &[String]) -> ExitCode {
     let as_json = has_flag(rest, "--json");
 
     match action {
-        "import-ios" => {
-            let Some(sdk_arg) = rest.iter().find(|a| !a.starts_with('-')) else {
-                eprintln!("usage: scion sdk import-ios <path-to-iPhoneOS.sdk> [--json]");
-                return ExitCode::FAILURE;
+        "import-ios" | "ios-status" => {
+            let done = if action == "import-ios" {
+                scion_cli::phonycode_cli::run_import_ios(std::env::consts::OS, rest)
+            } else {
+                scion_cli::phonycode_cli::run_ios_status(rest)
             };
-            let config_path = scion_ios_deploy::default_sdks_config_path();
-            match scion_ios_deploy::import_ios_sdk(std::path::Path::new(sdk_arg), &config_path) {
-                Ok(imported) => {
-                    let toolchain = scion_ios_deploy::detect_phonycode_toolchain(&config_path);
-                    if as_json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&serde_json::json!({
-                                "ok": true,
-                                "config_path": config_path.display().to_string(),
-                                "sdk": imported,
-                                "toolchain": toolchain,
-                            }))
-                            .unwrap_or_default()
-                        );
-                    } else {
-                        println!(
-                            "Imported iPhoneOS SDK {} (deployment target >= {}) -> {}",
-                            imported.version,
-                            imported.deployment_target,
-                            config_path.display()
-                        );
-                        println!("  SDK path: {}", imported.path.display());
-                        if !toolchain.diagnostics.is_empty() {
-                            println!("  Remaining host setup:");
-                            for diag in &toolchain.diagnostics {
-                                println!("    - {diag}");
-                            }
-                        } else {
-                            println!("  Phonycode cross-build toolchain: READY");
-                        }
-                    }
-                    ExitCode::SUCCESS
-                }
+            match done {
+                Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
-                    if as_json {
-                        eprintln!("{}", serde_json::json!({ "ok": false, "error": err.to_string() }));
-                    } else {
-                        eprintln!("error: {err}");
-                    }
+                    eprintln!("error: {err}");
                     ExitCode::FAILURE
                 }
             }
-        }
-        "ios-status" => {
-            let config_path = scion_ios_deploy::default_sdks_config_path();
-            let status = scion_ios_deploy::detect_phonycode_toolchain(&config_path);
-            if as_json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&status).unwrap_or_default()
-                );
-            } else {
-                println!(
-                    "Phonycode iOS SDK status (ready={}, config={})",
-                    status.ready,
-                    config_path.display()
-                );
-                match &status.sdk {
-                    Some(sdk) => println!(
-                        "  SDK:    {} (iOS {}, deployment target {}, source={})",
-                        sdk.path.display(),
-                        sdk.version,
-                        sdk.deployment_target,
-                        sdk.source
-                    ),
-                    None => println!("  SDK:    <not configured>"),
-                }
-                println!(
-                    "  Target: aarch64-apple-ios ({})",
-                    if status.rust_ios_target_installed { "installed" } else { "missing" }
-                );
-                println!("  clang:  {}", status.clang.as_deref().unwrap_or("<missing>"));
-                println!("  lld:    {}", status.lld.as_deref().unwrap_or("<missing>"));
-                for diag in &status.diagnostics {
-                    println!("  hint:   {diag}");
-                }
-            }
-            ExitCode::SUCCESS
         }
         "status" => match inspect_sdk_status(&project_root) {
             Ok(report) => {
@@ -1223,7 +1379,14 @@ fn cmd_sdk(args: &[String]) -> ExitCode {
                         );
                     }
                 }
-                ExitCode::SUCCESS
+                // The table is there to be read, and a script reads the exit code.
+                match verify_sdk_lockfile(&project_root) {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(err) => {
+                        eprintln!("scion sdk status: {err}");
+                        ExitCode::FAILURE
+                    }
+                }
             }
             Err(err) => {
                 eprintln!("error: {err}");
@@ -1288,6 +1451,13 @@ fn cmd_gc(args: &[String]) -> ExitCode {
         .and_then(|v| v.parse().ok())
         .unwrap_or(7);
     let dry_run = has_flag(args, "--dry-run");
+    let _lock = match (!dry_run).then(|| scion_cli::build_lock::hold_for_cleanup("scion gc")).transpose() {
+        Ok(lock) => lock,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let report = run_gc(&shared_target_dir(), max_age_days, dry_run);
     println!(
         "{}",

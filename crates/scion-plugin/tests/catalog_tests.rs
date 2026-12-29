@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scion_plugin::catalog::{OperationKind, PlistValue};
-use scion_plugin::{Category, PluginCatalog, PluginEntry, PluginTier};
+use scion_plugin::{Category, Defect, Phone, PluginCatalog, PluginEntry, PluginTier, Standing};
 
 fn catalog() -> &'static PluginCatalog {
     PluginCatalog::builtin().expect("embedded catalog parses")
@@ -19,12 +19,13 @@ fn slugs(entries: &[&PluginEntry]) -> Vec<String> {
 
 #[test]
 fn catalog_holds_150_unique_slugs_in_the_agreed_categories_and_tiers() {
-    // (category, "slug:tier ...") exactly as the catalog was specified.
+    // (category, "slug:tier ...") as the catalog was specified, but for four that are a vendor's SDK and were
+    // listed as if the operating system had them: revenuecat, adapty, qonversion and onesignal are tier C.
     let expected = [
-        ("payments", "revenuecat:B stripe:C storekit2:B play-billing:B adapty:B superwall:C qonversion:B paypal-braintree:C adyen:C square-inapp:C razorpay:C paymongo:A xendit:A lemon-squeezy:A plaid:C paystack:A"),
+        ("payments", "revenuecat:C stripe:C storekit2:B play-billing:B adapty:C superwall:C qonversion:C paypal-braintree:C adyen:C square-inapp:C razorpay:C paymongo:A xendit:A lemon-squeezy:A plaid:C paystack:A"),
         ("auth", "apple-auth:B google-auth:B passkeys:B clerk:A auth0:B firebase-auth:C supabase-auth:A cognito:A oidc-appauth:B stytch:A facebook-login:C oauth-social:B twilio-verify:A kyc-persona:C"),
         ("backend", "supabase:A firestore:C firebase-rtdb:C appwrite:A pocketbase:A convex:A powersync:C electricsql:A sqlite-local:B sqlcipher:C aws-amplify:C graphql-client:A socketio:A pusher-ably:A"),
-        ("messaging", "apns:B fcm:C onesignal:B expo-push:A braze:C customerio:A clevertap:C knock-novu:A local-notifications:B live-activities:B"),
+        ("messaging", "apns:B fcm:C onesignal:C expo-push:A braze:C customerio:A clevertap:C knock-novu:A local-notifications:B live-activities:B"),
         ("analytics", "sentry:A crashlytics:C bugsnag:C datadog-rum:C newrelic-mobile:C posthog:A mixpanel:A amplitude:A segment:A rudderstack:A firebase-analytics:C statsig:A launchdarkly:A growthbook:A remote-config:A opentelemetry:A"),
         ("maps", "apple-mapkit:B google-maps:C mapbox:C maplibre:C geolocation:B geofencing:B places-autocomplete:A radar:C hypertrack:C turn-by-turn:C what3words:A compass-motion:B"),
         ("media", "camera:B qr-scanner:B photo-picker:B image-editor:B video-player:B mux-video:A cloudflare-stream:A audio-io:B background-audio:B lottie:C rive:C pdf-kit:B doc-scanner:B screen-capture:B ar-view:B cloudinary:A tus-upload:A ffmpeg-lite:C"),
@@ -76,6 +77,17 @@ fn every_entry_is_internally_consistent() {
             assert!(names.insert(&op.name), "{slug}: duplicate {}", op.name);
             assert!(snake(&op.name), "{slug}: {} is not snake_case", op.name);
             assert!(!RESERVED.contains(&op.name.as_str()), "{slug}: {}", op.name);
+            // Names of the typed client's own, and of its arguments and fields.
+            if let OperationKind::Typed(signature) = &op.kind {
+                assert!(!["declare", "scripted", "support", "native"].contains(&op.name.as_str()), "{slug}: {}", op.name);
+                for fields in [&signature.args, &signature.returns] {
+                    let mut names = BTreeSet::new();
+                    for field in fields {
+                        let good = snake(&field.name) && !RESERVED.contains(&field.name.as_str()) && names.insert(&field.name);
+                        assert!(good, "{slug}: {} has `{}`", op.name, field.name);
+                    }
+                }
+            }
         }
         for secret in &e.env_secrets {
             assert!(
@@ -203,7 +215,7 @@ fn privacy_sensitive_plugins_declare_their_usage_descriptions_and_permissions() 
             "livekit", "daily-webrtc", "agora", "twilio-rtc",
         ]),
         ("NSSpeechRecognitionUsageDescription", &["speech-to-text"]),
-        ("NSFaceIDUsageDescription", &["biometrics", "secure-storage"]),
+        ("NSFaceIDUsageDescription", &["biometrics"]),
         (LOCATION, &[
             "geolocation", "geofencing", "apple-mapkit", "google-maps", "mapbox", "maplibre",
             "radar", "hypertrack", "turn-by-turn",
@@ -266,7 +278,6 @@ fn privacy_sensitive_plugins_declare_their_usage_descriptions_and_permissions() 
         ("apns", "aps-environment"),
         ("nfc", "com.apple.developer.nfc.readersession.formats"),
         ("healthkit", "com.apple.developer.healthkit"),
-        ("device-attestation", "com.apple.developer.devicecheck.appattest-environment"),
         ("universal-links", "com.apple.developer.associated-domains"),
     ];
     for (slug, key) in entitlements {
@@ -274,6 +285,30 @@ fn privacy_sensitive_plugins_declare_their_usage_descriptions_and_permissions() 
             entry(slug).ios_entitlements.iter().any(|e| e.key == *key),
             "{slug} must declare {key}"
         );
+    }
+}
+
+/// Each of these was wrong once, in a way that a user, a store or Apple would have found first.
+#[test]
+fn corrected_entries_stay_corrected() {
+    let operations = |slug: &str| -> Vec<&str> { entry(slug).operations.iter().map(|op| op.name.as_str()).collect() };
+    // StoreKit brings a transaction back until it is finished. Play refunds one that is not acknowledged,
+    // and sells a consumable once until it is consumed.
+    for name in ["finish_transaction", "unfinished_transactions"] {
+        assert!(operations("storekit2").contains(&name), "{name}");
+    }
+    assert!(operations("play-billing").contains(&"consume_purchase"));
+    // No deadline ends a purchase that waits for a parent.
+    let purchase = entry("storekit2").operations.iter().find(|op| op.name == "purchase").unwrap();
+    assert!(matches!(&purchase.kind, OperationKind::Typed(signature) if signature.deadline_ms.is_none()));
+
+    assert!(!entry("lemon-squeezy").platforms.ios, "guideline 3.1.1");
+    for e in catalog().entries() {
+        for plist in &e.ios_plist_keys {
+            assert!(!plist.value.to_string().contains("com.example"), "{}: a placeholder ships in {}", e.slug, plist.key);
+        }
+        let attests = e.ios_entitlements.iter().any(|plist| plist.key.contains("appattest-environment"));
+        assert!(!attests, "{}: a development build would write into production metrics", e.slug);
     }
 }
 
@@ -309,7 +344,153 @@ fn search_filters_and_ranks() {
     assert_eq!(total, 150);
     let counts = [PluginTier::TierA, PluginTier::TierB, PluginTier::TierC]
         .map(|tier| catalog.by_tier(tier).len());
-    assert_eq!(counts, [39, 59, 52]);
+    assert_eq!(counts, [39, 55, 56]);
     assert!(catalog.get("paymongo").is_some());
     assert!(catalog.get("PayMongo").is_none());
+}
+
+/// Every entry says how far it is from a plugin that works, and the catalogue as a whole says it too. A
+/// number that changes here is a decision: say in the catalogue what changed, and why.
+#[test]
+fn every_entry_has_a_standing_and_none_is_verified_on_every_phone() {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut defects: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in catalog().entries() {
+        *counts.entry(e.standing().key()).or_default() += 1;
+        for defect in e.defects() {
+            *defects.entry(defect.key()).or_default() += 1;
+        }
+    }
+    let expected = [("defective", 24), ("delegated", 14), ("missing", 69), ("partial", 40), ("unsupported", 2), ("verified-android", 1)];
+    assert_eq!(counts, BTreeMap::from(expected), "one ran on Android, nothing is verified on every phone, and 150 in all");
+    assert_eq!(counts.values().sum::<usize>(), 150);
+    let expected = [("coordinates", 2), ("firebase-key", 6), ("min-sdk", 1), ("no-view", 11), ("push-environment", 7)];
+    assert_eq!(defects, BTreeMap::from(expected));
+
+    // What the framework has is named, and is there.
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scion-platform/src/sdk");
+    let mut delegated = BTreeSet::new();
+    for e in catalog().entries() {
+        if let Standing::Delegated { to } = e.standing() {
+            let module = to.strip_prefix("sdk::").unwrap_or_else(|| panic!("{}: {to}", e.slug));
+            assert!(sdk.join(format!("{module}.rs")).is_file(), "{}: there is no {to}", e.slug);
+            assert!(!e.standing().can_be_added(), "{}", e.slug);
+            delegated.insert(e.slug.as_str());
+        }
+    }
+    let expected = "apns audio-io background-tasks biometrics camera file-picker geolocation haptics local-notifications photo-picker \
+                    qr-scanner share-sheet sqlite-local video-player";
+    assert_eq!(delegated.into_iter().collect::<Vec<_>>().join(" "), expected);
+    for slug in ["live-activities", "home-widgets"] {
+        assert!(matches!(entry(slug).standing(), Standing::Unsupported { .. }) && !entry(slug).standing().can_be_added());
+    }
+
+    // The standing is read from the entry where it can be, so it cannot be forgotten.
+    assert_eq!(entry("fcm").defects(), [Defect::PushEnvironment, Defect::FirebaseKey]);
+    assert_eq!(entry("health-connect").standing(), Standing::Defective(vec![Defect::MinSdk]));
+    // A defect does not hide that the framework has it, and the other way round.
+    assert!(matches!(entry("apns").standing(), Standing::Delegated { .. }));
+    assert_eq!(entry("apns").defects(), [Defect::PushEnvironment]);
+    // The only plugin whose native half exists, and nobody has run it against a phone's keychain from here.
+    assert_eq!(entry("secure-storage").standing(), Standing::Partial);
+    // It has a half on both phones, and one of them has run. The word `verified` alone would cover the other.
+    let power = entry("device-power").standing();
+    let Standing::VerifiedOn { phone: Phone::Android, not_on: Phone::Ios, evidence } = &power else { panic!("{power:?}") };
+    let evidence = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(evidence);
+    assert!(evidence.is_file(), "there is no {}", evidence.display());
+    assert!(power.text().starts_with("verified on Android only (") && power.text().ends_with("on iOS nothing of it has run"));
+    assert!(power.can_be_added());
+    assert!(entry("paymongo").standing().can_be_added() && entry("mapbox").standing().can_be_added());
+}
+
+/// The four that are a vendor's SDK name the vendor's library where its coordinates were looked up, and say
+/// so where they were not.
+#[test]
+fn a_vendor_sdk_is_not_listed_as_the_operating_system() {
+    assert_eq!(entry("revenuecat").android_maven_deps, ["com.revenuecat.purchases:purchases:11.11.2"]);
+    assert_eq!(entry("onesignal").android_maven_deps, ["com.onesignal:OneSignal:5.11.2"]);
+    for slug in ["adapty", "qonversion"] {
+        assert!(entry(slug).android_maven_deps.is_empty(), "{slug}: Play Billing is not the vendor's library");
+        assert_eq!(entry(slug).defects(), [Defect::Coordinates], "{slug}");
+    }
+    for slug in ["revenuecat", "adapty", "qonversion", "onesignal"] {
+        assert_eq!(entry(slug).tier, PluginTier::TierC, "{slug}");
+    }
+}
+
+/// A line that the rest of the entry contradicts is refused when the catalogue is read.
+#[test]
+fn a_caveat_the_entry_contradicts_is_refused() {
+    let source = include_str!("../catalog.toml");
+    let refused = |from: &str, to: &str| {
+        assert!(source.contains(from), "{from}");
+        PluginCatalog::parse(&source.replacen(from, to, 1)).map(|_| ()).map_err(|e| e.to_string())
+    };
+    // From the start of a line: the head of the file shows the same lines in a comment.
+    for (from, to, why) in [
+        ("\ndefects = [\"min-sdk\"]", "\ndefects = [\"firebase-key\"]", "read from the entry itself"),
+        ("\ndefects = [\"min-sdk\"]", "\ndefects = [\"slow\"]", "unknown defect"),
+        ("\ndefects = [\"min-sdk\"]", "\ndefects = [\"min-sdk\", \"min-sdk\"]", "listed twice"),
+        ("\ndelegated_to = \"sdk::camera\"", "\ndelegated_to = \"\"", "must be a string that says something"),
+        ("\ndelegated_to = \"sdk::camera\"", "\ndelegated_to = \"sdk::camera\"\nunsupported = \"x\"", "not both"),
+    ] {
+        let error = refused(from, to).unwrap_err();
+        assert!(error.contains(why), "{to}: {error}");
+    }
+    // What ran on one phone is never written as if it had run on both.
+    let line = "\nverified_on = [\"android ";
+    let at = source.find(line).unwrap() + 1;
+    let end = at + source[at..].find('\n').unwrap();
+    let with = |text: &str| PluginCatalog::parse(&format!("{}{text}{}", &source[..at], &source[end..])).map_err(|e| e.to_string());
+    for (text, why) in [
+        ("verified = \"docs/x.md\"", "phone by phone"),
+        ("verified_on = [\"docs/x.md\"]", "is not \"ios\" or \"android\" and where the evidence is"),
+        ("verified_on = [\"android\"]", "where the evidence is"),
+        ("verified_on = [\"android a.md\", \"android b.md\"]", "listed twice"),
+        ("verified_on = []", "an array that says something"),
+    ] {
+        let error = with(text).unwrap_err();
+        assert!(error.contains(why), "{text}: {error}");
+    }
+    let both = with("verified_on = [\"android a.md\", \"ios b.md\"]").unwrap();
+    assert_eq!(both.get("device-power").unwrap().standing(), Standing::Verified { evidence: "a.md, b.md".into() });
+    for (from, to, why) in [
+        ("slug = \"paymongo\"\n", "slug = \"paymongo\"\nverified_on = [\"android a.md\"]\n", "no native half"),
+        ("slug = \"play-billing\"\n", "slug = \"play-billing\"\nverified_on = [\"ios a.md\"]\n", "which the entry is not for"),
+    ] {
+        let error = refused(from, to).unwrap_err();
+        assert!(error.contains(why), "{to}: {error}");
+    }
+    // An entry that names its library has its coordinates.
+    let adapty = "slug = \"adapty\"";
+    let at = source.find(adapty).unwrap();
+    let rest = source[at..].replacen("android_maven_deps = []", "android_maven_deps = [\"io.adapty:android-sdk:1.0.0\"]", 1);
+    let error = PluginCatalog::parse(&format!("{}{rest}", &source[..at])).map(|_| ()).unwrap_err().to_string();
+    assert!(error.contains("'coordinates' is listed and the entry names a library"), "{error}");
+}
+
+/// The README may not say more of the catalogue than the catalogue says of itself.
+#[test]
+fn the_readme_gives_the_standing_of_the_catalogue_as_it_is() {
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
+    let line = readme.lines().find(|line| line.starts_with("**Where the catalogue stands.**")).expect("the README says where it stands");
+    let count = |key: &str| catalog().entries().iter().filter(|e| e.standing().key() == key).count();
+    for (key, words) in [
+        ("verified", "are verified on every phone they are for"),
+        ("verified-android", "is verified on Android only"),
+        ("verified-ios", "are verified on iOS only"),
+        ("partial", "are partial"),
+        ("missing", "are missing"),
+        ("defective", "are defective"),
+        ("delegated", "are delegated"),
+        ("unsupported", "are unsupported"),
+    ] {
+        // No entry has run on iOS alone, and a sentence that says so would only puzzle.
+        if key == "verified-ios" && count(key) == 0 {
+            continue;
+        }
+        let said = format!(" {} {words}", count(key));
+        assert!(line.contains(&said) || line.contains(&format!("entries,{said}")), "the README does not say `{}`: {line}", said.trim());
+    }
+    assert!(line.contains("Of the 150 entries") && line.contains("on iOS every native plugin is *blocked*"), "{line}");
 }

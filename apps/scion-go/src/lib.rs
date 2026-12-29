@@ -194,7 +194,7 @@ pub fn build_scion_go(rt: &mut Runtime) -> ScionGoHandles {
                                         .text_color(theme.ink);
                                     cx.text(url)
                                         .font_size(11.0)
-                                        .font_family("Menlo")
+                                        .font_family("monospace")
                                         .text_color(theme.ink_muted);
                                 })
                                 .gap(2.0)
@@ -253,7 +253,7 @@ pub fn build_scion_go(rt: &mut Runtime) -> ScionGoHandles {
                                 .tag("scion_go_dev_pill")
                                 .font_size(11.5)
                                 .font_weight(600)
-                                .font_family("Menlo")
+                                .font_family("monospace")
                                 .text_color(theme.ink)
                                 .flex_grow(1.0);
                             cx.button("Reload")
@@ -385,7 +385,7 @@ pub fn build_scion_go(rt: &mut Runtime) -> ScionGoHandles {
                         .map_or_else(String::new, |t| t.message)
                 })
                 .font_size(12.5)
-                .font_family("Menlo")
+                .font_family("monospace")
                 .text_color(0xFFE4_E6FF);
 
                 cx.button("Dismiss RedBox")

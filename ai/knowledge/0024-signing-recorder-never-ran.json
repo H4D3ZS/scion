@@ -1,0 +1,83 @@
+{
+  "area": [
+    "signing",
+    "testing",
+    "evidence"
+  ],
+  "evidence": [
+    {
+      "contents": "how to repeat the recording",
+      "path": "crates/scion-codesign/README.md"
+    }
+  ],
+  "id": "0024-signing-recorder-never-ran",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The recording worked, so the program that is committed works.",
+      "correction": "It had run from another directory with absolute paths. The committed copy was a rewrite."
+    }
+  ],
+  "known_limitations": [
+    "The recorder is run by hand, when the signing crate or its upstream changes."
+  ],
+  "negative_results": [],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "none",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "scripts/check-codesign-upstream.py — lists every file and fails on one that is not recorded",
+    "signing::ad_hoc_output_is_unchanged — compares with digests the published crate wrote",
+    "signing::rsa_p12_output_is_unchanged",
+    "signing::apple_issued_output_is_unchanged"
+  ],
+  "remediations": [
+    {
+      "change": "`before.rs` and `after.rs` each load the same cases, so SCION006 can follow them (3df24d2).",
+      "label": "two real files",
+      "order": 1,
+      "verification": "`ad_hoc`, `rsa_p12` and `apple_issued` are identical between apple-codesign 0.29.0 and `scion-codesign`."
+    },
+    {
+      "change": "Its `Cargo.lock` and `target` are ignored.",
+      "label": "leave nothing behind",
+      "order": 2,
+      "verification": "`scripts/check-codesign-upstream.py`"
+    }
+  ],
+  "reproduction": {
+    "inline-module-path": [
+      "Put `#[path = \"../../signing/cases.rs\"]` inside `mod before { }` in the recorder and build it."
+    ],
+    "outside-the-workspace": [
+      "Break the recorder's source and run `cargo test --workspace`: it passes."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "inline-module-path",
+      "statement": "`#[path]` inside an inline module is resolved below a directory named after that module, which did not exist.",
+      "trigger": "Loading one file twice through two inline modules.",
+      "verified_by": "The compiler error, and the run after the change."
+    },
+    {
+      "id": "outside-the-workspace",
+      "statement": "The recorder has its own workspace, to keep apple-codesign and its advisories out of the lock file. No build or test of the repository compiles it.",
+      "trigger": "Any package excluded from the workspace.",
+      "verified_by": "It is not in `cargo metadata`."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "The recorder in `crates/scion-codesign/tests/recording` does not compile: `couldn't read src/before/../../../signing/cases.rs`.",
+    "`scion check` reports SCION006 for `#[path = \".\"]`.",
+    "The list of files that differ from upstream names a `Cargo.lock` nobody wrote."
+  ],
+  "title": "The program that repeats the signing comparison had never been compiled where it was committed",
+  "version": "1.0.0"
+}

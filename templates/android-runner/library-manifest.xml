@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The manifest inside ScionActivity.aar. Android merges it into every app that embeds Scion, so it
+     holds what the runner's classes need and nothing that is the app's to decide: no permission, no
+     launcher entry, no link scheme, no attribute of the application. An app that uses the network,
+     the camera or the microphone asks for that itself. One that opens ScionActivity, and not only
+     ScionFragment, declares it again with its own `scion.native_lib`.
+     An app that has backup rules of its own adds those of res/xml beside this file: what SecureStorage
+     keeps cannot be read on another phone.
+     AndroidManifest.xml beside this file is another thing: the reference app's. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.scion.runner">
+
+    <uses-sdk android:minSdkVersion="24" />
+
+    <application>
+        <activity
+            android:name="dev.scion.runner.ScionActivity"
+            android:exported="false"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|fontScale|density|keyboard|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

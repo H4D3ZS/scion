@@ -1,0 +1,10 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0599]: no method named `tailwind` found for struct `NodeBuilder<'a>` in the current scope
+ --> examples/hallucinated_method_no_suggestion.rs:3:59
+  |
+3 | fn build(rt: &mut Runtime) { rt.build(|cx| { cx.text("a").tailwind("p-4 flex"); }); }
+  |                                                           ^^^^^^^^ method not found in `NodeBuilder<'_>`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `field-notes` (example "hallucinated_method_no_suggestion") due to 1 previous error
+exit: 101

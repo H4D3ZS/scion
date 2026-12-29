@@ -1,6 +1,7 @@
 package dev.scion.runner;
 
 import android.app.Activity;
+import android.app.Fragment;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -30,6 +31,7 @@ import android.widget.FrameLayout;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.pm.PackageManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -62,6 +64,8 @@ import android.media.MediaRecorder;
 import android.widget.VideoView;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import android.content.pm.ActivityInfo;
 import java.util.concurrent.Executor;
 import java.io.InputStream;
@@ -101,6 +105,8 @@ public final class ScionHost extends ContextWrapper {
     private final String props;
     private EventListener listener;
     private CrashListener crashListener;
+    /** The embedding fragment, which then receives the results of what this host starts. */
+    private Fragment owner;
 
     private static final int LIFECYCLE_FOREGROUND = 0;
     private static final int LIFECYCLE_INACTIVE = 1;
@@ -134,8 +140,10 @@ public final class ScionHost extends ContextWrapper {
     private int rustDemand = 2;
     private long holdUntilMs;
     private BroadcastReceiver powerReceiver;
+    private android.database.ContentObserver reduceMotionObserver;
     private DisplayManager.DisplayListener displayListener;
 
+    private Runnable onBackStateChanged;
     private float insetTopDp = 0f;
     private float insetBottomDp = 0f;
     private float insetLeftDp = 0f;
@@ -155,6 +163,7 @@ public final class ScionHost extends ContextWrapper {
         } catch (ErrnoException ignored) {
             // Storage calls will report the missing directory.
         }
+        ScionJobService.attach(activity);
         rootView.setClipChildren(false);
         rootView.setClipToPadding(false);
 
@@ -195,6 +204,27 @@ public final class ScionHost extends ContextWrapper {
     /** Where screen events go; {@code null} drops them. */
     public void setEventListener(EventListener listener) {
         this.listener = listener;
+    }
+
+    /** Routes activity and permission results to {@code fragment}, not to its activity. */
+    void setOwner(Fragment fragment) {
+        this.owner = fragment;
+    }
+
+    private void startForResult(Intent intent, int requestCode) {
+        if (owner != null) {
+            owner.startActivityForResult(intent, requestCode);
+        } else {
+            activity.startActivityForResult(intent, requestCode);
+        }
+    }
+
+    private void askPermissions(String[] permissions, int requestCode) {
+        if (owner != null) {
+            owner.requestPermissions(permissions, requestCode);
+        } else {
+            activity.requestPermissions(permissions, requestCode);
+        }
     }
 
     /** Where caught Rust panics go; {@code null} logs them. */
@@ -281,6 +311,20 @@ public final class ScionHost extends ContextWrapper {
 
     /** The owning activity or fragment is going away: releases every native view. */
     public void destroy() {
+        scionNetworkStopMonitoring();
+        scionLocationStopUpdates();
+        if (biometricCancel != null) {
+            biometricCancel.cancel();
+            biometricCancel = null;
+        }
+        if (scionCamera != null) {
+            scionCamera.release();
+        }
+        // Rust first: what it stops may still ask this host, and nothing may draw into it afterwards.
+        if (initialized) {
+            initialized = false;
+            nativeOnDestroy();
+        }
         if (mounter != null) {
             mounter.release();
         }
@@ -429,8 +473,34 @@ public final class ScionHost extends ContextWrapper {
         boolean adaptive = Build.VERSION.SDK_INT >= 36 && display.hasArrSupport();
         ScionViewMounter.setDisplayState(maxHz, lowPower);
         nativeDisplayCaps(maxHz, lowPower, adaptive);
+        refreshReduceMotion();
         appliedVote = -1;
         applyFrameVote(currentVote());
+    }
+
+    /**
+     * Reports Android's "remove animations" accessibility preference to the Rust motion engine.
+     *
+     * <p>The platform expresses it as {@code Settings.Global.ANIMATOR_DURATION_SCALE == 0}, which
+     * is what the accessibility toggle and Developer Options both write. Only the preference
+     * travels: the engine decides per track whether to honour, ignore or soften it.
+     */
+    private void refreshReduceMotion() {
+        boolean reduced = false;
+        try {
+            float scale =
+                    android.provider.Settings.Global.getFloat(
+                            getContentResolver(),
+                            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                            1f);
+            reduced = scale == 0f;
+        } catch (Exception e) {
+            // A restricted or absent setting is not a reason to fail a frame; assume full motion.
+            android.util.Log.w("ScionHost", "could not read ANIMATOR_DURATION_SCALE: " + e.getMessage());
+        }
+        if (initialized) {
+            nativeSetReduceMotion(reduced);
+        }
     }
 
     private void registerDisplayObservers() {
@@ -448,6 +518,21 @@ public final class ScionHost extends ContextWrapper {
             } else {
                 registerReceiver(powerReceiver, filter);
             }
+        }
+        if (reduceMotionObserver == null) {
+            // Quick settings and the accessibility shortcut change it without pausing the activity.
+            reduceMotionObserver = new android.database.ContentObserver(mainThread) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    refreshReduceMotion();
+                    ensureVsync();
+                }
+            };
+            getContentResolver().registerContentObserver(
+                    android.provider.Settings.Global.getUriFor(
+                            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE),
+                    false,
+                    reduceMotionObserver);
         }
         if (displayListener == null) {
             displayListener = new DisplayManager.DisplayListener() {
@@ -474,6 +559,10 @@ public final class ScionHost extends ContextWrapper {
             unregisterReceiver(powerReceiver);
             powerReceiver = null;
         }
+        if (reduceMotionObserver != null) {
+            getContentResolver().unregisterContentObserver(reduceMotionObserver);
+            reduceMotionObserver = null;
+        }
         if (displayListener != null) {
             DisplayManager displays = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
             if (displays != null) {
@@ -496,9 +585,31 @@ public final class ScionHost extends ContextWrapper {
         return devtools != null && devtools.interceptTouch(ev);
     }
 
+    /** Notifies the owning activity whenever back-handling availability may have changed. */
+    void setOnBackStateChanged(Runnable listener) {
+        this.onBackStateChanged = listener;
+        syncBackCallback();
+    }
+
+    /** Whether pressing or swiping Back is handled inside this host instead of exiting. */
+    public boolean canHandleBack() {
+        return mounter != null && mounter.canHandleBack();
+    }
+
+    void syncBackCallback() {
+        if (onBackStateChanged != null) {
+            onBackStateChanged.run();
+        }
+    }
+
     /** Back: {@code true} when a Scion route or sheet consumed it. */
     public boolean backPressed() {
         return mounter != null && mounter.handleBackPress();
+    }
+
+    /** The activity itself, which a dialog needs for its window. */
+    Activity activity() {
+        return activity;
     }
 
     /** {@code onConfigurationChanged} of the owner. */
@@ -522,12 +633,30 @@ public final class ScionHost extends ContextWrapper {
         return cfg.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
     }
 
-    private static boolean isDarkMode(Configuration cfg) {
+    static boolean isDarkMode(Configuration cfg) {
         return (cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /** What the app asked for with {@code scionSetStatusBar}: 0 follows the theme, 1 light, 2 dark icons. */
+    private int statusBarContent;
+    private boolean statusBarHidden;
+    /**
+     * The appearance the app is actually painting, once Rust has reported one. An app may hold a
+     * light theme under a dark system; the bar icons belong to what is drawn behind them, not to
+     * what the system would have chosen.
+     */
+    private Boolean surfaceDark;
+
+    /** Whether the status bar draws dark icons. An app's choice outranks the theme. */
+    static boolean darkStatusIcons(int content, boolean darkMode) {
+        return content == 0 ? !darkMode : content == 2;
     }
 
     @SuppressWarnings("deprecation")
     private void applyEdgeToEdgeSystemBars(boolean darkMode) {
+        if (surfaceDark != null) {
+            darkMode = surfaceDark;
+        }
         Window window = activity.getWindow();
         if (window == null) {
             return;
@@ -539,6 +668,7 @@ public final class ScionHost extends ContextWrapper {
             window.setStatusBarContrastEnforced(false);
             window.setNavigationBarContrastEnforced(false);
         }
+        boolean darkIcons = darkStatusIcons(statusBarContent, darkMode);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false);
@@ -547,7 +677,9 @@ public final class ScionHost extends ContextWrapper {
                 int lightBarsMask =
                         WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                int appearance = darkMode ? 0 : lightBarsMask;
+                int appearance =
+                        (darkIcons ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0)
+                                | (darkMode ? 0 : WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
                 controller.setSystemBarsAppearance(appearance, lightBarsMask);
             }
         } else {
@@ -557,11 +689,14 @@ public final class ScionHost extends ContextWrapper {
                         View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-                if (!darkMode) {
+                if (darkIcons) {
                     flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                    }
+                }
+                if (!darkMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+                if (statusBarHidden) {
+                    flags |= View.SYSTEM_UI_FLAG_FULLSCREEN;
                 }
                 decor.setSystemUiVisibility(flags);
             }
@@ -572,7 +707,8 @@ public final class ScionHost extends ContextWrapper {
     private void updateInsetsFromWindow(WindowInsets insets) {
         float density = Math.max(getResources().getDisplayMetrics().density, 1f);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            // The camera cutout is outside the bars when the phone lies on its side.
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             Insets ime = insets.getInsets(WindowInsets.Type.ime());
             insetTopDp = bars.top / density;
             insetBottomDp = bars.bottom / density;
@@ -581,10 +717,11 @@ public final class ScionHost extends ContextWrapper {
             keyboardHeightDp = ime.bottom / density;
         } else {
             insetTopDp = insets.getSystemWindowInsetTop() / density;
-            insetBottomDp = insets.getSystemWindowInsetBottom() / density;
+            int[] bottom = ScionInsets.bottom(insets.getSystemWindowInsetBottom(), insets.getStableInsetBottom());
+            insetBottomDp = bottom[0] / density;
             insetLeftDp = insets.getSystemWindowInsetLeft() / density;
             insetRightDp = insets.getSystemWindowInsetRight() / density;
-            keyboardHeightDp = 0f;
+            keyboardHeightDp = bottom[1] / density;
         }
     }
 
@@ -613,6 +750,8 @@ public final class ScionHost extends ContextWrapper {
 
         if (!initialized) {
             initialized = true;
+            // The first screen is built inside nativeInit, and has to know already.
+            refreshReduceMotion();
             nativeInit(
                     mounter,
                     widthDp,
@@ -630,6 +769,8 @@ public final class ScionHost extends ContextWrapper {
                     props);
             // The activity usually resumes before its first layout brings Rust up.
             nativeOnLifecycle(lifecycle);
+            // The constructor read it before Rust could take it.
+            refreshReduceMotion();
         } else {
             nativeOnViewportChanged(
                     widthDp,
@@ -644,6 +785,7 @@ public final class ScionHost extends ContextWrapper {
                     keyboardHeightDp,
                     rtl);
         }
+        mounter.metricsApplied();
     }
 
     /** Called by {@link ScionViewMounter} when a native button is clicked. */
@@ -655,6 +797,12 @@ public final class ScionHost extends ContextWrapper {
     /** Called by {@link ScionViewMounter} when a native {@code EditText} changes. */
     void dispatchText(long handlerId, String text) {
         nativeDispatchText(handlerId, text);
+        ensureVsync();
+    }
+
+    /** Called by {@link ScionViewMounter} when the user moves a slider or turns a switch. */
+    void dispatchValue(long handlerId, float value) {
+        nativeDispatchValue(handlerId, value);
         ensureVsync();
     }
 
@@ -670,9 +818,30 @@ public final class ScionHost extends ContextWrapper {
         ensureVsync();
     }
 
+    /**
+     * Reports one pan recognizer sample for a motion-driven node. Rust buffers it and applies it
+     * on the next frame, so this makes no decision about what the drag means.
+     */
+    void dispatchPanMotion(long id, int phase, float tx, float ty, float vx, float vy) {
+        nativeDispatchPanMotion(id, phase, tx, ty, vx, vy);
+        ensureVsync();
+    }
+
+    /** Reports a scroll-linked container's offset (points) for the Rust motion engine. */
+    void dispatchScrollMotion(long id, float x, float y) {
+        nativeDispatchScrollMotion(id, x, y);
+        ensureVsync();
+    }
+
     /** Called by {@link ScionViewMounter} for events that carry no data. */
     void dispatchSimple(long handlerId) {
         nativeDispatchSimple(handlerId);
+        ensureVsync();
+    }
+
+    /** Called by {@link ScionViewMounter} when a view gains or loses input focus. */
+    void dispatchFocus(long handlerId, boolean focused) {
+        nativeDispatchFocus(handlerId, focused);
         ensureVsync();
     }
 
@@ -713,16 +882,40 @@ public final class ScionHost extends ContextWrapper {
                 });
     }
 
-    /** Forwards {@code onNewIntent} (deep links) to the native hook bus. */
+    /**
+     * Forwards {@code onNewIntent}: the link or the tapped notification that opened the app again. One
+     * that only brings it to the front says nothing that the lifecycle does not.
+     */
     public void deliverNewIntent(Intent intent) {
-        String data = (intent != null && intent.getData() != null) ? intent.getData().toString() : "";
-        nativeOnNewIntent(data);
+        ScionLaunch launch = ScionLaunch.of(intent);
+        if (launch.kind != ScionLaunch.USER) {
+            deliverLaunch(launch);
+        }
+    }
+
+    /** Tells Rust why the app was opened. It may come before {@code nativeInit}: Rust keeps it. */
+    void deliverLaunch(ScionLaunch launch) {
+        nativeOnLaunch(launch.kind, launch.claim, launch.id, launch.link, launch.payload);
+        postToMainThread();
     }
 
     /** Forwards a runtime-permission result to the native hook bus. */
     public void deliverPermissionResult(String[] permissions, int[] grantResults) {
         if (permissions != null && grantResults != null) {
+            for (int i = 0; i < Math.min(permissions.length, grantResults.length); i++) {
+                permissionAnswers().edit().putBoolean(permissions[i], true).apply();
+                if (scionCamera != null
+                        && "android.permission.CAMERA".equals(permissions[i])
+                        && grantResults[i] == PackageManager.PERMISSION_GRANTED) {
+                    scionCamera.openIfClosed();
+                }
+            }
             nativeOnRequestPermissionsResult(permissions, grantResults);
+            Runnable start = pendingLocationStart;
+            if (start != null && scionLocationPermission() == 1) {
+                pendingLocationStart = null;
+                start.run();
+            }
         }
     }
 
@@ -734,6 +927,52 @@ public final class ScionHost extends ContextWrapper {
     // --- Wave 1 SDK native helpers (called from scion-android over JNI) ---
 
     private static final String SDK_CHANNEL_ID = "scion_default";
+
+    /** Permissions the user has answered: until then Android also reports them as denied. */
+    private android.content.SharedPreferences permissionAnswers() {
+        return getSharedPreferences("scion_permissions", Context.MODE_PRIVATE);
+    }
+
+    /** What each permission code of the Rust backend asks for; any one of them is enough. */
+    private static String[] permissionsOf(int kind) {
+        switch (kind) {
+            case 1: return new String[] {"android.permission.CAMERA"};
+            case 2: return new String[] {"android.permission.RECORD_AUDIO"};
+            case 3:
+                if (Build.VERSION.SDK_INT >= 33) {
+                    return new String[] {
+                            "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO"};
+                }
+                // Before Android 10 saving to the library needs the second one, in the same dialog.
+                return Build.VERSION.SDK_INT >= 29
+                        ? new String[] {"android.permission.READ_EXTERNAL_STORAGE"}
+                        : new String[] {"android.permission.READ_EXTERNAL_STORAGE",
+                                "android.permission.WRITE_EXTERNAL_STORAGE"};
+            case 4: return new String[] {
+                    "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"};
+            default: return new String[0];
+        }
+    }
+
+    /** Runtime permission status: 0 not asked yet, 1 granted, 2 denied. */
+    int scionPermissionStatus(int kind) {
+        boolean answered = false;
+        for (String permission : permissionsOf(kind)) {
+            if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+                return 1;
+            }
+            answered |= permissionAnswers().getBoolean(permission, false);
+        }
+        return answered ? 2 : 0;
+    }
+
+    /** Shows the system dialog; the result flows back through {@link #deliverPermissionResult}. */
+    void scionRequestPermission(int kind) {
+        String[] permissions = permissionsOf(kind);
+        if (permissions.length > 0 && scionPermissionStatus(kind) != 1) {
+            askPermissions(permissions, 9705);
+        }
+    }
 
     /** Creates the default notification channel (API 26+); a no-op on older releases. */
     void scionEnsureNotificationChannel() {
@@ -747,17 +986,38 @@ public final class ScionHost extends ContextWrapper {
         }
     }
 
-    /** Posts (or schedules after {@code delaySecs}) a local notification. */
-    void scionNotify(int id, String title, String body, int delaySecs, int badge) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return;
+    /** Delayed notifications that were not posted yet, by id; they outlive the activity. */
+    private static final Map<Integer, Runnable> SCHEDULED = new HashMap<>();
+    private static final Handler SCHEDULER = new Handler(Looper.getMainLooper());
+
+    private static void unschedule(int id) {
+        synchronized (SCHEDULED) {
+            Runnable post = SCHEDULED.remove(id);
+            if (post != null) {
+                SCHEDULER.removeCallbacks(post);
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Notification.Builder notificationBuilder() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, SDK_CHANNEL_ID)
+                : new Notification.Builder(this);
+    }
+
+    /**
+     * Posts (or schedules after {@code delaySecs}) a local notification; a tap opens the app, at
+     * {@code link} unless it is empty. {@code false} when the user has not allowed notifications: the
+     * system would drop it without a word.
+     */
+    boolean scionNotify(int id, String title, String body, int delaySecs, int badge, String link) {
+        final NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null || scionNotificationPermission() != 1) {
+            return false;
         }
         scionEnsureNotificationChannel();
-        final NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) {
-            return;
-        }
-        Notification.Builder builder = new Notification.Builder(this, SDK_CHANNEL_ID)
+        Notification.Builder builder = notificationBuilder()
                 .setContentTitle(title)
                 .setContentText(body)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
@@ -765,25 +1025,61 @@ public final class ScionHost extends ContextWrapper {
         if (badge > 0) {
             builder.setNumber(badge);
         }
+        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launch != null) {
+            // Without the category it is not taken for the launcher's own icon, which only brings a
+            // running app to the front.
+            launch.removeCategory(Intent.CATEGORY_LAUNCHER);
+            launch.putExtra(ScionLaunch.EXTRA_ID, String.valueOf(id));
+            launch.putExtra(ScionLaunch.EXTRA_POSTED, System.currentTimeMillis());
+            if (!link.isEmpty()) {
+                launch.putExtra(ScionLaunch.EXTRA_LINK, link);
+            }
+            builder.setContentIntent(PendingIntent.getActivity(
+                    this, id, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        }
         final Notification notification = builder.build();
+        unschedule(id);
         if (delaySecs > 0) {
-            new Handler(Looper.getMainLooper())
-                    .postDelayed(() -> nm.notify(id, notification), delaySecs * 1000L);
+            Runnable post = new Runnable() {
+                @Override public void run() {
+                    synchronized (SCHEDULED) {
+                        // Cancelled or replaced after the looper had picked this one.
+                        if (SCHEDULED.get(id) != this) {
+                            return;
+                        }
+                        SCHEDULED.remove(id);
+                        nm.notify(id, notification);
+                    }
+                }
+            };
+            synchronized (SCHEDULED) {
+                SCHEDULED.put(id, post);
+                SCHEDULER.postDelayed(post, delaySecs * 1000L);
+            }
         } else {
             nm.notify(id, notification);
         }
+        return true;
     }
 
     /** Cancels one pending/posted notification. */
     void scionCancelNotification(int id) {
+        unschedule(id);
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.cancel(id);
         }
     }
 
-    /** Cancels every notification this app posted. */
+    /** Cancels every notification this app posted or scheduled. */
     void scionCancelAllNotifications() {
+        synchronized (SCHEDULED) {
+            for (Runnable post : SCHEDULED.values()) {
+                SCHEDULER.removeCallbacks(post);
+            }
+            SCHEDULED.clear();
+        }
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.cancelAll();
@@ -792,7 +1088,8 @@ public final class ScionHost extends ContextWrapper {
 
     /** App-icon badges are launcher-specific on Android; recorded via {@code setNumber} per notification. */
     void scionSetBadge(int count) {
-        // No standard Android app-icon badge API; intentionally a no-op.
+        // No standard Android app-icon badge API.
+        android.util.Log.d("Scion", "set_badge(" + count + ") ignored: Android has no app-icon badge API");
     }
 
     /** Notification authorization: 1 granted, 2 denied. */
@@ -805,26 +1102,22 @@ public final class ScionHost extends ContextWrapper {
         return (nm != null && nm.areNotificationsEnabled()) ? 1 : 2;
     }
 
-    /** Requests POST_NOTIFICATIONS (API 33+) via the owning activity; the result flows back through
+    /** Requests POST_NOTIFICATIONS (API 33+) via the owner; the result flows back through
      * {@link #deliverPermissionResult}. */
     void scionRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33 && getBaseContext() instanceof Activity) {
-            ((Activity) getBaseContext())
-                    .requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 9701);
+        if (Build.VERSION.SDK_INT >= 33) {
+            askPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 9701);
         }
     }
 
-    /** Plays a haptic of the given kind (0-4 impact, 10-12 notification, 20 selection). */
-    void scionVibrate(int kind) {
-        Vibrator vibrator;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-            vibrator = (vm != null) ? vm.getDefaultVibrator() : null;
-        } else {
-            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-        }
-        if (vibrator == null || !vibrator.hasVibrator()) {
-            return;
+    /**
+     * Plays a haptic of the given kind (0-4 impact, 10-12 notification, 20 selection). Returns
+     * {@code null}, or why nothing was felt: one of the {@link #scionHapticsProblem} answers.
+     */
+    String scionVibrate(int kind) {
+        String problem = scionHapticsProblem();
+        if (problem != null) {
+            return problem;
         }
         long ms;
         int amplitude;
@@ -839,30 +1132,42 @@ public final class ScionHost extends ContextWrapper {
             case 12: ms = 45; amplitude = 255; break;    // error
             default: ms = 8; amplitude = 40; break;      // selection (20)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createOneShot(ms, amplitude));
-        } else {
-            vibrateLegacy(vibrator, ms);
+        Vibrator vibrator = vibrator();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(ms, amplitude));
+            } else {
+                vibrateLegacy(vibrator, ms);
+            }
+            return null;
+        } catch (RuntimeException e) {
+            return "system:" + e;
         }
+    }
+
+    /**
+     * What keeps a haptic from playing: {@code null} for nothing, {@code permission:} for one the
+     * manifest does not declare, {@code hardware:} for a device without a motor.
+     */
+    String scionHapticsProblem() {
+        if (checkSelfPermission("android.permission.VIBRATE") != PackageManager.PERMISSION_GRANTED) {
+            return "permission:android.permission.VIBRATE is not in the manifest";
+        }
+        Vibrator vibrator = vibrator();
+        return vibrator == null || !vibrator.hasVibrator() ? "hardware:this device has no vibrator" : null;
+    }
+
+    private Vibrator vibrator() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            return vm != null ? vm.getDefaultVibrator() : null;
+        }
+        return (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
     }
 
     @SuppressWarnings("deprecation")
     private static void vibrateLegacy(Vibrator vibrator, long ms) {
         vibrator.vibrate(ms);
-    }
-
-    // --- filesystem ---
-
-    /** Standard app directory path: 0 documents, 1 cache, 2 temp, 3 app-support (no-backup). */
-    String scionFilesDir(int kind) {
-        java.io.File dir;
-        switch (kind) {
-            case 1: dir = getCacheDir(); break;
-            case 2: dir = getCacheDir(); break;
-            case 3: dir = getNoBackupFilesDir(); break;
-            default: dir = getFilesDir(); break;
-        }
-        return dir != null ? dir.getAbsolutePath() : "";
     }
 
     // --- clipboard ---
@@ -984,61 +1289,70 @@ public final class ScionHost extends ContextWrapper {
         return (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
     }
 
-    private NetworkCapabilities activeCapabilities() {
+    /** {@link #scionNetworkState}: the answer cannot be had. */
+    static final int NETWORK_UNKNOWN = -1;
+    static final int NETWORK_CONNECTED = 1;
+    static final int NETWORK_EXPENSIVE = 2;
+    static final int NETWORK_CONSTRAINED = 4;
+    /** The kind of link is above these bits: 0 none, 1 Wi-Fi, 2 cellular, 3 Ethernet, 4 another. */
+    static final int NETWORK_KIND_SHIFT = 3;
+
+    /**
+     * The default network in one answer, so that its parts belong together, or
+     * {@link #NETWORK_UNKNOWN} without the permission to look. "No network" is another answer.
+     */
+    int scionNetworkState() {
         ConnectivityManager cm = connectivity();
-        if (cm == null) {
-            return null;
+        if (cm == null || !mayReadNetwork()) {
+            return NETWORK_UNKNOWN;
         }
-        Network network = cm.getActiveNetwork();
-        return network != null ? cm.getNetworkCapabilities(network) : null;
-    }
-
-    boolean scionNetworkConnected() {
-        NetworkCapabilities caps = activeCapabilities();
-        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-    }
-
-    int scionNetworkKind() {
-        NetworkCapabilities caps = activeCapabilities();
+        NetworkCapabilities caps;
+        try {
+            Network network = cm.getActiveNetwork();
+            caps = network != null ? cm.getNetworkCapabilities(network) : null;
+        } catch (SecurityException e) {
+            return NETWORK_UNKNOWN;
+        }
         if (caps == null) {
             return 0;
         }
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return 1;
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return 2;
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return 3;
-        return 4;
+        int kind = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? 1
+                : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? 2
+                : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? 3
+                : 4;
+        boolean metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        // Data Saver holds back an app on metered networks alone.
+        boolean saving = metered
+                && cm.getRestrictBackgroundStatus() == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED;
+        return kind << NETWORK_KIND_SHIFT
+                | (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ? NETWORK_CONNECTED : 0)
+                | (metered ? NETWORK_EXPENSIVE : 0)
+                | (saving ? NETWORK_CONSTRAINED : 0);
     }
 
-    boolean scionNetworkExpensive() {
-        NetworkCapabilities caps = activeCapabilities();
-        // Metered == expensive (the NOT_METERED capability is absent).
-        return caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
-    }
-
-    boolean scionNetworkConstrained() {
-        NetworkCapabilities caps = activeCapabilities();
-        if (caps == null || Build.VERSION.SDK_INT < 30) {
-            return false;
-        }
-        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED);
+    private boolean mayReadNetwork() {
+        return checkSelfPermission("android.permission.ACCESS_NETWORK_STATE") == PackageManager.PERMISSION_GRANTED;
     }
 
     private ConnectivityManager.NetworkCallback networkCallback;
 
-    void scionNetworkStartMonitoring() {
+    synchronized void scionNetworkStartMonitoring() {
         ConnectivityManager cm = connectivity();
-        if (cm == null || networkCallback != null) {
+        // `scionNetworkState` says so where the permission is missing; to register would throw.
+        if (cm == null || networkCallback != null || !mayReadNetwork()) {
             return;
         }
-        networkCallback = new ConnectivityManager.NetworkCallback() {
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network network) { nativeOnNetworkChange(); }
             @Override public void onLost(Network network) { nativeOnNetworkChange(); }
             @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { nativeOnNetworkChange(); }
         };
-        cm.registerDefaultNetworkCallback(networkCallback);
+        cm.registerDefaultNetworkCallback(callback);
+        // Unregistering one that was refused throws.
+        networkCallback = callback;
     }
 
-    void scionNetworkStopMonitoring() {
+    synchronized void scionNetworkStopMonitoring() {
         ConnectivityManager cm = connectivity();
         if (cm != null && networkCallback != null) {
             cm.unregisterNetworkCallback(networkCallback);
@@ -1055,35 +1369,52 @@ public final class ScionHost extends ContextWrapper {
         startChooser(send, title);
     }
 
-    void scionShareFile(String path, String mime, String title) {
-        Intent send = new Intent(Intent.ACTION_SEND);
-        send.setType(mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
-        send.putExtra(Intent.EXTRA_STREAM, Uri.fromFile(new File(path)));
-        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startChooser(send, title);
-    }
-
     private void startChooser(Intent send, String title) {
         Intent chooser = Intent.createChooser(send, title);
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(chooser);
     }
 
+    // --- browser ---
+
+    /** Opens {@code url} in the device's browser; {@code false} when no app took it. */
+    boolean scionOpenUrl(String url) {
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            view.addCategory(Intent.CATEGORY_BROWSABLE);
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(view);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     // --- system UI ---
 
     private float savedBrightness = -1f;
+
+    /** Reports the appearance the app paints, so the bar icons are legible against it. */
+    void scionSetSurfaceAppearance(boolean dark) {
+        if (surfaceDark != null && surfaceDark == dark) {
+            return;
+        }
+        surfaceDark = dark;
+        applyEdgeToEdgeSystemBars(dark);
+    }
 
     void scionSetStatusBar(int content, boolean hidden) {
         Window window = getWindow();
         if (window == null) {
             return;
         }
-        View decor = window.getDecorView();
+        // Every viewport update applies the bars again, so the choice has to be remembered.
+        statusBarContent = content;
+        statusBarHidden = hidden;
+        applyEdgeToEdgeSystemBars(isDarkMode(getResources().getConfiguration()));
         if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController controller = decor.getWindowInsetsController();
+            WindowInsetsController controller = window.getDecorView().getWindowInsetsController();
             if (controller != null) {
-                int light = content == 2 ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0;
-                controller.setSystemBarsAppearance(light, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
                 if (hidden) {
                     controller.hide(WindowInsets.Type.statusBars());
                 } else {
@@ -1159,9 +1490,13 @@ public final class ScionHost extends ContextWrapper {
         return bm != null && bm.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
     }
 
-    void scionBiometricAuthenticate(String title, String subtitle, String reason, boolean allowFallback) {
+    /** Ends the prompt with its activity; its answer would otherwise come from a dead window. */
+    private CancellationSignal biometricCancel;
+
+    /** {@code requestId} comes back with the result, so a late answer never settles a newer request. */
+    void scionBiometricAuthenticate(long requestId, String title, String subtitle, String reason, boolean allowFallback) {
         if (Build.VERSION.SDK_INT < 28 || !(getBaseContext() instanceof Activity)) {
-            nativeOnBiometricResult(-1);
+            nativeOnBiometricResult(requestId, -1);
             return;
         }
         new Handler(Looper.getMainLooper()).post(() -> {
@@ -1174,22 +1509,24 @@ public final class ScionHost extends ContextWrapper {
                             BiometricManager.Authenticators.BIOMETRIC_STRONG
                                     | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
                 } else {
-                    builder.setNegativeButton("Cancel", mainExecutor(), (d, w) -> nativeOnBiometricResult(2));
+                    builder.setNegativeButton("Cancel", mainExecutor(), (d, w) -> nativeOnBiometricResult(requestId, 2));
                 }
                 BiometricPrompt prompt = builder.build();
-                prompt.authenticate(new CancellationSignal(), mainExecutor(),
+                biometricCancel = new CancellationSignal();
+                prompt.authenticate(biometricCancel, mainExecutor(),
                         new BiometricPrompt.AuthenticationCallback() {
                             @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) {
-                                nativeOnBiometricResult(0);
+                                nativeOnBiometricResult(requestId, 0);
                             }
                             @Override public void onAuthenticationError(int code, CharSequence msg) {
-                                // BIOMETRIC_ERROR_USER_CANCELED = 10, BIOMETRIC_ERROR_NEGATIVE_BUTTON = 13.
-                                nativeOnBiometricResult(code == 10 || code == 13 ? 2 : 3);
+                                // BIOMETRIC_ERROR_CANCELED = 5, BIOMETRIC_ERROR_USER_CANCELED = 10,
+                                // BIOMETRIC_ERROR_NEGATIVE_BUTTON = 13.
+                                nativeOnBiometricResult(requestId, code == 5 || code == 10 || code == 13 ? 2 : 3);
                             }
                             @Override public void onAuthenticationFailed() { /* ret--retry; final error arrives via onAuthenticationError */ }
                         });
             } catch (Exception e) {
-                nativeOnBiometricResult(3);
+                nativeOnBiometricResult(requestId, 3);
             }
         });
     }
@@ -1197,16 +1534,15 @@ public final class ScionHost extends ContextWrapper {
     // --- location ---
 
     private LocationListener locationListener;
+    /** A watch that began without the permission; {@link #deliverPermissionResult} starts it. */
+    private volatile Runnable pendingLocationStart;
 
     private LocationManager locationManager() {
         return (LocationManager) getSystemService(Context.LOCATION_SERVICE);
     }
 
     void scionLocationRequestPermission(boolean always) {
-        if (Build.VERSION.SDK_INT >= 23 && getBaseContext() instanceof Activity) {
-            ((Activity) getBaseContext()).requestPermissions(
-                    new String[] {"android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"}, 9702);
-        }
+        askPermissions(permissionsOf(4), 9702);
     }
 
     int scionLocationPermission() {
@@ -1220,13 +1556,16 @@ public final class ScionHost extends ContextWrapper {
         if (lm == null) {
             return null;
         }
-        if (highAccuracy && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+        // Asking for GPS with only the approximate location granted throws before API 31.
+        boolean gps = checkSelfPermission("android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED
+                && lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        if (highAccuracy && gps) {
             return LocationManager.GPS_PROVIDER;
         }
         if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
             return LocationManager.NETWORK_PROVIDER;
         }
-        return lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ? LocationManager.GPS_PROVIDER : null;
+        return gps ? LocationManager.GPS_PROVIDER : null;
     }
 
     private void emitLocation(Location l) {
@@ -1255,6 +1594,8 @@ public final class ScionHost extends ContextWrapper {
         new Handler(Looper.getMainLooper()).post(() ->
                 lm.requestSingleUpdate(provider, new LocationListener() {
                     @Override public void onLocationChanged(Location l) { emitLocation(l); }
+                    // Abstract before API 30: a missing override crashes there.
+                    @Override public void onStatusChanged(String p, int status, android.os.Bundle extras) {}
                     @Override public void onProviderDisabled(String p) {}
                     @Override public void onProviderEnabled(String p) {}
                 }, Looper.getMainLooper()));
@@ -1263,9 +1604,11 @@ public final class ScionHost extends ContextWrapper {
     @SuppressWarnings("MissingPermission")
     void scionLocationStartUpdates(boolean highAccuracy, int minDistance) {
         if (scionLocationPermission() != 1) {
+            pendingLocationStart = () -> scionLocationStartUpdates(highAccuracy, minDistance);
             nativeOnLocationError("location permission not granted");
             return;
         }
+        pendingLocationStart = null;
         LocationManager lm = locationManager();
         String provider = bestProvider(highAccuracy);
         if (lm == null || provider == null) {
@@ -1275,19 +1618,27 @@ public final class ScionHost extends ContextWrapper {
         if (locationListener == null) {
             locationListener = new LocationListener() {
                 @Override public void onLocationChanged(Location l) { emitLocation(l); }
+                @Override public void onStatusChanged(String p, int status, android.os.Bundle extras) {}
                 @Override public void onProviderDisabled(String p) {}
                 @Override public void onProviderEnabled(String p) {}
             };
         }
         final String p = provider;
-        new Handler(Looper.getMainLooper()).post(() ->
-                lm.requestLocationUpdates(p, 1000L, (float) minDistance, locationListener, Looper.getMainLooper()));
+        final LocationListener listener = locationListener;
+        new Handler(Looper.getMainLooper()).post(() -> {
+            // Stopped before the looper got here.
+            if (locationListener == listener) {
+                lm.requestLocationUpdates(p, 1000L, (float) minDistance, listener, Looper.getMainLooper());
+            }
+        });
     }
 
     void scionLocationStopUpdates() {
+        pendingLocationStart = null;
         LocationManager lm = locationManager();
         if (lm != null && locationListener != null) {
             lm.removeUpdates(locationListener);
+            locationListener = null;
         }
     }
 
@@ -1296,10 +1647,10 @@ public final class ScionHost extends ContextWrapper {
     private static final int PICK_DOCUMENT_REQUEST = 9703;
     private boolean pickCopyToCache;
 
-    void scionPickDocuments(String mimeCsv, boolean allowMultiple, boolean copyToCache) {
-        if (!(getBaseContext() instanceof Activity)) {
-            nativeOnDocumentPicked("");
-            return;
+    /** Returns whether there is an activity to show it in. If so, {@code nativeOnDocumentPicked} follows. */
+    boolean scionPickDocuments(String mimeCsv, boolean allowMultiple, boolean copyToCache) {
+        if (activity.isDestroyed()) {
+            return false;
         }
         pickCopyToCache = copyToCache;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -1310,38 +1661,35 @@ public final class ScionHost extends ContextWrapper {
             intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
         }
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
-        ((Activity) getBaseContext()).startActivityForResult(intent, PICK_DOCUMENT_REQUEST);
+        startForResult(intent, PICK_DOCUMENT_REQUEST);
+        return true;
     }
 
     /** Called from {@link ScionActivity#onActivityResult}: resolves picked documents and reports them. */
     void handleActivityResultData(int requestCode, int resultCode, Intent data) {
         if (requestCode == PICK_PHOTOS_REQUEST) {
-            handlePhotosResult(resultCode, data);
-            return;
+            nativeOnPhotosPicked(ScionPicks.records(resultCode, data, this::appendPhoto));
+        } else if (requestCode == PICK_DOCUMENT_REQUEST) {
+            nativeOnDocumentPicked(ScionPicks.records(resultCode, data, this::appendDocument));
         }
-        if (requestCode != PICK_DOCUMENT_REQUEST) {
-            return;
+    }
+
+    /**
+     * The file name to store a picked document under. Its display name comes from another app's
+     * provider, so it may hold path separators or {@code ..}.
+     */
+    static String safeFileName(String name) {
+        String base = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1)
+                .replaceAll("[\\x00-\\x1f\\x7f:*?\"<>|]", "_")
+                .trim();
+        if (base.length() > 80) {
+            // The end holds the extension.
+            base = base.substring(base.length() - 80);
         }
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            nativeOnDocumentPicked("");
-            return;
-        }
-        StringBuilder records = new StringBuilder();
-        if (data.getClipData() != null) {
-            android.content.ClipData clip = data.getClipData();
-            for (int i = 0; i < clip.getItemCount(); i++) {
-                appendDocument(records, clip.getItemAt(i).getUri());
-            }
-        } else if (data.getData() != null) {
-            appendDocument(records, data.getData());
-        }
-        nativeOnDocumentPicked(records.toString());
+        return base.isEmpty() || base.equals(".") || base.equals("..") ? "document" : base;
     }
 
     private void appendDocument(StringBuilder records, Uri uri) {
-        if (uri == null) {
-            return;
-        }
         String name = "document";
         long size = 0;
         ContentResolver resolver = getContentResolver();
@@ -1349,7 +1697,8 @@ public final class ScionHost extends ContextWrapper {
             if (c != null && c.moveToFirst()) {
                 int nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                 int sizeIdx = c.getColumnIndex(OpenableColumns.SIZE);
-                if (nameIdx >= 0) { name = c.getString(nameIdx); }
+                String shown = nameIdx >= 0 ? c.getString(nameIdx) : null;
+                if (shown != null && !shown.isEmpty()) { name = shown; }
                 if (sizeIdx >= 0 && !c.isNull(sizeIdx)) { size = c.getLong(sizeIdx); }
             }
         } catch (Exception ignored) {
@@ -1359,7 +1708,9 @@ public final class ScionHost extends ContextWrapper {
         if (mime == null) { mime = ""; }
         String localPath = "";
         if (pickCopyToCache) {
-            File dest = new File(getCacheDir(), name);
+            File dir = new File(getCacheDir(), "scion-documents/" + UUID.randomUUID());
+            dir.mkdirs();
+            File dest = new File(dir, safeFileName(name));
             try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(dest)) {
                 if (in != null) {
                     byte[] buf = new byte[8192];
@@ -1373,6 +1724,9 @@ public final class ScionHost extends ContextWrapper {
                 localPath = "";
             }
         }
+        // Tabs and newlines separate the fields and the records.
+        name = name.replaceAll("[\\t\\r\\n]", " ");
+        mime = mime.replaceAll("[\\t\\r\\n]", " ");
         records.append(name).append('\t').append(uri.toString()).append('\t')
                 .append(localPath).append('\t').append(mime).append('\t').append(size).append('\n');
     }
@@ -1498,10 +1852,10 @@ public final class ScionHost extends ContextWrapper {
 
     // --- photos (system picker via ACTION_GET_CONTENT) ---
 
-    void scionPickPhotos(int filter, boolean allowMultiple, int max) {
-        if (!(getBaseContext() instanceof Activity)) {
-            nativeOnPhotosPicked("");
-            return;
+    /** Returns whether there is an activity to show it in. If so, {@code nativeOnPhotosPicked} follows. */
+    boolean scionPickPhotos(int filter, boolean allowMultiple, int max) {
+        if (activity.isDestroyed()) {
+            return false;
         }
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1511,28 +1865,11 @@ public final class ScionHost extends ContextWrapper {
             intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/*", "video/*"});
         }
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
-        ((Activity) getBaseContext()).startActivityForResult(intent, PICK_PHOTOS_REQUEST);
+        startForResult(intent, PICK_PHOTOS_REQUEST);
+        return true;
     }
 
-    private void handlePhotosResult(int resultCode, Intent data) {
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            nativeOnPhotosPicked("");
-            return;
-        }
-        StringBuilder records = new StringBuilder();
-        if (data.getClipData() != null) {
-            android.content.ClipData clip = data.getClipData();
-            for (int i = 0; i < clip.getItemCount(); i++) {
-                appendPhoto(records, clip.getItemAt(i).getUri());
-            }
-        } else if (data.getData() != null) {
-            appendPhoto(records, data.getData());
-        }
-        nativeOnPhotosPicked(records.toString());
-    }
-
-    private void appendPhoto(StringBuilder records, Uri uri) {
-        if (uri == null) { return; }
+    private void appendPhoto(StringBuilder records, Uri uri) throws IOException {
         ContentResolver resolver = getContentResolver();
         String mime = resolver.getType(uri);
         if (mime == null) { mime = ""; }
@@ -1540,12 +1877,10 @@ public final class ScionHost extends ContextWrapper {
         String ext = isVideo ? ".mp4" : ".jpg";
         File dest = new File(getCacheDir(), "scion-media-" + System.nanoTime() + ext);
         try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(dest)) {
-            if (in == null) { return; }
+            if (in == null) { throw new IOException("the app that has it gave no file"); }
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); }
-        } catch (Exception e) {
-            return;
         }
         records.append(dest.getAbsolutePath()).append('\t').append(mime).append('\t')
                 .append(isVideo ? '1' : '0').append('\n');
@@ -1681,6 +2016,9 @@ public final class ScionHost extends ContextWrapper {
     /** 0 idle (stop the pump), 1 ambient, 2 interactive. */
     public native int nativeFrameDemand();
 
+    /** Reports the system "remove animations" preference to the shared Rust motion engine. */
+    public native void nativeSetReduceMotion(boolean reduced);
+
     public native void nativeToggleOverlay();
 
     public native float[] nativeHudSnapshot();
@@ -1693,9 +2031,18 @@ public final class ScionHost extends ContextWrapper {
 
     public native void nativeDispatchText(long handlerId, String text);
 
+    public native void nativeDispatchValue(long handlerId, float value);
+
     public native void nativeDispatchSimple(long handlerId);
 
+    public native void nativeDispatchFocus(long handlerId, boolean focused);
+
     public native void nativeDispatchScroll(long handlerId, float x, float y);
+
+    public native void nativeDispatchPanMotion(
+            long nodeId, int phase, float tx, float ty, float vx, float vy);
+
+    public native void nativeDispatchScrollMotion(long nodeId, float x, float y);
 
     public native void nativeDispatchSwipe(long handlerId, int directionCode);
 
@@ -1715,7 +2062,9 @@ public final class ScionHost extends ContextWrapper {
 
     public native void nativeOnPause();
 
-    public native void nativeOnNewIntent(String data);
+    public native void nativeOnDestroy();
+
+    public native void nativeOnLaunch(int kind, String claim, String id, String link, String payload);
 
     public native void nativeOnRequestPermissionsResult(String[] permissions, int[] grantResults);
 
@@ -1723,7 +2072,7 @@ public final class ScionHost extends ContextWrapper {
 
     public native void nativeOnNetworkChange();
 
-    public native void nativeOnBiometricResult(int code);
+    public native void nativeOnBiometricResult(long requestId, int code);
 
     public native void nativeOnLocationUpdate(double lat, double lng, double accuracy, double altitude, double speed, double heading, long timestampMs);
 

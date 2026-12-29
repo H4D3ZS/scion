@@ -1,5 +1,5 @@
 //! Tests for the v0.3.0 high-refresh engine + everyday primitives: the `DirtyKind::PaintOnly`
-//! transform fast path, velocity-retaining springs, shared-element deltas, keyboard-docked and
+//! transform fast path, velocity-retaining springs, keyboard-avoidance and
 //! pan-axis math, `Query<T>` caching, `on_appear`, progress serialization, and localization.
 
 use std::cell::Cell;
@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use scion_core::{
     DirtyKind, MutationOp, PanAxis, ProgressValue, Query, QueryState, Runtime, SpringSpec,
-    Transform, WidgetKind, keyboard_avoidance_offset, keyboard_docked_offset, lock_pan_axis,
-    register_translations, set_locale, shared_element_delta, tr_lookup,
+    Transform, WidgetKind, keyboard_avoidance_offset, lock_pan_axis,
+    register_translations, set_locale, tr_lookup,
 };
 
 #[test]
@@ -52,7 +52,9 @@ fn set_transform_is_paint_only_and_bypasses_layout() {
 
 #[test]
 fn spring_retains_velocity_on_retarget() {
-    let base = SpringSpec::snappy();
+    // Built here rather than from the deprecated `SpringSpec::snappy`: this test is about velocity
+    // on retarget, not about any particular curve.
+    let base = SpringSpec { mass: 1.0, stiffness: 180.0, damping: 20.0, initial_velocity: 0.0 };
     assert_eq!(base.initial_velocity, 0.0);
     // A spring grabbed mid-flight carries its instantaneous velocity instead of resetting to 0.
     let grabbed = base.with_velocity(820.0);
@@ -64,34 +66,7 @@ fn spring_retains_velocity_on_retarget() {
 }
 
 #[test]
-fn shared_element_delta_computes_frame_and_radius_deltas() {
-    use scion_core::Frame;
-    let src = Frame {
-        x: 20.0,
-        y: 100.0,
-        width: 100.0,
-        height: 100.0,
-    };
-    let dst = Frame {
-        x: 0.0,
-        y: 0.0,
-        width: 200.0,
-        height: 300.0,
-    };
-    let delta = shared_element_delta(src, 8.0, dst, 0.0);
-    assert_eq!(delta.translate_x, -20.0);
-    assert_eq!(delta.translate_y, -100.0);
-    assert!((delta.scale_x - 2.0).abs() < f32::EPSILON);
-    assert!((delta.scale_y - 3.0).abs() < f32::EPSILON);
-    assert_eq!(delta.corner_radius_delta, -8.0);
-}
-
-#[test]
-fn keyboard_docked_and_pan_axis_math() {
-    // Docked bar rises by (keyboard_height - safe_bottom); 0 when hidden.
-    assert_eq!(keyboard_docked_offset(0.0, 34.0), 0.0);
-    assert_eq!(keyboard_docked_offset(336.0, 34.0), 302.0);
-    // Keyboard avoidance (from runtime-completeness) still available.
+fn keyboard_avoidance_and_pan_axis_math() {
     assert_eq!(keyboard_avoidance_offset(100.0, 800.0, 0.0, 12.0), 0.0);
 
     // Pan axis locks only past slop, by dominant component.
@@ -121,10 +96,10 @@ fn query_cache_stale_while_revalidate_and_invalidate() {
     q.resolve("v2".to_string());
     assert_eq!(q.state_untracked(), QueryState::Ready("v2".to_string()));
 
-    // A failure after data exists keeps the stale value rather than dropping to Error.
+    // A failure after data exists keeps the value and ends the fetch.
     q.invalidate();
     q.fail("network");
-    assert_eq!(q.state_untracked(), QueryState::Stale("v2".to_string()));
+    assert_eq!(q.state_untracked(), QueryState::Ready("v2".to_string()));
 
     // A failure with no cached value surfaces the error.
     let fresh = Query::<String>::new(&rt);
@@ -201,4 +176,16 @@ fn locale_tr_switches_language() {
     assert_eq!(scion_core::tr!("greeting"), "Bonjour");
     // Untranslated keys fall back to the key itself.
     assert_eq!(tr_lookup("missing.key"), "missing.key");
+}
+
+#[test]
+fn a_failed_refetch_stops_fetching() {
+    let rt = Runtime::new();
+    let q = Query::<String>::new(&rt);
+    q.begin_load();
+    q.resolve("v1".to_string());
+    q.refetch();
+    q.fail("network");
+    assert_eq!(q.state_untracked().value().cloned(), Some("v1".to_string()));
+    assert!(!q.state_untracked().is_fetching());
 }

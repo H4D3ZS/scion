@@ -8,7 +8,7 @@ use scion_core::{
 use super::{Tone, status_pill};
 use crate::motion::{self, Kinetic, MotionKind, animated_counter};
 use crate::icon::Icon;
-use crate::theme::Theme;
+use crate::theme::{Elevated, Elevation, Theme};
 use crate::typography::{TextStyle, Typography};
 
 /// Direction of a metric's change.
@@ -195,9 +195,7 @@ pub fn metric_card<'a>(cx: &'a mut UiContext<'_>, metric: &Metric, theme: Theme)
     .a11y_label(a11y)
     .gap(theme.xs)
     .padding(Insets::all(theme.l))
-    .background(theme.surface_elevated)
-    .border(theme.hairline_width, theme.hairline)
-    .corner_radius(theme.radius_card)
+    .elevated(theme, Elevation::Card)
     .width(Dimension::Percent(100.0))
     .min_width(Dimension::Px(0.0))
 }
@@ -315,9 +313,7 @@ pub fn data_list_card<'a>(
         left: theme.l,
         right: theme.l,
     })
-    .background(theme.surface_elevated)
-    .border(theme.hairline_width, theme.hairline)
-    .corner_radius(theme.radius_card)
+    .elevated(theme, Elevation::Card)
     .width(Dimension::Percent(100.0))
 }
 

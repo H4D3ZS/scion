@@ -1,8 +1,9 @@
 //! Mapping from `scion-core` [`UiNode`] / [`LayoutStyle`] / [`Viewport`] to `taffy::Style`.
 
+use scion_core::component::Extent;
 use scion_core::{
-    Align, ContainerKind, Dimension, Justify, KeyboardBehavior, LayoutStyle, ScrollAxis, UiNode,
-    Viewport, WidgetKind,
+    Align, ContainerKind, Dimension, Justify, KeyboardBehavior, LayoutStyle, NodeId, Runtime, ScrollAxis,
+    UiNode, Viewport, WidgetKind,
 };
 use taffy::prelude::{
     AlignItems, AlignSelf, Display, FlexDirection, FlexWrap, JustifyContent, LengthPercentageAuto,
@@ -25,16 +26,20 @@ use taffy::{Direction, Overflow, Point};
 /// - `Text`, `TextInput`, and flex-growing children inside horizontal rows default to
 ///   `min_width = 0.0` and `flex_shrink = 1.0` so narrow viewports (`320pt`–`360pt`) wrap/shrink
 ///   cleanly without pushing sibling controls off-screen.
+/// - A `Slider` in a row takes the space its siblings leave. A `Switch` or `Spinner` is never
+///   stretched: it has one size.
 /// - [`scion_core::LayoutDirection::Rtl`] mirrors rows, grids, and start/end alignment. Safe-area
 ///   insets stay physical.
 pub(crate) fn to_taffy_style(
     node: &UiNode,
-    viewport: &Viewport,
+    edges: &Edges,
     parent_kind: Option<WidgetKind>,
-    parent_container: Option<ContainerKind>,
+    parent_layout: Option<&LayoutStyle>,
     parent_tag: Option<&str>,
 ) -> Style {
+    let Edges { viewport, bar } = edges;
     let layout = node.resolved_layout(viewport);
+    let parent_container = parent_layout.map(|parent| parent.container);
     let parent_grid_columns = crate::traits::GridColumns::parse(parent_tag).is_some();
     let mut style = Style {
         size: Size {
@@ -64,7 +69,7 @@ pub(crate) fn to_taffy_style(
             width: length(layout.gap),
             height: length(layout.gap),
         },
-        padding: compute_padding(node.kind, &layout, viewport, node.tag.as_deref()),
+        padding: compute_padding(node.kind, &layout, viewport, *bar, node.tag.as_deref()),
         margin: Rect {
             left: length(layout.margin.left),
             right: length(layout.margin.right),
@@ -116,9 +121,21 @@ pub(crate) fn to_taffy_style(
     }
 
     // Safe-area spacers: sized to the live inset at every layout pass (rotation, first mount).
+    // They never shrink: a spacer squeezed by a tall sibling would put the status bar back over
+    // the first line of the screen, which is the one thing it exists to prevent.
     match node.tag.as_deref() {
-        Some(SAFE_TOP_TAG) => style.size.height = length(viewport.safe_insets.top),
-        Some(SAFE_BOTTOM_TAG) => style.size.height = length(viewport.safe_insets.bottom),
+        // The conditional strip is zero-height on a screen that already padded the page down:
+        // `edges` has taken the top inset out of the viewport this node is styled against.
+        Some(SAFE_TOP_TAG | SAFE_TOP_IF_IMMERSIVE_TAG) => {
+            style.size.height = length(viewport.safe_insets.top);
+            style.min_size.height = length(viewport.safe_insets.top);
+            style.flex_shrink = 0.0;
+        }
+        Some(SAFE_BOTTOM_TAG) => {
+            style.size.height = length(viewport.safe_insets.bottom);
+            style.min_size.height = length(viewport.safe_insets.bottom);
+            style.flex_shrink = 0.0;
+        }
         _ => {}
     }
 
@@ -172,13 +189,7 @@ pub(crate) fn to_taffy_style(
     // Overflow-safe horizontal flex rule: default `min_width = 0.0` (and `flex_shrink = 1.0`)
     // on Text, TextInput, and flex-growing children inside horizontal rows so narrow viewports
     // (`320pt`–`360pt`) wrap/shrink cleanly instead of pushing sibling controls off-screen.
-    let parent_is_row = match parent_container {
-        Some(ContainerKind::HStack) => true,
-        Some(ContainerKind::AdaptiveStack { breakpoint_width }) => {
-            viewport.usable_width() >= breakpoint_width
-        }
-        _ => false,
-    };
+    let parent_is_row = is_row(parent_container, viewport);
     if parent_is_row
         && (matches!(
             node.kind,
@@ -210,6 +221,22 @@ pub(crate) fn to_taffy_style(
         style.min_size.width = length(0.0);
     }
 
+    match node.kind.component().extent {
+        Extent::Wide(..) if parent_is_row && layout.flex_grow == 0.0 && layout.width == Dimension::Auto => {
+            style.flex_grow = 1.0;
+        }
+        Extent::Fixed(..) => {
+            let align = layout.align_self.or(parent_layout.map(|parent| parent.align_items));
+            if let Some(align) = align {
+                let fixed = |stretched| if align == Align::Stretch { stretched } else { map_align_self(align) };
+                style.align_self = Some(fixed(if parent_is_row { AlignSelf::CENTER } else { AlignSelf::START }));
+                // Only a grid reads this one.
+                style.justify_self = Some(fixed(AlignSelf::START));
+            }
+        }
+        _ => {}
+    }
+
     // Children of a ScrollView or LazyList should keep their natural size along the scroll axis
     // instead of collapsing via CSS default `flex-shrink: 1`.
     if matches!(
@@ -220,6 +247,60 @@ pub(crate) fn to_taffy_style(
     }
 
     style
+}
+
+fn is_row(container: Option<ContainerKind>, viewport: &Viewport) -> bool {
+    match container {
+        Some(ContainerKind::HStack) => true,
+        Some(ContainerKind::AdaptiveStack { breakpoint_width }) => {
+            viewport.usable_width() >= breakpoint_width
+        }
+        _ => false,
+    }
+}
+
+/// Whether a full-width button gives the row to a growing sibling and takes its label's width.
+///
+/// `scion_ui`'s `button` is 100% wide. Beside a `flex_grow` input that leaves the input no width.
+/// The rule applies only when all of these hold: the node is a `Button` with `width` 100% and no
+/// `flex_grow` of its own, its parent is a row that does not wrap, and a visible sibling has
+/// `flex_grow > 0` and is a text, a text input or a container of one. A spacer or a container of
+/// buttons does not count, and a button in a column is untouched. Such a button does not shrink.
+pub(crate) fn button_yields_width(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> bool {
+    if node.kind != WidgetKind::Button {
+        return false;
+    }
+    let layout = node.resolved_layout(viewport);
+    if layout.width != Dimension::Percent(100.0) || layout.flex_grow > 0.0 {
+        return false;
+    }
+    let Some(parent) = node.parent.and_then(|id| runtime.get_node(id)) else {
+        return false;
+    };
+    let row = parent.resolved_layout(viewport);
+    is_row(Some(row.container), viewport)
+        && !row.flex_wrap
+        && parent
+            .children
+            .iter()
+            .filter_map(|&id| runtime.get_node(id))
+            .any(|sibling| {
+                sibling.resolved_layout(viewport).flex_grow > 0.0
+                    && !sibling.resolved_visibility(viewport).hidden
+                    && holds_text(runtime, sibling)
+            })
+}
+
+/// Whether `node` is, or contains, a text or a text input.
+fn holds_text(runtime: &Runtime, node: &UiNode) -> bool {
+    matches!(
+        node.kind,
+        WidgetKind::Text | WidgetKind::TextInput | WidgetKind::RichTextInput
+    ) || node
+        .children
+        .iter()
+        .filter_map(|&id| runtime.get_node(id))
+        .any(|child| holds_text(runtime, child))
 }
 
 /// Effective padding for a non-`Screen` node: the authored padding, except that a `Button` with no
@@ -257,11 +338,158 @@ pub const SAFE_NO_BOTTOM_TAG: &str = "scion:safe-no-bottom";
 pub const SAFE_TOP_TAG: &str = "scion:safe-top";
 /// Spacer tag sized to the live bottom safe-area inset (home indicator).
 pub const SAFE_BOTTOM_TAG: &str = "scion:safe-bottom";
+/// Spacer tag sized to the top inset **only on a screen that does not already keep it clear**.
+///
+/// A component that pins something to the top edge — the compact bar of a parallax header, a
+/// floating toolbar — cannot know which kind of screen it was put on: an immersive one
+/// ([`SAFE_SIDES_TAG`]) leaves the status-bar strip to the page, so the bar needs its own, while
+/// an ordinary screen has already padded the whole page down and a second strip would push the
+/// title into the middle of nowhere. This spacer is the first case and nothing in the second.
+pub const SAFE_TOP_IF_IMMERSIVE_TAG: &str = "scion:safe-top-immersive";
+/// Tag on a container that ends above a bar, such as a tab dock. The bar owns the bottom edge and
+/// moves up with the keyboard, so the screens in the container add neither the bottom inset nor
+/// room for the keyboard a second time.
+pub const ABOVE_BAR_TAG: &str = "scion:above-bar";
+/// Start of the tag on a container whose screens run to the bottom edge **behind** a bar, such as one
+/// of glass; the height of the bar in points follows, without the bottom inset. The bar is a visible
+/// later sibling that many points tall plus the inset; while there is none, the tag does nothing.
+///
+/// Each screen in the container leaves the bar's height free once, and the inset is part of it:
+///
+/// - Where the screen ends in a vertical scroller, the end of what it scrolls is that much further
+///   down. Rows pass behind the bar, and the last one can be scrolled clear of it.
+/// - Any other screen is padded, so nothing in it is covered.
+///
+/// With [`KeyboardBehavior::PadBottom`] it is the bar or the keyboard, whichever is taller.
+pub const UNDER_BAR_TAG: &str = "scion:under-bar=";
+
+/// What `node` keeps clear of.
+pub(crate) struct Edges {
+    /// The viewport, without the insets that something else already keeps clear of.
+    viewport: Viewport,
+    /// Room this node leaves at its bottom for a bar it runs behind, in place of the inset.
+    bar: Option<f32>,
+}
+
+/// The edges `node` keeps clear of: not the bottom ones above a bar, and not the top one under a
+/// screen that has already kept the status-bar strip clear.
+pub(crate) fn edges(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> Edges {
+    let whole = Edges { viewport: *viewport, bar: None };
+    if node.tag.as_deref() == Some(SAFE_TOP_IF_IMMERSIVE_TAG) && top_is_already_clear(runtime, node, viewport) {
+        let safe_insets = scion_core::Insets { top: 0.0, ..viewport.safe_insets };
+        return Edges { viewport: Viewport { safe_insets, ..*viewport }, bar: None };
+    }
+    let scrolls = scrolls_down(node, viewport);
+    let keeps_clear = scrolls || node.kind == WidgetKind::Screen || node.tag.as_deref() == Some(SAFE_BOTTOM_TAG);
+    let no_bottom = |keyboard_height| {
+        let safe_insets = scion_core::Insets { bottom: 0.0, ..viewport.safe_insets };
+        Viewport { safe_insets, keyboard_height, ..*viewport }
+    };
+    // The outermost screen on the way up: the one that leaves room for a bar it runs behind.
+    let mut screen = (node.kind == WidgetKind::Screen).then_some(node);
+    let mut up = node.parent.filter(|_| keeps_clear).and_then(|id| runtime.get_node(id));
+    while let Some(ancestor) = up {
+        let tag = ancestor.tag.as_deref();
+        if tag == Some(ABOVE_BAR_TAG) && bar_below(runtime, ancestor, viewport) {
+            return Edges { viewport: no_bottom(0.0), bar: None };
+        }
+        if let Some(height) = under_bar(tag)
+            && let Some(screen) = screen
+            && bar_below(runtime, ancestor, viewport)
+        {
+            let bar = height + viewport.safe_insets.bottom;
+            let avoids_keyboard = screen.resolved_layout(viewport).avoid_keyboard == KeyboardBehavior::PadBottom;
+            let room = if avoids_keyboard { bar.max(viewport.keyboard_height) } else { bar };
+            let leaves_room = bottom_scroller(runtime, screen, viewport).unwrap_or(screen.id) == node.id;
+            // A screen in the screen has only the keyboard left to avoid, as far as it is above the bar.
+            let keyboard = if avoids_keyboard { 0.0 } else { (viewport.keyboard_height - bar).max(0.0) };
+            let bar = if leaves_room { Some(room) } else { (node.id == screen.id).then_some(0.0) };
+            return Edges { viewport: no_bottom(keyboard), bar };
+        }
+        if ancestor.kind == WidgetKind::Screen {
+            screen = Some(ancestor);
+        }
+        up = ancestor.parent.and_then(|id| runtime.get_node(id));
+    }
+    whole
+}
+
+/// The height in an [`UNDER_BAR_TAG`]; `None` for any other tag, and for one that names no height.
+fn under_bar(tag: Option<&str>) -> Option<f32> {
+    let height: f32 = tag?.strip_prefix(UNDER_BAR_TAG)?.parse().ok()?;
+    (height.is_finite() && height >= 0.0).then_some(height)
+}
+
+/// Whether the content of `node` moves up and down in it.
+fn scrolls_down(node: &UiNode, viewport: &Viewport) -> bool {
+    matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList)
+        && node.resolved_layout(viewport).scroll_axis != ScrollAxis::Horizontal
+}
+
+/// The vertical scroller that `screen` ends in: the last visible child of the last visible child, and
+/// so on down. Content that stands side by side has no last one, because each of it reaches the
+/// bottom, and a [`SAFE_BOTTOM_TAG`] spacer is not content.
+fn bottom_scroller(runtime: &Runtime, screen: &UiNode, viewport: &Viewport) -> Option<NodeId> {
+    let mut at = screen;
+    while !scrolls_down(at, viewport) {
+        if matches!(at.kind, WidgetKind::ScrollView | WidgetKind::LazyList) {
+            return None;
+        }
+        let mut shown = at.children.iter().rev().filter_map(|&id| runtime.get_node(id)).filter(|child| {
+            !child.is_overlay
+                && child.tag.as_deref() != Some(SAFE_BOTTOM_TAG)
+                && !child.resolved_visibility(viewport).hidden
+        });
+        let last = shown.next()?;
+        let container = at.resolved_layout(viewport).container;
+        let side_by_side = is_row(Some(container), viewport)
+            || matches!(container, ContainerKind::AutoGrid { .. })
+            || crate::traits::GridColumns::parse(at.tag.as_deref()).is_some();
+        if side_by_side && shown.next().is_some() {
+            return None;
+        }
+        at = last;
+    }
+    Some(at.id)
+}
+
+/// Whether some screen above `node` has already padded the page clear of the status bar, which is
+/// what makes a [`SAFE_TOP_IF_IMMERSIVE_TAG`] strip unnecessary.
+fn top_is_already_clear(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> bool {
+    let mut up = node.parent.and_then(|id| runtime.get_node(id));
+    while let Some(ancestor) = up {
+        if ancestor.kind == WidgetKind::Screen {
+            let layout = ancestor.resolved_layout(viewport);
+            return !layout.ignore_safe_area && ancestor.tag.as_deref() != Some(SAFE_SIDES_TAG);
+        }
+        up = ancestor.parent.and_then(|id| runtime.get_node(id));
+    }
+    false
+}
+
+/// Whether a bar really sits below `container`, which is what [`ABOVE_BAR_TAG`] promises, or over the
+/// end of it, as [`UNDER_BAR_TAG`] does.
+///
+/// A tab dock hides itself while an auth gate is closed or a modal route is up, and the container
+/// above it keeps its tag through that. A hidden dock owns no bottom edge, so without this the
+/// screens in it would drop the bottom inset and run under the home indicator.
+fn bar_below(runtime: &Runtime, container: &UiNode, viewport: &Viewport) -> bool {
+    let Some(parent) = container.parent.and_then(|id| runtime.get_node(id)) else {
+        return false;
+    };
+    let Some(at) = parent.children.iter().position(|child| *child == container.id) else {
+        return false;
+    };
+    parent.children[at + 1..].iter().any(|id| {
+        runtime.get_node(*id).is_some_and(|sibling| !sibling.resolved_visibility(viewport).hidden)
+    })
+}
 
 fn compute_padding(
     kind: WidgetKind,
     layout: &LayoutStyle,
     viewport: &Viewport,
+    bar: Option<f32>,
     tag: Option<&str>,
 ) -> Rect<taffy::LengthPercentage> {
     let base = leaf_padding(kind, layout, viewport);
@@ -270,7 +498,7 @@ fn compute_padding(
             left: length(base.left),
             right: length(base.right),
             top: length(base.top),
-            bottom: length(base.bottom),
+            bottom: length(base.bottom + bar.unwrap_or(0.0)),
         };
     }
 
@@ -292,6 +520,8 @@ fn compute_padding(
         viewport.safe_insets.right
     };
     let safe_bottom = match (layout.ignore_safe_area, layout.avoid_keyboard) {
+        // The bar covers the page whoever owns the edge.
+        _ if bar.is_some() => bar.unwrap_or(0.0),
         (true, KeyboardBehavior::None) => 0.0,
         (true, KeyboardBehavior::PadBottom) => viewport.keyboard_height,
         (false, KeyboardBehavior::None) if owns_bottom => viewport.safe_insets.bottom,

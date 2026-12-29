@@ -31,6 +31,8 @@ use scion::prelude::{
     fetch, sse, ws, Request, Response, Method, NetError, SseEvent,
 };
 
+// One server, with a deadline and an answer that says what became of a request.
+use scion::net::{Client, Failure, Retry};
 // WebSockets live in `scion::net::ws`.
 use scion::net::ws::{Message, WebSocket, connect};
 

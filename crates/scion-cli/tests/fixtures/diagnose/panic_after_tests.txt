@@ -1,0 +1,13 @@
+running 1 test
+test adds ... FAILED
+
+failures:
+
+---- adds stdout ----
+thread 'adds' (5) panicked at src/lib.rs:4:13:
+assertion failed
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored
+
+thread 'main' (9) panicked at src/main.rs:3:5:
+index out of bounds

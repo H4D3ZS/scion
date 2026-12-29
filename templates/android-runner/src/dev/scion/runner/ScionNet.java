@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.MalformedURLException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -14,6 +15,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -35,9 +37,9 @@ import javax.net.ssl.SSLSocketFactory;
  */
 public final class ScionNet {
     /** {@code NetError} kinds. */
-    static final int ERR_UNSUPPORTED = 0, ERR_TRANSPORT = 1, ERR_TIMEOUT = 2;
+    static final int ERR_UNSUPPORTED = 0, ERR_TRANSPORT = 1, ERR_TIMEOUT = 2, ERR_UNREACHABLE = 5;
     /** Socket event kinds. */
-    static final int WS_TEXT = 0, WS_BINARY = 1, WS_CLOSED = 2, WS_FAILED = 3;
+    static final int WS_TEXT = 0, WS_BINARY = 1, WS_CLOSED = 2, WS_FAILED = 3, WS_OPENED = 4;
 
     /** Receives results; {@link #NATIVE} forwards them to Rust. Replaceable for JVM tests. */
     interface Sink {
@@ -100,10 +102,17 @@ public final class ScionNet {
     private static void run(long id, String method, String url, String[] headers, byte[] body, int timeoutMs, boolean stream) {
         HttpURLConnection conn = null;
         try {
-            URL u = new URL(url);
+            URL u;
+            try {
+                u = new URL(url);
+            } catch (MalformedURLException e) {
+                // Its message quotes the address, and a query may have a secret in it.
+                finish(id, 0, null, null, ERR_UNSUPPORTED, "not a valid URL");
+                return;
+            }
             String scheme = u.getProtocol();
             if (!"https".equals(scheme) && !"http".equals(scheme)) {
-                finish(id, 0, null, null, ERR_UNSUPPORTED, url + ": not an http(s) URL");
+                finish(id, 0, null, null, ERR_UNSUPPORTED, scheme + ": not http or https");
                 return;
             }
             conn = (HttpURLConnection) u.openConnection();
@@ -123,6 +132,20 @@ public final class ScionNet {
             if (body.length > 0) {
                 conn.setDoOutput(true);
                 conn.setFixedLengthStreamingMode(body.length);
+            }
+            try {
+                conn.connect();
+            } catch (SocketTimeoutException e) {
+                throw e;
+            } catch (IOException e) {
+                // Nobody has the request, which cannot be said of any failure after this.
+                finish(id, 0, null, null, ERR_UNREACHABLE, String.valueOf(e.getMessage()));
+                return;
+            }
+            // `disconnect` does nothing before there is a connection, so a cancel that came first is seen here,
+            // before anything is sent.
+            if (!live(id)) return;
+            if (body.length > 0) {
                 try (OutputStream out = conn.getOutputStream()) {
                     out.write(body);
                 }
@@ -173,9 +196,12 @@ public final class ScionNet {
     // WebSockets
     // ---------------------------------------------------------------------------------------
 
-    /** Opens socket {@code id} to a {@code wss://} or {@code ws://} URL. */
-    public static void wsOpen(long id, String url) {
-        WebSocket ws = new WebSocket(id, url);
+    /**
+     * Opens socket {@code id} to a {@code wss://} or {@code ws://} URL. The handshake carries
+     * {@code headers}, which alternate name, value.
+     */
+    public static void wsOpen(long id, String url, String[] headers) {
+        WebSocket ws = new WebSocket(id, url, headers);
         SOCKETS.put(id, ws);
         POOL.execute(ws);
     }
@@ -196,56 +222,105 @@ public final class ScionNet {
         private static final String GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
         private final long id;
         private final String url;
-        private final List<Object[]> queued = new ArrayList<>();
+        private final String[] headers;
+        /** How long the server may take to answer the handshake. */
+        private static final int HANDSHAKE_MS = 30_000;
+        /** How long the last frame may take before the socket closes without it. */
+        private static final long LINGER_MS = 5_000;
+        // The monitor guards everything below and is never held during socket I/O.
+        /** Frames (opcode, payload) for the writer, in order. */
+        private final ArrayDeque<Object[]> outbox = new ArrayDeque<>();
         private Socket socket;
         private OutputStream out;
+        /** The app closed the socket, or the reader finished. */
         private boolean closed;
+        /** A close frame is queued, or writing failed: no more frames. */
+        private boolean ended;
+        /** The writer is done with the last frame. */
+        private boolean written;
+        private boolean writing;
 
-        WebSocket(long id, String url) {
+        WebSocket(long id, String url, String[] headers) {
             this.id = id;
             this.url = url;
+            this.headers = headers;
         }
 
         @Override public void run() {
             String failure;
             try {
                 InputStream in = connect();
+                if (SOCKETS.containsKey(id)) sink.ws(id, WS_OPENED, null, null);
                 failure = readLoop(in);
             } catch (IOException | RuntimeException e) {
                 failure = String.valueOf(e.getMessage());
             }
+            boolean closing;
             synchronized (this) {
                 if (closed) return;
                 closed = true;
-                closeQuietly();
+                closing = ended;
+                ended = true;
             }
+            // Otherwise the writer closes it, after the reply to the peer's close frame.
+            if (!closing) closeQuietly();
             if (SOCKETS.remove(id) != null) {
                 sink.ws(id, failure == null ? WS_CLOSED : WS_FAILED, null, failure);
             }
         }
 
+        /** The app's headers as request lines. A line break in one would start another header. */
+        private String headerLines() throws IOException {
+            StringBuilder lines = new StringBuilder();
+            for (int i = 0; i + 1 < headers.length; i += 2) {
+                String line = headers[i] + ": " + headers[i + 1];
+                if (line.indexOf('\r') >= 0 || line.indexOf('\n') >= 0) {
+                    throw new IOException("a WebSocket header contains a line break");
+                }
+                lines.append(line).append("\r\n");
+            }
+            return lines.toString();
+        }
+
         private InputStream connect() throws IOException {
-            URI uri = URI.create(url);
+            URI uri;
+            try {
+                uri = URI.create(url);
+            } catch (IllegalArgumentException e) {
+                // Its message quotes the address, and a query may have a secret in it.
+                throw new IOException("not a valid URL");
+            }
             boolean secure = "wss".equals(uri.getScheme());
-            if (!secure && !"ws".equals(uri.getScheme())) throw new IOException(url + ": not a ws(s) URL");
+            if (!secure && !"ws".equals(uri.getScheme())) throw new IOException(uri.getScheme() + ": not ws or wss");
+            String extra = headerLines();
             String host = uri.getHost();
             int port = uri.getPort() != -1 ? uri.getPort() : (secure ? 443 : 80);
-            Socket s;
-            if (secure) {
-                SSLSocket ssl = (SSLSocket) SSLSocketFactory.getDefault().createSocket(host, port);
+            Socket s = secure ? SSLSocketFactory.getDefault().createSocket(host, port) : new Socket();
+            try {
+                return handshake(s, uri, host, port, extra);
+            } catch (IOException | RuntimeException e) {
+                try {
+                    s.close();
+                } catch (IOException ignored) {
+                }
+                throw e;
+            }
+        }
+
+        private InputStream handshake(Socket s, URI uri, String host, int port, String extra) throws IOException {
+            s.setSoTimeout(HANDSHAKE_MS);
+            if (s instanceof SSLSocket) {
+                SSLSocket ssl = (SSLSocket) s;
                 // Raw SSLSockets do not check the hostname on their own.
                 SSLParameters params = ssl.getSSLParameters();
                 params.setEndpointIdentificationAlgorithm("HTTPS");
                 ssl.setSSLParameters(params);
                 ssl.startHandshake();
                 if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.getSession())) {
-                    ssl.close();
                     throw new IOException("certificate does not match " + host);
                 }
-                s = ssl;
             } else {
-                s = new Socket();
-                s.connect(new InetSocketAddress(host, port), 30_000);
+                s.connect(new InetSocketAddress(host, port), HANDSHAKE_MS);
             }
             byte[] nonce = new byte[16];
             RANDOM.nextBytes(nonce);
@@ -255,7 +330,7 @@ public final class ScionNet {
             String authority = uri.getPort() == -1 ? host : host + ":" + port;
             OutputStream o = s.getOutputStream();
             o.write(("GET " + path + " HTTP/1.1\r\nHost: " + authority + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                    + "Sec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    + "Sec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n" + extra + "\r\n").getBytes(StandardCharsets.UTF_8));
             o.flush();
             InputStream in = new BufferedInputStream(s.getInputStream());
             String status = readLine(in);
@@ -269,15 +344,13 @@ public final class ScionNet {
                 }
             }
             if (!expectedAccept(key).equals(accept)) throw new IOException("bad Sec-WebSocket-Accept");
+            // An open socket may stay silent for as long as it likes.
+            s.setSoTimeout(0);
             synchronized (this) {
-                if (closed) {
-                    s.close();
-                    throw new IOException("closed");
-                }
+                if (closed) throw new IOException("closed");
                 socket = s;
                 out = o;
-                for (Object[] m : queued) writeFrame((Integer) m[0], (byte[]) m[1]);
-                queued.clear();
+                startWriter();
             }
             return in;
         }
@@ -303,14 +376,12 @@ public final class ScionNet {
                     case 0x8: {
                         int code = payload.length >= 2 ? ((payload[0] & 0xff) << 8) | (payload[1] & 0xff) : 1000;
                         synchronized (this) {
-                            if (!closed) writeFrame(0x8, new byte[] {(byte) (code >> 8), (byte) code});
+                            sendClose(code);
                         }
                         return code == 1000 || code == 1001 ? null : "closed with code " + code;
                     }
                     case 0x9:
-                        synchronized (this) {
-                            if (!closed) writeFrame(0xA, payload);
-                        }
+                        send(0xA, payload);
                         break;
                     case 0xA:
                         break;
@@ -337,40 +408,105 @@ public final class ScionNet {
         }
 
         synchronized void send(int opcode, byte[] data) {
-            if (closed) return;
-            if (out == null) {
-                queued.add(new Object[] {opcode, data});
-                return;
-            }
-            try {
-                writeFrame(opcode, data);
-            } catch (IOException e) {
-                // The reader sees the broken connection and reports it.
-                closeQuietly();
-            }
+            if (ended) return;
+            outbox.add(new Object[] {opcode, data});
+            startWriter();
         }
 
         synchronized void close() {
             if (closed) return;
             closed = true;
-            if (out != null) {
+            if (out == null) {
+                // connect() sees `closed` and drops the socket it was opening.
+                ended = true;
+                outbox.clear();
+            } else {
+                sendClose(1000);
+            }
+        }
+
+        /** Queues the last frame; the socket closes once it is written. Callers hold the monitor. */
+        private void sendClose(int code) {
+            if (ended) return;
+            send(0x8, new byte[] {(byte) (code >> 8), (byte) code});
+            ended = true;
+            POOL.execute(this::linger);
+        }
+
+        /** Callers hold the monitor. */
+        private void startWriter() {
+            if (out == null || writing || outbox.isEmpty()) return;
+            writing = true;
+            POOL.execute(this::writeQueued);
+        }
+
+        /**
+         * Writes the queued frames in order, one writer at a time. Never runs on the caller's
+         * thread: Android forbids socket I/O on the UI thread, and a slow peer would block it.
+         */
+        private void writeQueued() {
+            while (true) {
+                Object[] frame;
+                OutputStream to;
+                synchronized (this) {
+                    frame = outbox.poll();
+                    to = out;
+                    if (frame == null) {
+                        writing = false;
+                        return;
+                    }
+                }
+                boolean last = (Integer) frame[0] == 0x8;
                 try {
-                    writeFrame(0x8, new byte[] {0x03, (byte) 0xE8});
-                } catch (IOException ignored) {
+                    writeFrame(to, (Integer) frame[0], (byte[]) frame[1]);
+                } catch (IOException | RuntimeException e) {
+                    // The reader sees the broken connection and reports it.
+                    last = true;
+                }
+                if (last) {
+                    synchronized (this) {
+                        ended = true;
+                        written = true;
+                        outbox.clear();
+                        notifyAll();
+                    }
+                    closeQuietly();
+                    return;
+                }
+            }
+        }
+
+        /** Closes the socket even when the peer stopped reading and the last frame is stuck. */
+        private void linger() {
+            long deadline = System.nanoTime() + LINGER_MS * 1_000_000L;
+            synchronized (this) {
+                try {
+                    while (!written) {
+                        long left = (deadline - System.nanoTime()) / 1_000_000L;
+                        if (left <= 0) break;
+                        wait(left);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
             }
             closeQuietly();
         }
 
+        /** Worker threads only: closing a TLS socket writes to it. */
         private void closeQuietly() {
+            Socket s;
+            synchronized (this) {
+                s = socket;
+            }
             try {
-                if (socket != null) socket.close();
+                if (s != null) s.close();
             } catch (IOException ignored) {
             }
         }
 
-        /** One final, masked client frame. Callers hold the monitor. */
-        private void writeFrame(int opcode, byte[] payload) throws IOException {
+        /** One final, masked client frame. */
+        private static void writeFrame(OutputStream out, int opcode, byte[] payload) throws IOException {
             ByteArrayOutputStream f = new ByteArrayOutputStream(payload.length + 14);
             f.write(0x80 | opcode);
             if (payload.length < 126) {

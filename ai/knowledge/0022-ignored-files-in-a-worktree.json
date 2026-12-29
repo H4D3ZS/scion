@@ -1,0 +1,61 @@
+{
+  "area": [
+    "git",
+    "tooling",
+    "evidence"
+  ],
+  "evidence": [
+    {
+      "contents": "the exceptions",
+      "path": ".gitignore"
+    }
+  ],
+  "id": "0022-ignored-files-in-a-worktree",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A clean `git status` means that everything needed is committed.",
+      "correction": "It hides ignored files."
+    }
+  ],
+  "known_limitations": [],
+  "negative_results": [],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "Android 16 emulator (software rendering); no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "scripts/check-codesign-upstream.py — a listed file that is missing fails"
+  ],
+  "remediations": [
+    {
+      "change": "`.gitignore` names each public test certificate as an exception (778aa1c).",
+      "label": "exceptions by exact path",
+      "order": 1,
+      "verification": "`git ls-files crates/scion-codesign` lists them."
+    }
+  ],
+  "reproduction": {
+    "ignored-but-needed": [
+      "Run `git status --ignored` before removing a worktree, and build the commit in a fresh one."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "ignored-but-needed",
+      "statement": "Test certificates matched `*.p12` and `*.pem` in `.gitignore`, so they were never committed and git did not mention them.",
+      "trigger": "Adding files whose type is ignored.",
+      "verified_by": "`git status --ignored` in the original worktree, and a build from a fresh checkout after 778aa1c."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved",
+  "symptoms": [
+    "A commit builds in one checkout and fails in a fresh one with a missing `include_bytes!` file.",
+    "Files vanish when a worktree is removed, though `git status` was clean."
+  ],
+  "title": "The build passed only where ignored files were still lying around",
+  "version": "1.0.0"
+}

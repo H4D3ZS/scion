@@ -1,6 +1,6 @@
 //! App-side controls: HUD / inspect flags, node selection, the UI-thread pump and op streaming.
 
-use super::frame::op_kind;
+use super::frame::{note_password_fields, noted, op_kind};
 use super::ring::RING_FRAMES;
 use super::sample::JANK_FACTOR;
 use super::server::{Command, has_clients, post, serve};
@@ -79,11 +79,12 @@ pub(super) fn wasm_json() -> String {
 
 pub(super) fn hello_json() -> String {
     format!(
-        "{{\"type\":\"hello\",\"protocol\":1,\"wire_version\":{WIRE_VERSION},\"os\":{},\"pid\":{},\"ring_frames\":{RING_FRAMES},\"jank_factor\":{JANK_FACTOR},\"hot_reload\":{},\"hot_protocol\":{}}}",
+        "{{\"type\":\"hello\",\"protocol\":1,\"wire_version\":{WIRE_VERSION},\"os\":{},\"pid\":{},\"ring_frames\":{RING_FRAMES},\"jank_factor\":{JANK_FACTOR},\"hot_reload\":{},\"hot_protocol\":{},\"startup_us\":{}}}",
         json::string(std::env::consts::OS),
         std::process::id(),
         server::hot_reload_supported(),
-        crate::hot::protocol::VERSION
+        crate::hot::protocol::VERSION,
+        (super::frame::startup_ms() * 1000.0).round() as u64
     )
 }
 
@@ -137,12 +138,13 @@ pub fn stream_ops(frame_hint: u64, ops: &[MutationOp]) {
     if !STREAM_OPS.load(Ordering::Relaxed) || !has_clients() || ops.is_empty() {
         return;
     }
+    note_password_fields(ops);
     let mut histogram: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     for op in ops {
         *histogram.entry(op_kind(op)).or_default() += 1;
     }
     let pairs: Vec<String> = histogram.iter().map(|(k, n)| format!("[{},{n}]", json::string(k))).collect();
-    let head: Vec<String> = ops.iter().take(40).map(|op| json::string(&format!("{op:?}"))).collect();
+    let head: Vec<String> = ops.iter().take(40).map(|op| json::string(&format!("{:?}", noted(op)))).collect();
     post(format!(
         "{{\"type\":\"ops\",\"frame\":{frame_hint},\"wire_version\":{WIRE_VERSION},\"count\":{},\"histogram\":[{}],\"head\":[{}]}}",
         ops.len(), pairs.join(","), head.join(",")

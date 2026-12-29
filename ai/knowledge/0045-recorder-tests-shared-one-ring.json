@@ -1,0 +1,78 @@
+{
+  "area": [
+    "testing",
+    "concurrency",
+    "devtools"
+  ],
+  "evidence": [
+    {
+      "contents": "The first series, with the wrong profile and the right one",
+      "path": "docs/evidence/framework-08/audit/gate-repeatability.md"
+    },
+    {
+      "contents": "The second series, with and without the correction",
+      "path": "docs/evidence/framework-08/audit/c1-gate-rounds.md"
+    }
+  ],
+  "id": "0045-recorder-tests-shared-one-ring",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Cold or warm makes the difference.",
+      "correction": "It was the order of two threads, which any run can lose."
+    },
+    {
+      "assumption": "0 failures in 25 runs: the race is unproven.",
+      "correction": "That binary was built with another profile. With the profile of the gate it was 20 in 200."
+    }
+  ],
+  "known_limitations": [
+    "0 in 200 still allows a rate of up to about 1.5 percent.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "negative_results": [
+    {
+      "finding": "Each was ruled out: the test takes 0.08 s, and the failing run used a fresh target directory and the upstream Cargo.",
+      "subject": "Load, storage, the shared build cache, the Cargo fork and the JDK"
+    }
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "crates/scion-core/src/devtools/frame.rs::a_dropped_frame_keeps_its_cause"
+  ],
+  "remediations": [
+    {
+      "change": "Every test that touches the ring holds one mutex (e1535b5).",
+      "label": "one test at a time",
+      "order": 1,
+      "verification": "0 failures in 200 runs at d2c3133, against 13 in 200 at 431a793 on the same machine."
+    }
+  ],
+  "reproduction": {
+    "route-per-thread-and-ring-per-process": [
+      "At 431a793, run the `scion-core` tests 200 times with the profile that the gate uses, and count"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "route-per-thread-and-ring-per-process",
+      "statement": "The current route is kept per thread, but the ring and its frame ids are kept per process, and a cause is looked up by the frame id alone. Two tests both used frame 2.",
+      "trigger": "The tests of `devtools::frame` run on several threads.",
+      "verified_by": "20 failures in 200 runs at 431a793. In a later series 13 in 200 without the correction and 0 in 200 with it, in alternating blocks."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "open",
+  "symptoms": [
+    "`a_dropped_frame_keeps_its_cause` fails with `left: \"\" right: \"checkout\"`",
+    "The gate is green on a cold tree and red on a warm one, and nothing changed"
+  ],
+  "title": "The gate passed cold and failed warm: two tests wrote the same frame id into one ring",
+  "version": "1.0.0"
+}

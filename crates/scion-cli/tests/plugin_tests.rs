@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use scion_cli::check::run_check;
+use scion_plugin::generator::AndroidLanguage;
 use scion_cli::plugin::{
     PluginOrigin, add_plugins, discover_app_plugins, discover_plugins, merge_android_manifest, merge_ios_entitlements,
     merge_ios_plist,
@@ -49,6 +50,33 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Removes the directory that `huacnlee/cargo` keeps in `~/.cargo/targets` for the package of this
+/// name, which must be unique.
+struct Intermediates(String);
+
+impl Drop for Intermediates {
+    fn drop(&mut self) {
+        let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
+        let home = home.or_else(|| std::env::home_dir().map(|home| home.join(".cargo")));
+        for dir in home
+            .iter()
+            .flat_map(|home| fs::read_dir(home.join("targets")))
+            .flatten()
+            .flatten()
+        {
+            let name = dir.file_name();
+            let hash = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&self.0)?.strip_prefix('-'));
+            if hash
+                .is_some_and(|hash| hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                let _ = fs::remove_dir_all(dir.path());
+            }
+        }
     }
 }
 
@@ -107,16 +135,26 @@ fn add_wires_three_tiers_into_an_app_that_compiles() {
     let app = App::local("e2e");
     app.write("scion.toml", "[links]\nscheme = \"demo\" # keep me\n");
     let dir = app.0.to_str().unwrap();
-    let output = stdout(&["plugin", "add", "paymongo", "biometrics", "mapbox", "--dir", dir]);
-    for expected in ["+ paymongo: generated", "PAYMONGO_PUBLIC_KEY", "MBXAccessToken", "link a native adapter"] {
+    let output = stdout(&["plugin", "add", "paymongo", "contacts", "mapbox", "--dir", dir]);
+    for expected in ["+ paymongo: generated", "PAYMONGO_PUBLIC_KEY", "MBXAccessToken", "pin the vendor SDK"] {
         assert!(output.contains(expected), "missing {expected} in:\n{output}");
+    }
+    // Adding a native plugin is not having one: both native entries say what is still missing on each phone, the
+    // HTTP one does not. A Scion build compiles Java for Android, with no library of a vendor, and nothing for iOS.
+    for (said, times) in [
+        ("Until it is in the app every method is blocked on Android", 2),
+        ("no Scion build compiles it. Until it is in the app every method is blocked on iOS", 2),
+        ("save it as native/android/ContactsPlugin.java, where `scion dev` and `scion ship` compile it", 1),
+        ("build it with com.mapbox.maps:android:11.8.0 into an .aar", 1),
+    ] {
+        assert_eq!(output.matches(said).count(), times, "{said}:\n{output}");
     }
 
     let cargo = tables(&app.read("Cargo.toml"));
     let dependencies = &cargo["dependencies"];
     assert_eq!(dependencies.len(), 4);
     assert!(dependencies.contains_key("scion-platform"));
-    for slug in ["paymongo", "biometrics", "mapbox"] {
+    for slug in ["paymongo", "contacts", "mapbox"] {
         let name = format!("scion-plugin-{slug}");
         let path = format!(".scion/plugins/{name}");
         assert_eq!(dependencies[&name], format!("{{ path = \"{path}\" }}"));
@@ -128,10 +166,10 @@ fn add_wires_three_tiers_into_an_app_that_compiles() {
     let config = tables(&scion_toml);
     assert_eq!(config["plugins.paymongo"]["tier"], "\"A\"");
     assert_eq!(config["plugins.paymongo"]["secrets"], "[\"PAYMONGO_PUBLIC_KEY\"]");
-    assert!(config["plugins.biometrics.ios.info_plist"].contains_key("NSFaceIDUsageDescription"));
+    assert!(config["plugins.contacts.ios.info_plist"].contains_key("NSContactsUsageDescription"));
     assert_eq!(
-        config["plugins.biometrics.android"]["permissions"],
-        "[\"android.permission.USE_BIOMETRIC\", \"android.permission.USE_FINGERPRINT\"]"
+        config["plugins.contacts.android"]["permissions"],
+        "[\"android.permission.READ_CONTACTS\", \"android.permission.WRITE_CONTACTS\"]"
     );
     assert!(config["plugins.mapbox.ios.info_plist"].contains_key("NSLocationWhenInUseUsageDescription"));
     let allowed: Vec<_> = config["ota.allowed_plugins"].iter().collect();
@@ -141,11 +179,11 @@ fn add_wires_three_tiers_into_an_app_that_compiles() {
     // The plugins reach the merged Info.plist and AndroidManifest.xml exactly once.
     let plugins = discover_plugins(&app.0).unwrap();
     let plist = merge_ios_plist("<dict>\n</dict>\n", &plugins);
-    for key in ["NSFaceIDUsageDescription", "NSLocationWhenInUseUsageDescription", "MBXAccessToken"] {
+    for key in ["NSContactsUsageDescription", "NSLocationWhenInUseUsageDescription", "MBXAccessToken"] {
         assert_eq!(plist.matches(&format!("<key>{key}</key>")).count(), 1, "{key}");
     }
     let manifest = merge_android_manifest("<manifest>\n<application>\n</application>\n</manifest>", &plugins);
-    for permission in ["INTERNET", "USE_BIOMETRIC", "ACCESS_FINE_LOCATION"] {
+    for permission in ["INTERNET", "READ_CONTACTS", "ACCESS_FINE_LOCATION"] {
         let name = format!("android.permission.{permission}\"");
         assert_eq!(manifest.matches(&name).count(), 1, "{permission}");
     }
@@ -176,12 +214,12 @@ fn drives_every_tier() {
     assert_eq!(payments.create_payment_method(&json!({})).unwrap()["id"], "pm_1");
     assert!(http.recorded_requests()[0].url.ends_with("/payment_methods"));
 
-    let (biometrics, _) = scion_plugin_biometrics::MockPlugin::new()
-        .with_response("authenticate", json!({ "ok": true }))
+    let (contacts, _) = scion_plugin_contacts::MockPlugin::new()
+        .with_response("list_contacts", json!({ "ok": true }))
         .build();
-    assert_eq!(biometrics.authenticate(&json!({})).unwrap()["ok"], true);
+    assert_eq!(contacts.list_contacts(&json!({})).unwrap()["ok"], true);
 
-    let (map, native) = scion_plugin_mapbox::MockPlugin::new().build();
+    let (map, native) = scion_plugin_mapbox::MockPlugin::new().with_response("set_camera", json!({})).build();
     map.set_camera(&json!({ "zoom": 12 })).unwrap();
     assert_eq!(native.recorded_calls()[0].0, "set_camera");
 }
@@ -190,6 +228,14 @@ fn drives_every_tier() {
     // Build the versions this repository locks, rather than whatever is newest.
     fs::copy(crates_dir().join("../Cargo.lock"), app.0.join("Cargo.lock")).unwrap();
     let target = app.0.join("target");
+    // Cargo's directory for the app is named after its package: a name of its own tells it from
+    // the ones of other projects.
+    let intermediates = Intermediates(format!("scion-plugin-e2e-{}", std::process::id()));
+    let manifest = app.read("Cargo.toml");
+    app.write(
+        "Cargo.toml",
+        &manifest.replacen("\"demo\"", &format!("\"{}\"", intermediates.0), 1),
+    );
     let build = Command::new(env!("CARGO"))
         .args(["test", "--quiet", "--lib"])
         .current_dir(&app.0)
@@ -245,7 +291,7 @@ fn add_prefers_hand_crafted_crates_and_respects_existing_choices() {
     );
     app.write("scion.toml", "[ota.allowed_plugins]\nnfc = false\n");
 
-    let added = add_plugins(&app.0, &["nfc"], false).unwrap();
+    let added = add_plugins(&app.0, &["nfc"], false, AndroidLanguage::Java).unwrap();
     assert_eq!(added[0].origin, PluginOrigin::HandCrafted);
     assert_eq!(added[0].crate_name, "my-nfc");
     assert!(!app.0.join(".scion").exists());
@@ -264,7 +310,7 @@ fn add_prefers_hand_crafted_crates_and_respects_existing_choices() {
 #[test]
 fn scion_toml_overrides_plugin_manifests() {
     let app = App::local("override");
-    add_plugins(&app.0, &["hypertrack", "background-audio", "apple-auth", "ar-view", "livekit"], false).unwrap();
+    add_plugins(&app.0, &["hypertrack", "background-audio", "apple-auth", "ar-view", "livekit"], false, AndroidLanguage::Java).unwrap();
 
     let plugins = discover_plugins(&app.0).unwrap();
     let plist = merge_ios_plist("<dict>\n</dict>\n", &plugins);
@@ -296,21 +342,21 @@ fn scion_toml_overrides_plugin_manifests() {
 #[test]
 fn force_regenerates_but_a_plain_add_keeps_local_edits() {
     let app = App::local("force");
-    add_plugins(&app.0, &["haptics"], false).unwrap();
-    let lib = ".scion/plugins/scion-plugin-haptics/src/lib.rs";
+    add_plugins(&app.0, &["text-to-speech"], false, AndroidLanguage::Java).unwrap();
+    let lib = ".scion/plugins/scion-plugin-text-to-speech/src/lib.rs";
     let original = app.read(lib);
     app.write(lib, "// edited\n");
-    assert_eq!(add_plugins(&app.0, &["haptics"], false).unwrap()[0].origin, PluginOrigin::Existing);
+    assert_eq!(add_plugins(&app.0, &["text-to-speech"], false, AndroidLanguage::Java).unwrap()[0].origin, PluginOrigin::Existing);
     assert_eq!(app.read(lib), "// edited\n");
-    assert_eq!(add_plugins(&app.0, &["haptics"], true).unwrap()[0].origin, PluginOrigin::Generated);
+    assert_eq!(add_plugins(&app.0, &["text-to-speech"], true, AndroidLanguage::Java).unwrap()[0].origin, PluginOrigin::Generated);
     assert_eq!(app.read(lib), original);
 }
 
 #[test]
 fn generated_crates_copy_how_the_app_depends_on_scion() {
     let generated = |app: &App, root: &str| {
-        add_plugins(&app.0.join(root), &["haptics"], false).unwrap();
-        app.read(&format!("{root}.scion/plugins/scion-plugin-haptics/Cargo.toml"))
+        add_plugins(&app.0.join(root), &["text-to-speech"], false, AndroidLanguage::Java).unwrap();
+        app.read(&format!("{root}.scion/plugins/scion-plugin-text-to-speech/Cargo.toml"))
     };
     let published = App::new("published", "scion-ui = \"0.1\"");
     assert!(generated(&published, "").contains("scion-plugin = { version = \"0.1\" }"));
@@ -338,11 +384,11 @@ fn generated_crates_copy_how_the_app_depends_on_scion() {
     ));
 
     let unknown = App::new("unknown", "serde = \"1\"");
-    assert!(add_plugins(&unknown.0, &["haptics"], false).unwrap_err().contains("add `scion`"));
+    assert!(add_plugins(&unknown.0, &["text-to-speech"], false, AndroidLanguage::Java).unwrap_err().contains("add `scion`"));
     let umbrella = App::new("umbrella", "scion = \"0.1\"");
     assert!(generated(&umbrella, "").contains("scion-plugin = { version = \"0.1\" }"));
     let broken = App::new("broken", "scion-ui = { path = \"../nowhere/scion-ui\" }");
-    assert!(add_plugins(&broken.0, &["haptics"], false).is_err());
+    assert!(add_plugins(&broken.0, &["text-to-speech"], false, AndroidLanguage::Java).is_err());
 }
 
 #[test]
@@ -358,8 +404,8 @@ fn workspace_apps_share_generated_crates_and_ship_their_own_plugins() {
         workspace.write(&format!("apps/{name}/src/lib.rs"), "");
     }
     let app = |name: &str| workspace.0.join("apps").join(name);
-    assert_eq!(add_plugins(&app("a"), &["nfc", "ble"], false).unwrap()[0].origin, PluginOrigin::Generated);
-    let second = add_plugins(&app("b"), &["nfc"], false).unwrap();
+    assert_eq!(add_plugins(&app("a"), &["nfc", "ble"], false, AndroidLanguage::Java).unwrap()[0].origin, PluginOrigin::Generated);
+    let second = add_plugins(&app("b"), &["nfc"], false, AndroidLanguage::Java).unwrap();
     assert_eq!(second[0].origin, PluginOrigin::Existing);
     assert_eq!(second[0].path, "../a/.scion/plugins/scion-plugin-nfc");
 
@@ -386,12 +432,12 @@ fn add_completes_a_partial_registration_without_duplicating_tables() {
     let app = App::local("partial");
     app.write(
         "scion.toml",
-        "[plugins.camera.ios.info_plist]\nNSCameraUsageDescription = \"My text\"\n\n[[other]]\nkey = 1.5\n",
+        "[plugins.contacts.ios.info_plist]\nNSContactsUsageDescription = \"My text\"\n\n[[other]]\nkey = 1.5\n",
     );
-    add_plugins(&app.0, &["camera", "admob"], false).unwrap();
+    add_plugins(&app.0, &["contacts", "admob"], false, AndroidLanguage::Java).unwrap();
     let src = app.read("scion.toml");
-    assert_eq!(src.matches("[plugins.camera.ios.info_plist]").count(), 1);
-    assert_eq!(src.matches("[plugins.camera]").count(), 1);
+    assert_eq!(src.matches("[plugins.contacts.ios.info_plist]").count(), 1);
+    assert_eq!(src.matches("[plugins.contacts]").count(), 1);
     let plugins = discover_plugins(&app.0).unwrap();
     assert!(merge_ios_plist("<dict></dict>", &plugins).contains("<string>My text</string>"));
 
@@ -404,7 +450,8 @@ fn add_completes_a_partial_registration_without_duplicating_tables() {
 fn search_filters_by_query_category_and_tier() {
     let all = stdout(&["plugin", "search"]);
     assert!(all.contains("150 plugin(s)"), "{all}");
-    for column in ["SLUG", "TIER", "OVERHEAD", "PLATFORMS", "0 KB", "Native Artifact"] {
+    assert!(all.contains("None is verified on every phone it is for; `verified-android` ran on Android and nowhere else."), "{all}");
+    for column in ["SLUG", "TIER", "STANDING", "OVERHEAD", "PLATFORMS", "0 KB", "Native Artifact"] {
         assert!(all.contains(column), "missing {column}");
     }
 
@@ -415,6 +462,8 @@ fn search_filters_by_query_category_and_tier() {
     let json = stdout(&["plugin", "search", "face", "id", "--tier", "B", "--json"]);
     let hits: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(hits[0]["slug"], "biometrics");
+    assert_eq!(hits[0]["standing"], "delegated");
+    assert_eq!(hits[0]["standing_text"], "delegated: Scion has this as `sdk::biometrics`");
     assert_eq!(hits[0]["tier"], "B");
     assert_eq!(hits[0]["overhead"], "0 KB");
     assert_eq!(hits[0]["platforms"]["ios"], true);
@@ -432,6 +481,8 @@ fn info_shows_everything_needed_to_integrate() {
     let livekit = stdout(&["plugin", "info", "livekit"]);
     for expected in [
         "Tier:       C (Native Artifact)",
+        "Standing:   defective (no-view): the entry itself is wrong, and an adapter would inherit it",
+        "- it is something to look at, and the entry declares no native view",
         "NSCameraUsageDescription = The camera is used",
         "UIBackgroundModes = [audio]",
         "android.permission.RECORD_AUDIO",
@@ -483,11 +534,10 @@ fn every_generated_ios_plist_unlocks_promotion_once() {
     assert!(shell.contains(PROMOTION_PLIST_KEY));
 }
 
-/// `scion plugin new` scaffolds the typed contract: a generated Rust API, a Swift adapter whose
-/// SDK methods are `async throws`, a Kotlin adapter whose methods are `suspend fun`, the
-/// complete bridges, and the app registrations.
+/// `scion plugin new` scaffolds a Rust API and two adapters with the table of its methods, and registers
+/// them in the app.
 #[test]
-fn plugin_new_scaffolds_typed_swift_and_kotlin_adapters() {
+fn plugin_new_scaffolds_a_swift_and_a_java_adapter() {
     let app = App::local("new");
     let out = scion(&["plugin", "new", "payments", "--dir", app.0.to_str().unwrap(), "--methods", "pay,refund", "--streams", "status", "--ios-frameworks", "PassKit"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -498,15 +548,23 @@ fn plugin_new_scaffolds_typed_swift_and_kotlin_adapters() {
     for api in ["pub fn pay(&self, args: &Value)", "pub fn refund(&self, args: &Value)", "pub fn status(&self, args: &Value, on_event", "pub struct MockPlugin", "pub const SLUG: &str = \"payments\""] {
         assert!(lib.contains(api), "lib.rs misses `{api}`:\n{lib}");
     }
-    let swift = app.read("plugins/scion-plugin-payments/ios/PaymentsPlugin.swift");
-    for api in ["import PassKit", "public func pay(_ args: [String: Any]) async throws -> [String: Any]", "public func refund(_ args: [String: Any]) async throws", "AsyncThrowingStream<[String: Any], Error>", "@_cdecl(\"scion_plugin_payments_invoke\")", "case \"status\":"] {
-        assert!(swift.contains(api), "Swift adapter misses `{api}`:\n{swift}");
+    // One table in three places, or the host would call every method unsupported.
+    let swift = app.read("plugins/scion-plugin-payments/native/ios/PaymentsPlugin.swift");
+    let java = app.read("plugins/scion-plugin-payments/native/android/PaymentsPlugin.java");
+    for line in ["\"pay call\"", "\"refund call\"", "\"status stream\""] {
+        assert!(lib.contains(line) && swift.contains(line) && java.contains(line), "{line}");
     }
-    let kotlin = app.read("plugins/scion-plugin-payments/android/PaymentsPlugin.kt");
-    for api in ["suspend fun pay(args: JSONObject): JSONObject", "suspend fun refund(args: JSONObject)", "fun status(args: JSONObject): Flow<JSONObject>", "object PaymentsBridge", "fun invoke(method: String, argsJson: String, callback: Callback)"] {
-        assert!(kotlin.contains(api), "Kotlin adapter misses `{api}`:\n{kotlin}");
+    for expected in ["import PassKit", "@objc(ScionPluginPayments)", ".missing(\"not written yet\")"] {
+        assert!(swift.contains(expected), "Swift adapter misses `{expected}`:\n{swift}");
     }
-    assert!(app.read("plugins/scion-plugin-payments/README.md").contains("docs/NATIVE_PLUGINS.md"));
+    for expected in ["package dev.scion.plugin.payments;", "public final class PaymentsPlugin extends ScionPlugin {", "super(\"payments\");"] {
+        assert!(java.contains(expected), "Java adapter misses `{expected}`:\n{java}");
+    }
+    assert!(lib.contains("include_str!(\"../native/android/PaymentsPlugin.java\")"), "{lib}");
+    let readme = app.read("plugins/scion-plugin-payments/README.md");
+    for expected in ["docs/NATIVE_PLUGINS.md", "`native/android/PaymentsPlugin.java`", "`scion dev` and `scion ship` compile the Android adapter"] {
+        assert!(readme.contains(expected), "{expected}:\n{readme}");
+    }
     assert!(app.read("Cargo.toml").contains("scion-plugin-payments = { path = \"plugins/scion-plugin-payments\" }"));
     let scion_toml = app.read("scion.toml");
     assert!(scion_toml.contains("[plugins.payments]") && scion_toml.contains("payments = true"), "{scion_toml}");
@@ -515,7 +573,89 @@ fn plugin_new_scaffolds_typed_swift_and_kotlin_adapters() {
     let bad = scion(&["plugin", "new", "Payments", "--dir", app.0.to_str().unwrap(), "--methods", "pay"]);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("lowercase-kebab"));
+    let word = scion(&["plugin", "new", "native", "--dir", app.0.to_str().unwrap(), "--methods", "pay"]);
+    assert!(!word.status.success());
+    assert!(String::from_utf8_lossy(&word.stderr).contains("a word of Java"));
     let none = scion(&["plugin", "new", "wallet", "--dir", app.0.to_str().unwrap()]);
     assert!(!none.status.success());
     assert!(String::from_utf8_lossy(&none.stderr).contains("at least one method"));
+}
+
+/// Kotlin is there for who asks, and what it costs is said: no Scion build compiles it.
+#[test]
+fn kotlin_is_written_only_when_asked_for() {
+    let app = App::local("kotlin");
+    let dir = app.0.to_str().unwrap();
+    let new = stdout(&["plugin", "new", "wallet", "--dir", dir, "--methods", "pay", "--kotlin"]);
+    assert!(new.contains("native/android/WalletPlugin.kt (no Scion build compiles Kotlin"), "{new}");
+    let wallet = "plugins/scion-plugin-wallet";
+    assert!(app.read(&format!("{wallet}/native/android/WalletPlugin.kt")).contains("class WalletPlugin : ScionPlugin(\"wallet\")"));
+    assert!(app.read(&format!("{wallet}/src/lib.rs")).contains("include_str!(\"../native/android/WalletPlugin.kt\")"));
+    assert!(app.read(&format!("{wallet}/README.md")).contains("No Scion build has a Kotlin compiler"));
+    assert!(!app.0.join(wallet).join("native/android/WalletPlugin.java").exists());
+
+    let added = stdout(&["plugin", "add", "contacts", "device-power", "--dir", dir, "--kotlin"]);
+    assert!(added.contains("no Scion build compiles Kotlin. Until it is in the app every method is blocked on Android"), "{added}");
+    assert!(app.0.join(".scion/plugins/scion-plugin-contacts/adapters/android/ContactsAdapter.kt.tmpl").is_file());
+    // The one that is written is in Java, and saying Kotlin does not lose it.
+    assert!(added.contains("the adapter is written, in Java whatever `--kotlin` says"), "{added}");
+    assert!(app.0.join(".scion/plugins/scion-plugin-device-power/native/android/DevicePowerPlugin.java").is_file());
+}
+
+/// `device-power` comes with its Android half, and says that the other phone has none.
+#[test]
+fn an_adapter_that_is_written_comes_with_the_plugin() {
+    let app = App::local("written");
+    let added = stdout(&["plugin", "add", "device-power", "--dir", app.0.to_str().unwrap()]);
+    assert!(added.contains("Android: the adapter is written (native/android/DevicePowerPlugin.java)"), "{added}");
+    assert!(added.contains("blocked on iOS") && !added.contains("blocked on Android"), "{added}");
+    let java = app.read(".scion/plugins/scion-plugin-device-power/native/android/DevicePowerPlugin.java");
+    assert!(java.contains("package dev.scion.plugin.device_power;") && !java.contains("missing("));
+    let report = run_check(&app.0, false);
+    assert!(report.passed, "{:?}", report.diagnostics);
+}
+
+/// What the framework has, and what no build can make, is not generated: the crate would look like a plugin
+/// and could never be one. One refusal is the refusal of the whole list, and nothing is written.
+#[test]
+fn add_refuses_what_the_framework_has_and_what_cannot_be_built() {
+    let app = App::local("refused");
+    let before = (app.read("Cargo.toml"), app.0.join("scion.toml").exists());
+    let dir = app.0.to_str().unwrap();
+    let error = stderr_of_failure(&["plugin", "add", "paymongo", "camera", "live-activities", "--dir", dir]);
+    for expected in [
+        "nothing was added",
+        "camera: Scion has this already, as `sdk::camera`",
+        "live-activities: unsupported. a Live Activity is drawn by a widget extension of the app",
+    ] {
+        assert!(error.contains(expected), "missing {expected} in:\n{error}");
+    }
+    assert!(!error.contains("paymongo"), "the one that could be added is not blamed: {error}");
+    assert_eq!((app.read("Cargo.toml"), app.0.join("scion.toml").exists()), before);
+    assert!(!app.0.join(".scion/plugins").exists());
+
+    // A crate that somebody wrote for the same slug is theirs: it is used, and nothing is generated.
+    let own = App::local("refused-own");
+    own.write("plugins/scion-plugin-camera/Cargo.toml", "[package]\nname = \"scion-plugin-camera\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    own.write("plugins/scion-plugin-camera/src/lib.rs", "");
+    own.write("plugins/scion-plugin-camera/scion-plugin.toml", "[plugin]\nname = \"scion-plugin-camera\"\nnative = [\"ios\"]\n");
+    let used = add_plugins(&own.0, &["camera"], false, AndroidLanguage::Java).unwrap();
+    assert_eq!(used[0].origin, PluginOrigin::HandCrafted);
+    assert!(!own.0.join(".scion/plugins").exists());
+
+    // `info` says the same, and offers no install line for it.
+    let camera = stdout(&["plugin", "info", "camera"]);
+    assert!(camera.contains("Standing:   delegated: Scion has this as `sdk::camera`"), "{camera}");
+    assert!(camera.contains("Not installed by `scion plugin add`") && !camera.contains("scion plugin add camera"), "{camera}");
+
+    // What is added says how far it is from working.
+    let output = stdout(&["plugin", "add", "paymongo", "mapbox", "onesignal", "--dir", dir]);
+    for expected in [
+        "tested against a generated mock only",
+        "the entry is defective: it is something to look at, and the entry declares no native view",
+        "the entry is defective: the entry sets `aps-environment` itself",
+        "note: On iOS, images, delivery receipts and badges need a notification service extension",
+    ] {
+        assert!(output.contains(expected), "missing {expected} in:\n{output}");
+    }
 }

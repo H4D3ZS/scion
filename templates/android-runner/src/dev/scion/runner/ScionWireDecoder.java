@@ -17,7 +17,7 @@ import java.util.HashMap;
  * on the host JVM against Rust-encoded and malformed frames.
  *
  * <pre>
- * u32 magic "SCNW"   u16 version = 1   u16 flags = 0
+ * u32 magic "SCNW"   u16 version = 2   u16 flags = 0
  * u32 opcode_count   u32 float_count   u32 string_count   u32 blob_count
  * i32 opcodes[opcode_count]
  * f32 floats[float_count]
@@ -29,7 +29,7 @@ public final class ScionWireDecoder {
     /** {@code "SCNW"} as a little-endian 32-bit integer. */
     public static final int MAGIC = 0x574E4353;
     /** Protocol version supported by this decoder. */
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
     /** Fixed header size in bytes. */
     public static final int HEADER_BYTES = 24;
 

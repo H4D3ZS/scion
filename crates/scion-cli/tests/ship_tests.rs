@@ -7,7 +7,9 @@ use scion_cli::plugin::{
     merge_android_manifest, merge_ios_entitlements, merge_ios_plist, parse_plugin_manifest,
     sha256_hex, verify_cached_plugin_artifact,
 };
-use scion_cli::sdk::{inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile};
+use scion_cli::sdk::{
+    check_android_runner, inspect_sdk_status, verify_sdk_lockfile, write_sdk_lockfile,
+};
 use scion_cli::ship::{
     ANDROID_16KB_LINK_FLAG, AndroidFormat, AndroidReleaseSpec, AscCredentials, IosBundleSpec,
     ShipOptions, ShipPlatform, append_android_16kb_rustflags, build_altool_upload_args,
@@ -79,9 +81,35 @@ fn android_release_manifest_sets_non_debuggable_and_native_lib_metadata() {
         r#"android:name="dev.scion.runner.ScionActivity""#,
         r#"android:name="scion.native_lib""#,
         r#"android:value="hello_lippie""#,
+        r#"android:launchMode="singleTask""#,
     ] {
         assert!(xml.contains(expected), "missing manifest snippet: {expected}");
     }
+}
+
+#[test]
+fn ship_refuses_a_build_number_it_cannot_use() {
+    let tmp = unique_temp_dir("build_number");
+    for args in [
+        &["--build-number", "abc"][..],
+        &["--build-number", "4294967296"],
+        &["--build-number", "-1"],
+        &["--build-number"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_scion"))
+            .args(["ship", "--platform", "android", "--dry-run"])
+            .args(args)
+            .current_dir(&tmp)
+            .output()
+            .expect("run scion ship");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr.contains("--build-number expects"),
+            "{args:?}: {stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -188,9 +216,7 @@ fn ship_scaffolds_ephemeral_xcodeproj_asc_jwt_and_tart_cloud_plan() {
     cloud_opts.ad_hoc = true;
     cloud_opts.dry_run = true;
     cloud_opts.static_check_only = true;
-    cloud_opts.with_local_ai = true;
     let plan = build_tart_cloud_plan(&cloud_opts);
-    assert!(plan.commands.iter().any(|c| c.contains("--with-local-ai")));
     assert!(plan.commands.iter().any(|c| c.starts_with("tart clone")));
     assert!(plan.commands.iter().any(|c| c.starts_with("tart run")));
     assert!(plan.commands.iter().any(|c| c.starts_with("tart exec")));
@@ -454,8 +480,25 @@ aar_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         r#"<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />"#
     ));
     assert!(merged_xml.contains("dev.scion.camera.CaptureActivity"));
-    let merged_xml_twice = merge_android_manifest(&merged_xml, &[manifest]);
+    let merged_xml_twice = merge_android_manifest(&merged_xml, std::slice::from_ref(&manifest));
     assert_eq!(merged_xml, merged_xml_twice);
+
+    // Android 13 and later ignore this one, so it is not declared for them.
+    let mut photos = manifest;
+    photos.android.permissions = vec![
+        "android.permission.READ_EXTERNAL_STORAGE".to_string(),
+        "android.permission.WRITE_EXTERNAL_STORAGE".to_string(),
+    ];
+    let limited = merge_android_manifest(
+        "<manifest><application></application></manifest>",
+        &[photos],
+    );
+    assert!(limited.contains(
+        r#"<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />"#
+    ), "{limited}");
+    assert!(limited.contains(
+        r#"<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />"#
+    ), "{limited}");
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -471,8 +514,17 @@ fn scion_sdk_lockfile_pins_verifies_and_detects_runner_tampering() {
     fs::write(android_dir.join("ScionActivity.aar"), b"aar-bytes-v1").unwrap();
     fs::write(android_dir.join("classes.dex"), b"dex-bytes-v1").unwrap();
 
-    // Missing lockfile fails `verify_sdk_lockfile`.
+    let status_says = |json: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scion"));
+        command.args(["sdk", "status", "--dir"]).arg(&tmp).args(json.then_some("--json"));
+        let out = command.output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    // Missing lockfile fails `verify_sdk_lockfile`, and `scion sdk status`.
     assert!(verify_sdk_lockfile(&tmp).is_err());
+    let (passed, _, why) = status_says(false);
+    assert!(!passed && why.contains("missing") && why.contains("scion.lock"), "{why}");
 
     // Pin creates scion.lock and verify passes.
     let pinned = write_sdk_lockfile(&tmp).expect("write scion.lock");
@@ -482,11 +534,92 @@ fn scion_sdk_lockfile_pins_verifies_and_detects_runner_tampering() {
     assert!(status.lockfile_exists);
     assert_eq!(status.artifacts.len(), 3);
     assert!(verify_sdk_lockfile(&tmp).is_ok());
+    assert!(status_says(false).0 && status_says(true).0);
 
     // Tampering with ScionActivity.aar triggers immediate checksum mismatch.
     fs::write(android_dir.join("ScionActivity.aar"), b"tampered-aar").unwrap();
     let err = verify_sdk_lockfile(&tmp).expect_err("tampered runner must fail verify");
     assert!(err.contains("android_aar"), "unexpected sdk error: {err}");
+    for json in [false, true] {
+        let (passed, shown, why) = status_says(json);
+        assert!(!passed && why.contains("android_aar") && !why.contains("android_dex"), "{why}");
+        // What it prints for a reader or a script is still there.
+        assert!(shown.contains(if json { "\"ok\": false" } else { "[DIFF] android_aar" }), "{shown}");
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_runner_older_than_its_sources_is_refused_until_it_is_rebuilt() {
+    let tmp = unique_temp_dir("sdk_stale");
+    let write = |path: &str, contents: &str| {
+        let path = tmp.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    };
+    write("templates/ios-shell.app/Info.plist", "<plist/>");
+    write("templates/android-runner/ScionActivity.aar", "aar-1");
+    write("templates/android-runner/classes.dex", "dex-1");
+    write(
+        "templates/android-runner/AndroidManifest.xml",
+        "<manifest/>\n",
+    );
+    write("templates/android-runner/src/b/B.java", "class B {}\n");
+    write("templates/android-runner/src/a/A.java", "class A {}\n");
+
+    // The digest scripts/build-android-runner.sh computes for these files.
+    let pinned = write_sdk_lockfile(&tmp).unwrap();
+    assert_eq!(
+        pinned.android_sources_sha256.as_deref(),
+        Some("12f3ab96c9b17a13c9d8876235a8ac9f00a1fe1ed306d22ec4f6fdc88e0dc1f1")
+    );
+    verify_sdk_lockfile(&tmp).unwrap();
+    check_android_runner(&tmp).unwrap();
+
+    for (path, changed, original) in [
+        (
+            "templates/android-runner/src/a/A.java",
+            "class A { int x; }\n",
+            "class A {}\n",
+        ),
+        (
+            "templates/android-runner/AndroidManifest.xml",
+            "<manifest a=\"\"/>\n",
+            "<manifest/>\n",
+        ),
+    ] {
+        write(path, changed);
+        // Pinning the same binaries again does not vouch for the new sources.
+        write_sdk_lockfile(&tmp).unwrap();
+        for err in [
+            verify_sdk_lockfile(&tmp).unwrap_err(),
+            check_android_runner(&tmp).unwrap_err(),
+        ] {
+            assert!(
+                err.contains("scripts/build-android-runner.sh"),
+                "{path}: {err}"
+            );
+        }
+        write(path, original);
+        verify_sdk_lockfile(&tmp).unwrap();
+    }
+
+    // A lockfile from before the sources were pinned says nothing about them.
+    let lock = fs::read_to_string(tmp.join("scion.lock")).unwrap();
+    let old: String = lock
+        .lines()
+        .filter(|l| !l.starts_with("android_sources"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    write("scion.lock", &old);
+    assert!(verify_sdk_lockfile(&tmp).is_err() && check_android_runner(&tmp).is_err());
+
+    // Without the sources the pinned binaries still have to be the ones here.
+    fs::remove_dir_all(tmp.join("templates/android-runner/src")).unwrap();
+    check_android_runner(&tmp).unwrap();
+    write("templates/android-runner/classes.dex", "dex-2");
+    assert!(check_android_runner(&tmp).is_err());
 
     let _ = fs::remove_dir_all(&tmp);
 }

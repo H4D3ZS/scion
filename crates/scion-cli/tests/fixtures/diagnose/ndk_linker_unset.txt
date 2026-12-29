@@ -1,0 +1,11 @@
+   Compiling field-notes v0.1.0 (/work/scratch/cdylib)
+error: linking with `cc` failed: exit status: 1
+  |
+  = note:  "cc" "-Wl,--version-script=/Users/dev/.cargo/targets/field-notes-6c7dd79f/aarch64-linux-android/debug/.out/field_notes-fc0f2ddf9d046e66/rustcAPlsnn/list" "-Wl,--no-undefined-version" "/Users/dev/.cargo/targets/field-notes-6c7dd79f/aarch64-linux-android/debug/.out/field_notes-fc0f2ddf9d046e66/rustcAPlsnn/symbols.o" "<2 object files omitted>" "-Wl,--as-needed" "-Wl,-Bstatic" "<sysroot>/lib/rustlib/aarch64-linux-android/lib/{libstd-*,libpanic_unwind-*,libobject-*,libmemchr-*,libaddr2line-*,libgimli-*,libcfg_if-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libminiz_oxide-*,libadler2-*,libunwind-*,liblibc-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "-Wl,-Bdynamic" "-ldl" "-llog" "-lunwind" "-ldl" "-lm" "-lc" "-L" "/Users/dev/.cargo/targets/field-notes-6c7dd79f/aarch64-linux-android/debug/.out/field_notes-fc0f2ddf9d046e66/rustcAPlsnn/raw-dylibs" "-Wl,--eh-frame-hdr" "-Wl,-z,noexecstack" "-o" "/Users/dev/.cargo/targets/field-notes-6c7dd79f/aarch64-linux-android/debug/.out/field_notes-fc0f2ddf9d046e66/libfield_notes.so" "-Wl,--gc-sections" "-shared" "-Wl,-z,relro,-z,now" "-nodefaultlibs"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: ld: unknown options: --version-script=/Users/dev/.cargo/targets/field-notes-6c7dd79f/aarch64-linux-android/debug/.out/field_notes-fc0f2ddf9d046e66/rustcAPlsnn/list --no-undefined-version --as-needed -Bstatic -Bdynamic --eh-frame-hdr -z --gc-sections -z -z 
+          clang: error: linker command failed with exit code 1 (use -v to see invocation)
+          
+
+error: could not compile `field-notes` (lib) due to 1 previous error
+exit: 101

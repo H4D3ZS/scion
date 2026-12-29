@@ -1,0 +1,83 @@
+{
+  "area": [
+    "verify",
+    "ui",
+    "evidence"
+  ],
+  "evidence": [
+    {
+      "contents": "The labs, screen by screen",
+      "path": "docs/evidence/framework-08/audit/labs-verify"
+    },
+    {
+      "contents": "The per-screen matrix",
+      "path": "docs/SCION_FRAMEWORK_08_4_COMPLETION_REPORT.md"
+    }
+  ],
+  "id": "0048-verify-looked-at-one-screen",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "`scion verify` passed, so the app is laid out well.",
+      "correction": "It had looked at one screen, the one the app starts on, and did not say so."
+    },
+    {
+      "assumption": "The router says that it moved, so the screen is there.",
+      "correction": "The router's state is a request. Only the mounted tree shows what a person would see."
+    }
+  ],
+  "known_limitations": [
+    "An app that lists no screens is still audited on its launch screen. The report says so, and `--all-screens` fails it.",
+    "The runs are headless, with a mock text measurer.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "verify_every_screen::a_fault_behind_the_launch_screen_is_found_on_the_screen_it_is_on",
+    "verify_every_screen::a_router_that_moved_is_no_evidence_that_the_screen_did"
+  ],
+  "remediations": [
+    {
+      "change": "Apps list their screens in `Route::every_route()`. `scion verify` opens each, confirms it from the container that is visible in the mounted tree, and says which it did not see. The change is A17's and is not committed yet.",
+      "label": "every declared screen",
+      "order": 1,
+      "verification": "`verify_every_screen.rs`: 14 planted faults behind a clean launch screen, each found on its own screen; written, not run."
+    }
+  ],
+  "reproduction": {
+    "routes-were-never-listed": [
+      "Plant a fault behind the launch screen of an app",
+      "Run `scion verify` at d2c3133: it passes"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "routes-were-never-listed",
+      "statement": "`scion verify` mounted the app and audited what was there. An app had no way to list its screens, and the report did not say how many it had left out.",
+      "trigger": "Any app with more than one screen.",
+      "verified_by": "Opened one by one, 19 of 26 Finance screens and 25 of 27 Travel screens passed. Every failure was on a screen that the default run had not opened."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "critical",
+  "status": "open",
+  "supersedes": [
+    {
+      "entry": "0041-verify-screen-flag-did-nothing",
+      "reason": "A screen can now be opened and confirmed. Until then a report could only repeat the request.",
+      "root_cause": "screen-option-read-by-nothing"
+    }
+  ],
+  "symptoms": [
+    "`scion verify` passes, and a person finds clipped text and small buttons on the second screen",
+    "Scenarios of an app with 26 screens all have the same number of nodes",
+    "Finance and Travel are reported as verified, and seven and two of their screens are not"
+  ],
+  "title": "An app passed `scion verify` on its welcome screen; the faults were behind it",
+  "version": "1.0.0"
+}

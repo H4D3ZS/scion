@@ -1,0 +1,1476 @@
+{
+  "serial": "emulator-5554",
+  "stage": "sdk2",
+  "when": "2026-12-29T09:36:33",
+  "fingerprint": "Android/sdk_phone64_arm64/emu64a:16/BE2A.250530.026.D1/13818094:userdebug/test-keys",
+  "sdk_int": "36",
+  "abi": "arm64-v8a",
+  "density": "Physical density: 440",
+  "size": "Physical size: 1080x2340",
+  "font_scale": "1.0",
+  "accessibility_nodes": 28,
+  "view_tree_nodes": 36,
+  "expected_nodes": 29,
+  "tree": [
+    {
+      "test_id": "probe.screen",
+      "depth": 0,
+      "want_java_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+      "want_framework_class": "android.widget.FrameLayout",
+      "want_relative": [
+        0,
+        0,
+        1080,
+        2340
+      ],
+      "want_absolute": [
+        0,
+        0,
+        1080,
+        2340
+      ],
+      "view_tree": {
+        "outcome": "passed",
+        "got_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+        "got_relative": [
+          0,
+          0,
+          1080,
+          2340
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "passed",
+        "got_class": "android.widget.FrameLayout",
+        "got_absolute": [
+          0,
+          0,
+          1080,
+          2340
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.root",
+      "depth": 1,
+      "want_java_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+      "want_framework_class": "android.widget.FrameLayout",
+      "want_relative": [
+        0,
+        135,
+        1080,
+        2157
+      ],
+      "want_absolute": [
+        0,
+        135,
+        1080,
+        2157
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+        "got_relative": [
+          0,
+          136,
+          1080,
+          2072
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          -85
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.FrameLayout",
+        "got_absolute": [
+          0,
+          136,
+          1080,
+          2072
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          -85
+        ]
+      }
+    },
+    {
+      "test_id": "probe.column",
+      "depth": 2,
+      "want_java_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+      "want_framework_class": "android.widget.FrameLayout",
+      "want_relative": [
+        0,
+        0,
+        550,
+        2157
+      ],
+      "want_absolute": [
+        0,
+        135,
+        550,
+        2157
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+        "got_relative": [
+          0,
+          0,
+          550,
+          2072
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          -85
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.FrameLayout",
+        "got_absolute": [
+          0,
+          136,
+          550,
+          2072
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          -85
+        ]
+      }
+    },
+    {
+      "test_id": "probe.text",
+      "depth": 3,
+      "want_java_class": "android.widget.TextView",
+      "want_framework_class": "android.widget.TextView",
+      "want_relative": [
+        11,
+        11,
+        550,
+        66
+      ],
+      "want_absolute": [
+        11,
+        146,
+        550,
+        66
+      ],
+      "view_tree": {
+        "outcome": "passed",
+        "got_class": "android.widget.TextView",
+        "got_relative": [
+          11,
+          11,
+          550,
+          66
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_absolute": [
+          11,
+          147,
+          539,
+          66
+        ],
+        "delta": [
+          0,
+          1,
+          -11,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.button",
+      "depth": 3,
+      "want_java_class": "android.widget.Button",
+      "want_framework_class": "android.widget.Button",
+      "want_relative": [
+        11,
+        83,
+        440,
+        121
+      ],
+      "want_absolute": [
+        11,
+        217,
+        440,
+        121
+      ],
+      "view_tree": {
+        "outcome": "passed",
+        "got_class": "android.widget.Button",
+        "got_relative": [
+          11,
+          83,
+          440,
+          121
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_absolute": [
+          11,
+          219,
+          440,
+          121
+        ],
+        "delta": [
+          0,
+          2,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.text_input",
+      "depth": 3,
+      "want_java_class": "android.widget.EditText",
+      "want_framework_class": "android.widget.EditText",
+      "want_relative": [
+        11,
+        209,
+        550,
+        121
+      ],
+      "want_absolute": [
+        11,
+        344,
+        550,
+        121
+      ],
+      "view_tree": {
+        "outcome": "passed",
+        "got_class": "android.widget.EditText",
+        "got_relative": [
+          11,
+          209,
+          550,
+          121
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.EditText",
+        "got_absolute": [
+          11,
+          345,
+          539,
+          121
+        ],
+        "delta": [
+          0,
+          1,
+          -11,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.scroll_view",
+      "depth": 3,
+      "want_java_class": "dev.scion.runner.ScionViewMounter$VerticalScroll",
+      "want_framework_class": "android.widget.ScrollView",
+      "want_relative": [
+        11,
+        336,
+        550,
+        165
+      ],
+      "want_absolute": [
+        11,
+        470,
+        550,
+        165
+      ],
+      "view_tree": {
+        "outcome": "passed",
+        "got_class": "dev.scion.runner.ScionViewMounter$VerticalScroll",
+        "got_relative": [
+          11,
+          336,
+          550,
+          165
+        ],
+        "delta": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.ScrollView",
+        "got_absolute": [
+          11,
+          472,
+          539,
+          165
+        ],
+        "delta": [
+          0,
+          2,
+          -11,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.scroll_child",
+      "depth": 4,
+      "want_java_class": "android.widget.TextView",
+      "want_framework_class": "android.widget.TextView",
+      "want_relative": [
+        0,
+        0,
+        495,
+        330
+      ],
+      "want_absolute": [
+        11,
+        470,
+        495,
+        330
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.FrameLayout",
+        "got_relative": [
+          0,
+          0,
+          550,
+          330
+        ],
+        "delta": [
+          0,
+          0,
+          55,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_absolute": [
+          11,
+          472,
+          495,
+          165
+        ],
+        "delta": [
+          0,
+          2,
+          0,
+          -165
+        ]
+      }
+    },
+    {
+      "test_id": "probe.lazy_list",
+      "depth": 3,
+      "want_java_class": "dev.scion.runner.ScionViewMounter$VerticalScroll",
+      "want_framework_class": "android.widget.ScrollView",
+      "want_relative": [
+        11,
+        506,
+        550,
+        110
+      ],
+      "want_absolute": [
+        11,
+        641,
+        550,
+        110
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_relative": [
+          0,
+          0,
+          495,
+          330
+        ],
+        "delta": [
+          -11,
+          -506,
+          -55,
+          220
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.ScrollView",
+        "got_absolute": [
+          11,
+          642,
+          539,
+          110
+        ],
+        "delta": [
+          0,
+          1,
+          -11,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.metal_surface",
+      "depth": 3,
+      "want_java_class": "android.view.SurfaceView",
+      "want_framework_class": "android.view.SurfaceView",
+      "want_relative": [
+        11,
+        622,
+        165,
+        110
+      ],
+      "want_absolute": [
+        11,
+        756,
+        165,
+        110
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "dev.scion.runner.ScionViewMounter$VerticalScroll",
+        "got_relative": [
+          11,
+          506,
+          550,
+          110
+        ],
+        "delta": [
+          0,
+          -116,
+          385,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "passed",
+        "got_class": "android.view.SurfaceView",
+        "got_absolute": [
+          11,
+          757,
+          165,
+          110
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.image",
+      "depth": 3,
+      "want_java_class": "android.widget.ImageView",
+      "want_framework_class": "android.widget.ImageView",
+      "want_relative": [
+        11,
+        737,
+        132,
+        132
+      ],
+      "want_absolute": [
+        11,
+        872,
+        132,
+        132
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.FrameLayout",
+        "got_relative": [
+          0,
+          0,
+          550,
+          110
+        ],
+        "delta": [
+          -11,
+          -737,
+          418,
+          -22
+        ]
+      },
+      "accessibility": {
+        "outcome": "passed",
+        "got_class": "android.widget.ImageView",
+        "got_absolute": [
+          11,
+          873,
+          132,
+          132
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.progress_bar",
+      "depth": 3,
+      "want_java_class": "dev.scion.runner.ScionViewMounter$Bar",
+      "want_framework_class": "android.widget.ProgressBar",
+      "want_relative": [
+        11,
+        875,
+        495,
+        44
+      ],
+      "want_absolute": [
+        11,
+        1009,
+        495,
+        44
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.view.SurfaceView",
+        "got_relative": [
+          11,
+          621,
+          165,
+          110
+        ],
+        "delta": [
+          0,
+          -254,
+          -330,
+          66
+        ]
+      },
+      "accessibility": {
+        "outcome": "passed",
+        "got_class": "android.widget.ProgressBar",
+        "got_absolute": [
+          11,
+          1010,
+          495,
+          44
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.shimmer",
+      "depth": 3,
+      "want_java_class": "android.widget.FrameLayout",
+      "want_framework_class": "android.widget.FrameLayout",
+      "want_relative": [
+        11,
+        924,
+        330,
+        55
+      ],
+      "want_absolute": [
+        11,
+        1059,
+        330,
+        55
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.ImageView",
+        "got_relative": [
+          11,
+          737,
+          132,
+          132
+        ],
+        "delta": [
+          0,
+          -187,
+          -198,
+          77
+        ]
+      },
+      "accessibility": {
+        "outcome": "passed",
+        "got_class": "android.widget.FrameLayout",
+        "got_absolute": [
+          11,
+          1060,
+          330,
+          55
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.web_view",
+      "depth": 3,
+      "want_java_class": "android.webkit.WebView",
+      "want_framework_class": "android.webkit.WebView",
+      "want_relative": [
+        11,
+        985,
+        550,
+        165
+      ],
+      "want_absolute": [
+        11,
+        1119,
+        550,
+        165
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "dev.scion.runner.ScionViewMounter$Bar",
+        "got_relative": [
+          11,
+          874,
+          495,
+          44
+        ],
+        "delta": [
+          0,
+          -111,
+          -55,
+          -121
+        ]
+      },
+      "accessibility": {
+        "outcome": "not-executed",
+        "note": "no accessibility node; a container is marked not important for accessibility"
+      }
+    },
+    {
+      "test_id": "probe.rich_text",
+      "depth": 3,
+      "want_java_class": "android.widget.EditText",
+      "want_framework_class": "android.widget.EditText",
+      "want_relative": [
+        11,
+        1155,
+        550,
+        138
+      ],
+      "want_absolute": [
+        11,
+        1290,
+        550,
+        138
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.FrameLayout",
+        "got_relative": [
+          11,
+          924,
+          330,
+          55
+        ],
+        "delta": [
+          0,
+          -231,
+          -220,
+          -83
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.EditText",
+        "got_absolute": [
+          11,
+          1291,
+          539,
+          138
+        ],
+        "delta": [
+          0,
+          1,
+          -11,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.platform_view",
+      "depth": 3,
+      "want_java_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+      "want_framework_class": "android.widget.FrameLayout",
+      "want_relative": [
+        11,
+        1298,
+        220,
+        110
+      ],
+      "want_absolute": [
+        11,
+        1433,
+        220,
+        110
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.webkit.WebView",
+        "got_relative": [
+          11,
+          985,
+          550,
+          165
+        ],
+        "delta": [
+          0,
+          -313,
+          330,
+          55
+        ]
+      },
+      "accessibility": {
+        "outcome": "passed",
+        "got_class": "android.widget.FrameLayout",
+        "got_absolute": [
+          11,
+          1434,
+          220,
+          110
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.slider",
+      "depth": 3,
+      "want_java_class": "dev.scion.runner.ScionControls$Slider",
+      "want_framework_class": "android.widget.SeekBar",
+      "want_relative": [
+        11,
+        1414,
+        440,
+        132
+      ],
+      "want_absolute": [
+        11,
+        1548,
+        440,
+        132
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.EditText",
+        "got_relative": [
+          11,
+          1155,
+          550,
+          138
+        ],
+        "delta": [
+          0,
+          -259,
+          110,
+          6
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.SeekBar",
+        "got_absolute": [
+          11,
+          1550,
+          440,
+          132
+        ],
+        "delta": [
+          0,
+          2,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.switch",
+      "depth": 3,
+      "want_java_class": "dev.scion.runner.ScionControls$Toggle",
+      "want_framework_class": "android.widget.Switch",
+      "want_relative": [
+        11,
+        1551,
+        143,
+        88
+      ],
+      "want_absolute": [
+        11,
+        1686,
+        143,
+        88
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+        "got_relative": [
+          11,
+          1298,
+          220,
+          110
+        ],
+        "delta": [
+          0,
+          -253,
+          77,
+          22
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.Switch",
+        "got_absolute": [
+          11,
+          1665,
+          143,
+          132
+        ],
+        "delta": [
+          0,
+          -21,
+          0,
+          44
+        ]
+      }
+    },
+    {
+      "test_id": "probe.spinner",
+      "depth": 3,
+      "want_java_class": "android.widget.ProgressBar",
+      "want_framework_class": "android.widget.ProgressBar",
+      "want_relative": [
+        11,
+        1645,
+        66,
+        66
+      ],
+      "want_absolute": [
+        11,
+        1779,
+        66,
+        66
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "dev.scion.runner.ScionControls$Slider",
+        "got_relative": [
+          11,
+          1414,
+          440,
+          132
+        ],
+        "delta": [
+          0,
+          -231,
+          374,
+          66
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.ProgressBar",
+        "got_absolute": [
+          11,
+          1781,
+          66,
+          66
+        ],
+        "delta": [
+          0,
+          2,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.readouts",
+      "depth": 2,
+      "want_java_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+      "want_framework_class": "android.widget.FrameLayout",
+      "want_relative": [
+        550,
+        0,
+        530,
+        2157
+      ],
+      "want_absolute": [
+        550,
+        135,
+        530,
+        2157
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "dev.scion.runner.ScionControls$Toggle",
+        "got_relative": [
+          11,
+          1529,
+          143,
+          132
+        ],
+        "delta": [
+          -539,
+          1529,
+          -387,
+          -2025
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.FrameLayout",
+        "got_absolute": [
+          550,
+          136,
+          530,
+          2072
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          -85
+        ]
+      }
+    },
+    {
+      "test_id": "probe.readout.viewport",
+      "depth": 3,
+      "want_java_class": "android.widget.TextView",
+      "want_framework_class": "android.widget.TextView",
+      "want_relative": [
+        11,
+        11,
+        508,
+        93
+      ],
+      "want_absolute": [
+        561,
+        146,
+        508,
+        93
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.ProgressBar",
+        "got_relative": [
+          11,
+          1645,
+          66,
+          66
+        ],
+        "delta": [
+          0,
+          1634,
+          -442,
+          -27
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_absolute": [
+          561,
+          147,
+          508,
+          58
+        ],
+        "delta": [
+          0,
+          1,
+          0,
+          -35
+        ]
+      }
+    },
+    {
+      "test_id": "probe.readout.sdk",
+      "depth": 3,
+      "want_java_class": "android.widget.TextView",
+      "want_framework_class": "android.widget.TextView",
+      "want_relative": [
+        11,
+        109,
+        508,
+        31
+      ],
+      "want_absolute": [
+        561,
+        244,
+        508,
+        31
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+        "got_relative": [
+          550,
+          0,
+          530,
+          2072
+        ],
+        "delta": [
+          539,
+          -109,
+          22,
+          2041
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_absolute": [
+          561,
+          211,
+          508,
+          203
+        ],
+        "delta": [
+          0,
+          -33,
+          0,
+          172
+        ]
+      }
+    },
+    {
+      "test_id": "probe.readout.store",
+      "depth": 3,
+      "want_java_class": "android.widget.TextView",
+      "want_framework_class": "android.widget.TextView",
+      "want_relative": [
+        11,
+        146,
+        508,
+        31
+      ],
+      "want_absolute": [
+        561,
+        281,
+        508,
+        31
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_relative": [
+          11,
+          11,
+          508,
+          58
+        ],
+        "delta": [
+          0,
+          -135,
+          0,
+          27
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_absolute": [
+          561,
+          419,
+          508,
+          29
+        ],
+        "delta": [
+          0,
+          138,
+          0,
+          -2
+        ]
+      }
+    },
+    {
+      "test_id": "probe.measured",
+      "depth": 3,
+      "want_java_class": "android.widget.TextView",
+      "want_framework_class": "android.widget.TextView",
+      "want_relative": [
+        11,
+        182,
+        413,
+        227
+      ],
+      "want_absolute": [
+        561,
+        317,
+        413,
+        227
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_relative": [
+          11,
+          75,
+          508,
+          203
+        ],
+        "delta": [
+          0,
+          -107,
+          95,
+          -24
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_absolute": [
+          561,
+          454,
+          413,
+          140
+        ],
+        "delta": [
+          0,
+          137,
+          0,
+          -87
+        ]
+      }
+    },
+    {
+      "test_id": "probe.btn.sdk",
+      "depth": 3,
+      "want_java_class": "android.widget.Button",
+      "want_framework_class": "android.widget.Button",
+      "want_relative": [
+        11,
+        415,
+        508,
+        88
+      ],
+      "want_absolute": [
+        561,
+        550,
+        508,
+        88
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_relative": [
+          11,
+          283,
+          508,
+          29
+        ],
+        "delta": [
+          0,
+          -132,
+          0,
+          -59
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_absolute": [
+          561,
+          599,
+          508,
+          88
+        ],
+        "delta": [
+          0,
+          49,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.btn.push",
+      "depth": 3,
+      "want_java_class": "android.widget.Button",
+      "want_framework_class": "android.widget.Button",
+      "want_relative": [
+        11,
+        508,
+        508,
+        88
+      ],
+      "want_absolute": [
+        561,
+        643,
+        508,
+        88
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.TextView",
+        "got_relative": [
+          11,
+          318,
+          413,
+          140
+        ],
+        "delta": [
+          0,
+          -190,
+          -95,
+          52
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_absolute": [
+          561,
+          693,
+          508,
+          88
+        ],
+        "delta": [
+          0,
+          50,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.btn.pop",
+      "depth": 3,
+      "want_java_class": "android.widget.Button",
+      "want_framework_class": "android.widget.Button",
+      "want_relative": [
+        11,
+        602,
+        508,
+        88
+      ],
+      "want_absolute": [
+        561,
+        737,
+        508,
+        88
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_relative": [
+          11,
+          463,
+          508,
+          88
+        ],
+        "delta": [
+          0,
+          -139,
+          0,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_absolute": [
+          561,
+          786,
+          508,
+          88
+        ],
+        "delta": [
+          0,
+          49,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.btn.sheet",
+      "depth": 3,
+      "want_java_class": "android.widget.Button",
+      "want_framework_class": "android.widget.Button",
+      "want_relative": [
+        11,
+        695,
+        508,
+        88
+      ],
+      "want_absolute": [
+        561,
+        830,
+        508,
+        88
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_relative": [
+          11,
+          557,
+          508,
+          88
+        ],
+        "delta": [
+          0,
+          -138,
+          0,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_absolute": [
+          561,
+          880,
+          508,
+          88
+        ],
+        "delta": [
+          0,
+          50,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "test_id": "probe.btn.store",
+      "depth": 3,
+      "want_java_class": "android.widget.Button",
+      "want_framework_class": "android.widget.Button",
+      "want_relative": [
+        11,
+        789,
+        508,
+        88
+      ],
+      "want_absolute": [
+        561,
+        924,
+        508,
+        88
+      ],
+      "view_tree": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_relative": [
+          11,
+          650,
+          508,
+          88
+        ],
+        "delta": [
+          0,
+          -139,
+          0,
+          0
+        ]
+      },
+      "accessibility": {
+        "outcome": "failed",
+        "got_class": "android.widget.Button",
+        "got_absolute": [
+          561,
+          973,
+          508,
+          88
+        ],
+        "delta": [
+          0,
+          49,
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "readouts": {
+    "probe.readout.viewport": "vp w=392.73 h=850.91 s=2.75 fs=1.00 dark=1 top=49.5 bot=48.0 left=0.0 right=0.0 kb=0.0 rtl=0",
+    "probe.readout.sdk": "clip=roundtrip | dev=Android/unknown/Android SDK built for arm64 os=16 phys=false loc=en-US | batt=1.00 | net=NetworkStatus { is_connected: false, kind: None, is_expensive: false, is_constrained: false } | haptic=sent | keep_awake=sent | push_perm=Denied | hooks=1",
+    "probe.readout.store": "store: absent"
+  },
+  "bindings": {
+    "switch_checkable": true,
+    "switch_checked": true,
+    "button_clickable": true,
+    "text_input_focusable": true,
+    "text_input_text": "probe",
+    "rich_text_text": "rich",
+    "scroll_view_scrollable": true,
+    "lazy_list_scrollable": false
+  },
+  "activity_records": [
+    "ActivityRecord{227418751 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t730}",
+    "ActivityRecord{227418751 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t730}",
+    "ActivityRecord{227418751 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t730}",
+    "ActivityRecord{227418751 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t730}"
+  ],
+  "recents_label": null
+}

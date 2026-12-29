@@ -10,9 +10,16 @@
 //! store.delete("session").unwrap();
 //! assert_eq!(store.get("session").unwrap(), None);
 //! ```
+//!
+//! Prefer a [`Vault`] over it for a session: it can say that a value did not come along to a new phone, where
+//! the store only knows that there is none.
 
+use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use scion_core::Redacted;
+
+use crate::storage::{KvStore, app_data_path, kv_at};
 use crate::{PlatformError, SecureStorage};
 
 /// A backend handle: the trait object every caller gets from [`open`].
@@ -50,6 +57,123 @@ pub fn open() -> Result<BoxedSecureStorage, PlatformError> {
         Err(PlatformError::Unavailable(
             "no SecureStorage backend: the platform host (scion-ios / scion-android) installs one at boot".to_string(),
         ))
+    }
+}
+
+/// Whether a secret may leave the device it was stored on. Say it for each one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moves {
+    /// It stays here. For a session, a refresh token, a key that names this device: the server can revoke one
+    /// device without the others, and a stolen backup opens nothing.
+    Never,
+    /// It may go to the user's next device in an encrypted backup. For what only the user has and nobody can
+    /// issue again.
+    ///
+    /// iOS can do this. Android cannot: a Keystore key never leaves the phone, so [`Vault::keep`] refuses
+    /// and stores nothing.
+    WithBackup,
+}
+
+/// What [`Vault::recall`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recalled {
+    /// The value. Its `Debug` is masked.
+    Value(Redacted<Vec<u8>>),
+    /// Nothing was stored, or it was forgotten.
+    Missing,
+    /// It was stored, by this app on another device or before it was installed again, and did not come along.
+    /// It will not come back, so do not try again: ask the user to sign in. Nothing has failed.
+    LeftBehind,
+}
+
+/// The [`SecureStorage`] of this process, and the names of what was put in it.
+///
+/// The names are in the app's ordinary data, which a backup does take along. A name without its value is how a
+/// new installation knows what is missing. Do not put anything secret in a name.
+///
+/// ```no_run
+/// use scion_platform::secure::{Moves, Recalled, Vault};
+/// let mut vault = Vault::open()?;
+/// vault.keep("session", b"token", Moves::Never)?;
+/// let note = match vault.recall("session")? {
+///     Recalled::Value(token) => format!("Signed in with {} bytes", token.expose().len()),
+///     Recalled::Missing => "Sign in".to_owned(),
+///     Recalled::LeftBehind => "This is a new phone. Sign in again to continue.".to_owned(),
+/// };
+/// println!("{note}");
+/// vault.forget("session")?;
+/// # Ok::<(), scion_platform::PlatformError>(())
+/// ```
+pub struct Vault {
+    store: BoxedSecureStorage,
+    names: KvStore,
+}
+
+impl Vault {
+    /// The vault of this app.
+    ///
+    /// # Errors
+    /// As [`open`].
+    pub fn open() -> Result<Self, PlatformError> {
+        Ok(Self::over(open()?, &app_data_path("")))
+    }
+
+    /// A vault over `store` whose names are kept in the app data directory `dir`, for a test.
+    #[must_use]
+    pub fn over(store: BoxedSecureStorage, dir: &Path) -> Self {
+        // Beside the app's own document and not in it, where a damaged name would set the ledger aside.
+        Self { store, names: kv_at(dir.join("secure-names")) }
+    }
+
+    /// Stores `value` under `name`, over what is there.
+    ///
+    /// # Errors
+    /// [`PlatformError::Unavailable`] for [`Moves::WithBackup`] where nothing moves, and what the platform says
+    /// when it cannot store the value. What was there before is then still there.
+    pub fn keep(&mut self, name: &str, value: &[u8], moves: Moves) -> Result<(), PlatformError> {
+        match moves {
+            Moves::Never => self.store.set(name, value)?,
+            Moves::WithBackup => self.store.set_moving(name, value).unwrap_or_else(|| {
+                Err(PlatformError::Unavailable("on this platform a secret cannot move to another device".to_owned()))
+            })?,
+        }
+        self.note(name, true);
+        Ok(())
+    }
+
+    /// The value under `name`, or why there is none.
+    ///
+    /// # Errors
+    /// When the platform cannot tell now. [`PlatformError::Unavailable`] means that it can later: after a restart
+    /// an iPhone opens nothing until it was unlocked once.
+    pub fn recall(&self, name: &str) -> Result<Recalled, PlatformError> {
+        if let Some(value) = self.store.get(name)? {
+            // Also for what was stored before there were names.
+            self.note(name, true);
+            return Ok(Recalled::Value(Redacted::new(value)));
+        }
+        let left_behind = self.store.left_behind(name)? || self.names.contains(name);
+        Ok(if left_behind { Recalled::LeftBehind } else { Recalled::Missing })
+    }
+
+    /// Deletes `name`, and that it ever was.
+    ///
+    /// # Errors
+    /// When the value may still be there.
+    pub fn forget(&mut self, name: &str) -> Result<(), PlatformError> {
+        // The name first. If the value then stays, the next `recall` finds both again; the other way round,
+        // signing out would read as having moved.
+        self.note(name, false);
+        self.store.delete(name)
+    }
+
+    /// The names are a hint for the next installation, so one that cannot be written fails nothing here.
+    fn note(&self, name: &str, is_there: bool) {
+        let _ = match (is_there, self.names.contains(name)) {
+            (true, false) => self.names.set(name, &true),
+            (false, true) => self.names.remove(name),
+            _ => Ok(()),
+        };
     }
 }
 

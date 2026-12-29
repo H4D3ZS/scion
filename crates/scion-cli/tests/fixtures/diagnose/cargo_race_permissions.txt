@@ -1,0 +1,13 @@
+### mechanism probe: what signature does an unrunnable test binary produce? ###
+target binary: /Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-core/5878850b273c9b93/out/hooks_tests-f1079adf54d27a64
+--- chmod -x, then cargo test -p scion-core --test hooks_tests ---
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.25s
+     Running tests/hooks_tests.rs (/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-core/5878850b273c9b93/out/hooks_tests-f1079adf54d27a64)
+error: test failed, to rerun pass `-p scion-core --test hooks_tests`
+
+Caused by:
+  could not execute process `/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-core/5878850b273c9b93/out/hooks_tests-f1079adf54d27a64` (never executed)
+
+Caused by:
+  Permission denied (os error 13)
+--- restoring +x ---

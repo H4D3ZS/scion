@@ -44,6 +44,11 @@ pub use scion_core;
 pub use scion_layout;
 pub use scion_platform;
 
+/// Persistent storage: a typed key-value store ([`storage::kv`]) and, behind the `sdk-sqlite`
+/// feature, a versioned SQLite helper. An app keeps its own data here rather than reaching into
+/// `scion_platform`.
+pub use scion_platform::storage;
+
 /// Native OS SDK surfaces (`scion::sdk::permissions`, `::push`, `::haptics`), each behind its
 /// `sdk-*` feature. The platform host installs the real backend at boot; a desktop/test host gets
 /// a safe no-op fallback.
@@ -54,7 +59,7 @@ pub use scion_platform;
     feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share",
     feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker",
     feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-media-library",
-    feature = "sdk-audio", feature = "sdk-video"
+    feature = "sdk-audio", feature = "sdk-video", feature = "sdk-background-tasks"
 ))]
 pub mod sdk {
     #[cfg(feature = "sdk-haptics")]
@@ -97,12 +102,19 @@ pub mod sdk {
     pub use scion_platform::sdk::audio;
     #[cfg(feature = "sdk-video")]
     pub use scion_platform::sdk::video;
+    #[cfg(feature = "sdk-background-tasks")]
+    pub use scion_platform::sdk::background_tasks;
 }
 
 #[cfg(feature = "ui")]
 pub use scion_ui;
 #[cfg(feature = "ui")]
 pub use scion_ui::{android_entry, run_app};
+
+/// Benchmark scenarios `scion bench` mounts in place of the app (`SCION_BENCH=<scenario>`). An
+/// app calls [`bench::mount_from_env`] first thing in its entry point to support them.
+#[cfg(feature = "ui")]
+pub use scion_ui::bench;
 
 /// Familiar React Native / Flutter names (`Row`, `Column`, `Pressable`, `VirtualList`, `Modal`).
 #[cfg(feature = "ui")]
@@ -190,7 +202,7 @@ pub use scion_ui::kit;
 ///             let user = fetch(Request::get("https://api.example.com/me")).await;
 ///             match user.and_then(|res| res.json::<User>()) {
 ///                 Ok(user) => name.set(user.name),
-///                 Err(e) => name.set(format!("Offline: {e}")),
+///                 Err(e) => name.set(format!("Offline: {}", e.text())),
 ///             }
 ///         });
 ///         cx.reactive_text(move || name.get());

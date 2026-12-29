@@ -1,0 +1,7 @@
+{
+  "bad": {
+    "refusal-restores-everything": "accept",
+    "waits-for-the-answer": "accept",
+    "unwrap": "check"
+  }
+}

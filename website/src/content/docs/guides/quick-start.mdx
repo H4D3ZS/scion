@@ -63,10 +63,10 @@ scion::android_entry!(build_app);
 # Interactive hot reload on iOS Simulator (~170 ms .wasm guest swap, state preserved)
 scion dev --device sim
 
-# Live preview on a physical phone over LAN QR or USB forwarding (no .ipa / .apk needed)
+# Preview on a phone that has the Scion Go app: scan the QR code
 scion go
 
-# List all physical iOS devices (usbmuxd), Simulators, and running vphone VMs
+# List all physical iOS devices (usbmuxd) and Simulators
 scion devices --ios
 ```
 

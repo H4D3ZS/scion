@@ -13,7 +13,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use scion_core::{HapticStyle, NodeId, SpringSpec, TransitionSpec};
+use scion_core::{
+    Channel, HapticStyle, MotionRequest, NodeId, ScrollAxis, ScrollMotionBinding, ScrollStop, SpringSpec, TransitionSpec,
+};
 
 /// A critically-tuned spring described the way designers specify it: a `response` (seconds to
 /// settle, roughly) and a `damping_ratio` (`1.0` = no overshoot, `< 1.0` = bounce).
@@ -26,7 +28,31 @@ pub struct Spring {
 }
 
 impl Spring {
-    /// Buttons, chips, toggles: quick and nearly overshoot-free.
+    /// No spring at all: [`MotionKind::Animate`] puts the node there at once, ending what moved it.
+    /// Queue it before the animation proper to say where that starts.
+    pub const INSTANT: Self = Self { response: 0.0, damping_ratio: 1.0 };
+
+    /// Whether this is [`Self::INSTANT`].
+    #[must_use]
+    pub fn is_instant(&self) -> bool {
+        self.response <= 0.0
+    }
+
+    /// The quickest spring: a drag let go of, and a segmented control's thumb.
+    ///
+    /// Named `brisk` because three springs were called `snappy` and none of them was the same
+    /// curve. This is the shortest at 0.28 s; the engine's default
+    /// [`SpringConfig::snappy`](scion_core::SpringConfig::snappy) is 0.35 s and is what motion
+    /// acceptance is written against. The curve is unchanged by the rename.
+    pub const fn brisk() -> Self {
+        Self {
+            response: 0.28,
+            damping_ratio: 0.82,
+        }
+    }
+
+    /// Renamed to [`Spring::brisk`], because two other springs were also called `snappy`.
+    #[deprecated(note = "renamed to `Spring::brisk`; the curve is unchanged")]
     pub const fn snappy() -> Self {
         Self {
             response: 0.28,
@@ -137,7 +163,7 @@ impl Spring {
 
 impl Default for Spring {
     fn default() -> Self {
-        Self::snappy()
+        Self::brisk()
     }
 }
 
@@ -220,8 +246,10 @@ pub const PREDICTIVE_BACK_RADIUS: f32 = 32.0;
 /// Predictive-back progress past which releasing commits the back navigation.
 pub const PREDICTIVE_BACK_COMMIT: f32 = 0.35;
 
-/// Asymptotic rubber-band resistance shared by every over-dragged surface (sheets, swipe rows,
-/// carousels, drag handles): `limit * (1 - 1 / (overshoot * c / limit + 1))` with `c = 0.55`,
+/// Asymptotic rubber-band resistance of the surfaces a mounter drags itself (sheets, swipe rows,
+/// carousels, drag handles). A node with `.on_pan_motion(..)` is dragged by the engine instead and
+/// resists along a straight line, see [`scion_core::motion::rubber_band`]. The curve is
+/// `limit * (1 - 1 / (overshoot * c / limit + 1))` with `c = 0.55`,
 /// the curve native scroll views use. Displacement grows almost 1:1 at first and approaches
 /// `limit` but never reaches it, so a surface can be pulled but never torn away. Negative
 /// overshoots mirror.
@@ -245,6 +273,52 @@ pub fn predictive_back(progress: f32) -> (f32, f32) {
         1.0 - (1.0 - PREDICTIVE_BACK_MIN_SCALE) * eased,
         PREDICTIVE_BACK_RADIUS * eased,
     )
+}
+
+/// How far a screen sits to the leading side while the one above covers it, as a part of its width.
+/// An iOS navigation controller moves it by about this much.
+pub const STACK_PARALLAX: f32 = 0.3;
+
+/// Offsets of the top screen of a stack and of the screen beneath it while a finger that came in at
+/// the leading edge has moved by `dx` ([`MotionKind::BackGesture`] on iOS).
+#[must_use]
+pub fn stack_back(dx: f32, width: f32) -> (f32, f32) {
+    let x = dx.clamp(0.0, width.max(0.0));
+    (x, STACK_PARALLAX * (x - width.max(0.0)))
+}
+
+/// Whether a screen let go at `dx` while moving at `velocity` points per second goes back: it does
+/// when it would come to rest past the middle.
+#[must_use]
+pub fn stack_back_commits(dx: f32, velocity: f32, width: f32) -> bool {
+    dx > 0.0 && dx + velocity * 0.2 > width * 0.5
+}
+
+/// How small the screen behind a card modal is drawn while the card covers it, as iOS draws it.
+pub const MODAL_BEHIND_SCALE: f32 = 0.92;
+
+/// Part of the height a card has to be dragged down before letting go dismisses it.
+pub const MODAL_DISMISS_COMMIT: f32 = 0.3;
+
+/// Where a card modal sits and how large the screen behind it is drawn while a finger that grabbed
+/// the card has moved it by `dy` ([`MotionKind::DismissGesture`] on iOS): `(offset_y, scale_behind)`.
+///
+/// Downward the card follows the finger; upward it resists, so a card can be pulled a little past
+/// its place but never off the top. The screen behind grows back towards its own size as the card
+/// leaves, which is what makes the card look like it is being handed back.
+#[must_use]
+pub fn sheet_dismiss(dy: f32, height: f32) -> (f32, f32) {
+    let height = height.max(1.0);
+    let offset = if dy >= 0.0 { dy.min(height) } else { rubber_band(dy, height * 0.1) };
+    let progress = (offset / height).clamp(0.0, 1.0);
+    (offset, MODAL_BEHIND_SCALE + (1.0 - MODAL_BEHIND_SCALE) * progress)
+}
+
+/// Whether a card let go at `dy` while moving at `velocity` points per second is dismissed: it is
+/// once it would come to rest past [`MODAL_DISMISS_COMMIT`] of the way down.
+#[must_use]
+pub fn sheet_dismiss_commits(dy: f32, velocity: f32, height: f32) -> bool {
+    dy > 0.0 && dy + velocity * 0.2 > height.max(1.0) * MODAL_DISMISS_COMMIT
 }
 
 /// Where an anchored surface (popover, dropdown) lands: below its anchor when it fits, flipped
@@ -350,11 +424,11 @@ pub enum MotionKind {
     },
     /// Stops a running [`MotionKind::Pulse`].
     StopPulse,
-    /// Springs the node's compositor transform to `to`.
+    /// Springs the node's compositor transform to `to`, from wherever it is.
     Animate {
         /// Target transform.
         to: MotionTransform,
-        /// Spring curve.
+        /// Spring curve; [`Spring::INSTANT`] places the node.
         spring: Spring,
     },
     /// Cascading entrance: starts `offset_y` lower at `from_scale` and transparent, then
@@ -452,6 +526,32 @@ pub enum MotionKind {
     /// delivers the node's `Swipe` handler (direction `Right`), otherwise it springs back.
     /// Android 14+ drives it from the system back gesture (`OnBackAnimationCallback`).
     PredictiveBack,
+    /// The back gesture of the screen on top of a stack. On iOS the screen follows the finger from
+    /// the leading edge and `beneath`, the screen it goes back to, slides in under it, as in a
+    /// navigation controller. On Android the screen shrinks under the system back gesture as with
+    /// [`Self::PredictiveBack`].
+    ///
+    /// The node's `Swipe` handler hears `EventPayload::Pan(Began)` as the gesture starts, so that it
+    /// can show `beneath`, then `EventPayload::Swipe(Right)` to go back or `EventPayload::Pan(Ended)`
+    /// when the gesture is given up. The node keeps the pose it was let go in until something moves
+    /// it; if nothing does, it springs back.
+    BackGesture {
+        /// The screen underneath, when it is built already.
+        beneath: Option<NodeId>,
+    },
+    /// The dismiss gesture of a card modal: a finger anywhere on the card drags it down
+    /// ([`sheet_dismiss`]) while `beneath`, the screen it was presented over, grows back towards
+    /// its own size. Letting go past [`sheet_dismiss_commits`] delivers the node's `Swipe` handler
+    /// (direction `Down`), otherwise the card springs home.
+    ///
+    /// iOS only: a card modal is a UIKit idiom, and Android dismisses a full-screen destination
+    /// with the system back gesture instead ([`Self::BackGesture`]).
+    DismissGesture {
+        /// The screen the card was presented over, when it is built already.
+        beneath: Option<NodeId>,
+    },
+    /// Ends the back or dismiss gesture of a node that is covered or on its way out.
+    EndBackGesture,
     /// Positions the node (an overlay surface sized by layout) next to `anchor` with
     /// [`place_anchored`] against the window's live geometry, re-fitted every frame.
     Anchor {
@@ -465,6 +565,14 @@ pub enum MotionKind {
     ScrollTo {
         /// Target vertical content offset in points.
         y: f32,
+        /// Animate with the platform's scroll animation instead of jumping.
+        animated: bool,
+    },
+    /// Scrolls the node's native horizontal scroll view to horizontal offset `x` (clamped to its
+    /// content), used by paged carousels and horizontal rails.
+    ScrollToX {
+        /// Target horizontal content offset in points.
+        x: f32,
         /// Animate with the platform's scroll animation instead of jumping.
         animated: bool,
     },
@@ -551,6 +659,21 @@ pub struct MotionCommand {
 thread_local! {
     static QUEUE: RefCell<Vec<MotionCommand>> = const { RefCell::new(Vec::new()) };
     static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
+    static PLAYED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Says that this thread's commands are played. The iOS and Android mounters call it when they
+/// start.
+pub fn set_played(played: bool) {
+    PLAYED.with(|p| p.set(played));
+}
+
+/// Whether anything plays the commands queued here. The web host, an over-the-air guest and a test
+/// without a mounter do not: what is animated must be right without its animation, and content that
+/// waits for one to end must not wait there.
+#[must_use]
+pub fn is_played() -> bool {
+    PLAYED.with(Cell::get)
 }
 
 /// The transition every spring collapses to under reduced motion: one short, critically damped
@@ -559,8 +682,9 @@ pub const REDUCED_TRANSITION: TransitionSpec = TransitionSpec::spring(1, 1.0, 0.
 
 /// Records the OS "Reduce Motion" setting (`UIAccessibilityIsReduceMotionEnabled`, Android's
 /// animator duration scale of 0). Read by [`Spring::transition`] at build time and by
-/// [`enqueue`] for every queued effect: transforms and entrances snap to their final state,
-/// pops, shakes, pulses and odometer rolls are dropped, gradients, paths and gestures stay.
+/// [`enqueue`] for every queued effect: transforms and scrolling from code snap to their final
+/// state, entrances fade in where they are, pops, shakes, pulses and odometer rolls are dropped, a
+/// parallax header keeps only its title bar, gradients, paths and gestures stay.
 pub fn set_reduced_motion(reduced: bool) {
     REDUCED_MOTION.with(|r| r.set(reduced));
 }
@@ -571,22 +695,62 @@ pub fn reduced_motion() -> bool {
     REDUCED_MOTION.with(Cell::get)
 }
 
-/// `kind` as it plays under reduced motion: `None` drops it.
-fn reduce(kind: MotionKind) -> Option<MotionKind> {
+/// An entrance under reduced motion: the view fades in where it is, without waiting for its turn.
+const REDUCED_ENTRANCE: MotionKind = MotionKind::Entrance {
+    delay_ms: 0,
+    offset_y: 0.0,
+    from_scale: 1.0,
+    spring: Spring { response: scion_core::motion::REDUCED_FADE_SECS, damping_ratio: 1.0 },
+};
+
+/// The last item of a cascade that still waits for its turn. The ones after it come in with it.
+const LAST_IN_TURN: usize = 24;
+
+/// The entrance `.entrance_stagger(index, delay_ms)` asks for, the way it plays now: a rise of 12
+/// points with a fade, or only the fade under [`reduced_motion`]. No command carries it. A host
+/// finds it on the node when its view appears, and has to ask here for what to play.
+#[must_use]
+pub fn staggered_entrance(index: usize, delay_ms: u32) -> MotionKind {
+    if reduced_motion() {
+        return REDUCED_ENTRANCE;
+    }
+    let delay_ms = index.min(LAST_IN_TURN) as u32 * delay_ms;
+    MotionKind::Entrance { delay_ms, offset_y: 12.0, from_scale: 0.97, spring: Spring::gentle() }
+}
+
+/// How the title bar of a parallax header appears: across the last part of a `header_height` that
+/// has scrolled away. The iOS and Android mounters do the same without coming here.
+#[must_use]
+pub fn title_fade(title: NodeId, header_height: f32) -> ScrollMotionBinding {
+    let input = vec![header_height * 0.55, header_height * 0.85];
+    ScrollMotionBinding::new(title, ScrollAxis::Vertical, vec![ScrollStop::new(Channel::Opacity, input, vec![0.0, 1.0])])
+}
+
+/// `kind` as it plays on `node` under reduced motion: `None` drops it.
+fn reduce(node: NodeId, kind: MotionKind) -> Option<MotionKind> {
     Some(match kind {
-        MotionKind::Pop { .. } | MotionKind::Shake | MotionKind::Pulse { .. } | MotionKind::RollText { .. } => {
+        MotionKind::Pop { .. }
+        | MotionKind::Shake
+        | MotionKind::Pulse { .. }
+        | MotionKind::RollText { .. }
+        | MotionKind::Hero { .. } => {
             return None;
         }
-        MotionKind::Animate { to, .. } => MotionKind::Animate {
+        // The picture stays put. The bar still has to appear: it holds the title of the screen, and
+        // nothing but the scroll offset ever shows it.
+        MotionKind::AttachParallax { title, header_height, .. } => {
+            if let Some(title) = title {
+                scion_core::request_motion(MotionRequest::ScrollMotion { node, binding: title_fade(title, header_height) });
+            }
+            return None;
+        }
+        MotionKind::ScrollTo { y, .. } => MotionKind::ScrollTo { y, animated: false },
+        MotionKind::ScrollToX { x, .. } => MotionKind::ScrollToX { x, animated: false },
+        MotionKind::Animate { to, spring } => MotionKind::Animate {
             to,
-            spring: Spring { response: 0.01, damping_ratio: 1.0 },
+            spring: if spring.is_instant() { spring } else { Spring { response: 0.01, damping_ratio: 1.0 } },
         },
-        MotionKind::Entrance { .. } => MotionKind::Entrance {
-            delay_ms: 0,
-            offset_y: 0.0,
-            from_scale: 1.0,
-            spring: Spring { response: 0.01, damping_ratio: 1.0 },
-        },
+        MotionKind::Entrance { .. } => REDUCED_ENTRANCE,
         other => other,
     })
 }
@@ -594,7 +758,7 @@ fn reduce(kind: MotionKind) -> Option<MotionKind> {
 /// Enqueues a motion command for the mounter's next drain (reduced under [`reduced_motion`]).
 pub fn enqueue(command: MotionCommand) {
     let command = if reduced_motion() {
-        match reduce(command.kind) {
+        match reduce(command.node, command.kind) {
             Some(kind) => MotionCommand { kind, ..command },
             None => return,
         }
@@ -720,10 +884,10 @@ mod tests {
 
     #[test]
     fn presets_order_by_feel() {
-        assert!(Spring::snappy().response < Spring::gentle().response);
-        assert!(Spring::bouncy().damping_ratio < Spring::snappy().damping_ratio);
+        assert!(Spring::brisk().response < Spring::gentle().response);
+        assert!(Spring::bouncy().damping_ratio < Spring::brisk().damping_ratio);
         assert!(Spring::gentle().damping_ratio > Spring::sheet().damping_ratio);
-        let p = Spring::snappy().physical();
+        let p = Spring::brisk().physical();
         let derived_ratio = p.damping / (2.0 * (p.stiffness * p.mass).sqrt());
         assert!((derived_ratio - 0.82).abs() < 1e-3);
         assert_eq!(Spring::sheet().duration_ms(), 500);
@@ -758,7 +922,7 @@ mod tests {
         let min = |s: Spring| (0..400).map(|i| spring_state(s, 0.0, i as f32 / 200.0).0).fold(1.0, f32::min);
         assert!(min(Spring::bouncy()) < -0.05);
         assert!(min(Spring::gentle()) > -0.01);
-        let (k, c) = spring_coefficients(Spring::snappy());
+        let (k, c) = spring_coefficients(Spring::brisk());
         assert!((c / (2.0 * k.sqrt()) - 0.82).abs() < 1e-3);
     }
 
@@ -771,6 +935,58 @@ mod tests {
         // Interrupting with a velocity carries it: the launch slope equals the velocity.
         let (_, v) = spring_state(Spring::effects(), 2.5, 0.0);
         assert!((v + 2.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn an_instant_placement_stays_one_under_reduced_motion() {
+        let node = NodeId::default();
+        let _ = drain();
+        set_reduced_motion(true);
+        for spring in [Spring::INSTANT, Spring::gentle()] {
+            enqueue(MotionCommand { node, kind: MotionKind::Animate { to: MotionTransform::IDENTITY, spring }, haptic: None });
+        }
+        enqueue(MotionCommand { node, kind: MotionKind::BackGesture { beneath: None }, haptic: None });
+        set_reduced_motion(false);
+        let instant: Vec<_> = drain()
+            .into_iter()
+            .map(|c| if let MotionKind::Animate { spring, .. } = c.kind { Some(spring.is_instant()) } else { None })
+            .collect();
+        assert_eq!(instant, [Some(true), Some(false), None], "gestures stay");
+    }
+
+    #[test]
+    fn a_dragged_screen_uncovers_the_one_beneath() {
+        let close = |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 1e-4 && (b - d).abs() < 1e-4;
+        assert!(close(stack_back(0.0, 400.0), (0.0, -120.0)), "at rest the screen beneath is covered");
+        assert!(close(stack_back(200.0, 400.0), (200.0, -60.0)));
+        assert_eq!(stack_back(400.0, 400.0), (400.0, 0.0), "gone: the one beneath is in place");
+        assert_eq!(stack_back(-30.0, 400.0).0, 0.0, "it is not pulled past the edge");
+        assert_eq!(stack_back(900.0, 400.0), (400.0, 0.0));
+
+        assert!(stack_back_commits(210.0, 0.0, 400.0));
+        assert!(!stack_back_commits(190.0, 0.0, 400.0));
+        assert!(stack_back_commits(60.0, 900.0, 400.0), "a flick");
+        assert!(!stack_back_commits(250.0, -600.0, 400.0), "brought back at the last moment");
+        assert!(!stack_back_commits(0.0, 5000.0, 400.0));
+    }
+
+    #[test]
+    fn a_dragged_card_hands_the_screen_behind_it_back() {
+        let (offset, behind) = sheet_dismiss(0.0, 800.0);
+        assert_eq!(offset, 0.0);
+        assert!((behind - MODAL_BEHIND_SCALE).abs() < 1e-4, "at rest the screen behind is held small");
+        let (offset, behind) = sheet_dismiss(400.0, 800.0);
+        assert_eq!(offset, 400.0, "it follows the finger down");
+        assert!((behind - (MODAL_BEHIND_SCALE + (1.0 - MODAL_BEHIND_SCALE) * 0.5)).abs() < 1e-4);
+        assert_eq!(sheet_dismiss(1200.0, 800.0), (800.0, 1.0), "gone: the screen behind is itself again");
+        let pulled_up = sheet_dismiss(-200.0, 800.0).0;
+        assert!(pulled_up > -80.0 && pulled_up < 0.0, "upward it resists: {pulled_up}");
+
+        assert!(sheet_dismiss_commits(250.0, 0.0, 800.0));
+        assert!(!sheet_dismiss_commits(230.0, 0.0, 800.0));
+        assert!(sheet_dismiss_commits(40.0, 1200.0, 800.0), "a flick down");
+        assert!(!sheet_dismiss_commits(300.0, -900.0, 800.0), "caught on the way back up");
+        assert!(!sheet_dismiss_commits(-50.0, 4000.0, 800.0), "a card pulled up is never dismissed");
     }
 
     #[test]
@@ -873,5 +1089,82 @@ mod tests {
         assert_eq!(t.len(), 2, "out-of-order samples are ignored");
         t.reset();
         assert!(t.is_empty());
+    }
+
+    #[test]
+    fn reduced_motion_drops_hero_morph_and_parallax() {
+        let _ = (drain(), scion_core::drain_requests());
+        set_reduced_motion(true);
+        let id = NodeId::default();
+        enqueue(MotionCommand {
+            node: id,
+            kind: MotionKind::Hero { from: id, spring: Spring::spatial() },
+            haptic: None,
+        });
+        enqueue(MotionCommand {
+            node: id,
+            kind: MotionKind::AttachParallax { header: id, header_height: 200.0, title: None },
+            haptic: None,
+        });
+        assert!(drain().is_empty(), "hero morph and parallax must be skipped under reduced motion");
+        assert_eq!(scion_core::pending_requests(), 0, "a header without a title bar has nothing to do");
+        set_reduced_motion(false);
+    }
+
+    #[test]
+    fn an_entrance_under_reduced_motion_is_a_fade_in_place_and_nobody_waits() {
+        let _ = drain();
+        let node = NodeId::default();
+        let full = staggered_entrance(30, 10);
+        let MotionKind::Entrance { delay_ms, offset_y, .. } = full else { panic!("{full:?}") };
+        assert_eq!((delay_ms, offset_y), (240, 12.0), "the 31st comes in with the 25th");
+        set_reduced_motion(true);
+        enqueue(MotionCommand { node, kind: full, haptic: None });
+        let asked = staggered_entrance(30, 10);
+        set_reduced_motion(false);
+        assert_eq!(drain()[0].kind, asked, "queued by an app or found on a node, it is the same");
+        let MotionKind::Entrance { delay_ms, offset_y, from_scale, spring } = asked else { panic!("{asked:?}") };
+        assert_eq!((delay_ms, offset_y, from_scale), (0, 0.0, 1.0));
+        assert!(spring.response >= 0.1, "too short to be seen as a fade: {}", spring.response);
+    }
+
+    /// The bar is built with no opacity, so dropping the parallax whole hid the title for good.
+    #[test]
+    fn reduced_motion_still_shows_the_title_bar_of_a_parallax_header() {
+        let _ = (drain(), scion_core::drain_requests());
+        let node = scion_core::node_id_from_u64;
+        let (scroller, header, title) = (node(1), node(2), node(3));
+        set_reduced_motion(true);
+        enqueue(MotionCommand {
+            node: scroller,
+            kind: MotionKind::AttachParallax { header, title: Some(title), header_height: 200.0 },
+            haptic: None,
+        });
+        set_reduced_motion(false);
+        assert!(drain().is_empty());
+
+        let mut host = scion_core::MotionHost::new();
+        host.set_reduce_motion(true);
+        host.drain_requests();
+        assert_eq!(host.take_pending_binds(), [scion_core::GestureBind::Scroll(scroller)]);
+        for (offset, opacity) in [(0.0, 0.0), (140.0, 0.5), (400.0, 1.0)] {
+            host.push_scroll_offset(scroller, 0.0, offset);
+            host.step(0.0, &mut Vec::new());
+            let shown = host.engine().pose(title).expect("the bar follows").opacity;
+            assert!((shown - opacity).abs() < 1e-3, "at {offset} the bar shows {shown}");
+        }
+        assert!(host.engine().pose(header).is_none(), "the picture stays where it is");
+    }
+
+    #[test]
+    fn reduced_motion_scrolls_without_travelling() {
+        let _ = drain();
+        set_reduced_motion(true);
+        for kind in [MotionKind::ScrollTo { y: 40.0, animated: true }, MotionKind::ScrollToX { x: 40.0, animated: true }] {
+            enqueue(MotionCommand { node: NodeId::default(), kind, haptic: None });
+        }
+        set_reduced_motion(false);
+        let kinds: Vec<MotionKind> = drain().into_iter().map(|command| command.kind).collect();
+        assert_eq!(kinds, [MotionKind::ScrollTo { y: 40.0, animated: false }, MotionKind::ScrollToX { x: 40.0, animated: false }]);
     }
 }

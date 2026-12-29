@@ -1,99 +1,184 @@
-# Native plugins: wrapping an iOS / Android SDK for a Scion app
+# Native plugins: reaching an iOS or Android SDK from a Scion app
 
-A Scion app is 100% Safe Rust and ships no Swift or Kotlin of its own. Vendor SDKs (Stripe,
-Maps, Biometrics, Push, BLE, ...) are reached through **plugins**: a small Rust crate with a typed
-API, and native adapters written in idiomatic Swift (`async throws`) and Kotlin (`suspend fun`)
-that live in their own framework / library module. The contract between them is one JSON object
-per call over a single entry point, so nobody hand-writes C FFI.
+An app is safe Rust. What only Swift, Objective-C, Java or Kotlin can do goes into a **plugin**: a small Rust
+crate, and one native file per platform. The two meet in one table.
 
 ```
-app crate ──► scion-plugin-<name> (Rust API, generated) ──► PluginClient (JSON) ──► native adapter
-                                                                             iOS:  <Name>Adapter (async throws) + @_cdecl bridge (generated)
-                                                                             Android: <Name>Adapter (suspend fun / Flow) + JNI bridge object (generated)
+app ──► scion-plugin-<name>      ──► the bridge              ──► the adapter
+        generated client,            scion_platform::            iOS:     ScionPlugin<Name>, Swift
+        carries the table            plugin_bridge               Android: <Name>Plugin, Java or Kotlin
+                                                                 carries the same table
 ```
 
-## 1. Scaffold
+**When the app starts, the bridge compares the two tables.** A method that one side lacks, that differs, or
+that nobody has written yet is *unsupported* from then on, and is never called.
+
+## Get one
 
 ```sh
-scion plugin new payments --methods pay,refund --streams status --ios-frameworks PassKit
+scion plugin search battery
+scion plugin add device-power                                  # from the catalog
+scion plugin new payments --methods pay,refund --streams status  # your own
 ```
 
-creates `plugins/scion-plugin-payments/`:
+A catalog plugin comes with adapter templates in `adapters/`, in which every method is still missing. A plugin
+of your own has them as sources in `native/ios/` and `native/android/`. `device-power` is the one catalog plugin
+whose Android adapter is written: it comes as `native/android/DevicePowerPlugin.java`.
 
-| File | Role |
-| --- | --- |
-| `src/lib.rs` | `Payments::linked()?.pay(&json!({..}))`, `refund`, `status(&args, |event| ..)`; `MockPlugin` for tests |
-| `ios/PaymentsPlugin.swift` | `PaymentsAdapter` with `func pay(_ args:) async throws -> [String: Any]` ... and the complete `scion_plugin_payments_invoke` bridge |
-| `android/PaymentsPlugin.kt` | `PaymentsAdapter` with `suspend fun pay(args: JSONObject): JSONObject` ... and the complete `PaymentsBridge.invoke` |
-| `scion-plugin.toml` | manifest keys, permissions, and where the pinned `.xcframework` / `.aar` come from |
-| `tests/roundtrip.rs` | the generated API against the mock |
+The Android adapter is Java, because that is what a Scion build compiles. `--kotlin`, on both commands, writes it
+in Kotlin; building that is then up to you.
 
-and registers the crate in the app's `Cargo.toml` and `scion.toml`.
+**Look at its standing first.** `scion plugin info <slug>` and `scion plugin search` say how far each of the 150
+entries is from a plugin that works, and nothing is assumed to work:
 
-## 2. Write the adapters
+| Standing | Means | `scion plugin add` |
+|---|---|---|
+| `verified` | It ran against the real service, or on every phone it is for, and the evidence is named. **No entry is.** | adds it |
+| `verified-android` | It ran on Android, and nothing of it has run on iOS. Only `device-power`, on an emulator | adds it, and says what iOS lacks |
+| `partial` | An HTTP client tested against a mock that the same generator writes; and secure storage, which both hosts bring | adds it, and says so |
+| `missing` | The contract is there, and nobody has written the native half | adds it, and says what is still to do |
+| `defective` | The entry itself is wrong, and an adapter would inherit it: nothing to look at for a map or a video call, a push environment that the profile should decide, a Firebase key read as a secret, a library that needs a newer Android, a vendor's library that is not named | adds it, with each defect |
+| `delegated` | The framework has it already as `sdk::*`. A second implementation would only stay without an adapter | **refuses**, and names the module |
+| `unsupported` | It needs an iOS widget extension, which no Scion build makes | **refuses**, with the reason |
 
-Fill in the method bodies; everything else is generated.
+When one entry of a list is refused, nothing of the list is added.
+
+**Where native files may be.** `scion check` lets Swift and Objective-C into `native/ios/`, and Kotlin and Java
+into `native/android/`, of a crate whose `scion-plugin.toml` names that phone:
+
+```toml
+[plugin]
+name = "scion-plugin-payments"
+native = ["ios", "android"]
+```
+
+Both commands above write that line. A folder called `native` in an ordinary crate opens nothing, and neither
+does a `scion-plugin.toml` without the line, such as the one of an HTTP plugin or the one `scion ai init`
+writes into an app. A `Package.swift`, a Gradle file or an Xcode project stays refused everywhere.
+
+## Write the adapter
+
+Find the line in the table and give it work.
 
 ```swift
-// ios/PaymentsPlugin.swift
-public func pay(_ args: [String: Any]) async throws -> [String: Any] {
-    let amount = args["amount_cents"] as? Int ?? 0
-    let result = try await vendor.charge(amountCents: amount)      // the SDK's own async API
-    return ["receipt": result.id]
+private static let methods: [String: Work<ScionCall>] = [
+    "keep_awake call on:bool -> nothing": .does { call in
+        UIApplication.shared.isIdleTimerDisabled = call.args["on"] as? Bool ?? false
+        call.pass()
+    },
+    "battery_state call -> level:float? charging:bool low_power:bool thermal:text": .missing("not written yet"),
+]
+```
+
+```java
+public final class DevicePowerPlugin extends ScionPlugin {
+    public DevicePowerPlugin() {
+        super("device-power");
+        method("keep_awake call on:bool -> nothing", call -> {
+            Activity activity = activity();
+            if (activity == null) {
+                call.blocked("no_activity", "there is no window to keep on");
+                return;
+            }
+            // Set or clear FLAG_KEEP_SCREEN_ON.
+            call.pass();
+        });
+        missing("battery_state call -> level:float? charging:bool low_power:bool thermal:text", "not written yet");
+    }
 }
 ```
 
-```kotlin
-// android/PaymentsPlugin.kt
-suspend fun pay(args: JSONObject): JSONObject {
-    val receipt = vendor.charge(args.optLong("amount_cents"))      // the SDK's suspend API
-    return JSONObject().put("receipt", receipt.id)
-}
-```
+The whole of it is in `crates/scion-plugin/src/adapters/DevicePowerPlugin.java.tmpl`, with the stream.
 
-Throw `ScionPluginError(code:message:)` / `ScionPluginException(code, message)` to report an
-error; it reaches Rust as `PluginError::Native { code, message }`. Streams yield events through an
-`AsyncThrowingStream` / `Flow`; the Rust side receives each one until it returns
-`StreamControl::Stop`.
+- **Do not edit a line of the table on one side.** Change it in the catalog and generate again.
+- `call.args` is a dictionary in Swift and JSON text on Android, where `org.json` is part of the platform. An answer is a JSON value.
+- Return at once and end the call later if you like, from any thread.
+- `onStop` runs when the app no longer waits. Stop the work there. On Android it runs at once if the app went
+  before you set it.
+- A method that needs a newer system: `.missing("needs iOS 17")`, decided when the table is built.
 
-## 3. Package and pin
+## Build it, on Android
 
-- **iOS**: put the Swift file in a framework target together with the SDK, build for device and
-  simulator, `xcodebuild -create-xcframework ... -output Payments.xcframework`, host it over https,
-  and set `xcframework_url` + `xcframework_sha256` in `scion-plugin.toml`.
-- **Android**: put the Kotlin file in a library module (`kotlinx-coroutines`, `org.json`), build the
-  `.aar`, host it, and set `aar_url` + `aar_sha256`.
+`scion dev` and `scion ship` compile every `.java` file under `native/android/` of the app's plugins with `javac`
+and `d8`, against the Android platform and the Scion runner, and package them as the app's second dex. It takes a
+JDK and no Gradle. `scion ship --stage` hands the same classes to its Gradle project.
 
-`scion ship` downloads the pinned archives, verifies the digests, and merges the manifest keys
-(`Info.plist`, entitlements, `AndroidManifest.xml` permissions) into the app.
+- **What it cannot compile, it refuses by name:** Kotlin, and an adapter whose `scion-plugin.toml` names a Maven
+  library (`maven`) or a pinned archive (`aar_url`). Build such an adapter into an `.aar` with its library and pin
+  that, without Java beside it: `scion ship --stage` links it, and every other build says that it leaves it out.
+- A plugin without an Android adapter does not stop the build. The build names it.
+- `scion dev` compiles adapters when it starts. Start it again after you change one.
+- After a hot reload the app's Rust runs in the interpreter, which has no bridge, so every plugin is *blocked*
+  (`no_host`). `scion dev --once` runs the app as it ships.
+- `scripts/package-android-apk.sh`, for the framework's own acceptance apps, compiles no adapter and says so.
 
-## 4. Call it from the app
+## End every call once
+
+| End | When |
+|---|---|
+| `pass` | It worked. For a stream: it is over |
+| `fail` | It ran, and the answer was no |
+| `unsupported` | This device or system cannot do it |
+| `notExecuted` | It was never started, or the user declined |
+| `blocked` | Something is missing first: a permission, an entitlement, an account |
+| `inconclusive` | It was sent, and nothing says how it ended |
+
+**A purchase that is pending or timed out is `inconclusive`.** The app must not repeat it by itself, and must not
+say that it failed. The first end counts, and later ones are dropped. A call with no answer in 60 seconds is
+`inconclusive` too, unless its catalog line says `deadline=none`.
+
+## Call it
 
 ```rust
-use scion_plugin_payments::*;
-
-let payments = Payments::linked()?;                       // the host registered the adapter
-let receipt = payments.pay(&json!({ "amount_cents": 1999 }))?;
+let power = DevicePowerPlugin::linked()?;        // Err: this build has no adapter, or not for this system
+cx.spawn(async move {
+    match power.keep_awake(true).await {
+        Ok(()) => {}
+        Err(failure) => log(&failure.text()),    // failure.outcome says which of the five
+    }
+});
 ```
 
-Calls block, so run them in `Effect::task` (or a `cx.spawn` future that awaits a task) and write
-the result into a signal. In tests, `MockPlugin::new().with_response("pay", json!({..})).build()`
-gives the same API without a device.
+- Call `DevicePowerPlugin::declare()` before `run_app` to have the table checked at the start.
+- Dropping a call cancels it. A stream ends when it is dropped, so give it to the screen: `cx.own(events)`.
+- **Types.** An entry whose catalog lines have types (`level:float?`) gets the client above. The others take and
+  return JSON and **block**: call those from `Effect::task`. On the main thread they refuse.
+- **Permissions:** `plugin.camera_access()` reads, `plugin.request_camera()` asks, waits, and then reads. So the
+  two always agree. A permission that the Android manifest lacks is `blocked`, not `Denied`.
+- **Views:** `cx.platform_view(plugin.map_view()?)`.
 
-## The reference plugin: `secure-storage`
+## Test it
 
-`scion_plugin::SecureStorageClient` is the built-in plugin on this exact contract: methods `set`
-(`{"key", "value_base64"}`), `get` (`{"key"}` -> `{"value_base64"}`) and `delete`. Its native side is
-the iOS Keychain (`scion-ios`, `Security.framework`, items readable after first unlock on this
-device only) and the Android Keystore (`ScionSecureStorage` in the runner: an AES-256-GCM key in
-`AndroidKeyStore`, records in a private `SharedPreferences` file). The platform hosts install the
-backend at boot; `scion_platform::secure::open()` returns it, a release build without a backend
-gets an error instead of a mock, and `MockSecureStorage` exists in debug builds only.
+```rust
+let native = ScriptedNative::new().answers("keep_awake", Value::Null);
+let (power, native) = DevicePowerPlugin::scripted(native);
+```
 
-## Why not UniFFI / raw FFI
+A call that the test did not script ends as `notExecuted`. It never passes. `.without("keep_awake")` takes the
+method away, and `.with_table_of(include_str!("../native/ios/..."))` checks your adapter's table against the
+client's.
 
-UniFFI generates bindings for calling *Rust from Swift / Kotlin*. A vendor-SDK plugin calls the
-other way (Rust asks the SDK to do something), and a JSON object per call keeps one entry point
-per plugin, one `PluginClient` seam for the catalog's 150 plugins and the built-ins, and no
-generated header to keep in sync. The generated bridges are the only `@_cdecl` / JNI code, and
-they are complete.
+## Names
+
+The adapter is found by its name, so nothing is registered: `ScionPluginDevicePower` for the Objective-C
+runtime, and `dev.scion.plugin.device_power.DevicePowerPlugin` on Android. No Scion
+build shrinks Java code. A host app of yours that does must keep `dev.scion.plugin.**`. An iOS adapter in a static library needs the linker flag `-ObjC`.
+
+## What does not work yet
+
+- **No build of Scion compiles an iOS adapter.** Build it into an `.xcframework` and pin that in
+  `scion-plugin.toml` with its https URL and SHA-256. `scion ship --stage` links it; `scion dev` does not. Without
+  that every native plugin is *blocked* on iOS.
+- **An iOS build refuses the app while an adapter lies as source in `native/ios/` and no `.xcframework` of it is
+  pinned,** and names the adapter (since 2026-12-30; before, the adapter was left out without a word). `scion plugin new`
+  writes that source, so an app with a freshly scaffolded plugin does not build for iOS until the file is taken out or an
+  archive is pinned. A plugin added from the catalogue keeps its Swift as a template and gets a note instead.
+- **One adapter in this repository has a body:** `device-power`, for Android. It ran on an emulator, and on no
+  phone. `secure-storage` needs none, because both hosts bring it. Every other native plugin is *blocked* until you
+  write its adapter.
+- An Android adapter that needs a library, or that is in Kotlin, has to be built outside Scion.
+- Widgets and Live Activities need a widget extension, which no Scion build makes. The one kind of app extension there
+  is, is a notification service: `scion open ios --new-extension notify` writes it, and it is built with Xcode only
+  (`scion open ios`; `scion ship --stage post-dev` or `production` with `[ios] team_id` and no certificate file).
+  `scion ship` without Xcode refuses the app, and `scion dev` and `scion deploy` leave the extension out and say so. It
+  holds the Swift or Objective-C of its own directory and nothing else: no Rust, and no plugin's adapter.

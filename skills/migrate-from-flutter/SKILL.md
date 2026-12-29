@@ -56,23 +56,23 @@ that `scion docs --llms` does not list.
 | `Container` / `SizedBox` / `Padding` | `cx.view(..)` with `.width`/`.height` (`Dimension`), `.padding_all`/`.padding`, `.background`, `.corner_radius`, `.border`. |
 | `Scaffold` / `SafeArea` | `cx.screen(..)` — injects safe-area + IME insets automatically (no `SafeArea`/`MediaQuery.padding`). |
 | `Text` | `cx.text(&str)` (static) or `cx.reactive_text(\|\| String)` (derived); native measurement, no manual overflow clipping. |
-| `TextField` / `TextFormField` | `cx.text_input(signal).on_text_changed(\|s\| ...)` bound to a two-way `Signal<String>`. |
+| `TextField` / `TextFormField` | `cx.text_input(signal).on_text_changed(\|s\| ...)` bound to a two-way `Signal<String>`; it runs after the signal updates. |
 | `ElevatedButton` / `TextButton` / `InkWell` / `GestureDetector` | `cx.button(label).on_tap(..)`, or `.on_tap(..)` on any node. |
 | `Image` / `Image.network` | `cx.image(ImageSource::Asset / Bytes / Url)` with `.content_mode(..)`. |
 | `SingleChildScrollView` | `cx.scroll_view(ScrollAxis::Vertical \| Horizontal \| Both, ..)`. |
-| `ListView.builder` / `GridView.builder` | `cx.lazy_list(count, \|cx, i\| NodeId)` — pooled virtualized `UICollectionView`/`RecyclerView` with `.template_id(..)` + `rt.update_list_item(..)`. `GridView` reflow → `cx.auto_grid(min_item_width, ..)`. |
+| `ListView.builder` / `GridView.builder` | `virtual_list(cx, count, row_h, gap, height, \|cx, i\| ..)` or `VirtualList::builder(..)` — a Rust ring of recycled cells inside a native scroll view (`UIScrollView`/`ScrollView`). `GridView` reflow → `cx.auto_grid(min_item_width, ..)`. |
 | `setState` / `StatefulWidget` field | `Signal<T>` (`rt.create_signal` / `cx.create_signal`); `Copy`, `.get()` tracks, `.set()`/`.update()` mark only subscribed `NodeId`s dirty. |
 | `Bloc` / `Cubit` | `Store<B>` implementing `Bloc` (`reduce(&mut State, Event) -> Effect<Event>`); `cx.create_store::<B>(initial)` once, `cx.use_store::<B>()` anywhere. Cubit methods become `Event` variants. |
 | `BlocBuilder` / `context.select` / `BlocSelector` | `store.select(\|s\| s.field)` → `Copy` `Selector<T>`, `PartialEq`-diffed (unrelated field writes mark zero nodes dirty). Read the whole state with `store.with_state(\|s\| ..)`. |
 | `Stream` / async in a Bloc / `emit` after `await` | `Effect` from `reduce`: `Effect::task(\|handle\| ...)` runs background-thread work and feeds events back via `handle.dispatch(ev)` + the `MainThreadWaker` (requires `Event: Send`); `Effect::custom(\|ctx\| ...)` is the same-thread escape hatch (`ctx.dispatcher()` / `ctx.dispatch(ev)`). |
 | `Timer` / `debounce` / `Future.delayed` | `Effect::delay(ms, ev)` / `Effect::debounce(key, ms, ev)` on the `VirtualClock` — never `std::thread::sleep` or wall-clock `sleep`. |
-| `GoRouter` / `Navigator 2.0` | `Router<R>` (`scion_router`) over a `Route` impl: `router.push/pop/replace`, `router.switch_tab(i)` (`ShellRoute` tabs), `router.present_sheet(id, detents)`, `router.handle_deep_link(url)`, `router.flush_to_runtime(&mut rt)`. |
-| `ThemeData` / `Theme.of(context)` | Rust token constants + `ThemeStyle::Unified` (default cross-OS parity) and bundled fonts for pixel parity; use `ThemeStyle::PlatformNative` only when you *want* OS-idiomatic look. |
-| `RefreshIndicator` (pull-to-refresh) | `.on_refresh(\|\| store.dispatch(Event::Reload))` on a `cx.scroll_view(..)` / `cx.lazy_list(..)`, with `.refreshing(signal)` driving the native spinner (`UIRefreshControl` / swipe-refresh). |
-| Platform channel plugins (`geolocator`, `camera`, `local_auth`, `url_launcher`, secure storage, push) | `scion-platform` Tier-A traits (`Location`, `CameraCapture`, `Biometrics`, `WebAuth`, `SecureStorage`, `Clipboard`, `Haptics`, `PushToken`, `DeepLinks`) with deterministic `Mock*` host doubles. |
+| `GoRouter` / `Navigator 2.0` | `Router<R>` (`scion_router`) over a `Route` impl: `router.push/pop/replace`, `router.switch_tab(i)` (`ShellRoute` tabs), `router.handle_deep_link(url)`. Render from `router.select_current()`; use `BottomSheet` for sheets. |
+| `ThemeData` / `Theme.of(context)` | Rust token constants + `ThemeStyle::Unified` (default cross-OS parity) and bundled fonts (iOS and Android; the web does not load them); use `ThemeStyle::PlatformNative` only when you *want* OS-idiomatic look. |
+| `RefreshIndicator` (pull-to-refresh) | `.on_refresh(\|\| store.dispatch(Event::Reload))` on a `cx.scroll_view(..)`, with `.refreshing(signal)` driving `UIRefreshControl`. iOS only: add a refresh button for Android and web. |
+| Platform channel plugins (`geolocator`, `camera`, `local_auth`, secure storage, push) | `scion::sdk::*`. The `scion-platform` traits are interfaces only (debug mock). Sign-in: `cx.web_view` with a callback URL. Secrets: `SecureStorage`. |
 | `shared_preferences` | app-owned persistence via `serde`; **secrets →** `SecureStorage` (Keychain / Android KeyStore), never plain JSON. |
-| Plugin with no Tier-A trait | `scion-plugin.toml` with `[ios]` `xcframework_url` + `xcframework_sha256` / `[android]` `aar_url` + `aar_sha256`, permissions, `Info.plist`/manifest keys (pure-Rust merge; zero Gradle/Xcode). |
-| Shorebird code push | `scion-ota`: `scion ota keygen` → `scion ota build PKG VERSION DIR` (signed against the shipped `scion-abi.lock`) → `scion ota verify`. Interpreted screen logic only; native/ABI/permission changes go through store review. |
+| Plugin with no `sdk` module | `scion-plugin.toml` with `[ios]` `xcframework_url` + `xcframework_sha256` / `[android]` `aar_url` + `aar_sha256`, permissions, `Info.plist`/manifest keys (pure-Rust merge; zero Gradle/Xcode). |
+| Shorebird code push | `scion-ota`: `scion ota keygen` → `scion ota build PKG VERSION DIR` (signed against the shipped `scion-abi.lock`) → `scion ota verify`. Interpreted screen logic only; native/ABI/permission changes go through store review. Release builds hold no interpreter to run it (SCION016), so this is for debug builds and development hosts: do not promise a like-for-like replacement for updates to a store app. |
 
 ## Phase 2 — Phased, screen-by-screen porting order
 
@@ -87,7 +87,7 @@ port a widget before the state it renders exists and is tested.
    store *before* any widget: dispatch events, advance time with
    `rt.advance_clock(ms)`, assert state and `Selector` diffs.
 3. **Theme tokens & fonts.** Port `ThemeData` to Rust constants, bundle the exact
-   fonts, and set `ThemeStyle::Unified` for pixel parity across iOS/Android.
+   fonts, and set `ThemeStyle::Unified` for a matching look on iOS and Android.
 4. **Screens, one route at a time.** Build each `cx.screen(..)` tree, bind reads
    to `Signal<T>`/`store.select(..)`, wire callbacks to `store.dispatch(..)`,
    register the route on `Router<R>`, and verify it with `scion mcp` before the

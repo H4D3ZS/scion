@@ -2,7 +2,7 @@
 //! (`inspect_tree`, `get_stores`, `get_viewport`, `set_viewport`, `tap_node`, `type_text`,
 //! `advance_clock`).
 
-use scion_core::{EventKind, EventPayload, Insets, MutationOp, Runtime, Viewport, node_id_to_u64};
+use scion_core::{Insets, MotionHost, MutationOp, Runtime, Viewport, node_id_to_u64};
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +86,8 @@ pub struct WebBridge {
     runtime: Runtime,
     layout: LayoutEngine,
     measurer: MockTextMeasurer,
+    /// Plays motion out on the bridge's own clock, unseen, so that what waits for one to end runs.
+    motion: MotionHost,
     preset: WebDevicePreset,
     dark_mode: bool,
     pending_ops: Vec<MutationOp>,
@@ -100,19 +102,17 @@ impl WebBridge {
     ) -> Self {
         let mut runtime = Runtime::with_viewport(preset.viewport(dark_mode));
         builder(&mut runtime);
-        let mut layout = LayoutEngine::new();
-        let mut measurer = MockTextMeasurer::new();
-        let mut pending_ops = runtime.flush_mutations();
-        pending_ops.extend(layout.compute(&mut runtime, &mut measurer));
-
-        Self {
+        let mut bridge = Self {
             runtime,
-            layout,
-            measurer,
+            layout: LayoutEngine::new(),
+            measurer: MockTextMeasurer::new(),
+            motion: MotionHost::new(),
             preset,
             dark_mode,
-            pending_ops,
-        }
+            pending_ops: Vec::new(),
+        };
+        bridge.pending_ops = bridge.flush_cycle();
+        bridge
     }
 
     /// Drains all unconsumed [`MutationOp`]s emitted since the last flush.
@@ -195,15 +195,7 @@ impl WebBridge {
             }
             "tap_node" => {
                 let target = self.resolve_target_node(args);
-                let dispatched = target
-                    .and_then(|id| {
-                        self.runtime
-                            .get_node(id)?
-                            .event_handlers
-                            .get(&EventKind::Tap)
-                            .copied()
-                    })
-                    .is_some_and(|h| self.runtime.dispatch_event(h, EventPayload::Click));
+                let dispatched = target.is_some_and(|id| self.runtime.tap(id));
                 let ops = self.flush_cycle();
                 self.pending_ops.extend(ops);
                 json!({
@@ -214,21 +206,9 @@ impl WebBridge {
                 })
             }
             "type_text" => {
-                let text = args
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let text = args.get("text").and_then(Value::as_str).unwrap_or("");
                 let target = self.resolve_target_node(args);
-                let dispatched = target
-                    .and_then(|id| {
-                        self.runtime
-                            .get_node(id)?
-                            .event_handlers
-                            .get(&EventKind::TextChanged)
-                            .copied()
-                    })
-                    .is_some_and(|h| self.runtime.dispatch_event(h, EventPayload::Text(text)));
+                let dispatched = target.is_some_and(|id| self.runtime.enter_text(id, text));
                 let ops = self.flush_cycle();
                 self.pending_ops.extend(ops);
                 json!({
@@ -240,7 +220,7 @@ impl WebBridge {
             }
             "advance_clock" => {
                 let ms = args.get("ms").and_then(Value::as_u64).unwrap_or(0);
-                let fired = self.runtime.advance_clock(ms);
+                let fired = self.advance(ms);
                 let ops = self.flush_cycle();
                 self.pending_ops.extend(ops);
                 json!({
@@ -261,7 +241,32 @@ impl WebBridge {
         if self.runtime.is_layout_dirty() {
             ops.extend(self.layout.compute(&mut self.runtime, &mut self.measurer));
         }
+        // Motion holds a destroy back for the length of an exit. There is nobody here to look at one.
+        self.motion.observe(&mut ops.clone());
+        self.motion.drain_requests();
+        // The mounters' own queue: effects that nothing waits for.
+        drop(scion_layout::motion::drain());
         ops
+    }
+
+    /// Moves the clock on by `ms`, and with it, a displayed frame at a time, whatever is animating.
+    fn advance(&mut self, ms: u64) -> Vec<scion_core::TimerId> {
+        const FRAME_MS: u64 = 16;
+        let mut fired = Vec::new();
+        let mut frame = Vec::new();
+        let mut left = ms;
+        while left > 0 && !self.motion.is_idle() {
+            let step = left.min(FRAME_MS);
+            left -= step;
+            fired.extend(self.runtime.advance_clock(step));
+            let now = self.runtime.clock().now_ms() as f64 / 1000.0;
+            self.motion.step(now, &mut frame);
+            self.runtime.end_plays(self.motion.take_ended());
+            self.motion.drain_requests();
+        }
+        fired.extend(self.runtime.advance_clock(left));
+        self.runtime.end_plays(self.motion.take_ended());
+        fired
     }
 
     fn resolve_target_node(&self, args: &Value) -> Option<scion_core::NodeId> {
@@ -298,7 +303,8 @@ impl WebBridge {
                     "node_id": node_id_to_u64(id),
                     "kind": format!("{:?}", node.kind),
                     "tag": node.tag,
-                    "text": node.text,
+                    "text": node.shown_text(),
+                    "value": node.control.map(|control| control.value),
                     "a11y_label": node.a11y_label,
                     "hidden": node.resolved_visibility(&vp).hidden,
                     "frame": frame.map(|f| json!({

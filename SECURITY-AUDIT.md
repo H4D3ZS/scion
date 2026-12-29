@@ -8,7 +8,7 @@ mobile UI framework that ships signed apps and runs signed OTA WASM.
 The security-sensitive core is **well-built**. OTA update verification, the wasmi sandbox, the MCP
 auth model, and the **pinned-hash supply-chain** are genuinely strong. After a second pass
 distinguishing *defects* from *intended design*, the real surviving findings are small: a CI-only
-signing-secret hardening nit (H1) and a latent `Debug` key leak (M1). Items originally flagged as
+signing-secret hardening nit (H1, since fixed for the signing tools) and a latent `Debug` key leak (M1). Items originally flagged as
 M2/L2 were **withdrawn** as intended design (see "Reassessment"). Remaining items are decisions for
 the app author, not framework bugs.
 
@@ -30,7 +30,7 @@ the app author, not framework bugs.
 
 ### H1 → reclassified MEDIUM/CI-only (was HIGH)
 
-**H1 — Release signing passwords exposed via process arguments** · `crates/scion-cli/src/ship.rs:1811-1814`
+**H1 — [FIXED for the signing tools] Release signing passwords exposed via process arguments** · `crates/scion-cli/src/ship.rs:1811-1814`
 > Reassessed: negligible on a single-user dev machine; only matters on shared CI runners / multi-user
 > hosts where `ps` or job logs are readable. Not a feature (no upside to `pass:{cleartext}`), but
 > not HIGH. Keep as CI hardening.
@@ -41,6 +41,11 @@ production upload key.
 *Fix:* the passwords already resolve from env (`SCION_ANDROID_KEYSTORE_PASS`/`SCION_ANDROID_KEY_PASS`),
 so pass `pass:env:SCION_ANDROID_KEYSTORE_PASS` / `pass:env:SCION_ANDROID_KEY_PASS` (apksigner reads the
 env var itself), or `pass:file:<path>`/stdin. Never `pass:<cleartext>`.
+*Status: fixed for the signing tools.* `apksigner` and `jarsigner` now read release passwords from their
+environment, so the passwords are not in those tools' arguments. `scion ship` refuses
+passwords as flags (`--ks-pass`, `--key-pass`, `--p12-password`); it takes `SCION_ANDROID_KEYSTORE_PASS`,
+`SCION_ANDROID_KEY_PASS` and `SCION_IOS_P12_PASSWORD`, or each name with `_FILE` for a file to read. Still
+open: `scion deploy` accepts `--p12-password`.
 
 ### MEDIUM
 

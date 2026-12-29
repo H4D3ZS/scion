@@ -60,7 +60,11 @@ pub struct ReconnectingWebSocket {
     policy: ReconnectPolicy,
     lifecycle: StreamLifecycle,
     socket: Option<WebSocket>,
+    /// Messages not yet accepted by an open socket.
     pending_outbound: VecDeque<Message>,
+    /// The current socket has not been seen open yet, so `attempt` and `pending_outbound` still
+    /// count it as a try that may fail.
+    awaiting_open: bool,
     attempt: u32,
     next_backoff_ms: Option<u64>,
 }
@@ -76,12 +80,14 @@ impl ReconnectingWebSocket {
             lifecycle: StreamLifecycle::Active,
             socket: None,
             pending_outbound: VecDeque::new(),
+            awaiting_open: false,
             attempt: 0,
             next_backoff_ms: None,
         }
     }
 
-    /// Attaches an HTTP header (such as `Authorization: Bearer <token>`) to connection metadata.
+    /// Adds a header (such as `Authorization: Bearer <token>`) to every opening handshake.
+    /// [`Self::connect`] fails on a transport that cannot send headers.
     #[must_use]
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
@@ -107,16 +113,30 @@ impl ReconnectingWebSocket {
         self.lifecycle
     }
 
-    /// Returns whether a live socket is currently open.
+    /// Returns whether the socket finished its handshake and is still open.
     #[must_use]
     pub fn is_connected(&self) -> bool {
-        self.socket.is_some()
+        self.socket.as_ref().is_some_and(WebSocket::is_open)
+    }
+
+    /// Whether the current socket opened since [`Self::settle`] last ran.
+    fn newly_opened(&self) -> bool {
+        self.awaiting_open && self.socket.as_ref().is_some_and(WebSocket::has_opened)
+    }
+
+    /// Once the socket has opened, the buffered messages are sent and the backoff starts over.
+    fn settle(&mut self) {
+        if self.newly_opened() {
+            self.pending_outbound.clear();
+            self.attempt = 0;
+            self.awaiting_open = false;
+        }
     }
 
     /// Returns the consecutive reconnect attempt counter (`0` when connected).
     #[must_use]
-    pub const fn attempt(&self) -> u32 {
-        self.attempt
+    pub fn attempt(&self) -> u32 {
+        if self.newly_opened() { 0 } else { self.attempt }
     }
 
     /// Returns the next scheduled backoff delay in milliseconds, if reconnecting.
@@ -125,22 +145,25 @@ impl ReconnectingWebSocket {
         self.next_backoff_ms
     }
 
-    /// Attempts to open (or reopen) the underlying WebSocket immediately. Flushes any buffered
-    /// outbound messages on success; records exponential backoff on error.
+    /// Starts opening (or reopening) the underlying WebSocket. `Ok` means the attempt started: a
+    /// server that cannot be reached ends the socket, after which [`Self::record_disconnect`]
+    /// gives the next delay. Buffered messages go out when the socket opens, and stay buffered
+    /// for the next attempt if it does not. An `Err` has already been recorded as a disconnect.
     pub fn connect(&mut self) -> Result<(), NetError> {
         if self.lifecycle == StreamLifecycle::Paused {
             return Err(NetError::Cancelled);
         }
-        match ws::connect(&self.url) {
+        self.settle();
+        self.socket = None;
+        self.awaiting_open = false;
+        match ws::connect_with_headers(&self.url, &self.headers) {
             Ok(sock) => {
-                while let Some(msg) = self.pending_outbound.pop_front() {
-                    match msg {
-                        Message::Text(t) => sock.send_text(t),
-                        Message::Binary(b) => sock.send_binary(b),
-                    }
+                // The transport holds these until the handshake finishes; `settle` forgets them then.
+                for message in &self.pending_outbound {
+                    sock.send(message.clone());
                 }
                 self.socket = Some(sock);
-                self.attempt = 0;
+                self.awaiting_open = true;
                 self.next_backoff_ms = None;
                 Ok(())
             }
@@ -153,23 +176,33 @@ impl ReconnectingWebSocket {
 
     /// Sends text immediately if connected, or queues it to flush automatically upon reconnect.
     pub fn send_text(&mut self, text: impl Into<String>) {
-        let s = text.into();
-        if let Some(sock) = &self.socket {
-            sock.send_text(s);
-        } else {
-            self.pending_outbound.push_back(Message::Text(s));
+        self.settle();
+        let message = Message::Text(text.into());
+        match &self.socket {
+            Some(sock) if self.awaiting_open => {
+                sock.send(message.clone());
+                self.pending_outbound.push_back(message);
+            }
+            Some(sock) if sock.is_open() => sock.send(message),
+            _ => self.pending_outbound.push_back(message),
         }
     }
 
-    /// Number of outbound messages buffered while offline.
+    /// Number of outbound messages buffered until a socket opens.
     #[must_use]
     pub fn buffered_outbound_len(&self) -> usize {
-        self.pending_outbound.len()
+        if self.newly_opened() {
+            0
+        } else {
+            self.pending_outbound.len()
+        }
     }
 
     /// Records a transport drop, closes the dead socket, and computes the next backoff delay.
     pub fn record_disconnect(&mut self) -> Option<u64> {
+        self.settle();
         self.socket = None;
+        self.awaiting_open = false;
         if self.lifecycle == StreamLifecycle::Paused {
             self.next_backoff_ms = None;
             return None;
@@ -181,8 +214,10 @@ impl ReconnectingWebSocket {
 
     /// Pauses the connection when the app enters the background.
     pub fn pause(&mut self) {
+        self.settle();
         self.lifecycle = StreamLifecycle::Paused;
         self.socket = None;
+        self.awaiting_open = false;
         self.next_backoff_ms = None;
     }
 
@@ -255,10 +290,17 @@ impl ReconnectingSse {
             return Err(NetError::Cancelled);
         }
         let req = self.next_request();
+        self.settle();
         self.stream = Some(sse::sse(req));
-        self.attempt = 0;
         self.next_backoff_ms = None;
         Ok(())
+    }
+
+    /// Starts the backoff over once the server has really sent event-stream content.
+    fn settle(&mut self) {
+        if self.stream.as_ref().is_some_and(SseStream::has_opened) {
+            self.attempt = 0;
+        }
     }
 
     /// Records an inbound [`SseEvent`] so `Last-Event-ID` stays up to date across reconnects.
@@ -270,6 +312,7 @@ impl ReconnectingSse {
 
     /// Records a stream drop and returns the next exponential backoff delay.
     pub fn record_disconnect(&mut self) -> Option<u64> {
+        self.settle();
         self.stream = None;
         if self.lifecycle == StreamLifecycle::Paused {
             self.next_backoff_ms = None;

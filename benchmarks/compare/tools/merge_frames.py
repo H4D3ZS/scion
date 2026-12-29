@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Merge one benchmark run into a single result line.
 
-    merge_frames.py <framework> <scenario> <log>... >> results.jsonl
+    merge_frames.py --on host|emulator|simulator|device <framework> <scenario> <log>... >> results.jsonl
+
+`--on` is what the run script found out about the machine, and it goes into the row: a row must say where it
+was measured, or an emulator's numbers are a phone's as soon as someone copies them.
 
 Reads every `SCION_COMPARE {json}` (the app's own report) and `SCION_FRAMES {json}` (the shared
 CADisplayLink probe: ios_probe/ScionFrameProbe.swift, ported to Rust in scion-ios) line in the
@@ -16,8 +19,14 @@ import sys
 LINE = re.compile(r"(SCION_COMPARE|SCION_FRAMES|SCION_MEM) (\{.*\})")
 
 
+CLASSES = ("host", "emulator", "simulator", "device")
+
+
 def main() -> int:
-    framework, scenario, logs = sys.argv[1], sys.argv[2], sys.argv[3:]
+    if len(sys.argv) < 6 or sys.argv[1] != "--on" or sys.argv[2] not in CLASSES:
+        print(__doc__, file=sys.stderr)
+        return 2
+    evidence, framework, scenario, logs = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
     found = {}
     for path in logs:
         try:
@@ -33,7 +42,7 @@ def main() -> int:
     if app is None and probe is None:
         return 1
     row = dict(app or {})
-    row["framework"], row["scenario"] = framework, scenario
+    row["evidence"], row["framework"], row["scenario"] = evidence, framework, scenario
     if probe is not None:
         for key in ("hz", "frames", "interval_ms", "dropped"):
             if key in row:

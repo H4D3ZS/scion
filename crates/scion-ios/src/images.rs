@@ -11,6 +11,8 @@
 //! - **Correctness under recycling**: every request carries a per-view token; a completion for a
 //!   view that has since been rebound to another image (a recycled list cell) is dropped. The
 //!   view is cleared while loading, so a recycled cell never flashes the previous item's image.
+//! - **Placeholder**: `.placeholder_color(..)` fills the view while it has no image (loading or
+//!   failed), in place of the node's own background.
 //! - **Fade**: network/disk loads cross-dissolve in over 220ms; memory-cache hits appear instantly.
 
 use std::cell::RefCell;
@@ -23,9 +25,13 @@ use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
 use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
 use objc2_core_foundation::{CGFloat, CGSize};
-use objc2_foundation::{NSData, NSError, NSHTTPURLResponse, NSString, NSURL, NSURLResponse, NSURLSession};
-use objc2_ui_kit::{UIImage, UIImageView, UIView, UIViewAnimationOptions};
+use objc2_foundation::{
+    NSData, NSError, NSHTTPURLResponse, NSString, NSURL, NSURLResponse, NSURLSession,
+};
+use objc2_ui_kit::{UIColor, UIImage, UIImageView, UIView, UIViewAnimationOptions};
 use scion_core::{ContentMode, ImageSource};
+
+use crate::image_requests::ImageRequests;
 
 /// Decoded-image memory budget.
 const MEMORY_BUDGET_BYTES: usize = 48 * 1024 * 1024;
@@ -60,22 +66,23 @@ struct Pending {
     view: Weak<UIImageView>,
 }
 
-/// The source a node wants and the pixel size last requested for it.
-struct Wanted {
-    source: ImageSource,
-    mode: ContentMode,
-    requested: Option<(u32, u32)>,
+/// The `.placeholder_color(..)` of a node.
+struct Placeholder {
+    color: Retained<UIColor>,
+    /// The node's own background, shown again once the view has an image.
+    background: Option<Retained<UIColor>>,
 }
 
 #[derive(Default)]
 struct Pipeline {
     /// Viewport scale factor (pixels per point), published by the mounter every frame.
     screen_scale: CGFloat,
-    wanted: HashMap<u64, Wanted>,
+    wanted: ImageRequests,
     memory: HashMap<String, (Retained<UIImage>, usize)>,
     order: VecDeque<String>,
     memory_bytes: usize,
     pending: HashMap<u64, Pending>,
+    placeholders: HashMap<u64, Placeholder>,
     next_token: u64,
     pruned_disk: bool,
 }
@@ -203,7 +210,10 @@ fn deliver(node: u64, token: u64, key: String, image: Option<SendImage>) {
         };
         drop(pipeline);
         let target = view.clone();
-        let set = RcBlock::new(move || target.setImage(Some(&image)));
+        let set = RcBlock::new(move || {
+            target.setImage(Some(&image));
+            refresh_placeholder(&target, node);
+        });
         UIView::transitionWithView_duration_options_animations_completion(
             &view,
             FADE_SECONDS,
@@ -299,7 +309,9 @@ fn load(
         let mut pipeline = cell.borrow_mut();
         if let Some(image) = pipeline.hit(&key) {
             pipeline.pending.remove(&node);
+            drop(pipeline);
             view.setImage(Some(&image));
+            refresh_placeholder(view, node);
             return;
         }
         pipeline.next_token += 1;
@@ -309,6 +321,7 @@ fn load(
         drop(pipeline);
         // Clear while loading: a recycled cell must not show its previous item's image.
         view.setImage(None);
+        refresh_placeholder(view, node);
         work(origin, target, node, token, key, prune);
     });
     true
@@ -319,18 +332,14 @@ fn load(
 /// node has a laid-out frame (see [`frame_changed`]), because decoding targets that exact size.
 pub(crate) fn want(view: &UIImageView, node: u64, source: &ImageSource, mode: ContentMode) -> bool {
     if matches!(source, ImageSource::Asset(_)) {
-        forget(node);
+        PIPELINE.with(|cell| {
+            let mut pipeline = cell.borrow_mut();
+            pipeline.pending.remove(&node);
+            pipeline.wanted.forget(node);
+        });
         return false;
     }
-    let same = PIPELINE.with(|cell| {
-        let mut pipeline = cell.borrow_mut();
-        let same = pipeline.wanted.get(&node).is_some_and(|w| &w.source == source && w.mode == mode);
-        if !same {
-            pipeline.wanted.insert(node, Wanted { source: source.clone(), mode, requested: None });
-        }
-        same
-    });
-    if !same {
+    if PIPELINE.with(|cell| cell.borrow_mut().wanted.want(node, source, mode)) {
         let bounds = view.bounds().size;
         frame_changed(view, node, bounds.width, bounds.height);
     }
@@ -345,20 +354,50 @@ pub(crate) fn frame_changed(view: &UIImageView, node: u64, width: CGFloat, heigh
     }
     let scale = PIPELINE.with(|cell| cell.borrow().screen_scale).max(1.0);
     let px = ((width * scale).round() as u32, (height * scale).round() as u32);
-    let start = PIPELINE.with(|cell| {
-        let mut pipeline = cell.borrow_mut();
-        let wanted = pipeline.wanted.get_mut(&node)?;
-        let grew = wanted
-            .requested
-            .is_none_or(|(w, h)| px.0 * 10 > w * 11 || px.1 * 10 > h * 11);
-        if !grew {
-            return None;
-        }
-        wanted.requested = Some(px);
-        Some((wanted.source.clone(), wanted.mode))
-    });
-    if let Some((source, mode)) = start {
+    if let Some((source, mode)) = PIPELINE.with(|cell| cell.borrow_mut().wanted.start(node, px)) {
         load(view, node, &source, mode, (width, height, scale));
+    }
+}
+
+/// Fills `view` with `color` while it has no image.
+pub(crate) fn set_placeholder(view: &UIImageView, node: u64, color: Retained<UIColor>) {
+    PIPELINE.with(|cell| {
+        let mut pipeline = cell.borrow_mut();
+        let background = match pipeline.placeholders.remove(&node) {
+            Some(previous) => previous.background,
+            None => view.backgroundColor(),
+        };
+        pipeline
+            .placeholders
+            .insert(node, Placeholder { color, background });
+    });
+    refresh_placeholder(view, node);
+}
+
+/// Records that `view` was given `background` as its own, and keeps a placeholder over it.
+pub(crate) fn background_changed(view: &UIImageView, node: u64, background: &Retained<UIColor>) {
+    PIPELINE.with(|cell| {
+        if let Some(placeholder) = cell.borrow_mut().placeholders.get_mut(&node) {
+            placeholder.background = Some(background.clone());
+        }
+    });
+    refresh_placeholder(view, node);
+}
+
+/// Shows the placeholder of `node` if `view` has no image, and its own background if it has one.
+/// Does nothing for a node without a placeholder.
+pub(crate) fn refresh_placeholder(view: &UIImageView, node: u64) {
+    let fill = PIPELINE.with(|cell| {
+        let pipeline = cell.borrow();
+        let placeholder = pipeline.placeholders.get(&node)?;
+        Some(if view.image().is_none() {
+            Some(placeholder.color.clone())
+        } else {
+            placeholder.background.clone()
+        })
+    });
+    if let Some(color) = fill {
+        view.setBackgroundColor(color.as_deref());
     }
 }
 
@@ -372,6 +411,17 @@ pub(crate) fn forget(node: u64) {
     PIPELINE.with(|cell| {
         let mut pipeline = cell.borrow_mut();
         pipeline.pending.remove(&node);
-        pipeline.wanted.remove(&node);
+        pipeline.wanted.forget(node);
+        pipeline.placeholders.remove(&node);
+    });
+}
+
+/// Forgets every node, before another tree is mounted that uses their numbers again. The pictures stay.
+pub(crate) fn forget_all() {
+    PIPELINE.with(|cell| {
+        let mut pipeline = cell.borrow_mut();
+        pipeline.pending.clear();
+        pipeline.wanted = ImageRequests::default();
+        pipeline.placeholders.clear();
     });
 }

@@ -15,7 +15,7 @@ scion-core.workspace = true
 scion-platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rusqlite = { version = "0.31", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"], optional = true }
 
 [features]
 default = []

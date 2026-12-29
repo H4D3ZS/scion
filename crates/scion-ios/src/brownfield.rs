@@ -8,8 +8,12 @@
 //! `scion_core::host::emit_event`, which the controller forwards to the sink the host installed
 //! ([`set_event_sink`] / `scion_embed_set_event_sink`) after the flush that emitted it.
 //!
-//! One Scion runtime runs per process on Day 1: the first controller boots it; a second one shows
-//! an empty view and logs why.
+//! One Scion runtime runs per process, for the controller that is on screen. It ends with the
+//! controller. One that comes to the screen while another is there waits until that one has left;
+//! one that comes back is built again, with the props it was made with.
+//!
+//! The host keeps its notification delegate and its URL handling. It hands a link that belongs to a
+//! Scion screen over with [`open_url`] / `scion_embed_open_url`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -18,10 +22,11 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_ui_kit::{UITraitCollection, UIViewController};
+use objc2_ui_kit::{UIStatusBarStyle, UITraitCollection, UIViewController};
 use scion_core::{LifecycleEvent, Runtime, host::HostEvent};
 
 use crate::app::AppBuilder;
+use crate::common::EmbedSlot;
 
 type EventSink = Box<dyn Fn(&HostEvent)>;
 type CEventSink = extern "C" fn(name: *const c_char, payload_json: *const c_char);
@@ -54,6 +59,13 @@ pub fn set_event_sink(sink: impl Fn(&HostEvent) + 'static) {
     EVENT_SINK.with(|s| *s.borrow_mut() = Some(Box::new(sink)));
 }
 
+/// Opens `url` in the embedded screen, as a deep link of the app: the screen's router follows it, now
+/// or when a screen is first shown. For a link the host was opened with, and for one it found in a
+/// notification.
+pub fn open_url(url: &str) {
+    crate::launch::arrive(scion_core::LaunchReason::Link { url: url.to_owned() }, None);
+}
+
 /// Drains the events the last flush emitted into the Rust and C sinks. Called by the app loop.
 pub(crate) fn forward_host_events() {
     let events = scion_core::host::take_events();
@@ -80,8 +92,18 @@ pub(crate) fn forward_host_events() {
 
 /// Instance variables of [`ScionViewController`].
 pub struct ScionViewControllerIvars {
+    /// Tells one controller from another, also after it is gone.
+    number: u64,
     entry: String,
     props: String,
+}
+
+impl Drop for ScionViewControllerIvars {
+    fn drop(&mut self) {
+        let number = self.number;
+        // UIKit may let go of a controller from inside a flush, or off the main thread.
+        dispatch2::DispatchQueue::main().exec_async(move || crate::app::release_embedded(number));
+    }
 }
 
 define_class!(
@@ -124,8 +146,7 @@ define_class!(
                 let _: () = msg_send![super(self), traitCollectionDidChange: previous];
             }
             scion_core::crash::guard_mut("ScionViewController.traitCollectionDidChange", || (), || {
-                crate::app::handle_view_controller_viewport_change(MainThreadMarker::from(self), None);
-                crate::app::handle_display_change();
+                crate::app::handle_trait_change(MainThreadMarker::from(self));
             });
         }
 
@@ -135,7 +156,23 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), viewWillAppear: animated];
             }
-            crate::app::handle_lifecycle(LifecycleEvent::Foreground);
+            if self.shows_the_runtime() {
+                crate::app::handle_lifecycle(LifecycleEvent::Foreground);
+            }
+        }
+
+        #[unsafe(method(viewDidAppear:))]
+        fn view_did_appear(&self, animated: bool) {
+            // SAFETY: forwarding to the superclass on the main thread.
+            unsafe {
+                let _: () = msg_send![super(self), viewDidAppear: animated];
+            }
+            // During the transition the screen it covers may still have been there, with the runtime.
+            if !self.shows_the_runtime()
+                && let Some(view) = self.view()
+            {
+                view.setNeedsLayout();
+            }
         }
 
         #[unsafe(method(viewDidDisappear:))]
@@ -144,7 +181,28 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), viewDidDisappear: animated];
             }
-            crate::app::handle_lifecycle(LifecycleEvent::Background);
+            if self.shows_the_runtime() {
+                crate::app::handle_lifecycle(LifecycleEvent::Background);
+            }
+        }
+
+        /// The style last set with `scion::system_ui`, else the one that is legible on the screen.
+        #[unsafe(method(preferredStatusBarStyle))]
+        fn preferred_status_bar_style(&self) -> UIStatusBarStyle {
+            match crate::app::status_bar_style() {
+                Some(style) => style,
+                // SAFETY: forwarding to the superclass on the main thread.
+                None => unsafe { msg_send![super(self), preferredStatusBarStyle] },
+            }
+        }
+
+        #[unsafe(method(prefersStatusBarHidden))]
+        fn prefers_status_bar_hidden(&self) -> bool {
+            match crate::app::status_bar() {
+                Some((_, hidden)) => hidden,
+                // SAFETY: forwarding to the superclass on the main thread.
+                None => unsafe { msg_send![super(self), prefersStatusBarHidden] },
+            }
         }
     }
 );
@@ -153,7 +211,11 @@ impl ScionViewController {
     /// A controller for the screen registered as `entry`, built with `props` (JSON by
     /// convention; `cx.host_props()` returns it).
     pub fn new(mtm: MainThreadMarker, entry: impl Into<String>, props: impl Into<String>) -> Retained<Self> {
+        thread_local! {
+            static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+        }
         let this = mtm.alloc::<Self>().set_ivars(ScionViewControllerIvars {
+            number: NEXT.with(|next| next.replace(next.get() + 1)),
             entry: entry.into(),
             props: props.into(),
         });
@@ -161,11 +223,20 @@ impl ScionViewController {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Boots the process runtime into this controller's view the first time the view is in a
-    /// window (the viewport needs the window's safe area).
+    fn shows_the_runtime(&self) -> bool {
+        crate::app::embed_slot(self.ivars().number) == EmbedSlot::Mine
+    }
+
+    /// Boots the process runtime into this controller's view once the view is in a window (the
+    /// viewport needs the window's safe area) and no other screen shows one.
     fn boot_if_needed(&self) {
-        if crate::app::runtime_booted() {
-            return;
+        match crate::app::embed_slot(self.ivars().number) {
+            EmbedSlot::Mine => return,
+            EmbedSlot::Free => {}
+            EmbedSlot::Taken => {
+                crate::app::log_unsupported_once("a second Scion screen beside one that is on screen; it waits until that one has left");
+                return;
+            }
         }
         let mtm = MainThreadMarker::from(self);
         let Some(view) = self.view() else { return };
@@ -176,7 +247,8 @@ impl ScionViewController {
         };
         scion_core::host::set_props(self.ivars().props.clone());
         let nav = self.navigationController();
-        crate::app::boot_embedded(window, view, nav, builder, mtm);
+        crate::app::boot_embedded(self.ivars().number, window, view, nav, builder, mtm);
+        crate::app::handle_lifecycle(LifecycleEvent::Foreground);
     }
 }
 
@@ -217,6 +289,20 @@ pub unsafe extern "C" fn scion_embed_view_controller(entry: *const c_char, props
         let controller = ScionViewController::new(mtm, entry, props.unwrap_or_default());
         Retained::into_raw(controller).cast::<AnyObject>().cast::<c_void>()
     })
+}
+
+/// C entry point for [`open_url`].
+///
+/// # Safety
+/// `url` is null or a NUL-terminated string valid for the call; must run on the main thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scion_embed_open_url(url: *const c_char) {
+    scion_core::crash::guard_mut("scion_embed_open_url", || (), || {
+        // SAFETY: the caller upholds the string contract.
+        if let Some(url) = unsafe { c_arg(url) } {
+            open_url(&url);
+        }
+    });
 }
 
 /// C entry point: installs the callback that receives every event a screen emits

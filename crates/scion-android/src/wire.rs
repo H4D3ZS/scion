@@ -7,7 +7,7 @@
 //! Layout (all integers little-endian):
 //!
 //! ```text
-//! u32 magic "SCNW"   u16 version = 1   u16 flags = 0
+//! u32 magic "SCNW"   u16 version = 2   u16 flags = 0
 //! u32 opcode_count   u32 float_count   u32 string_count   u32 blob_count
 //! i32 opcodes[opcode_count]
 //! f32 floats[float_count]
@@ -29,8 +29,9 @@ use crate::pack::PackedBatch;
 
 /// `"SCNW"` as a little-endian `u32`.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"SCNW");
-/// Protocol version the Java decoder accepts.
-pub const VERSION: u16 = 1;
+/// Protocol version the Java decoder accepts. 2 added `OP_SET_TAG` to the opcode stream, which a
+/// version 1 mounter can neither read nor skip.
+pub const VERSION: u16 = 2;
 /// Fixed header size in bytes.
 pub const HEADER_BYTES: usize = 24;
 

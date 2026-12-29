@@ -1,9 +1,31 @@
-//! Dismissible in-app browser sheet (`SFSafariViewController` on iOS, Android Custom Tabs on
-//! Android) so tapping links in agent replies preserves the user's scroll position.
+//! Opens links in a dismissible in-app browser sheet on iOS (`SFSafariViewController`), so tapping
+//! links in agent replies preserves the user's scroll position. Android opens the default browser.
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::PlatformError;
+
+/// How to present the in-app browser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Presentation {
+    /// A modal sheet / card over the app (the default).
+    #[default]
+    Sheet,
+    /// Full screen.
+    FullScreen,
+}
+
+/// The dismiss button style (iOS `SFSafariViewController.dismissButtonStyle`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DismissButtonStyle {
+    /// "Done" (default).
+    #[default]
+    Done,
+    /// "Close".
+    Close,
+    /// "Cancel".
+    Cancel,
+}
 
 /// Presentation options for an in-app browser sheet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,15 +34,19 @@ pub struct BrowserOptions {
     pub prefers_reader: bool,
     /// Optional toolbar tint color (`0xRRGGBBAA`).
     pub accent_rgba: Option<u32>,
+    /// What the button that closes the browser says.
+    pub dismiss_button_style: DismissButtonStyle,
+    /// Whether it covers the whole screen.
+    pub presentation: Presentation,
 }
 
 /// Platform handler presenting a dismissible in-app browser sheet.
 pub trait InAppBrowser: Send + Sync {
-    /// Opens `url` (already validated as `http://` or `https://`) in an in-app browser sheet.
+    /// Opens `url` (already validated as `http://` or `https://`).
     fn open(&self, url: &str, options: BrowserOptions) -> Result<(), PlatformError>;
 
     /// Dismisses the presented in-app browser, if the platform supports a programmatic dismiss.
-    /// The default is a no-op (Android Custom Tabs cannot be dismissed programmatically).
+    /// The default is a no-op, and Android keeps it: the page is in another app there.
     fn dismiss(&self) {}
 }
 
@@ -33,12 +59,12 @@ fn handler() -> &'static Mutex<Option<Box<dyn InAppBrowser>>> {
 }
 
 /// Installs the platform in-app browser backend (`scion-ios` installs `SFSafariViewController`,
-/// `scion-android` installs Android Custom Tabs).
+/// `scion-android` opens the default browser).
 pub fn install(browser: impl InAppBrowser + 'static) {
     *handler().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(browser));
 }
 
-/// Validates and opens `url` in the platform's dismissible in-app browser sheet.
+/// Validates and opens `url`: in a dismissible sheet on iOS, in the default browser on Android.
 ///
 /// Only `http://` and `https://` URLs are permitted so untrusted Markdown links cannot trigger
 /// arbitrary OS URI schemes.

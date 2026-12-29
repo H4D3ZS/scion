@@ -171,9 +171,7 @@ pub fn command_palette<'a>(
                 .width(Dimension::Percent(100.0));
             })
             .tag("command-palette")
-            .background(theme.popover)
-            .border(theme.hairline_width, theme.hairline)
-            .corner_radius(theme.radius_card)
+            .elevated(theme, Elevation::Overlay)
             .width(Dimension::Percent(100.0))
             .max_width(Dimension::Px(560.0))
             .entrance(0, 0);

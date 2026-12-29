@@ -18,7 +18,7 @@ fs.mkdirSync(publicDir, { recursive: true });
 
 const assets = [
   { src: path.join(repoRoot, 'llms.txt'), dst: path.join(publicDir, 'llms.txt') },
-  { src: path.join(repoRoot, 'skills', 'scion', 'SKILL.md'), dst: path.join(publicDir, 'SKILL.md') },
+  { src: path.join(repoRoot, 'ai', 'SKILL.md'), dst: path.join(publicDir, 'SKILL.md') },
 ];
 
 const digests = {};

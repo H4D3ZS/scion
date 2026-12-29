@@ -495,7 +495,7 @@ fn render_hosts_screen(
 
                 cx.text(format!("{}{tailscale_tag} · {}", host.protocol.label(), host.ws_url))
                     .font_size(11.5)
-                    .font_family("Menlo")
+                    .font_family("monospace")
                     .text_color(theme.ink_muted);
             })
             .width_pct(100.0)
@@ -585,14 +585,14 @@ fn render_threads_screen(
                     cx.text(wt_badge)
                         .font_size(10.5)
                         .font_weight(600)
-                        .font_family("Menlo")
+                        .font_family("monospace")
                         .text_color(theme.accent);
                 })
                 .width_pct(100.0)
                 .align_items(Align::Center);
                 cx.text(ws_path)
                     .font_size(11.0)
-                    .font_family("Menlo")
+                    .font_family("monospace")
                     .text_color(theme.ink_muted);
             })
             .width_pct(100.0)
@@ -918,7 +918,7 @@ fn render_thread_stream_screen(
                             cx.button(title)
                                 .font_size(11.5)
                                 .font_weight(600)
-                                .font_family("Menlo")
+                                .font_family("monospace")
                                 .text_color(theme.ink_muted)
                                 .background(theme.chip_bg)
                                 .corner_radius(8.0)
@@ -928,7 +928,7 @@ fn render_thread_stream_screen(
 
                             cx.text(detail)
                                 .font_size(11.0)
-                                .font_family("Menlo")
+                                .font_family("monospace")
                                 .text_color(theme.ink_muted)
                                 .padding(Insets::all(8.0))
                                 .reactive(move |patch| patch.set_hidden(!expanded.get()));
@@ -971,7 +971,7 @@ fn render_thread_stream_screen(
                                 .text_color(theme.ink);
                             cx.text(req.command_preview)
                                 .font_size(11.5)
-                                .font_family("Menlo")
+                                .font_family("monospace")
                                 .text_color(theme.ink_muted)
                                 .background(theme.surface)
                                 .corner_radius(6.0)
@@ -1222,7 +1222,7 @@ fn render_diff_screen(
                     .tag(format!("diff_file_pill_{idx}"))
                     .font_size(11.0)
                     .font_weight(600)
-                    .font_family("Menlo")
+                    .font_family("monospace")
                     .corner_radius(999.0)
                     .padding(Insets {
                         top: 5.0,

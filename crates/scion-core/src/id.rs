@@ -76,3 +76,31 @@ pub fn store_id_to_u64(id: StoreId) -> u64 {
 pub fn store_id_from_u64(raw: u64) -> StoreId {
     StoreId::from(KeyData::from_ffi(raw))
 }
+
+/// A map keyed by [`NodeId`]. The keys are the arena's own indices, never chosen from outside, so
+/// they need no protection against collisions; SipHash costs more than the rest of the lookup.
+pub(crate) type NodeMap<V> =
+    std::collections::HashMap<NodeId, V, std::hash::BuildHasherDefault<NodeHasher>>;
+
+/// Hasher of [`NodeMap`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct NodeHasher(u64);
+
+impl std::hash::Hasher for NodeHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        // A map takes its bucket from the low bits and its tag from the high ones, and only a
+        // product's high bits depend on the whole key.
+        let mixed = (self.0 ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}

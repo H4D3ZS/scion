@@ -1,0 +1,2 @@
+adb: no devices found
+exit: 1

@@ -31,6 +31,12 @@ trap 'rm -rf "$TMP_OUT"' EXIT
 
 mkdir -p "$TMP_OUT/classes" "$TMP_OUT/aar"
 
+# shellcheck source=scripts/android-runner-digest.sh
+source "$ROOT_DIR/scripts/android-runner-digest.sh"
+
+# Read before compiling, so that an edit made meanwhile shows as unbuilt.
+SOURCES_SHA256="$(runner_sources_sha256)"
+
 "$JAVAC" --release 11 \
     -classpath "$PLATFORM_JAR" \
     -d "$TMP_OUT/classes" \
@@ -38,21 +44,46 @@ mkdir -p "$TMP_OUT/classes" "$TMP_OUT/aar"
     "$RUNNER_DIR/src/dev/scion/runner/ScionHost.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionCamera.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionFragment.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionInsets.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionJobService.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionLaunch.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionSecureStorage.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionWireDecoder.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionViewMounter.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionDevtools.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionFrameProbe.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionVelocity.java" \
-    "$RUNNER_DIR/src/dev/scion/runner/ScionNet.java"
+    "$RUNNER_DIR/src/dev/scion/runner/ScionText.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionTouchRoom.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionSurface.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionSymbol.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionControls.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionChrome.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionDates.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionNative.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionNet.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionPicks.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionPlugin.java" \
+    "$RUNNER_DIR/src/dev/scion/runner/ScionPlugins.java"
 
 # Package classes.jar + ScionActivity.aar
 "$JAR" cf "$TMP_OUT/aar/classes.jar" -C "$TMP_OUT/classes" .
-cp "$RUNNER_DIR/AndroidManifest.xml" "$TMP_OUT/aar/AndroidManifest.xml"
+# Not the AndroidManifest.xml beside it, which is an app's: a host would get its launcher icon and permissions.
+cp "$RUNNER_DIR/library-manifest.xml" "$TMP_OUT/aar/AndroidManifest.xml"
+rm -f "$RUNNER_DIR/ScionActivity.aar" # zip would keep entries that are no longer built.
 (cd "$TMP_OUT/aar" && zip -q -r "$RUNNER_DIR/ScionActivity.aar" AndroidManifest.xml classes.jar)
 
 # Precompile classes.dex directly via d8 (min API 24)
 "$D8" --min-api 24 --lib "$PLATFORM_JAR" --output "$RUNNER_DIR" "$TMP_OUT/aar/classes.jar"
+
+# Pin what was built, and what it was built from.
+{
+    grep -v '^android_' "$ROOT_DIR/scion.lock"
+    echo "android_aar_sha256 = \"$(sha256 "$RUNNER_DIR/ScionActivity.aar")\""
+    echo "android_dex_sha256 = \"$(sha256 "$RUNNER_DIR/classes.dex")\""
+    echo "android_sources_sha256 = \"$SOURCES_SHA256\""
+} > "$TMP_OUT/scion.lock"
+cp "$TMP_OUT/scion.lock" "$ROOT_DIR/scion.lock"
 
 echo "Built precompiled Android runner:"
 ls -lh "$RUNNER_DIR/classes.dex" "$RUNNER_DIR/ScionActivity.aar"

@@ -17,13 +17,17 @@ ota = ["dep:scion-ota"]
 hot-reload = ["ota"]
 # Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
 devtools = ["scion-core/devtools", "scion-ota?/devtools"]
+# Motion acceptance instrumentation: native view readback and gesture injection. Works in `--release`,
+# and is never enabled by another feature, so a normal build has none of it.
+motion-acceptance = ["scion-core/motion-acceptance"]
 # Wave 1 native SDK backends. Default builds enable none, so no optional framework is linked.
 sdk-permissions = ["scion-platform/sdk-permissions", "dep:objc2-user-notifications"]
 sdk-push = ["scion-platform/sdk-push", "dep:objc2-user-notifications"]
 sdk-haptics = ["scion-platform/sdk-haptics"]
 sdk-secure-store = ["scion-platform/sdk-secure-store"]
 sdk-filesystem = ["scion-platform/sdk-filesystem"]
-sdk-sqlite = ["scion-platform/sdk-sqlite"]
+# These keep files in the sandbox directories the filesystem backend resolves.
+sdk-sqlite = ["scion-platform/sdk-sqlite", "sdk-filesystem"]
 sdk-clipboard = ["scion-platform/sdk-clipboard"]
 sdk-device = ["scion-platform/sdk-device"]
 sdk-network = ["scion-platform/sdk-network"]
@@ -32,16 +36,19 @@ sdk-location = ["scion-platform/sdk-location", "dep:objc2-core-location"]
 sdk-share = ["scion-platform/sdk-share"]
 sdk-browser = ["scion-platform/sdk-browser"]
 sdk-system-ui = ["scion-platform/sdk-system-ui"]
-sdk-document-picker = ["scion-platform/sdk-document-picker"]
+sdk-document-picker = ["scion-platform/sdk-document-picker", "sdk-filesystem"]
 # Camera/photo/media backends. iOS links AVFoundation / Photos / PhotosUI / AVKit via
 # module-scoped `#[link]` so a default build (all off) links none of them.
-sdk-camera = ["scion-platform/sdk-camera"]
-sdk-photos = ["scion-platform/sdk-photos"]
-sdk-media-library = ["scion-platform/sdk-media-library"]
-sdk-audio = ["scion-platform/sdk-audio"]
+# `scion-platform/sdk-permissions` declares the `PermissionStatus` their authorization checks return.
+sdk-camera = ["scion-platform/sdk-camera", "scion-platform/sdk-permissions", "sdk-filesystem"]
+sdk-photos = ["scion-platform/sdk-photos", "sdk-filesystem"]
+sdk-media-library = ["scion-platform/sdk-media-library", "scion-platform/sdk-permissions"]
+sdk-audio = ["scion-platform/sdk-audio", "scion-platform/sdk-permissions"]
 sdk-video = ["scion-platform/sdk-video"]
 # Native `SFSpeechRecognizer` voice-dictation bridge (links the `Speech` framework only when on).
 voice = []
+# `scion_core::background` over `BGTaskScheduler` (links the `BackgroundTasks` framework only when on).
+background = []
 
 [dependencies]
 scion-core.workspace = true
@@ -69,4 +76,5 @@ objc2-user-notifications = { version = "0.3.2", optional = true }
 objc2-core-location = { version = "0.3.2", optional = true }
 
 [dev-dependencies]
+scion-router.workspace = true
 scion-net.workspace = true

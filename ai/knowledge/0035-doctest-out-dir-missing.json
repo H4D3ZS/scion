@@ -1,0 +1,122 @@
+{
+  "area": [
+    "build",
+    "storage",
+    "build-lock"
+  ],
+  "diagnostics": [
+    "build.out-dir-missing"
+  ],
+  "evidence": [
+    {
+      "contents": "the captured rustdoc failure: OUT_DIR of build-script unit 1cfcf61b7563b570 named, directory absent",
+      "path": "crates/scion-cli/tests/fixtures/diagnose/doctest_out_dir_missing.txt"
+    },
+    {
+      "contents": "the failing run (02:06-02:07): build 0.76 s, clippy 0.84 s, test 0.25 s all fresh, 478 tests pass, doctest fails",
+      "path": "~/.scion-gate/logs/a53-test1.log"
+    },
+    {
+      "contents": "`cargo test --doc` 20 s later: Compiling scion-cli 5 s (the build script compiled into ad0f24017a8e974d and run into 1cfcf61b7563b570 at 02:08:03), doctests pass",
+      "path": "~/.scion-gate/logs/a53-doc.log"
+    },
+    {
+      "contents": "reproduction attempt 1: build.rs changed, same build/clippy/test sequence: both build-script variants rebuilt, doctests pass",
+      "path": "~/.scion-gate/logs/laneE-repro1.log"
+    },
+    {
+      "contents": "reproduction attempt 2: the doctest's build-script variant directories removed, `cargo test -p scion-cli`: Compiling scion-cli 9.7 s, variant rebuilt, doctests pass",
+      "path": "~/.scion-gate/logs/laneE-repro2.log"
+    },
+    {
+      "contents": "the six fork source files read for the lead (custom_build.rs, locking.rs, fingerprint/mod.rs, shared_units.rs, layout.rs, shared_storage.rs) and the commit they were fetched at",
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-05/fork-src/"
+    },
+    {
+      "contents": "the second occurrence (2026-12-28 07:34), captured before anything was rerun: the failing log, the listing of the unit directories and Cargo's variant records",
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-06/incident-0035/"
+    },
+    {
+      "contents": "the regression test without the fix: `scion: removed 3 old build unit(s)` between the unit tests and `Doc-tests`, then the same rustdoc error",
+      "path": "~/.scion-gate/logs/a63-red.log"
+    }
+  ],
+  "id": "0035-doctest-out-dir-missing",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Version 1.0.1 of this entry: the directory had never existed, because the rerun created it 20 s after the failure; Cargo had scheduled rustdoc with a build-script run it never made. A cleanup was ruled out because no log of the night showed its message.",
+      "correction": "Withdrawn. The creation time shows only that the rerun made the directory again, not that it had never been there. The missing message proves nothing either: it goes to the stderr of a test, which the test harness hides when the test passes."
+    },
+    {
+      "assumption": "Version 1.0.1, as an unverified lead: the Cargo fork reuses build-script output from another Cargo without checking that the files are there.",
+      "correction": "Superseded, not disproved: nobody tested it, and nothing needs it any more. The reproduction has one Cargo, whose output exists when it plans, and a deletion by Scion. The fork matters there only because it keeps the units of every version of the sources side by side, which is what the cleanup removes."
+    }
+  ],
+  "known_limitations": [
+    "Second occurrence (2026-12-28), inferred, strong evidence: the cleanup's mark was written 2 s after `cargo test` started, the package's unit directories changed 1 s later, free disk rose by about 1.1 GB, and the named unit was gone. Nothing recorded the deletion of that unit itself.",
+    "First occurrence (2026-12-26), inferred, weaker evidence: the same symptom, the same unit, and the cleanup had been added two days before. No listing was kept, so another cause cannot be excluded.",
+    "A second Cargo started directly, in another terminal, takes no lock of Scion's and is still not protected from a cleanup between its build and its doctests (docs/BUILD_TOOLCHAIN.md).",
+    "`scion storage clean --build` and `scion gc` run from inside a test still remove what they are asked to."
+  ],
+  "negative_results": [
+    {
+      "finding": "`build.rs` changed, then `cargo build && cargo clippy --all-targets && cargo test`: `Compiling scion-cli` three times (6.8 s, 5.6 s, 5.2 s), doctests pass.",
+      "subject": "Invalidating the build script",
+      "why": "Both build-script variants (the lib's and the doctest's) were dirty, so both ran; the failing case had one fresh and one missing."
+    },
+    {
+      "finding": "Directories ad0f24017a8e974d and 1cfcf61b7563b570 removed, then `cargo test -p scion-cli`: `Compiling scion-cli` 9.7 s, doctests pass.",
+      "subject": "Removing the doctest's build-script variant",
+      "why": "A unit that is missing before Cargo plans is rebuilt. It has to disappear after planning and before the doctests."
+    }
+  ],
+  "recorded": "2026-12-26",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6 (cargo 1.102.0), rustc 1.98.1",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "target": "~/.cargo/targets/scion-9a7cab63 (shared across checkouts of this repository)"
+  },
+  "regression_coverage": [
+    "storage_tests::a_scion_that_a_test_starts_leaves_the_build_of_the_cargo_running_it — fails without the fix with the same rustdoc error",
+    "intelligence_tests::every_fixture_gets_its_expected_first_diagnosis — the captured failure is classified `build.out-dir-missing` (probable), not as a framework compile error",
+    "intelligence_tests::signatures_cite_real_entries_and_real_tests"
+  ],
+  "remediations": [
+    {
+      "change": "`scion diagnose` has the signature `build.out-dir-missing` (probable; confirm by rerunning): before it the log was classified `rustc.error` in `framework_internals` with the advice to fix the quoted span, which is wrong.",
+      "label": "classify, do not blame the code",
+      "order": 1,
+      "verification": "The fixture is diagnosed with the new id; the full scion-cli suite and `cargo test --doc` pass on rerun."
+    },
+    {
+      "change": "The hourly cleanup, and that of `scion storage guard --clean`, does nothing when `CARGO_MANIFEST_DIR` names a project with the same build directory: a test or program that Cargo is running started this Scion. The next build outside does it. Other build directories are cleaned as before.",
+      "label": "no cleanup under the Cargo that started it",
+      "order": 2,
+      "verification": "The regression test fails without the change and passes with it; the whole scion-cli suite, doctests included, passes with the cleanup due."
+    }
+  ],
+  "reproduction": {
+    "cleanup-under-cargo-test": [
+      "A package whose build script writes a file that a doc comment includes, and with a unit test that runs `scion build-lock run -- true` in it. Run `cargo test`, make the build two hours older, change the source, run `cargo test` again, change the source back, remove `~/.scion/build-cleaned`, run `cargo test`.",
+      "Observed: every unit fresh, the unit tests pass, `scion: removed 3 old build unit(s)`, then rustdoc fails with `couldn't read .../build/script/out/<file>`."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "cleanup-under-cargo-test",
+      "statement": "Confirmed by reproduction: dropping a build lock clears the build directory of units that a newer version of the sources replaced, at most once an hour. Cargo holds no lock while it runs tests, so a test that builds the workspace through Scion takes the lock and cleans. After going back to an earlier version of the sources, the units in use are the older ones: they are removed, and Cargo still needs one for the doctests.",
+      "trigger": "`cargo test -p scion-cli` with the last cleanup over an hour ago and the current sources built before, but not last. Two tests of this repository were seen asking for the cleanup: `web::tests::builds_static_bundle_from_compiled_screen` and `cli_tests::scion_verify_passes_universal_device_matrix_and_42_parity_cases`.",
+      "verified_by": "The regression test, which fails with the same rustdoc error without the fix, and a trace of who asked for the cleanup during the whole suite. It establishes the mechanism; how far it explains each past occurrence is under known_limitations."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "Scion's cleanup and the Cargo that started it. It says nothing about two Cargo processes running side by side.",
+  "severity": "low",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "`cargo test` doctests fail with `error: couldn't read .../build/<crate>/<hash>/build/script/out/<file>: No such file or directory (os error 2)` at an `include_str!(concat!(env!(\"OUT_DIR\"), ..))` while every other target passed and nothing was compiled.",
+    "The same command passes when run again, after compiling the crate's build script once more."
+  ],
+  "title": "Scion's hourly cleanup, started by a unit test, removes build output the surrounding `cargo test` still needs for its doctests",
+  "version": "1.2.0"
+}

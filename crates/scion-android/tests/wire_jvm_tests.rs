@@ -42,11 +42,23 @@ fn find_jdk_bin(tool: &str) -> Option<PathBuf> {
 #[test]
 fn jvm_wire_decoder_roundtrips_rust_frames_and_rejects_malformed_buffers() {
     let Some(javac) = find_jdk_bin("javac") else {
-        eprintln!("skipping JVM wire test: javac not found");
+        assert!(
+            std::env::var_os("SCION_REQUIRE_JVM").is_none(),
+            "SCION_REQUIRE_JVM is set and no JDK was found. This check runs the runner's own Java \
+             against Rust; skipping it reports `ok` while proving nothing. Point JAVA_HOME at a \
+             working JDK -- a JDK that crashes is a failure, not a skip."
+        );
+        eprintln!("skipping JVM wire test: javac not found (SCION_REQUIRE_JVM=1 makes this a failure)");
         return;
     };
     let Some(java) = find_jdk_bin("java") else {
-        eprintln!("skipping JVM wire test: java not found");
+        assert!(
+            std::env::var_os("SCION_REQUIRE_JVM").is_none(),
+            "SCION_REQUIRE_JVM is set and no JDK was found. This check runs the runner's own Java \
+             against Rust; skipping it reports `ok` while proving nothing. Point JAVA_HOME at a \
+             working JDK -- a JDK that crashes is a failure, not a skip."
+        );
+        eprintln!("skipping JVM wire test: java not found (SCION_REQUIRE_JVM=1 makes this a failure)");
         return;
     };
 

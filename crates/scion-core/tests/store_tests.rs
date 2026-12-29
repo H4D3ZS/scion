@@ -376,3 +376,52 @@ fn use_store_retrieves_singleton_across_siblings_and_children_with_zero_nesting(
         assert!(history.last().unwrap().state_debug.contains("count: 121"));
     }
 }
+
+/// Each host prints these snapshots to whoever asks, so what is hidden has to be hidden in them.
+#[cfg(debug_assertions)]
+#[test]
+fn a_snapshot_and_the_history_name_a_secret_and_do_not_hold_it() {
+    #[derive(Clone, Debug, Default)]
+    struct SignIn {
+        user: String,
+        password: String,
+        pin: Option<u32>,
+        headers: Vec<(String, String)>,
+    }
+    #[derive(Clone, Debug)]
+    enum SignInEvent {
+        UserChanged(String),
+        PasswordChanged(String),
+        TokenArrived { raw: String },
+    }
+    struct SignInBloc;
+    impl Bloc for SignInBloc {
+        type State = SignIn;
+        type Event = SignInEvent;
+        fn reduce(state: &mut SignIn, event: SignInEvent) -> Effect<SignInEvent> {
+            match event {
+                SignInEvent::UserChanged(user) => state.user = user,
+                SignInEvent::PasswordChanged(password) => state.password = password,
+                SignInEvent::TokenArrived { raw } => state.headers.push(("X-Session".into(), raw)),
+            }
+            Effect::none()
+        }
+    }
+
+    let rt = Runtime::new();
+    let store = rt.create_debug_store::<SignInBloc>(SignIn { pin: Some(80_085), ..SignIn::default() });
+    store.dispatch(SignInEvent::UserChanged("ada".into()));
+    store.dispatch(SignInEvent::PasswordChanged("hunter2".into()));
+    store.dispatch(SignInEvent::TokenArrived { raw: "s3ss10n".into() });
+
+    let shown = format!("{:?} {:?}", rt.store_snapshots(), rt.store_history());
+    for secret in ["hunter2", "80085", "s3ss10n"] {
+        assert!(!shown.contains(secret), "{secret} in {shown}");
+    }
+    for plain in ["ada", "password", "PasswordChanged", "X-Session", "[REDACTED]"] {
+        assert!(shown.contains(plain), "{plain} not in {shown}");
+    }
+    store.with_state(|state| {
+        assert_eq!((state.password.as_str(), state.pin), ("hunter2", Some(80_085)), "the state itself is whole");
+    });
+}

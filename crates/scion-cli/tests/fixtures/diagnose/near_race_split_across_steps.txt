@@ -1,0 +1,5 @@
+error: test failed, to rerun pass `-p notes --lib`
+exit: 101
+--- next step ---
+bash: ./deploy.sh: could not execute process (never executed)
+No such file or directory (os error 2)

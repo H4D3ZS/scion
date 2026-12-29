@@ -589,3 +589,218 @@ fn responsive_primitives_adapt_across_compact_medium_and_expanded() {
     assert!(d_exp.x > m_exp.x + 250.0, "Expanded MasterDetail should split side-by-side: m={m_exp:?} d={d_exp:?}");
     assert!((d_exp.y - m_exp.y).abs() <= 1.0, "Expanded split panes should align vertically");
 }
+
+/// The error `Text` is a `reactive_text` with a second `.reactive(..)` that hides it while empty.
+#[test]
+fn form_field_shows_its_error_and_hides_it_when_cleared() {
+    let mut rt = Runtime::with_viewport(make_viewport(VIEWPORTS[1]));
+    let error: Signal<Option<String>> = rt.create_signal(None);
+    let theme = Theme::light();
+    rt.build(|cx| {
+        form_field(cx, "Email", error, theme, |_| {});
+    });
+    let shown = |rt: &mut Runtime| {
+        rt.flush_mutations();
+        rt.nodes().any(|(_, n)| n.text.as_deref() == Some("Enter an email") && !n.visibility.hidden)
+    };
+    assert!(!shown(&mut rt));
+    error.set(Some("Enter an email".into()));
+    assert!(shown(&mut rt));
+    error.set(None);
+    assert!(!shown(&mut rt));
+}
+
+#[test]
+fn an_input_beside_a_button_keeps_usable_width() {
+    let mut rt = Runtime::with_viewport(Viewport {
+        width: 375.0,
+        height: 812.0,
+        ..Viewport::default()
+    });
+    let draft = rt.create_signal(String::new());
+    let input = rt.build(|cx| {
+        let mut id = NodeId::default();
+        cx.screen(|cx| {
+            cx.hstack(|cx| {
+                id = cx
+                    .text_input(draft)
+                    .placeholder("New task")
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .id();
+                button(cx, "Add", ButtonVariant::Primary, Theme::shadcn());
+            })
+            .gap(8.0)
+            .width(Dimension::Percent(100.0));
+        })
+        .padding_all(16.0);
+        id
+    });
+    let mut layout = LayoutEngine::new();
+    let _ = rt.flush_mutations();
+    let _ = layout.compute(&mut rt, &mut MockTextMeasurer::new());
+    let frame = layout.frame(input).expect("laid out");
+    assert!(frame.width >= 100.0, "{frame:?}");
+    assert!(frame.height < 60.0, "{frame:?}");
+}
+
+/// Lays `row` out in a 343pt wide row at 375pt and returns the frames of the ids it gives back.
+fn row_frames(
+    row: impl FnOnce(&mut UiContext<'_>, Signal<String>, &mut Vec<NodeId>),
+) -> Vec<Frame> {
+    let mut rt = Runtime::with_viewport(Viewport {
+        width: 375.0,
+        height: 812.0,
+        ..Viewport::default()
+    });
+    let draft = rt.create_signal(String::new());
+    let mut ids = Vec::new();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.hstack(|cx| row(cx, draft, &mut ids))
+                .gap(8.0)
+                .width(Dimension::Percent(100.0));
+        })
+        .padding_all(16.0);
+    });
+    let mut layout = LayoutEngine::new();
+    let _ = rt.flush_mutations();
+    let _ = layout.compute(&mut rt, &mut MockTextMeasurer::new());
+    ids.iter()
+        .map(|&id| layout.frame(id).expect("laid out"))
+        .collect()
+}
+
+#[test]
+fn a_button_beside_other_inputs_leaves_them_usable() {
+    // Growing input without `min_width(0)`.
+    let growing = row_frames(|cx, draft, ids| {
+        ids.push(
+            cx.text_input(draft)
+                .placeholder("New task")
+                .flex_grow(1.0)
+                .id(),
+        );
+        ids.push(button(cx, "Add", ButtonVariant::Primary, Theme::shadcn()).id());
+    });
+    assert!(growing[0].width > growing[1].width, "{growing:?}");
+    // However long the text beside it is, the button keeps its label.
+    for text in ["Buy milk", &"a long task ".repeat(12)] {
+        let long = row_frames(|cx, _, ids| {
+            ids.push(cx.text(text).flex_grow(1.0).id());
+            ids.push(button(cx, "Add", ButtonVariant::Primary, Theme::shadcn()).id());
+        });
+        assert_eq!(long[1].width, growing[1].width, "{long:?}");
+        assert!(long[1].x + long[1].width <= 375.0, "{long:?}");
+    }
+    // Full-width input: both shrink from the whole row.
+    let full = row_frames(|cx, draft, ids| {
+        ids.push(
+            cx.text_input(draft)
+                .placeholder("New task")
+                .width(Dimension::Percent(100.0))
+                .id(),
+        );
+        ids.push(button(cx, "Add", ButtonVariant::Primary, Theme::shadcn()).id());
+    });
+    assert!(full[0].width >= 100.0, "{full:?}");
+}
+
+#[test]
+fn a_button_stays_full_width_without_a_growing_sibling() {
+    let theme = Theme::shadcn();
+    let pair = row_frames(|cx, _, ids| {
+        ids.push(button(cx, "Cancel", ButtonVariant::Secondary, theme).id());
+        ids.push(button(cx, "Save", ButtonVariant::Primary, theme).id());
+    });
+    assert!(
+        (pair[0].width - pair[1].width).abs() <= 1.0,
+        "two buttons share the row: {pair:?}"
+    );
+    assert!(pair[0].width > 150.0, "{pair:?}");
+    // Nor does a growing stack of buttons take the row from one.
+    let nested = row_frames(|cx, _, ids| {
+        ids.push(button(cx, "Cancel", ButtonVariant::Secondary, theme).id());
+        cx.vstack(|cx| {
+            button(cx, "Save", ButtonVariant::Primary, theme);
+        })
+        .flex_grow(1.0);
+    });
+    assert!(nested[0].width > 150.0, "{nested:?}");
+    // An empty spacer is not content, so the button keeps the row.
+    let spaced = row_frames(|cx, _, ids| {
+        cx.view(|_| {}).flex_grow(1.0);
+        ids.push(button(cx, "Save", ButtonVariant::Primary, theme).id());
+    });
+    assert!(spaced[0].width > 300.0, "{spaced:?}");
+    // In a column, even beside a growing input.
+    let column = row_frames(|cx, draft, ids| {
+        cx.vstack(|cx| {
+            cx.text_input(draft).flex_grow(1.0);
+            ids.push(button(cx, "Save", ButtonVariant::Primary, theme).id());
+        })
+        .width(Dimension::Percent(100.0));
+    });
+    assert!((column[0].width - 343.0).abs() <= 1.0, "{column:?}");
+}
+
+#[test]
+fn text_area_is_multiline() {
+    let mut rt = Runtime::new();
+    let text = rt.create_signal(String::new());
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            TextArea::new("Notes", Theme::shadcn()).mount(cx, text);
+        });
+    });
+    let (_, input) = rt
+        .nodes()
+        .find(|(_, n)| n.kind == WidgetKind::TextInput)
+        .expect("a text input");
+    assert!(TextTraits::parse(input.text_style.font_family.as_deref()).multiline);
+}
+
+#[test]
+fn carousel_dots_follow_the_settled_scroll_offset() {
+    let mut rt = Runtime::with_viewport(make_viewport(VIEWPORTS[1]));
+    let active = rt.create_signal(0usize);
+    let theme = Theme::light();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            carousel(cx, 3, 140.0, active, theme, |cx| {
+                for _ in 0..3 {
+                    cx.view(|_| {})
+                        .width(Dimension::Percent(100.0))
+                        .height(Dimension::Px(140.0));
+                }
+            });
+        });
+    });
+    let _ = rt.flush_mutations();
+    let _ = LayoutEngine::new().compute(&mut rt, &mut MockTextMeasurer::new());
+    let (width, handler) = rt
+        .nodes()
+        .find(|(_, n)| n.kind == WidgetKind::ScrollView)
+        .map(|(_, n)| {
+            (
+                n.frame.expect("laid out").width,
+                n.event_handlers[&EventKind::Scroll],
+            )
+        })
+        .expect("slide track");
+    for (slide, expected) in [(1.0, 1), (2.0, 2), (9.0, 2), (0.0, 0)] {
+        assert!(rt.dispatch_event(
+            handler,
+            EventPayload::Scroll {
+                x: slide * (width + theme.m),
+                y: 0.0
+            }
+        ));
+        let _ = rt.flush_mutations();
+        assert_eq!(rt.get_signal(active), expected, "scrolled {slide} slides");
+    }
+    // A dot tap is not undone by the next flush.
+    active.set(1);
+    let _ = rt.flush_mutations();
+    assert_eq!(rt.get_signal(active), 1);
+}

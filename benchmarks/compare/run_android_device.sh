@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scion vs Flutter vs React Native on a physical Android device: the exact same four scenarios
+# Scion vs Flutter vs React Native on an Android device (or an emulator, which every row then says): the same four scenarios
 # (`scion_ui::bench` and its twins in `flutter_bench/` and `rn_bench/`), built as Release/AOT APKs
 # and collected via `adb logcat` + `adb shell dumpsys meminfo` after a 2 s warm-up.
 #
@@ -210,7 +210,9 @@ ADB_CMD=("$ADB" -s "$SERIAL")
 DEVICE_MODEL=$("${ADB_CMD[@]}" shell getprop ro.product.model | tr -d '\r')
 DEVICE_ABI=$("${ADB_CMD[@]}" shell getprop ro.product.cpu.abi | tr -d '\r')
 ANDROID_VER=$("${ADB_CMD[@]}" shell getprop ro.build.version.release | tr -d '\r')
-echo "[*] Device: $DEVICE_MODEL (Android $ANDROID_VER, $DEVICE_ABI, serial $SERIAL)"
+# An emulator is as good a serial as a phone, so ask the system which it is. Every row says so.
+ON=$(python3 -I "$ROOT/benchmarks/perf/perf.py" whatis --serial "$SERIAL")
+echo "[*] Measuring on: $ON, $DEVICE_MODEL (Android $ANDROID_VER, $DEVICE_ABI, serial $SERIAL)"
 
 sample_meminfo() { # pkg
   local pkg=$1
@@ -236,6 +238,7 @@ if pss is not None:
 
 RESULTS="$WORK/results.jsonl"
 : > "$RESULTS"
+missing=0  # Scenarios without a result. The table is still printed, and the run still fails.
 
 run_framework() { # framework pkg activity apk
   local framework=$1 pkg=$2 act=$3 apk=$4
@@ -308,7 +311,7 @@ PY
       fi
     fi
 
-    python3 -I "$TOOLS/merge_frames.py" "$framework" "$scenario" "$log" >> "$RESULTS" || echo "      no result (see $log)"
+    python3 -I "$TOOLS/merge_frames.py" --on "$ON" "$framework" "$scenario" "$log" >> "$RESULTS" || { echo "      no result (see $log)"; missing=$((missing + 1)); }
   done
 }
 
@@ -322,3 +325,4 @@ done
 
 python3 -I "$TOOLS/table.py" "$RESULTS"
 echo "raw results: $RESULTS"
+[[ $missing == 0 ]] || { echo "error: $missing scenario(s) gave no result" >&2; exit 1; }

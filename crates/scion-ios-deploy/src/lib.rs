@@ -34,11 +34,14 @@ pub enum DeployError {
     Packaging(String),
     /// Device discovery, AFC staging, `installation_proxy`, launch, or log-streaming failure.
     Device(String),
+    /// Something that was not tried because it may not be done.
+    Blocked(String),
 }
 
 impl fmt::Display for DeployError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Blocked(why) => write!(f, "blocked: {why}"),
             Self::Io(msg)
             | Self::Profile(msg)
             | Self::Signing(msg)
@@ -70,13 +73,14 @@ pub use phonycode::{
 };
 pub use signing::{
     ForbiddenReleaseSymbol, P12_PASSWORD_ENV, ProvisioningProfile, SignOptions, SignedBundleReport,
-    SigningIdentity, check_release_252_compliance, load_p12_identity, parse_mobileprovision,
-    resolve_p12_password, sign_app_bundle, sign_app_bundle_adhoc,
+    SigningIdentity, app_bundle_binaries, check_release_252_compliance, forbidden_in, is_mach_o_file,
+    load_p12_identity, parse_mobileprovision, resolve_p12_password, sign_app_bundle, sign_app_bundle_adhoc,
 };
 pub use sim::{XcodeSimProvider, parse_simctl_devices_json};
 pub use target::{
     BoxFuture, IosTarget, IosTargetCapabilities, IosTargetKind, IosTargetProvider, LogLineCb,
-    ProgressCb, ProviderDiscoveryStatus, UsbmuxdProvider, discover_from_providers, select_target,
+    ProgressCb, ProviderDiscoveryStatus, TargetPolicy, UsbmuxdProvider, VIRTUAL_IOS_NOT_AUTHORIZED,
+    discover_from_providers, provider_for, select_target,
 };
 pub use vphone::{
     DEFAULT_VPHONE_CID, DEFAULT_VPHONE_PORT, VPHONE_ADDR_ENV, VPHONE_CID_ENV, VPHONE_CLIENT_ENV,
@@ -84,12 +88,11 @@ pub use vphone::{
     VPhoneTransport,
 };
 
-/// Discovers all currently available iOS targets across physical devices (`usbmuxd`), macOS
-/// Xcode Simulators (`simctl`), and virtual iPhones (`vphone`).
+/// Discovers all currently available iOS targets: physical devices (`usbmuxd`) and macOS Xcode
+/// Simulators (`simctl`). Virtual iPhones are not looked for; their row says that they are blocked.
 pub async fn discover_all_targets() -> (Vec<IosTarget>, Vec<ProviderDiscoveryStatus>) {
-    let usbmuxd = UsbmuxdProvider;
-    let sim = XcodeSimProvider;
-    let vphone = VPhoneProvider::from_env();
-    let providers: [&dyn IosTargetProvider; 3] = [&usbmuxd, &sim, &vphone];
-    discover_from_providers(&providers).await
+    let providers: [&dyn IosTargetProvider; 2] = [&UsbmuxdProvider, &XcodeSimProvider];
+    let (targets, mut statuses) = discover_from_providers(&providers).await;
+    statuses.push(ProviderDiscoveryStatus::virtual_blocked());
+    (targets, statuses)
 }

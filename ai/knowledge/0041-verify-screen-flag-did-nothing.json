@@ -1,0 +1,87 @@
+{
+  "area": [
+    "verify",
+    "testing",
+    "evidence"
+  ],
+  "evidence": [
+    {
+      "contents": "The history of the flag, and what the existing checks said about it",
+      "path": "docs/evidence/framework-09/sdlc/worked-example.md"
+    },
+    {
+      "contents": "Section 2: the collapsed pairs of states",
+      "path": "docs/SCION_FRAMEWORK_08_4_COMPLETION_REPORT.md"
+    }
+  ],
+  "id": "0041-verify-screen-flag-did-nothing",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The flag works: its test passes.",
+      "correction": "The test compared the report with the request. The report was filled in from the request, so it could not fail."
+    },
+    {
+      "assumption": "A field in a report is an observation.",
+      "correction": "`booted_screen` was a copy of a command-line argument."
+    }
+  ],
+  "known_limitations": [
+    "No check asks in general whether an option changed the result. The SDLC design proposes one: an observation with a control run, in docs/evidence/framework-09/sdlc/worked-example.md.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "cli_tests::scion_verify_screen_flag_records_the_request_and_never_claims_the_boot"
+  ],
+  "remediations": [
+    {
+      "change": "`requested_screen` replaces `booted_screen` (79be3d6).",
+      "label": "name the request a request",
+      "order": 1,
+      "verification": "`scion_verify_screen_flag_records_the_request_and_never_claims_the_boot` fails if the old name is in the report. It passed in the gate rounds on d2c3133."
+    }
+  ],
+  "reproduction": {
+    "report-copied-from-the-request": [
+      "At 431a793, run `scion verify --screen no-such-screen --json` and read `booted_screen`"
+    ],
+    "screen-option-read-by-nothing": [
+      "At 431a793, compare `/scenarios/0/node_count` with and without `--screen`: it is the same"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "report-copied-from-the-request",
+      "statement": "`booted_screen` was written from the `--screen` argument and not from anything the app did.",
+      "trigger": "Asking for a screen that does not exist.",
+      "verified_by": "Reading `verify.rs` at 431a793: the function called the plain audit and then set the field. The renamed field is asserted absent."
+    },
+    {
+      "id": "screen-option-read-by-nothing",
+      "statement": "`--screen` was passed on in `SCION_INITIAL_SCREEN`, which neither the bundled app nor the labs read, so every run audited the launch screen.",
+      "superseded_by": {
+        "entry": "0048-verify-looked-at-one-screen",
+        "reason": "The flag now opens a route that the app lists, or fails as unsupported. That a report can only name the request no longer holds.",
+        "root_cause": "routes-were-never-listed"
+      },
+      "trigger": "Any use of `--screen`.",
+      "verified_by": "A search for readers of the variable at 431a793 found none in the bundled app and the labs."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "open",
+  "symptoms": [
+    "`scion verify --screen checkout` passes and its report says `booted_screen: checkout`, for an app without such a screen",
+    "The report with `--screen` and the one without have the same scenarios and the same `node_count`",
+    "A test of the flag is green for 20 days (`addd8f7` to `79be3d6`)"
+  ],
+  "title": "`scion verify --screen` audited the launch screen and reported the screen that was asked for",
+  "version": "1.0.0"
+}

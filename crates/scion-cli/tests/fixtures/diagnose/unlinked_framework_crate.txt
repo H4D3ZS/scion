@@ -1,0 +1,9 @@
+error[E0432]: unresolved import `scion_ui`
+ --> src/lib.rs:1:5
+  |
+1 | use scion_ui::prelude::*;
+  |     ^^^^^^^^ use of unresolved module or unlinked crate `scion_ui`
+  |
+  = help: if you wanted to use a crate named `scion_ui`, use `cargo add scion_ui` to add it to your `Cargo.toml`
+
+error: could not compile `notes` (lib) due to 1 previous error

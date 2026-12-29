@@ -1,0 +1,69 @@
+{
+  "area": [
+    "ios",
+    "input",
+    "parity"
+  ],
+  "evidence": [
+    {
+      "contents": "the scenario `a scroll from code reaches the scroll handler` and its iOS column",
+      "path": "docs/MOTION_ACCEPTANCE.md"
+    },
+    {
+      "contents": "the scenario",
+      "path": "benchmarks/native-input/drive.py"
+    }
+  ],
+  "id": "0030-ios-scroll-from-code-unreported",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "`EventKind::Scroll` means the same on every platform.",
+      "correction": "Android told the handler on every change of offset; iOS only when a finger's scroll settled (end of drag or deceleration). A scroll from code settled without any of those, so the handler was never told."
+    }
+  ],
+  "known_limitations": [
+    "Only the Simulator was driven.",
+    "A scroll view without a handler and without a scroll-linked motion has no delegate, so nothing is emitted for it either; that is what Android does too (no listener)."
+  ],
+  "negative_results": [],
+  "recorded": "2026-12-25",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "iOS 26.3 Simulator",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "benchmarks/native-input/drive.py"
+  ],
+  "remediations": [
+    {
+      "change": "`ScionScrollDelegate` implements `scrollViewDidEndScrollingAnimation:` and emits the settled offset, and the `ScrollTo` motion without animation emits it right after `setContentOffset:` (UIKit calls no delegate for that case).",
+      "label": "report a settled scroll from code",
+      "order": 1,
+      "verification": "The native-input scenario: the page moved 400 points and the tap was counted on iOS, but the handler count stayed 0 before the change; it passes after it."
+    }
+  ],
+  "reproduction": {
+    "settled-only-delegate": [
+      "Give a `scroll_view` an `.on_event(EventKind::Scroll, ..)` handler and call `scion::motion::scroll_to(view, 400.0, false)` from a tap.",
+      "On the Simulator, before the change: the offset changes, the handler is not called."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "settled-only-delegate",
+      "statement": "The iOS scroll delegate forwarded the offset only from `scrollViewDidEndDragging:willDecelerate:` and `scrollViewDidEndDecelerating:`, unless the view was a live (virtualized) scroller. A programmatic scroll goes through neither, and `scrollViewDidEndScrollingAnimation:` was not implemented.",
+      "trigger": "`scroll_to` on a scroll view with a scroll handler, such as a carousel with a page indicator.",
+      "verified_by": "The first run of the new scenario on the Simulator (moved 400, taps {jump: 1}, handler told 0), and the delegate's source."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "On iOS a scroll view scrolled from code moves, but its `EventKind::Scroll` handler is not called; on Android it is."
+  ],
+  "title": "iOS did not tell a scroll handler about a scroll from code",
+  "version": "1.0.0"
+}

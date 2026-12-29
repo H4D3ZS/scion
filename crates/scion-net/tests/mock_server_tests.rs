@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use scion_core::Runtime;
 use scion_net::{NetError, Request, fetch, sse};
+use scion_net::ws::Message;
 
 mod common;
 use common::{json, mock, run_until, ws_echo};
@@ -142,7 +143,11 @@ fn websocket_echo_round_trip() {
                 socket.send_binary(vec![1, 2, 3]);
                 socket.send_text("bye");
                 while let Some(message) = socket.next().await {
-                    got.update(|v| v.push(format!("{:?}", message.unwrap())));
+                    let message = match message.unwrap() {
+                        Message::Text(text) => format!("Text({text:?})"),
+                        Message::Binary(bytes) => format!("Binary({bytes:?})"),
+                    };
+                    got.update(|v| v.push(message));
                 }
                 got.update(|v| v.push("closed".into()));
             });

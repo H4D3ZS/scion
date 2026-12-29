@@ -1,6 +1,6 @@
 ---
 name: scion-ui-craft
-description: Build restrained, native-feeling Project Scion screens — token-only color, strict 4/8pt spacing, 3-tier type, mandatory 4-state async screens, thumb-zone ergonomics, and 120–200 FPS GPU motion. Read before writing any UI screen or component.
+description: Build restrained, native-feeling Project Scion screens — token-only color, strict 4/8pt spacing, 3-tier type, mandatory 4-state async screens, thumb-zone ergonomics, and paint-only GPU motion. Read before writing any UI screen or component.
 ---
 
 # Scion UI Craft — Anti-Slop Native Screens
@@ -30,38 +30,42 @@ Every `Query<T>` or async `Store<B>` screen renders ALL four states:
 - **Empty** → one clear sentence of reason + a single primary CTA.
 - **Error** → inline, non-destructive retry banner that PRESERVES stale cached
   items (`QueryState::Stale`), never a full-screen wipe.
-- **Populated** → pooled `cx.lazy_list(...)` with an explicit `.template_id(..)`
+- **Populated** → `virtual_list(..)` or `VirtualList::builder(..)` (a Rust ring of recycled cells)
   and `.placeholder_color(..)` on async images.
 
 ```rust
+let q = cx.use_query::<Vec<Product>>();
+q.load(cx, move || api.json(api.get("/products")));   // once, here; `api` is a `net::Client`
+// where the state is drawn:
 match q.state() {
-    QueryState::Loading => cx.shimmer(),
+    QueryState::Idle | QueryState::Loading => cx.shimmer(),
     QueryState::Error(_) => retry_banner(cx),          // keeps cached rows
     QueryState::Ready(items) | QueryState::Stale(items) => product_list(cx, items),
-    QueryState::Idle => { q.begin_load(); }
 }
 ```
+Only `load` asks for data. `begin_load()` alone changes the state and asks nobody: the shimmer never ends.
 
 ## Native ergonomics
 - **Thumb zone:** primary CTAs (Add to Cart, Checkout, Pay) live in a bottom bar;
-  add `.keyboard_docked()` when the screen has text inputs so the bar tracks the
-  IME at 120 Hz instead of being covered.
+  put `.avoid_keyboard(KeyboardBehavior::PadBottom)` on the screen when it has
+  text inputs, so the keyboard lifts the bar instead of covering it.
 - **Hit targets `>= 44.0 x 44.0`** on every interactive control (`scion verify`
   and `scion identity` fail otherwise). Variant pills, steppers, icon buttons.
 - **Focus chains:** multi-field forms use `ReturnKeyType::Next` → `FocusManager`
   → `ReturnKeyType::Done`, not manual tap-to-advance.
-- **Safe area:** `Screen` injects safe-area + keyboard insets automatically; do
+- **Safe area:** `Screen` injects safe-area insets automatically, and the
+  keyboard's with `.avoid_keyboard(KeyboardBehavior::PadBottom)`; do
   not hardcode notch/home-indicator padding.
 
-## 120–200 FPS motion (details in references/motion-and-gestures.md)
+## Paint-only motion (details in references/motion-and-gestures.md)
 - GPU paint-only transforms: `rt.set_transform(node, Transform { .. })` /
   `.transform(..)` → `MutationOp::SetTransform` with `DirtyKind::PaintOnly`
   (no taffy pass). Use for swipe-to-remove, drags, parallax.
 - Velocity-retaining springs: `SpringSpec { mass, stiffness, damping,
   initial_velocity }` (`.snappy()`, `.with_velocity(v)`); a retargeted spring
   keeps its instantaneous velocity.
-- Hero transitions: `.shared_element("tag")` on the matching nodes on both
-  screens; let the framework interpolate frame + corner radius.
+- Hero transitions: `.hero(key)` on both ends, then `hero::morph(from, to)` after
+  the change that reveals the destination; the host interpolates frame + corner radius.
 
 ## Pre-ship critique (do this before you call a screen done)
 1. Run `scion verify` → `"passed": true`, 0 violations, P99 < 2.0 ms.

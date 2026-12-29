@@ -6,9 +6,11 @@ use std::path::PathBuf;
 
 use scion_cli::doctor::run_doctor_in;
 use scion_cli::plugin::{PluginManifest, parse_plugin_manifest};
+use scion_cli::release::BuildStage;
 use scion_cli::ship::{
-    ShipOptions, ShipPlatform, generate_ios_privacy_manifest, generate_ios_privacy_manifest_for,
-    run_preflight, store_checks, verify_elf_16kb_alignment,
+    AuditPolicy, ShipOptions, ShipPlatform, generate_ios_privacy_manifest,
+    generate_ios_privacy_manifest_for, run_cargo_audit, run_preflight, store_checks,
+    verify_elf_16kb_alignment,
 };
 use scion_cli::store_audit::{
     MachoBuild, audit_android_manifest, audit_elf, audit_entitlements, audit_info_plist,
@@ -58,6 +60,46 @@ fn elf64(segments: &[(u32, u64)]) -> Vec<u8> {
         elf.extend_from_slice(&header);
     }
     elf
+}
+
+/// Like [`elf64`], with each header's `(type, alignment, vaddr, memsz)` so segments have extents.
+fn elf64_with_extents(segments: &[(u32, u64, u64, u64)]) -> Vec<u8> {
+    let mut elf = vec![0u8; 64];
+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+    elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+    elf[56..58].copy_from_slice(&(segments.len() as u16).to_le_bytes());
+    for (kind, align, vaddr, memsz) in segments {
+        let mut header = [0u8; 56];
+        header[..4].copy_from_slice(&kind.to_le_bytes());
+        header[16..24].copy_from_slice(&vaddr.to_le_bytes());
+        header[40..48].copy_from_slice(&memsz.to_le_bytes());
+        header[48..].copy_from_slice(&align.to_le_bytes());
+        elf.extend_from_slice(&header);
+    }
+    elf
+}
+
+const PT_GNU_RELRO: u32 = 0x6474_e552;
+
+#[test]
+fn relro_must_end_on_a_16kb_boundary_or_fill_its_load_segment() {
+    // A data segment at 0x8000 of 0x8000 bytes, holding a RELRO region that starts inside it.
+    let load = (PT_LOAD, 0x4000, 0x8000, 0x8000);
+    let text = (PT_LOAD, 0x4000, 0x0, 0x8000);
+
+    // RELRO ends on a 16 KB boundary: fine, wherever the load segment ends.
+    let aligned = elf64_with_extents(&[text, load, (PT_GNU_RELRO, 1, 0x8000, 0x4000)]);
+    assert!(verify_elf_16kb_alignment(&aligned).is_ok());
+
+    // RELRO ends off a boundary but exactly where its load segment ends: the linker can protect it.
+    let fills = elf64_with_extents(&[text, (PT_LOAD, 0x4000, 0x8000, 0x5230), (PT_GNU_RELRO, 1, 0x8000, 0x5230)]);
+    assert!(verify_elf_16kb_alignment(&fills).is_ok());
+
+    // RELRO ends off a boundary with more of its load segment after it: aligned loads do not save it.
+    let short = elf64_with_extents(&[text, load, (PT_GNU_RELRO, 1, 0x8000, 0x5230)]);
+    let err = verify_elf_16kb_alignment(&short).expect_err("a short RELRO must be refused");
+    assert!(err.contains("PT_GNU_RELRO") && err.contains("0xd230"), "{err}");
 }
 
 #[test]
@@ -443,4 +485,159 @@ fn ship_preflight_stops_on_a_store_violation() {
     opts.bundle_id = Some("bad_id".into());
     let error = run_preflight(&opts).expect_err("invalid bundle identifier");
     assert!(error.contains("store:ios-info-plist") && error.contains("bad_id"), "{error}");
+}
+
+#[test]
+fn a_check_or_a_verify_that_never_ran_is_not_a_pass_for_a_store_build() {
+    let dir = TempDir::new("ship-not-run");
+    // No dependency on `scion`, so --static-only compiles nothing and `scion verify` cannot run.
+    dir.write("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\n");
+    dir.write("src/lib.rs", "");
+
+    let preflight = |set: &dyn Fn(&mut ShipOptions)| {
+        let mut opts = ShipOptions::new(ShipPlatform::Ios, "demo", dir.0.clone());
+        opts.static_check_only = true;
+        set(&mut opts);
+        run_preflight(&opts).err().unwrap_or_default()
+    };
+
+    // The owner's ruling, applied to a check that could not do its job rather than to an advisory:
+    // the store stages block, and nothing else does.
+    for stage in [BuildStage::Production, BuildStage::PostDev] {
+        let store = preflight(&|o| o.stage = Some(stage));
+        assert!(store.contains("scion verify never ran"), "{stage:?}: {store}");
+        assert!(store.contains("does not depend on `scion`"), "the reason travels with it: {store}");
+    }
+
+    // A developer with the same unverifiable app still gets a build.
+    for (stage, ad_hoc) in [(None, false), (Some(BuildStage::Dev), false), (Some(BuildStage::PostDev), true)] {
+        let dev = preflight(&|o| (o.stage, o.ad_hoc) = (stage, ad_hoc));
+        assert!(!dev.contains("never ran"), "{stage:?} must not block: {dev}");
+    }
+
+    // A dry run of the store stage previews without failing.
+    let dry = preflight(&|o| {
+        o.stage = Some(BuildStage::Production);
+        o.dry_run = true;
+    });
+    assert!(!dry.contains("never ran"), "a preview reports but does not block: {dry}");
+}
+
+// ---- the dependency audit gate ----
+
+/// Writes a `deny.toml` whose single accepted advisory carries `reason`.
+fn accepting(dir: &TempDir, reason: &str) {
+    dir.write(
+        "deny.toml",
+        format!("[advisories]\nversion = 2\nignore = [\n    {{ id = \"RUSTSEC-2026-0543\", reason = \"{reason}\" }},\n]\n"),
+    );
+}
+
+#[test]
+fn only_a_store_bound_build_is_blocked_by_the_dependency_audit() {
+    let dir = TempDir::new("audit-policy");
+    let policy = |set: &dyn Fn(&mut ShipOptions)| {
+        let mut opts = ShipOptions::new(ShipPlatform::Ios, "demo", dir.0.clone());
+        set(&mut opts);
+        AuditPolicy::for_ship(&opts)
+    };
+
+    // Dev only reports: a developer with no cargo-audit still gets a build, also to rehearse a stage.
+    assert_eq!(policy(&|_| {}), AuditPolicy::Advisory);
+    assert_eq!(policy(&|o| o.stage = Some(BuildStage::Dev)), AuditPolicy::Advisory);
+    assert_eq!(policy(&|o| (o.stage, o.ad_hoc) = (Some(BuildStage::PostDev), true)), AuditPolicy::Advisory);
+
+    // The App Store and Play block, TestFlight and Internal Testing among them, whether reached by stage or
+    // by upload.
+    assert_eq!(policy(&|o| o.stage = Some(BuildStage::PostDev)), AuditPolicy::Blocking);
+    assert_eq!(policy(&|o| o.stage = Some(BuildStage::Production)), AuditPolicy::Blocking);
+    assert_eq!(policy(&|o| o.upload = true), AuditPolicy::Blocking);
+
+    // A dry run of a store stage previews the block without failing.
+    assert_eq!(
+        policy(&|o| {
+            o.stage = Some(BuildStage::Production);
+            o.dry_run = true;
+        }),
+        AuditPolicy::Preview
+    );
+}
+
+#[test]
+fn an_exception_that_ran_out_stops_silencing_its_advisory() {
+    let dir = TempDir::new("audit-lapsed");
+    accepting(&dir, "chrono is unmaintained; expires 2020-01-01");
+
+    // `cargo audit` reads only the bare id list in `.cargo/audit.toml` and cannot see the date, so
+    // without this check a lapsed exception would keep passing a store build.
+    let blocked = run_cargo_audit(&dir.0, AuditPolicy::Blocking);
+    assert!(!blocked.ok, "a lapsed exception must block a store build: {}", blocked.detail);
+    assert!(
+        blocked.detail.contains("RUSTSEC-2026-0543") && blocked.detail.contains("expired 2020-01-01"),
+        "{}",
+        blocked.detail
+    );
+
+    // The same finding only warns on the way to a developer's phone.
+    let advisory = run_cargo_audit(&dir.0, AuditPolicy::Advisory);
+    assert!(advisory.ok, "a dev build still builds: {}", advisory.detail);
+    assert!(advisory.detail.contains("not blocking"), "{}", advisory.detail);
+
+    // A dry run says what the real thing would do, rather than quietly differing from it.
+    let preview = run_cargo_audit(&dir.0, AuditPolicy::Preview);
+    assert!(preview.ok, "a dry run does not fail: {}", preview.detail);
+    assert!(preview.detail.contains("would block"), "{}", preview.detail);
+}
+
+#[test]
+fn an_exception_still_in_date_is_honoured_and_one_without_a_date_is_reported() {
+    let dated = TempDir::new("audit-dated");
+    accepting(&dated, "chrono is unmaintained; expires 2099-12-31");
+    let result = run_cargo_audit(&dated.0, AuditPolicy::Blocking);
+    assert!(
+        !result.detail.contains("lapsed"),
+        "an exception still in date is not a finding: {}",
+        result.detail
+    );
+
+    let undated = TempDir::new("audit-undated");
+    accepting(&undated, "chrono is unmaintained, no date at all");
+    let result = run_cargo_audit(&undated.0, AuditPolicy::Blocking);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("RUSTSEC-2026-0543") && w.contains("no `expires")),
+        "an acceptance with no expiry is reported: {:?}",
+        result.warnings
+    );
+}
+
+#[test]
+fn an_audit_that_could_not_run_is_not_a_pass() {
+    // No `Cargo.lock`, so there is nothing to audit. The old gate called that a skip and shipped.
+    let dir = TempDir::new("audit-unrun");
+
+    let blocked = run_cargo_audit(&dir.0, AuditPolicy::Blocking);
+    assert!(!blocked.ok, "an unaudited store build is not a clean one: {}", blocked.detail);
+    assert!(blocked.detail.contains("did not run"), "{}", blocked.detail);
+    assert!(blocked.detail.contains("Cargo.lock"), "it says which reason: {}", blocked.detail);
+
+    let advisory = run_cargo_audit(&dir.0, AuditPolicy::Advisory);
+    assert!(advisory.ok, "a dev build is unaffected: {}", advisory.detail);
+}
+
+#[test]
+fn a_debug_or_test_build_is_not_for_a_store() {
+    let manifest = |flag: &str| {
+        audit_android_manifest(&format!(
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\
+             <uses-sdk android:minSdkVersion=\"24\" android:targetSdkVersion=\"36\"/>\
+             <application {flag}/></manifest>"
+        ))
+    };
+    assert!(manifest("android:debuggable=\"false\"").passed());
+    for flag in ["android:debuggable", "android:testOnly"] {
+        assert!(manifest(&format!("{flag}=\"true\"")).errors[0].contains(flag));
+    }
 }

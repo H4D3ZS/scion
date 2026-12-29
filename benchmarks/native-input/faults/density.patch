@@ -1,0 +1,84 @@
+diff --git a/crates/scion-android/src/jni_bridge.rs b/crates/scion-android/src/jni_bridge.rs
+index 9549062..8ef5cba 100644
+--- a/crates/scion-android/src/jni_bridge.rs
++++ b/crates/scion-android/src/jni_bridge.rs
+@@ -673,7 +673,7 @@ impl AndroidAppState {
+         if self.runtime.needs_restyle() {
+             scion_layout::lifecycle::request_rebuild();
+         }
+-        let redensified = last.scale_factor != next.scale_factor;
++        let redensified = false;
+         if redensified {
+             // Text was measured in the old pixels.
+             self.glyphs.clear();
+diff --git a/crates/scion-android/src/pack.rs b/crates/scion-android/src/pack.rs
+index ec16774..c010b9a 100644
+--- a/crates/scion-android/src/pack.rs
++++ b/crates/scion-android/src/pack.rs
+@@ -1988,7 +1988,7 @@ impl AndroidFramePacker {
+     /// Tells the packer the density Java applies the next frame at. After a change that frame is sent
+     /// in full, since the same dp are now other pixels.
+     fn set_scale_factor(&mut self, scale_factor: f32) {
+-        self.redensified |= self.scale_factor.replace(scale_factor).is_some_and(|last| last != scale_factor);
++        self.redensified |= self.scale_factor.replace(scale_factor).is_some_and(|_| false);
+     }
+ 
+     /// Resolves screen-space frames into parent-relative Android dp coordinates and encodes
+diff --git a/crates/scion-core/src/runtime.rs b/crates/scion-core/src/runtime.rs
+index 2bc02a6..aa6f9e5 100644
+--- a/crates/scion-core/src/runtime.rs
++++ b/crates/scion-core/src/runtime.rs
+@@ -1056,13 +1056,12 @@ impl Runtime {
+         let viewport = Viewport { dark_mode: self.appearance.is_dark(viewport.dark_mode), ..viewport };
+         if self.viewport != viewport {
+             let font_rescaled = self.viewport.font_scale != viewport.font_scale;
+-            let redensified = self.viewport.scale_factor != viewport.scale_factor;
+             self.needs_restyle |= self.root.is_some() && self.viewport.dark_mode != viewport.dark_mode;
+             self.viewport = viewport;
+             self.layout_dirty = true;
+             let mut store = self.signals.borrow_mut();
+             for (id, node) in self.nodes.iter() {
+-                if node.is_viewport_responsive() || (font_rescaled && node.is_text_bearing()) || redensified {
++                if node.is_viewport_responsive() || (font_rescaled && node.is_text_bearing()) {
+                     store.mark_node_dirty(id);
+                 }
+             }
+@@ -2535,7 +2534,7 @@ impl Runtime {
+         // The platform multiplies sizes by these scales when it applies an op, so a new scale needs
+         // the op again. `scion-layout` does the same for frames.
+         let scales = (self.viewport.font_scale, self.viewport.scale_factor);
+-        let redensified = snapshot.scales.1 != scales.1;
++        let redensified = false;
+ 
+         if redensified || node.transform != snapshot.transform {
+             if let Some(transform) = node.transform {
+@@ -2569,7 +2568,7 @@ impl Runtime {
+         let resolved_text_style = node.resolved_text_style(&self.viewport);
+         // As at mount: a node with nothing of its own is left with the native look.
+         let has_text_style = node.is_text_bearing() || resolved_text_style != ResolvedTextStyle::default();
+-        if (snapshot.scales != scales && has_text_style) || resolved_text_style != snapshot.text_style {
++        if (snapshot.scales.0 != scales.0 && has_text_style) || resolved_text_style != snapshot.text_style {
+             ops.push(MutationOp::SetTextStyle {
+                 id,
+                 font_size: resolved_text_style.font_size,
+diff --git a/crates/scion-layout/src/engine.rs b/crates/scion-layout/src/engine.rs
+index 1353ed1..2712741 100644
+--- a/crates/scion-layout/src/engine.rs
++++ b/crates/scion-layout/src/engine.rs
+@@ -389,7 +389,7 @@ impl LayoutEngine {
+ 
+         // The platform turns points into pixels when it applies an op, so at a new density even an
+         // unchanged frame has to be sent again.
+-        let redensified = self.last_scale_factor.replace(viewport.scale_factor).is_some_and(|last| last != viewport.scale_factor);
++        let redensified = self.last_scale_factor.replace(viewport.scale_factor).is_some_and(|_| false);
+         if redensified {
+             self.last_frames.clear();
+             self.last_content_sizes.clear();
+@@ -678,7 +678,6 @@ fn measure_key(node: &scion_core::UiNode, viewport: &scion_core::Viewport, font_
+     font_generation.hash(&mut h);
+     viewport.font_scale.to_bits().hash(&mut h);
+     // Platforms measure in whole pixels, so the size in points depends on the density.
+-    viewport.scale_factor.to_bits().hash(&mut h);
+     if let Some((src, _)) = &node.image {
+         // An image node has no size of its own: only having one matters, not its (large) bytes.
+         std::mem::discriminant(src).hash(&mut h);

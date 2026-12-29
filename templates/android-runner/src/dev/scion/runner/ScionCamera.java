@@ -8,6 +8,7 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
@@ -52,6 +53,13 @@ final class ScionCamera {
     private float zoom = 1.0f;
     private String cameraId;
     private CaptureRequest.Builder previewBuilder;
+    /** Bumped by every close: what an earlier open still delivers is closed on arrival. */
+    private int generation;
+    /** {@code openCamera} calls the system has not answered. */
+    private int opening;
+    private int captures;
+    /** The capture that has not been reported, or 0. */
+    private int pendingCapture;
 
     ScionCamera(Context context, ScionHost host) {
         this.context = context;
@@ -62,14 +70,20 @@ final class ScionCamera {
     /** Builds the preview surface; opening is deferred until the texture is ready. */
     synchronized TextureView createPreview() {
         startThread();
-        textureView = new TextureView(context);
-        textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+        final TextureView view = new TextureView(context);
+        textureView = view;
+        view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { openCamera(); }
             @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {}
-            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { closeCamera(); return true; }
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                boolean current;
+                synchronized (ScionCamera.this) { current = view == textureView; }
+                if (current) { closeCamera(); }
+                return true;
+            }
             @Override public void onSurfaceTextureUpdated(SurfaceTexture st) {}
         });
-        return textureView;
+        return view;
     }
 
     private void startThread() {
@@ -115,8 +129,26 @@ final class ScionCamera {
         return best;
     }
 
+    /** Opens the camera for a mounted preview that could not: the permission came later. */
+    void openIfClosed() {
+        synchronized (this) {
+            if (device != null || opening > 0) { return; }
+        }
+        openCamera();
+    }
+
+    private void openCamera() {
+        int unfinished;
+        synchronized (this) {
+            unfinished = closeDevice();
+            openDevice();
+        }
+        finishCapture(unfinished, "");
+    }
+
+    /** Callers hold the monitor. */
     @SuppressWarnings("MissingPermission")
-    private synchronized void openCamera() {
+    private void openDevice() {
         if (textureView == null || !textureView.isAvailable()) { return; }
         cameraId = pickCameraId(frontFacing);
         if (cameraId == null) { return; }
@@ -124,17 +156,81 @@ final class ScionCamera {
             qrReader = ImageReader.newInstance(previewSize.getWidth(), previewSize.getHeight(), ImageFormat.YUV_420_888, 2);
             qrReader.setOnImageAvailableListener(this::onQrFrame, handler);
             jpegReader = ImageReader.newInstance(previewSize.getWidth(), previewSize.getHeight(), ImageFormat.JPEG, 1);
-            manager.openCamera(cameraId, new CameraDevice.StateCallback() {
-                @Override public void onOpened(CameraDevice d) { device = d; startSession(); }
-                @Override public void onDisconnected(CameraDevice d) { d.close(); device = null; }
-                @Override public void onError(CameraDevice d, int e) { d.close(); device = null; }
-            }, handler);
-        } catch (CameraAccessException | SecurityException | IllegalStateException e) {
-            // preview unavailable
+            manager.openCamera(cameraId, new DeviceCallback(generation), handler);
+            opening++;
+        } catch (CameraAccessException | SecurityException | IllegalArgumentException | IllegalStateException e) {
+            // Preview unavailable; the caller reports a capture the old camera left.
+            closeDevice();
         }
     }
 
+    /** Follows one {@code openCamera}: its camera may arrive after the preview went away. */
+    private final class DeviceCallback extends CameraDevice.StateCallback {
+        private final int openedFor;
+        private boolean settled;
+
+        DeviceCallback(int openedFor) {
+            this.openedFor = openedFor;
+        }
+
+        @Override public void onOpened(CameraDevice d) {
+            synchronized (ScionCamera.this) {
+                settle();
+                if (openedFor == generation) {
+                    device = d;
+                    startSession();
+                } else {
+                    d.close();
+                }
+                quitWhenReleased();
+            }
+        }
+
+        @Override public void onDisconnected(CameraDevice d) { lost(d); }
+
+        @Override public void onError(CameraDevice d, int error) { lost(d); }
+
+        private void lost(CameraDevice d) {
+            int unfinished;
+            synchronized (ScionCamera.this) {
+                settle();
+                d.close();
+                unfinished = openedFor == generation ? closeDevice() : 0;
+                quitWhenReleased();
+            }
+            finishCapture(unfinished, "");
+        }
+
+        private void settle() {
+            if (!settled) {
+                settled = true;
+                opening--;
+            }
+        }
+    }
+
+    /** Stops the camera thread, unless a camera it must close is still on its way. */
+    private void quitWhenReleased() {
+        if (textureView == null && opening == 0 && thread != null) {
+            thread.quitSafely();
+            thread = null;
+            handler = null;
+        }
+    }
+
+    /** The host is going away. */
+    void release() {
+        int unfinished;
+        synchronized (this) {
+            textureView = null;
+            unfinished = closeDevice();
+            quitWhenReleased();
+        }
+        finishCapture(unfinished, "");
+    }
+
     private void startSession() {
+        final int startedFor = generation;
         try {
             SurfaceTexture st = textureView.getSurfaceTexture();
             if (st == null || device == null) { return; }
@@ -146,13 +242,19 @@ final class ScionCamera {
             List<Surface> outputs = new ArrayList<>(Arrays.asList(previewSurface, qrReader.getSurface(), jpegReader.getSurface()));
             device.createCaptureSession(outputs, new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession s) {
-                    session = s;
-                    applyControls();
-                    repeatPreview();
+                    synchronized (ScionCamera.this) {
+                        if (startedFor != generation) {
+                            s.close();
+                            return;
+                        }
+                        session = s;
+                        applyControls();
+                        repeatPreview();
+                    }
                 }
                 @Override public void onConfigureFailed(CameraCaptureSession s) {}
             }, handler);
-        } catch (CameraAccessException | IllegalStateException e) {
+        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException e) {
             // session failed
         }
     }
@@ -191,9 +293,8 @@ final class ScionCamera {
     }
 
     private void onQrFrame(ImageReader reader) {
-        Image image = reader.acquireLatestImage();
-        if (image == null) { return; }
-        try {
+        try (Image image = reader.acquireLatestImage()) {
+            if (image == null) { return; }
             Image.Plane[] planes = image.getPlanes();
             if (planes.length > 0) {
                 ByteBuffer buf = planes[0].getBuffer();
@@ -209,43 +310,63 @@ final class ScionCamera {
             }
         } catch (IllegalStateException e) {
             // frame dropped
-        } finally {
-            image.close();
         }
     }
 
-    synchronized void capturePhoto() {
-        if (device == null || session == null) {
-            host.nativeOnCameraCapture("");
-            return;
+    void capturePhoto() {
+        int capture;
+        synchronized (this) {
+            capture = ++captures;
+            pendingCapture = capture;
+            if (startCapture(capture)) { return; }
         }
+        finishCapture(capture, "");
+    }
+
+    /** Callers hold the monitor. */
+    private boolean startCapture(final int capture) {
+        if (device == null || session == null) { return false; }
         try {
             final File dest = new File(context.getCacheDir(), "scion-photo-" + System.nanoTime() + ".jpg");
             jpegReader.setOnImageAvailableListener(r -> {
-                Image img = r.acquireLatestImage();
                 boolean ok = false;
-                if (img != null) {
-                    try {
+                try (Image img = r.acquireLatestImage()) {
+                    if (img != null) {
                         ByteBuffer bytes = img.getPlanes()[0].getBuffer();
                         byte[] data = new byte[bytes.remaining()];
                         bytes.get(data);
                         try (FileOutputStream out = new FileOutputStream(dest)) { out.write(data); ok = true; }
-                    } catch (Exception e) {
-                        ok = false;
-                    } finally {
-                        img.close();
                     }
+                } catch (Exception e) {
+                    ok = false;
                 }
-                host.nativeOnCameraCapture(ok ? dest.getAbsolutePath() : "");
+                finishCapture(capture, ok ? dest.getAbsolutePath() : "");
             }, handler);
             CaptureRequest.Builder cap = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             cap.addTarget(jpegReader.getSurface());
             cap.set(CaptureRequest.FLASH_MODE, torchOn ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
             applyZoom(cap);
-            session.capture(cap.build(), null, handler);
-        } catch (CameraAccessException | IllegalStateException e) {
-            host.nativeOnCameraCapture("");
+            session.capture(cap.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest request, CaptureFailure failure) {
+                    finishCapture(capture, "");
+                }
+            }, handler);
+            return true;
+        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException e) {
+            return false;
         }
+    }
+
+    /**
+     * Reports capture {@code capture} once ({@code ""} is a failure), whichever of the image, the
+     * failure or the closing camera comes first. Callers do not hold the monitor: this runs app code.
+     */
+    private void finishCapture(int capture, String path) {
+        synchronized (this) {
+            if (capture == 0 || pendingCapture != capture) { return; }
+            pendingCapture = 0;
+        }
+        host.nativeOnCameraCapture(path);
     }
 
     synchronized void setTorch(boolean on) {
@@ -267,17 +388,29 @@ final class ScionCamera {
         }
     }
 
-    synchronized void switchCamera(boolean front) {
-        if (frontFacing == front) { return; }
-        frontFacing = front;
-        closeCamera();
+    void switchCamera(boolean front) {
+        synchronized (this) {
+            if (frontFacing == front) { return; }
+            frontFacing = front;
+        }
         openCamera();
     }
 
-    private synchronized void closeCamera() {
+    private void closeCamera() {
+        int unfinished;
+        synchronized (this) {
+            unfinished = closeDevice();
+        }
+        finishCapture(unfinished, "");
+    }
+
+    /** Callers hold the monitor, and report the returned capture (0 for none) without it. */
+    private int closeDevice() {
+        generation++;
         if (session != null) { session.close(); session = null; }
         if (device != null) { device.close(); device = null; }
         if (qrReader != null) { qrReader.close(); qrReader = null; }
         if (jpegReader != null) { jpegReader.close(); jpegReader = null; }
+        return pendingCapture;
     }
 }

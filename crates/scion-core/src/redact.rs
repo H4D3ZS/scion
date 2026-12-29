@@ -5,7 +5,8 @@
 //! [`crate::StoreDebugSnapshot`] format `Store` state with `{:?}`. Wrapping a secret
 //! (`Signal`-backed token, password, API key, …) in `Redacted<T>` guarantees it never leaks into
 //! those debug surfaces — even in debug builds — because `Debug` is masked at the type level and
-//! the derived `Debug` of any enclosing struct delegates to this masked impl.
+//! the derived `Debug` of any enclosing struct delegates to this masked impl. A snapshot also hides what is
+//! only named like a secret, but a name can mislead it and this cannot.
 
 use core::cmp::Ordering;
 use core::fmt;

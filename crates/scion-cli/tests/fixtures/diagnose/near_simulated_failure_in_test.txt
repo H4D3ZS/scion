@@ -1,0 +1,14 @@
+running 1 test
+error: failed to write x: No space left on device (os error 28)
+simulated: MyApp: no identity found
+test storage::tests::full_disk ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored
+
+error[E0308]: mismatched types
+ --> src/lib.rs:7:3
+  |
+7 |   total
+  |   ^^^^^ expected `u32`, found `&str`
+
+error: could not compile `notes` (lib) due to 1 previous error

@@ -1,0 +1,1 @@
+../../../../../../skills/scion/references/platform-view.md

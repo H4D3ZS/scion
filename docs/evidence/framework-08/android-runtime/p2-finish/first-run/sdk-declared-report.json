@@ -1,0 +1,50 @@
+{
+  "serial": "emulator-5554",
+  "stage": "sdk-declared",
+  "when": "2026-12-29T10:58:32",
+  "fingerprint": "Android/sdk_phone64_arm64/emu64a:16/BE2A.250530.026.D1/13818094:userdebug/test-keys",
+  "sdk_int": "36",
+  "abi": "arm64-v8a",
+  "density": "Physical density: 440",
+  "size": "Physical size: 1080x2340",
+  "font_scale": "1.0",
+  "bound_before": "bound text=\"probe\" rich=\"rich\" num=50.0 toggle=true submits=0",
+  "actions": [
+    {
+      "do": "tap:probe.btn.sdk",
+      "sent": "passed: tapped probe.btn.sdk at 815,533",
+      "bound_after": ""
+    }
+  ],
+  "accessibility_nodes": 29,
+  "view_tree_nodes": 37,
+  "tree": [
+    {
+      "outcome": "not-executed",
+      "note": "no --expect file given"
+    }
+  ],
+  "readouts": {
+    "probe.readout.viewport": "vp w=392.73 h=850.91 s=2.75 fs=1.00 dark=1 top=49.5 bot=48.0 left=0.0 right=0.0 kb=0.0 rtl=0",
+    "probe.readout.sdk": "clip=roundtrip | dev=Android/unknown/Android SDK built for arm64 os=16 phys=false loc=en-US | batt=1.00 | net=NetworkStatus { is_connected: true, kind: Cellular, is_expensive: true, is_constrained: false } | haptic=sent | keep_awake=sent | push_perm=Denied | notify=Ok(()) | hooks=1",
+    "probe.readout.store": "store: read kept-across-restart",
+    "probe.readout.bound": "bound text=\"probe\" rich=\"rich\" num=50.0 toggle=true submits=0"
+  },
+  "bindings": {
+    "switch_checkable": true,
+    "switch_checked": true,
+    "button_clickable": true,
+    "text_input_focusable": true,
+    "text_input_text": "probe",
+    "rich_text_text": "rich",
+    "scroll_view_scrollable": true,
+    "lazy_list_scrollable": false
+  },
+  "activity_records": [
+    "ActivityRecord{98928590 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t734}",
+    "ActivityRecord{98928590 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t734}",
+    "ActivityRecord{98928590 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t734}",
+    "ActivityRecord{98928590 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t734}"
+  ],
+  "recents_label": null
+}

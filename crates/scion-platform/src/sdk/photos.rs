@@ -1,10 +1,10 @@
 //! `scion::sdk::photos` — the system photo/video picker (iOS `PHPickerViewController`, Android
-//! `ACTION_PICK_IMAGES` / the Photo Picker). Selection is asynchronous: picked items (or an empty
-//! cancel / error) arrive via a one-shot callback. On iOS 14+ and Android 13+ the modern pickers
-//! run out-of-process and require no library permission.
+//! `ACTION_GET_CONTENT`). Selection is asynchronous: picked items (or an empty
+//! cancel / error) arrive via a one-shot callback. Neither picker needs
+//! a library permission.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use super::SdkError;
 
@@ -27,7 +27,8 @@ pub struct PhotoPickerOptions {
     pub filter: MediaFilter,
     /// Allow selecting more than one item.
     pub allow_multiple: bool,
-    /// Maximum selection count (`0` = backend default/unbounded). Ignored when not multiple.
+    /// Maximum selection count (`0` = backend default/unbounded). Ignored when not multiple,
+    /// and always on Android.
     pub max: usize,
 }
 
@@ -57,22 +58,30 @@ pub trait PhotoPicker: Send + Sync {
     fn pick(&self, options: &PhotoPickerOptions, callback: PhotosPickCallback);
 }
 
-type Provider = Box<dyn PhotoPicker>;
+type Provider = Arc<dyn PhotoPicker>;
 
 fn registry() -> &'static Mutex<Option<Provider>> {
     static PROVIDER: OnceLock<Mutex<Option<Provider>>> = OnceLock::new();
     PROVIDER.get_or_init(|| Mutex::new(None))
 }
 
+/// The installed backend. The lock is released before it is called, because a backend may run a
+/// callback at once and that callback may use this module again.
+fn backend() -> Option<Provider> {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Installs the native photo-picker backend (host only).
 pub fn install(provider: impl PhotoPicker + 'static) {
-    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(provider));
+    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(provider));
 }
 
 /// Presents the photo picker. Without a backend, `callback` fires with [`SdkError::Unavailable`].
 pub fn pick(options: PhotoPickerOptions, callback: PhotosPickCallback) {
-    let guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-    match guard.as_ref() {
+    match backend() {
         Some(p) => p.pick(&options, callback),
         None => callback(Err(SdkError::Unavailable("no photo picker backend installed".into()))),
     }

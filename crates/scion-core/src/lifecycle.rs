@@ -1,6 +1,7 @@
-//! Application lifecycle events and the state snapshot persisted when the app is backgrounded.
+//! Application lifecycle events, why the app was opened, and the state snapshot persisted when the
+//! app is backgrounded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
 /// Application lifecycle transition delivered by the platform host.
@@ -41,6 +42,121 @@ impl LifecycleEvent {
             _ => None,
         }
     }
+}
+
+/// Why the app was opened, or opened again while it was running.
+///
+/// It is not a [`LifecycleEvent`]: those carry nothing and a repeat of one is dropped, while an
+/// opening carries where the user wants to go, and the second tap on the same link counts too.
+///
+/// Read [`crate::Runtime::launch_reason`] while the app is built, and register
+/// [`crate::Runtime::on_launch`] for what opens it later. The link of a [`Self::Link`] or a
+/// [`Self::Notification`] also goes to the router by itself, through the same gate as any deep link.
+/// Everything in here comes from outside the app: treat it as input, not as an instruction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum LaunchReason {
+    /// The user opened it from the launcher, or the system did not say why.
+    #[default]
+    User,
+    /// A deep link or universal link.
+    Link {
+        /// The whole URL.
+        url: String,
+    },
+    /// The user tapped a notification.
+    Notification {
+        /// The identifier it was posted with.
+        id: String,
+        /// The button that was tapped, or `None` for the notification itself.
+        action: Option<String>,
+        /// The `link` of its payload: where it leads.
+        link: Option<String>,
+        /// The payload as a JSON object.
+        payload_json: String,
+    },
+    /// The system started the process to run a task of [`crate::background`], with no screen.
+    BackgroundTask {
+        /// The identifier the task was registered with.
+        identifier: String,
+    },
+    /// The system brought a screen back that it had taken away to free memory.
+    Restored,
+}
+
+impl LaunchReason {
+    /// The link the router is given, when there is one.
+    #[must_use]
+    pub fn link(&self) -> Option<&str> {
+        match self {
+            Self::Link { url } => Some(url.as_str()),
+            Self::Notification { link, .. } => link.as_deref(),
+            _ => None,
+        }
+        .filter(|link| !link.is_empty())
+    }
+}
+
+/// Openings on their way from the platform to the runtime. A tap can arrive before there is a
+/// runtime to tell, and the platform can report one tap twice (iOS hands it to the notification
+/// delegate and to the scene), so a host leaves each here and takes them out once it can deliver.
+#[derive(Debug, Default)]
+pub struct Arrivals {
+    waiting: VecDeque<LaunchReason>,
+    claimed: VecDeque<String>,
+    held: bool,
+}
+
+impl Arrivals {
+    /// How many openings wait, and how many claims are remembered, before the oldest goes.
+    pub const KEPT: usize = 16;
+
+    /// Nothing has arrived.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { waiting: VecDeque::new(), claimed: VecDeque::new(), held: false }
+    }
+
+    /// Leaves `reason` for the runtime. `claim` names this one tap where the platform has a name
+    /// for it; a second arrival with the same claim is dropped and answers `false`.
+    pub fn arrive(&mut self, reason: LaunchReason, claim: Option<&str>) -> bool {
+        if let Some(claim) = claim {
+            if self.claimed.iter().any(|seen| seen == claim) {
+                return false;
+            }
+            keep(&mut self.claimed, claim.to_owned());
+        }
+        keep(&mut self.waiting, reason);
+        true
+    }
+
+    /// The opening that waits longest: what the tree about to be built was opened for.
+    #[must_use]
+    pub fn first(&self) -> Option<&LaunchReason> {
+        self.waiting.front()
+    }
+
+    /// While `held`, [`Self::take`] gives nothing: what waits is for a runtime that is still to be
+    /// built, and the one it replaces must not have it.
+    pub fn hold(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// Takes every waiting opening, oldest first.
+    pub fn take(&mut self) -> Vec<LaunchReason> {
+        if self.held {
+            return Vec::new();
+        }
+        self.waiting.drain(..).collect()
+    }
+}
+
+fn keep<T>(queue: &mut VecDeque<T>, item: T) {
+    if queue.len() == Arrivals::KEPT {
+        queue.pop_front();
+    }
+    queue.push_back(item);
 }
 
 const MAGIC: [u8; 4] = *b"SCSS";

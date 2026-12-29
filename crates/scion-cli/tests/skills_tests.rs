@@ -2,7 +2,8 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scion_cli::skills::{
-    BUNDLED_SKILLS, SkillTarget, generate_agents_md, install_selected, install_skills,
+    BUNDLED_SKILLS, SkillTarget, full_guide, generate_agents_md, guide_parts, install_selected, install_skills,
+    write_agents_md,
 };
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
@@ -75,19 +76,17 @@ fn scion_skills_install_writes_all_six_skill_md_files_with_valid_frontmatter() {
             );
             assert_eq!(name_val, name, "frontmatter name mismatch in {}", path.display());
 
-            // SKILL.md entrypoints stay lean (< 140 lines); `scion` carries the 16 compiled
-            // recipes and the error table, so it is the one long skill.
-            assert!(
-                name == "scion" || body.lines().count() < 140,
-                "{} SKILL.md must be < 140 lines, got {}",
-                name,
-                body.lines().count()
-            );
+            // SKILL.md entrypoints stay lean. `scion` carries two whole recipes, so it is measured
+            // in bytes; its other recipes and the error table are references.
+            let (size, limit) = if name == "scion" { (body.len(), 12_500) } else { (body.lines().count(), 139) };
+            assert!(size <= limit, "{name} SKILL.md must stay under {limit}, got {size}");
         }
     }
 
     // References are installed alongside the skills that ship them.
     for (skill, reference) in [
+        ("scion", "form.md"),
+        ("scion", "errors-and-fixes.md"),
         ("scion", "themes/liquid-glass.md"),
         ("scion", "themes/warm-commerce.md"),
         ("scion-ui-craft", "motion-and-gestures.md"),
@@ -162,4 +161,50 @@ fn generated_agents_md_is_under_100_lines_and_covers_invariants_and_triggers() {
     for skill in ALL_SKILLS {
         assert!(agents.contains(skill), "AGENTS.md missing trigger for `{skill}`");
     }
+}
+
+/// It replaced whatever a team had written there, without a word.
+#[test]
+fn an_agents_md_the_team_wrote_is_never_overwritten() {
+    let tmp = unique_temp_dir("agents_md");
+    let ours = tmp.join("AGENTS.md");
+    assert_eq!(write_agents_md(&tmp).unwrap(), ours);
+    assert_eq!(fs::read_to_string(&ours).unwrap(), generate_agents_md());
+    // Its own text is not a conflict.
+    assert_eq!(write_agents_md(&tmp).unwrap(), ours);
+    assert!(!tmp.join("AGENTS.scion.md").exists());
+
+    fs::write(&ours, "# Our rules\n").unwrap();
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_scion"))
+        .args(["skills", "install", "--target", "claude", "--skill", "scion-ship-audit"])
+        .arg(&tmp)
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    assert_eq!(fs::read_to_string(&ours).unwrap(), "# Our rules\n");
+    assert_eq!(fs::read_to_string(tmp.join("AGENTS.scion.md")).unwrap(), generate_agents_md());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("AGENTS.md was not changed"));
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+/// The website, the dataset tooling and the recipe doctests read the guide from `ai/SKILL.md`.
+#[test]
+fn the_one_file_guide_is_the_core_and_its_references() {
+    let committed = include_str!("../../../ai/SKILL.md");
+    assert!(
+        committed == full_guide(),
+        "ai/SKILL.md is stale: run `scion docs --guide > ai/SKILL.md`"
+    );
+}
+
+/// A reference nobody lists is never opened, and a listed one that is missing sends the agent nowhere.
+#[test]
+fn the_guide_core_lists_exactly_its_references() {
+    let (core, references) = guide_parts();
+    let listed: Vec<&str> = core
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `references/")?.split_once('`').map(|(name, _)| name))
+        .filter(|name| !name.starts_with("themes/"))
+        .collect();
+    assert_eq!(listed, references.iter().map(|r| r.name).collect::<Vec<_>>());
 }

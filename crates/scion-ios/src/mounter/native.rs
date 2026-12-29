@@ -1,0 +1,665 @@
+//! `scion:native:*` bars and sheets, and the router's sheet. What they show and when they come and go is
+//! decided in [`crate::navigation`]; this hands it to UIKit and reports back what the user did.
+//!
+//! Everything is settled at the end of a flush, from the arena, and also when the flush changed nothing:
+//! an app that refuses a tab changes nothing, and the bar must go back all the same.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ptr::NonNull;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, NSObjectProtocol, ProtocolObject};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
+use objc2_foundation::{NSArray, NSObject, NSString};
+use objc2_ui_kit::{
+    NSObjectUIAccessibility, UIAdaptivePresentationControllerDelegate, UIBarButtonItem, UIBarButtonItemStyle,
+    UIBarPosition, UIBarPositioning, UIBarPositioningDelegate, UIColor, UIImage, UIModalPresentationStyle,
+    UINavigationBar, UINavigationBarDelegate, UINavigationItem, UIPresentationController, UISemanticContentAttribute,
+    UISheetPresentationControllerDetent, UISheetPresentationControllerDetentResolutionContext, UITabBar,
+    UITabBarDelegate, UITabBarItem, UIToolbar, UIToolbarDelegate, UITraitEnvironment, UIUserInterfaceSizeClass,
+    UIView, UIViewAutoresizing, UIViewController,
+};
+use scion_core::{EventPayload, Frame, HandlerId, NodeId, Runtime, WidgetKind, native};
+
+use super::backdrop::background_alpha;
+use super::glass::liquid_glass_available;
+use super::{IosMounter, TAG_SHEET, uicolor_from_rgba, user_interface_style};
+use crate::app::{enqueue_event_and_flush, flush_soon, log_unsupported_once};
+use crate::navigation::{
+    Bar, BarButton, BarContent, BarStep, Detent, Request, Sheet, SheetDesk, SheetStep, bar_height, detent_option,
+    detents, on_screen, selected, taps, wants_sheet,
+};
+
+/// The native requests that are mounted.
+#[derive(Default)]
+pub(super) struct Natives {
+    /// Every request node, oldest first.
+    requests: Vec<(NodeId, Request)>,
+    bars: HashMap<NodeId, MountedBar>,
+    desk: SheetDesk,
+    hosted: Option<Hosted>,
+    /// Detents of the sheet the router's ops say is open, and whether it comes animated.
+    router_sheet: Option<(Vec<f32>, bool)>,
+    /// Whether the router's sheet goes at once. A gate that closes over it asks for that.
+    router_cut: bool,
+}
+
+impl Natives {
+    /// The containers of the system bars.
+    pub(super) fn bars(&self) -> impl Iterator<Item = NodeId> {
+        self.requests.iter().filter(|(_, request)| matches!(request, Request::Bar(_))).map(|(id, _)| *id)
+    }
+
+    /// Whose content `id` is, while it is in a sheet.
+    pub(super) fn sheet_of(&self, id: NodeId) -> Option<Sheet> {
+        self.hosted.as_ref().filter(|hosted| hosted.content == Some(id)).map(|hosted| hosted.sheet)
+    }
+}
+
+/// A sheet on screen, and the node whose view is in it.
+struct Hosted {
+    sheet: Sheet,
+    content: Option<NodeId>,
+    controller: Retained<UIViewController>,
+    delegate: Retained<ScionSheetDelegate>,
+}
+
+enum BarView {
+    Tabs(Retained<UITabBar>),
+    Navigation(Retained<UINavigationBar>),
+    Toolbar(Retained<UIToolbar>),
+}
+
+struct MountedBar {
+    kind: Bar,
+    view: BarView,
+    target: Retained<ScionBarTarget>,
+    shown: Option<BarContent>,
+}
+
+struct BarIvars {
+    /// The handler of each item, as the app last built them.
+    taps: RefCell<Vec<Option<HandlerId>>>,
+    position: UIBarPosition,
+}
+
+define_class!(
+    /// Delegate of a system bar and target of its buttons. An item is named by its `tag`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionBarTarget"]
+    #[ivars = BarIvars]
+    struct ScionBarTarget;
+
+    unsafe impl NSObjectProtocol for ScionBarTarget {}
+
+    unsafe impl UIBarPositioningDelegate for ScionBarTarget {
+        /// Which edge of the window the bar is at, so that its background runs on to it.
+        #[unsafe(method(positionForBar:))]
+        fn position_for_bar(&self, _bar: &ProtocolObject<dyn UIBarPositioning>) -> UIBarPosition {
+            self.ivars().position
+        }
+    }
+
+    unsafe impl UINavigationBarDelegate for ScionBarTarget {}
+
+    unsafe impl UIToolbarDelegate for ScionBarTarget {}
+
+    unsafe impl UITabBarDelegate for ScionBarTarget {
+        #[unsafe(method(tabBar:didSelectItem:))]
+        fn did_select(&self, _bar: &UITabBar, item: &UITabBarItem) {
+            self.press(item.tag());
+        }
+    }
+
+    impl ScionBarTarget {
+        #[unsafe(method(pressItem:))]
+        fn press_item(&self, item: &UIBarButtonItem) {
+            self.press(item.tag());
+        }
+    }
+);
+
+impl ScionBarTarget {
+    fn new(position: UIBarPosition, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(BarIvars { taps: RefCell::default(), position });
+        // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// Runs the handler of item `tag`. The flush after it puts the bar where the app says.
+    fn press(&self, tag: isize) {
+        let tap = usize::try_from(tag).ok().and_then(|index| self.ivars().taps.borrow().get(index).copied().flatten());
+        match tap {
+            Some(tap) => enqueue_event_and_flush(tap, EventPayload::Click),
+            None => flush_soon(),
+        }
+    }
+
+    fn button(&self, button: &BarButton, mtm: MainThreadMarker) -> Retained<UIBarButtonItem> {
+        let image = button.symbol.as_deref().and_then(symbol);
+        // SAFETY: this implements `pressItem:`, and [`MountedBar::detach`] takes it off the items before
+        // it goes, as they do not retain it.
+        let item = unsafe {
+            match &image {
+                Some(image) => UIBarButtonItem::initWithImage_style_target_action(
+                    mtm.alloc(),
+                    Some(image),
+                    UIBarButtonItemStyle::Plain,
+                    Some(self.as_ref()),
+                    Some(sel!(pressItem:)),
+                ),
+                None => UIBarButtonItem::initWithTitle_style_target_action(
+                    mtm.alloc(),
+                    Some(&NSString::from_str(&button.label)),
+                    UIBarButtonItemStyle::Plain,
+                    Some(self.as_ref()),
+                    Some(sel!(pressItem:)),
+                ),
+            }
+        };
+        item.setTag(button.index as isize);
+        item.setEnabled(button.enabled);
+        item.setAccessibilityLabel(Some(&NSString::from_str(&button.spoken)), mtm);
+        if button.destructive {
+            item.setTintColor(Some(&UIColor::systemRedColor()));
+        }
+        item
+    }
+}
+
+/// The system symbol called `name`, if there is one.
+fn symbol(name: &str) -> Option<Retained<UIImage>> {
+    UIImage::systemImageNamed(&NSString::from_str(name))
+}
+
+impl MountedBar {
+    fn new(kind: Bar, frame: CGRect, mtm: MainThreadMarker) -> Self {
+        let position = if kind == Bar::Navigation { UIBarPosition::TopAttached } else { UIBarPosition::Bottom };
+        let target = ScionBarTarget::new(position, mtm);
+        let view = match kind {
+            Bar::Tabs => {
+                let bar = UITabBar::initWithFrame(mtm.alloc(), frame);
+                bar.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+                BarView::Tabs(bar)
+            }
+            Bar::Navigation => {
+                let bar = UINavigationBar::initWithFrame(mtm.alloc(), frame);
+                bar.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+                BarView::Navigation(bar)
+            }
+            Bar::Toolbar => {
+                let bar = UIToolbar::initWithFrame(mtm.alloc(), frame);
+                bar.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+                BarView::Toolbar(bar)
+            }
+        };
+        Self { kind, view, target, shown: None }
+    }
+
+    fn view(&self) -> &UIView {
+        match &self.view {
+            BarView::Tabs(bar) => bar,
+            BarView::Navigation(bar) => bar,
+            BarView::Toolbar(bar) => bar,
+        }
+    }
+
+    /// The tab the bar itself has selected.
+    fn current(&self) -> Option<usize> {
+        match &self.view {
+            BarView::Tabs(bar) => bar.selectedItem().and_then(|item| usize::try_from(item.tag()).ok()),
+            _ => None,
+        }
+    }
+
+    fn show(&mut self, content: BarContent, wanted: Option<usize>, mtm: MainThreadMarker) {
+        let wanted = wanted.filter(|_| self.kind == Bar::Tabs);
+        let step = BarStep::of(self.shown.as_ref(), self.current(), &content, wanted);
+        if step.rebuild {
+            self.rebuild(&content, mtm);
+            self.shown = Some(content);
+        }
+        if let (Some(tab), BarView::Tabs(bar)) = (step.select, &self.view) {
+            // UIKit tells the delegate about the user's choices only, never about this one.
+            let item = tab.and_then(|tab| bar.items()?.iter().find(|item| item.tag() == tab as isize));
+            bar.setSelectedItem(item.as_deref());
+        }
+    }
+
+    fn rebuild(&self, content: &BarContent, mtm: MainThreadMarker) {
+        self.view().setOverrideUserInterfaceStyle(user_interface_style(content.dark));
+        let tint = content.tint.map(uicolor_from_rgba);
+        let buttons = || content.buttons.iter().map(|button| self.target.button(button, mtm));
+        match &self.view {
+            BarView::Tabs(bar) => {
+                let tabs: Vec<_> = content
+                    .buttons
+                    .iter()
+                    .map(|tab| {
+                        let image = tab.symbol.as_deref().and_then(symbol);
+                        let title = NSString::from_str(&tab.label);
+                        let item = UITabBarItem::initWithTitle_image_tag(
+                            mtm.alloc(),
+                            Some(&title),
+                            image.as_deref(),
+                            tab.index as isize,
+                        );
+                        item.setEnabled(tab.enabled);
+                        if tab.spoken != tab.label {
+                            item.setAccessibilityLabel(Some(&NSString::from_str(&tab.spoken)), mtm);
+                        }
+                        item
+                    })
+                    .collect();
+                bar.setItems(Some(&NSArray::from_retained_slice(&tabs)));
+                // SAFETY: a live color, or none for the system's.
+                unsafe { bar.setTintColor(tint.as_deref()) };
+            }
+            BarView::Navigation(bar) => {
+                let title = NSString::from_str(content.title.as_deref().unwrap_or_default());
+                let item = UINavigationItem::initWithTitle(mtm.alloc(), &title);
+                let back = content.back.as_ref().map(|back| self.target.button(back, mtm));
+                item.setLeftBarButtonItem(back.as_deref());
+                // UIKit places them from the end inwards.
+                let actions: Vec<_> = buttons().rev().collect();
+                item.setRightBarButtonItems(Some(&NSArray::from_retained_slice(&actions)));
+                bar.setItems(Some(&NSArray::from_retained_slice(&[item])));
+                // SAFETY: a live color, or none for the system's.
+                unsafe { bar.setTintColor(tint.as_deref()) };
+            }
+            BarView::Toolbar(bar) => {
+                let mut items = Vec::new();
+                for button in buttons() {
+                    if !items.is_empty() {
+                        items.push(UIBarButtonItem::flexibleSpaceItem(mtm));
+                    }
+                    items.push(button);
+                }
+                bar.setItems(Some(&NSArray::from_retained_slice(&items)));
+                // SAFETY: a live color, or none for the system's.
+                unsafe { bar.setTintColor(tint.as_deref()) };
+            }
+        }
+    }
+
+    /// Takes the target off the bar and lets go of it: neither the bar nor its items retain it, and an
+    /// exiting view outlives its node.
+    fn detach(self) {
+        let release = |items: Option<Retained<NSArray<UIBarButtonItem>>>| {
+            for item in items.iter().flat_map(|items| items.iter()) {
+                // SAFETY: no target is a valid target.
+                unsafe { item.setTarget(None) };
+            }
+        };
+        match &self.view {
+            BarView::Tabs(bar) => bar.setDelegate(None),
+            BarView::Navigation(bar) => {
+                bar.setDelegate(None);
+                for item in bar.items().iter().flat_map(|items| items.iter()) {
+                    release(item.leftBarButtonItems());
+                    release(item.rightBarButtonItems());
+                }
+            }
+            BarView::Toolbar(bar) => {
+                bar.setDelegate(None);
+                release(bar.items());
+            }
+        }
+        // The press being handled may be what removes the bar: let its action return first.
+        let _ = Retained::autorelease_ptr(self.target);
+    }
+}
+
+struct SheetIvars {
+    /// The `ValueChanged` handler of the sheet's `open` part.
+    open: Cell<Option<HandlerId>>,
+    /// Whether the sheet has left the screen.
+    gone: Cell<bool>,
+}
+
+define_class!(
+    /// Hears from UIKit that a sheet was swiped away. UIKit does not say so when code dismisses it.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionSheetDelegate"]
+    #[ivars = SheetIvars]
+    struct ScionSheetDelegate;
+
+    unsafe impl NSObjectProtocol for ScionSheetDelegate {}
+
+    unsafe impl UIAdaptivePresentationControllerDelegate for ScionSheetDelegate {
+        #[unsafe(method(presentationControllerDidDismiss:))]
+        fn did_dismiss(&self, _controller: &UIPresentationController) {
+            self.ivars().gone.set(true);
+            // The app's answer is in the arena when the flush this causes settles the sheets.
+            match self.ivars().open.get() {
+                Some(open) => enqueue_event_and_flush(open, EventPayload::Value(0.0)),
+                None => flush_soon(),
+            }
+        }
+    }
+);
+
+impl ScionSheetDelegate {
+    fn new(open: Option<HandlerId>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(SheetIvars { open: Cell::new(open), gone: Cell::new(false) });
+        // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The system's detent for `detent`.
+fn system_detent(detent: Detent, mtm: MainThreadMarker) -> Retained<UISheetPresentationControllerDetent> {
+    type Context = ProtocolObject<dyn UISheetPresentationControllerDetentResolutionContext>;
+    match detent {
+        Detent::Medium => UISheetPresentationControllerDetent::mediumDetent(mtm),
+        Detent::Large => UISheetPresentationControllerDetent::largeDetent(mtm),
+        Detent::Fraction(fraction) => {
+            let resolver = RcBlock::new(move |context: NonNull<Context>| -> CGFloat {
+                // SAFETY: UIKit passes a context that lives for the call.
+                unsafe { context.as_ref() }.maximumDetentValue() * CGFloat::from(fraction)
+            });
+            UISheetPresentationControllerDetent::customDetentWithIdentifier_resolver(None, &resolver, mtm)
+        }
+    }
+}
+
+/// Whether a sheet can rest at any height (iOS 16).
+fn has_custom_detents() -> bool {
+    let detent: &AnyClass = UISheetPresentationControllerDetent::class();
+    detent.class_method(sel!(customDetentWithIdentifier:resolver:)).is_some()
+}
+
+impl IosMounter {
+    /// Remembers `id` when its tag asks for a native component; says so when it is one iOS lacks.
+    pub(super) fn note_request(&mut self, id: NodeId, runtime: &Runtime) {
+        let Some(node) = runtime.get_node(id) else { return };
+        let Some(tag) = node.tag.as_deref() else { return };
+        match Request::of(tag, node.kind) {
+            Some(Ok(request)) => self.native.requests.push((id, request)),
+            Some(Err(why)) if native::refuse(tag, why) => log_unsupported_once(&format!("`{tag}`: {why}")),
+            _ => {}
+        }
+    }
+
+    /// Forgets `id`: its bar goes, and a sheet it opened or fills closes without a report.
+    pub(super) fn forget_request(&mut self, id: NodeId) {
+        self.native.requests.retain(|(node, _)| *node != id);
+        if let Some(bar) = self.native.bars.remove(&id) {
+            bar.detach();
+        }
+        self.native.desk.orphan(Sheet::Request(id));
+        if let Some(sheet) = self.native.sheet_of(id) {
+            self.native.desk.orphan(sheet);
+            if sheet == Sheet::Router {
+                self.native.router_sheet = None;
+            }
+        }
+    }
+
+    /// The router's ops say that its sheet is open. It is presented when the flush settles, once the
+    /// content has its frames.
+    pub(super) fn open_router_sheet(&mut self, detents: &[f32], animated: bool) {
+        self.native.router_sheet = Some((if detents.is_empty() { vec![0.6, 0.99] } else { detents.to_vec() }, animated));
+    }
+
+    /// The router's ops say that it is closed.
+    pub(super) fn close_router_sheet(&mut self, animated: bool) {
+        self.native.router_sheet = None;
+        self.native.router_cut = !animated;
+    }
+
+    /// Brings every bar and sheet in line with what the arena says now. Not to be called while input
+    /// still waits for the app: a tab or a swipe it has not heard of yet would look refused.
+    pub(crate) fn settle_native(&mut self, runtime: &Runtime) {
+        self.settle_appearance(runtime);
+        self.settle_bars(runtime);
+        self.settle_sheets(runtime);
+    }
+
+    /// Gives what UIKit draws the app's own appearance, which need not be the system's: materials,
+    /// switches, spinners, text cursors, the keyboard and web pages take theirs from the view they are
+    /// in. The root view keeps the system's, because that is where the host reads it.
+    fn settle_appearance(&mut self, runtime: &Runtime) {
+        let dark = runtime.viewport().dark_mode;
+        if self.dark.replace(dark) == Some(dark) {
+            return;
+        }
+        let style = user_interface_style(dark);
+        for (id, view) in &self.views {
+            if runtime.root() == Some(*id) || self.kinds.get(id) == Some(&WidgetKind::Screen) {
+                view.setOverrideUserInterfaceStyle(style);
+            }
+        }
+        if let Some(hosted) = &self.native.hosted {
+            hosted.controller.setOverrideUserInterfaceStyle(style);
+        }
+    }
+
+    fn settle_bars(&mut self, runtime: &Runtime) {
+        let viewport = runtime.viewport();
+        for &(id, request) in &self.native.requests {
+            let Request::Bar(kind) = request else { continue };
+            let (Some(model), Some(container)) = (native::read(runtime, id), self.views.get(&id)) else { continue };
+            let size = container.bounds().size;
+            let height = bar_height(kind, size.height as f32, viewport.safe_insets.bottom);
+            let frame = CGRect::new(CGPoint::ZERO, CGSize::new(size.width, height.into()));
+            let bar = self.native.bars.entry(id).or_insert_with(|| {
+                let bar = MountedBar::new(kind, frame, self.mtm);
+                if viewport.direction.is_rtl() {
+                    bar.view().setSemanticContentAttribute(UISemanticContentAttribute::ForceRightToLeft);
+                }
+                container.addSubview(bar.view());
+                bar
+            });
+            if bar.view().frame() != frame {
+                bar.view().setFrame(frame);
+            }
+            bar.target.ivars().taps.replace(taps(&model));
+            bar.show(BarContent::of(kind, &model, viewport.dark_mode), selected(&model), self.mtm);
+        }
+    }
+
+    fn settle_sheets(&mut self, runtime: &Runtime) {
+        if let Some(hosted) = &self.native.hosted {
+            // Not to be found on screen without a word from UIKit: it never got there, or the app Scion is
+            // embedded in dismissed what it stood on.
+            let lost = self.native.desk.is_open()
+                && !hosted.controller.isBeingPresented()
+                && hosted.controller.presentingViewController().is_none();
+            let open = self.open_handler(hosted.sheet, hosted.content, runtime);
+            hosted.delegate.ivars().open.set(open);
+            let told = hosted.delegate.ivars().gone.get();
+            if told || lost {
+                self.release_sheet(runtime);
+                if let (false, Some(open)) = (told, open) {
+                    // Settled again after the app has heard.
+                    enqueue_event_and_flush(open, EventPayload::Value(0.0));
+                    return;
+                }
+            }
+        }
+        let mut wanted: Vec<Sheet> = self.native.router_sheet.iter().map(|_| Sheet::Router).collect();
+        let requests = self.native.requests.iter().filter(|(_, request)| *request == Request::Sheet);
+        wanted.extend(requests.filter(|(id, _)| wants_sheet(runtime, *id)).map(|&(id, _)| Sheet::Request(id)));
+        match self.native.desk.next(&wanted) {
+            Some(SheetStep::Present(sheet)) => self.present(sheet, runtime),
+            // One whose screen was hidden goes at once: nothing of it may show over a gate.
+            Some(SheetStep::Close(Sheet::Request(id))) => self.dismiss_hosted(on_screen(runtime, id)),
+            Some(SheetStep::Close(Sheet::Router)) => self.dismiss_hosted(!self.native.router_cut),
+            None => {}
+        }
+    }
+
+    /// What is told `Value(0.0)` when the user closes `sheet`.
+    fn open_handler(&self, sheet: Sheet, content: Option<NodeId>, runtime: &Runtime) -> Option<HandlerId> {
+        let node = match sheet {
+            Sheet::Request(id) => Some(id),
+            Sheet::Router => content,
+        };
+        native::read(runtime, node?)?.open?.1
+    }
+
+    /// The controller on top of everything in Scion's window. Presenting from the navigation controller
+    /// alone fails when the app has something up already, and an embedded app may have none.
+    fn topmost_controller(&self) -> Option<Retained<UIViewController>> {
+        let window = self.root_container.window()?;
+        let mut top = window.rootViewController().or_else(|| Some(self.nav_controller.clone()?.into_super()))?;
+        while let Some(next) = top.presentedViewController().filter(|next| !next.isBeingDismissed()) {
+            top = next;
+        }
+        Some(top)
+    }
+
+    fn present(&mut self, sheet: Sheet, runtime: &Runtime) {
+        let model = match sheet {
+            Sheet::Request(id) => native::read(runtime, id),
+            Sheet::Router => None,
+        };
+        let content = match sheet {
+            Sheet::Request(_) => model.as_ref().and_then(|model| model.content),
+            Sheet::Router => self.find_tagged(TAG_SHEET, runtime),
+        };
+        let open = self.open_handler(sheet, content, runtime);
+        let Some(presenter) = self.topmost_controller() else {
+            let why = "there is no window to present it in";
+            if native::refuse(native::SHEET, why) {
+                log_unsupported_once(&format!("a sheet: {why}"));
+            }
+            self.native.desk.gone();
+            self.native.router_sheet = self.native.router_sheet.take().filter(|_| sheet != Sheet::Router);
+            // The app's signal must not stay on for a sheet nobody sees.
+            if let Some(open) = open {
+                enqueue_event_and_flush(open, EventPayload::Value(0.0));
+            }
+            return;
+        };
+        let (fractions, animated) = match (&model, &self.native.router_sheet) {
+            (None, Some((fractions, animated))) => (fractions.clone(), *animated),
+            (model, _) => (model.as_ref().map(detent_option).unwrap_or_default(), true),
+        };
+        let controller = UIViewController::new(self.mtm);
+        let size = content.and_then(|id| self.applied_frames.borrow().get(&id).copied());
+        // SAFETY: a plain read on the main thread.
+        let width = unsafe { presenter.traitCollection().horizontalSizeClass() };
+        if width == UIUserInterfaceSizeClass::Regular {
+            controller.setModalPresentationStyle(UIModalPresentationStyle::FormSheet);
+            if let Some(size) = size {
+                controller.setPreferredContentSize(CGSize::new(size.width.into(), size.height.into()));
+            }
+        } else {
+            controller.setModalPresentationStyle(UIModalPresentationStyle::PageSheet);
+        }
+        controller.setOverrideUserInterfaceStyle(user_interface_style(runtime.viewport().dark_mode));
+        controller.setModalInPresentation(model.is_some_and(|model| model.flag("persistent")));
+        if let Some(sheet) = controller.sheetPresentationController() {
+            let detents = detents(&fractions, has_custom_detents());
+            let stops: Vec<_> = detents.iter().map(|&detent| system_detent(detent, self.mtm)).collect();
+            sheet.setDetents(&NSArray::from_retained_slice(&stops));
+            sheet.setPrefersGrabberVisible(true);
+            sheet.setPrefersScrollingExpandsWhenScrolledToEdge(stops.len() > 1);
+        }
+        let delegate = ScionSheetDelegate::new(open, self.mtm);
+        if let Some(presentation) = controller.presentationController() {
+            // SAFETY: UIKit holds it weakly, and `Hosted` keeps it until the sheet has gone.
+            unsafe { presentation.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+        }
+        // The keyboard would cover it.
+        self.root_container.endEditing(true);
+        let hosted = Hosted { sheet, content, controller, delegate };
+        self.host_content(&hosted, size);
+        let controller = hosted.controller.clone();
+        self.native.hosted = Some(hosted);
+        presenter.presentViewController_animated_completion(&controller, animated, None);
+    }
+
+    /// Moves the view of the sheet's content into it.
+    fn host_content(&self, hosted: &Hosted, size: Option<Frame>) {
+        let Some(sheet) = hosted.controller.view() else { return };
+        let Some(content) = hosted.content.and_then(|id| self.views.get(&id)) else {
+            sheet.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+            return;
+        };
+        // The rest of the sheet is the content's colour, and not a second one under it. Content that paints
+        // nothing leaves the sheet to the system, which has a material for it from iOS 26.
+        if background_alpha(content) > 0.0 {
+            sheet.setBackgroundColor(content.backgroundColor().as_deref());
+        } else if !liquid_glass_available() {
+            sheet.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+        }
+        content.setHidden(false);
+        match (hosted.sheet, size) {
+            (Sheet::Request(_), Some(size)) => {
+                let size = CGSize::new(size.width.into(), size.height.into());
+                super::place(content, CGRect::new(CGPoint::ZERO, size));
+            }
+            _ => {
+                content.setFrame(sheet.bounds());
+                content.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
+            }
+        }
+        sheet.addSubview(content);
+    }
+
+    /// Asks UIKit to close the sheet. Only this one: a controller that presents nothing passes a dismissal
+    /// on to whoever presented *it*, which in an embedded app is a screen of the host's.
+    fn dismiss_hosted(&self, animated: bool) {
+        let Some(hosted) = &self.native.hosted else { return };
+        let delegate = hosted.delegate.clone();
+        let gone = RcBlock::new(move || {
+            delegate.ivars().gone.set(true);
+            flush_soon();
+        });
+        match hosted.controller.presentingViewController() {
+            Some(presenter) => presenter.dismissViewControllerAnimated_completion(animated, Some(&gone)),
+            None => gone.call(()),
+        }
+    }
+
+    /// The sheet has left the screen: its content goes back where the arena has it, with the frame and
+    /// the visibility that were kept from it meanwhile.
+    fn release_sheet(&mut self, runtime: &Runtime) {
+        let by_user = self.native.desk.gone().is_some_and(|(_, by_user)| by_user);
+        let Some(hosted) = self.native.hosted.take() else { return };
+        if by_user && hosted.sheet == Sheet::Router {
+            // An op opened it, so only another one opens it again.
+            self.native.router_sheet = None;
+        }
+        let Some(id) = hosted.content else { return };
+        let Some(content) = self.views.get(&id).cloned() else { return };
+        if content.superview() != hosted.controller.view() {
+            // A view made since then, for a node with the same id.
+            return;
+        }
+        content.removeFromSuperview();
+        content.setAutoresizingMask(UIViewAutoresizing(0));
+        let hidden = match hosted.sheet {
+            Sheet::Request(_) => self.last_hidden.get(&id).copied().unwrap_or(false),
+            // Its content has no other place to be seen in.
+            Sheet::Router => true,
+        };
+        self.set_visibility(id, hidden, self.opacities.get(&id).copied().unwrap_or(1.0));
+        self.applied_frames.borrow_mut().remove(&id);
+        let home = runtime.get_node(id).and_then(|node| node.parent);
+        let index = home
+            .and_then(|parent| runtime.get_node(parent))
+            .and_then(|parent| parent.children.iter().position(|child| *child == id));
+        match (home, index) {
+            (Some(home), Some(index)) => self.attach_child(home, id, index),
+            _ => self.root_container.addSubview(&content),
+        }
+    }
+
+    /// Lets go of every bar and sheet, before the mounter goes.
+    pub(super) fn drop_natives(&mut self) {
+        for (_, bar) in self.native.bars.drain() {
+            bar.detach();
+        }
+        self.dismiss_hosted(false);
+        self.native = Natives::default();
+    }
+}

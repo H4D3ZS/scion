@@ -26,7 +26,7 @@ use scion_core::{
 };
 
 use crate::motion::{Kinetic, Spring};
-use crate::theme::Theme;
+use crate::theme::{Elevated, Elevation, Theme};
 use crate::virtualize::{virtual_grid, virtual_list};
 
 /// Flutter's `Row`: children laid out left to right, vertically centered.
@@ -171,7 +171,7 @@ impl ScrollView {
 ///     .gap(1.0)
 ///     .build(cx, move |cx, index| {
 ///         let names = names.clone();
-///         cx.reactive_text(move || names[index.get()].clone());
+///         cx.reactive_text(move || names.get(index.get()).cloned().unwrap_or_default());
 ///     });
 /// # });
 /// ```
@@ -205,6 +205,9 @@ impl VirtualList {
     }
 
     /// Mounts the list; `item` builds one row and reads its current index from the signal.
+    ///
+    /// The pool is built up front and spare rows are hidden, so `item` also sees indexes past
+    /// `item_count()`: use `items.get(index.get())`, never `items[index.get()]`.
     pub fn build<'a>(
         self,
         cx: &'a mut UiContext<'_>,
@@ -313,9 +316,7 @@ impl Modal {
                     .tag("modal-surface")
                     .gap(theme.m)
                     .padding(Theme::inset(theme.l))
-                    .background(theme.popover)
-                    .border(theme.hairline_width, theme.hairline)
-                    .corner_radius(theme.radius_card)
+                    .elevated(theme, Elevation::Overlay)
                     .width(Dimension::Percent(100.0))
                     .max_width(Dimension::Px(max_width))
                     .entrance(0, 0);

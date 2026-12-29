@@ -11,6 +11,7 @@ use scion_core::Runtime;
 use scion_net::bridge::{BridgeTransport, HostBridge, deliver};
 use scion_net::host::HostTransport;
 use scion_net::{NetError, Request, fetch, set_transport, sse};
+use scion_net::ws::Message;
 
 mod common;
 use common::{json, mock, silent, ws_echo};
@@ -81,7 +82,11 @@ fn fetch_sse_timeout_and_websocket(host: &Mutex<HostBridge>) {
                 let mut socket = scion_net::ws::connect(&format!("ws://127.0.0.1:{ws}/")).unwrap();
                 socket.send_text("bye");
                 while let Some(message) = socket.next().await {
-                    log.update(|v| v.push(format!("{:?}", message.unwrap())));
+                    let message = match message.unwrap() {
+                        Message::Text(text) => format!("Text({text:?})"),
+                        Message::Binary(bytes) => format!("Binary({bytes:?})"),
+                    };
+                    log.update(|v| v.push(message));
                 }
                 log.update(|v| v.push("done".into()));
             });

@@ -97,7 +97,7 @@ fn explore(cx: &mut UiContext<'_>, theme: Theme) {
             MediaTile::new(0x0F76_6EFF, "leaf.fill", "Forest"),
             MediaTile::new(0x9A34_12FF, "sun.max.fill", "Desert"),
             MediaTile::new(0x6D28_D9FF, "sparkles", "Night sky"),
-            MediaTile::new(0x1E3A_8AFF, "water.waves", "Coast"),
+            MediaTile::new(0x1E3A_8AFF, "beach.umbrella.fill", "Coast"),
             MediaTile::new(0xBE18_5DFF, "camera.fill", "Street"),
         ],
         theme,

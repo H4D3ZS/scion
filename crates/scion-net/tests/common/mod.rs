@@ -3,6 +3,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use scion_core::Runtime;
@@ -56,15 +58,22 @@ pub fn run_until(rt: &mut Runtime, done: impl Fn() -> bool) {
 /// A WebSocket server that echoes every message of one connection, then closes it (1000) after
 /// echoing a text message `"bye"`.
 pub fn ws_echo() -> u16 {
+    ws_echo_with(|_| {})
+}
+
+/// [`ws_echo`] that first passes the handshake request to `on_handshake`.
+pub fn ws_echo_with(on_handshake: impl FnOnce(String) + Send + 'static) -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let Ok((stream, _)) = listener.accept() else { return };
         let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
+        let (mut line, mut head) = (String::new(), String::new());
         while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+            head.push_str(&line);
             line.clear();
         }
+        on_handshake(head);
         let mut out = stream;
         out.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").unwrap();
         loop {
@@ -121,4 +130,87 @@ pub fn silent() -> u16 {
         std::thread::sleep(Duration::from_secs(2));
     });
     port
+}
+
+/// A request as [`serve`] hands it over.
+pub struct Incoming {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+impl Incoming {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+/// How many requests a [`serve`]d server got, and how many of its connections the client closed.
+#[derive(Default)]
+pub struct Seen {
+    pub requests: AtomicUsize,
+    pub closed: AtomicUsize,
+}
+
+impl Seen {
+    pub fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+
+    /// Waits up to a second for the client to close `n` connections.
+    pub fn sees_closed(&self, n: usize) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while self.closed.load(Ordering::SeqCst) < n && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.closed.load(Ordering::SeqCst) == n
+    }
+}
+
+/// A server that answers each request with `respond`, or never for `None`, until the test ends. It holds every
+/// connection until the client lets go.
+pub fn serve(respond: impl FnMut(Incoming) -> Option<String> + Send + 'static) -> (u16, Arc<Seen>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (seen, respond) = (Arc::new(Seen::default()), Arc::new(Mutex::new(respond)));
+    let counts = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let (counts, respond) = (Arc::clone(&counts), Arc::clone(&respond));
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let Some(request) = read_request(&mut reader) else { return };
+                counts.requests.fetch_add(1, Ordering::SeqCst);
+                let reply = (*respond.lock().unwrap())(request);
+                if let Some(reply) = reply {
+                    let _ = stream.write_all(reply.as_bytes());
+                }
+                // Nothing more is sent, so this ends when the client closes.
+                let _ = reader.read(&mut [0; 1]);
+                counts.closed.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+    });
+    (port, seen)
+}
+
+fn read_request(reader: &mut impl BufRead) -> Option<Incoming> {
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut parts = line.split_whitespace();
+    let (method, path) = (parts.next()?.to_owned(), parts.next()?.to_owned());
+    let mut headers = Vec::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).ok()?;
+        let Some((name, value)) = line.trim().split_once(':') else { break };
+        headers.push((name.to_owned(), value.trim().to_owned()));
+    }
+    let mut request = Incoming { method, path, headers, body: String::new() };
+    let len = request.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).ok()?;
+    request.body = String::from_utf8(body).ok()?;
+    Some(request)
 }

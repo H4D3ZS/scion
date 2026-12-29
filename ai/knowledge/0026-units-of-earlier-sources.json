@@ -1,0 +1,114 @@
+{
+  "area": [
+    "build",
+    "storage",
+    "tooling"
+  ],
+  "evidence": [
+    {
+      "contents": "what is removed, when, and what never is",
+      "path": "docs/BUILD_TOOLCHAIN.md"
+    }
+  ],
+  "id": "0026-units-of-earlier-sources",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The incremental cache is what grows.",
+      "correction": "It is large (9.5 of 21 GiB after a full regression) but stays about the same size per crate. The compiled units grow with each edit."
+    },
+    {
+      "assumption": "Superseded units cannot be told apart, because file times and `.cargo-checkout` do not say which are current.",
+      "correction": "The fingerprints can: leave out the content of the sources, and two versions of one unit are equal."
+    },
+    {
+      "assumption": "The unit that was written last is the current one.",
+      "correction": "Cargo does not touch a unit it reuses. Its time of use is that of the newest unit built on it."
+    },
+    {
+      "assumption": "The sizes of the units add up to what removing them frees.",
+      "correction": "Units of one crate share the object files an edit did not change, as hard links, also with the incremental cache. By name the build directory held 37.1 GiB, on disk 27.6. A dry run promised to empty it, the ceiling could stop too early, and the preflight asked for 5.1 GiB for a build that writes 2.9; now it says 3.1. Each file now counts once."
+    }
+  ],
+  "known_limitations": [
+    "Going back to an earlier version may compile it once more.",
+    "A worktree that reused another's unit left no trace, so it may compile once more. After that it has units of its own (tried with two worktrees).",
+    "Builds with plain `cargo` are cleaned only by hand or by the next `scion` command that builds.",
+    "It is for the fork's directory layout. Upstream Cargo does not leave these."
+  ],
+  "negative_results": [
+    {
+      "finding": "It kept what two worktrees used in a toy project, but it needs the switch 0001 turned off and cannot judge units from before.",
+      "subject": "the fork's own cleanup, frequency `never`"
+    }
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "none",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "cache::tests::an_edit_leaves_only_the_newest_version_and_what_was_built_on_it",
+    "cache::tests::an_old_unit_the_last_build_used_again_is_not_superseded",
+    "cache::tests::units_compiled_another_way_do_not_replace_each_other",
+    "cache::tests::release_builds_running_builds_and_finished_programs_are_left_alone",
+    "cache::tests::a_dry_run_foresees_what_is_left_when_units_share_files",
+    "cache::tests::a_ceiling_is_not_met_by_files_that_stay_under_another_name",
+    "cache::tests::a_build_writes_a_shared_file_once_and_nothing_for_earlier_versions",
+    "storage_tests::a_finished_build_removes_what_edits_left_more_than_an_hour_ago",
+    "storage_tests::what_a_unit_still_holds_is_not_reported_as_freed"
+  ],
+  "remediations": [
+    {
+      "change": "`scion storage clean --build`, and at most once an hour every `scion` command that builds, before it releases the build lock. Release profiles, shared dependencies and units of other checkouts are not touched.",
+      "label": "remove superseded units",
+      "order": 1,
+      "verification": "Edit, build, clean and build again: the second build compiles nothing."
+    },
+    {
+      "change": "`scion storage budget --build-gb`, 20 GiB unless set, removes the least recently used units.",
+      "label": "a ceiling per build directory",
+      "order": 2,
+      "verification": "Unit tests"
+    },
+    {
+      "change": "The benchmark self-test cleans after each task and deletes its workspace and build directory.",
+      "label": "temporary means temporary",
+      "order": 3,
+      "verification": "`scion storage reclaim`"
+    }
+  ],
+  "reproduction": {
+    "directory-per-source-content": [
+      "Edit a crate, build, repeat, and count the directories in `<build dir>/debug/build/<crate>`.",
+      "`scion storage clean --build --dry-run` shows what earlier versions left."
+    ],
+    "temporary-workspaces": [
+      "Run `bench.py selftest repair` from before this entry and look at `~/.cargo/targets/app-*`."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "directory-per-source-content",
+      "statement": "The Cargo fork names the directory of a unit after the content of its sources. An edit makes a new one for the crate, its tests and all that depends on it. Upstream overwrites.",
+      "trigger": "Editing a workspace crate, with the fork's cleanup off (0001).",
+      "verified_by": "A throwaway project: sizes after each of several edits, and after undoing one."
+    },
+    {
+      "id": "temporary-workspaces",
+      "statement": "A benchmark self-test built an app in a temporary directory and left it, which kept 4.5 GiB of its build directory protected.",
+      "trigger": "`bench.py selftest` without `--work`.",
+      "verified_by": "`scion storage reclaim` named the workspace that still existed."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "The build directory of a workspace grows with every edit, here by 187 to 267 MB for one line, while the project does not.",
+    "Free disk falls by gigabytes during a mutation run or a long day of edits."
+  ],
+  "title": "Every edit left a full set of compiled units behind, and nothing removed them",
+  "version": "1.0.0"
+}

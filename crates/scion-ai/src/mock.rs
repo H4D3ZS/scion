@@ -10,7 +10,8 @@ pub struct MockLlmEngine {
     thinking: Vec<String>,
     answer: Vec<String>,
     tool_calls: Vec<(String, String, String)>,
-    available: bool,
+    ready: Result<(), AiError>,
+    fails_with: Option<AiError>,
     accelerator: Accelerator,
     context_window: u32,
 }
@@ -21,7 +22,8 @@ impl Default for MockLlmEngine {
             thinking: Vec::new(),
             answer: vec!["Hello".to_string(), " world".to_string()],
             tool_calls: Vec::new(),
-            available: true,
+            ready: Ok(()),
+            fails_with: None,
             accelerator: Accelerator::CpuNeon,
             context_window: 4096,
         }
@@ -61,7 +63,14 @@ impl MockLlmEngine {
 
     /// Marks the engine unavailable (so a [`crate::HybridRouterEngine`] falls through to the next).
     pub fn unavailable(mut self) -> Self {
-        self.available = false;
+        self.ready = Err(AiError::Unsupported("mock engine marked unavailable".into()));
+        self
+    }
+
+    /// Says it is ready, sends what it was given, and then fails. An engine without an answer
+    /// (`with_answer([])`) fails before its first chunk.
+    pub fn failing_with(mut self, why: AiError) -> Self {
+        self.fails_with = Some(why);
         self
     }
 
@@ -79,9 +88,7 @@ impl LlmEngine for MockLlmEngine {
         cancel: CancelToken,
         mut on_chunk: ChunkSink,
     ) -> Result<CompletionStats, AiError> {
-        if !self.available {
-            return Err(AiError::Unavailable("mock engine marked unavailable".into()));
-        }
+        self.ready.clone()?;
         let mut generated = 0u32;
 
         // Reasoning deltas, capped by the thinking budget.
@@ -91,7 +98,7 @@ impl LlmEngine for MockLlmEngine {
             .unwrap_or(usize::MAX);
         for delta in self.thinking.iter().take(think_limit) {
             if cancel.is_cancelled() {
-                return Err(AiError::Cancelled);
+                return Err(AiError::Inconclusive("cancelled before the answer was complete".into()));
             }
             generated += 1;
             on_chunk(StreamChunk::ThinkingDelta(delta.clone()));
@@ -100,7 +107,7 @@ impl LlmEngine for MockLlmEngine {
         // Tool calls.
         for (id, name, args) in &self.tool_calls {
             if cancel.is_cancelled() {
-                return Err(AiError::Cancelled);
+                return Err(AiError::Inconclusive("cancelled before the answer was complete".into()));
             }
             on_chunk(StreamChunk::ToolCall {
                 id: id.clone(),
@@ -112,10 +119,13 @@ impl LlmEngine for MockLlmEngine {
         // Visible answer tokens.
         for tok in &self.answer {
             if cancel.is_cancelled() {
-                return Err(AiError::Cancelled);
+                return Err(AiError::Inconclusive("cancelled before the answer was complete".into()));
             }
             generated += 1;
             on_chunk(StreamChunk::Token(tok.clone()));
+        }
+        if let Some(why) = &self.fails_with {
+            return Err(why.clone());
         }
 
         let stats = CompletionStats {
@@ -129,9 +139,7 @@ impl LlmEngine for MockLlmEngine {
     }
 
     fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AiError> {
-        if !self.available {
-            return Err(AiError::Unavailable("mock engine marked unavailable".into()));
-        }
+        self.ready.clone()?;
         // Deterministic 8-dim pseudo-embedding from a byte rolling hash.
         Ok(texts
             .iter()
@@ -150,7 +158,7 @@ impl LlmEngine for MockLlmEngine {
             context_window: self.context_window,
             accelerator: self.accelerator,
             estimated_ram_bytes: 0,
-            available: self.available,
+            ready: self.ready.clone(),
         }
     }
 }

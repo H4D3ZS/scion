@@ -17,6 +17,12 @@
 [build.gc]
 enabled = false
 
+# The guard above covers only this workspace as the one being built. Any other build still deletes
+# this workspace's whole artifact root once it looks idle, and tests such as `plugin_tests` build
+# projects of their own while the remaining test binaries wait to run. Pass the setting on to them.
+[env]
+CARGO_BUILD_GC_ENABLED = "false"
+
 # Leave macOS debug info in the object files so incremental links skip `dsymutil`.
 #
 # This is a profile key: Cargo ignores `split-debuginfo` under `[target.*]` ("unused key"), and

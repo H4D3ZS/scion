@@ -1,0 +1,11 @@
+# The cockpit compiles the camera (QR scanning) and browser sdk features (Cargo.toml); camera
+# brings filesystem with it, so that is declared too (A17-build: a warning otherwise). An sdk module
+# needs two switches: the Cargo feature compiles the backend, and this list declares the permission
+# and the manifest entries. With only the first, the call reaches the platform, hits an undeclared
+# permission, and reports success with nothing done (P2, 08.4 §4.1); SCION021 now compares the two.
+#
+# Known consequence: `browser` places its <queries> fragment inside <application> and fails
+# `aapt2 link` (A13/P2). Declaring it is still right: the build should fail visibly there, not scan
+# QR codes without CAMERA at runtime.
+[sdk]
+enabled = ["camera", "filesystem", "browser"]

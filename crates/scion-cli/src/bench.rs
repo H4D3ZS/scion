@@ -20,12 +20,16 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use scion_core::devtools::{FrameSample, FrameStats, json};
-use scion_core::{EventKind, EventPayload, Runtime, Viewport};
+use scion_core::{EventKind, EventPayload, MotionClock, MotionEngine, MotionRequest, Runtime, Viewport};
 use scion_layout::motion::MotionKind;
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 use scion_ui::bench::Scenario;
 
+use crate::android_package;
+use crate::dev::app_options;
 use crate::devtools::{Client, DEVICE_PORT, collect_frames, forward_android};
+use crate::paths::find_adb;
+use crate::ship::ShipPlatform;
 
 /// Where a benchmark runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,8 +127,19 @@ pub fn host_viewport() -> Viewport {
 }
 
 /// Runs `scenario` in-process for `frames` virtual frames at `hz` and times the Rust work of each.
+///
+/// The loop mirrors what a native host does every vsync: advance the clock, apply what the
+/// scenario's timers changed, lay out, then drain the motion requests the frame enqueued and step
+/// the engine. The registrations only a mounter can honour (exits, FLIP transitions, pan and
+/// scroll bindings) are dropped here, because a host run has no views to animate; everything an
+/// app starts with `animate(..).play()` runs exactly as it does on a phone, minus the native
+/// property writes.
+///
+/// `cpu_permille` stays `0`: reading process CPU time needs an FFI call this crate forbids, so CPU
+/// utilization is a device measurement (`scion-ios`, `scion-android`).
 #[must_use]
 pub fn run_host(scenario: Scenario, frames: usize, hz: f32) -> Vec<FrameSample> {
+    scion_core::devtools::mark_process_start();
     let budget = scion_core::display::budget_us(hz);
     let mut frame_clock = scion_core::display::FrameClock::new();
     let frame_ns = 1_000_000_000_f64 / f64::from(hz.max(1.0));
@@ -140,8 +155,13 @@ pub fn run_host(scenario: Scenario, frames: usize, hz: f32) -> Vec<FrameSample> 
     let mut measurer = MockTextMeasurer::new();
     let _ = rt.flush_mutations();
     let _ = layout.compute(&mut rt, &mut measurer);
+    let mut engine = MotionEngine::new();
+    let mut motion_clock = MotionClock::new();
     let mut out = Vec::with_capacity(frames);
     for frame in 1..=frames {
+        if frame == 1 {
+            scion_core::devtools::mark_first_frame();
+        }
         let start = Instant::now();
         if scion_layout::lifecycle::take_rebuild_request() {
             // As the platforms do: reconcile onto what is mounted, remount only if the tree changed.
@@ -169,6 +189,9 @@ pub fn run_host(scenario: Scenario, frames: usize, hz: f32) -> Vec<FrameSample> 
             let _ = layout.compute(&mut rt, &mut measurer);
         }
         let layout_us = layout_start.elapsed().as_micros();
+        let motion_start = Instant::now();
+        step_motion(&mut rt, &mut engine, &mut motion_clock, frame as f64 * frame_ns / 1e9);
+        let motion_us = motion_start.elapsed().as_micros();
         out.push(FrameSample {
             frame: frame as u64,
             budget_us: budget,
@@ -176,6 +199,8 @@ pub fn run_host(scenario: Scenario, frames: usize, hz: f32) -> Vec<FrameSample> 
             max_hz: hz.round() as u16,
             rust_state_us: u32::try_from(state_us).unwrap_or(u32::MAX),
             taffy_layout_us: u32::try_from(layout_us).unwrap_or(u32::MAX),
+            motion_step_us: u32::try_from(motion_us).unwrap_or(u32::MAX),
+            input_latency_us: scion_core::devtools::take_input_latency_us(),
             mutation_ops: ops.len() as u32,
             native_views: rt.node_count() as u32,
             rss_bytes: current_rss_bytes(),
@@ -183,6 +208,29 @@ pub fn run_host(scenario: Scenario, frames: usize, hz: f32) -> Vec<FrameSample> 
         });
     }
     out
+}
+
+/// One vsync of motion: starts what the frame enqueued, integrates every running spring and
+/// timeline, and runs the completion callbacks of the plays that ended.
+fn step_motion(rt: &mut Runtime, engine: &mut MotionEngine, clock: &mut MotionClock, now_secs: f64) {
+    for request in scion_core::drain_requests() {
+        match request {
+            MotionRequest::Play(play) => engine.play(play),
+            MotionRequest::Cancel(id) => engine.cancel(id),
+            MotionRequest::Finish(id) => engine.finish(id),
+            // Exits, FLIP transitions and gesture bindings need a mounter's views; see `run_host`.
+            _ => {}
+        }
+    }
+    if engine.is_idle() {
+        clock.reset();
+    } else {
+        let dt = clock.tick(now_secs);
+        let _ = engine.step(dt);
+    }
+    if rt.end_plays(engine.take_ended()) {
+        let _ = rt.flush_mutations();
+    }
 }
 
 /// This process's resident set size via `ps` (host runs), `0` if unavailable.
@@ -252,7 +300,7 @@ fn run_ios(opts: &BenchOptions, scenario: Scenario) -> Result<Vec<FrameSample>, 
         .join("aarch64-apple-ios-sim")
         .join(profile)
         .join(&opts.package);
-    let bundle_id = format!("com.scion.{}", opts.package);
+    let bundle_id = app_options(ShipPlatform::Ios, &opts.package, &opts.project_root)?.resolved_bundle_id();
     let _ = Command::new("xcrun").args(["simctl", "terminate", "booted", &bundle_id]).stderr(std::process::Stdio::null()).status();
     // The Simulator shares the Mac's network stack: give this launch its own free port so a
     // stale app holding the default port can never answer instead.
@@ -275,13 +323,15 @@ fn run_ios(opts: &BenchOptions, scenario: Scenario) -> Result<Vec<FrameSample>, 
 }
 
 fn build_ios(opts: &BenchOptions) -> Result<(), String> {
+    crate::dev::note_ios_adapters("scion bench", &opts.project_root, &opts.package)?;
     let runner = crate::build_cache::ScionCargoRunner::detect(crate::build_cache::BuildKind::Cross, &opts.project_root);
     let mut cmd = runner.command();
     cmd.args(["build", "--target", "aarch64-apple-ios-sim", "-p", &opts.package]).current_dir(&opts.project_root);
     if !opts.debug {
         cmd.args(["--release", "--features", &devtools_feature(&opts.project_root, &opts.package)]);
     }
-    if !cmd.status().map_err(|e| format!("cargo: {e}"))?.success() {
+    let _lock = crate::build_lock::hold(&opts.project_root, Some(runner.target_dir()), "scion bench")?;
+    if !crate::build_lock::status(&mut cmd).map_err(|e| format!("cargo: {e}"))?.success() {
         return Err("iOS Simulator build failed".to_string());
     }
     let profile = if opts.debug { "debug" } else { "release" };
@@ -294,17 +344,18 @@ fn build_ios(opts: &BenchOptions) -> Result<(), String> {
     if installed { Ok(()) } else { Err("simctl install failed (boot a Simulator first)".to_string()) }
 }
 
-fn android_app_id(root: &Path) -> String {
-    std::fs::read_to_string(root.join("templates/android-runner/AndroidManifest.xml"))
-        .ok()
-        .and_then(|m| m.split("package=\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string))
-        .unwrap_or_else(|| "com.scion.hello_lippie".to_string())
+fn build_android(opts: &BenchOptions) -> Result<(), String> {
+    let device = android_package::debug_device()?;
+    let app = app_options(ShipPlatform::Android, &opts.package, &opts.project_root)?;
+    let apk = android_package::build_debug_apk(&app, &android_package::abi_of(Some(&device.id)), None)?;
+    android_package::install(&device.id, &apk, &app.resolved_bundle_id())
 }
 
 fn run_android(opts: &BenchOptions, scenario: Scenario) -> Result<Vec<FrameSample>, String> {
-    let app_id = android_app_id(&opts.project_root);
-    let _ = Command::new("adb").args(["shell", "am", "force-stop", &app_id]).status();
-    let started = Command::new("adb")
+    let app_id = app_options(ShipPlatform::Android, &opts.package, &opts.project_root)?.resolved_bundle_id();
+    let adb = find_adb().ok_or("adb not found: install the Android SDK platform-tools")?;
+    let _ = Command::new(&adb).args(["shell", "am", "force-stop", &app_id]).status();
+    let started = Command::new(&adb)
         .args(["shell", "am", "start", "-n", &format!("{app_id}/dev.scion.runner.ScionActivity"), "--es", "scion.bench", scenario.name()])
         .status()
         .is_ok_and(|s| s.success());
@@ -315,8 +366,30 @@ fn run_android(opts: &BenchOptions, scenario: Scenario) -> Result<Vec<FrameSampl
         return Err("adb forward failed".to_string());
     }
     let frames = measure(opts, DEVICE_PORT, None)?;
-    let _ = Command::new("adb").args(["shell", "am", "force-stop", &app_id]).status();
+    let _ = Command::new(&adb).args(["shell", "am", "force-stop", &app_id]).status();
     Ok(frames)
+}
+
+thread_local! {
+    /// Startup milliseconds from the last device app `hello`, for the report of the run it belongs to.
+    static DEVICE_STARTUP_MS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Startup reported by the device app connected to most recently.
+fn device_startup_ms() -> f64 {
+    DEVICE_STARTUP_MS.with(std::cell::Cell::get)
+}
+
+/// Takes the app's startup time from a `hello`, keeping the first non-zero answer of the run.
+///
+/// An app answers `startup_us` as `0` until its first frame has been committed, and `scion bench`
+/// connects while the app is still starting, so the handshake that opens the stream usually asks
+/// too early. [`measure`] asks a second time once frames are flowing.
+fn note_device_startup(hello: &str) {
+    let ms = json::get_u64(hello, "startup_us").map_or(0.0, |us| us as f64 / 1000.0);
+    if ms > 0.0 {
+        DEVICE_STARTUP_MS.with(|cell| cell.set(ms));
+    }
 }
 
 fn free_port() -> Option<u16> {
@@ -327,12 +400,20 @@ fn free_port() -> Option<u16> {
 /// `opts.seconds` of frames.
 fn measure(opts: &BenchOptions, port: u16, pid: Option<u64>) -> Result<Vec<FrameSample>, String> {
     let client = wait_for_devtools(port, Duration::from_secs(20))?;
+    DEVICE_STARTUP_MS.with(|cell| cell.set(0.0));
+    note_device_startup(&client.hello);
     if let Some(pid) = pid
         && json::get_u64(&client.hello, "pid") != Some(pid)
     {
         return Err(format!("connected to the wrong app on port {port}: {}", client.hello));
     }
     let _ = collect_frames(&client, Duration::from_millis(1_500));
+    // Frames have flowed, so the app now knows its startup time even if it did not at the handshake.
+    if device_startup_ms() == 0.0
+        && let Ok(second) = Client::connect(port)
+    {
+        note_device_startup(&second.hello);
+    }
     let frames = collect_frames(&client, Duration::from_secs_f64(opts.seconds));
     if frames.is_empty() { Err("no frames streamed".to_string()) } else { Ok(frames) }
 }
@@ -344,23 +425,7 @@ fn measure(opts: &BenchOptions, port: u16, pid: Option<u64>) -> Result<Vec<Frame
 pub fn run(opts: &BenchOptions) -> Result<Vec<ScenarioReport>, String> {
     match opts.platform {
         BenchPlatform::Ios => build_ios(opts)?,
-        BenchPlatform::Android => {
-            crate::dev::run_dev(&crate::dev::DevOptions {
-                platform: "android".to_string(),
-                package: opts.package.clone(),
-                project_root: opts.project_root.clone(),
-                once: true,
-                initial_screen: None,
-            })?;
-            let apk = crate::build_cache::ScionCargoRunner::detect(crate::build_cache::BuildKind::Cross, &opts.project_root)
-                .target_dir()
-                .join("android")
-                .join(format!("{}.apk", opts.package));
-            let ok = Command::new("adb").args(["install", "-r", &apk.display().to_string()]).status().is_ok_and(|s| s.success());
-            if !ok {
-                return Err(format!("adb install {} failed", apk.display()));
-            }
-        }
+        BenchPlatform::Android => build_android(opts)?,
         BenchPlatform::Host => {}
     }
     let mut reports = Vec::new();
@@ -371,6 +436,11 @@ pub fn run(opts: &BenchOptions) -> Result<Vec<ScenarioReport>, String> {
             BenchPlatform::Android => run_android(opts, scenario)?,
         };
         let mut stats = FrameStats::from_samples(&frames);
+        stats.startup_ms = match opts.platform {
+            BenchPlatform::Host => scion_core::devtools::startup_ms(),
+            // Device runs read it from the app's `hello`, recorded while measuring.
+            _ => device_startup_ms(),
+        };
         if opts.platform == BenchPlatform::Host {
             // No display: a frame whose Rust work alone overruns the budget would have dropped.
             stats.dropped = frames

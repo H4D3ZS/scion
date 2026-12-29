@@ -1,0 +1,174 @@
+{
+  "area": [
+    "build",
+    "tooling",
+    "mcp",
+    "storage"
+  ],
+  "benchmark_methodology": {
+    "overhead": "Median of 50 runs, done twice: `scion build-lock run -- true` 48.7 and 49.1 ms, `true` 2.3 ms, `scion build-lock status --json` 5.2 ms. Of the difference, `cargo metadata` is 28.5 ms and `git config` 10.7 ms.",
+    "idle roots": "The fixture's root is aged with utime and the `.cargo-gc-last` markers are removed, because the fork limits how often it cleans up. Without removing them nothing is deleted and the run proves nothing.",
+    "isolation": "Each experiment has its own CARGO_HOME, so the machine's store is not touched."
+  },
+  "diagnostics": [
+    "build.cargo-race"
+  ],
+  "evidence": [
+    {
+      "path": "scripts/build-lock-collision.py",
+      "contents": "fixture generator and overlap experiment"
+    },
+    {
+      "path": "crates/scion-cli/tests/build_lock_tests.rs",
+      "contents": "multi-process, signal, MCP and cleanup tests"
+    },
+    {
+      "path": "docs/BUILD_TOOLCHAIN.md",
+      "contents": "scope, guarantees, exit codes and what is not protected"
+    },
+    {
+      "path": "~/.scion/evidence/atomic-build-lock-2026-12/",
+      "contents": "per-run logs, cleanup probes, overhead measurement, test log"
+    },
+    {
+      "path": "~/.scion/evidence/transient-test-failure-2026-12/",
+      "contents": "the original incident; its FINDINGS.md rules build.gc out and blames clippy, which this entry corrects"
+    }
+  ],
+  "id": "0003-atomic-build-coordination",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "An overlapping `cargo clippy --all-targets` deletes the test binaries (root_causes[1] of entry 0001).",
+      "correction": "Never reproduced: 0 of 70 raw overlapped runs in the final matrix, and 0 in the earlier variants, lost a binary. A clippy run after an edit left the test binaries in place."
+    },
+    {
+      "assumption": "`build.gc` was ruled out because this repository disables it.",
+      "correction": "The setting applies to the workspace being built. A build of any other project still deletes this workspace's artifact root if it looks idle."
+    },
+    {
+      "assumption": "A root in recent use cannot look idle.",
+      "correction": "Roots with 8-day-old timestamps were deleted right after a warm `cargo test`, and right after a clippy run that compiled."
+    },
+    {
+      "assumption": "The lock's scope is one checkout.",
+      "correction": "The fork gives linked worktrees, and clones with the same `origin`, one artifact root, so the repository is part of the lock's identity."
+    }
+  ],
+  "known_limitations": [
+    "Raw `cargo`, IDEs and rust-analyzer do not take the lock. A raw build in an unguarded project can still delete an idle-looking root that Scion is using; `[build.gc] enabled = false` in `~/.cargo/config.toml` prevents it.",
+    "`cargo_lock_held` in `scion build-lock status --dir` sees raw Cargo only while it compiles, and only at that instant.",
+    "A child that leaves its process group escapes cancellation and orphan detection. Processes that a finished command leaves in its process group keep the root busy until they end.",
+    "Commands started side by side under one `scion build-lock run` inherit the same token and do not exclude each other.",
+    "Entry 0001 lists the test suite's throwaway workspaces as reclaimable. That no longer holds: a root's name does not prove who owns it, so `scion storage clean --cargo` removes only non-release incremental caches whose Cargo lock it can take.",
+    "The Xcode build script runs unlocked when no `scion` with `build-lock` is on Xcode's PATH. It was tested with a stand-in cargo, not with a real xcodebuild archive.",
+    "Worktrees and same-origin clones queue behind each other on upstream Cargo too, where they need not.",
+    "Projects from `scion new` get the `[build.gc]` guard but not the `[env]` line, so raw `cargo test` there does not pass it on.",
+    "An MCP client over HTTP that half-closes its socket counts as disconnected.",
+    "Tested on macOS only."
+  ],
+  "negative_results": [
+    {
+      "subject": "Clippy overlapping test",
+      "finding": "Not reproduced: edited, warm, two workspaces, 30 crates, a pipe closed by `head`, clippy started during test execution, and upstream Cargo 1.100.1.",
+      "why": "Cargo serialises the compile phases when they do conflict (lock waits were seen), and clippy did not remove linked test binaries."
+    },
+    {
+      "subject": "Clippy overlapping test in an idle-looking root",
+      "finding": "0 of 20 runs lost binaries.",
+      "why": "A test after a clippy rewrites `.rustc_info.json`, the only new file seen in a root that was then kept. That this file decides idleness is an inference."
+    },
+    {
+      "subject": "Builds in worktrees and clones that share a root",
+      "finding": "No binaries lost. They are serialised because the store is shared, not because a loss was seen."
+    },
+    {
+      "subject": "Trigger of the recorded incident",
+      "finding": "Not proven. Its first loss follows `plugin_tests`, which runs a nested unguarded `cargo test`, but the root had been used within the hour and why it would have looked idle is unexplained."
+    }
+  ],
+  "recorded": "2026-12-22",
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "jobs": "CARGO_BUILD_JOBS=4",
+    "cargo": "1.102.0 (6ac1245fa 2026-12-14), huacnlee/cargo fork 0.103.0-3",
+    "upstream_fallback": "cargo 1.100.1, used for one of the overlap experiments"
+  },
+  "regression_coverage": [
+    "build_lock_tests::many_processes_never_overlap",
+    "build_lock_tests::contention_names_the_holder_and_exits_75",
+    "build_lock_tests::a_killed_holder_is_recovered_once_its_build_is_gone",
+    "build_lock_tests::a_daemon_left_behind_neither_keeps_the_lock_nor_passes_for_its_holder",
+    "build_lock_tests::nested_scion_commands_reuse_the_lock_and_forged_tokens_do_not",
+    "build_lock_tests::output_input_and_exit_status_pass_through",
+    "build_lock_tests::cancelling_scion_ends_the_whole_build",
+    "build_lock_tests::cancelling_an_mcp_request_ends_its_build_and_nothing_else",
+    "build_lock_tests::an_mcp_client_that_disconnects_ends_its_build",
+    "build_lock_tests::an_mcp_build_waits_for_a_build_from_the_command_line",
+    "build_lock_tests::cleanup_cannot_run_during_a_build",
+    "build_lock_tests::every_member_of_a_workspace_shares_a_lock_and_other_projects_do_not",
+    "build_lock_tests::builds_run_with_cargos_automatic_cleanup_off",
+    "build_lock_tests::no_cargo_call_bypasses_the_lock",
+    "build_lock::tests::clones_of_a_repository_share_a_root",
+    "release_tests::the_xcode_build_script_compiles_under_the_build_lock"
+  ],
+  "remediations": [
+    {
+      "order": 1,
+      "label": "hand the guard on",
+      "change": "`.cargo/config.toml` sets `CARGO_BUILD_GC_ENABLED=false` in `[env]`, so builds started by this repository's tests do not clean up. Scion sets it for every Cargo it starts.",
+      "verification": "0 of 20 runs lost binaries, against 20 of 20 without it.",
+      "note": "This is what removes the reproduced failure. Disk use is then bounded only by `scion storage`, `scion cache` and `scion gc`."
+    },
+    {
+      "order": 2,
+      "label": "atomic lock",
+      "change": "`crates/scion-cli/src/build_lock.rs`: kernel advisory locks held for the whole compile and run by every artifact-writing `scion` command and MCP tool, and exclusively against all builds by cleanup. `scion build-lock run` and `scion build-lock status` expose it to other tools.",
+      "verification": "Concurrent processes never overlap, and cleanup and builds exclude each other, in automated tests. 90 of 90 coordinated runs lost nothing.",
+      "note": "70 of those 90 also lose nothing without the lock, so they do not discriminate."
+    }
+  ],
+  "reproduction": {
+    "foreign-build-gc": [
+      "scripts/build-lock-collision.py --runs 20 --logs DIR --nested-cargo --idle-days 8 --no-clippy",
+      "Expect: every run fails with `(never executed)`.",
+      "Add --pass-guard. Expect: no failures.",
+      "Negative control, clippy overlapping test: scripts/build-lock-collision.py --runs 20 --logs DIR (also with --test-first, or --nested-cargo --pipe-head). Expect: no failures, managed or not."
+    ],
+    "no-exclusion-during-execution": [
+      "scripts/build-lock-collision.py --runs 20 --logs DIR --nested-cargo --idle-days 8 --no-clippy --scion PATH",
+      "Expect: no failures, because the lock is held through the test run and cleanup is off.",
+      "For exclusion itself run `cargo test -p scion-cli --test build_lock_tests`."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "foreign-build-gc",
+      "statement": "At the end of a build the fork's `build.gc` deletes the whole artifact root of every other project it considers idle for 7 days. A test that builds a project of its own can delete the root holding the test binaries still waiting to run.",
+      "verified_by": "Isolated CARGO_HOME: 20 of 20 raw `cargo test` runs failed with the exact signature; 0 of 20 when the only change was passing `CARGO_BUILD_GC_ENABLED=false` on. Boundary: kept at 6.9 days, deleted at 7.1."
+    },
+    {
+      "id": "no-exclusion-during-execution",
+      "statement": "Cargo releases its build lock when compilation ends, before it executes the binaries, so nothing excluded a build or cleanup during a test run.",
+      "verified_by": "A probe of the project's Cargo lock read held for each second of compilation and free while the test binary ran."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "This entry is a durable record for agents and humans to read. It confers no authority to modify the framework autonomously; the change was made under explicit owner authorisation.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "supersedes": [
+    {
+      "entry": "0001-build-artifact-lifecycle",
+      "root_cause": "clippy-test-artifact-race",
+      "reason": "0001 explained the lost test binaries by a clippy/test race. The controlled runs here did not reproduce it (see `negative_results`); the measured cause is `foreign-build-gc`. 0001 keeps the withdrawn explanation with `superseded_by` pointing here."
+    }
+  ],
+  "symptoms": [
+    "Linked test binaries vanished, disappeared or were missing before `cargo test` could run them, sometimes while `cargo clippy` was running too.",
+    "`cargo test` reports targets as failed with `could not execute process ... (never executed)` and `No such file or directory (os error 2)`, and prints no `test result:` line for them.",
+    "`cache::build_is_active()` was check-then-act: two operations could both find the store idle and start.",
+    "Cleanup commands could start under a build, and a build could start during cleanup."
+  ],
+  "title": "Test binaries vanishing before execution: the cause was another build's cleanup, and the lock that now covers every Scion build and cleanup",
+  "version": "1.1.1"
+}

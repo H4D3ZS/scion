@@ -38,6 +38,8 @@ pub mod adaptive;
 pub mod controls;
 pub mod blocks;
 pub mod motion;
+pub mod motion_compose;
+pub mod motion_recipes;
 pub mod shader;
 pub mod hero;
 pub mod rich;
@@ -49,29 +51,44 @@ pub mod perf;
 pub mod bench;
 pub mod brownfield;
 pub mod composer;
+pub mod charts;
 pub mod markdown;
+pub mod native;
+pub mod router_host;
+pub mod validate;
 pub mod virtualize;
 
 /// Convenient glob import for Project Scion applications (`use scion_ui::prelude::*;`).
 pub mod prelude {
     pub use crate::chrome::{GLASS_DOCK_TAG, GlassBlur, NativeChrome, SHEET_CONTENT_TAG};
     pub use crate::components::{
-        AlertDialog, BottomSheet, ButtonVariant, Carousel, Checkbox, FormField, MediaCard,
-        PasswordField, ProductCard, ProgressBar, SegmentedControl, StatTile, StatusBanner,
-        StatusKind, TabDock, TextArea, Toast, ToggleSwitch, alert_dialog, app_bar, app_bar_with_back, avatar,
-        avatar_reactive, badge, bottom_sheet, button, card, carousel, checkbox, chip, chip_colors,
-        divider, divider_labeled, empty_state, form_field, list_row, media_card, password_field,
-        product_card, progress_bar, search_field, segmented_control, skeleton, stat_tile,
-        status_banner, stepper, sticky_bar, swatch, swatch_style, tab_dock, text_area, text_field,
-        toast, toggle_switch,
+        AlertDialog, BottomSheet, Button, ButtonSize, ButtonVariant, Carousel, Checkbox, FormField,
+        ListRow, MediaCard, PasswordField, ProductCard, ProgressBar, SearchBar, SegmentedControl,
+        StatTile, StatusBanner, StatusKind, TabDock, TextArea, Toast, ToastItem, ToastQueue,
+        ToggleSwitch, alert_dialog, app_bar, app_bar_with_back, avatar, avatar_reactive, badge,
+        bottom_sheet, button, card, carousel, checkbox, chip, chip_colors, divider,
+        divider_labeled, empty_state, form_field, large_title_bar, list_row, media_card,
+        password_field, product_card, progress_bar, search_field, search_field_submitting, segmented_control,
+        skeleton,
+        stat_tile, status_banner, stepper, sticky_bar, swatch, swatch_style, tab_dock, text_area,
+        text_field, toast, toast_host, toggle_switch,
+    };
+    pub use crate::charts::{
+        ChartBar, DonutSegment, LineSeries, bar_chart, donut_chart, line_chart,
     };
     pub use crate::icon::Icon;
+    pub use crate::validate::{Field, Form, Rule};
     pub use crate::adaptive::{
         Density, NAV_RAIL_WIDTH, SCROLL_RESET_TAG, adaptive_nav, nav_rail, reset_scroll_on,
     };
     pub use crate::controls::{
-        CalendarDate, SheetAction, action_sheet, avatar_stack,
-        date_picker_row, otp_pin_input, progress_ring, radio_group, select_picker,
+        CalendarDate, SheetAction, TimeOfDay, action_sheet, avatar_stack, calendar_picker,
+        calendar_picker_marked,
+        date_picker_row, otp_pin_input, progress_ring, radio_group, select_picker, time_picker,
+    };
+    pub use crate::virtualize::{
+        ListSection, SectionRow, VariableOffsets, sectioned_virtual_list, virtual_grid,
+        virtual_list, virtual_list_variable, virtual_list_with_end_reached,
     };
     pub use crate::blocks::chat::{
         Conversation, GroupPosition, MessageDirection, Receipt, chat_input_dock,
@@ -94,9 +111,15 @@ pub mod prelude {
     };
     pub use crate::blocks::{Tone, icon_button, ink_on, status_pill};
     pub use crate::motion::{
-        DEFAULT_STAGGER_MS, Kinetic, MotionKind, MotionModifiers, MotionTransform, Spring,
-        SwipeAction, animate_to, animated_counter, scroll_to, like_burst, parallax_scroll_header,
-        pull_to_refresh, staggered_entrance, swipe_action_row,
+        DEFAULT_STAGGER_MS, Keyframe, Kinetic, Motion, MotionKind, MotionModifiers, MotionTransform,
+        NodeMotion, ParallaxHeader, PlayHandle, Spring, SwipeAction, animate, animate_to,
+        animated_counter, like_burst, parallax_scroll_header, parallel, pull_to_refresh, scroll_to,
+        scroll_to_x, sequence, stagger, staggered_entrance, swipe_action_row,
+    };
+    pub use crate::motion_recipes::{
+        Side, bounce, collapse, expand, fade_in, fade_out, pop_back, pop_out, press_down, press_up,
+        push_in, push_under, scale_in, scale_out, shake as shake_motion, sheet_in, sheet_out,
+        slide_in, slide_out, spring_entrance, stagger_entrance,
     };
     pub use crate::presets::{MATERIAL3_BASELINE_SEED, Preset};
     pub use crate::shader::{Shaded, Shader, ShaderPreset};
@@ -118,6 +141,11 @@ pub mod prelude {
         UnifiedDiffLineKind, diff_view, escape_single_tildes, markdown_view, parse_diff_hunks,
         parse_markdown,
     };
+    pub use crate::native::{
+        NATIVE_TAB_BAR_HEIGHT, NativeAppBar, native_action_sheet, native_calendar_picker, native_context_menu, native_date_picker,
+        native_dropdown_menu, native_select_picker, native_stepper, native_tab_bar, native_time_picker,
+        native_toolbar,
+    };
     pub use crate::rich::{RichText, Span, linkify, reactive_rich_text, rich_text, sale_price};
     pub use crate::typography::{
         DISPLAY_SCALE_CAP, TextRole, TextStyle, Typography, reactive_styled_text, styled_text,
@@ -130,11 +158,14 @@ pub mod prelude {
         columns_for_min_width, fluid_font, HeightClass, ResponsiveValue, WidthClass,
         WindowSizeClass,
     };
-    pub use crate::theme::{Theme, contrast_ratio, relative_luminance};
+    pub use crate::theme::{Elevated, Elevation, Theme, contrast_ratio, relative_luminance};
     pub use crate::run_app;
     pub use scion_layout::lifecycle::request_rebuild;
     pub use scion_core::*;
-    pub use scion_layout::{SAFE_BOTTOM_TAG, SAFE_NO_BOTTOM_TAG, SAFE_SIDES_TAG, SAFE_TOP_TAG};
+    pub use scion_layout::{
+        ABOVE_BAR_TAG, SAFE_BOTTOM_TAG, SAFE_NO_BOTTOM_TAG, SAFE_SIDES_TAG,
+        SAFE_TOP_IF_IMMERSIVE_TAG, SAFE_TOP_TAG, UNDER_BAR_TAG,
+    };
     pub use scion_layout::{
         GridColumns, LayoutEngine, MockTextMeasurer, TextMeasurer, TextTraits,
     };
@@ -148,11 +179,15 @@ pub mod prelude {
     pub use scion_platform::{
         MockBiometrics, MockCameraCapture, MockDeepLinks, MockLocation, MockPushToken, MockWebAuth,
     };
-    pub use scion_router::{Route, Router, RouterBloc, RouterEvent, RouterState, SheetPresentation};
+    pub use crate::router_host::{RouterHost, TabBarStyle, TransitionStyle};
+    pub use scion_router::{
+        DeepLinkTarget, EntryId, Route, RouteEntry, RouteFixture, Router, RouterBloc, RouterEvent,
+        RouterState, ScreenState, SheetPresentation, TransitionKind,
+    };
     #[cfg(feature = "ota")]
     pub use scion_ota::{
-        OtaBootOutcome, OtaError, OtaManager, OtaSession, PatchManifest, configure_manager,
-        configure_patch,
+        AppIdentity, OtaBootOutcome, OtaError, OtaManager, OtaSession, PatchManifest, TrustedKeys,
+        configure_manager, configure_patch,
     };
 }
 
@@ -160,28 +195,58 @@ pub mod prelude {
 /// Gradle files, or Java/Kotlin boilerplate into user code: `JNI_OnLoad` on Android, and the
 /// `scion_app_main` that the Xcode host project of `scion open ios` calls on iOS.
 ///
-/// Expands to a no-op on other targets.
+/// `launch` names a function that runs once per process, before the app is built and also when the
+/// system starts the process for a background task and no screen follows. It is the place for
+/// [`background::handle`](scion_core::background::handle). An app with a `main.rs` calls it there too,
+/// before [`run_app`]:
+///
+/// ```
+/// use scion_ui::prelude::*;
+///
+/// fn build_app(rt: &mut Runtime) {
+///     rt.build(|cx| cx.text("Hello").id());
+/// }
+///
+/// fn on_launch() {
+///     let _ = background::handle("com.example.shop.refresh", background::TaskKind::Refresh, |task| {
+///         task.finish(true);
+///     });
+/// }
+///
+/// scion_ui::android_entry!(build_app, launch = on_launch);
+/// # fn main() {}
+/// ```
+///
+/// Expands to nothing that runs on other targets.
 #[macro_export]
 macro_rules! android_entry {
-    ($builder:expr) => {
+    ($builder:expr $(,)?) => {
+        $crate::android_entry!($builder, launch = || {});
+    };
+    ($builder:expr, launch = $launch:expr $(,)?) => {
         #[cfg(target_os = "android")]
         #[doc(hidden)]
         #[allow(missing_docs, unsafe_code)]
         #[unsafe(no_mangle)]
         pub extern "system" fn JNI_OnLoad(
-            vm: *mut ::std::ffi::c_void,
+            vm: $crate::__android::LoadingVm,
             reserved: *mut ::std::ffi::c_void,
         ) -> i32 {
-            $crate::__android::on_load_register_app(vm.cast(), reserved, |rt| {
+            $crate::__android::on_load_register_app(vm, reserved, $launch, |rt| {
                 let _ = ($builder)(rt);
             })
         }
+
+        // So that a desktop build checks it too.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        const _: fn() = $launch;
 
         #[cfg(target_os = "ios")]
         #[doc(hidden)]
         #[allow(missing_docs, unsafe_code)]
         #[unsafe(no_mangle)]
         pub extern "C" fn scion_app_main() {
+            ($launch)();
             $crate::run_app(|rt| {
                 let _ = ($builder)(rt);
             })

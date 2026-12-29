@@ -5,7 +5,8 @@
 //! platform main loop through the runtime's `MainThreadWaker` (the main dispatch queue on iOS,
 //! the `Looper` on Android), and the next flush polls it. Nothing polls on the display link.
 //! A task spawned through [`crate::UiContext::spawn`] belongs to the container it was spawned in
-//! and is dropped (cancelled) when that container is removed.
+//! and is dropped (cancelled) when that container is removed, or the
+//! [`keyed`](crate::UiContext::keyed) child it was spawned in.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -14,6 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Wake, Waker};
 
 use crate::id::NodeId;
+use crate::scope::Scope;
+use crate::signal::enter_scope;
 use crate::store::MainThreadWaker;
 
 /// Handle of a spawned task.
@@ -44,6 +47,7 @@ impl Wake for TaskWaker {
 struct Task {
     future: Pin<Box<dyn Future<Output = ()>>>,
     owner: Option<NodeId>,
+    scope: Option<Scope>,
 }
 
 /// The executor owned by a `Runtime`.
@@ -55,9 +59,14 @@ pub(crate) struct Executor {
 }
 
 impl Executor {
-    pub(crate) fn spawn(&mut self, owner: Option<NodeId>, future: Pin<Box<dyn Future<Output = ()>>>) -> TaskId {
+    pub(crate) fn spawn(
+        &mut self,
+        owner: Option<NodeId>,
+        scope: Option<Scope>,
+        future: Pin<Box<dyn Future<Output = ()>>>,
+    ) -> TaskId {
         self.next += 1;
-        self.tasks.insert(self.next, Task { future, owner });
+        self.tasks.insert(self.next, Task { future, owner, scope });
         self.ready.lock().unwrap_or_else(PoisonError::into_inner).push_back(self.next);
         TaskId(self.next)
     }
@@ -72,8 +81,12 @@ impl Executor {
         self.tasks.retain(|_, t| t.owner != Some(node));
     }
 
+    /// Cancels every task whose scope has ended.
+    pub(crate) fn cancel_ended(&mut self) {
+        self.tasks.retain(|_, t| t.scope.as_ref().is_none_or(Scope::is_live));
+    }
+
     /// Cancels (drops) every task; returns how many were live.
-    #[cfg(any(debug_assertions, feature = "devtools"))]
     pub(crate) fn cancel_all(&mut self) -> usize {
         let n = self.tasks.len();
         self.tasks.clear();
@@ -97,6 +110,7 @@ impl Executor {
                 let Some(mut task) = self.tasks.remove(&id) else { continue };
                 let waker = Waker::from(Arc::new(TaskWaker { id, ready: Arc::clone(&self.ready), main: main.clone() }));
                 ran += 1;
+                let _scope = task.scope.as_ref().map(enter_scope);
                 if task.future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending() {
                     self.tasks.insert(id, task);
                 }

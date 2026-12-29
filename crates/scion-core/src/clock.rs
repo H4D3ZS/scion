@@ -212,6 +212,11 @@ impl VirtualClock {
         }
     }
 
+    /// The timers that fire more than once.
+    pub(crate) fn repeating(&self) -> Vec<TimerId> {
+        self.timers.iter().filter(|timer| timer.interval_ms.is_some()).map(|timer| timer.id).collect()
+    }
+
     /// Returns `true` if `id` is currently scheduled on this clock.
     #[inline]
     pub(crate) fn has_timer(&self, id: TimerId) -> bool {

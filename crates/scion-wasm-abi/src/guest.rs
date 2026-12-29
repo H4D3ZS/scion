@@ -6,14 +6,54 @@ use scion_layout::{LayoutEngine, TextMeasurer};
 
 use crate::codec::{AbiError, decode_guest_event, decode_viewport, encode_mutation_ops};
 
+mod tactile;
+
+pub use tactile::{HostAction, encode_host_actions};
+
 /// Self-contained guest runtime wrapping `scion-core`'s [`Runtime`] and `scion-layout`'s
 /// [`LayoutEngine`] to drive frames over the binary Wasm ABI.
 pub struct GuestRuntime {
     runtime: Runtime,
     layout: LayoutEngine,
+    /// Shared motion bookkeeping and physics, stepped from the host's frame callback
+    /// (`requestAnimationFrame` in a browser). Identical engine to iOS and Android.
+    motion: scion_core::MotionHost,
+    /// Reused encode buffer for [`Self::step_motion`], so a steady animation allocates nothing.
+    motion_buffer: Vec<u8>,
+    /// Presses, pops, charts and anchored surfaces, which a phone's mounter plays itself.
+    tactile: tactile::Tactile,
+    /// The app's root builder, re-run when `scion_layout::lifecycle::request_rebuild` fires.
+    /// `None` for a guest constructed directly in a test, which then has no rebuild to honour.
+    rebuild_builder: Option<fn(&mut Runtime)>,
+    /// True after a callback ran during a motion frame (a play that ended, a drag), so the host
+    /// flushes what it changed.
+    pending_flush: bool,
 }
 
 impl GuestRuntime {
+    fn around(runtime: Runtime, layout: LayoutEngine) -> Self {
+        let mut motion = scion_core::MotionHost::new();
+        // The host may have said so before there was a guest to tell.
+        motion.set_reduce_motion(scion_layout::motion::reduced_motion());
+        Self {
+            runtime,
+            layout,
+            motion,
+            motion_buffer: Vec::new(),
+            tactile: tactile::Tactile::default(),
+            rebuild_builder: None,
+            pending_flush: false,
+        }
+    }
+
+    /// Lets motion read a flush before the host applies it: an exiting node's destroy is withheld so
+    /// its element survives the animation, and a moved rectangle becomes a FLIP play-back.
+    fn start_motion(&mut self, ops: &mut Vec<MutationOp>) {
+        self.motion.observe(ops);
+        self.motion.drain_requests();
+        self.tactile.collect(ops, &self.runtime);
+    }
+
     /// Initializes a new [`GuestRuntime`] from a binary-encoded [`Viewport`] and user app builder.
     pub fn init(
         viewport_bytes: &[u8],
@@ -27,9 +67,9 @@ impl GuestRuntime {
         let mut layout = LayoutEngine::new();
         let mut ops = runtime.flush_mutations();
         ops.extend(layout.compute(&mut runtime, measurer));
-
-        let encoded = encode_mutation_ops(&ops);
-        Ok((Self { runtime, layout }, encoded))
+        let mut guest = Self::around(runtime, layout);
+        guest.start_motion(&mut ops);
+        Ok((guest, encode_mutation_ops(&ops)))
     }
 
     /// Like [`Self::init`], then restores `snapshot` (a hot reload's pre-reload state) before the
@@ -48,7 +88,9 @@ impl GuestRuntime {
         let mut layout = LayoutEngine::new();
         let mut ops = runtime.flush_mutations();
         ops.extend(layout.compute(&mut runtime, measurer));
-        Ok((Self { runtime, layout }, encode_mutation_ops(&ops), report))
+        let mut guest = Self::around(runtime, layout);
+        guest.start_motion(&mut ops);
+        Ok((guest, encode_mutation_ops(&ops), report))
     }
 
     /// The hot-reload snapshot of this guest's state.
@@ -64,19 +106,13 @@ impl GuestRuntime {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     pub fn rebuild_hot(&mut self, builder: impl FnOnce(&mut Runtime), measurer: &mut impl TextMeasurer) -> Vec<u8> {
         let snapshot = self.runtime.hot_snapshot();
-        let mut fresh = Runtime::with_viewport(self.runtime.viewport());
+        let mut fresh = Runtime::with_viewport(self.runtime.host_viewport());
         builder(&mut fresh);
         let _ = fresh.hot_restore(&snapshot);
-        let mut ops: Vec<MutationOp> = Vec::new();
-        if !fresh.adopt_mounted_from(&self.runtime) {
-            ops.extend(self.runtime.nodes().map(|(id, _)| MutationOp::DestroyView { id }));
-            self.layout = LayoutEngine::new();
-        }
+        let teardown = self.replace_tree(&mut fresh);
         self.runtime.hot_teardown();
         self.runtime = fresh;
-        ops.extend(self.runtime.flush_mutations());
-        ops.extend(self.layout.compute(&mut self.runtime, measurer));
-        encode_mutation_ops(&ops)
+        encode_mutation_ops(&self.flush_replaced(teardown, measurer))
     }
 
     /// Dispatches a binary-encoded [`crate::GuestEvent`], flushes minimal diffs + layout, and
@@ -93,8 +129,17 @@ impl GuestRuntime {
 
     /// Advances the deterministic `VirtualClock` by `ms` milliseconds and returns encoded diffs.
     pub fn advance_clock(&mut self, ms: u64, measurer: &mut impl TextMeasurer) -> Vec<u8> {
-        let _ = self.runtime.advance_clock(ms);
+        self.pending_flush = false;
+        if ms > 0 {
+            let _ = self.runtime.advance_clock(ms);
+        }
         self.flush_encoded(measurer)
+    }
+
+    /// Whether timers, or what a callback of a motion frame changed, are waiting to be flushed.
+    #[must_use]
+    pub fn clock_pending(&self) -> bool {
+        self.pending_flush || self.runtime.clock().pending_count() > 0
     }
 
     /// Applies an updated binary-encoded [`Viewport`] and returns encoded layout/style diffs.
@@ -105,6 +150,9 @@ impl GuestRuntime {
     ) -> Result<Vec<u8>, AbiError> {
         let viewport = decode_viewport(viewport_bytes)?;
         self.runtime.set_viewport(viewport);
+        if self.runtime.needs_restyle() {
+            scion_layout::lifecycle::request_rebuild();
+        }
         Ok(self.flush_encoded(measurer))
     }
 
@@ -115,6 +163,10 @@ impl GuestRuntime {
         measurer: &mut impl TextMeasurer,
     ) -> Vec<u8> {
         self.runtime.dispatch_lifecycle(event);
+        if event != LifecycleEvent::Foreground {
+            // A hidden tab stops getting frames; re-base so the next one measures from itself.
+            self.motion.suspend();
+        }
         self.flush_encoded(measurer)
     }
 
@@ -136,11 +188,139 @@ impl GuestRuntime {
         self.flush_encoded(measurer)
     }
 
+    /// Steps one displayed frame of motion and returns the encoded
+    /// [`scion_core::motion_wire`] batch, or an empty slice when nothing is animating.
+    ///
+    /// `now_secs` is the host frame callback's own timestamp (`requestAnimationFrame`'s
+    /// `DOMHighResTimeStamp`, in seconds), never a wall clock. An empty result is the host's signal
+    /// that it can stop scheduling frames until something wakes it again.
+    pub fn step_motion(&mut self, now_secs: f64) -> &[u8] {
+        if !self.motion.step(now_secs, &mut self.motion_buffer) {
+            self.motion_buffer.clear();
+        }
+        if self.runtime.end_plays(self.motion.take_ended()) {
+            self.pending_flush = true;
+        }
+        &self.motion_buffer
+    }
+
+    /// Whether any motion is still live, so the host knows whether to keep requesting frames.
+    #[must_use]
+    pub fn motion_is_idle(&self) -> bool {
+        self.motion.is_idle()
+    }
+
+    /// Reports one pan recognizer sample from the host's pointer handlers: to the engine, which moves
+    /// the view, and to the view's own `.on_pan(..)`, which may want to do something about it.
+    pub fn push_pan_sample(&mut self, sample: scion_core::PanSample) {
+        self.motion.push_pan_sample(sample);
+        self.pending_flush |= self.runtime.dispatch_pan(&sample);
+    }
+
+    /// Reports a scroll container's offset (points) from the host's scroll handler.
+    pub fn push_scroll_offset(&mut self, node: scion_core::NodeId, x: f32, y: f32) {
+        self.motion.push_scroll_offset(node, x, y);
+    }
+
+    /// Mirrors the platform's reduced-motion preference (`prefers-reduced-motion: reduce` in a
+    /// browser) into the engine, and into what this thread builds and queues from here on.
+    pub fn set_reduce_motion(&mut self, reduced: bool) {
+        scion_layout::motion::set_reduced_motion(reduced);
+        self.motion.set_reduce_motion(reduced);
+    }
+
+    /// Plays the [`scion_layout::motion`] commands of the last flush and returns what the host has
+    /// to do itself. Ask after applying every batch of ops; a host that never asks gets no backlog.
+    pub fn take_host_actions(&mut self) -> Vec<HostAction> {
+        self.tactile.play(&mut self.motion, &self.runtime)
+    }
+
+    /// Reports that `node`, which the host was told to [watch](HostAction::WatchPress), was pressed
+    /// or let go.
+    pub fn press(&mut self, node: scion_core::NodeId, down: bool) {
+        self.tactile.press(node, down, &mut self.motion, &self.runtime);
+    }
+
+    /// Answers a [`HostAction::Measure`] made for `node`, with a rectangle in points from the root's
+    /// origin.
+    pub fn measured(&mut self, node: scion_core::NodeId, rect: scion_core::Frame) -> Option<HostAction> {
+        self.tactile.measured(node, rect, &mut self.motion, &self.runtime)
+    }
+
+    /// The motion bookkeeping, for the acceptance probe to read poses from and to stop channels in.
+    #[cfg(feature = "motion-acceptance")]
+    pub fn motion_host_mut(&mut self) -> &mut scion_core::MotionHost {
+        &mut self.motion
+    }
+
+    /// Takes the gesture recognizers the host still has to attach.
+    pub fn take_motion_binds(&mut self) -> Vec<scion_core::GestureBind> {
+        self.motion.take_pending_binds()
+    }
+
+    /// Registers the root builder to re-run when the app calls
+    /// [`scion_layout::lifecycle::request_rebuild`].
+    ///
+    /// Without this a rebuild request is silently dropped, which is what used to make a live theme
+    /// switch or a structural "reset" work on iOS and Android but do nothing in a browser.
+    pub fn set_rebuild_builder(&mut self, builder: fn(&mut Runtime)) {
+        self.rebuild_builder = Some(builder);
+    }
+
+    /// Tears down the tree and re-runs the root builder on the [successor](Runtime::successor) of the
+    /// runtime, adopting the mounted views when the rebuilt tree is identical.
+    ///
+    /// A switch of the appearance keeps the state of the app. After a rebuild the app asked for, state
+    /// that has to survive lives outside the runtime, exactly as [`scion_layout::lifecycle`] documents.
+    fn rebuild(&mut self, builder: fn(&mut Runtime), measurer: &mut impl TextMeasurer) -> Vec<MutationOp> {
+        let mut fresh = self.runtime.successor();
+        builder(&mut fresh);
+        let teardown = self.replace_tree(&mut fresh);
+        self.runtime = fresh;
+        self.flush_replaced(teardown, measurer)
+    }
+
+    /// Adopts the mounted views into `fresh` when nothing structural changed, in which case motion
+    /// carries on untouched; otherwise returns the ops that take the old tree down.
+    fn replace_tree(&mut self, fresh: &mut Runtime) -> Vec<MutationOp> {
+        if fresh.adopt_mounted_from(&self.runtime) {
+            // The views are the ones already there: only what restyles them has to be said again.
+            scion_layout::motion::retain_restyles();
+            return Vec::new();
+        }
+        self.layout = LayoutEngine::new();
+        self.tactile.reset();
+        self.motion.begin_rebuild(&self.runtime, fresh)
+    }
+
+    /// Flushes the tree that replaced the old one: `teardown`, then the new tree, then the views
+    /// still playing their exit.
+    fn flush_replaced(&mut self, teardown: Vec<MutationOp>, measurer: &mut impl TextMeasurer) -> Vec<MutationOp> {
+        let mut fresh = self.runtime.flush_mutations();
+        fresh.extend(self.layout.compute(&mut self.runtime, measurer));
+        // Motion reads the new tree alone. The teardown names old ids, which the new tree reuses.
+        self.motion.observe(&mut fresh);
+        self.tactile.collect(&mut fresh, &self.runtime);
+        let mut ops = teardown;
+        ops.append(&mut fresh);
+        ops.extend(self.motion.finish_rebuild(&self.runtime));
+        self.motion.drain_requests();
+        ops
+    }
+
     fn flush_encoded(&mut self, measurer: &mut impl TextMeasurer) -> Vec<u8> {
+        // Honour a rebuild the app asked for, the same way the iOS and Android shells do at the
+        // top of their frame.
+        if scion_layout::lifecycle::take_rebuild_request()
+            && let Some(builder) = self.rebuild_builder
+        {
+            return encode_mutation_ops(&self.rebuild(builder, measurer));
+        }
         let mut ops: Vec<MutationOp> = self.runtime.flush_mutations();
         if self.runtime.is_layout_dirty() {
             ops.extend(self.layout.compute(&mut self.runtime, measurer));
         }
+        self.start_motion(&mut ops);
         encode_mutation_ops(&ops)
     }
 }
@@ -151,12 +331,16 @@ impl GuestRuntime {
 pub mod wasm_exports {
     use std::cell::RefCell;
 
-    use scion_core::{LifecycleEvent, Runtime};
-    use scion_layout::TextMeasurer;
+    use scion_core::{LifecycleEvent, Runtime, WidgetKind};
+    use scion_layout::rich::{self, RichSpan};
+    use scion_layout::{TextMeasurer, TextTraits};
 
     use super::GuestRuntime;
     use crate::codec::{HostEffectRequest, encode_host_effect};
-    use crate::{ABI_VERSION, pack_ptr_len, unpack_size_f32};
+    use crate::{ABI_VERSION, control_measure, encode_measure, pack_ptr_len, unpack_size_f32};
+
+    #[cfg(feature = "motion-acceptance")]
+    mod probe;
 
     #[link(wasm_import_module = "scion_host")]
     unsafe extern "C" {
@@ -170,6 +354,7 @@ pub mod wasm_exports {
         fn host_emit_effect(ptr: u32, len: u32) -> i32;
         fn host_log(level: u32, msg_ptr: u32, msg_len: u32);
         fn host_net(ptr: u32, len: u32) -> i32;
+        fn host_storage(op: u32, name_ptr: u32, name_len: u32, ptr: u32, len: u32) -> i32;
     }
 
     /// Routes `scion::net` through the host app's transport (`scion_host::host_net`).
@@ -179,6 +364,24 @@ pub mod wasm_exports {
             let status = unsafe { host_net(bytes.as_ptr() as u32, bytes.len() as u32) };
             if status != 0 {
                 log_to_host(3, &format!("host_net refused a request ({status})"));
+            }
+        })));
+    }
+
+    /// Keeps the files of `scion::storage` with the host (`scion_host::host_storage`).
+    fn install_host_disk() {
+        use scion_platform::storage::disk::{HostDisk, install_disk};
+        install_disk(std::sync::Arc::new(HostDisk::new(|op, name: &str, buffer: &mut [u8]| {
+            // SAFETY: Passes a valid name and a buffer of the guest's own, which the host fills no further
+            // than its length.
+            unsafe {
+                host_storage(
+                    op as u32,
+                    name.as_ptr() as u32,
+                    name.len() as u32,
+                    buffer.as_mut_ptr() as u32,
+                    buffer.len() as u32,
+                )
             }
         })));
     }
@@ -194,6 +397,29 @@ pub mod wasm_exports {
             weight: u16,
             max_width: Option<f32>,
         ) -> (f32, f32) {
+            self.measure_with_traits(text, font_size, weight, TextTraits::default(), max_width)
+        }
+
+        fn measure_rich(
+            &mut self,
+            spans: &[RichSpan],
+            font_size: f32,
+            weight: u16,
+            traits: TextTraits,
+            max_width: Option<f32>,
+        ) -> (f32, f32) {
+            self.measure_with_traits(&rich::encode(spans), font_size, weight, traits, max_width)
+        }
+
+        fn measure_with_traits(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            weight: u16,
+            traits: TextTraits,
+            max_width: Option<f32>,
+        ) -> (f32, f32) {
+            let (text, weight) = encode_measure(text, weight, &traits);
             let max_w = max_width.unwrap_or(-1.0);
             // SAFETY: Passes valid UTF-8 slice pointer/length in Wasm linear memory to host import.
             let packed = unsafe {
@@ -201,11 +427,16 @@ pub mod wasm_exports {
                     text.as_ptr() as u32,
                     text.len() as u32,
                     font_size,
-                    weight as u32,
+                    weight,
                     max_w,
                 )
             };
             unpack_size_f32(packed)
+        }
+
+        fn control_size(&mut self, kind: WidgetKind) -> (f32, f32) {
+            // SAFETY: An empty text and numbers.
+            unpack_size_f32(unsafe { host_measure_text(0, 0, 0.0, control_measure(kind), -1.0) })
         }
     }
 
@@ -277,7 +508,15 @@ pub mod wasm_exports {
         }));
         register_guest_app(builder);
         install_net_bridge();
-        scion_init_inner(vp_ptr, vp_len)
+        install_host_disk();
+        let packed = scion_init_inner(vp_ptr, vp_len);
+        // The guest keeps the builder so `request_rebuild` can re-run it, like the native shells.
+        GUEST_STATE.with(|slot| {
+            if let Some(guest) = slot.borrow_mut().as_mut() {
+                guest.set_rebuild_builder(builder);
+            }
+        });
+        packed
     }
 
     /// Returns a JSON store summary for the browser agent bridge.
@@ -374,6 +613,122 @@ pub mod wasm_exports {
         })
     }
 
+    /// Steps one displayed frame of motion, returning packed `(ptr, len)` of an encoded
+    /// [`scion_core::motion_wire`] batch — or `(0, 0)` when nothing is animating, which is the
+    /// host's signal to stop scheduling frames.
+    ///
+    /// `now_micros` is the host frame callback's own timestamp (`requestAnimationFrame`'s
+    /// `DOMHighResTimeStamp` in microseconds), so the step measures real displayed time rather
+    /// than a wall clock the tab may have been away from.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_motion_frame(now_micros: u64) -> u64 {
+        GUEST_STATE.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            let Some(guest) = guard.as_mut() else {
+                return pack_ptr_len(0, 0);
+            };
+            let encoded = guest.step_motion(now_micros as f64 / 1_000_000.0);
+            if encoded.is_empty() {
+                return pack_ptr_len(0, 0);
+            }
+            let copy = encoded.to_vec();
+            alloc_and_write(&copy)
+        })
+    }
+
+    /// Consumes a [`scion_core::motion_wire`] gesture input batch: `1` accepted, `0` malformed.
+    ///
+    /// The samples are applied by the next [`scion_motion_frame`], so a pointer stream faster than
+    /// the display costs one engine pass per displayed frame rather than one per event.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_motion_input(ptr: u32, len: u32) -> u32 {
+        let bytes = read_linear_slice(ptr, len);
+        let Ok(input) = scion_core::motion_wire::decode_motion_input(&bytes) else {
+            log_to_host(3, "scion_motion_input: malformed gesture batch");
+            return 0;
+        };
+        GUEST_STATE.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            let Some(guest) = guard.as_mut() else {
+                return 0;
+            };
+            for sample in input.pans {
+                guest.push_pan_sample(sample);
+            }
+            for (node, x, y) in input.scrolls {
+                guest.push_scroll_offset(node, x, y);
+            }
+            1
+        })
+    }
+
+    /// The recognizers the host must attach, as packed `(ptr, len)` of an encoded bind list.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_motion_binds() -> u64 {
+        GUEST_STATE.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            let Some(guest) = guard.as_mut() else {
+                return pack_ptr_len(0, 0);
+            };
+            let binds = guest.take_motion_binds();
+            if binds.is_empty() {
+                return pack_ptr_len(0, 0);
+            }
+            let mut encoded = Vec::new();
+            scion_core::motion_wire::encode_gesture_binds(&binds, &mut encoded);
+            alloc_and_write(&encoded)
+        })
+    }
+
+    /// Plays the last flush's `scion_layout::motion` commands and returns what the host has to do
+    /// itself, as packed `(ptr, len)` of [`super::encode_host_actions`]; `(0, 0)` for nothing.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_host_actions() -> u64 {
+        GUEST_STATE.with(|slot| {
+            let actions = slot.borrow_mut().as_mut().map(GuestRuntime::take_host_actions).unwrap_or_default();
+            if actions.is_empty() {
+                return pack_ptr_len(0, 0);
+            }
+            alloc_and_write(&super::encode_host_actions(&actions))
+        })
+    }
+
+    /// Reports a press (`1`) or release (`0`) of a view the host was told to watch.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_press(node: u64, down: u32) {
+        GUEST_STATE.with(|slot| {
+            if let Some(guest) = slot.borrow_mut().as_mut() {
+                guest.press(scion_core::node_id_from_u64(node), down != 0);
+            }
+        });
+    }
+
+    /// Answers a measurement asked for by [`scion_host_actions`], and returns what follows from it in
+    /// the same form.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_measured(node: u64, x: f32, y: f32, width: f32, height: f32) -> u64 {
+        GUEST_STATE.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            let rect = scion_core::Frame { x, y, width, height };
+            match guard.as_mut().and_then(|guest| guest.measured(scion_core::node_id_from_u64(node), rect)) {
+                Some(action) => alloc_and_write(&super::encode_host_actions(&[action])),
+                None => pack_ptr_len(0, 0),
+            }
+        })
+    }
+
+    /// Mirrors the platform's reduced-motion preference into the engine. Told before `scion_init`,
+    /// it already holds for what the first build queues.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_set_reduce_motion(reduced: u32) {
+        scion_layout::motion::set_reduced_motion(reduced != 0);
+        GUEST_STATE.with(|slot| {
+            if let Some(guest) = slot.borrow_mut().as_mut() {
+                guest.set_reduce_motion(reduced != 0);
+            }
+        });
+    }
+
     /// Exported guest deterministic clock advancement returning packed `(ptr, len)` of diffs.
     #[unsafe(no_mangle)]
     pub extern "C" fn scion_advance_clock(ms: u64) -> u64 {
@@ -385,6 +740,23 @@ pub mod wasm_exports {
             };
             let encoded = guest.advance_clock(ms, &mut measurer);
             alloc_and_write(&encoded)
+        })
+    }
+
+    /// `1` while the guest's clock has timers waiting, `2` when what a motion callback changed is ready
+    /// to flush immediately (see [`crate::EXPORT_CLOCK_PENDING`]).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn scion_clock_pending() -> u32 {
+        GUEST_STATE.with(|slot| {
+            slot.borrow().as_ref().map_or(0, |g| {
+                if g.pending_flush {
+                    2
+                } else if g.runtime().clock().pending_count() > 0 {
+                    1
+                } else {
+                    0
+                }
+            })
         })
     }
 
@@ -409,7 +781,7 @@ pub mod wasm_exports {
     pub extern "C" fn scion_net_deliver(ptr: u32, len: u32) -> u64 {
         let batch = read_linear_slice(ptr, len);
         if let Err(err) = scion_net::bridge::deliver(&batch) {
-            log_to_host(3, &format!("scion_net_deliver: {err}"));
+            log_to_host(3, &format!("scion_net_deliver: {}", err.text()));
         }
         let mut measurer = HostImportMeasurer;
         GUEST_STATE.with(|slot| match slot.borrow_mut().as_mut() {

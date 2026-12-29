@@ -6,16 +6,25 @@
 //! Styling comes entirely from a [`Theme`], so an app re-skins from one value. Nothing here is
 //! rasterized: the OS draws every pixel, VoiceOver reads every control.
 
-use scion_core::{
-    A11yRole, Align, BackgroundStyle, Dimension, HapticStyle, Insets, Justify, NodeBuilder,
-    ProgressValue, ScrollAxis, Signal, SpringSpec, SwipeDirection, UiContext,
-};
+use std::cell::Cell;
+use std::rc::Rc;
 
+use scion_core::{
+    A11yRole, A11yState, Align, BackgroundStyle, Corners, Dimension, EventKind, EventPayload,
+    HapticStyle, Insets, Justify, NodeBuilder, PanEvent, PanMotionAxis, PanMotionConfig,
+    ProgressValue, ReturnKeyType, ScrollAxis, Signal, TextContent, UiContext, after_ms,
+    dismiss_keyboard,
+};
+use scion_layout::TextTraits;
+use scion_layout::motion::{MotionKind, MotionTransform, is_played};
+
+use crate::blocks::commerce::PAGED_TAG;
 use crate::physics::{FeedbackStyle, Tactile};
 use crate::chrome::{GLASS_DOCK_TAG, SHEET_CONTENT_TAG};
 use crate::icon::Icon;
-use crate::theme::Theme;
-use crate::motion::Spring;
+use crate::theme::{Elevated, Elevation, Theme};
+use crate::motion::{self, MotionModifiers, Spring, scroll_to_x};
+use crate::typography::{TextStyle, Typography};
 
 /// Visual weight of a [`button`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +37,189 @@ pub enum ButtonVariant {
     Ghost,
     /// Outlined capsule with danger ink — destructive-but-quiet (sign out, remove).
     Destructive,
+}
+
+/// Size scale of a [`Button`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonSize {
+    /// Compact (`min_height` 44pt for HIG compliance, tighter horizontal padding and meta text).
+    Small,
+    /// Standard action button (body text, 44pt height).
+    Medium,
+    /// Prominent CTA button (52pt height, generous horizontal padding).
+    Large,
+}
+
+/// Configurable native button supporting variants, sizes, leading icons, reactive loading spinner
+/// (`cx.spinner()`), disabled state (`A11yState::disabled`), and full-width vs. content-width sizing.
+#[derive(Clone, Debug)]
+pub struct Button {
+    label: String,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    full_width: bool,
+    leading_icon: Option<String>,
+    loading: Option<Signal<bool>>,
+    disabled: Option<Signal<bool>>,
+    theme: Theme,
+}
+
+impl Button {
+    /// Creates a primary medium full-width button.
+    #[must_use]
+    pub fn new(label: impl Into<String>, theme: Theme) -> Self {
+        Self {
+            label: label.into(),
+            variant: ButtonVariant::Primary,
+            size: ButtonSize::Medium,
+            full_width: true,
+            leading_icon: None,
+            loading: None,
+            disabled: None,
+            theme,
+        }
+    }
+
+    /// Selects the visual variant.
+    #[must_use]
+    pub const fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// Selects the button size scale.
+    #[must_use]
+    pub const fn size(mut self, size: ButtonSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Controls whether the button stretches to 100% width (default `true`).
+    #[must_use]
+    pub const fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
+        self
+    }
+
+    /// Adds a leading system symbol icon before the label.
+    #[must_use]
+    pub fn leading_icon(mut self, symbol: impl Into<String>) -> Self {
+        self.leading_icon = Some(symbol.into());
+        self
+    }
+
+    /// Binds a reactive loading state: displays a native spinner and blocks taps while `true`.
+    #[must_use]
+    pub const fn loading(mut self, loading: Signal<bool>) -> Self {
+        self.loading = Some(loading);
+        self
+    }
+
+    /// Binds a reactive disabled state: dims the button, sets `A11yState::disabled`, and blocks taps.
+    #[must_use]
+    pub const fn disabled(mut self, disabled: Signal<bool>) -> Self {
+        self.disabled = Some(disabled);
+        self
+    }
+
+    /// Mounts the button with tap callback `on_tap`.
+    pub fn mount<'a>(
+        self,
+        cx: &'a mut UiContext<'_>,
+        on_tap: impl Fn() + 'static,
+    ) -> NodeBuilder<'a> {
+        let theme = self.theme;
+        let (bg, ink, border_w, border) = match self.variant {
+            ButtonVariant::Primary => (theme.accent, theme.accent_ink, 0.0, theme.transparent),
+            ButtonVariant::Secondary => (
+                theme.surface_elevated,
+                theme.ink,
+                theme.hairline_width,
+                theme.hairline,
+            ),
+            ButtonVariant::Ghost => (theme.transparent, theme.accent, 0.0, theme.transparent),
+            ButtonVariant::Destructive => (
+                theme.surface_elevated,
+                theme.danger,
+                theme.hairline_width,
+                theme.hairline,
+            ),
+        };
+        let (font_size, min_h, pad) = match self.size {
+            ButtonSize::Small => (theme.meta, theme.min_hit, Theme::inset_vh(theme.xs, theme.m)),
+            ButtonSize::Medium => (theme.body, theme.min_hit, Theme::inset_vh(theme.s, theme.l)),
+            ButtonSize::Large => (theme.body + 1.0, 52.0, Theme::inset_vh(theme.m, theme.xl)),
+        };
+        let haptic = match self.variant {
+            ButtonVariant::Primary => HapticStyle::Medium,
+            _ => HapticStyle::Light,
+        };
+        let feedback = match (self.variant, theme.feedback) {
+            (ButtonVariant::Primary, FeedbackStyle::Ripple | FeedbackStyle::Bloom) => {
+                (theme.accent_ink & 0xFFFF_FF00) | 0x3D
+            }
+            _ => theme.feedback_color(),
+        };
+        let loading = self.loading;
+        let disabled = self.disabled;
+        let label = self.label;
+        let a11y = label.clone();
+        let leading_icon = self.leading_icon;
+
+        let mut row = cx
+            .hstack(move |cx| {
+                if let Some(load_sig) = loading {
+                    cx.spinner()
+                        .a11y_hidden(true)
+                        .reactive(move |patch| {
+                            patch.set_hidden(!load_sig.get());
+                        });
+                }
+                if let Some(sym) = leading_icon {
+                    let icon_node = Icon::system(sym, font_size, ink).mount(cx).a11y_hidden(true);
+                    if let Some(load_sig) = loading {
+                        icon_node.reactive(move |patch| {
+                            patch.set_hidden(load_sig.get());
+                        });
+                    }
+                }
+                cx.text(label)
+                    .font_size(font_size)
+                    .font_weight(700)
+                    .text_color(ink);
+            })
+            .a11y_group()
+            .a11y_label(a11y)
+            .a11y_role(A11yRole::Button)
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .gap(theme.s)
+            .background(bg)
+            .border(border_w, border)
+            .corner_radius(theme.radius_pill)
+            .min_height(min_h)
+            .padding(pad)
+            .haptic(haptic)
+            .touch_feedback_style(theme.feedback, feedback)
+            .reactive(move |patch| {
+                let is_loading = loading.is_some_and(|s| s.get());
+                let is_disabled = disabled.is_some_and(|s| s.get()) || is_loading;
+                patch.set_opacity(if is_disabled { 0.48 } else { 1.0 });
+                patch.set_inert(is_disabled);
+                patch.set_a11y_disabled(is_disabled);
+            })
+            .on_tap(move || {
+                let is_loading = loading.is_some_and(|s| s.get_untracked());
+                let is_disabled = disabled.is_some_and(|s| s.get_untracked()) || is_loading;
+                if !is_disabled {
+                    on_tap();
+                }
+            });
+        if self.full_width {
+            row = row.width(Dimension::Percent(100.0));
+        }
+        row
+    }
 }
 
 /// A native button with spring press feedback and a haptic. Full-width capsule, 44pt tall.
@@ -72,7 +264,6 @@ pub fn button<'a>(
         .min_height(theme.min_hit)
         .padding(Theme::inset_vh(theme.s, theme.l))
         .width(Dimension::Percent(100.0))
-        .spring(SpringSpec::snappy())
         .haptic(haptic)
         .touch_feedback_style(theme.feedback, feedback)
 }
@@ -81,7 +272,7 @@ pub fn button<'a>(
 #[must_use]
 pub const fn chip_colors(theme: Theme, selected: bool) -> (u32, u32) {
     if selected {
-        (theme.ink, theme.accent_ink)
+        (theme.ink, theme.surface_elevated)
     } else {
         (theme.surface_elevated, theme.chip_ink)
     }
@@ -109,26 +300,184 @@ pub fn chip<'a>(
         .touch_feedback(theme)
 }
 
-/// A pill search input. The placeholder carries the prompt (no duplicate label line).
+/// Configurable search bar with leading magnifier symbol, reactive clear button (44pt target),
+/// and optional Cancel button that clears focus/keyboard.
+#[derive(Clone, Debug)]
+pub struct SearchBar {
+    pub(crate) placeholder: String,
+    pub(crate) show_cancel: bool,
+    pub(crate) cancel_label: String,
+    pub(crate) theme: Theme,
+}
+
+impl SearchBar {
+    /// Creates a [`SearchBar`] with `placeholder`.
+    #[must_use]
+    pub fn new(placeholder: impl Into<String>, theme: Theme) -> Self {
+        Self {
+            placeholder: placeholder.into(),
+            show_cancel: false,
+            cancel_label: "Cancel".into(),
+            theme,
+        }
+    }
+
+    /// Shows a trailing Cancel button that clears the query, dismisses the keyboard, and runs
+    /// `on_cancel`.
+    #[must_use]
+    pub const fn show_cancel(mut self, show: bool) -> Self {
+        self.show_cancel = show;
+        self
+    }
+
+    /// Overrides the Cancel button text (for localization).
+    #[must_use]
+    pub fn cancel_label(mut self, label: impl Into<String>) -> Self {
+        self.cancel_label = label.into();
+        self
+    }
+
+    /// Mounts the search bar bound two-way to `binding`.
+    pub fn mount<'a>(
+        self,
+        cx: &'a mut UiContext<'_>,
+        binding: Signal<String>,
+        on_cancel: impl Fn() + 'static,
+    ) -> NodeBuilder<'a> {
+        self.mount_submitting(cx, binding, on_cancel, None)
+    }
+
+    /// Mounts the search bar, calling `on_submit` when the keyboard's Search key is pressed.
+    ///
+    /// This exists because the builder `mount` returns is the bar's *container*, and only a text
+    /// input raises `Submit`: `search_field(..).on_submit(..)` bound a handler that could never be
+    /// called. The handler has to reach the field inside, so it is given here.
+    pub fn mount_submitting<'a>(
+        self,
+        cx: &'a mut UiContext<'_>,
+        binding: Signal<String>,
+        on_cancel: impl Fn() + 'static,
+        on_submit: Option<Box<dyn Fn() + 'static>>,
+    ) -> NodeBuilder<'a> {
+        let theme = self.theme;
+        let placeholder = self.placeholder;
+        let show_cancel = self.show_cancel;
+        let cancel_label = self.cancel_label;
+        cx.hstack(move |cx| {
+            cx.hstack(move |cx| {
+                Icon::system("magnifyingglass", 16.0, theme.ink_secondary)
+                    .mount(cx)
+                    .a11y_hidden(true);
+                let field = cx
+                    .text_input(binding)
+                    .a11y_label(placeholder.clone())
+                    .placeholder(placeholder)
+                    .placeholder_color(theme.ink_secondary)
+                    .return_key_type(ReturnKeyType::Search)
+                    .font_size(theme.body)
+                    .text_color(theme.ink)
+                    .background(theme.transparent)
+                    .min_height(theme.min_hit)
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0));
+                match on_submit {
+                    Some(submit) => field.on_submit(submit),
+                    None => field,
+                };
+                cx.vstack(|cx| {
+                    Icon::system("xmark.circle.fill", 16.0, theme.ink_secondary)
+                        .mount(cx)
+                        .a11y_hidden(true);
+                })
+                .a11y_label("Clear search")
+                .a11y_role(A11yRole::Button)
+                .width(Dimension::Px(theme.min_hit))
+                .height(Dimension::Px(theme.min_hit))
+                .flex_shrink(0.0)
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .haptic(HapticStyle::Light)
+                .reactive(move |patch| {
+                    let empty = binding.get().is_empty();
+                    patch.set_hidden(empty);
+                    patch.set_inert(empty);
+                })
+                .on_tap(move || binding.set(String::new()));
+            })
+            .align_items(Align::Center)
+            .gap(theme.xs)
+            .padding(Insets {
+                top: 0.0,
+                bottom: 0.0,
+                left: theme.m,
+                right: theme.xs,
+            })
+            .background(theme.surface_elevated)
+            .border(theme.hairline_width, theme.hairline)
+            .corner_radius(theme.radius_pill)
+            .min_height(theme.min_hit)
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0));
+
+            if show_cancel {
+                search_cancel(cx, cancel_label, binding, theme, on_cancel);
+            }
+        })
+        .tag("search-bar")
+        .align_items(Align::Center)
+        .gap(theme.xs)
+        .width(Dimension::Percent(100.0))
+        .min_width(Dimension::Px(0.0))
+    }
+}
+
+/// The button beside a search field that clears it, puts the keyboard away and runs `on_cancel`.
+pub(crate) fn search_cancel(
+    cx: &mut UiContext<'_>,
+    label: String,
+    binding: Signal<String>,
+    theme: Theme,
+    on_cancel: impl Fn() + 'static,
+) {
+    cx.button(label.clone())
+        .a11y_label(label)
+        .font_size(theme.body)
+        .font_weight(600)
+        .text_color(theme.accent)
+        .background(theme.transparent)
+        .min_height(theme.min_hit)
+        .padding(Insets::symmetric(0.0, theme.s))
+        .flex_shrink(0.0)
+        .haptic(HapticStyle::Light)
+        .on_tap(move || {
+            binding.set(String::new());
+            dismiss_keyboard();
+            on_cancel();
+        });
+}
+
+/// A pill search input with leading magnifier icon and reactive clear button.
 pub fn search_field<'a>(
     cx: &'a mut UiContext<'_>,
     placeholder: impl Into<String>,
     binding: Signal<String>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
-    let placeholder = placeholder.into();
-    cx.text_input(binding)
-        .a11y_label(placeholder.clone())
-        .placeholder(placeholder)
-        .placeholder_color(theme.ink_secondary)
-        .font_size(theme.body)
-        .text_color(theme.ink)
-        .background(theme.surface_elevated)
-        .border(theme.hairline_width, theme.hairline)
-        .corner_radius(theme.radius_pill)
-        .min_height(theme.min_hit)
-        .padding(Theme::inset(theme.m))
-        .width(Dimension::Percent(100.0))
+    SearchBar::new(placeholder, theme).mount(cx, binding, || {})
+}
+
+/// A search field that calls `on_submit` when the keyboard's Search key is pressed.
+///
+/// Use this rather than `search_field(..).on_submit(..)`: that binds to the bar's container, and
+/// only a text input raises `Submit`, so the handler never ran.
+pub fn search_field_submitting<'a>(
+    cx: &'a mut UiContext<'_>,
+    placeholder: impl Into<String>,
+    binding: Signal<String>,
+    theme: Theme,
+    on_submit: impl Fn() + 'static,
+) -> NodeBuilder<'a> {
+    SearchBar::new(placeholder, theme).mount_submitting(cx, binding, || {}, Some(Box::new(on_submit)))
 }
 
 /// A labeled form field: a small-caps meta label over a rounded native text input.
@@ -142,38 +491,73 @@ pub fn text_field<'a>(
     let label = label.into();
     let placeholder = placeholder.into();
     cx.vstack(move |cx| {
-        cx.text(label.clone())
-            .font_size(theme.meta)
-            .font_weight(600)
-            .text_color(theme.ink_secondary);
+        caption(cx, &label, theme);
         // The caption above is a separate label; screen readers need the name on the field.
-        cx.text_input(binding)
-            .a11y_label(label)
-            .placeholder(placeholder)
-            .placeholder_color(theme.ink_secondary)
-            .font_size(theme.body)
-            .text_color(theme.ink)
-            .background(theme.surface_elevated)
-            .border(theme.hairline_width, theme.hairline)
-            .corner_radius(theme.radius_card)
-            .min_height(theme.min_hit)
-            .padding(Theme::inset(theme.m))
-            .width(Dimension::Percent(100.0));
+        text_input_control(cx, label, placeholder, binding, theme, None, None).width(Dimension::Percent(100.0));
     })
     .gap(theme.xs)
     .width(Dimension::Percent(100.0))
 }
 
-/// An elevated card: rounded, hairline-bordered surface (the native mounter adds a soft shadow).
+/// The small label above an input. Nothing is drawn for an empty one: a blank text node still
+/// takes a line of height, and a screen reader still stops on it.
+fn caption(cx: &mut UiContext<'_>, label: &str, theme: Theme) {
+    if label.trim().is_empty() {
+        return;
+    }
+    cx.text(label.to_string())
+        .font_size(theme.meta)
+        .font_weight(600)
+        .text_color(theme.ink_secondary);
+}
+
+/// The input of a text field: styled, named for a screen reader, and nothing else around it.
+///
+/// `on_blur` is wired to the control itself, because only a control is ever focused — the same
+/// callback on a surrounding stack is never called by either host.
+pub(crate) fn text_input_control<'a>(
+    cx: &'a mut UiContext<'_>,
+    name: String,
+    placeholder: String,
+    binding: Signal<String>,
+    theme: Theme,
+    content: Option<TextContent>,
+    on_blur: Option<Box<dyn Fn()>>,
+) -> NodeBuilder<'a> {
+    let field = cx
+        .text_input(binding)
+        .a11y_label(name)
+        .placeholder(placeholder)
+        .placeholder_color(theme.ink_secondary)
+        .font_size(theme.body)
+        .text_color(theme.ink)
+        .background(theme.surface_elevated)
+        .border(theme.hairline_width, theme.hairline)
+        .corner_radius(theme.radius_card)
+        .min_height(theme.min_hit)
+        .padding(Theme::inset(theme.m));
+    let field = match content {
+        None => field,
+        Some(content) => field.content_type(content),
+    };
+    match on_blur {
+        None => field,
+        Some(blur) => field.on_focus_changed(move |focused| {
+            if !focused {
+                blur();
+            }
+        }),
+    }
+}
+
+/// An elevated card: rounded, hairline-bordered surface with the theme's card shadow.
 pub fn card<'a>(
     cx: &'a mut UiContext<'_>,
     theme: Theme,
     children: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
     cx.vstack(children)
-        .background(theme.surface_elevated)
-        .border(theme.hairline_width, theme.hairline)
-        .corner_radius(theme.radius_card)
+        .elevated(theme, Elevation::Card)
         .padding(Theme::inset(theme.l))
         .gap(theme.m)
         .width(Dimension::Percent(100.0))
@@ -213,7 +597,7 @@ pub fn empty_state<'a>(
 /// A navigation bar row: a bold title (a header for VoiceOver / TalkBack). For a pushed screen
 /// use [`app_bar_with_back`].
 pub fn app_bar<'a>(cx: &'a mut UiContext<'_>, title: impl Into<String>, theme: Theme) -> NodeBuilder<'a> {
-    app_bar_inner(cx, title.into(), theme, None::<fn()>)
+    app_bar_inner(cx, title.into(), theme, None::<(String, fn())>)
 }
 
 /// [`app_bar`] with an accent "Back" ghost button that runs `on_back` (typically `router.pop()`).
@@ -223,27 +607,40 @@ pub fn app_bar_with_back<'a>(
     theme: Theme,
     on_back: impl Fn() + 'static,
 ) -> NodeBuilder<'a> {
-    app_bar_inner(cx, title.into(), theme, Some(on_back))
+    app_bar_inner(cx, title.into(), theme, Some(("Back".to_string(), on_back)))
 }
 
-fn app_bar_inner<'a>(
+/// [`app_bar`], and the label and handler of its back button if it has one.
+pub(crate) fn app_bar_inner<'a>(
     cx: &'a mut UiContext<'_>,
     title: String,
     theme: Theme,
-    on_back: Option<impl Fn() + 'static>,
+    back: Option<(String, impl Fn() + 'static)>,
 ) -> NodeBuilder<'a> {
     cx.hstack(move |cx| {
-        if let Some(back) = on_back {
-            cx.button("Back")
-                .a11y_label("Back")
-                .font_size(theme.body)
-                .font_weight(600)
-                .text_color(theme.accent)
-                .background(theme.transparent)
-                .min_height(theme.min_hit)
-                .min_width(Dimension::Px(theme.min_hit))
-                .haptic(HapticStyle::Light)
-                .on_tap(back);
+        if let Some((label, back)) = back {
+            let spoken = label.clone();
+            cx.hstack(move |cx| {
+                Icon::system("chevron.left", 16.0, theme.accent)
+                    .weight(600)
+                    .mount(cx)
+                    .a11y_hidden(true);
+                cx.text(label)
+                    .font_size(theme.body)
+                    .font_weight(600)
+                    .text_color(theme.accent);
+            })
+            .a11y_group()
+            .a11y_label(spoken)
+            .a11y_role(A11yRole::Button)
+            .align_items(Align::Center)
+            .gap(theme.xs)
+            .min_height(theme.min_hit)
+            .min_width(Dimension::Px(theme.min_hit))
+            .padding(Insets::symmetric(0.0, theme.xs))
+            .haptic(HapticStyle::Light)
+            .touch_feedback(theme)
+            .on_tap(back);
         }
         cx.text(title)
             .a11y_role(A11yRole::Header)
@@ -258,6 +655,77 @@ fn app_bar_inner<'a>(
     .width(Dimension::Percent(100.0))
 }
 
+/// Large-title navigation header that collapses smoothly into a compact inline title bar as
+/// `scroll_y` moves past `36pt` (standard iOS large-title / Material medium top-bar behavior).
+pub fn large_title_bar<'a>(
+    cx: &'a mut UiContext<'_>,
+    title: impl Into<String>,
+    scroll_y: Signal<f32>,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    let title = title.into();
+    let compact = title.clone();
+    cx.vstack(move |cx| {
+        large_title_compact(cx, compact, scroll_y, theme);
+        large_title_display(cx, title, scroll_y, theme);
+    })
+    .tag("large-title-bar")
+    .gap(theme.xs)
+    .width(Dimension::Percent(100.0))
+}
+
+/// The inline bar half of a large title: empty until the large title has scrolled away, then
+/// showing the title itself. It belongs in a pinned header — see
+/// [`crate::responsive::PageScaffold::mount_with_large_title`] — because a bar that scrolls with
+/// the body has nothing left to say by the time it is off the screen.
+pub fn large_title_compact<'a>(
+    cx: &'a mut UiContext<'_>,
+    title: impl Into<String>,
+    scroll_y: Signal<f32>,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    let title = title.into();
+    cx.hstack(move |cx| {
+        cx.text(title)
+            .max_lines(1)
+            .font_size(theme.body + 1.0)
+            .font_weight(700)
+            .text_color(theme.ink)
+            .opacity(0.0)
+            .reactive(move |patch| {
+                let t = ((scroll_y.get() - 28.0) / 20.0).clamp(0.0, 1.0);
+                patch.set_opacity(t);
+            });
+    })
+    .tag("large-title-compact")
+    .align_items(Align::Center)
+    .justify_content(Justify::Center)
+    .min_height(theme.min_hit)
+    .width(Dimension::Percent(100.0))
+}
+
+/// The display half of a large title: the big line at the top of the body, which fades and then
+/// gives up its height as the body scrolls under the pinned bar.
+pub fn large_title_display<'a>(
+    cx: &'a mut UiContext<'_>,
+    title: impl Into<String>,
+    scroll_y: Signal<f32>,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    cx.text(title.into())
+        .tag("large-title-display")
+        .a11y_role(A11yRole::Header)
+        .font_size((theme.title + 8.0).min(34.0))
+        .font_weight(800)
+        .text_color(theme.ink)
+        .reactive(move |patch| {
+            let y = scroll_y.get();
+            let alpha = (1.0 - y / 36.0).clamp(0.0, 1.0);
+            patch.set_opacity(alpha);
+            patch.set_hidden(y > 48.0);
+        })
+}
+
 thread_local! {
     // Already `const`: clippy reports `missing_const_for_thread_local` here on Android only.
     #[allow(clippy::missing_const_for_thread_local)]
@@ -267,6 +735,11 @@ thread_local! {
 /// Clears the "bottom inset already owned" flag before a scaffold builds its footer.
 pub(crate) fn reset_safe_bottom_claim() {
     SAFE_BOTTOM_CLAIMED.with(|c| c.set(false));
+}
+
+/// Says that the component being built has the bottom inset inside it.
+pub(crate) fn claim_safe_bottom() {
+    SAFE_BOTTOM_CLAIMED.with(|c| c.set(true));
 }
 
 /// Whether a component built since the last reset (a tab dock) owns the bottom inset.
@@ -304,6 +777,7 @@ pub fn tab_dock<'a>(
                 let active_for_pill = is_active.clone();
                 let active_for_icon = is_active.clone();
                 let active_for_label = is_active.clone();
+                let active_for_row = is_active.clone();
                 let select = on_select.clone();
                 let a11y = label.clone();
                 cx.vstack(move |cx| {
@@ -328,8 +802,11 @@ pub fn tab_dock<'a>(
                             });
                         });
                     cx.text(label)
-                        .font_size(theme.caption)
-                        .font_weight(600)
+                        // A dock is one row of fixed height at the bottom of every screen, so its
+                        // labels follow Dynamic Type only so far: past this they would wrap into
+                        // the icons. The name is still read out in full.
+                        .text_style(TextStyle::caption(theme).weight(600).max_scale(1.3))
+                        .max_lines(1)
                         .reactive(move |patch| {
                             patch.set_text_color(if active_for_label(i) {
                                 theme.accent
@@ -340,6 +817,9 @@ pub fn tab_dock<'a>(
                 })
                 .a11y_label(a11y)
                 .a11y_role(A11yRole::Tab)
+                // Colour and a pill are what a sighted user sees; without this a screen reader is
+                // read five tabs and told nothing about which one it is on.
+                .reactive(move |patch| patch.set_a11y_state(A11yState::selected(active_for_row(i))))
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
                 .gap(2.0)
@@ -360,7 +840,7 @@ pub fn tab_dock<'a>(
         .max_width(Dimension::Px(TAB_DOCK_MAX_WIDTH))
         .align_self(Align::Center);
         // The home-indicator inset lives *inside* the glass, under the row, sized live.
-        SAFE_BOTTOM_CLAIMED.with(|c| c.set(true));
+        claim_safe_bottom();
         cx.view(|_| {})
             .tag(scion_layout::SAFE_BOTTOM_TAG)
             .width(Dimension::Percent(100.0));
@@ -378,9 +858,21 @@ pub fn stepper<'a>(
     max: u8,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    stepper_named(cx, value, min, max, ["Decrease".to_string(), "Increase".to_string()], theme)
+}
+
+/// [`stepper`] with the spoken names of its two buttons.
+pub(crate) fn stepper_named<'a>(
+    cx: &'a mut UiContext<'_>,
+    value: Signal<u8>,
+    min: u8,
+    max: u8,
+    [decrease, increase]: [String; 2],
+    theme: Theme,
+) -> NodeBuilder<'a> {
     cx.hstack(move |cx| {
         cx.button("\u{2212}")
-            .a11y_label("Decrease")
+            .a11y_label(decrease)
             .font_size(theme.body)
             .font_weight(700)
             .text_color(theme.ink)
@@ -395,7 +887,7 @@ pub fn stepper<'a>(
             .text_color(theme.ink)
             .min_width(Dimension::Px(theme.xl));
         cx.button("+")
-            .a11y_label("Increase")
+            .a11y_label(increase)
             .font_size(theme.body)
             .font_weight(700)
             .text_color(theme.ink)
@@ -479,7 +971,144 @@ pub fn avatar_reactive<'a>(
     .corner_radius(size / 2.0)
 }
 
-/// A settings-style list row: leading symbol, left-aligned label, trailing chevron.
+/// Configurable settings / menu row supporting optional leading icon, subtitle, trailing value
+/// text, chevron toggle, grouped (borderless inside a shared card) vs standalone card appearance,
+/// and native touch press feedback.
+#[derive(Clone, Debug)]
+pub struct ListRow {
+    icon: Option<String>,
+    label: String,
+    subtitle: Option<String>,
+    trailing_text: Option<String>,
+    chevron: bool,
+    grouped: bool,
+    theme: Theme,
+}
+
+impl ListRow {
+    /// Creates a [`ListRow`] with `label`.
+    #[must_use]
+    pub fn new(label: impl Into<String>, theme: Theme) -> Self {
+        Self {
+            icon: None,
+            label: label.into(),
+            subtitle: None,
+            trailing_text: None,
+            chevron: true,
+            grouped: false,
+            theme,
+        }
+    }
+
+    /// Adds a leading system symbol icon.
+    #[must_use]
+    pub fn icon(mut self, symbol: impl Into<String>) -> Self {
+        self.icon = Some(symbol.into());
+        self
+    }
+
+    /// Adds a secondary subtitle line beneath the label.
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Adds trailing status or value text before the chevron.
+    #[must_use]
+    pub fn trailing_text(mut self, text: impl Into<String>) -> Self {
+        self.trailing_text = Some(text.into());
+        self
+    }
+
+    /// Controls whether the trailing disclosure chevron is shown (default `true`).
+    #[must_use]
+    pub const fn chevron(mut self, show: bool) -> Self {
+        self.chevron = show;
+        self
+    }
+
+    /// Removes the outer card border/radius so rows stack cleanly inside a grouped card separated
+    /// by [`divider`]s.
+    #[must_use]
+    pub const fn grouped(mut self, grouped: bool) -> Self {
+        self.grouped = grouped;
+        self
+    }
+
+    /// Mounts the row with tap callback `on_tap`.
+    pub fn mount<'a>(
+        self,
+        cx: &'a mut UiContext<'_>,
+        on_tap: impl Fn() + 'static,
+    ) -> NodeBuilder<'a> {
+        let theme = self.theme;
+        let icon = self.icon;
+        let label = self.label;
+        let subtitle = self.subtitle;
+        let trailing = self.trailing_text;
+        let chevron = self.chevron;
+        let a11y = match (&subtitle, &trailing) {
+            (Some(sub), Some(tr)) => format!("{label}, {sub}, {tr}"),
+            (Some(sub), None) => format!("{label}, {sub}"),
+            (None, Some(tr)) => format!("{label}, {tr}"),
+            (None, None) => label.clone(),
+        };
+        let row = cx
+            .hstack(move |cx| {
+                if let Some(sym) = icon {
+                    Icon::system(sym, 20.0, theme.ink_secondary)
+                        .mount(cx)
+                        .a11y_hidden(true);
+                }
+                cx.vstack(move |cx| {
+                    cx.text(label)
+                        .font_size(theme.body)
+                        .font_weight(600)
+                        .text_color(theme.ink);
+                    if let Some(sub) = subtitle {
+                        cx.text(sub)
+                            .font_size(theme.meta)
+                            .text_color(theme.ink_secondary);
+                    }
+                })
+                .gap(2.0)
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0));
+                if let Some(tr) = trailing {
+                    cx.text(tr)
+                        .font_size(theme.meta)
+                        .font_weight(600)
+                        .text_color(theme.ink_secondary);
+                }
+                if chevron {
+                    Icon::system("chevron.right", 14.0, theme.ink_secondary)
+                        .mount(cx)
+                        .a11y_hidden(true);
+                }
+            })
+            .a11y_group()
+            .a11y_label(a11y)
+            .a11y_role(A11yRole::Button)
+            .align_items(Align::Center)
+            .gap(theme.m)
+            .min_height(theme.min_hit)
+            .width(Dimension::Percent(100.0))
+            .haptic(HapticStyle::Light)
+            .touch_feedback(theme)
+            .on_tap(on_tap);
+        if self.grouped {
+            row.padding(Theme::inset_vh(theme.m, theme.xs))
+        } else {
+            row.background(theme.surface_elevated)
+                .border(theme.hairline_width, theme.hairline)
+                .corner_radius(theme.radius_card)
+                .padding(Theme::inset(theme.l))
+        }
+    }
+}
+
+/// A settings-style list row: leading symbol, left-aligned label, trailing chevron, press feedback.
 pub fn list_row<'a>(
     cx: &'a mut UiContext<'_>,
     icon: impl Into<String>,
@@ -490,14 +1119,15 @@ pub fn list_row<'a>(
     let label = label.into();
     let a11y = label.clone();
     cx.hstack(move |cx| {
-        Icon::system(icon, 20.0, theme.ink_secondary).mount(cx);
+        Icon::system(icon, 20.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
         cx.text(label)
             .font_size(theme.body)
             .font_weight(600)
             .text_color(theme.ink)
             .flex_grow(1.0);
-        Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx);
+        Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
     })
+    .a11y_group()
     .a11y_label(a11y)
     .a11y_role(A11yRole::Button)
     .align_items(Align::Center)
@@ -509,11 +1139,13 @@ pub fn list_row<'a>(
     .padding(Theme::inset(theme.l))
     .width(Dimension::Percent(100.0))
     .haptic(HapticStyle::Light)
+    .touch_feedback(theme)
 }
 
 /// A full-width hairline divider.
 pub fn divider<'a>(cx: &'a mut UiContext<'_>, theme: Theme) -> NodeBuilder<'a> {
     cx.view(|_| {})
+        .a11y_hidden(true)
         .height(Dimension::Px(theme.hairline_width))
         .background(theme.hairline)
         .width(Dimension::Percent(100.0))
@@ -762,7 +1394,7 @@ impl StatusBanner {
         };
 
         cx.hstack(move |cx| {
-            Icon::system(icon_name, 20.0, accent).mount(cx);
+            Icon::system(icon_name, 20.0, accent).mount(cx).a11y_hidden(true);
             cx.vstack(move |cx| {
                 if let Some(t) = title {
                     cx.text(t)
@@ -781,7 +1413,7 @@ impl StatusBanner {
 
             if let Some(dismiss) = on_dismiss {
                 cx.vstack(|cx| {
-                    Icon::system("xmark", 14.0, theme.ink_secondary).mount(cx);
+                    Icon::system("xmark", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
                 })
                 .a11y_label("Dismiss banner")
                 .a11y_role(A11yRole::Button)
@@ -850,7 +1482,7 @@ impl Toast {
         let a11y = message.clone();
 
         cx.hstack(move |cx| {
-            Icon::system(icon_name, 18.0, accent).mount(cx);
+            Icon::system(icon_name, 18.0, accent).mount(cx).a11y_hidden(true);
             cx.text(message)
                 .font_size(theme.meta)
                 .font_weight(600)
@@ -858,7 +1490,7 @@ impl Toast {
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
             cx.vstack(|cx| {
-                Icon::system("xmark", 14.0, theme.ink_secondary).mount(cx);
+                Icon::system("xmark", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
             })
             .a11y_label("Dismiss notification")
             .a11y_role(A11yRole::Button)
@@ -880,8 +1512,7 @@ impl Toast {
             left: theme.l,
             right: theme.xs,
         })
-        .background(theme.surface_elevated)
-        .border(theme.hairline_width, theme.hairline)
+        .elevated(theme, Elevation::Raised)
         .corner_radius(theme.radius_pill)
         .min_height(theme.min_hit)
         .width(Dimension::Percent(100.0))
@@ -907,16 +1538,271 @@ pub fn toast<'a>(
     Toast::new(kind, message, theme).mount(cx, visible)
 }
 
+/// One queued notification managed by [`ToastQueue`].
+#[derive(Clone)]
+pub struct ToastItem {
+    /// Monotonic id distinguishing consecutive identical toasts.
+    pub id: u64,
+    /// Visual tone and icon.
+    pub kind: StatusKind,
+    /// Human-readable message.
+    pub message: String,
+    /// Auto-dismiss duration in milliseconds (`0` disables auto-dismiss).
+    pub duration_ms: u64,
+    /// Optional inline action label (e.g. `"Undo"`).
+    pub action_label: Option<String>,
+    action: Option<Rc<dyn Fn()>>,
+}
+
+impl std::fmt::Debug for ToastItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToastItem")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("message", &self.message)
+            .field("duration_ms", &self.duration_ms)
+            .field("action_label", &self.action_label)
+            .finish()
+    }
+}
+
+/// `Copy` handle to a timed FIFO toast queue driven by [`scion_core::VirtualClock`].
+#[derive(Clone, Copy, Debug)]
+pub struct ToastQueue {
+    items: Signal<Vec<ToastItem>>,
+    next_id: Signal<u64>,
+}
+
+impl ToastQueue {
+    /// Default auto-dismiss duration (`3000ms`).
+    pub const DEFAULT_DURATION_MS: u64 = 3_000;
+
+    /// Creates a new [`ToastQueue`] scoped to `cx`.
+    pub fn create(cx: &mut UiContext<'_>) -> Self {
+        Self {
+            items: cx.use_state(Vec::new()),
+            next_id: cx.use_state(1u64),
+        }
+    }
+
+    /// Enqueues a toast with [`Self::DEFAULT_DURATION_MS`].
+    pub fn show(self, kind: StatusKind, message: impl Into<String>) {
+        self.show_for(kind, message, Self::DEFAULT_DURATION_MS);
+    }
+
+    /// Enqueues a toast auto-dismissing after `duration_ms` on the [`scion_core::VirtualClock`].
+    pub fn show_for(self, kind: StatusKind, message: impl Into<String>, duration_ms: u64) {
+        self.enqueue(kind, message.into(), duration_ms, None, None);
+    }
+
+    /// Enqueues a toast with an inline action button (for example `"Undo"`).
+    pub fn show_with_action(
+        self,
+        kind: StatusKind,
+        message: impl Into<String>,
+        duration_ms: u64,
+        action_label: impl Into<String>,
+        on_action: impl Fn() + 'static,
+    ) {
+        self.enqueue(
+            kind,
+            message.into(),
+            duration_ms,
+            Some(action_label.into()),
+            Some(Rc::new(on_action)),
+        );
+    }
+
+    fn enqueue(
+        self,
+        kind: StatusKind,
+        message: String,
+        duration_ms: u64,
+        action_label: Option<String>,
+        action: Option<Rc<dyn Fn()>>,
+    ) {
+        let id = self.next_id.get_untracked();
+        self.next_id.set(id.wrapping_add(1).max(1));
+        let was_empty = self.items.get_untracked().is_empty();
+        self.items.update(|q| {
+            q.push(ToastItem {
+                id,
+                kind,
+                message,
+                duration_ms,
+                action_label,
+                action,
+            });
+        });
+        if was_empty && duration_ms > 0 {
+            self.arm_timer(id, duration_ms);
+        }
+    }
+
+    fn arm_timer(self, head_id: u64, duration_ms: u64) {
+        after_ms(duration_ms, move || {
+            let matches_head = self
+                .items
+                .get_untracked()
+                .first()
+                .is_some_and(|item| item.id == head_id);
+            if matches_head {
+                self.dismiss();
+            }
+        });
+    }
+
+    /// Dismisses the currently visible head toast and arms the timer for the next queued toast.
+    pub fn dismiss(self) {
+        let next_head = {
+            let mut next = None;
+            self.items.update(|q| {
+                if !q.is_empty() {
+                    q.remove(0);
+                }
+                next = q.first().map(|item| (item.id, item.duration_ms));
+            });
+            next
+        };
+        if let Some((next_id, duration_ms)) = next_head
+            && duration_ms > 0
+        {
+            self.arm_timer(next_id, duration_ms);
+        }
+    }
+
+    /// Returns the number of queued toasts (including the visible head).
+    #[must_use]
+    pub fn len(self) -> usize {
+        self.items.get_untracked().len()
+    }
+
+    /// Returns whether no toasts are currently queued.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Mounts a floating toast host displaying the active head of `queue` with optional action and
+/// accessible dismiss controls.
+pub fn toast_host<'a>(
+    cx: &'a mut UiContext<'_>,
+    queue: ToastQueue,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    let items = queue.items;
+    cx.hstack(move |cx| {
+        cx.view(|_| {})
+            .width(Dimension::Px(8.0))
+            .height(Dimension::Px(8.0))
+            .corner_radius(4.0)
+            .flex_shrink(0.0)
+            .reactive(move |patch| {
+                let color = items
+                    .get()
+                    .first()
+                    .map_or(theme.accent, |t| t.kind.colors(theme).1);
+                patch.set_background_color(color);
+            });
+        cx.reactive_text(move || {
+            items
+                .get()
+                .first()
+                .map(|t| t.message.clone())
+                .unwrap_or_default()
+        })
+        .font_size(theme.meta)
+        .font_weight(600)
+        .text_color(theme.ink)
+        .flex_grow(1.0)
+        .min_width(Dimension::Px(0.0));
+
+        cx.button("Action")
+            .font_size(theme.meta)
+            .font_weight(700)
+            .text_color(theme.accent)
+            .background(theme.transparent)
+            .min_height(theme.min_hit)
+            .padding(Insets::symmetric(0.0, theme.s))
+            .flex_shrink(0.0)
+            .haptic(HapticStyle::Light)
+            .reactive(move |patch| {
+                let label = items.get().first().and_then(|t| t.action_label.clone());
+                let has = label.is_some();
+                patch.set_hidden(!has);
+                patch.set_inert(!has);
+                if let Some(l) = label {
+                    patch.set_text(l.clone());
+                    patch.set_a11y_label(l);
+                }
+            })
+            .on_tap(move || {
+                let cb = items
+                    .get_untracked()
+                    .first()
+                    .and_then(|t| t.action.clone());
+                queue.dismiss();
+                if let Some(run) = cb {
+                    run();
+                }
+            });
+
+        cx.vstack(|cx| {
+            Icon::system("xmark", 14.0, theme.ink_secondary)
+                .mount(cx)
+                .a11y_hidden(true);
+        })
+        .a11y_label("Dismiss notification")
+        .a11y_role(A11yRole::Button)
+        .width(Dimension::Px(theme.min_hit))
+        .height(Dimension::Px(theme.min_hit))
+        .flex_shrink(0.0)
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .haptic(HapticStyle::Light)
+        .on_tap(move || queue.dismiss());
+    })
+    .tag("toast-host")
+    .a11y_role(A11yRole::Alert)
+    .align_items(Align::Center)
+    .gap(theme.s)
+    .padding(Insets {
+        top: theme.xs,
+        bottom: theme.xs,
+        left: theme.l,
+        right: theme.xs,
+    })
+    .elevated(theme, Elevation::Overlay)
+    .corner_radius(theme.radius_pill)
+    .min_height(theme.min_hit)
+    .width(Dimension::Percent(100.0))
+    .max_width(Dimension::Px(480.0))
+    .min_width(Dimension::Px(0.0))
+    .transition(Spring::landing().transition())
+    .reactive(move |patch| {
+        let head = items.get();
+        let show = !head.is_empty();
+        patch.set_hidden(!show);
+        patch.set_inert(!show);
+        patch.set_opacity(if show { 1.0 } else { 0.0 });
+        if let Some(first) = head.first() {
+            patch.set_a11y_label(first.message.clone());
+        }
+    })
+}
+
 /// Native detented bottom sheet tagged with [`SHEET_CONTENT_TAG`] (`scion:sheet`).
 ///
-/// Supports both modal overlay presentation driven by a `Signal<bool>` ([`BottomSheet::mount`])
-/// and standalone detented sheet content for `Router::present_sheet`
-/// ([`BottomSheet::mount_content`]).
+/// Supports drag-to-detent & velocity-projected swipe-to-dismiss via [`MotionModifiers::on_pan_motion`],
+/// modal overlay presentation driven by a `Signal<bool>` ([`BottomSheet::mount`]), and router sheet
+/// content ([`BottomSheet::mount_content`]).
 #[derive(Clone, Debug)]
 pub struct BottomSheet {
-    title: Option<String>,
-    dismiss_on_backdrop: bool,
-    theme: Theme,
+    pub(crate) title: Option<String>,
+    pub(crate) dismiss_on_backdrop: bool,
+    pub(crate) detents: Vec<f32>,
+    pub(crate) theme: Theme,
 }
 
 impl BottomSheet {
@@ -926,6 +1812,7 @@ impl BottomSheet {
         Self {
             title: None,
             dismiss_on_backdrop: true,
+            detents: Vec::new(),
             theme,
         }
     }
@@ -944,6 +1831,17 @@ impl BottomSheet {
         self
     }
 
+    /// Sets normalized detent heights in `(0.1..=1.0]` (e.g. `vec![0.45, 0.9]`). Dragging the
+    /// sheet snaps between detents with release velocity and dismisses past the lowest detent.
+    #[must_use]
+    pub fn detents(mut self, detents: Vec<f32>) -> Self {
+        self.detents = detents
+            .into_iter()
+            .map(|d| d.clamp(0.15, 1.0))
+            .collect();
+        self
+    }
+
     /// Mounts the bottom sheet inside a reactive modal overlay driven by `visible`.
     pub fn mount<'a>(
         self,
@@ -954,9 +1852,50 @@ impl BottomSheet {
         let theme = self.theme;
         let title = self.title;
         let dismiss = self.dismiss_on_backdrop;
+        let detents = self.detents;
+        let vp_h = cx.viewport().height.max(600.0);
+        let mut sorted = detents;
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let max_detent = sorted.last().copied().unwrap_or(0.65);
+        let mut snaps: Vec<f32> = sorted
+            .iter()
+            .rev()
+            .map(|&d| ((max_detent - d) * vp_h).max(0.0))
+            .collect();
+        if snaps.is_empty() {
+            snaps.push(0.0);
+        }
+        let dismiss_y = (vp_h * max_detent).max(260.0);
+        let dismiss_threshold = snaps.last().copied().unwrap_or(0.0) + 110.0;
+        let last_dy = Rc::new(Cell::new(0.0_f32));
+
         cx.overlay(visible, dismiss, move |cx| {
             cx.vstack(move |cx| {
-                Self::build_sheet_surface(cx, title, theme, move || visible.set(false), children);
+                let surface = Self::build_sheet_surface(
+                    cx,
+                    title,
+                    theme,
+                    true,
+                    SHEET_CONTENT_TAG,
+                    move || visible.set(false),
+                    children,
+                );
+                let pan_dy = Rc::clone(&last_dy);
+                let mut pan_cfg = PanMotionConfig::new(PanMotionAxis::Y)
+                    .bounds_y(0.0, dismiss_y);
+                pan_cfg.snap_y = snaps;
+                surface
+                    .on_pan_motion(pan_cfg)
+                    .on_pan(move |ev| match ev {
+                        PanEvent::Began => pan_dy.set(0.0),
+                        PanEvent::Changed { dy, .. } => pan_dy.set(dy),
+                        PanEvent::Ended { vy, .. } => {
+                            let projected = pan_dy.get() + vy * 0.2;
+                            if projected > dismiss_threshold {
+                                visible.set(false);
+                            }
+                        }
+                    });
             })
             .width(Dimension::Percent(100.0))
             .height(Dimension::Percent(100.0))
@@ -971,34 +1910,54 @@ impl BottomSheet {
     }
 
     /// Mounts just the native detented sheet surface (`SHEET_CONTENT_TAG`) for router-presented
-    /// native sheets (`UISheetPresentationController` / `BottomSheetDialog`).
+    /// native sheets (`UISheetPresentationController`).
+    ///
+    /// `on_close` runs for the close button and when the user swipes the native sheet away. Have it call
+    /// `router.dismiss_sheet()`, or the router goes on saying that the sheet is open.
     pub fn mount_content<'a>(
         self,
         cx: &'a mut UiContext<'_>,
         on_close: impl Fn() + 'static,
         children: impl FnOnce(&mut UiContext<'_>),
     ) -> NodeBuilder<'a> {
-        Self::build_sheet_surface(cx, self.title, self.theme, on_close, children)
+        let on_close = Rc::new(on_close);
+        let swiped = Rc::clone(&on_close);
+        Self::build_sheet_surface(cx, self.title, self.theme, true, SHEET_CONTENT_TAG, move || on_close(), |cx| {
+            // What the host tells when the user swipes the sheet away. It is always on: whether the sheet
+            // is open is the router's to say.
+            let open = cx.create_signal(true);
+            cx.switch(open)
+                .on_value_changed(move |_| swiped())
+                .tag(scion_core::native::part::OPEN)
+                .hidden(true);
+            children(cx);
+        })
     }
 
-    fn build_sheet_surface<'a>(
+    /// The surface of a sheet; `grabber` draws the pill to drag it by, which a native sheet has.
+    pub(crate) fn build_sheet_surface<'a>(
         cx: &'a mut UiContext<'_>,
         title: Option<String>,
         theme: Theme,
+        grabber: bool,
+        tag: &'static str,
         on_close: impl Fn() + 'static,
         children: impl FnOnce(&mut UiContext<'_>),
     ) -> NodeBuilder<'a> {
         cx.vstack(move |cx| {
-            // Drag grabber indicator pill.
-            cx.hstack(|cx| {
-                cx.view(|_| {})
-                    .width(Dimension::Px(36.0))
-                    .height(Dimension::Px(4.0))
-                    .corner_radius(2.0)
-                    .background(theme.hairline);
-            })
-            .justify_content(Justify::Center)
-            .width(Dimension::Percent(100.0));
+            // Drag grabber indicator pill (purely decorative).
+            if grabber {
+                cx.hstack(|cx| {
+                    cx.view(|_| {})
+                        .width(Dimension::Px(36.0))
+                        .height(Dimension::Px(4.0))
+                        .corner_radius(2.0)
+                        .background(theme.hairline);
+                })
+                .a11y_hidden(true)
+                .justify_content(Justify::Center)
+                .width(Dimension::Percent(100.0));
+            }
 
             // Header bar (title + 44pt close button).
             cx.hstack(move |cx| {
@@ -1014,7 +1973,7 @@ impl BottomSheet {
                     cx.view(|_| {}).flex_grow(1.0);
                 }
                 cx.vstack(|cx| {
-                    Icon::system("xmark", 16.0, theme.ink_secondary).mount(cx);
+                    Icon::system("xmark", 16.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
                 })
                 .a11y_label("Close sheet")
                 .a11y_role(A11yRole::Button)
@@ -1033,12 +1992,11 @@ impl BottomSheet {
 
             children(cx);
         })
-        .tag(SHEET_CONTENT_TAG)
+        .tag(tag)
         .gap(theme.m)
         .padding(Theme::inset(theme.l))
-        .background(theme.surface_elevated)
-        .border(theme.hairline_width, theme.hairline)
-        .corner_radius(theme.radius_card)
+        .elevated(theme, Elevation::Overlay)
+        .corners(Corners::TOP)
         .width(Dimension::Percent(100.0))
         .max_width(Dimension::Px(600.0))
         .min_width(Dimension::Px(0.0))
@@ -1061,13 +2019,13 @@ pub fn bottom_sheet<'a>(
 /// Modal confirmation / alert dialog rendered in a centered overlay card.
 #[derive(Clone, Debug)]
 pub struct AlertDialog {
-    title: String,
-    message: String,
-    confirm_label: String,
-    cancel_label: Option<String>,
-    destructive: bool,
-    dismiss_on_backdrop: bool,
-    theme: Theme,
+    pub(crate) title: String,
+    pub(crate) message: String,
+    pub(crate) confirm_label: String,
+    pub(crate) cancel_label: Option<String>,
+    pub(crate) destructive: bool,
+    pub(crate) dismiss_on_backdrop: bool,
+    pub(crate) theme: Theme,
 }
 
 impl AlertDialog {
@@ -1170,9 +2128,7 @@ impl AlertDialog {
                 .a11y_role(A11yRole::Alert)
                 .gap(theme.m)
                 .padding(Theme::inset(theme.l))
-                .background(theme.surface_elevated)
-                .border(theme.hairline_width, theme.hairline)
-                .corner_radius(theme.radius_card)
+                .elevated(theme, Elevation::Overlay)
                 .width(Dimension::Percent(100.0))
                 .max_width(Dimension::Px(360.0))
                 .min_width(Dimension::Px(0.0));
@@ -1214,8 +2170,8 @@ pub fn alert_dialog<'a>(
 /// A segmented control with equal-width tabs and a spring-animated active pill.
 #[derive(Clone, Debug)]
 pub struct SegmentedControl<'s> {
-    segments: &'s [&'s str],
-    theme: Theme,
+    pub(crate) segments: &'s [&'s str],
+    pub(crate) theme: Theme,
 }
 
 impl<'s> SegmentedControl<'s> {
@@ -1225,7 +2181,8 @@ impl<'s> SegmentedControl<'s> {
         Self { segments, theme }
     }
 
-    /// Mounts the segmented control bound two-way to `selected`.
+    /// Mounts the segmented control bound two-way to `selected` with a spring-sliding thumb pill
+    /// and `A11yState::selected` semantics.
     pub fn mount<'a>(
         self,
         cx: &'a mut UiContext<'_>,
@@ -1233,57 +2190,101 @@ impl<'s> SegmentedControl<'s> {
     ) -> NodeBuilder<'a> {
         let theme = self.theme;
         let labels: Vec<String> = self.segments.iter().map(|s| (*s).to_string()).collect();
+        let count = labels.len().max(1);
+        let track_width = Rc::new(Cell::new(0.0_f32));
+        let thumb_width = Rc::clone(&track_width);
+        let pad = theme.xs;
 
-        cx.hstack(move |cx| {
-            for (i, label) in labels.into_iter().enumerate() {
-                let a11y = label.clone();
-                cx.button(label)
-                    .a11y_label(a11y)
-                    .a11y_role(A11yRole::Tab)
-                    .font_size(theme.meta)
-                    .font_weight(700)
-                    .min_height(theme.min_hit)
-                    .padding(Theme::inset_vh(theme.s, theme.s))
-                    .flex_grow(1.0)
-                    .min_width(Dimension::Px(0.0))
+        cx.zstack(move |cx| {
+            // Spring-animated sliding thumb pill (native hosts with motion player).
+            if is_played() {
+                let thumb_id = cx
+                    .view(|_| {})
+                    .height(Dimension::Px(theme.min_hit))
+                    .width(Dimension::Percent(100.0 / count as f32))
+                    .background(theme.surface_elevated)
+                    .border(theme.hairline_width, theme.hairline)
                     .corner_radius(theme.radius_pill)
-                    .transition(Spring::tactile().transition())
-                    .haptic(HapticStyle::Light)
-                    .reactive(move |patch| {
-                        let active = selected.get() == i;
-                        patch.set_background(BackgroundStyle {
-                            color_rgba: if active {
-                                theme.surface_elevated
-                            } else {
-                                theme.transparent
+                    .id();
+                cx.use_effect(move || {
+                    let idx = selected.get().min(count - 1);
+                    let w = thumb_width.get();
+                    if w > 0.0 {
+                        let inner = (w - 2.0 * pad).max(0.0);
+                        let step = inner / count as f32;
+                        motion::play(
+                            thumb_id,
+                            MotionKind::Animate {
+                                to: MotionTransform {
+                                    translate_x: idx as f32 * step,
+                                    ..MotionTransform::IDENTITY
+                                },
+                                spring: Spring::brisk(),
                             },
-                            corner_radius: theme.radius_pill,
-                            border_width: if active { theme.hairline_width } else { 0.0 },
-                            border_rgba: if active {
-                                theme.hairline
-                            } else {
-                                theme.transparent
-                            },
-                        });
-                        // Inactive labels sit on the chip track, where secondary ink can dip
-                        // under 4.5:1; muted ink stays legible in every theme.
-                        patch.set_text_color(if active {
-                            theme.ink
-                        } else {
-                            theme.ink_muted
-                        });
-                    })
-                    .on_tap(move || selected.set(i));
+                        );
+                    }
+                });
             }
+
+            cx.hstack(move |cx| {
+                for (i, label) in labels.into_iter().enumerate() {
+                    let a11y = label.clone();
+                    cx.button(label)
+                        .a11y_label(a11y)
+                        .a11y_role(A11yRole::Tab)
+                        .font_size(theme.meta)
+                        .font_weight(700)
+                        .min_height(theme.min_hit)
+                        .padding(Theme::inset_vh(theme.s, theme.s))
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0))
+                        .corner_radius(theme.radius_pill)
+                        .transition(Spring::tactile().transition())
+                        .haptic(HapticStyle::Light)
+                        .reactive(move |patch| {
+                            let active = selected.get() == i;
+                            patch.set_a11y_state(A11yState::selected(active));
+                            let show_bg = active && !is_played();
+                            patch.set_background(BackgroundStyle {
+                                color_rgba: if show_bg {
+                                    theme.surface_elevated
+                                } else {
+                                    theme.transparent
+                                },
+                                corner_radius: theme.radius_pill,
+                                border_width: if show_bg { theme.hairline_width } else { 0.0 },
+                                border_rgba: if show_bg {
+                                    theme.hairline
+                                } else {
+                                    theme.transparent
+                                },
+                            });
+                            patch.set_text_color(if active {
+                                theme.ink
+                            } else {
+                                theme.ink_muted
+                            });
+                        })
+                        .on_tap(move || selected.set(i));
+                }
+            })
+            .align_items(Align::Center)
+            .width(Dimension::Percent(100.0))
+            .min_width(Dimension::Px(0.0));
         })
-        .align_items(Align::Center)
-        .gap(theme.xs)
-        .padding(Theme::inset(theme.xs))
+        .padding(Theme::inset(pad))
         .background(theme.chip_bg)
         .border(theme.hairline_width, theme.hairline)
         .corner_radius(theme.radius_pill)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
+        .reactive(move |patch| {
+            if let Some(frame) = patch.frame()
+                && frame.width > 0.0
+            {
+                track_width.set(frame.width);
+            }
+        })
     }
 }
 
@@ -1338,30 +2339,45 @@ impl Carousel {
         let height = self.height;
         let gap = self.gap;
 
+        // A settled scroll offset waiting to be turned into a slide index, and measured slide pitch.
+        let settled = cx.create_signal(None::<f32>);
+        let measured_pitch = Rc::new(Cell::new(cx.viewport().width.max(320.0)));
+        let track_pitch = Rc::clone(&measured_pitch);
+
         cx.vstack(move |cx| {
-            cx.scroll_view(ScrollAxis::Horizontal, slides)
+            let scroller_id = cx
+                .scroll_view(ScrollAxis::Horizontal, slides)
+                .tag(PAGED_TAG)
                 .height(Dimension::Px(height))
                 .gap(gap)
                 .width(Dimension::Percent(100.0))
                 .min_width(Dimension::Px(0.0))
-                .on_swipe(move |dir| {
-                    if count == 0 {
-                        return;
+                .on_event(EventKind::Scroll, move |payload| {
+                    if let EventPayload::Scroll { x, .. } = payload {
+                        settled.set(Some(x));
                     }
-                    match dir {
-                        SwipeDirection::Left => {
-                            active.update(|idx| *idx = (*idx + 1).min(count - 1));
-                        }
-                        SwipeDirection::Right => {
-                            active.update(|idx| *idx = idx.saturating_sub(1));
-                        }
-                        _ => {}
+                })
+                .reactive(move |patch| {
+                    if let Some(content) = patch.content_size().filter(|c| count > 0 && c.width > 0.0) {
+                        let pitch = ((content.width + gap) / count as f32).max(1.0);
+                        track_pitch.set(pitch);
+                    } else if let Some(frame) = patch.frame().filter(|f| f.width > 0.0) {
+                        track_pitch.set(frame.width + gap);
                     }
-                });
+                    let Some(x) = settled.get() else { return };
+                    settled.set(None);
+                    if count > 0 {
+                        let pitch = track_pitch.get().max(1.0);
+                        active
+                            .set_if_changed(((x / pitch).round().max(0.0) as usize).min(count - 1));
+                    }
+                })
+                .id();
 
             if count > 1 {
                 cx.hstack(move |cx| {
                     for i in 0..count {
+                        let dot_pitch = Rc::clone(&measured_pitch);
                         cx.vstack(move |cx| {
                             cx.view(|_| {})
                                 .width(Dimension::Px(8.0))
@@ -1384,12 +2400,18 @@ impl Carousel {
                         })
                         .a11y_label(format!("Slide {} of {}", i + 1, count))
                         .a11y_role(A11yRole::Button)
+                        .reactive(move |patch| {
+                            patch.set_a11y_state(A11yState::selected(active.get() == i));
+                        })
                         .width(Dimension::Px(theme.min_hit))
                         .height(Dimension::Px(theme.min_hit))
                         .align_items(Align::Center)
                         .justify_content(Justify::Center)
                         .haptic(HapticStyle::Light)
-                        .on_tap(move || active.set(i));
+                        .on_tap(move || {
+                            active.set(i);
+                            scroll_to_x(scroller_id, i as f32 * dot_pitch.get(), true);
+                        });
                     }
                 })
                 .justify_content(Justify::Center)
@@ -1482,7 +2504,9 @@ impl ToggleSwitch {
             });
         })
         .a11y_label(a11y)
-        .a11y_role(A11yRole::Button)
+        .a11y_role(A11yRole::Switch)
+        // The role alone says what it is; without this a screen reader cannot say whether it is on.
+        .reactive(move |patch| patch.set_a11y_state(A11yState::checked(checked.get())))
         .align_items(Align::Center)
         .gap(theme.m)
         .min_height(theme.min_hit)
@@ -1561,7 +2585,9 @@ impl Checkbox {
                 .min_width(Dimension::Px(0.0));
         })
         .a11y_label(a11y)
-        .a11y_role(A11yRole::Button)
+        .a11y_role(A11yRole::Checkbox)
+        // The role alone says what it is; without this a screen reader cannot say whether it is on.
+        .reactive(move |patch| patch.set_a11y_state(A11yState::checked(checked.get())))
         .align_items(Align::Center)
         .gap(theme.m)
         .min_height(theme.min_hit)
@@ -1587,6 +2613,7 @@ pub fn checkbox<'a>(
 pub struct PasswordField {
     label: String,
     placeholder: String,
+    content: TextContent,
     theme: Theme,
 }
 
@@ -1601,8 +2628,17 @@ impl PasswordField {
         Self {
             label: label.into(),
             placeholder: placeholder.into(),
+            content: TextContent::Password,
             theme,
         }
+    }
+
+    /// Asks for a password that is being chosen: the system offers a strong one, and to save it,
+    /// where it would have offered a saved one.
+    #[must_use]
+    pub const fn new_password(mut self) -> Self {
+        self.content = TextContent::NewPassword;
+        self
     }
 
     /// Mounts the password field bound two-way to `binding`.
@@ -1614,82 +2650,103 @@ impl PasswordField {
         let theme = self.theme;
         let label = self.label;
         let placeholder = self.placeholder;
-        let revealed = cx.create_signal(false);
+        let content = self.content;
 
         cx.vstack(move |cx| {
-            cx.text(label.clone())
-                .font_size(theme.meta)
-                .font_weight(600)
-                .text_color(theme.ink_secondary);
-
-            cx.hstack(move |cx| {
-                cx.text_input(binding)
-                    .a11y_label(label)
-                    .placeholder(placeholder)
-                    .placeholder_color(theme.ink_secondary)
-                    .font_size(theme.body)
-                    .text_color(theme.ink)
-                    .font_family("scion:secure")
-                    .background(theme.surface_elevated)
-                    .border(theme.hairline_width, theme.hairline)
-                    .corner_radius(theme.radius_card)
-                    .min_height(theme.min_hit)
-                    .padding(Theme::inset(theme.m))
-                    .flex_grow(1.0)
-                    .min_width(Dimension::Px(0.0))
-                    .reactive(move |patch| {
-                        patch.set_text_style(scion_core::ResolvedTextStyle {
-                            font_size: theme.body,
-                            weight: 400,
-                            color_rgba: theme.ink,
-                            font_family: if revealed.get() {
-                                None
-                            } else {
-                                Some("scion:secure".to_string())
-                            },
-                        });
-                    });
-
-                cx.zstack(move |cx| {
-                    cx.vstack(|cx| {
-                        Icon::system("eye", 18.0, theme.ink_secondary).mount(cx);
-                    })
-                    .width(Dimension::Percent(100.0))
-                    .height(Dimension::Percent(100.0))
-                    .align_items(Align::Center)
-                    .justify_content(Justify::Center)
-                    .reactive(move |patch| patch.set_hidden(revealed.get()));
-                    cx.vstack(|cx| {
-                        Icon::system("eye.slash", 18.0, theme.ink).mount(cx);
-                    })
-                    .width(Dimension::Percent(100.0))
-                    .height(Dimension::Percent(100.0))
-                    .align_items(Align::Center)
-                    .justify_content(Justify::Center)
-                    .reactive(move |patch| patch.set_hidden(!revealed.get()));
-                })
-                .a11y_label("Toggle password visibility")
-                .a11y_role(A11yRole::Button)
-                .width(Dimension::Px(theme.min_hit))
-                .height(Dimension::Px(theme.min_hit))
-                .flex_shrink(0.0)
-                .align_items(Align::Center)
-                .justify_content(Justify::Center)
-                .background(theme.surface_elevated)
-                .border(theme.hairline_width, theme.hairline)
-                .corner_radius(theme.radius_card)
-                .haptic(HapticStyle::Light)
-                .on_tap(move || revealed.update(|v| *v = !*v));
-            })
-            .align_items(Align::Center)
-            .gap(theme.s)
-            .width(Dimension::Percent(100.0))
-            .min_width(Dimension::Px(0.0));
+            caption(cx, &label, theme);
+            secure_input_control(cx, label, placeholder, binding, theme, content, None);
         })
         .gap(theme.xs)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
     }
+}
+
+/// A secure input with its own show/hide control: the field is named for a screen reader and
+/// carries `on_blur`, and the eye button is a 44pt target beside it.
+pub(crate) fn secure_input_control<'a>(
+    cx: &'a mut UiContext<'_>,
+    name: String,
+    placeholder: String,
+    binding: Signal<String>,
+    theme: Theme,
+    content: TextContent,
+    on_blur: Option<Box<dyn Fn()>>,
+) -> NodeBuilder<'a> {
+    let revealed = cx.create_signal(false);
+    cx.hstack(move |cx| {
+        let field = cx
+            .text_input(binding)
+            .a11y_label(name)
+            .placeholder(placeholder)
+            .placeholder_color(theme.ink_secondary)
+            .font_size(theme.body)
+            .text_color(theme.ink)
+            .font_family("scion:secure")
+            .content_type(content)
+            .background(theme.surface_elevated)
+            .border(theme.hairline_width, theme.hairline)
+            .corner_radius(theme.radius_card)
+            .min_height(theme.min_hit)
+            .padding(Theme::inset(theme.m))
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0))
+            .reactive(move |patch| {
+                patch.set_text_style(scion_core::ResolvedTextStyle {
+                    font_size: theme.body,
+                    weight: 400,
+                    color_rgba: theme.ink,
+                    font_family: if revealed.get() {
+                        None
+                    } else {
+                        Some("scion:secure".to_string())
+                    },
+                });
+            });
+        match on_blur {
+            None => field,
+            Some(blur) => field.on_focus_changed(move |focused| {
+                if !focused {
+                    blur();
+                }
+            }),
+        };
+
+        cx.zstack(move |cx| {
+            cx.vstack(|cx| {
+                Icon::system("eye", 18.0, theme.ink_secondary).mount(cx);
+            })
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Percent(100.0))
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .reactive(move |patch| patch.set_hidden(revealed.get()));
+            cx.vstack(|cx| {
+                Icon::system("eye.slash", 18.0, theme.ink).mount(cx);
+            })
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Percent(100.0))
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .reactive(move |patch| patch.set_hidden(!revealed.get()));
+        })
+        .a11y_label("Toggle password visibility")
+        .a11y_role(A11yRole::Button)
+        .width(Dimension::Px(theme.min_hit))
+        .height(Dimension::Px(theme.min_hit))
+        .flex_shrink(0.0)
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .background(theme.surface_elevated)
+        .border(theme.hairline_width, theme.hairline)
+        .corner_radius(theme.radius_card)
+        .haptic(HapticStyle::Light)
+        .on_tap(move || revealed.update(|v| *v = !*v));
+    })
+    .align_items(Align::Center)
+    .gap(theme.s)
+    .width(Dimension::Percent(100.0))
+    .min_width(Dimension::Px(0.0))
 }
 
 /// Functional shorthand for [`PasswordField::new`].
@@ -1766,8 +2823,13 @@ impl TextArea {
                     .font_weight(600)
                     .text_color(theme.ink_secondary);
             }
+            let multiline = TextTraits {
+                multiline: true,
+                ..TextTraits::default()
+            };
             cx.text_input(binding)
                 .a11y_label(label.unwrap_or_else(|| placeholder.clone()))
+                .font_family(multiline.encode().unwrap_or_default())
                 .placeholder(placeholder)
                 .placeholder_color(theme.ink_secondary)
                 .font_size(theme.body)
@@ -1864,6 +2926,7 @@ impl FormField {
         let label = self.label;
         let hint = self.hint;
         let required = self.required;
+        let err_for_ring = error.clone();
         let err_for_vis = error.clone();
 
         cx.vstack(move |cx| {
@@ -1882,7 +2945,22 @@ impl FormField {
             .gap(theme.xs)
             .width(Dimension::Percent(100.0));
 
-            control(cx);
+            cx.vstack(control)
+                .width(Dimension::Percent(100.0))
+                .corner_radius(theme.radius_card)
+                .reactive(move |patch| {
+                    let has_err = err_for_ring().is_some_and(|e| !e.is_empty());
+                    patch.set_background(BackgroundStyle {
+                        color_rgba: theme.transparent,
+                        corner_radius: theme.radius_card,
+                        border_width: if has_err { 1.5 } else { 0.0 },
+                        border_rgba: if has_err {
+                            theme.danger
+                        } else {
+                            theme.transparent
+                        },
+                    });
+                });
 
             if let Some(h) = hint {
                 cx.text(h)
@@ -1992,9 +3070,7 @@ impl MediaCard {
         })
         .gap(theme.s)
         .padding(Theme::inset(theme.m))
-        .background(theme.surface_elevated)
-        .border(theme.hairline_width, theme.hairline)
-        .corner_radius(theme.radius_card)
+        .elevated(theme, Elevation::Card)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
     }
@@ -2265,9 +3341,7 @@ impl ProductCard {
         })
         .gap(theme.s)
         .padding(Theme::inset(theme.m))
-        .background(theme.surface_elevated)
-        .border(theme.hairline_width, theme.hairline)
-        .corner_radius(theme.radius_card)
+        .elevated(theme, Elevation::Card)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
     }
@@ -2371,6 +3445,8 @@ impl StatTile {
                 .font_size(theme.title)
                 .font_weight(700)
                 .font_family("scion:tnum")
+                // A figure is one line: "$2.3k" broken after the "3" is a different number.
+                .max_lines(1)
                 .text_color(theme.ink);
 
             if let Some((text, color)) = delta {
@@ -2382,9 +3458,7 @@ impl StatTile {
         })
         .gap(theme.xs)
         .padding(Theme::inset(theme.l))
-        .background(theme.surface_elevated)
-        .border(theme.hairline_width, theme.hairline)
-        .corner_radius(theme.radius_card)
+        .elevated(theme, Elevation::Card)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
     }

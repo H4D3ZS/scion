@@ -15,8 +15,8 @@ name = "scion-go"
 path = "src/main.rs"
 
 [dependencies]
-# Scion Go hosts the built-in interactive SDK & Hardware Lab, so it opts into the ENTIRE Wave 1
-# native SDK suite (all 20 modules) plus voice dictation. apps/scion-remote stays lean and only
+# Scion Go hosts the built-in interactive SDK & Hardware Lab, so it opts into 20 of the 21
+# native SDK modules (all but background-tasks) plus the voice dictation API (no platform backend yet). apps/scion-remote stays lean and only
 # enables the surfaces its cockpit uses.
 scion = { workspace = true, features = [
     "sdk-permissions", "sdk-push", "sdk-haptics", "sdk-secure-store", "sdk-filesystem",

@@ -7,16 +7,23 @@
 //! headers without breaking card bounds. Body copy is never capped. Prices and metrics opt into
 //! tabular numerals with [`TextStyle::tabular`] so digits do not jitter as values change.
 //!
-//! Both traits travel through the `scion:` font-family channel decoded by `scion-layout`
+//! Large roles are set tighter than reading text: line height and letter spacing come with the role
+//! and can be overridden, as can the typeface ([`TextStyle::family`]).
+//!
+//! These traits travel through the `scion:` font-family channel decoded by `scion-layout`
 //! ([`scion_layout::TextTraits`]), so layout measurement and native rendering always agree.
 
 use scion_core::{A11yRole, FluidValue, NodeBuilder, UiContext};
-use scion_layout::TextTraits;
+use scion_layout::{FontFamily, TextTraits};
 
 use crate::theme::Theme;
 
 /// Maximum Dynamic Type multiplier applied to display and headline text.
 pub const DISPLAY_SCALE_CAP: f32 = 1.35;
+
+/// More than the largest text either system offers (iOS takes the caption style to 3.6x), and less
+/// than any font size. It is what tells a multiplier from a size in points.
+const LARGEST_SCALE: f32 = 4.0;
 
 /// Semantic text role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,8 +75,14 @@ pub struct TextStyle {
     pub color: u32,
     /// Tabular (fixed-width) numerals.
     pub tabular: bool,
-    /// Dynamic Type cap (`None` = scales freely).
+    /// Largest Dynamic Type multiplier (`None` = scales freely).
     pub max_scale: Option<f32>,
+    /// Typeface (`None` = the app's default font).
+    pub family: Option<FontFamily>,
+    /// Line height as a multiple of the font size (`None` = what the font asks for).
+    pub line_height: Option<f32>,
+    /// Extra space between letters, in ems.
+    pub letter_spacing: f32,
 }
 
 impl TextStyle {
@@ -98,6 +111,12 @@ impl TextStyle {
             TextRole::Label => (theme.meta, None, 600, theme.ink_secondary, None),
             TextRole::Caption => (theme.caption, None, 500, theme.ink_secondary, None),
         };
+        let (line_height, letter_spacing) = match role {
+            TextRole::Display => (Some(1.1), -0.022),
+            TextRole::Headline => (Some(1.15), -0.018),
+            TextRole::Title => (Some(1.25), -0.01),
+            TextRole::Body | TextRole::Label | TextRole::Caption => (None, 0.0),
+        };
         Self {
             role,
             size,
@@ -106,6 +125,9 @@ impl TextStyle {
             color,
             tabular: false,
             max_scale,
+            family: None,
+            line_height,
+            letter_spacing,
         }
     }
 
@@ -174,14 +196,52 @@ impl TextStyle {
         self
     }
 
-    /// Caps Dynamic Type growth at `cap` (`>= 1.0`).
+    /// Lets Dynamic Type enlarge the text up to `multiplier` times its size and no further: `1.3` lets
+    /// a 10 pt badge grow to 13 pt. Display and headline text already stops at [`DISPLAY_SCALE_CAP`].
+    ///
+    /// It is a multiplier, not a size in points. Anything outside `1.0..=4.0` panics in debug builds;
+    /// in a release build it changes nothing, so the role keeps the limit it has.
+    ///
+    /// ```
+    /// # use scion_ui::prelude::*;
+    /// let badge = TextStyle::caption(Theme::light()).size(10.0).max_scale(1.3);
+    /// assert_eq!(badge.max_scale, Some(1.3));
+    /// ```
     #[must_use]
-    pub const fn capped(mut self, cap: f32) -> Self {
-        self.max_scale = Some(cap);
+    pub const fn max_scale(mut self, multiplier: f32) -> Self {
+        let is_multiplier = multiplier >= 1.0 && multiplier <= LARGEST_SCALE;
+        debug_assert!(is_multiplier, "max_scale takes a Dynamic Type multiplier such as 1.35, not a size in points");
+        if is_multiplier {
+            self.max_scale = Some(multiplier);
+        }
         self
     }
 
-    /// The `scion:` traits family carrying tabular numerals and the Dynamic Type cap, if any.
+    /// Sets the typeface: a registered or installed family, or `"rounded"`, `"serif"`,
+    /// `"monospace"`.
+    #[must_use]
+    pub fn family(mut self, name: &str) -> Self {
+        self.family = FontFamily::new(name);
+        self
+    }
+
+    /// Overrides the line height, as a multiple of the font size (`1.5` for long reading text).
+    #[must_use]
+    pub const fn line_height(mut self, multiple: f32) -> Self {
+        self.line_height = Some(multiple);
+        self
+    }
+
+    /// Overrides the letter spacing, as a fraction of the font size: `0.06` opens an uppercase
+    /// label up a little, `-0.02` tightens a large headline. A whole em is the width of a
+    /// character, so values outside roughly `-0.05..=0.2` pull a word apart.
+    #[must_use]
+    pub const fn letter_spacing(mut self, em: f32) -> Self {
+        self.letter_spacing = em;
+        self
+    }
+
+    /// The `scion:` family string carrying every trait this style sets, if any.
     #[must_use]
     pub fn traits_family(&self) -> Option<String> {
         self.traits().encode()
@@ -193,6 +253,9 @@ impl TextStyle {
         TextTraits {
             tabular_numerals: self.tabular,
             max_font_scale: self.max_scale,
+            family: self.family,
+            line_height: self.line_height,
+            letter_spacing: self.letter_spacing,
             ..TextTraits::default()
         }
     }
@@ -270,11 +333,33 @@ mod tests {
     }
 
     #[test]
+    fn a_scale_in_range_replaces_the_one_of_the_role() {
+        let theme = Theme::light();
+        assert_eq!(TextStyle::display(theme).max_scale(2.0).max_scale, Some(2.0));
+        assert_eq!(TextStyle::caption(theme).max_scale(1.0).max_scale, Some(1.0));
+    }
+
+    /// What six screens once did: they asked for 44 points and got text that grew without a limit.
+    #[test]
+    fn a_size_in_points_is_refused_and_takes_no_limit_away() {
+        for points in [44.0, 36.0, 11.0, 0.5] {
+            let style = std::panic::catch_unwind(|| TextStyle::display(Theme::light()).max_scale(points));
+            // A debug build stops; in a release build the role keeps its limit.
+            let limit = if cfg!(debug_assertions) { None } else { Some(Some(DISPLAY_SCALE_CAP)) };
+            assert_eq!(style.ok().map(|style| style.max_scale), limit, "{points}");
+        }
+    }
+
+    #[test]
     fn display_is_capped_and_tabular_encodes() {
         let theme = Theme::light();
         let d = TextStyle::display(theme).tabular();
         assert_eq!(d.max_scale, Some(DISPLAY_SCALE_CAP));
-        assert_eq!(d.traits_family().as_deref(), Some("scion:tnum,cap=1.35"));
+        assert_eq!(d.traits_family().as_deref(), Some("scion:tnum,cap=1.35,lh=1.1,ls=-0.022"));
+        assert_eq!(
+            TextStyle::body(theme).family("Inter").line_height(1.5).traits_family().as_deref(),
+            Some("scion:lh=1.5,font=Inter")
+        );
         assert_eq!(TextStyle::body(theme).traits_family(), None);
         assert_eq!(
             TextStyle::body(theme).tabular().traits_family().as_deref(),

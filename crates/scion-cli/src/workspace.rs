@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use scion_core::Redacted;
 use serde::Serialize;
+
+use crate::redact;
 
 /// File extensions `search` reads; anything else (binaries, caches, archives) is skipped.
 pub const SEARCHABLE_EXTENSIONS: &[&str] = &[
@@ -35,6 +38,8 @@ pub const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
 pub struct Workspace {
     root: PathBuf,
     read_only: bool,
+    /// The passwords and tokens in this process's environment, which no line may show or be found by.
+    secrets: Redacted<Vec<String>>,
 }
 
 /// One `search` hit.
@@ -44,7 +49,7 @@ pub struct SearchHit {
     pub path: String,
     /// 1-based line number.
     pub line: usize,
-    /// The matching line, trimmed of its trailing newline (truncated to 400 chars).
+    /// The matching line with its credentials masked, without its newline (truncated to 400 chars).
     pub text: String,
 }
 
@@ -93,7 +98,7 @@ impl Workspace {
         if !root.is_dir() {
             return Err(format!("workspace root {} is not a directory", root.display()));
         }
-        Ok(Self { root, read_only })
+        Ok(Self { root, read_only, secrets: Redacted::new(redact::environment_secrets()) })
     }
 
     /// Canonical root directory.
@@ -158,6 +163,30 @@ impl Workspace {
         Ok(full)
     }
 
+    /// Refuses a [resolved](Self::resolve) path in a `.git` or `.cargo` directory, by its own name
+    /// or through a symlink: Git and Cargo run the commands named there. Disks may ignore case.
+    fn refuse_tool_config(&self, rel: &str, path: &Path) -> Result<(), String> {
+        let real = path
+            .ancestors()
+            .find_map(|existing| existing.canonicalize().ok())
+            .unwrap_or_default();
+        let guarded = |path: &Path| {
+            path.strip_prefix(&self.root)
+                .unwrap_or(path)
+                .components()
+                .any(|part| {
+                    let part = part.as_os_str();
+                    part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case(".cargo")
+                })
+        };
+        if guarded(path) || guarded(&real) {
+            return Err(format!(
+                "{rel} is Git or Cargo configuration, which can run commands; edit it yourself"
+            ));
+        }
+        Ok(())
+    }
+
     /// Reads a text file inside the root.
     ///
     /// # Errors
@@ -167,8 +196,19 @@ impl Workspace {
         fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}"))
     }
 
+    /// The `text` of the file `rel` as an agent may see it: the same lines, with the credentials masked.
+    pub fn masked(&self, rel: &str, text: &str) -> String {
+        redact::mask_file(rel, text, &self.secrets)
+    }
+
+    /// Takes credentials out of every string in `value`, which was read from a file of the project.
+    pub(crate) fn mask_value(&self, value: &mut serde_json::Value) {
+        redact::mask_value(value, &self.secrets);
+    }
+
     /// Case-sensitive substring search over whitelisted text files under `subdir` (root when
-    /// `None`). Symlinked files and directories are skipped so a planted link cannot pull
+    /// `None`). It searches what it shows, the lines with their credentials [masked](Self::masked), so
+    /// that whether there is a hit says nothing about a value that is not shown. Symlinked files and directories are skipped so a planted link cannot pull
     /// content from outside the root into the results.
     ///
     /// # Errors
@@ -245,10 +285,7 @@ impl Workspace {
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                for (idx, line) in text.lines().enumerate() {
-                    if !line.contains(query) {
-                        continue;
-                    }
+                for (idx, line) in redact::find_in_file(&rel, &text, &self.secrets, query) {
                     if report.hits.len() >= limit {
                         report.truncated = true;
                         break 'walk;
@@ -271,8 +308,8 @@ impl Workspace {
     /// place. A failure part-way through writing restores the files already replaced.
     ///
     /// # Errors
-    /// In read-only mode, for malformed diffs, for paths rejected by [`Self::resolve`], and
-    /// when a hunk's context does not match the file on disk (nothing is written then).
+    /// In read-only mode, for malformed diffs, for paths rejected by [`Self::resolve`] or inside
+    /// `.git` or `.cargo`, and when a hunk's context does not match the file on disk (nothing is written then).
     pub fn patch_apply(&self, diff: &str) -> Result<PatchReport, String> {
         if self.read_only {
             return Err("workspace is read-only: patch_apply is disabled".to_string());
@@ -293,6 +330,7 @@ impl Workspace {
                 (Some(old), None) => (old.clone(), self.resolve(old)?),
                 (_, Some(new)) => (new.clone(), self.resolve(new)?),
             };
+            self.refuse_tool_config(&rel, &path)?;
             if let Some(old) = &file.old
                 && let Some(new) = &file.new
                 && old != new
@@ -856,6 +894,41 @@ mod tests {
         );
         // Read-only still searches.
         assert_eq!(ro.search("demo", None, None, None).unwrap().hits.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn patch_apply_refuses_git_and_cargo_configuration() {
+        let root = temp_root("toolconfig");
+        for dir in [".git", ".cargo"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("config"), "a\n").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join(".cargo"), root.join("link")).unwrap();
+        let ws = Workspace::open(&root, false).unwrap();
+        let create = |path: &str| format!("--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,1 @@\n+x\n");
+        let mut diffs =
+            vec!["--- a/.git/config\n+++ b/.git/config\n@@ -1,1 +1,1 @@\n-a\n+b\n".to_string()];
+        diffs.push("--- a/.cargo/config\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-a\n".to_string());
+        diffs.extend(
+            [
+                ".GIT/hooks/pre-commit",
+                ".Cargo/config.toml",
+                "sub/.cargo/config.toml",
+                "./.git/x",
+            ]
+            .map(create),
+        );
+        #[cfg(unix)]
+        diffs.push(create("link/deep/config.toml"));
+        for diff in diffs {
+            let err = ws.patch_apply(&diff).unwrap_err();
+            assert!(err.contains("Git or Cargo configuration"), "{diff}: {err}");
+        }
+        // Names that only look alike are ordinary files.
+        ws.patch_apply(&create(".github/x.txt")).unwrap();
+        ws.patch_apply(&create(".gitignore")).unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 

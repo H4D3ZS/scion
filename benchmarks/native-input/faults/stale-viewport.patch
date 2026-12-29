@@ -1,0 +1,17 @@
+diff --git a/crates/scion-ios/src/app.rs b/crates/scion-ios/src/app.rs
+index 2521d2c..908c9cd 100644
+--- a/crates/scion-ios/src/app.rs
++++ b/crates/scion-ios/src/app.rs
+@@ -964,6 +964,12 @@ pub(crate) fn handle_view_controller_viewport_change(
+ 
+ /// The root controller has new traits: light or dark, a size class, another screen.
+ pub(crate) fn handle_trait_change(mtm: MainThreadMarker) {
++    // The planted fault: the app never hears of a trait change, and keeps the old appearance.
++    const STALE: bool = true;
++    if STALE {
++        let _ = mtm;
++        return;
++    }
+     scion_core::crash::guard_mut("handle_trait_change", || (), || {
+         let ran = with_state(|state| {
+             state.sync_viewport_and_flush(mtm, None);

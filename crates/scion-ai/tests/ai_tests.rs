@@ -46,6 +46,7 @@ impl Bloc for ChatBloc {
                     StreamChunk::Token(t) => state.text.push_str(&t),
                     StreamChunk::ToolCall { .. } => state.tool_calls += 1,
                     StreamChunk::Done(_) => state.done = true,
+                    StreamChunk::Failed(_) => {}
                 }
                 Effect::none()
             }

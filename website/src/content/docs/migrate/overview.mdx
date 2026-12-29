@@ -11,7 +11,7 @@ No framework is universally optimal. Use the matrix below to evaluate whether Sc
 
 | Criterion | Choose **Scion** when… | Stick with **Flutter / React Native / Native** when… |
 | --- | --- | --- |
-| **App size & memory** | You care deeply about sub-2 MB release binaries (`941 KB` Android APK, `1.4–1.8 MB` iOS installed) and `10–15 MB` iOS memory footprints on older phones (e.g. 2018 iPhone XR A12). | A `15–18 MB` base runtime and `~95 MB` RAM floor are acceptable for your audience. |
+| **App size & memory** | You care deeply about sub-2 MB release binaries (`941 KB` Android APK, `1.4–1.8 MB` iOS installed) and a small iOS memory footprint (`10–15 MB` `phys_footprint` in the list, theme and hero benchmarks on a 2018 iPhone XR). | A `15–18 MB` base runtime is acceptable for your audience. |
 | **Authentic OS feel** | You want genuine UIKit / Android View scrolling, text input, Dynamic Type, and VoiceOver/TalkBack semantics without Skia/Impeller custom canvas approximations. | You need identical pixel-for-pixel custom canvas rendering across mobile, desktop, and web from a single engine (Flutter). |
 | **Language & business logic** | Your team already writes (or wants) Safe Rust for domain logic, cryptography, networking, or on-device AI and wants one language end-to-end (`84.6 ns/event` AOT state updates, `0.26–0.31 s` warm logic test loop). | Your team is primarily TypeScript/React (React Native) or Dart (Flutter) and cannot invest in Rust onboarding. |
 | **Ecosystem maturity** | You are comfortable with Scion's curated 150-entry plugin catalog (`scion plugin add`), `PlatformView` native escapes, and brownfield embedding (`ScionViewController` / `ScionFragment`). | You depend on hundreds of off-the-shelf npm or pub.dev UI component libraries on day one. |
@@ -20,10 +20,10 @@ No framework is universally optimal. Use the matrix below to evaluate whether Sc
 
 ## Honest Caveats in `v0.1.0`
 
-1. **Per-frame CPU work on heavy full-screen theme rebuilds:** On 2018 iPhone XR (A12), Scion ties Flutter at **0 / 0 / 0 dropped frames** on `theme_rebuild`, but Scion's Rust + UIKit main-thread work P99 (`10.3–22.6 ms`) is still higher than Flutter's (`3.2–3.4 ms`) because Core Animation updates native frames, radii, and shadows on real `UIView`s. Very dense single-frame theme swaps have less headroom on older hardware than Flutter's single canvas pass.
+1. **Per-frame CPU work on heavy full-screen theme rebuilds:** On 2018 iPhone XR (A12), Scion ties Flutter at **0 / 0 / 0 missed main-thread intervals** on `theme_rebuild` (the probe cannot see Flutter's raster thread or the iOS render server), but Scion's Rust + UIKit main-thread work P99 (`10.3–22.6 ms`) is still higher than Flutter's (`3.2–3.4 ms`) because Core Animation updates native frames, radii, and shadows on real `UIView`s. Very dense single-frame theme swaps have less headroom on older hardware than Flutter's single canvas pass.
 2. **Android hardware frame timings:** Scion's `941 KB` zero-Gradle arm64-v8a Release APK and single direct-`ByteBuffer` JNI batching (`1` JNI crossing/busy frame, `146–250 B/frame`) are verified, while physical Android `Choreographer` frame-pacing runs are explicitly scheduled for **`v0.1.1`**.
 3. **Brownfield limit:** One Scion `Runtime` per host process is the Day-1 boundary for `ScionViewController` / `ScionFragment` embedding.
-4. **External Apple SDKs & `vphone`:** Scion never bundles Apple SDKs, IPSWs, or firmware. Xcode-free builds (`scion phonycode`) require a user-supplied `iPhoneOS.sdk`, and virtual iOS testing (`vphone`) requires an external `vphone` runtime.
+4. **Apple SDKs stay on a Mac:** Scion never bundles Apple SDKs, IPSWs, or firmware. Xcode-free builds (`scion phonycode`) use the `iPhoneOS.sdk` of the Xcode on the Mac that runs them; building for iOS on a computer that is not a Mac, and running on a virtual iPhone, are blocked pending legal review.
 
 ## Next Steps by Origin
 

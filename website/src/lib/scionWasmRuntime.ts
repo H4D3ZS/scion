@@ -436,6 +436,13 @@ export function decodeMutationOps(bytes: Uint8Array): DecodedOp[] {
         readStr();
         ops.push({ op: 'Noop' });
         break;
+      case 34: {
+        // RetainGhost: this preview has no exit animations, so the leaving view goes at once.
+        const id = readU64();
+        readU64();
+        ops.push({ op: 'DestroyView', id });
+        break;
+      }
       default:
         throw new Error(`Unknown Scion SCOP mutation op tag ${tag}`);
     }

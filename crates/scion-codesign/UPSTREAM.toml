@@ -1,0 +1,14 @@
+# What this crate was copied from, and how far upstream has been read since.
+# `scripts/check-codesign-upstream.py` checks this file and UPSTREAM.tsv.
+
+crate = "apple-codesign"
+version = "0.29.0"
+# The published archive on crates.io.
+sha256 = "f24e9ebdb70a2aee3ca1cea217009fb50776955f0d7678c31d22e48c1524667f"
+
+repository = "indygreg/apple-platform-rs"
+# Tag apple-codesign/0.29.0. The archive holds the same sources.
+revision = "2312b1e5bd77322c019613e0ca624e222c6c6e08"
+# The last upstream commit that was read for fixes, on `main`.
+reviewed = "0ebbd2ef3b96d5adccc30b1cad4deea38cd735c4"
+reviewed_on = "2026-12-24"

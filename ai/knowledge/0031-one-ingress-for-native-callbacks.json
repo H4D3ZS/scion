@@ -1,0 +1,93 @@
+{
+  "area": [
+    "ios",
+    "android",
+    "input",
+    "architecture"
+  ],
+  "evidence": [
+    {
+      "contents": "the invariant, what waits and how, every entry point by platform",
+      "path": "docs/EVENT_DISPATCH.md"
+    },
+    {
+      "contents": "the cell, the ingress and the tests that inject input from inside a delivery",
+      "path": "crates/scion-core/src/ingress.rs"
+    }
+  ],
+  "id": "0031-one-ingress-for-native-callbacks",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Each handler can decide for itself what to do when the state is borrowed (retry, defer, drop).",
+      "correction": "Three handlers had three answers and two of them lost input (0028, 0029). One cell with one delivery rule, which no handler can bypass, is what holds on every platform."
+    },
+    {
+      "assumption": "Delivering after the flush needs a later frame.",
+      "correction": "The flush that was running delivers what it caused before it returns, bounded to four rounds; only what a storm leaves waits for the next frame, and the frame pump stays awake for it."
+    }
+  ],
+  "known_limitations": [
+    "Android still applies the frame in Java with the state borrowed; the web host's separation (the guest lets go of its state before `applyOps`) is not replicated on the native hosts. The ingress makes the borrow harmless, not absent.",
+    "A sheet presented from a flush on iOS is covered by the viewport request path but was not traced on the Simulator; a brownfield host app was not available to drive.",
+    "Overflow of the ordered queue (1024 events in one flush) drops the oldest and logs the count only in debug builds."
+  ],
+  "negative_results": [
+    {
+      "finding": "Splitting the state into a runtime cell and a mounter cell would still make every callback that needs a flush wait for the mounter; it moves the ingress, it does not remove it. Not done.",
+      "subject": "two cells instead of an ingress"
+    },
+    {
+      "finding": "A `dispatch_async` retry (the first dark-mode fix) delivers on a later run-loop turn, after frames the app already showed stale; the in-flush delivery replaced it.",
+      "subject": "retry on the main queue"
+    }
+  ],
+  "recorded": "2026-12-25",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "iOS 26.3 Simulator, Android 16 emulator, Chrome 159",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "ingress::tests::what_a_callback_brings_during_a_flush_is_delivered_right_after_it_in_order",
+    "ingress::tests::what_a_delivery_brings_is_delivered_too_and_a_storm_stops_at_the_bound",
+    "ingress::tests::the_event_queue_keeps_the_newest_and_counts_the_rest",
+    "benchmarks/native-input/drive.py"
+  ],
+  "remediations": [
+    {
+      "change": "`scion_core::ingress::HostCell` holds the host state; `with` runs a closure and then delivers the `Ingress` round by round; `ingress` is reachable from anywhere. iOS and Android route every entry point through `with_state` / `leave`; `borrow_mut` on the state exists only inside the module.",
+      "label": "one cell, one ingress",
+      "order": 1,
+      "verification": "9 core tests; clippy on both hosts; the motion, real-input and planted-fault runs on the Simulator, the emulator and Chrome on the commit that carries it."
+    },
+    {
+      "change": "Debug builds log `<what> arrived during a flush (applying <op>)`; `scion diagnose` names a second borrow as `framework.reentry` with the mutation from that line.",
+      "label": "diagnostics",
+      "order": 2,
+      "verification": "`a_second_borrow_of_the_app_state_is_a_framework_reentry` in the CLI tests."
+    }
+  ],
+  "reproduction": {
+    "handlers-decide-alone": [
+      "Read `crates/scion-ios/src/app.rs` and `crates/scion-android/src/jni_bridge.rs` at `e43da8f`: `try_borrow_mut` with a silent `if let`, `exec_async` retries and a private deferred queue side by side.",
+      "The real-input scenario `a scroll from code reaches the scroll handler` on the Android host of `109da4b` aborts the process."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "handlers-decide-alone",
+      "statement": "Each native entry point borrowed the shared cell on its own terms. Whatever came back in during a flush was handled by whichever pattern that entry point happened to use: dropped, retried later, queued, or borrowed again and crashed.",
+      "trigger": "Any OS callback that the application of a native mutation causes synchronously.",
+      "verified_by": "The audit of all 19 iOS and 43 Android entry points, and the two defects it found (0028, 0029)."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "Three different answers to a callback during a flush across the iOS and Android hosts, two of which lost or crashed on real input."
+  ],
+  "title": "Native callbacks during a flush went through one ingress with one delivery rule",
+  "version": "1.0.0"
+}

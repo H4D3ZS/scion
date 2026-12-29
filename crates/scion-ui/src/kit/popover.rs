@@ -26,18 +26,11 @@ pub fn popover<'a>(
     theme: Theme,
     content: impl FnOnce(&mut UiContext<'_>) + 'static,
 ) -> NodeBuilder<'a> {
-    let (fill, border) = if tonal_surfaces(&theme) {
-        (theme.surface_container_high(), 0.0)
-    } else {
-        (theme.popover, theme.hairline_width)
-    };
     cx.overlay(open, true, move |cx| {
         cx.vstack(content)
             .tag("popover-surface")
             .padding(Theme::inset(theme.xs))
-            .background(fill)
-            .border(border, theme.hairline)
-            .corner_radius(theme.radius_card)
+            .elevated(theme, Elevation::Overlay)
             .width(Dimension::Px(width))
             .max_width(Dimension::Percent(100.0))
             .align_self(Align::Start)

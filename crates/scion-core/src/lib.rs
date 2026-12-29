@@ -8,11 +8,16 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod background;
 mod clock;
 mod exec;
+mod failure;
+pub mod exit;
 pub mod crash;
 pub mod devtools;
 pub mod host;
+pub mod ingress;
+pub mod component;
 pub mod display;
 #[cfg(any(debug_assertions, feature = "devtools"))]
 pub mod hot;
@@ -24,38 +29,51 @@ mod lifecycle;
 mod locale;
 mod media;
 pub mod motion;
+pub mod motion_host;
+#[cfg(feature = "motion-acceptance")]
+pub mod motion_probe;
+pub mod motion_wire;
 mod mutation;
+pub mod native;
 pub mod responsive;
 mod node;
 mod perf;
 mod query;
 mod redact;
 mod runtime;
+mod scope;
+#[doc(hidden)]
+pub mod secrets;
 mod semantics;
 mod signal;
 mod store;
+mod control;
+mod surface;
+mod symbols;
+mod text_traits;
+mod timer;
 mod viewport;
 
 pub use crate::clock::VirtualClock;
+pub use crate::exit::ExitPool;
 pub use crate::embed::{
     GestureOwnership, NativeViewSlot, NavigationDecision, NavigationEvent, NavigationPhase, PlatformViewState,
     WebViewConfig, WebViewError, WebViewPolicy,
 };
 pub use crate::focus::{FocusManager, KEYBOARD_AVOIDANCE_MARGIN, keyboard_avoidance_offset};
-pub use crate::lifecycle::{LifecycleEvent, SnapshotError, StateSnapshot};
+pub use crate::lifecycle::{Arrivals, LaunchReason, LifecycleEvent, SnapshotError, StateSnapshot};
 pub use crate::locale::{
     LocaleStore, current_locale, register_translations, set_locale, tr_lookup, with_active_locale,
 };
 pub use crate::perf::{
-    DirtyKind, FRAME_BUDGET_P99_MS, PanAxis, ScrollAxisLock, ScrollOwner, SharedElementDelta,
-    keyboard_docked_offset,
-    lock_pan_axis, shared_element_delta,
+    DirtyKind, FRAME_BUDGET_P99_MS, PanAxis, ScrollAxisLock, ScrollOwner, lock_pan_axis,
 };
 pub use crate::identity::{
     ElementFrame, IdentityReport, IdentityViolation, MIN_TOUCH_TARGET, PlatformFrames,
     audit_identity,
 };
-pub use crate::query::{Query, QueryState};
+pub use crate::failure::Failure;
+pub use crate::query::{QUERY_DEADLINE_MS, Query, QueryState};
 pub use crate::redact::{REDACTION_PLACEHOLDER, Redacted};
 pub use crate::media::{
     DEFAULT_IMAGE_CACHE_BYTES, ImageCache, ImageCompletionSink, ImageDelivery, ImageFetcher,
@@ -72,14 +90,17 @@ pub use crate::mutation::{
     SwipeDirection, TransitionSpec, WIRE_VERSION, WidgetKind,
 };
 pub use crate::motion::{
-    flip_delta, pan_release, Channel, Curve, Decay, DerivedMotion, Driver, Extrapolate,
-    FrameRateHint, GhostId, MotionBatch, MotionClock, MotionColor, MotionEngine, MotionFrame,
-    MotionPriority, MotionRequest, MotionTransform, PanMotionAxis, PanMotionConfig, Preset, PresetTrack,
+    flip_delta, flip_delta_centered, nearest_detent, pan_release, rubber_band, shown_rect, Channel, Curve, Decay, DerivedMotion,
+    Driver, Ease, Extrapolate,
+    FrameRateHint, GhostId, MotionBatch, MotionClock, MotionColor, MotionEngine, MotionFrame, MotionLink,
+    MotionPriority, MotionRequest, MotionTransform, PanMotionAxis, PanMotionConfig, PanPhase,
+    PanSample, Play, PlayId, PlayTarget, PlayTrack, Preset, PresetTrack,
     ReduceMotionPolicy, ReleasePhysics, RepeatCount, ResolvedPreset, ScrollMotionBinding,
-    ScrollStop, SpringConfig, Timing, TrackId, DECELERATION_FAST, DECELERATION_NORMAL,
+    ScrollStop, SpringConfig, Timeline, TimelineStep, Timing, TrackId, DECELERATION_FAST, DECELERATION_NORMAL,
     MAX_FRAME_DT_SECS,
 };
-pub use crate::motion::{drain_requests, pending_requests, request as request_motion};
+pub use crate::motion::{drain_requests, follow as follow_motion, pending_requests, request as request_motion};
+pub use crate::motion_host::{GestureBind, MotionHost};
 pub use crate::responsive::{
     column_width, columns_for_min_width, fluid_font, HeightClass, ResponsiveValue, WidthClass,
     WindowSizeClass,
@@ -90,9 +111,17 @@ pub use crate::node::{
     ResolvedTextStyle, Transform, UiNode, VisibilityStyle,
 };
 pub use crate::exec::TaskId;
-pub use crate::runtime::{HOOK_TAG, NodeBuilder, Runtime, UiContext, frame_loop};
+pub use crate::runtime::{
+    HOOK_TAG, NodeBuilder, ROUTE_TAG, Runtime, UiContext, UiPoster, after_ms, frame_loop,
+    on_play_end,
+};
+pub use crate::timer::sleep_ms;
 pub use crate::semantics::{SemanticsIssue, SemanticsNode, SemanticsRole};
-pub use crate::signal::Signal;
+pub use crate::signal::{Signal, announce_screen, dismiss_keyboard};
+pub use crate::symbols::{SYMBOL_DRAWINGS, SYMBOL_NAMES, has_symbol};
+pub use crate::control::{A11yState, A11yTree, ControlStyle};
+pub use crate::surface::{Corners, Gradient, GradientShape, GradientStop, Shadow, SurfaceStyle};
+pub use crate::text_traits::{Capitals, Keyboard, TEXT_TRAITS_PREFIX, TextAlign, TextContent, TextEntry};
 pub use crate::store::{
     Bloc, Effect, EffectContext, EffectDispatcher, MainThreadWaker, Selector, Store, StoreObserver,
     TaskHandle, TaskSpawner,
@@ -100,6 +129,6 @@ pub use crate::store::{
 #[cfg(debug_assertions)]
 pub use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
 pub use crate::viewport::{
-    FluidValue, Insets, LayoutDirection, LogicalInsets, Orientation, SizeClass, SizeTier,
+    Appearance, FluidValue, Insets, LayoutDirection, LogicalInsets, Orientation, SizeClass, SizeTier,
     ThemeStyle, Viewport,
 };

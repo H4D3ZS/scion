@@ -1,0 +1,5 @@
+error: could not execute process `/opt/homebrew/bin/not-installed /Users/dev/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc -vV` (never executed)
+
+Caused by:
+  No such file or directory (os error 2)
+exit: 101

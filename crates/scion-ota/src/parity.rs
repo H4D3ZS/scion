@@ -14,7 +14,9 @@ use scion_layout::{LayoutEngine, MockTextMeasurer};
 use serde::Serialize;
 
 use crate::manager::{OtaBootOutcome, OtaManager};
-use crate::{OtaError, OtaLimits, OtaSession, generate_keypair, sign_patch};
+use crate::{
+    AppIdentity, OtaError, OtaLimits, OtaSession, PatchTarget, generate_keypair, sign_patch,
+};
 
 /// Share of each [`OtaLimits`] budget a patch may use. Going over a budget on a device rolls the
 /// patch back, so the script has to leave room for data bigger than it covers.
@@ -130,7 +132,8 @@ impl ViewTree {
                 self.views.insert(*id, view);
                 return;
             }
-            MutationOp::DestroyView { id } => {
+            // An exiting view is no longer part of the tree the two sides have to agree on.
+            MutationOp::DestroyView { id } | MutationOp::RetainGhost { id, .. } => {
                 self.views.remove(id);
                 return;
             }
@@ -165,6 +168,12 @@ impl ViewTree {
             MutationOp::SetAccessibility { id, .. } => (id, "SetAccessibility".into()),
             MutationOp::BindListTemplate { id, .. } => (id, "BindListTemplate".into()),
             MutationOp::SetImagePlaceholder { id, .. } => (id, "SetImagePlaceholder".into()),
+            MutationOp::SetPlaceholder { id, .. } => (id, "SetPlaceholder".into()),
+            MutationOp::SetTextInsets { id, .. } => (id, "SetTextInsets".into()),
+            MutationOp::SetSurface { id, .. } => (id, "SetSurface".into()),
+            MutationOp::SetControl { id, .. } => (id, "SetControl".into()),
+            MutationOp::SetA11yState { id, .. } => (id, "SetA11yState".into()),
+            MutationOp::SetA11yTree { id, .. } => (id, "SetA11yTree".into()),
             MutationOp::SetReturnKeyType { id, .. } => (id, "SetReturnKeyType".into()),
             MutationOp::SetRefreshing { id, .. } => (id, "SetRefreshing".into()),
             MutationOp::SetTransform { id, .. } => (id, "SetTransform".into()),
@@ -181,7 +190,8 @@ impl ViewTree {
             | MutationOp::SetFocus { .. }
             | MutationOp::PresentOverlay { .. }
             | MutationOp::DismissOverlay { .. }
-            | MutationOp::PerformHaptic { .. } => {
+            | MutationOp::PerformHaptic { .. }
+            | MutationOp::AnnounceScreen { .. } => {
                 self.commands.push(op.clone());
                 return;
             }
@@ -392,8 +402,14 @@ fn boot(
     let state = TempDir(dir);
 
     let (secret, public) = generate_keypair()?;
-    let manifest = sign_patch(&secret, "1.0.0", wasm);
-    let outcome = OtaManager::new(&state.0, public)
+    let (app_id, channel, native) = ("scion.parity", "parity", "1.0.0");
+    let manifest = sign_patch(
+        &secret,
+        &PatchTarget::new(app_id, channel, native),
+        "1.0.1",
+        wasm,
+    );
+    let outcome = OtaManager::new(&state.0, public, AppIdentity::new(app_id, channel, native))
         .with_limits(limits)
         .boot_and_mount(
             &manifest,

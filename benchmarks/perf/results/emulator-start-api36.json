@@ -1,0 +1,267 @@
+{
+ "schema": 1,
+ "evidence": "emulator",
+ "kind": "start-up",
+ "facts": {
+  "os": "android",
+  "properties": {
+   "ro.kernel.qemu": "1",
+   "ro.boot.qemu": "1",
+   "ro.hardware": "ranchu",
+   "ro.product.model": "Android SDK built for arm64",
+   "ro.product.manufacturer": "unknown",
+   "ro.build.fingerprint": "Android/sdk_phone64_arm64/emu64a:16/BE2A.250530.026.D1/13818094:userdebug/test-keys",
+   "ro.build.version.sdk": "36"
+  },
+  "renderer": "Google (Google Inc. (Google)), Android Emulator OpenGL ES Translator (ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver-5.0.0))"
+ },
+ "made": "2026-12-28T23:51:20+00:00",
+ "runner": {
+  "cpu": "Apple M1",
+  "memory_gb": 8,
+  "cores": 8,
+  "on_mains": false
+ },
+ "source": "ec885f2b8b6482d4e66b6d4d0bd0caf04a195002650e6f230ee633d443cc490a",
+ "binary_sha256": "8441f241ab76459b7dd247bdaea0a33bb2bf4b06d31caafcbaf74d1a4a198631",
+ "android_runner": {
+  "android_aar_sha256": "82a5b4359c795af2c2ec5d661f1920f37a14b5cdca6029f9c4f7272d18f7446f",
+  "android_dex_sha256": "09d359fe362ce47cdc4fb81ca918799d8e570e54fdaf30b8e0338ed7177f8f6b",
+  "android_sources_sha256": "f8bb28b64538051f21e79bb75f111d677c28cf57d730a7e12c4e79afcfe26596"
+ },
+ "method": {
+  "clock": "am start -W TotalTime: the launch intent to the first frame of the window",
+  "cold": "the process was ended; the page cache was not dropped, which needs root",
+  "warm": "same process, new activity"
+ },
+ "refused": [],
+ "runs_on_a_busy_machine": 20,
+ "runs": [
+  {
+   "run": 1,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:49:16+00:00",
+   "load": 15.25,
+   "metrics": {
+    "total_ms": 1412
+   }
+  },
+  {
+   "run": 1,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:49:22+00:00",
+   "load": 15.87,
+   "metrics": {
+    "total_ms": 1075
+   }
+  },
+  {
+   "run": 2,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:49:27+00:00",
+   "load": 15.48,
+   "metrics": {
+    "total_ms": 1913
+   }
+  },
+  {
+   "run": 2,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:49:34+00:00",
+   "load": 15.96,
+   "metrics": {
+    "total_ms": 1004
+   }
+  },
+  {
+   "run": 3,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:49:40+00:00",
+   "load": 15.88,
+   "metrics": {
+    "total_ms": 1859
+   }
+  },
+  {
+   "run": 3,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:49:47+00:00",
+   "load": 16.05,
+   "metrics": {
+    "total_ms": 855
+   }
+  },
+  {
+   "run": 4,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:49:52+00:00",
+   "load": 15.96,
+   "metrics": {
+    "total_ms": 1712
+   }
+  },
+  {
+   "run": 4,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:49:59+00:00",
+   "load": 15.19,
+   "metrics": {
+    "total_ms": 1127
+   }
+  },
+  {
+   "run": 5,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:04+00:00",
+   "load": 14.94,
+   "metrics": {
+    "total_ms": 1643
+   }
+  },
+  {
+   "run": 5,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:11+00:00",
+   "load": 15.02,
+   "metrics": {
+    "total_ms": 894
+   }
+  },
+  {
+   "run": 6,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:17+00:00",
+   "load": 14.62,
+   "metrics": {
+    "total_ms": 1906
+   }
+  },
+  {
+   "run": 6,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:23+00:00",
+   "load": 14.81,
+   "metrics": {
+    "total_ms": 1065
+   }
+  },
+  {
+   "run": 7,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:29+00:00",
+   "load": 14.78,
+   "metrics": {
+    "total_ms": 1456
+   }
+  },
+  {
+   "run": 7,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:35+00:00",
+   "load": 14.8,
+   "metrics": {
+    "total_ms": 891
+   }
+  },
+  {
+   "run": 8,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:41+00:00",
+   "load": 15.37,
+   "metrics": {
+    "total_ms": 1711
+   }
+  },
+  {
+   "run": 8,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:47+00:00",
+   "load": 15.5,
+   "metrics": {
+    "total_ms": 853
+   }
+  },
+  {
+   "run": 9,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:50:53+00:00",
+   "load": 16.02,
+   "metrics": {
+    "total_ms": 1728
+   }
+  },
+  {
+   "run": 9,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:51:00+00:00",
+   "load": 16.77,
+   "metrics": {
+    "total_ms": 1591
+   }
+  },
+  {
+   "run": 10,
+   "workload": "start_cold",
+   "arm": "custom",
+   "at": "2026-12-28T23:51:06+00:00",
+   "load": 16.63,
+   "metrics": {
+    "total_ms": 2495
+   }
+  },
+  {
+   "run": 10,
+   "workload": "start_warm",
+   "arm": "custom",
+   "at": "2026-12-28T23:51:14+00:00",
+   "load": 17.37,
+   "metrics": {
+    "total_ms": 1057
+   }
+  }
+ ],
+ "cases": [],
+ "metrics": {
+  "start_cold:custom": {
+   "emulator.total_ms": {
+    "median": 1720.0,
+    "min": 1412,
+    "max": 2495,
+    "runs": 10,
+    "spread_pct": 63.0
+   }
+  },
+  "start_warm:custom": {
+   "emulator.total_ms": {
+    "median": 1030.5,
+    "min": 853,
+    "max": 1591,
+    "runs": 10,
+    "spread_pct": 71.6
+   }
+  }
+ },
+ "unmeasured": {},
+ "raw": {
+  "file": "emulator-start-api36.raw.json.gz",
+  "sha256": "5362c30c63149b7dec560fb1b249072c8dbf625ef30cc61c79a1f8d6151a9a96"
+ }
+}

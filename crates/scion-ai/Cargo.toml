@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "../../README.md"
-description = "Zero-bridge on-device and hybrid LLM streaming engine (Apple Foundation Models, llama.cpp, OpenAI-compatible SSE) for Scion Framework."
+description = "Streaming chat from an OpenAI-compatible server, with fallback between engines, for Scion Framework."
 keywords = ["ai", "llm", "mobile", "streaming", "scion"]
 categories = ["gui", "os::ios-apis"]
 
@@ -21,14 +21,10 @@ serde_json = { workspace = true, optional = true }
 ureq = { version = "2.12", features = ["json"], optional = true }
 
 [features]
-# `local-llama` and `local-candle` are heavyweight and stay opt-in.
 default = ["apple-foundation-models", "remote-openai"]
-# iOS 26/27 Apple Intelligence shim (quarantined C ABI in src/ffi/apple_fm.rs; links a tiny
-# precompiled .xcframework shipped via .scion-pkg). Compiles to nothing on other targets.
+# Apple's on-device model. The engine reports itself unsupported: there is no Swift adapter yet.
 apple-foundation-models = []
-# Direct llama.cpp C FFI (quarantined in src/ffi/llama.rs; links prebuilt libllama archives).
+# llama.cpp. The engine reports itself unsupported: there is no binding yet.
 local-llama = []
-# Pure-Rust candle inference adapter.
-local-candle = []
 # LAN / cloud OpenAI-compatible SSE client (compiles to nothing on wasm32).
 remote-openai = ["dep:serde", "dep:serde_json", "dep:ureq"]

@@ -12,12 +12,26 @@ doc/
 
 # Signing material, provisioning profiles & device build outputs (never commit)
 *.p12
+*.p8
+*.pem
+*.jks
+*.keystore
+.env
 *.mobileprovision
 *.keychain-db
 *.ipa
 *.apk
 *.aab
 *.ipsw
+
+# Public throwaway test certificates published with apple-codesign 0.29.0. The
+# scion-codesign tests do not compile without them. Exact paths only.
+!crates/scion-codesign/src/apple-codesign-testuser.p12
+!crates/scion-codesign/src/testdata/self-signed-rsa-apple-development.pem
+!crates/scion-codesign/src/testdata/self-signed-rsa-apple-distribution.pem
+!crates/scion-codesign/src/testdata/self-signed-rsa-developer-id-application.pem
+!crates/scion-codesign/src/testdata/self-signed-rsa-developer-id-installer.pem
+!crates/scion-codesign/src/testdata/self-signed-rsa-mac-installer-distribution.pem
 
 # External user-supplied Apple SDK exports
 iPhoneOS*.sdk/

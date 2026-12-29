@@ -14,11 +14,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::ws::{EventSink, Message, Socket, SocketEvent};
-use crate::{ChunkSink, Done, Method, NetError, Request, Response, Transport};
+use scion_core::secrets::public_url;
 
-/// A guest-to-host instruction.
-#[derive(Clone, Debug, PartialEq)]
+use crate::ws::{EventSink, Message, Socket, SocketEvent};
+use crate::{ChunkSink, Done, Method, NetError, Request, Response, Transport, header_names};
+
+/// A guest-to-host instruction. Its `Debug` leaves out what may be secret, as that of [`Request`] does.
+#[derive(Clone, PartialEq)]
 pub enum Command {
     /// Start `request`; stream its body as chunks when `stream`.
     Start {
@@ -34,12 +36,22 @@ pub enum Command {
         /// Request id.
         id: u64,
     },
-    /// Open a WebSocket.
+    /// Open a WebSocket. The host never reports [`SocketEvent::Opened`] for it: guests built
+    /// before that event existed cannot decode it.
     WsOpen {
         /// Socket id, chosen by the guest.
         id: u64,
         /// `wss://` or `ws://` URL.
         url: String,
+    },
+    /// Open a WebSocket with handshake headers; the host reports [`SocketEvent::Opened`].
+    WsOpenWithHeaders {
+        /// Socket id, chosen by the guest.
+        id: u64,
+        /// `wss://` or `ws://` URL.
+        url: String,
+        /// Header pairs, in order.
+        headers: Vec<(String, String)>,
     },
     /// Send on socket `id`.
     WsSend {
@@ -55,8 +67,8 @@ pub enum Command {
     },
 }
 
-/// A host-to-guest result.
-#[derive(Clone, Debug, PartialEq)]
+/// A host-to-guest result. Its `Debug` says how much arrived and not what.
+#[derive(Clone, PartialEq)]
 pub enum Delivery {
     /// Streamed body bytes of request `id`.
     Chunk {
@@ -79,6 +91,45 @@ pub enum Delivery {
         /// What happened.
         event: SocketEvent,
     },
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Start { id, stream, request } => {
+                f.debug_struct("Start").field("id", id).field("stream", stream).field("request", request).finish()
+            }
+            Self::Cancel { id } => f.debug_struct("Cancel").field("id", id).finish(),
+            Self::WsOpen { id, url } => {
+                f.debug_struct("WsOpen").field("id", id).field("url", &public_url(url)).finish()
+            }
+            Self::WsOpenWithHeaders { id, url, headers } => f
+                .debug_struct("WsOpenWithHeaders")
+                .field("id", id)
+                .field("url", &public_url(url))
+                .field("headers", &header_names(headers))
+                .finish(),
+            Self::WsSend { id, message } => {
+                f.debug_struct("WsSend").field("id", id).field("message", message).finish()
+            }
+            Self::WsClose { id } => f.debug_struct("WsClose").field("id", id).finish(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Delivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chunk { id, bytes } => {
+                f.debug_struct("Chunk").field("id", id).field("bytes_len", &bytes.len()).finish()
+            }
+            Self::Done { id, result } => f.debug_struct("Done").field("id", id).field("result", result).finish(),
+            Self::Socket { id, event: SocketEvent::Message(message) } => {
+                f.debug_struct("Socket").field("id", id).field("message", message).finish()
+            }
+            Self::Socket { id, event } => f.debug_struct("Socket").field("id", id).field("event", event).finish(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -112,6 +163,7 @@ impl Writer {
             NetError::Timeout => (2, ""),
             NetError::Cancelled => (3, ""),
             NetError::Decode(m) => (4, m.as_str()),
+            NetError::Unreachable(m) => (5, m.as_str()),
         };
         self.u8(tag);
         self.str(msg);
@@ -163,6 +215,7 @@ impl Reader<'_> {
             2 => NetError::Timeout,
             3 => NetError::Cancelled,
             4 => NetError::Decode(msg),
+            5 => NetError::Unreachable(msg),
             _ => return Err(malformed()),
         })
     }
@@ -224,6 +277,12 @@ impl Command {
                 w.u8(5);
                 w.u64(*id);
             }
+            Self::WsOpenWithHeaders { id, url, headers } => {
+                w.u8(6);
+                w.u64(*id);
+                w.str(url);
+                w.headers(headers);
+            }
         }
         w.0
     }
@@ -250,6 +309,11 @@ impl Command {
             3 => Self::WsOpen { id, url: r.str()? },
             4 => Self::WsSend { id, message: r.message()? },
             5 => Self::WsClose { id },
+            6 => Self::WsOpenWithHeaders {
+                id,
+                url: r.str()?,
+                headers: r.headers()?,
+            },
             _ => return Err(malformed()),
         })
     }
@@ -292,6 +356,7 @@ impl Delivery {
                         w.u8(2);
                         w.str(reason);
                     }
+                    SocketEvent::Opened => w.u8(3),
                 }
             }
         }
@@ -316,6 +381,7 @@ impl Delivery {
                     0 => SocketEvent::Message(r.message()?),
                     1 => SocketEvent::Closed(None),
                     2 => SocketEvent::Closed(Some(r.str()?)),
+                    3 => SocketEvent::Opened,
                     _ => return Err(malformed()),
                 };
                 Self::Socket { id, event }
@@ -405,6 +471,28 @@ impl Transport for BridgeTransport {
         routes(|r| r.insert(id, Route::Socket(Some(events))));
         (self.send)(&Command::WsOpen { id, url: url.to_string() }.encode());
         Ok(Box::new(BridgeSocket { id, send: Arc::clone(&self.send) }))
+    }
+
+    fn open_websocket(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        events: EventSink,
+    ) -> Result<Box<dyn Socket>, NetError> {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        routes(|r| r.insert(id, Route::Socket(Some(events))));
+        (self.send)(
+            &Command::WsOpenWithHeaders {
+                id,
+                url: url.to_string(),
+                headers: headers.to_vec(),
+            }
+            .encode(),
+        );
+        Ok(Box::new(BridgeSocket {
+            id,
+            send: Arc::clone(&self.send),
+        }))
     }
 }
 
@@ -557,13 +645,20 @@ impl HostBridge {
             }
             Command::WsOpen { id, url } => {
                 let outbox = Arc::clone(&self.outbox);
-                let sink: EventSink = Box::new(move |event| push(&outbox, Delivery::Socket { id, event }));
-                match self.transport().websocket(&url, sink) {
-                    Ok(socket) => {
-                        self.sockets.insert(id, socket);
+                let sink: EventSink = Box::new(move |event| {
+                    if event != SocketEvent::Opened {
+                        push(&outbox, Delivery::Socket { id, event });
                     }
-                    Err(e) => push(&self.outbox, Delivery::Socket { id, event: SocketEvent::Closed(Some(e.to_string())) }),
-                }
+                });
+                let socket = self.transport().websocket(&url, sink);
+                self.keep_socket(id, socket);
+            }
+            Command::WsOpenWithHeaders { id, url, headers } => {
+                let outbox = Arc::clone(&self.outbox);
+                let sink: EventSink =
+                    Box::new(move |event| push(&outbox, Delivery::Socket { id, event }));
+                let socket = self.transport().open_websocket(&url, &headers, sink);
+                self.keep_socket(id, socket);
             }
             Command::WsSend { id, message } => {
                 if let Some(socket) = self.sockets.get(&id) {
@@ -577,6 +672,21 @@ impl HostBridge {
             }
         }
         Ok(())
+    }
+
+    fn keep_socket(&mut self, id: u64, socket: Result<Box<dyn Socket>, NetError>) {
+        match socket {
+            Ok(socket) => {
+                self.sockets.insert(id, socket);
+            }
+            Err(e) => push(
+                &self.outbox,
+                Delivery::Socket {
+                    id,
+                    event: SocketEvent::Closed(Some(e.text())),
+                },
+            ),
+        }
     }
 
     /// Takes queued deliveries, encoded, up to about `max_bytes` (at least one); `None` when
@@ -649,19 +759,81 @@ mod tests {
             Command::WsSend { id: 8, message: Message::Binary(vec![0, 1, 2]) },
             Command::WsSend { id: 8, message: Message::Text("hé".into()) },
             Command::WsClose { id: 8 },
+            Command::WsOpenWithHeaders {
+                id: 9,
+                url: "wss://x/y".into(),
+                headers: vec![("Authorization".into(), "Bearer t".into())],
+            },
         ] {
             assert_eq!(Command::decode(&c.encode()).unwrap(), c);
         }
         let batch = vec![
-            Delivery::Chunk { id: 1, bytes: b"data: 1\n\n".to_vec() },
-            Delivery::Done { id: 1, result: Ok(Response { status: 204, headers: vec![("a".into(), "b".into())], body: vec![] }) },
-            Delivery::Done { id: 2, result: Err(NetError::Timeout) },
-            Delivery::Done { id: 3, result: Err(NetError::Transport("reset".into())) },
-            Delivery::Socket { id: 4, event: SocketEvent::Message(Message::Text("yo".into())) },
-            Delivery::Socket { id: 4, event: SocketEvent::Closed(None) },
-            Delivery::Socket { id: 5, event: SocketEvent::Closed(Some("1006".into())) },
+            Delivery::Chunk {
+                id: 1,
+                bytes: b"data: 1\n\n".to_vec(),
+            },
+            Delivery::Done {
+                id: 1,
+                result: Ok(Response {
+                    status: 204,
+                    headers: vec![("a".into(), "b".into())],
+                    body: vec![],
+                }),
+            },
+            Delivery::Done {
+                id: 2,
+                result: Err(NetError::Timeout),
+            },
+            Delivery::Done {
+                id: 3,
+                result: Err(NetError::Transport("reset".into())),
+            },
+            Delivery::Done {
+                id: 6,
+                result: Err(NetError::Unreachable("refused".into())),
+            },
+            Delivery::Socket {
+                id: 4,
+                event: SocketEvent::Opened,
+            },
+            Delivery::Socket {
+                id: 4,
+                event: SocketEvent::Message(Message::Text("yo".into())),
+            },
+            Delivery::Socket {
+                id: 4,
+                event: SocketEvent::Closed(None),
+            },
+            Delivery::Socket {
+                id: 5,
+                event: SocketEvent::Closed(Some("1006".into())),
+            },
         ];
         assert_eq!(Delivery::decode_batch(&Delivery::encode_batch(&batch)).unwrap(), batch);
+    }
+
+    #[test]
+    fn a_message_of_the_bridge_in_a_log_has_no_secret_in_it() {
+        let secret = || "s3cret".to_owned();
+        let headers = || vec![("X-Session".to_owned(), secret())];
+        let url = || "wss://ada:s3cret@x.example/y?ticket=s3cret".to_owned();
+        let response = Response { status: 200, headers: headers(), body: secret().into_bytes() };
+        let commands = [
+            Command::Start { id: 1, stream: false, request: Request::get(url()).header("X-Session", "s3cret") },
+            Command::WsOpen { id: 1, url: url() },
+            Command::WsOpenWithHeaders { id: 1, url: url(), headers: headers() },
+            Command::WsSend { id: 1, message: Message::Text(secret()) },
+            Command::WsSend { id: 1, message: Message::Binary(secret().into_bytes()) },
+        ];
+        let deliveries = [
+            Delivery::Chunk { id: 1, bytes: secret().into_bytes() },
+            Delivery::Done { id: 1, result: Ok(response) },
+            Delivery::Socket { id: 1, event: SocketEvent::Message(Message::Text(secret())) },
+        ];
+        let bytes = format!("{:?}", secret().as_bytes());
+        for shown in commands.iter().map(|c| format!("{c:?}")).chain(deliveries.iter().map(|d| format!("{d:?}"))) {
+            assert!(!shown.contains("s3cret") && !shown.contains(bytes.trim_matches(['[', ']'])), "{shown}");
+        }
     }
 
     #[test]

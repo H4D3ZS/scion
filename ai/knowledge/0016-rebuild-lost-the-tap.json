@@ -1,0 +1,87 @@
+{
+  "area": [
+    "runtime",
+    "android",
+    "ios",
+    "gestures"
+  ],
+  "evidence": [
+    {
+      "contents": "`flush_active_state`",
+      "path": "crates/scion-android/src/jni_bridge.rs"
+    },
+    {
+      "contents": "`flush_all`",
+      "path": "crates/scion-ios/src/app.rs"
+    },
+    {
+      "contents": "the run before the fix",
+      "path": "~/.scion/evidence/stability-04-2026-12/accept/device/android-before-rebuild-fix.json"
+    },
+    {
+      "contents": "the final run",
+      "path": "~/.scion/evidence/stability-04-2026-12/accept/device/android-final.json"
+    }
+  ],
+  "id": "0016-rebuild-lost-the-tap",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Acceptance runs that inject gestures in the app cover taps.",
+      "correction": "They never went through the shell's queue. The defect showed on the first run with touches from outside the app."
+    }
+  ],
+  "known_limitations": [
+    "The tests named here read the source. The behaviour is tested by benchmarks/native-input, which needs a device.",
+    "The iOS half was not run with real touches."
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "Android 16 emulator (software rendering); no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "runner_contract_tests::taps_are_delivered_before_a_rebuild_replaces_their_tree",
+    "ios_common_tests::taps_are_delivered_before_a_rebuild_replaces_their_tree",
+    "lifecycle::tests::request_is_taken_once"
+  ],
+  "remediations": [
+    {
+      "change": "Both shells deliver events before they take the request, and keep asking for frames while one waits (ce0e333).",
+      "label": "deliver first",
+      "order": 1,
+      "verification": "Native-input on the emulator, final run: 20 pass, 0 fail, 1 not run."
+    }
+  ],
+  "reproduction": {
+    "no-frame-while-a-rebuild-waits": [
+      "As above."
+    ],
+    "request-taken-before-delivery": [
+      "Revert ce0e333, build native-input with the acceptance feature, and run benchmarks/native-input/drive.py on Android."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "request-taken-before-delivery",
+      "statement": "The Android and iOS shells took the rebuild request before they delivered the waiting events, then replaced the runtime and its queue. The request a handler made waited for a later flush, and the event that caused that flush went to a tree that no longer existed.",
+      "trigger": "`request_rebuild()` inside an event handler.",
+      "verified_by": "The native-input run before the fix failed 17 of 20 scenarios on the emulator, and 7 after it. The rest had other causes."
+    },
+    {
+      "id": "no-frame-while-a-rebuild-waits",
+      "statement": "Neither shell counted a waiting rebuild as a reason to ask for another frame.",
+      "trigger": "A rebuild requested while the app is idle.",
+      "verified_by": "Reading the frame-demand checks; both now ask `rebuild_requested()`."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "A tap handler calls `request_rebuild()` and nothing changes on screen until the next touch.",
+    "The touch that finally shows the new screen does nothing itself."
+  ],
+  "title": "A rebuild asked for by a tap showed only after the next touch, and that touch was lost",
+  "version": "1.0.0"
+}

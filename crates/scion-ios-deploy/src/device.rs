@@ -390,7 +390,7 @@ pub async fn launch_app(
             })?;
 
         return Ok(LaunchResult {
-            pid: u64::from(launched.pid),
+            pid: launched_pid(&opts.bundle_id, Some(u64::from(launched.pid)))?,
             method: "core_device.appservice".to_string(),
             stdio: stdio_stream,
         });
@@ -459,10 +459,25 @@ pub async fn launch_app(
         })?;
 
     Ok(LaunchResult {
-        pid,
+        pid: launched_pid(&opts.bundle_id, Some(pid))?,
         method: "dvt.processcontrol".to_string(),
         stdio: None,
     })
+}
+
+/// The process id that a launch reported. Without one nothing says that the app started, and a target
+/// that gave none was reported as launched, with the process id 0.
+pub(crate) fn launched_pid(bundle_id: &str, pid: Option<u64>) -> Result<u64, DeployError> {
+    pid.filter(|pid| *pid > 0).ok_or_else(|| {
+        DeployError::Device(format!(
+            "inconclusive: the target gave no process id for '{bundle_id}', so nothing says that it is running (launch-unconfirmed)"
+        ))
+    })
+}
+
+/// A log stream that ended although nobody asked it to.
+pub(crate) fn logs_cut(why: impl std::fmt::Display) -> DeployError {
+    DeployError::Device(format!("inconclusive: the log stream ended by itself, so lines may be missing (connection-lost): {why}"))
 }
 
 /// Streams stdout/stderr lines from an attached CoreDevice PTY stream (`LaunchResult::stdio`),

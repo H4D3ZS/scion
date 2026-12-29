@@ -1,1 +1,1 @@
-../../../skills/scion/SKILL.md
+../../../ai/SKILL.md

@@ -1,0 +1,120 @@
+{
+  "area": [
+    "build",
+    "storage",
+    "agentic"
+  ],
+  "evidence": [
+    {
+      "contents": "what was measured before removal, and what was removed",
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-06/storage-incident/"
+    },
+    {
+      "contents": "levels, refusal, and ending a command",
+      "path": "crates/scion-cli/src/storage/guard.rs"
+    },
+    {
+      "contents": "how to use the guard",
+      "path": "docs/BUILD_TOOLCHAIN.md"
+    },
+    {
+      "contents": "the interrupted run, unchanged",
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-06/independent/"
+    }
+  ],
+  "id": "0039-storage-exhausted-by-changed-builds",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A written floor in the task (`stop below 10 GiB`) protects the disk.",
+      "correction": "It depends on whoever starts the builds checking. The verifier looked once, saw 34 GiB, and started about 3,500 builds without looking again. Nothing in the harness checked for it, and the message that would have ended the run never came."
+    },
+    {
+      "assumption": "Building the same small application again overwrites its previous output, so many builds cost no more than one.",
+      "correction": "In this Cargo the hash of the unit directory follows the source. Each changed source left about 12.8 MiB behind that no later build replaces."
+    },
+    {
+      "assumption": "Scion's cleanup and preflight already cover this.",
+      "correction": "They run in Scion's own build commands. The harness called `cargo` itself, so neither ran."
+    }
+  ],
+  "known_limitations": [
+    "Calling the real Cargo by its full path goes around the harness, and `scion dev`, `deploy` and `ship` keep their own preflight and do not ask the guard.",
+    "The owner can lower the reserve with `scion storage budget`.",
+    "Three `detected` rows at the end of the interrupted run are false. The original file is kept as it is; the likely cause, a failed link counted as a failed test, was not captured.",
+    "Space taken by other programs while a command runs is seen only at the next look."
+  ],
+  "negative_results": [],
+  "recorded": "2026-12-27",
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM, 228 GiB disk",
+    "scion": "cdd7fde to 3bfadc4, branch feat/scion-stability-04"
+  },
+  "regression_coverage": [
+    "storage::guard::tests::the_levels_are_10_15_20_and_30_gib_for_the_default_reserve",
+    "storage::guard::tests::nothing_starts_that_may_not_leave_the_reserve",
+    "storage::guard::tests::the_command_starts_after_the_dashes",
+    "storage_tests::guard_refuses_to_start_what_would_break_the_reserve",
+    "storage_tests::guard_ends_the_command_and_its_children_when_the_reserve_is_reached",
+    "storage_tests::guard_passes_the_exit_code_on",
+    "storage_tests::a_simulated_limit_never_adds_free_disk"
+  ],
+  "remediations": [
+    {
+      "change": "Removed only the build output of the scratch application, after checking that it held a CACHEDIR.TAG and no source, log or key, and that no process had it open.",
+      "label": "recover without losing evidence",
+      "order": 1,
+      "verification": "0.13 GiB to 50.3 GiB free. Evidence, frozen binaries, models and other projects were untouched; 76 result files match their checksums."
+    },
+    {
+      "change": "`scion storage guard -- <command>` uses the existing build budget, build lock and cleanup. It refuses to start what may not leave the reserve, looks again while the command runs, ends the command and its children below the limit, and exits with 75. Below 20 GiB it also stops batches (`--batch`).",
+      "label": "let a program keep the reserve",
+      "order": 2,
+      "verification": "Seven tests, and the simulated falls above."
+    },
+    {
+      "change": "Every script that builds goes through the guard, and a `cargo` in front of the real one asks it too, so a script or a person that knows nothing of the rule is held to it.",
+      "label": "leave no way around it in the harness",
+      "order": 3,
+      "verification": "A nested build inside a running session was ended when the simulated space fell."
+    },
+    {
+      "change": "Unchanged parts are built once and changed screens are built in batches with a bounded target directory and cleanup in between. Finished rows are kept, so an ended run continues where it stopped.",
+      "label": "write less",
+      "order": 4,
+      "verification": "384 changed screens in 118 s after the first batch, against an estimated 2.3 s each before. The target was 686 MiB after 14 batches. 171 of 173 repeated results agree; the other two are false detections of the full disk."
+    }
+  ],
+  "reproduction": {
+    "one-unit-directory-per-changed-source": [
+      "Build the scratch application, change one literal in `feature-home`, build again, and count the directories under `debug/build/feature-home`: the old one stays."
+    ],
+    "reserve-kept-by-instruction-only": [
+      "Run `scion storage guard --need-gb 100000 -- true`: it is refused with exit 75. Without the guard, the command starts."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "one-unit-directory-per-changed-source",
+      "statement": "49.65 GiB lay in 49,525 unit directories of one scratch application, from 3,959 builds that reached the tests: test executables 19.62 GiB, application executables 14.96, the changed library 14.00, the shell library 2.79. Shared dependencies were not duplicated.",
+      "trigger": "Thousands of builds of one package, each with a different source, in one target directory, with a Cargo that keys unit directories by content.",
+      "verified_by": "Measured before removal by unit and by hour of modification; one directory was removed and 50.3 GiB were free."
+    },
+    {
+      "id": "reserve-kept-by-instruction-only",
+      "statement": "The reserve existed as a sentence in the task. No process that starts a build looked at the disk, and no process could end one.",
+      "trigger": "An unattended run whose limit is written in its instructions and not in the program that starts the builds.",
+      "verified_by": "The harness had no check. With the guard, a simulated 10.24 GiB refuses the same command (exit 75), and a fall from 40 to 12 GiB while it runs ends it."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "About build output of verification runs on a machine whose Cargo names unit directories after source content. Commands that go neither through `scion storage guard` nor through the harness are not limited by it.",
+  "severity": "high",
+  "status": "resolved",
+  "symptoms": [
+    "Every shell and write call fails with `No space left on device`; the verifier could not save its own report.",
+    "Free space fell from 38 GiB to 0.13 GiB within one evening.",
+    "The last rows of the run say `detected` for changes that survive when they are repeated with free space."
+  ],
+  "title": "A mutation run filled the disk although its instructions set a 10 GiB floor",
+  "version": "1.0.0"
+}

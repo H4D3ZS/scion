@@ -8,9 +8,14 @@ use serde::Serialize;
 
 use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::paths::{
-    find_android_sdk, find_bundletool, find_javac, find_tool_in_path, latest_subdir,
+    find_android_sdk, find_javac, find_tool_in_path, jdk_starts, jdk_tools, latest_subdir,
 };
 use crate::ship::{ShipOptions, ShipPlatform, store_checks};
+use crate::toolchain::{ToolchainFacts, is_fork, toolchain_checks};
+
+/// Homebrew's own `openjdk` is not visible to `java_home`; the Temurin package is.
+pub(crate) const JDK_FIX: &str =
+    "brew install --cask temurin@21 && export JAVA_HOME=$(/usr/libexec/java_home -v 21)";
 
 /// Individual toolchain probe result reported by `scion doctor`.
 #[derive(Clone, Debug, Serialize)]
@@ -37,6 +42,10 @@ pub struct DoctorReport {
     /// Individual probe checks.
     pub checks: Vec<DoctorCheck>,
 }
+
+/// The fix for `build:eviction`, which `scion diagnose` repeats.
+pub(crate) const EVICTION_FIX: &str =
+    "rebuild the affected targets; `scion clean` records deliberate removals";
 
 /// Runs the host, iOS, Android and release toolchain probes, then audits the project in the current
 /// directory against App Store and Google Play rules.
@@ -67,26 +76,13 @@ pub fn run_doctor_in(project_root: &Path) -> DoctorReport {
 /// `fix`. None of these checks mutate configuration.
 pub fn run_build_health_checks(project_root: &Path) -> Vec<DoctorCheck> {
     let mut checks = Vec::new();
-    let runner = ScionCargoRunner::detect(BuildKind::Host, project_root);
+    let facts = ToolchainFacts::detect(project_root);
 
     // --- Destructive Cargo build GC -------------------------------------------------------
-    let gc_off = crate::storage::build_gc_disabled(project_root);
-    checks.push(DoctorCheck {
-        name: "build:gc".to_string(),
-        ok: gc_off,
-        optional: false,
-        detail: if gc_off {
-            "[build.gc] enabled = false — host builds cannot evict cross-target artifacts"
-                .to_string()
-        } else {
-            "the Cargo build GC is active: an ordinary host build sweeps 'stale' units across \
-             every target triple, deleting iOS, Android, wasm and CLI artifacts it never built"
-                .to_string()
-        },
-        fix: (!gc_off).then(|| {
-            "printf '[build.gc]\\nenabled = false\\n' >> .cargo/config.toml".to_string()
-        }),
-    });
+    let fork = facts.cargo.as_deref().is_some_and(is_fork);
+    let guarded = crate::storage::build_gc_disabled(project_root);
+    checks.push(gc_check(fork, guarded));
+    let gc_off = !fork || guarded;
 
     // --- Artifact history: distinguish eviction from "never built" -------------------------
     //
@@ -139,10 +135,7 @@ pub fn run_build_health_checks(project_root: &Path) -> Vec<DoctorCheck> {
         ok: !anomalous,
         optional: false,
         detail: detail.join("; "),
-        fix: anomalous.then(|| {
-            "rebuild the affected targets; `scion storage clean` records deliberate removals"
-                .to_string()
-        }),
+        fix: anomalous.then(|| EVICTION_FIX.to_string()),
     });
 
     // --- Disk pressure ----------------------------------------------------------------------
@@ -171,59 +164,38 @@ pub fn run_build_health_checks(project_root: &Path) -> Vec<DoctorCheck> {
         fix: (!legacy.is_empty()).then(|| "scion storage inspect".to_string()),
     });
 
-    // --- Cargo fork compatibility --------------------------------------------------------------
-    let version = cargo_version();
-    let fork = version.contains("huacnlee");
-    let upstream = upstream_cargo().is_some();
-    checks.push(DoctorCheck {
-        name: "build:cargo".to_string(),
-        ok: !fork || upstream,
-        optional: false,
-        detail: if fork && upstream {
-            format!("{version} (fork; upstream fallback available)")
-        } else if fork {
-            format!("{version} (fork, and NO upstream cargo fallback found)")
-        } else {
-            version.clone()
-        },
-        fix: (fork && !upstream)
-            .then(|| "rustup toolchain install stable  # restores an upstream cargo".to_string()),
-    });
-
-    // --- Optional compiler acceleration --------------------------------------------------------
-    // `sccache` is opt-in: measured to cost more than it saves on this workload, so "installed but
-    // inactive" is the intended healthy state, not a problem to fix.
-    let wrapper = runner.rustc_wrapper().map(|p| p.display().to_string());
-    let installed = find_tool_in_path("sccache");
-    let (detail, fix) = match (&wrapper, &installed) {
-        (Some(active), _) => (format!("active: {active}"), None),
-        (None, Some(path)) => (
-            format!(
-                "installed at {} but not enabled; opt in with {}=1 (measured ~0.03-0.06s slower \
-                 per incremental build on this workload)",
-                path.display(),
-                crate::build_cache::SCCACHE_OPT_IN
-            ),
-            None,
-        ),
-        (None, None) => (
-            "not installed; optional compiler cache unavailable".to_string(),
-            Some(format!(
-                "brew install sccache && export {}=1",
-                crate::build_cache::SCCACHE_OPT_IN
-            )),
-        ),
-    };
-    checks.push(DoctorCheck {
-        name: "build:sccache".to_string(),
-        // Optional, and inactive-by-design counts as healthy.
-        ok: true,
-        optional: true,
-        detail,
-        fix,
-    });
+    // --- Cargo, rustc and compiler acceleration --------------------------------------------------
+    checks.extend(toolchain_checks(&facts));
 
     checks
+}
+
+/// The destructive build GC exists only in the fork, so only the fork needs the guard. A guard left
+/// over from a fork host is inert on upstream Cargo, which warns about the unknown key.
+fn gc_check(fork: bool, guarded: bool) -> DoctorCheck {
+    let ok = !fork || guarded;
+    DoctorCheck {
+        name: "build:gc".to_string(),
+        ok,
+        optional: false,
+        detail: match (fork, guarded) {
+            (true, true) => "[build.gc] enabled = false — host builds cannot evict cross-target artifacts",
+            (true, false) => {
+                "the Cargo build GC is active: an ordinary host build sweeps 'stale' units across \
+                 every target triple, deleting iOS, Android, wasm and CLI artifacts it never built"
+            }
+            (false, true) => {
+                "upstream Cargo has no build GC; the [build.gc] guard is inert here and protects \
+                 machines that use the fork"
+            }
+            (false, false) => "upstream Cargo has no build GC",
+        }
+        .to_string(),
+        fix: (!ok).then(|| {
+            "mkdir -p .cargo && printf '\\n[build.gc]\\nenabled = false\\n' >> .cargo/config.toml"
+                .to_string()
+        }),
+    }
 }
 
 /// Classifies every target triple directory under `project_root/target` against its history.
@@ -299,32 +271,6 @@ fn free_gb(path: &Path) -> f64 {
         .map_or(f64::INFINITY, |kb| kb / (1024.0 * 1024.0))
 }
 
-/// `cargo --version`, or a placeholder when Cargo cannot be run.
-fn cargo_version() -> String {
-    Command::new("cargo")
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "cargo not found".to_string())
-}
-
-/// An upstream (non-fork) Cargo shipped by a rustup toolchain, if one is installed.
-fn upstream_cargo() -> Option<std::path::PathBuf> {
-    let toolchains = crate::paths::home_dir().join(".rustup").join("toolchains");
-    for toolchain in crate::cache::children(&toolchains) {
-        let candidate = toolchain.join("bin").join("cargo");
-        if candidate.is_file() {
-            let out = Command::new(&candidate).arg("--version").output().ok()?;
-            if !String::from_utf8_lossy(&out.stdout).contains("huacnlee") {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
 /// Audits the project in `project_root` as `scion ship` would submit it to each store.
 fn run_store_checks(project_root: &Path) -> Vec<DoctorCheck> {
     if !project_root.join("Cargo.toml").is_file() {
@@ -334,8 +280,8 @@ fn run_store_checks(project_root: &Path) -> Vec<DoctorCheck> {
     [ShipPlatform::Ios, ShipPlatform::Android]
         .into_iter()
         .flat_map(|platform| {
-            let opts = ShipOptions::new(platform, package.as_str(), project_root.to_path_buf());
-            store_checks(&opts).unwrap_or_else(|e| {
+            let opts = ShipOptions::for_app(platform, package.as_str(), project_root.to_path_buf());
+            opts.and_then(|opts| store_checks(&opts)).unwrap_or_else(|e| {
                 vec![DoctorCheck {
                     name: "store:plugins".to_string(),
                     ok: false,
@@ -430,28 +376,28 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
     // 3. Java / JAVA_HOME
     let javac = find_javac();
     let java_home_env = std::env::var("JAVA_HOME").ok();
+    let java_starts = javac.as_deref().is_some_and(jdk_starts);
+    let crashing: Vec<String> = jdk_tools("javac")
+        .iter()
+        .filter(|tool| !jdk_starts(tool))
+        .map(|tool| tool.display().to_string())
+        .collect();
     checks.push(DoctorCheck {
         name: "java:javac".to_string(),
-        ok: javac.is_some(),
+        ok: java_starts,
         optional: false,
-        detail: javac
-            .as_ref()
-            .map(|p| {
-                format!(
-                    "{} (JAVA_HOME={})",
-                    p.display(),
-                    java_home_env.as_deref().unwrap_or("<unset>")
-                )
-            })
-            .unwrap_or_else(|| "javac not found".to_string()),
-        fix: if javac.is_some() {
-            None
-        } else {
-            Some(
-                "brew install openjdk@17 && export JAVA_HOME=$(/usr/libexec/java_home -v 17)"
-                    .to_string(),
-            )
+        detail: match &javac {
+            None => "javac not found".to_string(),
+            Some(path) => {
+                let java_home = java_home_env.as_deref().unwrap_or("<unset>");
+                let mut detail = format!("{} (JAVA_HOME={java_home})", path.display());
+                if !crashing.is_empty() {
+                    detail.push_str(&format!("; does not start: {}", crashing.join(", ")));
+                }
+                detail
+            }
         },
+        fix: (!java_starts).then(|| JDK_FIX.to_string()),
     });
 
     // 4. Android SDK / build-tools / NDK / adb / emulator
@@ -560,19 +506,23 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
         },
     });
 
-    let bundletool = find_bundletool();
+    let bundletool = crate::bundletool::find();
     checks.push(DoctorCheck {
         name: "release:bundletool".to_string(),
-        ok: bundletool.is_some(),
+        ok: bundletool.is_ok(),
         optional: true,
-        detail: bundletool
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "bundletool not installed (needed for --format aab)".to_string()),
-        fix: if bundletool.is_some() {
-            None
-        } else {
-            Some("brew install bundletool".to_string())
+        fix: bundletool.is_err().then(|| crate::bundletool::INSTALL.to_string()),
+        detail: match bundletool {
+            Ok(tool) if tool.is_pinned => {
+                format!("{} ({}, SHA-256 verified)", tool.path.display(), crate::bundletool::VERSION)
+            }
+            Ok(tool) => format!(
+                "{} (named by {}, not the pinned {})",
+                tool.path.display(),
+                crate::bundletool::PATH_VAR,
+                crate::bundletool::VERSION
+            ),
+            Err(e) => format!("needed for --format aab: {e}"),
         },
     });
 
@@ -604,6 +554,18 @@ mod build_health_tests {
         let dir = std::env::temp_dir().join(format!("scion_doctor_{}_{name}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         dir
+    }
+
+    #[test]
+    fn only_the_fork_needs_the_gc_guard() {
+        // A fresh upstream project has no guard, needs none, and must not be told to add one:
+        // upstream Cargo would then warn about it on every command.
+        assert!(gc_check(false, false).ok && gc_check(false, false).fix.is_none());
+        assert!(gc_check(false, true).ok);
+        assert!(gc_check(true, true).ok);
+        // The same project moved to a fork host is unprotected.
+        let moved = gc_check(true, false);
+        assert!(!moved.ok && !moved.optional && moved.fix.is_some());
     }
 
     #[test]
@@ -669,7 +631,7 @@ mod build_health_tests {
             classify_target(&root, "aarch64-apple-ios", false, false, false, &history),
             ArtifactState::MissingUnknown
         );
-        // Removed on purpose by `scion storage clean` -> not an anomaly.
+        // Removed on purpose by `scion clean` -> not an anomaly.
         assert_eq!(
             classify_target(&root, "wasm32-unknown-unknown", false, false, true, &history),
             ArtifactState::IntentionallyCleaned

@@ -16,8 +16,11 @@ use crate::ship::verify_elf_16kb_alignment;
 pub const MIN_ANDROID_SDK: u32 = 24;
 /// Oldest `targetSdkVersion` Google Play accepts, since 2026-08-31. Play raises it every August.
 pub const MIN_ANDROID_TARGET_SDK: u32 = 36;
-/// Oldest iOS version with `UIScene`, which the runtime boots through.
-pub const MIN_IOS_VERSION: &str = "13.0";
+/// Oldest iOS version the runtime works on, and the only place that says so: every build path, plist
+/// and audit reads it from here. The host sets `CADisplayLink.preferredFrameRateRange` on every start,
+/// and that is new in iOS 15; so are its sheets and its image downsampling. Whatever the host calls
+/// that is newer than this has to be looked up first.
+pub const MIN_IOS_VERSION: &str = "15.0";
 
 /// Every required-reason API category Apple defines, with the reasons it accepts for each.
 const PRIVACY_CATEGORIES: &[(&str, &[&str])] = &[
@@ -280,6 +283,13 @@ pub fn audit_android_manifest(xml: &str) -> Audit {
             "uses-sdk" => {
                 saw_sdk = true;
                 audit_sdk_levels(&element, &mut audit);
+            }
+            "application" => {
+                for flag in ["android:debuggable", "android:testOnly"] {
+                    if attribute(&element, flag).as_deref() == Some("true") {
+                        audit.error(format!("<application> sets {flag}, which no store takes"));
+                    }
+                }
             }
             "activity" | "activity-alias" | "service" | "receiver" => {
                 let name = attribute(&element, "android:name").unwrap_or_default();
@@ -558,7 +568,7 @@ fn is_bundle_identifier(id: &str) -> bool {
 }
 
 /// Parses one to three dot-separated numbers, filling missing ones with zero.
-fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
+pub(crate) fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.split('.').map(str::parse::<u32>);
     let major = parts.next()?.ok()?;
     let minor = parts.next().unwrap_or(Ok(0)).ok()?;

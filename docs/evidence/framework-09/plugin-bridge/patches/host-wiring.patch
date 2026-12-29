@@ -1,0 +1,111 @@
+--- a/crates/scion-ios/src/app.rs	2026-12-29 18:56:33
++++ b/crates/scion-ios/src/app.rs	2026-12-29 18:57:06
+@@ -577,7 +577,12 @@
+             }
+             return false;
+         }
+-        self.runtime.dispatch_lifecycle(event)
++        // The app first, then the plugins, and neither for a repeat.
++        let told = self.runtime.dispatch_lifecycle(event);
++        if told {
++            scion_platform::plugin_bridge::lifecycle(event);
++        }
++        told
+     }
+ 
+     fn sync_viewport_and_flush(
+@@ -1206,6 +1211,7 @@
+             let mut heard = false;
+             for reason in crate::launch::take() {
+                 links.extend(reason.link().map(str::to_owned));
++                scion_platform::plugin_bridge::launched(&reason);
+                 heard |= state.runtime.dispatch_launch(reason);
+             }
+             if heard {
+@@ -1528,6 +1534,7 @@
+     // Before any app or OTA guest code can start a request or read a secret.
+     crate::net::install();
+     crate::secure_storage::KeychainStorage::install();
++    crate::embed::plugins::install();
+     scion_core::crash::install_panic_hook();
+     #[cfg(any(
+         feature = "sdk-permissions",
+--- a/crates/scion-android/src/jni_bridge.rs	2026-12-29 18:56:33
++++ b/crates/scion-android/src/jni_bridge.rs	2026-12-29 18:57:06
+@@ -709,7 +709,12 @@
+             self.motion_clock.reset();
+             scion_core::motion::keep_drag_edges(&mut self.pan_samples);
+         }
+-        Ok(self.runtime.dispatch_lifecycle(event))
++        // The app first, then the plugins, and neither for a repeat.
++        let told = self.runtime.dispatch_lifecycle(event);
++        if told {
++            scion_platform::plugin_bridge::lifecycle(event);
++        }
++        Ok(told)
+     }
+ }
+ 
+@@ -1101,6 +1106,7 @@
+         }
+         // Before any app or OTA guest code can start a request.
+         crate::net::install(env)?;
++        crate::plugins::install(env, &activity);
+         // A fresh activity means a fresh `ScionViewMounter` with an empty string/bitmap cache;
+         // reset the interner so Rust ids and the Kotlin mirror cache start from zero together.
+         STRING_INTERNER.with(|interner| interner.borrow_mut().reset());
+@@ -1660,6 +1666,7 @@
+     with_state(env, |state, env| {
+         let mut heard = false;
+         for reason in reasons {
++            scion_platform::plugin_bridge::launched(&reason);
+             heard |= state.runtime.dispatch_launch(reason);
+         }
+         if heard { flush_state(env, state) } else { Ok(()) }
+--- a/scripts/build-android-runner.sh	2026-12-29 18:56:33
++++ b/scripts/build-android-runner.sh	2026-12-29 18:57:06
+@@ -59,7 +59,9 @@
+     "$RUNNER_DIR/src/dev/scion/runner/ScionChrome.java" \
+     "$RUNNER_DIR/src/dev/scion/runner/ScionDates.java" \
+     "$RUNNER_DIR/src/dev/scion/runner/ScionNative.java" \
+-    "$RUNNER_DIR/src/dev/scion/runner/ScionNet.java"
++    "$RUNNER_DIR/src/dev/scion/runner/ScionNet.java" \
++    "$RUNNER_DIR/src/dev/scion/runner/ScionPlugin.java" \
++    "$RUNNER_DIR/src/dev/scion/runner/ScionPlugins.java"
+ 
+ # Package classes.jar + ScionActivity.aar
+ "$JAR" cf "$TMP_OUT/aar/classes.jar" -C "$TMP_OUT/classes" .
+--- a/crates/scion-platform/src/plugin_bridge.rs	2026-12-29 18:56:33
++++ b/crates/scion-platform/src/plugin_bridge.rs	2026-12-29 18:57:06
+@@ -18,7 +18,7 @@
+ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+ 
+-use scion_core::{LifecycleEvent, NativeViewSlot};
++use scion_core::{LaunchReason, LifecycleEvent, NativeViewSlot};
+ use serde_json::{Value, json};
+ 
+ use call::{Heard, Slot, Ticket};
+@@ -603,6 +603,22 @@
+         LifecycleEvent::LowMemory => "low_memory",
+     };
+     notify(hook, &json!({}));
++}
++
++/// Host only: tells the plugins why the app was opened, each time the runtime is told. It comes from outside
++/// the app, and so does the payload: an adapter treats it as input.
++pub fn launched(reason: &LaunchReason) {
++    let payload = match reason {
++        LaunchReason::User => json!({ "reason": "user" }),
++        LaunchReason::Link { url } => json!({ "reason": "link", "link": url }),
++        LaunchReason::Notification { id, action, link, payload_json } => {
++            json!({ "reason": "notification", "id": id, "action": action, "link": link, "payload": payload_json })
++        }
++        LaunchReason::BackgroundTask { identifier } => json!({ "reason": "background_task", "id": identifier }),
++        LaunchReason::Restored => json!({ "reason": "restored" }),
++        _ => json!({ "reason": "unknown" }),
++    };
++    notify("launch", &payload);
+ }
+ 
+ /// `device-power` as the native half names its class: `DevicePower`.

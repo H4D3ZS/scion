@@ -11,6 +11,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.view.MotionEvent;
 import android.widget.FrameLayout;
+import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 /**
@@ -21,6 +22,8 @@ import android.window.OnBackInvokedDispatcher;
 public class ScionActivity extends Activity {
     private FrameLayout rootView;
     private ScionHost host;
+    private Object backCallback;
+    private boolean backCallbackRegistered;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -64,42 +67,62 @@ public class ScionActivity extends Activity {
         rootView = new FrameLayout(this);
         setContentView(rootView);
         host = new ScionHost(this, rootView, "", "");
+        // Why the app was opened. A recreated activity still carries the intent of the first time,
+        // but was already told.
+        host.deliverLaunch(savedInstanceState == null ? ScionLaunch.of(intent) : ScionLaunch.REBUILT);
         if (bench != null && !bench.isEmpty() && host.nativeDevtoolsEnabled()) {
             ScionFrameProbe.start(this, "scion", bench, benchSeconds);
         }
 
         if (Build.VERSION.SDK_INT >= 34) {
             // Predictive back: gesture progress scales / rounds the visible predictive screen.
-            getOnBackInvokedDispatcher()
-                    .registerOnBackInvokedCallback(
-                            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                            new android.window.OnBackAnimationCallback() {
-                                @Override
-                                public void onBackProgressed(android.window.BackEvent event) {
-                                    host.mounter().predictiveBackProgress(event.getProgress());
-                                }
+            backCallback =
+                    new android.window.OnBackAnimationCallback() {
+                        @Override
+                        public void onBackProgressed(android.window.BackEvent event) {
+                            host.mounter().predictiveBackProgress(event.getProgress());
+                        }
 
-                                @Override
-                                public void onBackCancelled() {
-                                    host.mounter().predictiveBackCancelled();
-                                }
+                        @Override
+                        public void onBackCancelled() {
+                            host.mounter().predictiveBackCancelled();
+                        }
 
-                                @Override
-                                public void onBackInvoked() {
-                                    if (!host.backPressed()) {
-                                        finish();
-                                    }
-                                }
-                            });
+                        @Override
+                        public void onBackInvoked() {
+                            if (!host.backPressed()) {
+                                finish();
+                            }
+                        }
+                    };
+            host.setOnBackStateChanged(this::syncBackCallback);
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backCallback =
+                    (OnBackInvokedCallback) () -> {
+                        if (!host.backPressed()) {
+                            finish();
+                        }
+                    };
+            host.setOnBackStateChanged(this::syncBackCallback);
+        }
+    }
+
+    private void syncBackCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || backCallback == null || host == null) {
+            return;
+        }
+        boolean want = host.canHandleBack();
+        if (want == backCallbackRegistered) {
+            return;
+        }
+        OnBackInvokedCallback cb = (OnBackInvokedCallback) backCallback;
+        if (want) {
             getOnBackInvokedDispatcher()
-                    .registerOnBackInvokedCallback(
-                            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                            () -> {
-                                if (!host.backPressed()) {
-                                    finish();
-                                }
-                            });
+                    .registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+            backCallbackRegistered = true;
+        } else {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(cb);
+            backCallbackRegistered = false;
         }
     }
 
@@ -156,7 +179,15 @@ public class ScionActivity extends Activity {
     @Override
     protected void onDestroy() {
         ScionFrameProbe.stop();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && backCallbackRegistered
+                && backCallback != null) {
+            getOnBackInvokedDispatcher()
+                    .unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
+            backCallbackRegistered = false;
+        }
         if (host != null) {
+            host.setOnBackStateChanged(null);
             host.destroy();
         }
         super.onDestroy();

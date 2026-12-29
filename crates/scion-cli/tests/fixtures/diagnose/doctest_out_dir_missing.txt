@@ -1,0 +1,14 @@
+   Doc-tests scion_cli
+error: couldn't read `/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/1cfcf61b7563b570/build/script/out/api-index.txt`: No such file or directory (os error 2)
+  --> crates/scion-cli/src/api.rs:43:55
+   |
+43 |         let (items, capabilities) = api_index::decode(include_str!(concat!(env!("OUT_DIR"), "/api-index.txt")));
+   |                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error
+
+error: doctest failed, to rerun pass `-p scion-cli --doc`
+
+Caused by:
+  process didn't exit successfully: `/Users/dev/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustdoc --edition=2024 --crate-type lib --color auto --crate-name scion_cli --test crates/scion-cli ...
+note: test exited abnormally; to see the full output pass --no-capture to the harness.

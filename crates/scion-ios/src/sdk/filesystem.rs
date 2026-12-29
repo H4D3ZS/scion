@@ -7,7 +7,7 @@ use objc2_foundation::{
     NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains,
     NSTemporaryDirectory,
 };
-use scion_platform::sdk::filesystem::DirProvider;
+use scion_platform::sdk::filesystem::{DirProvider, unusable};
 
 /// The iOS directory provider.
 pub struct IosDirs;
@@ -17,7 +17,7 @@ fn first_path(directory: NSSearchPathDirectory) -> PathBuf {
     paths
         .firstObject()
         .map(|s| PathBuf::from(s.to_string()))
-        .unwrap_or_else(|| PathBuf::from(NSTemporaryDirectory().to_string()))
+        .unwrap_or_else(|| unusable("iOS names no such directory"))
 }
 
 impl DirProvider for IosDirs {

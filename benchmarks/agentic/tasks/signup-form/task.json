@@ -1,0 +1,7 @@
+{
+  "bad": {
+    "no-email-rule": "accept",
+    "tiny-input": "verify"
+  },
+  "good": ["hidden-welcome"]
+}

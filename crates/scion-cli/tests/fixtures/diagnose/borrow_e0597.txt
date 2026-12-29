@@ -1,0 +1,13 @@
+error[E0597]: `buf` does not live long enough
+ --> src/lib.rs:5:9
+  |
+4 |     let buf = String::new();
+  |         --- binding `buf` declared here
+5 |     r = &buf;
+  |         ^^^^ borrowed value does not live long enough
+6 |   }
+  |   - `buf` dropped here while still borrowed
+7 |   println!("{r}");
+  |              - borrow later used here
+
+error: could not compile `notes` (lib) due to 1 previous error

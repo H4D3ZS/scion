@@ -1,0 +1,68 @@
+{
+  "area": [
+    "release",
+    "signing",
+    "ios"
+  ],
+  "evidence": [
+    {
+      "contents": "`provisioning_args`",
+      "path": "crates/scion-cli/src/release.rs"
+    },
+    {
+      "contents": "The finding",
+      "path": "docs/evidence/framework-09/apple-distribution/signing-audit.md"
+    }
+  ],
+  "id": "0047-builds-could-change-the-apple-account",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Only `--upload` reaches Apple.",
+      "correction": "`-allowProvisioningUpdates` lets `xcodebuild` register bundle ids and create certificates and profiles while it archives."
+    }
+  ],
+  "known_limitations": [
+    "Whether a build without the flag signs with what is already there was not tried: it needs an Apple team.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "incident_guards::no_build_changes_the_apple_account_unless_it_is_asked_to"
+  ],
+  "remediations": [
+    {
+      "change": "The flag is passed with `--allow-provisioning-updates` and not otherwise; the report then says what Xcode may do (d45e43c).",
+      "label": "only when asked",
+      "order": 1,
+      "verification": "`no_build_changes_the_apple_account_unless_it_is_asked_to`. The correction had no test until this entry; the test is written and not run."
+    }
+  ],
+  "reproduction": {
+    "provisioning-updates-always-passed": [
+      "At 431a793, read the arguments that `archive_args` returns"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "provisioning-updates-always-passed",
+      "statement": "`release.rs` passed `-allowProvisioningUpdates` to every `xcodebuild archive` and `-exportArchive`.",
+      "trigger": "`scion ship --stage post-dev` or `production` with a `team_id`.",
+      "verified_by": "The argument list at 431a793, and Apple's description of the flag. No account was changed to show it."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "open",
+  "symptoms": [
+    "A new certificate, profile or bundle id appears in the Apple developer account after a build that uploaded nothing",
+    "The dry run does not mention it"
+  ],
+  "title": "Every staged iOS build let Xcode change the developer account, and nobody had asked for it",
+  "version": "1.0.0"
+}

@@ -1,0 +1,21 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0061]: this function takes 3 arguments but 5 arguments were supplied
+ --> examples/wrong_arg_count.rs:2:48
+  |
+2 | fn ui(cx: &mut UiContext<'_>, theme: &Theme) { app_bar(cx, "Notes", "extra", 3, theme); }
+  |                                                ^^^^^^^              -------  -  ----- unexpected argument #5 of type `&scion::prelude::Theme`
+  |                                                                     |        |
+  |                                                                     |        unexpected argument #4 of type `{integer}`
+  |                                                                     expected `Theme`, found `&str`
+  |
+note: function defined here
+ --> ./src/components.rs:215:7
+help: remove the extra arguments
+  |
+2 - fn ui(cx: &mut UiContext<'_>, theme: &Theme) { app_bar(cx, "Notes", "extra", 3, theme); }
+2 + fn ui(cx: &mut UiContext<'_>, theme: &Theme) { app_bar(cx, "Notes", /* scion::prelude::Theme */); }
+  |
+
+For more information about this error, try `rustc --explain E0061`.
+error: could not compile `field-notes` (example "wrong_arg_count") due to 1 previous error
+exit: 101

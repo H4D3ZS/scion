@@ -1,58 +1,42 @@
-# Mobile Memory & OTA (Scion AI Patterns reference)
+# Models on the device, and OTA (Scion AI Patterns reference)
 
-How to size on-device models so they don't get killed, and what an OTA patch may
-and may not change.
+**Scion cannot run a model on the device yet.** `AppleFoundationModelsEngine` and `LlamaEngine` report
+`Unsupported`. This page says what exists for that day, so that nobody builds on more than that.
 
-## DeviceMemoryGuard
-Probe before loading a model; never hardcode a quant or context length.
+## Choosing a size: `DeviceMemoryGuard`
+It reads nothing itself. Give it the device's memory in bytes:
 
 ```rust
-let guard = DeviceMemoryGuard::probe();
-let plan = guard.recommend(); // QuantTier + safe n_ctx for this device
+let guard = DeviceMemoryGuard::new(DeviceMemoryProfile::new(total_bytes, available_bytes));
+let (quant, context) = (guard.recommend_quant(), guard.recommend_n_ctx());
 ```
 
-- **3 GB devices (iPhone XR, older Android):** prefer `QuantTier::Q3_K_M` or
-  `IQ4_XS`, a conservative `n_ctx` (e.g. 2048), `use_mmap = true` so weights are
-  paged from storage instead of all resident, and request the
-  `com.apple.developer.kernel.increased-memory-limit` entitlement.
-- **8 GB+ devices:** `QuantTier::Q4_K_M`, larger `n_ctx`, bigger KV cache.
-- **On an OS memory warning,** `DeviceMemoryGuard` shrinks the KV cache first;
-  that recovers memory before iOS Jetsam or Android LMK terminates the app.
+| Available memory | `recommend_quant()` | `recommend_n_ctx()` |
+|---|---|---|
+| under 1.5 GiB | `Q3_K_M` | 1024 |
+| under 3 GiB | `IQ4_XS` | 2048 |
+| under 6 GiB | `Q4_K_M` | 4096 |
+| more | `Q4_K_M` | 8192 |
 
-## ModelManager (safe weight delivery)
-`ModelManager` downloads GGUF weights atomically (`.part` + resume) and performs a
-MANDATORY SHA-256 verify before load — a corrupt or truncated payload is rejected,
-never loaded. Weights are large; download on Wi-Fi, show progress, allow cancel.
+These are rules of thumb. They were not measured with a model on a phone. `kv_ctx_after_memory_warning(n)`
+halves a context, to 512 at the least; the app has to call it, nothing in Scion listens for the warning.
 
-## Backends (Cargo features)
-- `apple-foundation-models` — iOS 26/27 on-device FM via an `.xcframework` shim.
-- `local-llama` — direct llama.cpp FFI (mmap + flash_attn + `n_gpu_layers=-1` +
-  KV-cache quant). Heavy C++ build: opt-in only, NOT in `default`.
-- `local-candle` — pure-Rust tensors. Opt-in.
-- `remote-openai` — OpenAI-compatible SSE fallback.
-
-Keep heavy backends behind features so a default build stays small and fast;
-request native inference explicitly (`scion ai test --features local-llama`).
+## Keeping a model file: `ModelManager`
+`ModelManager::new(dir).install_bytes(name, &bytes, sha256)` checks the SHA-256 and only then renames the file
+into place. It does not download: the app fetches the bytes, holds them in memory, and shows the progress.
+`partial_len(name)` tells how much of a `.part` file is there.
 
 ## OTA trust boundary
-Native AOT Rust (`scion-ios`/`scion-android`) + model weights are fully trusted.
-A `scion-ota` `.wasm` hotfix is UNTRUSTED code running only inside the `wasmi`
-pure interpreter (zero JIT) behind three sandboxed host imports
-(`host_measure_text`, `host_emit_effect`, `host_log`).
+This applies to debug builds and development hosts. Release builds hold no `wasmi`
+(SCION016 refuses it on iOS and Android), so a store app changes only through a store update.
 
-An OTA patch MAY hot-update:
-- system prompts and few-shot content,
-- tool schemas (`ToolSpec`) and `thinking_budget`,
-- the assistant UI and routing, via `HostEffectKind::AiChatStream` / `AiEmbed`
-  through `host_emit_effect`.
+A `scion-ota` `.wasm` patch is UNTRUSTED code in the `wasmi` interpreter. It may change prompts, tool schemas
+(`ToolSpec`) and the assistant's screens. It may NOT ship model weights, call `objc2`, `JNIEnv` or
+`.with_native_view`, or add native capabilities or permissions.
 
-An OTA patch may NOT:
-- ship new native model weights,
-- call raw `objc2` / `JNIEnv` / `.with_native_view`,
-- add native capabilities, permissions, or ABI changes (those go through store
-  review).
+`HostEffectKind::AiChatStream` and `AiEmbed` are the wire format in which a guest asks its host for an answer.
+No host in Scion answers them yet: an app that sends one has to handle it.
 
-`OtaLimits` (fuel_per_dispatch, memory_pages, max_ops_per_frame) caps the
-interpreter; on exhaustion the host falls back to native AOT — never a freeze or
-OOM. Every patch is accepted only after Ed25519 + SHA-256 + ABI-fingerprint
-verification AND the monotonic anti-downgrade check.
+`OtaLimits` (`fuel_per_dispatch`, `memory_pages`, `max_ops_per_frame`) caps the interpreter; on exhaustion the
+host falls back to native AOT. A patch is accepted only if it is signed for this app, channel, native version
+and ABI, has not expired, and is newer than the native app and every patch seen.

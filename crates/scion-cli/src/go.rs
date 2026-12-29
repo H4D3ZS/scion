@@ -1,6 +1,6 @@
 //! `scion go` and `scion dev --qr` — live `.wasm` LAN previewer: compiles `wasm32-unknown-unknown`,
-//! computes a SHA-256 manifest, serves `/manifest.json`, `/app.wasm`, and `/events` (SSE
-//! live-reload stream) over LAN, and prints a camera-scannable ASCII/Unicode QR code
+//! computes a SHA-256 manifest, serves `/<token>/manifest.json`, `app.wasm`, and `events` (SSE
+//! live-reload stream) beside it over LAN, and prints a camera-scannable ASCII/Unicode QR code
 //! (`scion://preview?url=...`) plus USB forwarding commands.
 
 use std::io::{Read, Write};
@@ -37,12 +37,29 @@ pub struct QrPreviewManifest {
 }
 
 /// Snapshot served by the embedded LAN HTTP preview server.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct QrServeState {
     /// Current verified manifest.
     pub manifest: QrPreviewManifest,
     /// Compiled `.wasm` binary bytes matching `manifest.sha256`.
     pub wasm: Vec<u8>,
+    /// First path segment of every URL served. Only the QR code carries it; anything else is 404.
+    pub token: String,
+}
+
+/// Without the token, which is all that keeps another machine on the network from the app, and with the
+/// size of the binary in place of its bytes.
+impl std::fmt::Debug for QrServeState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Not the manifest whole: its two addresses begin with the token.
+        f.debug_struct("QrServeState")
+            .field("package", &self.manifest.package)
+            .field("sha256", &self.manifest.sha256)
+            .field("revision", &self.manifest.revision)
+            .field("wasm_bytes", &self.wasm.len())
+            .field("token", &scion_core::REDACTION_PLACEHOLDER)
+            .finish()
+    }
 }
 
 /// Computes lowercase hex SHA-256 of `bytes`.
@@ -71,8 +88,8 @@ pub fn detect_lan_ip() -> String {
 
 /// Builds the `scion://preview?url=...` deep-link payload encoded in the terminal QR code.
 #[must_use]
-pub fn preview_deep_link(host: &str, port: u16) -> String {
-    format!("scion://preview?url=http://{host}:{port}/manifest.json")
+pub fn preview_deep_link(host: &str, port: u16, token: &str) -> String {
+    format!("scion://preview?url=http://{host}:{port}/{token}/manifest.json")
 }
 
 /// Renders `content` as a compact Unicode terminal QR code.
@@ -93,6 +110,7 @@ pub fn build_qr_manifest(
     package: &str,
     host: &str,
     port: u16,
+    token: &str,
     revision: u64,
     wasm: &[u8],
 ) -> QrPreviewManifest {
@@ -103,13 +121,13 @@ pub fn build_qr_manifest(
         wasm_bytes: wasm.len(),
         abi_version: scion_wasm_abi::ABI_VERSION,
         revision,
-        wasm_url: format!("http://{host}:{port}/app.wasm"),
-        events_url: format!("http://{host}:{port}/events"),
+        wasm_url: format!("http://{host}:{port}/{token}/app.wasm"),
+        events_url: format!("http://{host}:{port}/{token}/events"),
     }
 }
 
-/// Starts a lightweight non-blocking LAN HTTP server serving `/manifest.json`, `/app.wasm`,
-/// and `/events` (SSE live-reload stream). Returns the bound port and shared state handle.
+/// Starts a lightweight non-blocking LAN HTTP server serving `manifest.json`, `app.wasm`,
+/// and `events` (SSE live-reload stream) under the token of `initial_state`. Returns the bound port and shared state handle.
 pub fn spawn_qr_http_server(
     bind_addr: &str,
     initial_state: QrServeState,
@@ -146,7 +164,14 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<RwLock<QrServeState>
         .unwrap_or("/");
     let clean_path = path.split('?').next().unwrap_or(path);
 
-    match clean_path {
+    let Ok(token) = state.read().map(|guard| guard.token.clone()) else {
+        return;
+    };
+    let served = clean_path
+        .strip_prefix('/')
+        .and_then(|path| path.strip_prefix(token.as_str()));
+
+    match served.unwrap_or_default() {
         "/manifest.json" => {
             let Ok(guard) = state.read() else { return };
             let body = serde_json::to_vec_pretty(&guard.manifest).unwrap_or_default();
@@ -216,7 +241,7 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<RwLock<QrServeState>
 
 /// Runs `scion dev --qr [--package <pkg>] [--port <port>] [--host <lan-ip>] [--once]`:
 /// compiles `<pkg>` to `wasm32-unknown-unknown`, computes SHA-256 manifest, serves
-/// `/manifest.json`, `/app.wasm`, and `/events` over LAN, and prints the `scion://preview?url=...`
+/// it with `app.wasm` and `events` under an unguessable path, on `--host` alone when given, and prints the `scion://preview?url=...`
 /// QR code.
 pub fn run_dev_qr(
     project_root: &Path,
@@ -235,131 +260,85 @@ pub fn run_dev_qr(
         .unwrap_or_else(detect_lan_ip);
 
     let wasm = crate::web::guest_at(project_root, pkg)?;
-    let bind = format!("0.0.0.0:{port}");
-    let placeholder_manifest = build_qr_manifest(pkg, &host, port, 1, &wasm);
+    let token = random_token()?;
+    let bind = bind_address(host_override, port);
+    let placeholder_manifest = build_qr_manifest(pkg, &host, port, &token, 1, &wasm);
     let (actual_port, shared) = spawn_qr_http_server(
         &bind,
         QrServeState {
             manifest: placeholder_manifest,
             wasm: wasm.clone(),
+            token: token.clone(),
         },
-    )?;
+    )
+    .map_err(|e| format!("cannot serve the preview on {bind}: {e}"))?;
 
     // Ensure manifest URLs reflect the actual bound port (important when `--port 0`).
-    let manifest = build_qr_manifest(pkg, &host, actual_port, 1, &wasm);
+    let manifest = build_qr_manifest(pkg, &host, actual_port, &token, 1, &wasm);
     if let Ok(mut guard) = shared.write() {
         guard.manifest = manifest.clone();
     }
 
-    let deep_link = preview_deep_link(&host, actual_port);
+    let deep_link = preview_deep_link(&host, actual_port, &token);
     println!("Scion Go (`scion dev --qr`) — scan with Scion Go camera:\n");
     println!("{}", render_ascii_qr(&deep_link));
     println!("Deep link : {deep_link}");
-    println!("Manifest  : http://{host}:{actual_port}/manifest.json");
-    println!("Wasm      : http://{host}:{actual_port}/app.wasm ({} bytes, sha256 {})", manifest.wasm_bytes, &manifest.sha256[..12]);
-    println!("Live SSE  : http://{host}:{actual_port}/events");
+    println!("Manifest  : http://{host}:{actual_port}/{token}/manifest.json");
+    println!(
+        "Wasm      : {} ({} bytes, sha256 {})",
+        manifest.wasm_url,
+        manifest.wasm_bytes,
+        &manifest.sha256[..12]
+    );
+    println!("Live SSE  : {}", manifest.events_url);
 
     if once {
         return Ok(());
     }
 
-    println!("\nWatching for edits (Ctrl+C to stop)...");
+    if host == "127.0.0.1" {
+        println!("Android over USB: adb reverse tcp:{actual_port} tcp:{actual_port}");
+    }
+    println!("\nServing until Ctrl+C. Run it again to serve an edit.");
     loop {
         thread::sleep(Duration::from_secs(1));
     }
 }
 
-/// A live-preview pairing session: the LAN URL a device loads, its QR encoding, and the
-/// per-platform USB port-forwarding commands.
-#[derive(Clone, Debug)]
-pub struct GoSession {
-    /// LAN host/IP the previewer binds (e.g. a Wi-Fi or Tailscale address).
-    pub host: String,
-    /// TCP port the bundle is served on.
-    pub port: u16,
-    /// Random pairing token guarding the preview URL.
-    pub token: String,
-}
-
-impl GoSession {
-    /// Builds a session with an explicit token (used by tests for determinism).
-    pub fn new(host: impl Into<String>, port: u16, token: impl Into<String>) -> Self {
-        Self {
-            host: host.into(),
-            port,
-            token: token.into(),
-        }
-    }
-
-    /// The tokenized preview URL a device loads.
-    pub fn preview_url(&self) -> String {
-        format!("http://{}:{}/preview?t={}", self.host, self.port, self.token)
-    }
-
-    /// The `scion://preview?url=...` deep link for native Scion Go apps.
-    pub fn deep_link_url(&self) -> String {
-        preview_deep_link(&self.host, self.port)
-    }
-
-    /// Renders the preview URL as a Unicode terminal QR code the device camera can scan.
-    pub fn qr_string(&self) -> String {
-        render_ascii_qr(&self.preview_url())
-    }
-
-    /// Android USB forwarding: maps the device's localhost port to this host via `adb reverse`.
-    pub fn android_usb_commands(&self) -> Vec<String> {
-        vec![format!("adb reverse tcp:{0} tcp:{0}", self.port)]
-    }
-
-    /// iOS USB forwarding over the Lightning/USB cable via `iproxy` (libimobiledevice).
-    pub fn ios_usb_commands(&self) -> Vec<String> {
-        vec![format!("iproxy {0} {0}", self.port)]
-    }
-
-    /// The localhost preview URL a device uses once USB forwarding is active.
-    pub fn usb_preview_url(&self) -> String {
-        format!("http://127.0.0.1:{}/preview?t={}", self.port, self.token)
-    }
+/// Where the preview server listens: the chosen host, or every interface without one, which USB
+/// forwarding to this machine's localhost needs too.
+fn bind_address(host_override: Option<&str>, port: u16) -> String {
+    format!("{}:{port}", host_override.unwrap_or("0.0.0.0"))
 }
 
 /// Generates a 32-character hex pairing token from the OS CSPRNG.
-fn random_token() -> String {
+fn random_token() -> Result<String> {
     let mut bytes = [0u8; 16];
-    if getrandom::getrandom(&mut bytes).is_err() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        bytes[..16].copy_from_slice(&nanos.to_le_bytes());
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("no random pairing token: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Runs `scion go [package] [--host <ip>] [--port <n>]`: builds the bundle and prints the QR +
-/// USB commands for a device to load.
+/// Runs `scion go [package] [--dir <project>] [--host <ip>] [--port <n>] [--once]`, which is
+/// `scion dev --qr` for the package named first.
 pub fn run(args: &[String]) -> Result<()> {
-    let package = args
-        .iter()
-        .find(|a| !a.starts_with('-'))
-        .cloned()
-        .unwrap_or_default();
-    let host = flag_value(args, "--host").unwrap_or_else(detect_lan_ip);
-    let port = flag_value(args, "--port")
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(8787u16);
-    let dir = PathBuf::from("dist");
-
-    crate::web::build(&package, &dir, true)?;
-
-    let session = GoSession::new(host, port, random_token());
-    println!("Scion Go — live preview ready. Scan with your device camera:\n");
-    println!("{}", session.qr_string());
-    println!("Deep link : {}", session.deep_link_url());
-    println!("Wi-Fi URL : {}", session.preview_url());
-    println!("USB (Android): {}", session.android_usb_commands().join(" && "));
-    println!("USB (iOS)    : {}", session.ios_usb_commands().join(" && "));
-    println!("USB URL   : {}", session.usb_preview_url());
-    Ok(())
+    let project_root = match flag_value(args, "--dir") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_dir()?,
+    };
+    let named = args.first().filter(|a| !a.starts_with('-')).cloned();
+    let package =
+        crate::ship::resolve_package(&project_root, named.or_else(|| flag_value(args, "--package")));
+    let port = match flag_value(args, "--port") {
+        Some(port) => port.parse().map_err(|_| format!("--port {port} is not a port"))?,
+        None => 8787,
+    };
+    run_dev_qr(
+        &project_root,
+        &package,
+        flag_value(args, "--host").as_deref(),
+        port,
+        args.iter().any(|a| a == "--once"),
+    )
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -374,22 +353,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn go_session_builds_tokenized_urls_and_usb_commands() {
-        let s = GoSession::new("192.168.1.20", 8787, "abc123");
-        assert_eq!(s.preview_url(), "http://192.168.1.20:8787/preview?t=abc123");
-        assert_eq!(
-            s.deep_link_url(),
-            "scion://preview?url=http://192.168.1.20:8787/manifest.json"
-        );
-        assert_eq!(s.usb_preview_url(), "http://127.0.0.1:8787/preview?t=abc123");
-        assert_eq!(s.android_usb_commands(), vec!["adb reverse tcp:8787 tcp:8787"]);
-        assert_eq!(s.ios_usb_commands(), vec!["iproxy 8787 8787"]);
-        assert!(!s.qr_string().is_empty());
+    fn the_preview_listens_on_the_chosen_host_only() {
+        assert_eq!(bind_address(Some("127.0.0.1"), 8787), "127.0.0.1:8787");
+        assert_eq!(bind_address(None, 8787), "0.0.0.0:8787");
     }
 
     #[test]
     fn random_token_is_32_lowercase_hex_chars() {
-        let t = random_token();
+        let t = random_token().unwrap();
         assert_eq!(t.len(), 32);
         assert!(t.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
@@ -397,21 +368,47 @@ mod tests {
     #[test]
     fn qr_lan_server_serves_verified_manifest_wasm_and_sse() {
         let fake_wasm = b"\0asm\x01\0\0\0hello-scion-go".to_vec();
-        let manifest = build_qr_manifest("hello-lippie-wasm", "127.0.0.1", 0, 1, &fake_wasm);
+        let manifest =
+            build_qr_manifest("hello-lippie-wasm", "127.0.0.1", 0, "abc123", 1, &fake_wasm);
         let (port, shared) = spawn_qr_http_server(
             "127.0.0.1:0",
             QrServeState {
                 manifest,
                 wasm: fake_wasm.clone(),
+                token: "abc123".to_string(),
             },
         )
         .expect("spawn qr server");
-        shared.write().unwrap().manifest =
-            build_qr_manifest("hello-lippie-wasm", "127.0.0.1", port, 1, &fake_wasm);
+        shared.write().unwrap().manifest = build_qr_manifest(
+            "hello-lippie-wasm",
+            "127.0.0.1",
+            port,
+            "abc123",
+            1,
+            &fake_wasm,
+        );
+
+        // Without the token of the QR code there is nothing to see.
+        for path in [
+            "/manifest.json",
+            "/app.wasm",
+            "/events",
+            "/abc124/app.wasm",
+            "/abc123",
+            "/",
+        ] {
+            let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            stream
+                .write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes())
+                .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 404 "), "{path}: {response}");
+        }
 
         // Fetch /manifest.json
         let mut s1 = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-        s1.write_all(b"GET /manifest.json HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s1.write_all(b"GET /abc123/manifest.json HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .unwrap();
         let mut resp1 = String::new();
         s1.read_to_string(&mut resp1).unwrap();
@@ -420,10 +417,18 @@ mod tests {
         assert_eq!(parsed.package, "hello-lippie-wasm");
         assert_eq!(parsed.sha256, sha256_hex(&fake_wasm));
         assert_eq!(parsed.wasm_bytes, fake_wasm.len());
+        assert_eq!(
+            parsed.wasm_url,
+            format!("http://127.0.0.1:{port}/abc123/app.wasm")
+        );
+        assert_eq!(
+            parsed.events_url,
+            format!("http://127.0.0.1:{port}/abc123/events")
+        );
 
         // Fetch /app.wasm and verify SHA-256 matches manifest
         let mut s2 = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-        s2.write_all(b"GET /app.wasm HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s2.write_all(b"GET /abc123/app.wasm HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .unwrap();
         let mut resp2 = Vec::new();
         s2.read_to_end(&mut resp2).unwrap();
@@ -436,7 +441,7 @@ mod tests {
         // rather than trusting a single TCP segment to carry them together.
         let mut s3 = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
         s3.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        s3.write_all(b"GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        s3.write_all(b"GET /abc123/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .unwrap();
         let mut sse = String::new();
         let mut buf = [0u8; 512];

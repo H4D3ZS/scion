@@ -6,7 +6,7 @@
 use std::fmt;
 
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, GestureOwnership, HandlerId, HapticStyle, ImageSource,
+    A11yRole, A11yState, A11yTree, ContentMode, ControlStyle, Corners, Gradient, GradientShape, Shadow, SurfaceStyle, EventKind, EventPayload, FontWeight, GestureOwnership, HandlerId, HapticStyle, ImageSource,
     Insets, LayoutDirection, MutationOp, NativeViewSlot, NavigationEvent, NavigationPhase, NodeId,
     PanEvent, ProgressValue, ReturnKeyType, ScrollAxis, SwipeDirection, TransitionSpec, Viewport,
     WebViewConfig, WebViewPolicy, WidgetKind, node_id_from_u64, node_id_to_u64,
@@ -367,46 +367,12 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn widget_kind_to_u8(kind: WidgetKind) -> u8 {
-    match kind {
-        WidgetKind::Screen => 0,
-        WidgetKind::View => 1,
-        WidgetKind::Text => 2,
-        WidgetKind::Button => 3,
-        WidgetKind::TextInput => 4,
-        WidgetKind::ScrollView => 5,
-        WidgetKind::LazyList => 6,
-        WidgetKind::MetalSurface => 7,
-        WidgetKind::Image => 8,
-        WidgetKind::ProgressBar => 9,
-        WidgetKind::Shimmer => 10,
-        WidgetKind::WebView => 11,
-        WidgetKind::RichTextInput => 12,
-        WidgetKind::PlatformView => 13,
-    }
+pub(crate) fn widget_kind_to_u8(kind: WidgetKind) -> u8 {
+    kind.code()
 }
 
-fn widget_kind_from_u8(tag: u8) -> Result<WidgetKind, AbiError> {
-    match tag {
-        0 => Ok(WidgetKind::Screen),
-        1 => Ok(WidgetKind::View),
-        2 => Ok(WidgetKind::Text),
-        3 => Ok(WidgetKind::Button),
-        4 => Ok(WidgetKind::TextInput),
-        5 => Ok(WidgetKind::ScrollView),
-        6 => Ok(WidgetKind::LazyList),
-        7 => Ok(WidgetKind::MetalSurface),
-        8 => Ok(WidgetKind::Image),
-        9 => Ok(WidgetKind::ProgressBar),
-        10 => Ok(WidgetKind::Shimmer),
-        11 => Ok(WidgetKind::WebView),
-        12 => Ok(WidgetKind::RichTextInput),
-        13 => Ok(WidgetKind::PlatformView),
-        _ => Err(AbiError::InvalidTag {
-            kind: "WidgetKind",
-            tag,
-        }),
-    }
+pub(crate) fn widget_kind_from_u8(tag: u8) -> Result<WidgetKind, AbiError> {
+    WidgetKind::from_code(tag).ok_or(AbiError::InvalidTag { kind: "WidgetKind", tag })
 }
 
 fn event_kind_to_u8(kind: EventKind) -> u8 {
@@ -421,6 +387,7 @@ fn event_kind_to_u8(kind: EventKind) -> u8 {
         EventKind::Refresh => 7,
         EventKind::Pan => 8,
         EventKind::Navigation => 9,
+        EventKind::ValueChanged => 10,
     }
 }
 
@@ -436,6 +403,7 @@ fn event_kind_from_u8(tag: u8) -> Result<EventKind, AbiError> {
         7 => Ok(EventKind::Refresh),
         8 => Ok(EventKind::Pan),
         9 => Ok(EventKind::Navigation),
+        10 => Ok(EventKind::ValueChanged),
         _ => Err(AbiError::InvalidTag {
             kind: "EventKind",
             tag,
@@ -664,6 +632,10 @@ fn a11y_role_to_u8(role: A11yRole) -> u8 {
         A11yRole::Tab => 7,
         A11yRole::List => 8,
         A11yRole::Alert => 9,
+        A11yRole::Switch => 10,
+        A11yRole::Checkbox => 11,
+        A11yRole::Radio => 12,
+        A11yRole::Slider => 13,
     }
 }
 
@@ -679,6 +651,10 @@ fn a11y_role_from_u8(tag: u8) -> Result<A11yRole, AbiError> {
         7 => Ok(A11yRole::Tab),
         8 => Ok(A11yRole::List),
         9 => Ok(A11yRole::Alert),
+        10 => Ok(A11yRole::Switch),
+        11 => Ok(A11yRole::Checkbox),
+        12 => Ok(A11yRole::Radio),
+        13 => Ok(A11yRole::Slider),
         _ => Err(AbiError::InvalidTag {
             kind: "A11yRole",
             tag,
@@ -769,6 +745,10 @@ fn write_event_payload(w: &mut Writer, payload: &EventPayload) {
             w.u8(navigation_phase_to_u8(event.phase));
             w.str(&event.url);
         }
+        EventPayload::Value(value) => {
+            w.u8(8);
+            w.f32(*value);
+        }
     }
 }
 
@@ -788,6 +768,7 @@ fn read_event_payload(r: &mut Reader<'_>) -> Result<EventPayload, AbiError> {
             phase: navigation_phase_from_u8(r.u8()?)?,
             url: r.str()?,
         })),
+        8 => Ok(EventPayload::Value(r.f32()?)),
         tag => Err(AbiError::InvalidTag {
             kind: "EventPayload",
             tag,
@@ -1175,9 +1156,134 @@ pub fn encode_mutation_ops(ops: &[MutationOp]) -> Vec<u8> {
                 w.node_id(*id);
                 w.str(params);
             }
+            MutationOp::RetainGhost { id, ghost } => {
+                w.u8(34);
+                w.node_id(*id);
+                w.node_id(*ghost);
+            }
+            MutationOp::SetPlaceholder { id, text } => {
+                w.u8(35);
+                w.node_id(*id);
+                w.str(text);
+            }
+            MutationOp::SetTextInsets { id, insets } => {
+                w.u8(36);
+                w.node_id(*id);
+                w.f32(insets.top);
+                w.f32(insets.bottom);
+                w.f32(insets.left);
+                w.f32(insets.right);
+            }
+            MutationOp::SetSurface { id, surface } => {
+                w.u8(37);
+                w.node_id(*id);
+                w.u8(surface.corners.bits());
+                w.bool(surface.shadow.is_some());
+                if let Some(s) = surface.shadow {
+                    w.u32(s.color_rgba);
+                    w.f32(s.x);
+                    w.f32(s.y);
+                    w.f32(s.blur);
+                    w.f32(s.spread);
+                }
+                let stops = surface.gradient.as_ref().map_or(&[][..], |g| &g.stops[..]);
+                let stops = &stops[..stops.len().min(Gradient::MAX_STOPS)];
+                // No stops: no gradient.
+                w.u8(stops.len() as u8);
+                if let Some(g) = surface.gradient.as_ref().filter(|_| !stops.is_empty()) {
+                    match g.shape {
+                        GradientShape::Linear { angle_deg } => {
+                            w.u8(0);
+                            w.f32(angle_deg);
+                        }
+                        GradientShape::Radial { x, y, radius } => {
+                            w.u8(1);
+                            w.f32(x);
+                            w.f32(y);
+                            w.f32(radius);
+                        }
+                    }
+                    for stop in stops {
+                        w.u32(stop.color_rgba);
+                        w.f32(stop.position);
+                    }
+                }
+            }
+            MutationOp::SetControl { id, control } => {
+                w.u8(38);
+                w.node_id(*id);
+                w.f32(control.value);
+                w.f32(control.min);
+                w.f32(control.max);
+                w.f32(control.step);
+                w.bool(control.enabled);
+                w.u32(control.active_rgba);
+                w.u32(control.track_rgba);
+                w.u32(control.thumb_rgba);
+            }
+            MutationOp::SetA11yState { id, state } => {
+                w.u8(39);
+                w.node_id(*id);
+                w.u8(state.flags());
+                w.opt_str(state.value.as_deref());
+            }
+            MutationOp::SetA11yTree { id, tree } => {
+                w.u8(40);
+                w.node_id(*id);
+                w.u8(tree.code());
+            }
+            MutationOp::AnnounceScreen { id } => {
+                w.u8(41);
+                w.node_id(*id);
+            }
         }
     }
     w.finish()
+}
+
+fn read_control(r: &mut Reader<'_>) -> Result<ControlStyle, AbiError> {
+    let value = r.finite()?;
+    let (min, max) = (r.finite()?, r.finite()?);
+    let control = ControlStyle {
+        step: r.finite()?.max(0.0),
+        enabled: r.bool()?,
+        active_rgba: r.u32()?,
+        track_rgba: r.u32()?,
+        thumb_rgba: r.u32()?,
+        // Turns a guest's reversed range, which hosts could not clamp to, into a usable one.
+        ..ControlStyle::slider(min..=max)
+    };
+    Ok(ControlStyle { value: control.snap(value), ..control })
+}
+
+fn read_surface(r: &mut Reader<'_>) -> Result<SurfaceStyle, AbiError> {
+    let corners = Corners::from_bits(r.u8()?);
+    let shadow = if r.bool()? {
+        Some(Shadow {
+            color_rgba: r.u32()?,
+            x: r.finite()?,
+            y: r.finite()?,
+            blur: r.finite()?,
+            spread: r.finite()?,
+        })
+    } else {
+        None
+    };
+    let count = usize::from(r.u8()?);
+    if count == 0 {
+        return Ok(SurfaceStyle { shadow, corners, gradient: None });
+    }
+    let shape = match r.u8()? {
+        0 => GradientShape::Linear { angle_deg: r.finite()? },
+        1 => GradientShape::Radial { x: r.finite()?, y: r.finite()?, radius: r.finite()? },
+        tag => return Err(AbiError::InvalidTag { kind: "GradientShape", tag }),
+    };
+    let mut stops = Vec::with_capacity(count);
+    for _ in 0..count {
+        stops.push((r.u32()?, r.finite()?));
+    }
+    // Puts a guest's stops in range and in order, as the platforms' own gradients require.
+    Ok(SurfaceStyle { shadow, corners, gradient: Some(Gradient::with_stops(shape, stops)) })
 }
 
 /// Decodes a `Vec<MutationOp>` batch encoded by [`encode_mutation_ops`].
@@ -1398,6 +1504,40 @@ pub fn decode_mutation_ops_capped(bytes: &[u8], max: usize) -> Result<Vec<Mutati
                 id: r.node_id()?,
                 params: r.str()?,
             },
+            34 => MutationOp::RetainGhost {
+                id: r.node_id()?,
+                ghost: r.node_id()?,
+            },
+            35 => MutationOp::SetPlaceholder {
+                id: r.node_id()?,
+                text: r.str()?,
+            },
+            36 => MutationOp::SetTextInsets {
+                id: r.node_id()?,
+                insets: Insets {
+                    top: r.finite()?,
+                    bottom: r.finite()?,
+                    left: r.finite()?,
+                    right: r.finite()?,
+                },
+            },
+            37 => MutationOp::SetSurface {
+                id: r.node_id()?,
+                surface: Box::new(read_surface(&mut r)?),
+            },
+            38 => MutationOp::SetControl {
+                id: r.node_id()?,
+                control: read_control(&mut r)?,
+            },
+            39 => MutationOp::SetA11yState {
+                id: r.node_id()?,
+                state: A11yState::from_flags(r.u8()?, r.opt_str()?),
+            },
+            40 => MutationOp::SetA11yTree {
+                id: r.node_id()?,
+                tree: A11yTree::from_code(r.u8()?),
+            },
+            41 => MutationOp::AnnounceScreen { id: r.node_id()? },
             tag => {
                 return Err(AbiError::InvalidTag {
                     kind: "MutationOp",

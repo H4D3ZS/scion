@@ -7,13 +7,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use scion_plugin::{PluginCatalog, PluginTier};
 
 use crate::check::LINTS;
 use crate::docs::{generate_llms_index, plugin_list};
-use crate::plugin::sha256_hex;
+use crate::plugin::{
+    parse_toml_scalar, parse_toml_string_array, sha256_hex, strip_toml_comment, table_header, unquote_toml_key,
+};
 
 /// Crate dependency map for people.
 pub const ARCHITECTURE_FILE: &str = "ARCHITECTURE.md";
@@ -103,32 +105,125 @@ struct CrateDoc {
     api_digest: String,
 }
 
-fn load_crates(root: &Path) -> Result<Vec<CrateDoc>, String> {
-    let manifest = read(&root.join("Cargo.toml"))?;
-    let mut dirs: Vec<PathBuf> = workspace_members(&manifest)
-        .into_iter()
-        .flat_map(|member| expand_member(root, &member))
-        .collect();
-    if package_name(&manifest).is_some() {
-        dirs.push(root.to_path_buf());
-    }
+/// A crate of the project, as its manifest has it.
+#[derive(Clone, Debug)]
+pub(crate) struct CrateNode {
+    /// Its directory.
+    pub(crate) dir: PathBuf,
+    /// The packages it builds against on any target, whether or not they are of the project.
+    pub(crate) dependencies: BTreeSet<String>,
+}
 
-    let mut manifests = BTreeMap::new();
-    for dir in dirs {
-        let manifest = read(&dir.join("Cargo.toml"))?;
-        if let Some(name) = package_name(&manifest) {
-            manifests.insert(name, (dir, manifest));
+/// The crates of a project, as its manifests have them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Crates {
+    /// By package name. A dependency is here by its name also when nothing is at its path.
+    pub(crate) graph: BTreeMap<String, CrateNode>,
+    /// What could not be read, so that `graph` may lack crates.
+    pub(crate) unread: Vec<String>,
+}
+
+/// The crates that could be read; see [`read_crates`] for whether they are all.
+pub(crate) fn crate_graph(root: &Path) -> Result<BTreeMap<String, CrateNode>, String> {
+    read_crates(root).map(|crates| crates.graph)
+}
+
+/// The crates of the Cargo project at `root`: the members of the workspace, and those inside `root` that
+/// a member has by path, which Cargo makes members too. An error when there is not one.
+pub(crate) fn read_crates(root: &Path) -> Result<Crates, String> {
+    let workspace = read(&root.join("Cargo.toml"))?;
+    let inside = root.canonicalize().map_err(|e| format!("cannot read {}: {e}", root.display()))?;
+    let mut crates = Crates::default();
+    let mut list = |key| {
+        workspace_list(&workspace, key).unwrap_or_else(|e| {
+            crates.unread.push(e);
+            Vec::new()
+        })
+    };
+    let (members, exclude) = (list("members"), list("exclude"));
+    let below = |dir: &Path, paths: &[String]| {
+        paths.iter().any(|path| inside.join(path).canonicalize().is_ok_and(|path| dir.starts_with(path)))
+    };
+    // As in Cargo, `exclude` names directories, not patterns, and yields to a member that is named in full.
+    let excluded = |dir: &Path| below(dir, &exclude) && !below(dir, &members);
+
+    let mut pending = Vec::new();
+    for member in &members {
+        match expand_member(root, member) {
+            Ok(dirs) => pending.extend(dirs),
+            Err(e) => crates.unread.push(e),
         }
     }
-    if manifests.is_empty() {
-        return Err(format!("no crates found in {}", root.display()));
+    if package_name(&workspace).is_some() {
+        pending.push(root.to_path_buf());
     }
 
-    let names: BTreeSet<&String> = manifests.keys().collect();
-    manifests
+    let mut seen = BTreeSet::new();
+    while let Some(dir) = pending.pop() {
+        let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        if excluded(&real) || !seen.insert(real.clone()) {
+            continue;
+        }
+        let manifest = match read(&dir.join("Cargo.toml")) {
+            Ok(manifest) => manifest,
+            Err(e) => {
+                crates.unread.push(e);
+                continue;
+            }
+        };
+        let Some(name) = package_name(&manifest) else {
+            crates.unread.push(format!("{} has no package name that can be read", dir.join("Cargo.toml").display()));
+            continue;
+        };
+        for path in dependency_paths(&manifest, &workspace) {
+            let from = match &path {
+                DependencyPath::Crate(path) => real.join(path),
+                DependencyPath::Workspace(path) => inside.join(path),
+            };
+            match from.canonicalize() {
+                Ok(found) if found.starts_with(&inside) => pending.push(found),
+                // One from outside is no crate of the project, whether it is there or not.
+                Err(e) if without_dots(&from).starts_with(&inside) => {
+                    let from = without_dots(&from);
+                    crates.unread.push(format!("`{name}` has a dependency at {}: {e}", from.display()));
+                }
+                _ => {}
+            }
+        }
+        let dependencies = dependencies(&manifest, &workspace).into_iter().map(|dep| dep.package).collect();
+        crates.graph.insert(name, CrateNode { dir, dependencies });
+    }
+    if crates.graph.is_empty() {
+        let why = crates.unread.first().map_or(String::new(), |first| format!(": {first}"));
+        return Err(format!("no crates found in {}{why}", root.display()));
+    }
+    Ok(crates)
+}
+
+/// `path` without `.` and `..`, by its text alone: for a path that is not there.
+fn without_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if plain.file_name().is_some() => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+fn load_crates(root: &Path) -> Result<Vec<CrateDoc>, String> {
+    let Crates { graph: crates, unread } = read_crates(root)?;
+    if let Some(first) = unread.first() {
+        return Err(first.clone());
+    }
+    crates
         .iter()
-        .map(|(name, (dir, manifest))| {
-            let src = dir.join("src");
+        .map(|(name, node)| {
+            let src = node.dir.join("src");
             let entry = [src.join("lib.rs"), src.join("main.rs")]
                 .into_iter()
                 .find(|path| path.is_file());
@@ -137,10 +232,7 @@ fn load_crates(root: &Path) -> Result<Vec<CrateDoc>, String> {
             Ok(CrateDoc {
                 name: name.clone(),
                 summary: summary.map(|s| crate_summary(&s)).unwrap_or_default(),
-                depends_on: dependencies(manifest)
-                    .into_iter()
-                    .filter(|dep| names.contains(dep))
-                    .collect(),
+                depends_on: node.dependencies.iter().filter(|dep| crates.contains_key(*dep)).cloned().collect(),
                 items,
                 api_digest: sha256_hex(declarations.as_bytes())[..12].to_string(),
             })
@@ -152,61 +244,240 @@ fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-/// The quoted entries of the workspace's `members` array.
-fn workspace_members(manifest: &str) -> Vec<String> {
-    let array = manifest
-        .split_once("members")
-        .and_then(|(_, rest)| rest.split_once('['))
-        .and_then(|(_, rest)| rest.split_once(']'))
-        .map_or("", |(array, _)| array);
-    array
-        .lines()
-        .filter_map(|line| line.split('#').next())
-        .flat_map(|line| line.split('"').skip(1).step_by(2))
-        .map(str::to_string)
-        .collect()
-}
-
-fn expand_member(root: &Path, member: &str) -> Vec<PathBuf> {
-    let Some(parent) = member.strip_suffix("/*") else {
-        return vec![root.join(member)];
-    };
-    fs::read_dir(root.join(parent))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|dir| dir.join("Cargo.toml").is_file())
-        .collect()
-}
-
-fn package_name(manifest: &str) -> Option<String> {
-    let mut section = "";
-    manifest.lines().find_map(|line| {
-        let line = line.trim();
-        if line.starts_with('[') {
-            section = line;
+/// The settings of a `Cargo.toml` as dotted path and raw value, whichever of TOML's spellings a
+/// table is written in: `a = { path = "x" }`, `a.path = "x"` and `[a]` with `path = "x"` all give
+/// `a.path`.
+pub(crate) fn manifest_settings(manifest: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut table = String::new();
+    let mut lines = manifest.lines();
+    while let Some(line) = lines.next() {
+        if let Some(header) = table_header(line) {
+            table = format!("{header}.");
+            continue;
         }
-        let (key, value) = line.split_once('=')?;
-        (section == "[package]" && key.trim() == "name")
-            .then(|| value.trim().trim_matches('"').to_string())
+        let Some((key, value)) = strip_toml_comment(line).split_once('=') else { continue };
+        let mut value = value.trim().to_string();
+        if let Some(quotes) = ["\"\"\"", "'''"].into_iter().find(|quotes| value.starts_with(quotes)) {
+            // Text over several lines, which can look like settings.
+            if !value[quotes.len()..].contains(quotes) {
+                lines.by_ref().find(|line| line.contains(quotes));
+            }
+        } else if value.starts_with(['{', '[']) {
+            while !is_closed(&value) {
+                let Some(next) = lines.next() else { break };
+                value.push(' ');
+                value.push_str(strip_toml_comment(next).trim());
+            }
+        }
+        flatten(format!("{table}{}", unquote_toml_key(key.trim())), &value, &mut found);
+    }
+    found
+}
+
+fn flatten(path: String, value: &str, found: &mut Vec<(String, String)>) {
+    match value.trim().strip_prefix('{').and_then(|inner| inner.strip_suffix('}')) {
+        Some(inner) => {
+            for (key, value) in split_outside(inner, ',').iter().filter_map(|pair| pair.split_once('=')) {
+                flatten(format!("{path}.{}", unquote_toml_key(key.trim())), value, found);
+            }
+        }
+        None => found.push((path, value.trim().to_string())),
+    }
+}
+
+/// Whether every bracket of `value` outside a string is closed.
+fn is_closed(value: &str) -> bool {
+    outside_strings(value).map(|(_, c)| i32::from("[{".contains(c)) - i32::from("]}".contains(c))).sum::<i32>() <= 0
+}
+
+/// `text` cut at each `separator` that is in no string or bracket.
+fn split_outside(text: &str, separator: char) -> Vec<&str> {
+    let (mut parts, mut start, mut depth) = (Vec::new(), 0, 0);
+    for (at, c) in outside_strings(text) {
+        depth += i32::from("[{".contains(c)) - i32::from("]}".contains(c));
+        if c == separator && depth == 0 {
+            parts.push(&text[start..at]);
+            start = at + c.len_utf8();
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// The characters of `text` that are in no TOML string.
+fn outside_strings(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut quote = None;
+    let mut escaped = false;
+    text.char_indices().filter(move |&(_, c)| {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None => return true,
+        }
+        false
     })
 }
 
-/// Names in `[dependencies]` and `[target.*.dependencies]`.
-fn dependencies(manifest: &str) -> BTreeSet<String> {
-    let mut inside = false;
-    let mut found = BTreeSet::new();
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == "[dependencies]"
-                || (line.starts_with("[target.") && line.ends_with(".dependencies]"));
-        } else if inside && !line.is_empty() && !line.starts_with('#') {
-            let name = line.split(['.', '=', ' ']).next().unwrap_or_default();
-            found.insert(name.to_string());
+/// The string at `path`, such as `package.name`, in a `Cargo.toml`.
+pub(crate) fn manifest_string(manifest: &str, path: &str) -> Option<String> {
+    let (_, value) = manifest_settings(manifest).into_iter().find(|(found, _)| found == path)?;
+    parse_toml_scalar(&value).ok()
+}
+
+/// The entries of an array of the `[workspace]` table, none when it is not there.
+fn workspace_list(manifest: &str, key: &str) -> Result<Vec<String>, String> {
+    let path = format!("workspace.{key}");
+    match manifest_settings(manifest).into_iter().find(|(found, _)| *found == path) {
+        Some((_, list)) => parse_toml_string_array(&list).map_err(|e| format!("cannot read `{path}`: {e}")),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The directories an entry of `members` stands for. Cargo takes `*`, `?`, `[a-z]` and `[!a-z]` within a
+/// name, and `**` for any number of directories.
+fn expand_member(root: &Path, member: &str) -> Result<Vec<PathBuf>, String> {
+    let is_pattern = |part: &str| part.contains(['*', '?', '[']);
+    if !is_pattern(member) {
+        return Ok(vec![root.join(member)]);
+    }
+    let mut found = vec![root.to_path_buf()];
+    for part in member.split('/').filter(|part| !matches!(*part, "" | ".")) {
+        let mut next = Vec::new();
+        for dir in found {
+            if part == "**" {
+                let mut below = vec![dir];
+                while let Some(dir) = below.pop() {
+                    // A link could lead back up.
+                    below.extend(subdirectories(&dir)?.into_iter().filter(|dir| !dir.is_symlink()));
+                    next.push(dir);
+                }
+            } else if is_pattern(part) {
+                let pattern: Vec<char> = part.chars().collect();
+                let name = |dir: &PathBuf| dir.file_name().unwrap_or_default().to_string_lossy().chars().collect::<Vec<_>>();
+                next.extend(subdirectories(&dir)?.into_iter().filter(|dir| glob_matches(&pattern, &name(dir))));
+            } else {
+                next.push(dir.join(part));
+            }
+        }
+        found = next;
+    }
+    found.retain(|dir| dir.join("Cargo.toml").is_file());
+    Ok(found)
+}
+
+/// The directories in `dir`, none when there is no such directory.
+fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let fail = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).map_err(fail)? {
+        let path = entry.map_err(fail)?.path();
+        if path.is_dir() {
+            found.push(path);
         }
     }
-    found
+    Ok(found)
+}
+
+/// Whether a name matches a pattern with `*`, `?`, `[a-z]` and `[!a-z]`.
+fn glob_matches(pattern: &[char], name: &[char]) -> bool {
+    let Some((&first, rest)) = pattern.split_first() else { return name.is_empty() };
+    if first == '*' {
+        return (0..=name.len()).any(|at| glob_matches(rest, &name[at..]));
+    }
+    let Some((&c, left)) = name.split_first() else { return false };
+    match first {
+        '?' => glob_matches(rest, left),
+        '[' => {
+            let (not, set) = match rest.split_first() {
+                Some(('!', set)) => (true, set),
+                _ => (false, rest),
+            };
+            // A `]` that comes first is one of the characters.
+            let Some(end) = set.iter().skip(1).position(|&c| c == ']').map(|at| at + 1) else { return false };
+            let (mut chars, mut within) = (&set[..end], false);
+            while let Some(&from) = chars.first() {
+                let is_range = chars.len() > 2 && chars[1] == '-';
+                within |= from <= c && c <= if is_range { chars[2] } else { from };
+                chars = &chars[if is_range { 3 } else { 1 }..];
+            }
+            within != not && glob_matches(&set[end + 1..], left)
+        }
+        literal => literal == c && glob_matches(rest, left),
+    }
+}
+
+fn package_name(manifest: &str) -> Option<String> {
+    manifest_string(manifest, "package.name")
+}
+
+/// What a crate builds against.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Dependency {
+    /// The name of the package, which is not the name the manifest uses if it renames it.
+    package: String,
+    /// Where it is, if it is a path.
+    path: Option<DependencyPath>,
+}
+
+/// The directory of a path dependency.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DependencyPath {
+    /// From the directory of the crate.
+    Crate(String),
+    /// From the root of its workspace, whose `[workspace.dependencies]` has it.
+    Workspace(String),
+}
+
+/// Where the dependencies of a crate are that it has by path, those of its tests and build script included.
+fn dependency_paths(manifest: &str, workspace: &str) -> Vec<DependencyPath> {
+    let tables = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let all = tables.iter().flat_map(|table| dependencies_in(table, manifest, workspace));
+    all.filter_map(|dependency| dependency.path).collect()
+}
+
+/// The dependencies in `[dependencies]` and `[target.*.dependencies]`. `workspace` is the manifest of
+/// the workspace, where `name.workspace = true` leads.
+fn dependencies(manifest: &str, workspace: &str) -> BTreeSet<Dependency> {
+    dependencies_in("dependencies", manifest, workspace)
+}
+
+/// The dependencies in `[<kind>]` and `[target.*.<kind>]`.
+fn dependencies_in(kind: &str, manifest: &str, workspace: &str) -> BTreeSet<Dependency> {
+    let mut declared: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
+    for (path, value) in manifest_settings(manifest) {
+        let (table, entry) = match path.strip_prefix(&format!("{kind}.")) {
+            Some(entry) => ("", entry),
+            None if path.starts_with("target.") => match path.split_once(&format!(".{kind}.")) {
+                Some(found) => found,
+                None => continue,
+            },
+            None => continue,
+        };
+        let (name, key) = entry.split_once('.').unwrap_or((entry, "version"));
+        let keys = declared.entry((table.to_string(), unquote_toml_key(name))).or_default();
+        keys.insert(key.to_string(), parse_toml_scalar(&value).unwrap_or_default());
+    }
+    declared
+        .into_iter()
+        .map(|((_, name), keys)| {
+            if keys.get("workspace").is_some_and(|inherited| inherited == "true") {
+                let at = |key: &str| manifest_string(workspace, &format!("workspace.dependencies.{name}.{key}"));
+                Dependency { path: at("path").map(DependencyPath::Workspace), package: at("package").unwrap_or(name) }
+            } else {
+                Dependency {
+                    path: keys.get("path").cloned().map(DependencyPath::Crate),
+                    package: keys.get("package").cloned().unwrap_or(name),
+                }
+            }
+        })
+        .collect()
 }
 
 /// First paragraph of a crate's `//!` documentation, without its own name or link brackets.
@@ -545,8 +816,50 @@ mod tests {
                         [target.'cfg(unix)'.dependencies]\nc = { path = \"c\" }\n\
                         [dev-dependencies]\nd = \"1\"\n";
         assert_eq!(package_name(manifest).as_deref(), Some("app"));
-        let found: Vec<String> = dependencies(manifest).into_iter().collect();
+        let found: Vec<String> = dependencies(manifest, "").into_iter().map(|dep| dep.package).collect();
         assert_eq!(found, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_renamed_dependency_goes_by_the_name_of_its_package() {
+        let workspace = "[workspace]\ndefault-members = [\"app\"]\nmembers = [\n  \"app\", # the [app]\n  \"crates/*\",\n]\n\
+                         [workspace.dependencies]\n\
+                         apple-codesign = { package = \"scion-codesign\", path = \"crates/scion-codesign\", version = \"0.1.0\" }\n\
+                         [workspace.dependencies.scion]\npath = \"crates/scion\"\npackage = \"scion-framework\"\n";
+        assert_eq!(workspace_list(workspace, "members").unwrap(), ["app", "crates/*"]);
+        let named = |package: &str, path| Dependency { package: package.to_string(), path };
+        let at_root = |path: &str| Some(DependencyPath::Workspace(path.to_string()));
+        for (dependency, expected) in [
+            ("[dependencies]\napple-codesign.workspace = true\n", named("scion-codesign", at_root("crates/scion-codesign"))),
+            ("[dependencies]\nscion = { workspace = true, features = [\n  \"net\", # {\n] }\n", named("scion-framework", at_root("crates/scion"))),
+            ("[dependencies.scion]\nworkspace = true\n", named("scion-framework", at_root("crates/scion"))),
+            ("[dependencies]\nnet = { version = \"0.12\", features = [\"a\", \"b\"], package = \"reqwest\" }\n", named("reqwest", None)),
+            ("[dependencies.net]\nversion = \"0.12\"\npackage = 'reqwest'\n", named("reqwest", None)),
+            ("[dependencies]\nnet.package = \"reqwest\"\nnet.version = \"0.12\"\n", named("reqwest", None)),
+            ("dependencies = { net = { package = \"reqwest\" } }\n", named("reqwest", None)),
+            ("[target.'cfg(target_os = \"ios\")'.dependencies.net]\npackage = \"reqwest\"\n", named("reqwest", None)),
+            ("[package]\ndescription = \"\"\"\n[dev-dependencies]\n\"\"\"\n[dependencies]\n\"net\" = { path = \"../net\" }\n",
+             named("net", Some(DependencyPath::Crate("../net".to_string())))),
+        ] {
+            assert_eq!(dependencies(dependency, workspace).into_iter().collect::<Vec<_>>(), [expected], "{dependency}");
+        }
+    }
+
+    #[test]
+    fn a_crate_that_a_member_has_by_path_is_in_the_graph() {
+        let dir = crate::ship::TempDirGuard::new("crate-graph").unwrap();
+        let write = |file: &str, contents: &str| {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        };
+        write("app/Cargo.toml", "[workspace]\n[package]\nname = \"app\"\n[dependencies]\nhelp = { path = \"help\" }\nfar = { path = \"../far\" }\n");
+        write("app/help/Cargo.toml", "[package]\nname = \"help\"\n[dependencies]\nnet = { package = \"reqwest\", version = \"0.12\" }\n");
+        write("far/Cargo.toml", "[package]\nname = \"far\"\n");
+        let graph = crate_graph(&dir.path().join("app")).unwrap();
+        assert_eq!(graph.keys().collect::<Vec<_>>(), ["app", "help"]);
+        assert!(graph["app"].dependencies.contains("far"));
+        assert!(graph["help"].dependencies.contains("reqwest"));
     }
 
     #[test]

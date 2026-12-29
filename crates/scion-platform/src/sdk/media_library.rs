@@ -3,7 +3,7 @@
 //! or a typed error via a one-shot callback.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use super::SdkError;
 
@@ -18,16 +18,25 @@ pub trait MediaLibrary: Send + Sync {
     fn save_video(&self, path: &Path, callback: SaveCallback);
 }
 
-type Provider = Box<dyn MediaLibrary>;
+type Provider = Arc<dyn MediaLibrary>;
 
 fn registry() -> &'static Mutex<Option<Provider>> {
     static PROVIDER: OnceLock<Mutex<Option<Provider>>> = OnceLock::new();
     PROVIDER.get_or_init(|| Mutex::new(None))
 }
 
+/// The installed backend. The lock is released before it is called, because a backend may run a
+/// callback at once and that callback may use this module again.
+fn backend() -> Option<Provider> {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Installs the native media-library backend (host only).
 pub fn install(provider: impl MediaLibrary + 'static) {
-    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(provider));
+    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(provider));
 }
 
 fn ensure_exists(path: &Path) -> Result<PathBuf, SdkError> {
@@ -44,13 +53,12 @@ fn ensure_exists(path: &Path) -> Result<PathBuf, SdkError> {
 pub fn save_image(path: impl AsRef<Path>, callback: SaveCallback) {
     match ensure_exists(path.as_ref()) {
         Err(e) => callback(Err(e)),
-        Ok(p) => {
-            let guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-            match guard.as_ref() {
-                Some(b) => b.save_image(&p, callback),
-                None => callback(Err(SdkError::Unavailable("no media-library backend installed".into()))),
-            }
-        }
+        Ok(p) => match backend() {
+            Some(b) => b.save_image(&p, callback),
+            None => callback(Err(SdkError::Unavailable(
+                "no media-library backend installed".into(),
+            ))),
+        },
     }
 }
 
@@ -58,13 +66,12 @@ pub fn save_image(path: impl AsRef<Path>, callback: SaveCallback) {
 pub fn save_video(path: impl AsRef<Path>, callback: SaveCallback) {
     match ensure_exists(path.as_ref()) {
         Err(e) => callback(Err(e)),
-        Ok(p) => {
-            let guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-            match guard.as_ref() {
-                Some(b) => b.save_video(&p, callback),
-                None => callback(Err(SdkError::Unavailable("no media-library backend installed".into()))),
-            }
-        }
+        Ok(p) => match backend() {
+            Some(b) => b.save_video(&p, callback),
+            None => callback(Err(SdkError::Unavailable(
+                "no media-library backend installed".into(),
+            ))),
+        },
     }
 }
 

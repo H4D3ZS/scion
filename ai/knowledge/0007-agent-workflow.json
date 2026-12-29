@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "id": "0007-agent-workflow",
+  "version": "1.0.0",
+  "title": "What stops an agent building an app from the CLI alone: missing API discovery, oversized replies, and two framework bugs that looked like app bugs",
+  "recorded": "2026-12-22",
+  "status": "resolved-with-known-limitations",
+  "severity": "medium",
+  "area": [
+    "cli",
+    "docs",
+    "reactivity"
+  ],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "jobs": "CARGO_BUILD_JOBS=4",
+    "scope": "one headless walkthrough on macOS; no device, emulator or browser"
+  },
+  "symptoms": [
+    "There was no way to ask whether an API exists short of compiling.",
+    "A one-field event reply over MCP returned the whole tree, about 10 KB.",
+    "`form_field` never showed its error.",
+    "Reading one signal inside another's `with` panicked with `RefCell already borrowed`, naming no app code."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The skill and docs examples compile, because they read like working code.",
+      "correction": "`.entering(Preset::FadeInUp(16.0))` did not: the prelude's `Preset` is the theme. The motion one is `scion::motion::Preset`."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "reactive-replaced",
+      "statement": "`.reactive(..)` stored one updater per node, so a second call silently replaced the first, including the one that sets the text of `reactive_text` and `text_input`.",
+      "verified_by": "A test that adds a second closure and checks the text still updates."
+    },
+    {
+      "id": "with-held-the-borrow",
+      "statement": "`Signal::with` kept the signal store borrowed while the caller's closure ran.",
+      "verified_by": "A test that reads and writes other signals inside `with`."
+    },
+    {
+      "id": "no-api-lookup",
+      "statement": "Nothing derived from the source answered which APIs exist or where they work.",
+      "verified_by": "The audit's friction log."
+    }
+  ],
+  "reproduction": {
+    "reactive-replaced": [
+      "Build `cx.reactive_text(..).reactive(..)` on a revision before `fix(core)` in this milestone and change the text's signal.",
+      "The text does not change."
+    ],
+    "with-held-the-borrow": [
+      "On the same revision, call `selected.get()` inside `rows.with(..)` from a reactive closure.",
+      "It panics."
+    ],
+    "no-api-lookup": [
+      "Ask `scion api show` for a name that does not exist; it exits non-zero and names real neighbours. Before, only a build could tell."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "reactive closures add up",
+      "change": "A later `.reactive(..)` runs after the earlier ones.",
+      "verification": "`a_second_reactive_closure_keeps_the_first` and the `form_field` test."
+    },
+    {
+      "order": 2,
+      "label": "`with` lets go of the store",
+      "change": "The value is shared for the duration of the closure instead of borrowed.",
+      "verification": "`with_closure_may_read_and_write_other_signals`."
+    },
+    {
+      "order": 3,
+      "label": "source-backed discovery and short replies",
+      "change": "`scion api` and MCP `scion_api` answer from an index built from the source. Event tools return only what changed. `scion diagnose` suggests real names from the same index.",
+      "verification": "`api_tests` checks each indexed item against the line it cites."
+    }
+  ],
+  "benchmark_methodology": {
+    "principles": [
+      "Compare bytes for the same call before and after.",
+      "Do not call a checker's own test an agent result."
+    ],
+    "agentic_tasks": "benchmarks/agentic: six tasks with automated acceptance checks. The checkers accept reference solutions and reject deliberately wrong ones."
+  },
+  "measurements": {
+    "mcp_tap_node_bytes": "10253 before, 163 after",
+    "mcp_run_verify_bytes": "9765 before, 1293 after",
+    "mcp_inspect_tree_bytes": "9289 before, 4691 after",
+    "unknown_command_bytes": "8164 before, 261 after",
+    "mcp_tools_list_bytes": "8249 before, 9060 after (larger)",
+    "agent_runs_on_the_benchmark": 0
+  },
+  "regression_coverage": [
+    "core_tests::with_closure_may_read_and_write_other_signals",
+    "core_tests::a_second_reactive_closure_keeps_the_first",
+    "design_system::form_field_shows_its_error_and_hides_it_when_cleared",
+    "api_tests::every_indexed_item_is_declared_where_the_index_says",
+    "api_tests::a_miss_fails_and_names_real_neighbours",
+    "api_tests::help_after_a_double_dash_belongs_to_the_command_it_runs",
+    "api_tests::event_tools_return_only_what_changed_unless_asked_for_the_tree"
+  ],
+  "known_limitations": [
+    "No agent had been run on the benchmark when this was recorded, so nothing here shows that agents do better. An agent comparison was run later; its results are in docs/STABILITY_03_1_REPORT.md.",
+    "`VirtualList` still builds spare rows past the end of the data. Look rows up with `get`.",
+    "The live MCP tools serve the reference app, not the user's.",
+    "The first `scion verify` of an app that does not compile is slow to say so; run `cargo check` first.",
+    "An installation from crates.io was not tested."
+  ],
+  "evidence": [
+    {
+      "path": "docs/AGENT_WORKFLOW_AUDIT.md",
+      "contents": "the friction log and output sizes"
+    },
+    {
+      "path": "benchmarks/agentic/README.md",
+      "contents": "the tasks and how to run them"
+    }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It confers no permission to weaken a gate or an acceptance check, or to claim an agent result that was not measured."
+}

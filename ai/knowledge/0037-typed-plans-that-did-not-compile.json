@@ -1,0 +1,74 @@
+{
+  "area": [
+    "agentic",
+    "compose",
+    "intelligence"
+  ],
+  "evidence": [
+    {
+      "path": "crates/scion-cli/src/semantic/values.rs",
+      "contents": "`choice`, `operands`, `round` and `lookup`: where a bare number gets a type and a position is checked"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-06/sweep/",
+      "contents": "the script that composes random typed operations, compiles every accepted one in one screen and taps every button; last log"
+    },
+    {
+      "path": "docs/AGENTIC_06_REPORT.md",
+      "contents": "where the faults were found and what is still unmeasured"
+    }
+  ],
+  "id": "0037-typed-plans-that-did-not-compile",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Unit tests of each typed operation, and five example plans that pass every acceptance gate, show that an accepted plan compiles.",
+      "correction": "Each fault needed two operations together. Two reference plans written for new tasks found the first one; a sweep of random combinations found the other three."
+    }
+  ],
+  "known_limitations": [
+    "The sweep needs a built application workspace, so it runs from the evidence tree and is not part of `cargo test`.",
+    "It covers values, conditions and actions. Nodes, grids and `item` are covered by unit tests and the example plans only.",
+    "It shows that code compiles and does not panic, not that the result is what the author meant."
+  ],
+  "negative_results": [],
+  "recorded": "2026-12-27",
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "scion": "plans with schema_version 2, first committed in 63897e5"
+  },
+  "regression_coverage": [
+    "semantic::tests::a_number_with_a_method_on_it_has_a_type",
+    "semantic::tests::a_division_that_may_fail_is_done_in_f64",
+    "semantic::tests::a_position_cannot_be_negative"
+  ],
+  "remediations": [
+    {
+      "order": 1,
+      "label": "type the first bare number",
+      "change": "When every operand or both branches are literals, the first is written with its type (`1_i32`, `2.5_f64`). A division whose divisor is not a literal is done in f64. A literal position must fit `usize`, else P701.",
+      "verification": "Sweeps with seeds 3, 4 and 5 (2,000 candidates each): 2,177 accepted, all compile, and 474 actions tapped in random order without a panic."
+    }
+  ],
+  "reproduction": {
+    "typed-plan-without-a-type": [
+      "Compose at 63897e5 a derived `{ \"add\": [{ \"if\": \"on\", \"then\": 1, \"else\": 0 }, { \"if\": \"on\", \"then\": 1, \"else\": 0 }] }` and build it: E0689, can't call method `saturating_add` on ambiguous numeric type `{integer}`."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "typed-plan-without-a-type",
+      "statement": "The generator knew the type of a literal but wrote it without one. Rust infers a type for `1 + x`, but not for a method call on an expression made only of bare numbers, such as `(if on { 1 } else { 0 }).saturating_add(..)` or `2.5.round()`. Two neighbours: a guarded `f32` division was passed on as `Option<f64>`, and a negative literal position reached `Vec::get`.",
+      "trigger": "A version 2 plan that adds two `if` values with literal branches, rounds a literal, divides an `f32` by a state inside more arithmetic, or looks up a negative literal position.",
+      "verified_by": "The compiler errors before the change, the three regression tests, and the sweeps after it."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "Faults of the generator for `schema_version: 2` plans. Plans with version 1 copy Rust as written and are not affected.",
+  "severity": "medium",
+  "status": "resolved",
+  "symptoms": [
+    "`scion compose` accepts a plan that contains no custom Rust, and the screen fails to build with E0689, E0308 or E0277."
+  ],
+  "title": "Accepted typed plans that did not compile: bare numbers without a type, an f32 division and a negative position",
+  "version": "1.0.0"
+}

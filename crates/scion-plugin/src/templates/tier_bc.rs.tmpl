@@ -8,14 +8,17 @@
 
 use std::sync::Arc;
 
-{{SECRET_USES}}use scion_plugin::MockPluginClient;
+{{SECRET_USES}}use scion_plugin::{Contract, MockPluginClient};
 
 {{SECRET_REEXPORTS}}pub use scion_plugin::{PluginClient, PluginError, StreamControl};
 pub use serde_json::{Value, json};
 
-/// Catalog slug, and the name the platform host links the native adapter under.
+/// Catalog slug, and the name the native half answers to.
 pub const SLUG: &str = "{{SLUG}}";
 {{ADAPTERS}}
+/// What this crate and its native half agree on.
+pub static CONTRACT: Contract = {{CONTRACT}};
+
 {{CREDENTIALS}}
 /// {{NAME}} plugin.
 #[derive(Clone)]
@@ -29,9 +32,14 @@ impl {{TYPE}} {
         Self { client }
     }
 
-    /// Wraps the adapter the platform host linked, or fails with [`PluginError::NotLinked`].
+    /// Has the native half checked when the app starts. Call it before `run_app`.
+    pub fn declare() {
+        scion_plugin::declare(&CONTRACT);
+    }
+
+    /// The plugin in this app, or [`PluginError::NotLinked`] in a build without its native half.
     pub fn linked() -> Result<Self, PluginError> {
-        Ok(Self::new(scion_plugin::linked(SLUG)?))
+        Ok(Self::new(scion_plugin::linked_to(&CONTRACT)?))
     }
 {{OPERATIONS}}}
 

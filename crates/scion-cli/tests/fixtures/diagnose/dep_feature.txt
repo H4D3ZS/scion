@@ -1,0 +1,10 @@
+error: failed to select a version for `scion-framework`.
+    ... required by package `field-notes v0.1.0 (/work/scratch/dep_feature)`
+versions that meet the requirements `*` are: 0.1.0
+
+package `field-notes` depends on `scion-framework` with feature `tailwind` but `scion-framework` does not have that feature.
+help: available features: chat, commerce, components, dashboard, default, devtools, full, glass, hot-reload, kit, motion, net, ota, physics, presets, sdk-audio, sdk-biometrics, sdk-browser, sdk-camera, sdk-clipboard, sdk-device, sdk-document-picker, sdk-filesystem, sdk-haptics, sdk-location, sdk-media-library, sdk-network, sdk-permissions, sdk-photos, sdk-push, sdk-secure-store, sdk-share, sdk-sqlite, sdk-system-ui, sdk-video, shaders, social, ui, voice
+
+
+failed to select a version for `scion-framework` which could resolve this conflict
+exit: 101

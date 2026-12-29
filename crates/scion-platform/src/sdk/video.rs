@@ -83,7 +83,7 @@ pub fn seek(position_ms: u64) {
     with_backend(|c| c.seek(position_ms), || {});
 }
 
-/// Mutes or unmutes (no-op without a backend).
+/// Mutes or unmutes (no-op on Android, or without a backend).
 pub fn set_muted(muted: bool) {
     with_backend(|c| c.set_muted(muted), || {});
 }

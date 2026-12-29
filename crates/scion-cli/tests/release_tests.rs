@@ -220,12 +220,149 @@ fn fingerprint_ignores_what_a_cached_shell_can_be_given() {
         opts.build_number = 99;
     });
     assert_eq!(before, after);
+    let settings = fs::read_to_string(sandbox.app().join("scion.toml")).unwrap();
+    sandbox.write("app/scion.toml", settings.replace("[app]\n", "[app]\nversion = \"9.9.9\"\nbuild = 99\n"));
+    assert_eq!(before, sandbox.fingerprint(|_| {}));
 
     // With a guest, the app's code is in app.wasm.
     sandbox.write("app/scion.toml", "[ship]\nguest = \"demo-wasm\"\n");
     let before = sandbox.fingerprint(|_| {});
     sandbox.write("app/src/lib.rs", "//! Changed.\n");
     assert_eq!(before, sandbox.fingerprint(|_| {}));
+    // The guest does not bring the assets along.
+    sandbox.write("app/assets/logo.png", "png");
+    assert_ne!(before, sandbox.fingerprint(|_| {}));
+}
+
+#[test]
+fn fingerprint_covers_the_compiler_and_its_flags() {
+    let print = |rustc: &str, env: &[(&str, &str)]| {
+        let mut inputs = FingerprintInputs::default();
+        inputs.add_toolchain(rustc.into(), env.iter().map(|(k, v)| (k.into(), v.into())));
+        inputs.digest()
+    };
+    let plain = print("rustc 1.98.1", &[]);
+    assert_eq!(plain, print("rustc 1.98.1", &[("PATH", "/bin")]));
+    assert_eq!(plain, print("rustc 1.98.1", &[("CARGO_TARGET_DIR", "/t")]));
+    assert_ne!(plain, print("rustc 1.98.2", &[]));
+    for name in [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS",
+        "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+        "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "CC_aarch64_linux_android",
+    ] {
+        assert_ne!(
+            plain,
+            print("rustc 1.98.1", &[(name, "-Copt-level=1")]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn fingerprint_covers_modules_named_like_build_output() {
+    let sandbox = Sandbox::new();
+    let mut seen = BTreeSet::from([sandbox.fingerprint(|_| {})]);
+    for path in [
+        "app/src/target/mod.rs",
+        "app/src/dist/mod.rs",
+        "app/assets/dist/logo.svg",
+    ] {
+        sandbox.write(path, "one");
+        assert!(seen.insert(sandbox.fingerprint(|_| {})), "{path}");
+        sandbox.write(path, "two");
+        assert!(seen.insert(sandbox.fingerprint(|_| {})), "{path}");
+    }
+    // Real build output does not count, wherever it is.
+    for path in ["app/target/x.rs", "app/dist/x.js", "app/tool/out/x.rs"] {
+        sandbox.write("app/tool/out/CACHEDIR.TAG", "");
+        sandbox.write(path, "one");
+        assert!(!seen.insert(sandbox.fingerprint(|_| {})), "{path}");
+    }
+}
+
+#[test]
+fn fingerprint_covers_a_runner_in_a_parent_directory() {
+    let sandbox = Sandbox::new();
+    let mut prints = BTreeSet::new();
+    for dex in ["dex-1", "dex-2"] {
+        sandbox.write("templates/android-runner/classes.dex", dex);
+        let mut opts = sandbox.options(ShipPlatform::Android);
+        let settings = ReleaseSettings::resolve(&mut opts).unwrap();
+        prints.insert(
+            collect_inputs(&opts, &settings, SourceCoverage::Always)
+                .unwrap()
+                .digest(),
+        );
+    }
+    assert_eq!(prints.len(), 2);
+}
+
+/// An adapter is in the shell, so a cached shell of an app with a guest does not have a changed one.
+#[test]
+fn fingerprint_covers_the_android_adapters_of_plugins() {
+    let sandbox = Sandbox::new();
+    sandbox.write("app/plugins/pay/Cargo.toml", "[package]\nname = \"scion-plugin-pay\"\nversion = \"0.1.0\"\n");
+    sandbox.write("app/plugins/pay/scion-plugin.toml", "[plugin]\nname = \"scion-plugin-pay\"\nnative = [\"android\"]\n");
+    let mut prints = BTreeSet::new();
+    for java in ["one", "two"] {
+        sandbox.write("app/plugins/pay/native/android/PayPlugin.java", java);
+        let mut opts = sandbox.options(ShipPlatform::Android);
+        let mut settings = ReleaseSettings::resolve(&mut opts).unwrap();
+        settings.has_guest = true;
+        prints.insert(collect_inputs(&opts, &settings, SourceCoverage::UnlessGuest).unwrap().digest());
+    }
+    assert_eq!(prints.len(), 2);
+}
+
+#[test]
+fn fingerprint_covers_the_workspace_around_the_app() {
+    let sandbox = Sandbox::new();
+    sandbox.write(
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"app\", \"other\"]\n",
+    );
+    let other = |version: &str| format!("[package]\nname = \"other\"\nversion = \"{version}\"\n");
+    sandbox.write("other/Cargo.toml", other("0.1.0"));
+    sandbox.write("other/src/lib.rs", "");
+    let mut seen = BTreeSet::from([sandbox.fingerprint(|_| {})]);
+    assert!(
+        !seen.insert(sandbox.fingerprint(|_| {})),
+        "not deterministic"
+    );
+
+    // A member the app does not use shows in the shared lockfile only.
+    sandbox.write("other/Cargo.toml", other("0.2.0"));
+    assert!(seen.insert(sandbox.fingerprint(|_| {})), "Cargo.lock");
+    sandbox.write(
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"app\", \"other\"]\n\n[profile.release]\nopt-level = 3\n",
+    );
+    assert!(seen.insert(sandbox.fingerprint(|_| {})), "Cargo.toml");
+    for (path, flag) in [
+        (".cargo/config.toml", "one"),
+        (".cargo/config.toml", "two"),
+        ("app/.cargo/config.toml", "one"),
+    ] {
+        sandbox.write(
+            path,
+            format!("[target.aarch64-apple-ios]\nrustflags = [\"--cfg={flag}\"]\n"),
+        );
+        assert!(seen.insert(sandbox.fingerprint(|_| {})), "{path}: {flag}");
+    }
+
+    // The same holds when Cargo cannot resolve the project.
+    sandbox.write("other/Cargo.toml", "not a manifest");
+    seen.insert(sandbox.fingerprint(|_| {}));
+    sandbox.write("Cargo.lock", LOCK);
+    assert!(
+        seen.insert(sandbox.fingerprint(|_| {})),
+        "unresolved Cargo.lock"
+    );
 }
 
 // Cache decision
@@ -274,6 +411,20 @@ fn a_shell_is_reused_only_while_it_is_whole_and_nothing_native_changed() {
     assert!(hit(|_| {}));
     fs::remove_file(dir.join("shell.json")).unwrap();
     assert!(!hit(|_| {}), "an interrupted build is not a shell");
+}
+
+#[test]
+fn a_shell_with_a_guest_is_rebuilt_when_its_own_code_changes() {
+    let sandbox = Sandbox::new();
+    sandbox.write("app/scion.toml", "[ship]\nguest = \"demo-wasm\"\n");
+    let ipa = sandbox.write("built/demo.ipa", "signed");
+    cache_shell(&sandbox, ShipPlatform::Ios, &sandbox.decide(|_| {}).0, &ipa);
+    assert_eq!(sandbox.decide(|_| {}).1, CacheDecision::Hit);
+    sandbox.write("app/src/lib.rs", "//! Changed.\n");
+    assert!(matches!(
+        sandbox.decide(|_| {}).1,
+        CacheDecision::Miss { .. }
+    ));
 }
 
 #[test]
@@ -538,11 +689,31 @@ mod cli {
         IosBundleSpec, generate_ios_privacy_manifest, generate_ios_release_plist,
         inspect_zip_entries,
     };
-    use scion_ota::{PatchManifest, encode_hex, public_key_from_secret, verify_patch_manifest};
+    use scion_ota::{
+        AppIdentity, OtaError, PatchManifest, TrustedKeys, encode_hex, public_key_from_secret,
+        unix_now, verify_patch_manifest,
+    };
     use scion_wasm_abi::native_abi_fingerprint;
     use serde_json::Value;
 
     const KEY: [u8; 32] = [7; 32];
+
+    /// Whether version `native` of the demo app, on `channel`, accepts a patch.
+    fn accepts(
+        native: &str,
+        channel: &str,
+        manifest: &PatchManifest,
+        wasm: &[u8],
+    ) -> Result<(), OtaError> {
+        verify_patch_manifest(
+            &TrustedKeys::new(public_key_from_secret(&KEY)),
+            &AppIdentity::new("com.scion.demo", channel, native),
+            unix_now(),
+            manifest,
+            wasm,
+            &native_abi_fingerprint(),
+        )
+    }
 
     impl Sandbox {
         /// Puts a tool on `PATH` that logs its arguments, then runs `script`.
@@ -559,6 +730,12 @@ mod cli {
         }
 
         fn scion(&self, args: &[&str]) -> Output {
+            self.scion_with(args, &[])
+        }
+
+        /// [`Self::scion`] with more in its environment. Nothing of this machine's signing setup or Android
+        /// SDK is in it otherwise.
+        fn scion_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
             let key = self.write("signing.key", encode_hex(&KEY));
             let path = std::env::var("PATH").unwrap_or_default();
             let mut command = Command::new(env!("CARGO_BIN_EXE_scion"));
@@ -576,10 +753,72 @@ mod cli {
                 "SCION_IOS_TEAM_ID",
                 "SCION_IOS_PROVISIONING_PROFILE",
                 "ASC_KEY_ID",
+                "ANDROID_HOME",
+                "ANDROID_SDK_ROOT",
+                "SCION_ANDROID_KEYSTORE_PATH",
+                "SCION_ANDROID_KEY_ALIAS",
+                "SCION_ANDROID_KEYSTORE_PASS",
+                "SCION_ANDROID_KEY_PASS",
             ] {
                 command.env_remove(var);
             }
-            command.output().unwrap()
+            command.envs(env.iter().copied()).output().unwrap()
+        }
+
+        /// Makes the app the framework's demo, which passes every strict check: the CLI carries it compiled,
+        /// so `scion verify` runs without a build.
+        fn make_verifiable(&self) {
+            let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+            let read = |file: &str| fs::read_to_string(checkout.join(file)).unwrap();
+            self.write(
+                "app/Cargo.toml",
+                format!(
+                    "[package]\nname = \"hello-lippie\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n\
+                     [dependencies]\nscion-ui = {{ path = {:?} }}\n\n\
+                     [profile.release]\nopt-level = \"z\"\nlto = \"thin\"\nstrip = \"symbols\"\n",
+                    checkout.join("crates/scion-ui")
+                ),
+            );
+            self.write("app/src/lib.rs", read("examples/hello-lippie/src/lib.rs"));
+            // The versions this workspace builds with, so that Cargo has them all.
+            self.write("app/Cargo.lock", read("Cargo.lock"));
+            // `scion check` looks for an Android SDK, and a store build is refused where it finds none.
+            self.write("home/Library/Android/sdk/.keep", "");
+            self.audit_finds(false);
+        }
+
+        /// A dependency audit that finds a vulnerability, or none.
+        fn audit_finds(&self, vulnerable: bool) {
+            let list = if vulnerable {
+                r#"{"advisory":{"id":"RUSTSEC-2026-9999"},"package":{"name":"leaky","version":"1.0.0"}}"#
+            } else {
+                ""
+            };
+            self.tool("cargo-audit", &format!(r#"echo '{{"vulnerabilities":{{"list":[{list}]}},"warnings":{{}}}}'"#));
+        }
+
+        /// An Xcode that archives nothing and exports `ipa`.
+        fn xcode_exports(&self, ipa: &Path) {
+            let dwarf = "dSYMs/App.app.dSYM/Contents/Resources/DWARF/App";
+            self.tool(
+                "xcodebuild",
+                &format!(
+                    "while [ $# -gt 0 ]; do case \"$1\" in\n\
+                     archive) archive=1 ;;\n\
+                     -archivePath) [ -z \"$archive\" ] || {{ mkdir -p \"$2/$(dirname {dwarf})\"; echo line-tables > \"$2/{dwarf}\"; }} ;;\n\
+                     -exportPath) mkdir -p \"$2\"; cp '{}' \"$2/demo.ipa\" ;;\n\
+                     esac; shift; done",
+                    ipa.display()
+                ),
+            );
+        }
+
+        /// A `codesign` that signs nothing and reads entitlements back.
+        fn codesign_reads_back(&self) {
+            self.tool(
+                "codesign",
+                "case \"$1\" in -d) echo '<plist version=\"1.0\"><dict><key>get-task-allow</key><false/></dict></plist>' ;; esac",
+            );
         }
 
         fn json(&self, args: &[&str]) -> Value {
@@ -693,44 +932,36 @@ mod cli {
 
         let manifest: PatchManifest =
             serde_json::from_str(&unzipped(&ipa, "Payload/Demo.app/patch-manifest.json")).unwrap();
-        verify_patch_manifest(
-            &public_key_from_secret(&KEY),
-            &manifest,
-            b"\0asm-new",
-            &native_abi_fingerprint(),
-        )
-        .unwrap();
+        accepts("0.1.0", "staging", &manifest, b"\0asm-new").unwrap();
 
         let log = sandbox.log();
         let sign = log.lines().find(|line| line.starts_with("codesign --force")).unwrap();
         assert!(sign.contains("--sign - --entitlements"), "{sign}");
-        assert!(!log.contains("xcodebuild") && !log.contains("gradle"), "{log}");
+        // The fingerprint asks Xcode for its version, and nothing is built.
+        let built = log.replace("xcodebuild -version\n", "");
+        assert!(!built.contains("xcodebuild") && !built.contains("gradle"), "{log}");
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn a_miss_builds_in_the_cache_and_the_next_ship_is_a_hit() {
         let sandbox = Sandbox::new();
-        sandbox.codesign();
+        sandbox.make_verifiable();
+        sandbox.codesign_reads_back();
         sandbox.tool("rustup", "echo aarch64-apple-ios");
         let ipa = sandbox.ipa();
-        sandbox.tool(
-            "xcodebuild",
-            &format!(
-                "while [ $# -gt 0 ]; do case \"$1\" in\n\
-                 archive) archive=1 ;;\n\
-                 -archivePath) [ -z \"$archive\" ] || mkdir -p \"$2/dSYMs\" ;;\n\
-                 -exportPath) mkdir -p \"$2\"; cp '{}' \"$2/demo.ipa\" ;;\n\
-                 esac; shift; done",
-                ipa.display()
-            ),
+        sandbox.xcode_exports(&ipa);
+        sandbox.write(
+            "app/scion.toml",
+            "[app]\nbundle_id = \"com.scion.demo\"\n[ios]\nteam_id = \"TEAM123456\"\nsigning_identity = \"Me\"\n",
         );
-        sandbox.write("app/scion.toml", "[ios]\nteam_id = \"TEAM123456\"\nsigning_identity = \"Me\"\n");
         sandbox.fingerprint(|_| {}); // Has Cargo write its lockfile.
         let before = sandbox.app_files();
+        // TestFlight is a store, so the app is one that passes the strict checks. Only production keeps
+        // `App.xcarchive` and its dSYMs, which the next test covers.
         let ship = |build: &str| {
             sandbox.json(&[
-                "ship", "--stage", "production", "--platform", "ios", "--package", "demo",
+                "ship", "--stage", "post-dev", "--platform", "ios", "--package", "hello-lippie",
                 "--static-only", "--build-number", build, "--out-dir", "../out",
             ])
         };
@@ -738,12 +969,12 @@ mod cli {
         let report = ship("1");
         assert_eq!(report["cache"]["result"], "miss", "{report:#}");
         let fingerprint = report["native_fingerprint"].as_str().unwrap();
-        let dir = sandbox.scion_home().join("cache/ship/production/ios").join(fingerprint);
+        let dir = sandbox.scion_home().join("cache/ship/post-dev/ios").join(fingerprint);
+        assert_eq!(report["preflight"]["policy"], "blocking");
         for file in [
             "shell.json",
-            "demo.ipa",
+            "hello-lippie.ipa",
             "Entitlements.plist",
-            "App.xcarchive/dSYMs",
             "build/App.xcodeproj/project.pbxproj",
             "build/Info.plist",
             "build/Entitlements.plist",
@@ -753,11 +984,10 @@ mod cli {
             assert!(dir.join(file).exists(), "{file}");
         }
         let info = fs::read_to_string(dir.join("build/Info.plist")).unwrap();
-        assert!(info.contains("<key>ScionOtaChannel</key>\n    <string>production</string>"));
+        assert!(info.contains("<key>ScionOtaChannel</key>\n    <string>staging</string>"));
         let mut expected = before;
         expected.insert(sandbox.app().join("scion-abi.lock"));
         assert_eq!(sandbox.app_files(), expected, "the build left files in the app");
-        assert!(sandbox.0.join("out/demo-1.xcarchive/dSYMs").is_dir());
         assert_eq!(report["doctor"][0]["ok"], true);
 
         let built = sandbox.log();
@@ -772,7 +1002,332 @@ mod cli {
         assert_eq!(rows[0]["fingerprint"], fingerprint);
         let table = sandbox.scion(&["ship", "--status"]);
         let table = String::from_utf8_lossy(&table.stdout).into_owned();
-        assert!(table.contains("production") && table.contains(&fingerprint[..12]), "{table}");
+        assert!(table.contains("post-dev") && table.contains(&fingerprint[..12]), "{table}");
+    }
+
+    /// A crash in a store build can only be read with the dSYMs of that very build, so a production ship
+    /// keeps its archive twice: with the cached shell, and beside the app it delivers. The app here is the
+    /// framework's demo, because a production ship is refused unless `scion verify` ran and passed, and the
+    /// CLI carries that one compiled.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_production_ship_keeps_the_archive_and_its_dsyms() {
+        let sandbox = Sandbox::new();
+        sandbox.make_verifiable();
+        sandbox.write(
+            "app/scion.toml",
+            "[app]\nname = \"Demo\"\nbundle_id = \"com.scion.demo\"\n\
+             [ios]\nteam_id = \"TEAM123456\"\nsigning_identity = \"Me\"\n",
+        );
+        sandbox.tool("rustup", "echo aarch64-apple-ios");
+        sandbox.codesign_reads_back();
+        let ipa = sandbox.ipa();
+        let dwarf = "dSYMs/App.app.dSYM/Contents/Resources/DWARF/App";
+        sandbox.xcode_exports(&ipa);
+        let ship = |build: &str| {
+            sandbox.json(&[
+                "ship", "--stage", "production", "--platform", "ios", "--package", "hello-lippie",
+                "--static-only", "--build-number", build, "--out-dir", "../out",
+            ])
+        };
+
+        let report = ship("1");
+        // What a store build is refused without.
+        let preflight = &report["preflight"];
+        assert_eq!(preflight["verify"]["app"], "hello-lippie", "{report:#}");
+        assert_eq!(preflight["verify"]["passed"], true);
+        assert_eq!(preflight["check"]["status"], "pass");
+        assert!(sandbox.log().contains("cargo-audit audit --json"), "{}", sandbox.log());
+
+        assert_eq!(report["cache"]["result"], "miss");
+        let dir = sandbox.scion_home().join("cache/ship/production/ios").join(report["native_fingerprint"].as_str().unwrap());
+        assert!(dir.join("shell.json").is_file());
+        assert!(!dir.join("build/App.xcarchive").exists(), "moved, not kept twice");
+        let symbols = |archive: PathBuf| fs::read_to_string(archive.join(dwarf)).unwrap_or_else(|e| panic!("{}: {e}", archive.display()));
+        assert_eq!(symbols(dir.join("App.xcarchive")), "line-tables\n");
+        assert_eq!(symbols(sandbox.0.join("out/hello-lippie-1.xcarchive")), "line-tables\n");
+        assert!(sandbox.0.join("out/hello-lippie.ipa").is_file());
+        let info = fs::read_to_string(dir.join("build/Info.plist")).unwrap();
+        assert!(info.contains("<key>ScionOtaChannel</key>\n    <string>production</string>"));
+
+        // A shell from the cache holds the code of the first build, so it goes out with the same symbols.
+        let built = sandbox.log().matches("xcodebuild archive").count();
+        assert_eq!(ship("2")["cache"]["result"], "hit");
+        assert_eq!(sandbox.log().matches("xcodebuild archive").count(), built, "a hit builds nothing");
+        assert_eq!(symbols(sandbox.0.join("out/hello-lippie-2.xcarchive")), "line-tables\n");
+        assert_eq!(symbols(sandbox.0.join("out/hello-lippie-1.xcarchive")), "line-tables\n", "the first build's stay");
+    }
+
+    /// Cargo as it is, except that `build` compiles nothing and reports `built`, and that `metadata --no-deps`
+    /// goes through `filter`.
+    fn cargo_builds(sandbox: &Sandbox, built: &str, filter: &str) {
+        let real = scion_cli::paths::find_tool_in_path("cargo").unwrap();
+        let real = real.display();
+        sandbox.tool(
+            "cargo",
+            &format!(
+                "case \"$1 $2\" in\n\"metadata --no-deps\") '{real}' \"$@\" | {filter} ;;\n\
+                 build*) echo '{built}' ;;\n*) exec '{real}' \"$@\" ;;\nesac"
+            ),
+        );
+    }
+
+    /// The first production ship of a shell was held to the store checks, and every later one from the cache,
+    /// the uploaded one too, was only told what they found.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_cached_shell_is_held_to_the_store_checks_like_a_new_one() {
+        let sandbox = Sandbox::new();
+        sandbox.make_verifiable();
+        sandbox.write("app/scion.toml", "[app]\nbundle_id = \"com.scion.demo\"\n[ios]\nteam_id = \"TEAM123456\"\nsigning_identity = \"Me\"\n");
+        sandbox.tool("rustup", "echo aarch64-apple-ios");
+        sandbox.codesign_reads_back();
+        sandbox.xcode_exports(&sandbox.ipa());
+        sandbox.tool("xcrun", "exit 1");
+        cargo_builds(&sandbox, "", "cat");
+        let args = |build: &'static str, extra: &[&'static str]| {
+            let ship = [
+                "ship", "--stage", "production", "--platform", "ios", "--package", "hello-lippie",
+                "--static-only", "--out-dir", "../out", "--build-number", build,
+            ];
+            [&ship[..], extra].concat()
+        };
+        assert_eq!(sandbox.json(&args("1", &[]))["cache"]["result"], "miss");
+        assert_eq!(sandbox.json(&args("2", &[]))["cache"]["result"], "hit", "the shell is good for more than one ship");
+        let ipa = sandbox.0.join("out/hello-lippie.ipa");
+        let delivered = fs::read(&ipa).unwrap();
+
+        // Every case is tried, and what got through is said at the end.
+        let mut got_through = Vec::new();
+        let mut refused = |why: &str, other: &str| {
+            for upload in [&[][..], &["--upload"]] {
+                let before = sandbox.log();
+                let out = sandbox.scion(&args("3", upload));
+                let said = String::from_utf8_lossy(&out.stderr).into_owned();
+                let stopped = !out.status.success() && said.contains("pre-flight release gate failed") && said.contains(why);
+                // Nothing was signed, sent or delivered.
+                let log = sandbox.log();
+                let since = log.strip_prefix(&before).unwrap();
+                let untouched = !since.contains("codesign --force") && !since.contains("altool") && fs::read(&ipa).unwrap() == delivered;
+                if !stopped || !untouched || said.contains(other) {
+                    got_through.push(format!("{why} {upload:?}: exit {:?}, {}", out.status.code(), said.lines().last().unwrap_or_default()));
+                }
+            }
+        };
+        sandbox.audit_finds(true);
+        refused("RUSTSEC-2026-9999 in leaky 1.0.0", "never ran");
+        sandbox.audit_finds(false);
+        // The audit that found nothing is not the audit that did not happen.
+        sandbox.tool("cargo-audit", "echo no database >&2; exit 1");
+        refused("the dependency audit did not run", "never ran");
+        sandbox.audit_finds(false);
+
+        let sdk = sandbox.0.join("home/Library/Android/sdk");
+        fs::remove_dir_all(&sdk).unwrap();
+        refused("scion check reported DEGRADED", "never ran");
+        sandbox.write("home/Library/Android/sdk/.keep", "");
+
+        // An app that does not use Scion has nothing to verify, and `--static-only` does not try.
+        cargo_builds(&sandbox, "", "sed 's/\"name\":\"scion-ui\"/\"name\":\"other\"/'");
+        refused("scion verify never ran for `hello-lippie`", "RUSTSEC");
+        cargo_builds(&sandbox, "", "cat");
+        assert!(got_through.is_empty(), "{got_through:#?}");
+        assert_eq!(sandbox.json(&args("3", &[]))["cache"]["result"], "hit", "and it ships once they pass again");
+    }
+
+    /// What signs and packages for Android: the SDK, its NDK and a JDK. Without them this is not executed, and
+    /// the gate, which sets `SCION_REQUIRE_JVM`, fails.
+    struct Android {
+        sandbox: Sandbox,
+        sdk: String,
+        linker: PathBuf,
+    }
+
+    impl Android {
+        fn new() -> Option<Self> {
+            use scion_cli::paths::{find_android_build_tool, find_android_ndk_linker, find_android_sdk, find_jdk_tool};
+            let found = find_android_sdk().and_then(|sdk| {
+                find_android_build_tool(&sdk, "apksigner")?;
+                find_jdk_tool("keytool")?;
+                Some((sdk.display().to_string(), find_android_ndk_linker(&sdk, "arm64-v8a")?))
+            });
+            let Some((sdk, linker)) = found else {
+                assert!(std::env::var_os("SCION_REQUIRE_JVM").is_none(), "SCION_REQUIRE_JVM is set and there is no Android SDK with an NDK and a JDK");
+                eprintln!("not executed: no Android SDK with an NDK, or no JDK");
+                return None;
+            };
+            let android = Self { sandbox: Sandbox::new(), sdk, linker };
+            android.sandbox.audit_finds(false);
+            for (file, name) in [("release", "Example Ltd"), ("debug", "Android Debug")] {
+                let made = Command::new(find_jdk_tool("keytool").unwrap())
+                    .args(["-genkeypair", "-storepass", "throwaway", "-alias", "key", "-keyalg", "RSA", "-validity", "10000"])
+                    .args(["-dname", &format!("CN={name}"), "-keystore"])
+                    .arg(android.sandbox.0.join(format!("{file}.jks")))
+                    .output()
+                    .unwrap();
+                assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
+            }
+            Some(android)
+        }
+
+        /// Has `cargo build` of `package` report a library with everything the runner calls, and `text` in it.
+        fn library(&self, package: &str, text: &str) {
+            let natives: String = scion_cli::release_audit::runner_natives()
+                .iter()
+                .map(|native| format!("void Java_dev_scion_runner_ScionHost_{native}(void) {{}}\n"))
+                .collect();
+            let source = self.sandbox.write("lib.c", format!("__attribute__((used, retain)) const char text[] = \"{text}\";\n{natives}"));
+            let name = package.replace('-', "_");
+            let library = self.sandbox.write(&format!("built/lib{name}.so"), "");
+            let made = Command::new(&self.linker)
+                .args(["-shared", "-nostdlib", "-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384", "-o"])
+                .args([&library, &source])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+            let message = format!(
+                r#"{{"reason":"compiler-artifact","target":{{"name":"{name}"}},"filenames":["{}"],"executable":null}}"#,
+                library.display()
+            );
+            cargo_builds(&self.sandbox, &message, "cat");
+        }
+
+        fn ship(&self, package: &str, extra: &[&str]) -> Result<Value, String> {
+            let ship = ["ship", "--platform", "android", "--format", "apk", "--static-only", "--out-dir", "../out", "--package", package];
+            let env = [("ANDROID_HOME", self.sdk.as_str()), ("SCION_ANDROID_KEYSTORE_PASS", "throwaway"), ("SCION_ANDROID_KEY_ALIAS", "key")];
+            let out = self.sandbox.scion_with(&[&ship[..], extra].concat(), &env);
+            if out.status.success() {
+                Ok(serde_json::from_slice(&out.stdout).unwrap())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).into_owned())
+            }
+        }
+
+        fn builds(&self) -> usize {
+            self.sandbox.log().matches("cargo build").count()
+        }
+    }
+
+    const RELEASE: [&str; 2] = ["--keystore", "../release.jks"];
+    const POST_DEV: [&str; 4] = ["--stage", "post-dev", RELEASE[0], RELEASE[1]];
+
+    #[test]
+    fn a_release_key_gets_the_store_checks_without_a_stage() {
+        let Some(android) = Android::new() else { return };
+        // Nothing can verify this app, so nothing may sign it for release.
+        android.library("demo", "");
+        let said = android.ship("demo", &RELEASE).unwrap_err();
+        assert!(said.contains("pre-flight release gate failed") && said.contains("scion verify never ran for `demo`"), "{said}");
+        assert_eq!(android.builds(), 0, "it costs no build");
+        // `--ad-hoc` beside the key does not change who signs.
+        assert!(android.ship("demo", &[&RELEASE[..], &["--ad-hoc"]].concat()).unwrap_err().contains("never ran"));
+        assert!(!android.sandbox.0.join("out/demo.apk").exists());
+
+        // The same app with a debug key, given by name or made by Scion, is for the developer's own phones.
+        for key in [&["--keystore", "../debug.jks"][..], &["--ad-hoc"]] {
+            let report = android.ship("demo", key).unwrap();
+            assert_eq!((&report["ok"], &report["signing"]["state"]), (&Value::from(true), &Value::from("debug-signed")), "{key:?}");
+            assert_eq!(report["preflight"]["policy"], "advisory");
+            assert!(report["preflight"]["store_blockers"].to_string().contains("never ran"), "and is told: {report:#}");
+        }
+        // A dry run says what the real one would do.
+        let planned = android.ship("demo", &[&RELEASE[..], &["--dry-run"]].concat()).unwrap();
+        assert_eq!(planned["preflight"]["policy"], "preview");
+        // A keystore that cannot be read is not taken for a debug one in silence.
+        let said = android.ship("demo", &["--keystore", "../absent.jks"]).unwrap_err();
+        assert!(said.contains("not known before the build"), "{said}");
+    }
+
+    /// It used to be refused after the whole build, every time, because its package is signed for distribution.
+    #[test]
+    fn post_dev_delivers_a_distribution_signed_package_that_passes_the_store_checks() {
+        let Some(android) = Android::new() else { return };
+        android.sandbox.make_verifiable();
+        android.library("hello-lippie", "");
+        let apk = android.sandbox.0.join("out/hello-lippie.apk");
+        let report = android.ship("hello-lippie", &POST_DEV).unwrap();
+        assert_eq!((&report["ok"], &report["cache"]["result"]), (&Value::from(true), &Value::from("miss")), "{report:#}");
+        assert_eq!(report["signing"]["state"], "release-signed", "{report:#}");
+        assert_eq!(report["signing"]["certificate"], "Example Ltd");
+        assert_eq!((&report["preflight"]["policy"], &report["preflight"]["store_blockers"]), (&Value::from("blocking"), &serde_json::json!([])));
+        assert!(apk.is_file());
+        // Without a stage it is the same package under the same checks.
+        let plain = android.ship("hello-lippie", &RELEASE).unwrap();
+        assert_eq!((&plain["signing"]["state"], &plain["preflight"]["policy"]), (&Value::from("release-signed"), &Value::from("blocking")));
+
+        // One check that does not pass, on a hit, on a miss and without a stage.
+        let (built, delivered) = (android.builds(), fs::read(&apk).unwrap());
+        android.sandbox.audit_finds(true);
+        for extra in [&POST_DEV[..], &[&POST_DEV[..], &["--force-rebuild"]].concat(), &RELEASE] {
+            let said = android.ship("hello-lippie", extra).unwrap_err();
+            assert!(said.contains("pre-flight release gate failed") && said.contains("RUSTSEC-2026-9999"), "{extra:?}: {said}");
+        }
+        assert_eq!(android.builds(), built, "a failing check costs no build");
+        assert_eq!(fs::read(&apk).unwrap(), delivered);
+    }
+
+    /// The acceptance probe can inject touches and read views, and works in a release build.
+    #[test]
+    fn a_release_signed_package_with_the_acceptance_probe_is_refused() {
+        let Some(android) = Android::new() else { return };
+        android.sandbox.make_verifiable();
+        android.library("hello-lippie", "ScionAccept");
+        for key in [&RELEASE[..], &POST_DEV] {
+            let said = android.ship("hello-lippie", key).unwrap_err();
+            assert!(said.contains("SCION016") && said.contains("motion-acceptance") && said.contains("libhello_lippie.so"), "{key:?}: {said}");
+            assert!(said.contains("in a temporary directory and is removed"), "{said}");
+            assert!(!android.sandbox.0.join("out/hello-lippie.apk").exists());
+        }
+        // The acceptance app itself is packaged for a phone as before, and says what it is.
+        let report = android.ship("hello-lippie", &["--ad-hoc"]).unwrap();
+        assert!(report["notes"].to_string().contains("a store build refuses it"), "{report:#}");
+        assert!(report["audited_binaries"].to_string().contains("motion-acceptance"));
+    }
+
+    /// An Android build refuses an adapter it cannot compile. An iOS build left it out and succeeded, and every
+    /// method of the plugin was blocked on the phone.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_ios_adapter_that_no_build_compiles_stops_every_ios_build() {
+        let sandbox = Sandbox::new();
+        sandbox.write("app/src/main.rs", "fn main() {}\n");
+        sandbox.write("app/plugins/pay/Cargo.toml", "[package]\nname = \"scion-plugin-pay\"\nversion = \"0.1.0\"\n");
+        sandbox.write("app/plugins/pay/scion-plugin.toml", "[plugin]\nname = \"scion-plugin-pay\"\nnative = [\"ios\"]\n");
+        sandbox.write("app/plugins/pay/native/ios/PayPlugin.swift", "");
+        for tool in ["xcodebuild", "tart", "xcrun", "codesign"] {
+            sandbox.tool(tool, "exit 1");
+        }
+        sandbox.audit_finds(false);
+        cargo_builds(&sandbox, "", "cat");
+        let before = sandbox.app_files();
+        let mut got_through = Vec::new();
+        for args in [
+            &["ship", "--platform", "ios", "--ad-hoc", "--static-only"][..],
+            &["ship", "--platform", "ios", "--ad-hoc", "--static-only", "--cloud"],
+            &["ship", "--platform", "ios", "--ad-hoc", "--static-only", "--dry-run"],
+            &["ship", "--platform", "ios", "--ad-hoc", "--static-only", "--stage", "post-dev"],
+            &["ship", "--platform", "ios", "--static-only", "--stage", "production", "--team-id", "TEAM123456"],
+            &["dev", "--once", "--platform", "ios", "--package", "demo"],
+            &["deploy", "--ios", "--package", "demo", "--sign-only", "--p12", "a.p12", "--profile", "a.mobileprovision"],
+            &["build", "--release", "--platform", "ios"],
+            &["build", "--ios", "--package", "demo", "--p12", "a.p12", "--profile", "a.mobileprovision"],
+            &["open", "ios", "--no-open"],
+        ] {
+            let out = sandbox.scion(args);
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            if out.status.success() || !said.contains("unsupported: the iOS adapter of scion-plugin-pay") || !said.contains("PayPlugin.swift") {
+                got_through.push(format!("{args:?}: exit {:?}, {}", out.status.code(), said.lines().last().unwrap_or_default()));
+            }
+        }
+        assert!(got_through.is_empty(), "{got_through:#?}");
+        let log = sandbox.log();
+        let built = log.lines().find(|line| ["cargo build", "xcodebuild archive", "tart ", "codesign"].iter().any(|tool| line.starts_with(tool)));
+        assert_eq!(built, None, "{log}");
+        assert_eq!(sandbox.app_files().difference(&before).filter(|path| !path.ends_with("Cargo.lock")).count(), 0);
+
+        // An Android build of the same app does not care.
+        let said = sandbox.scion(&["ship", "--platform", "android", "--ad-hoc", "--static-only", "--dry-run"]);
+        assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
     }
 
     #[test]
@@ -781,6 +1336,8 @@ mod cli {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let runner = "templates/android-runner/ScionActivity.aar";
         sandbox.write(&format!("app/{runner}"), fs::read(root.join(runner)).unwrap());
+        sandbox.write("app/assets/logo.png", "png");
+        sandbox.write("app/assets/.DS_Store", "finder");
         let before = sandbox.app_files();
         let library = sandbox.write("libdemo.so", "elf");
         let mut opts = sandbox.options(ShipPlatform::Android);
@@ -814,6 +1371,9 @@ mod cli {
         assert!(manifest.contains("android:name=\"scion.ota_channel\" android:value=\"staging\""));
         assert!(dir.join("build/src/main/jniLibs/arm64-v8a/libdemo.so").is_file());
         assert!(dir.join("build/libs/scion-runner.jar").is_file());
+        let assets = dir.join("build/src/main/assets/assets");
+        assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
+        assert!(assets.join("logo.png").is_file());
         assert!(dir.join("build/settings.gradle.kts").is_file());
         assert_eq!(sandbox.app_files(), before);
     }
@@ -826,6 +1386,9 @@ mod cli {
         ]
     }
 
+    const SIGNABLE: &str =
+        "[app]\nbundle_id = \"com.scion.demo\"\n\n[ota]\nmin_native_version = \"1.0.0-beta\"\n\n";
+
     fn publishable() -> Sandbox {
         let sandbox = Sandbox::new();
         for tool in ["xcodebuild", "gradle", "gradlew", "codesign", "cargo", "curl"] {
@@ -833,6 +1396,7 @@ mod cli {
         }
         sandbox.write("app.wasm", "\0asm-patch");
         sandbox.write("app/scion-abi.lock", native_abi_fingerprint());
+        sandbox.write("app/scion.toml", SIGNABLE);
         sandbox
     }
 
@@ -847,13 +1411,12 @@ mod cli {
             let manifest: PatchManifest =
                 serde_json::from_slice(&fs::read(dir.join("patch-manifest.json")).unwrap()).unwrap();
             assert_eq!(manifest.version, "1.0.1");
-            verify_patch_manifest(
-                &public_key_from_secret(&KEY),
-                &manifest,
-                &wasm,
-                &native_abi_fingerprint(),
-            )
-            .unwrap();
+            accepts("1.0.0", channel, &manifest, &wasm).unwrap();
+            // Signed for that channel only.
+            assert!(matches!(
+                accepts("1.0.0", "another", &manifest, &wasm),
+                Err(OtaError::WrongChannel { .. })
+            ));
         }
         assert_eq!(sandbox.log(), "", "a native tool ran");
     }
@@ -871,13 +1434,43 @@ mod cli {
 
         assert!(sandbox.failure(&publish("dev", "2.0.0")).contains("no OTA channel"));
         sandbox.write("app.wasm", "not wasm");
-        assert!(sandbox.failure(&publish("production", "2.0.0")).contains("WebAssembly"));
+        assert!(sandbox.failure(&publish("production", "1.20.0")).contains("WebAssembly"));
         sandbox.write("app.wasm", "\0asm");
         sandbox.write("app/scion-abi.lock", "another");
-        assert!(sandbox.failure(&publish("production", "2.0.0")).contains("ABI changed"));
+        assert!(sandbox.failure(&publish("production", "1.20.0")).contains("ABI changed"));
         fs::remove_file(sandbox.app().join("scion-abi.lock")).unwrap();
-        assert!(sandbox.failure(&publish("production", "2.0.0")).contains("ship the app first"));
+        assert!(sandbox.failure(&publish("production", "1.20.0")).contains("ship the app first"));
         assert_eq!(sandbox.log(), "");
+    }
+
+    #[test]
+    fn publish_signs_only_what_a_device_would_accept() {
+        let sandbox = publishable();
+        let publish_with = |extra: &[&'static str]| [publish("production", "1.0.0"), extra.to_vec()].concat();
+        for (extra, problem) in [
+            (["--expires-days", "0"], "no device would accept"),
+            (["--expires-days", "367"], "no device would accept"),
+            (["--expires-days", "soon"], "not a number"),
+            (["--min-native", "newest"], "no device would accept"),
+            (["--min-native", "1.0.0"], "not newer than native"),
+            (["--min-native", "0.9.0"], "its own major version"),
+            (["--app-id", ""], "no device would accept"),
+        ] {
+            let error = sandbox.failure(&publish_with(&extra));
+            assert!(error.contains(problem), "{extra:?}: {error}");
+        }
+        assert!(sandbox.failure(&publish("production", "latest")).contains("not a version"));
+        // Neither the app nor the native version is guessed.
+        sandbox.write("app/scion.toml", "[ota]\nmin_native_version = \"1.0.0-beta\"\n");
+        assert!(sandbox.failure(&publish_with(&[])).contains("bundle_id"));
+        sandbox.write("app/scion.toml", "[app]\nbundle_id = \"com.scion.demo\"\n");
+        assert!(sandbox.failure(&publish_with(&[])).contains("min_native_version"));
+        assert!(!sandbox.app().join("dist/ota").exists());
+
+        sandbox.json(&publish_with(&["--min-native", "1.0.0-beta", "--expires-days", "7"]));
+        let raw = fs::read(sandbox.app().join("dist/ota/production/patch-manifest.json")).unwrap();
+        let manifest = PatchManifest::parse(&raw).unwrap();
+        assert_eq!(manifest.expires_at - manifest.issued_at, 7 * 24 * 60 * 60);
     }
 
     #[test]
@@ -885,7 +1478,10 @@ mod cli {
         let sandbox = publishable();
         sandbox.write(
             "app/scion.toml",
-            "[ota.channels]\nstaging = \"../cdn/staging\"\nproduction = \"https://cdn.example.com/live/\"\n",
+            format!(
+                "{SIGNABLE}[ota.channels]\nstaging = \"../cdn/staging\"\n\
+                 production = \"https://cdn.example.com/live/\"\n"
+            ),
         );
         sandbox.json(&publish("post-dev", "1.0.0"));
         assert!(sandbox.0.join("cdn/staging/app.wasm").is_file());
@@ -915,7 +1511,10 @@ mod cli {
         sandbox.tool("curl", newer);
         assert!(sandbox.failure(&push("production", "1.0.2")).contains("downgrade"));
 
-        sandbox.write("app/scion.toml", "[ota.channels]\nproduction = \"http://cdn.example.com\"\n");
+        sandbox.write(
+            "app/scion.toml",
+            format!("{SIGNABLE}[ota.channels]\nproduction = \"http://cdn.example.com\"\n"),
+        );
         assert!(sandbox.failure(&push("production", "1.0.3")).contains("https"));
     }
 
@@ -928,8 +1527,10 @@ mod cli {
         sandbox.tool("open", "exit 1");
         sandbox.write("vendor/Scan.xcframework/ios-arm64/Scan.framework/Scan", "lib");
         sandbox.write("vendor/Old.xcframework/ios-arm64/libold.a", "lib");
-        sandbox.write("app/icon.png", "png");
+        let icon = scion_cli::png::Image::square(1024, |_, _| [20, 90, 200, 255]);
+        sandbox.write("app/icon.png", icon.encode().unwrap());
         sandbox.write("app/assets/logo.png", "png");
+        sandbox.write("app/assets/.DS_Store", "finder");
         sandbox.write("app/.gitignore", "/target");
         sandbox.write(
             "app/scion-plugin.toml",
@@ -983,6 +1584,8 @@ mod cli {
             let phase = project.lines().find(|line| line.contains("PBXResourcesBuildPhase")).unwrap();
             assert!(phase.contains(build), "{resource} is not copied into the app");
         }
+        let assets: Vec<_> = fs::read_dir(ios.join("assets")).unwrap().flatten().collect();
+        assert_eq!(assets.len(), 1, "{assets:?}");
         // Frameworks are embedded, static libraries are not.
         assert_eq!(project.matches("CodeSignOnCopy").count(), 1);
 
@@ -1022,6 +1625,241 @@ mod cli {
         let again = fs::metadata(ios.join("App.xcodeproj/project.pbxproj")).unwrap().modified().unwrap();
         assert_eq!(written, again);
         assert_eq!(sandbox.log(), "", "--no-open ran a tool");
+    }
+
+    /// The project is read here, not built: whether Xcode builds, signs and embeds it takes an account.
+    #[test]
+    fn an_app_extension_is_a_target_of_its_own_inside_the_app() {
+        let sandbox = Sandbox::new();
+        sandbox.write(
+            "app/scion.toml",
+            "[app]\nname = \"Demo\"\nbundle_id = \"com.example.demo\"\n[ios]\nteam_id = \"TEAM123456\"\n",
+        );
+        let out = sandbox.scion(&["open", "ios", "--no-open", "--new-extension", "notify"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let stub = sandbox.app().join("native/ios/extensions/notify/NotificationService.swift");
+        assert!(fs::read_to_string(&stub).unwrap().contains("class NotificationService: UNNotificationServiceExtension"));
+        let config = fs::read_to_string(sandbox.app().join("scion.toml")).unwrap();
+        assert!(config.starts_with("[app]") && config.ends_with("[ios.extensions.notify]\nkind = \"notification-service\"\n"), "{config}");
+        assert!(run_check(&sandbox.app(), false).passed, "Swift is allowed there");
+        assert!(sandbox.failure(&["open", "ios", "--no-open", "--new-extension", "notify"]).contains("already"));
+
+        sandbox.write("app/scion.toml", format!("{config}app_groups = [\"group.com.example.demo\"]\n"));
+        assert!(sandbox.scion(&["open", "ios", "--no-open"]).status.success());
+        let ios = sandbox.app().join(".scion/ios");
+        let read = |file: &str| fs::read_to_string(ios.join(file)).unwrap();
+        let project = read("App.xcodeproj/project.pbxproj");
+
+        // An object is `ID = { .. };` on a line of its own, and one refers to another by its ID.
+        let id = |of: &dyn Fn(&str) -> bool| {
+            let line = project.lines().find(|line| line.contains(" = { isa = ") && of(line));
+            line.unwrap_or_else(|| panic!("not in {project}")).split_whitespace().next().unwrap().to_string()
+        };
+        let find = |isa: &str, with: &str| id(&|line| line.contains(&format!("isa = {isa};")) && line.contains(with));
+        let extension = find("PBXNativeTarget", "com.apple.product-type.app-extension");
+        let dependency = find("PBXTargetDependency", &format!("target = {extension};"));
+        let app = find("PBXNativeTarget", "com.apple.product-type.application\"");
+        let line = |id: &str| project.lines().find(|line| line.trim_start().starts_with(&format!("{id} = "))).unwrap();
+        assert!(line(&app).contains(&format!("dependencies = ({dependency},)")), "the app is built after it");
+        assert!(line(&find("PBXProject", "")).contains(&format!("targets = ({app},{extension},)")));
+        let product = find("PBXFileReference", "notify.appex");
+        let embed = find("PBXCopyFilesBuildPhase", "dstSubfolderSpec = 13");
+        assert!(line(&embed).contains(&find("PBXBuildFile", &format!("fileRef = {product};"))) && line(&app).contains(&embed));
+        // The CLI is told where it runs with the links resolved, and `/var` is one on a Mac.
+        let source = format!("path = \"{}\"", stub.canonicalize().unwrap().display());
+        assert!(project.contains(&source), "the source stays where it is: {source}");
+        for setting in [
+            "PRODUCT_BUNDLE_IDENTIFIER = \"com.example.demo.notify\"",
+            "PRODUCT_BUNDLE_IDENTIFIER = \"com.example.demo\"",
+            "APPLICATION_EXTENSION_API_ONLY = \"YES\"",
+            "SKIP_INSTALL = \"YES\"",
+            "INFOPLIST_FILE = \"Extensions/notify/Info.plist\"",
+        ] {
+            // Debug and Release.
+            assert_eq!(project.matches(setting).count(), 2, "{setting}");
+        }
+        assert_eq!(project.matches("DEVELOPMENT_TEAM = \"TEAM123456\"").count(), 4, "one team signs both");
+        if cfg!(target_os = "macos") {
+            let lint = Command::new("/usr/bin/plutil").arg("-lint").arg(ios.join("App.xcodeproj/project.pbxproj")).output().unwrap();
+            assert!(lint.status.success(), "{}", String::from_utf8_lossy(&lint.stdout));
+        }
+
+        let plist = |file: &str| plist::Value::from_file(ios.join(file)).unwrap().into_dictionary().unwrap();
+        let (own, apps) = (plist("Extensions/notify/Info.plist"), plist("Info.plist"));
+        for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+            assert_eq!(own[key], apps[key], "{key}");
+        }
+        let point = own["NSExtension"].as_dictionary().unwrap();
+        assert_eq!(point["NSExtensionPointIdentifier"].as_string(), Some("com.apple.usernotifications.service"));
+        assert_eq!(point["NSExtensionPrincipalClass"].as_string(), Some("$(PRODUCT_MODULE_NAME).NotificationService"));
+        for signed in ["Extensions/notify/Entitlements.plist", "Entitlements.plist"] {
+            let groups = &plist(signed)["com.apple.security.application-groups"];
+            assert_eq!(groups.as_array().unwrap()[0].as_string(), Some("group.com.example.demo"), "{signed}");
+        }
+        assert_eq!(plist("Extensions/notify/PrivacyInfo.xcprivacy")["NSPrivacyTracking"].as_boolean(), Some(false));
+    }
+
+    /// The one thing here that Xcode itself has to say: that it reads the project, and makes the extension
+    /// out of it. Unsigned, for a device, so it takes neither an account nor a simulator. The app around it
+    /// is not built, because that compiles Rust for minutes.
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "needs Xcode with the iOS platform"]
+    fn xcode_builds_the_app_extension() {
+        let sandbox = Sandbox::new();
+        sandbox.write("app/scion.toml", "[app]\nname = \"Demo\"\nbundle_id = \"com.example.demo\"\nversion = \"1.4.0\"\n");
+        assert!(sandbox.scion(&["open", "ios", "--no-open", "--new-extension", "notify"]).status.success());
+        let made = sandbox.0.join("made");
+        let setting = |name: &str, dir: &str| format!("{name}={}", made.join(dir).display());
+        let out = Command::new("xcodebuild")
+            .arg("-project")
+            .arg(sandbox.app().join(".scion/ios/App.xcodeproj"))
+            .args(["-target", "notify", "-configuration", "Release", "-sdk", "iphoneos", "CODE_SIGNING_ALLOWED=NO"])
+            .args([setting("SYMROOT", "products"), setting("OBJROOT", "objects"), setting("MODULE_CACHE_DIR", "modules")])
+            .arg("build")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
+        let extension = made.join("products/Release-iphoneos/notify.appex");
+        assert!(extension.join("notify").is_file() && extension.join("PrivacyInfo.xcprivacy").is_file(), "{said}");
+        let info = plist::Value::from_file(extension.join("Info.plist")).unwrap().into_dictionary().unwrap();
+        for (key, value) in [("CFBundleIdentifier", "com.example.demo.notify"), ("CFBundleExecutable", "notify"), ("CFBundlePackageType", "XPC!")] {
+            assert_eq!(info[key].as_string(), Some(value), "{key}");
+        }
+        let point = info["NSExtension"].as_dictionary().unwrap();
+        assert_eq!(point["NSExtensionPrincipalClass"].as_string(), Some("notify.NotificationService"));
+    }
+
+    /// Scion's own packager makes one bundle. It used to have nothing to leave out.
+    #[test]
+    fn a_build_without_xcode_refuses_an_app_extension() {
+        let sandbox = Sandbox::new();
+        assert!(matches!(sandbox.decide(|_| {}).1, CacheDecision::Miss { reason } if !reason.contains("extension")));
+        assert!(sandbox.scion(&["open", "ios", "--no-open", "--new-extension", "notify"]).status.success());
+        let direct = ShipOptions { stage: None, ..sandbox.options(ShipPlatform::Ios) };
+        let said = scion_cli::ship::run_ship(&direct).unwrap_err();
+        assert!(said.contains("unsupported") && said.contains("notify") && said.contains("--stage"), "{said}");
+        // A development build goes on without it, and says so.
+        let note = scion_cli::xcode::extension::left_out(&sandbox.app(), "demo").unwrap();
+        assert!(note.is_some_and(|note| note.contains("notify") && note.contains("scion open ios")));
+        // Nor is a shell signed again: only its main bundle would get the new version.
+        let (_, decision) = sandbox.decide(|_| {});
+        assert!(matches!(decision, CacheDecision::Miss { reason } if reason.contains("extension")));
+    }
+
+    #[test]
+    fn an_extension_that_cannot_be_built_is_an_error() {
+        let table = "[ios.extensions.notify]\nkind = \"notification-service\"\n";
+        let source = "app/native/ios/extensions/notify/NotificationService.swift";
+        for (config, marker, why) in [
+            (table.to_string(), true, "no sources in"),
+            (table.replace("notification-service", "widget"), true, "'widget' is unsupported"),
+            (format!("{table}app_group = \"x\"\n"), true, "unknown setting 'app_group'"),
+            (format!("{table}app_groups = [\"com.example\"]\n"), true, "has to start with 'group.'"),
+            (format!("{table}sources = \"ios/notify\"\n"), true, "native/ios/extensions"),
+            (table.replace("notify", "demo"), true, "is the app itself"),
+            (table.to_string(), false, "native = [\"ios\"]"),
+        ] {
+            let sandbox = Sandbox::new();
+            sandbox.write("app/scion.toml", &config);
+            if marker {
+                sandbox.write("app/scion-plugin.toml", "[plugin]\nname = \"demo-native\"\nnative = [\"ios\"]\n");
+            }
+            if why != "no sources in" {
+                sandbox.write(source, "import UserNotifications\n");
+            }
+            let said = sandbox.failure(&["open", "ios", "--no-open"]);
+            assert!(said.contains(why), "{why}: {said}");
+        }
+    }
+
+    /// `scion ai init` writes a `scion-plugin.toml` too, and it opens nothing. Swift written beside it would
+    /// fail `scion check`, so it is not written.
+    #[test]
+    fn a_new_extension_is_not_put_where_the_check_would_refuse_it() {
+        let sandbox = Sandbox::new();
+        let marker = "[ai]\nbackend = \"hybrid\"\n";
+        sandbox.write("app/scion-plugin.toml", marker);
+        let said = sandbox.failure(&["open", "ios", "--no-open", "--new-extension", "notify"]);
+        assert!(said.contains("native = [\"ios\"]"), "{said}");
+        assert!(!sandbox.app().join("native").exists());
+        assert_eq!(fs::read_to_string(sandbox.app().join("scion-plugin.toml")).unwrap(), marker);
+    }
+
+    /// The catalogue turns two plugins away for want of an extension, and its reason is only as true as the
+    /// list of kinds here.
+    #[test]
+    fn the_catalogue_names_the_extensions_that_can_be_made() {
+        use scion_cli::xcode::extension::ExtensionKind;
+        let catalog = scion_plugin::PluginCatalog::builtin().unwrap();
+        let reasons: Vec<&str> = catalog.entries().iter().filter_map(|entry| entry.caveats.unsupported.as_deref()).collect();
+        assert_eq!(reasons.len(), 2);
+        for reason in reasons {
+            assert!(reason.contains("widget extension") && reason.contains("a build with Xcode"), "{reason}");
+            for kind in ExtensionKind::ALL {
+                assert!(reason.contains(&kind.name().replace('-', " ")), "{kind:?} is not in: {reason}");
+            }
+        }
+    }
+
+    /// The door is as wide as the directory: a plugin's `native/`, and only its own languages.
+    #[test]
+    fn native_sources_are_allowed_in_a_plugin_and_nowhere_else() {
+        let sandbox = Sandbox::new();
+        let plugin = "app/plugins/scion-plugin-pay";
+        sandbox.write(&format!("{plugin}/Cargo.toml"), "[package]\nname = \"scion-plugin-pay\"\nversion = \"0.1.0\"\n");
+        sandbox.write(&format!("{plugin}/native/ios/Pay.swift"), "");
+        sandbox.write(&format!("{plugin}/native/android/Pay.kt"), "");
+        let refused = || -> Vec<String> {
+            let found = run_check(&sandbox.app(), false).diagnostics;
+            let mut files: Vec<_> = found.into_iter().filter(|d| ["SCION004", "SCION005"].contains(&&*d.code)).map(|d| d.file).collect();
+            files.sort();
+            files
+        };
+        assert_eq!(refused().len(), 2, "a directory called `native` is not enough");
+        sandbox.write(&format!("{plugin}/scion-plugin.toml"), "[plugin]\nname = \"pay\"\nnative = [\"ios\", \"android\"]\n");
+        assert_eq!(refused(), Vec::<String>::new());
+        for wrong in ["native/ios/Pay.kt", "native/ios/Package.swift", "native/android/build.gradle.kts", "native/Pay.swift", "src/Pay.swift"] {
+            sandbox.write(&format!("{plugin}/{wrong}"), "");
+        }
+        assert_eq!(refused().len(), 5, "{:?}", refused());
+    }
+
+    #[test]
+    fn the_xcode_build_script_compiles_under_the_build_lock() {
+        let sandbox = Sandbox::new();
+        assert!(sandbox.scion(&["open", "ios", "--no-open"]).status.success());
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_scion"), sandbox.write("bin/.keep", "").with_file_name("scion")).unwrap();
+        let held = sandbox.0.join("held.json");
+        // The lock and the script both ask Cargo where the build writes.
+        let app = sandbox.app().display().to_string();
+        let metadata = format!(
+            r#"{{\"workspace_root\":\"{app}\",\"target_directory\":\"${{CARGO_TARGET_DIR:-{app}/target}}\"}}"#
+        );
+        sandbox.tool(
+            "cargo",
+            &format!(
+                "if [ \"$1\" = metadata ]; then echo \"{metadata}\"; exit; fi\n[ \"$1\" = rustc ] || exit 1\nscion build-lock status --json > '{}'\n\
+                 mkdir -p \"$CARGO_TARGET_DIR/$3/release\"\necho lib > \"$CARGO_TARGET_DIR/$3/release/libdemo.a\"",
+                held.display()
+            ),
+        );
+        let ios = sandbox.app().join(".scion/ios");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let out = Command::new("/bin/sh")
+            .arg(ios.join("build-native.sh"))
+            .env("PATH", format!("{}:{path}", sandbox.0.join("bin").display()))
+            .env("HOME", sandbox.0.join("home"))
+            .env("SRCROOT", &ios)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("SCION_BUILD_LOCK_TOKEN")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(ios.join("build/libscion_app.a").is_file());
+        let held = fs::read_to_string(held).unwrap();
+        assert!(held.contains("\"held\"") && held.contains("build-native.sh"), "{held}");
     }
 
     #[test]

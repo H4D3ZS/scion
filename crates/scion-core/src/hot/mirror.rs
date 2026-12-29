@@ -27,6 +27,12 @@ enum PropKey {
     ListTemplate,
     ListItem(usize),
     Placeholder,
+    PlaceholderText,
+    TextInsets,
+    Surface,
+    Control,
+    A11yState,
+    A11yTree,
     ReturnKey,
     Refreshing,
     Transform,
@@ -86,6 +92,12 @@ fn prop_key(op: &MutationOp) -> Option<(NodeId, PropKey)> {
         MutationOp::BindListTemplate { id, .. } => (*id, PropKey::ListTemplate),
         MutationOp::UpdateListItem { id, slot_index, .. } => (*id, PropKey::ListItem(*slot_index)),
         MutationOp::SetImagePlaceholder { id, .. } => (*id, PropKey::Placeholder),
+        MutationOp::SetPlaceholder { id, .. } => (*id, PropKey::PlaceholderText),
+        MutationOp::SetTextInsets { id, .. } => (*id, PropKey::TextInsets),
+        MutationOp::SetSurface { id, .. } => (*id, PropKey::Surface),
+        MutationOp::SetControl { id, .. } => (*id, PropKey::Control),
+        MutationOp::SetA11yState { id, .. } => (*id, PropKey::A11yState),
+        MutationOp::SetA11yTree { id, .. } => (*id, PropKey::A11yTree),
         MutationOp::SetReturnKeyType { id, .. } => (*id, PropKey::ReturnKey),
         MutationOp::SetRefreshing { id, .. } => (*id, PropKey::Refreshing),
         MutationOp::SetTransform { id, .. } => (*id, PropKey::Transform),
@@ -133,6 +145,9 @@ fn reset(id: NodeId, key: &PropKey) -> Option<MutationOp> {
             let b = BackgroundStyle::default();
             MutationOp::SetBackground { id, color_rgba: b.color_rgba, corner_radius: b.corner_radius, border_width: b.border_width, border_rgba: b.border_rgba }
         }
+        PropKey::Surface => MutationOp::SetSurface { id, surface: Box::default() },
+        PropKey::A11yState => MutationOp::SetA11yState { id, state: crate::control::A11yState::default() },
+        PropKey::A11yTree => MutationOp::SetA11yTree { id, tree: crate::control::A11yTree::Auto },
         PropKey::Text => MutationOp::SetText { id, text: String::new() },
         PropKey::Refreshing => MutationOp::SetRefreshing { id, refreshing: false },
         PropKey::ScrollAxis => MutationOp::SetScrollAxis { id, axis: crate::node::ScrollAxis::Vertical },
@@ -236,7 +251,8 @@ impl ViewMirror {
                 self.detach(*id);
                 self.nodes.insert(*id, MirrorNode { kind: *kind, parent: None, children: Vec::new(), props: BTreeMap::new(), seq: self.seq });
             }
-            MutationOp::DestroyView { id } => {
+            // An exiting view has left the tree: nothing may be reconciled onto it.
+            MutationOp::DestroyView { id } | MutationOp::RetainGhost { id, .. } => {
                 self.detach(*id);
                 if let Some(node) = self.nodes.remove(id) {
                     for child in node.children {

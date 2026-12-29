@@ -10,28 +10,51 @@
 #
 #   ios_plist_keys / ios_entitlements   "KEY=text", "KEY=true" or "KEY=[item,item]"
 #   operations (tier A)                 "name METHOD /path/{param}[ form|text|raw][ full|queued]"
-#   operations (tier B, C)              "name call" or "name stream"
+#   operations (tier B, C)              "name call" or "name stream": JSON in and out, and the caller waits
+#                                       "name call [main] [deadline=MS|none] arg:type.. -> field:type.."
+#                                       "name stream [main] [ordered|latest|samples] arg:type.. -> field:type.."
+#                                       "name permission NSxUsageDescription android.permission.X"
+#                                       "name view" and "launch|foreground|inactive|background|low_memory hook"
 #   auth (tier A)                       "header NAME template", "query NAME template",
 #                                       "body NAME template" or "basic template", where
 #                                       {SECRET} reads one of `env_secrets` from SecureStorage
+#
+# With types an entry gets a client that is awaited and ends in one of six ways. Types are text, int, float,
+# bool, bytes and json, with `?` for one that may be absent and `[]` for a list; `-> nothing` is an answer
+# without fields. All calls and streams of an entry have types, or none. `main` calls the adapter on the main
+# thread, and `deadline=none` is for an answer that a person gives (otherwise 60 seconds). `latest` keeps the
+# newest event, `samples` drops the oldest of many, and an `ordered` stream, the default, ends rather than
+# lose one. A signature is written from the documentation of the platform or the SDK, never from a guess.
 #
 # A trailing `?` on an `env_secrets` entry makes it optional. An empty `base_url` means the service
 # is per-tenant or your own backend, so the app must call `with_base_url`. Modifiers: `full` returns
 # the whole HTTP response, and `queued` adds an offline-queued variant. `android_components` is an
 # optional list of XML fragments for the manifest's <application> element.
+#
+# How far an entry is from a plugin that works is `standing` in `scion plugin info`, and it is never assumed.
+# These optional lines say what the other fields cannot:
+#   delegated_to = "sdk::camera"   the framework has it; `scion plugin add` refuses the entry and names the module
+#   unsupported  = "..."           it needs something no Scion build makes; refused as well
+#   defects      = ["no-view"]     also "min-sdk" and "coordinates". A literal `aps-environment` and a
+#                                  FIREBASE_API_KEY read at run time are defects too, and are read from the entry
+#   verified     = "docs/..."      where the evidence is that an HTTP client ran against the real service. No entry has it
+#   verified_on  = ["android docs/..."]  the same for a native half, phone by phone: what ran on Android says
+#                                  nothing of iOS, and the standing then says "verified on Android only"
+#   note         = "..."           what somebody should know before choosing it
 
 [[plugin]]
 slug = "revenuecat"
 name = "RevenueCat"
 category = "payments"
-tier = "B"
+tier = "C"
 summary = "RevenueCat subscription offerings, entitlements and purchase restore over native billing"
 platforms = ["ios", "android"]
+note = "It is the vendor's SDK over StoreKit and Play Billing. It asks for an activity with the launch mode standard or singleTop, and Scion's is singleTask: a purchase can be cancelled when the user leaves to approve it."
 ios_frameworks = ["StoreKit"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
-android_maven_deps = ["com.android.billingclient:billing:8.3.0"]
+android_maven_deps = ["com.revenuecat.purchases:purchases:11.11.2"]
 env_secrets = ["REVENUECAT_PUBLIC_SDK_KEY"]
 operations = ["offerings call", "purchase call", "restore_purchases call", "customer_info call", "watch_customer_info stream"]
 quickstart_snippet = '''
@@ -53,6 +76,7 @@ category = "payments"
 tier = "C"
 summary = "Stripe PaymentSheet, Apple Pay and Google Pay checkout"
 platforms = ["ios", "android"]
+note = "For a hosted checkout page no plugin is needed: open it in the browser."
 ios_frameworks = ["StripePaymentSheet", "PassKit"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to scan codes and documents that you point it at."]
 ios_entitlements = ["com.apple.developer.in-app-payments=[merchant.com.example.app]"]
@@ -85,14 +109,24 @@ ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["products call", "purchase call", "current_entitlements call", "restore_purchases call", "watch_transactions stream"]
+operations = ["products call ids:text[] -> products:json[] missing:text[]", "purchase call main deadline=none product:text quantity:int? account:text? -> verified:bool jws:text transaction:json", "unfinished_transactions call -> transactions:json[]", "finish_transaction call id:text -> nothing", "current_entitlements call -> transactions:json[]", "restore_purchases call main deadline=none -> transactions:json[]", "watch_transactions stream ordered -> verified:bool jws:text transaction:json"]
 quickstart_snippet = '''
-use scion_plugin_storekit2::{PluginError, Storekit2Plugin, json};
+use scion_plugin_storekit2::{NativeFailure, Outcome, Storekit2Plugin};
 
-pub fn quickstart() -> Result<(), PluginError> {
-    let plugin = Storekit2Plugin::linked()?;
-    let result = plugin.products(&json!({ "product_ids": ["pro_monthly"] }))?;
-    println!("{result}");
+/// Buys `product`. Access comes from the transaction, which may arrive days later and from another device.
+pub async fn quickstart(product: &str) -> Result<(), NativeFailure> {
+    let store = Storekit2Plugin::linked()?;
+    match store.purchase(product, None, None).await {
+        Ok(purchase) if purchase.verified => {
+            // Deliver, record, and only then finish: StoreKit brings an unfinished one back.
+            println!("{}", purchase.jws);
+        }
+        Ok(_) => println!("not verified: ask the server, and do not finish it"),
+        // Ask to Buy, or no answer: it may have been bought. Say so, and do not buy again.
+        Err(failure) if failure.outcome == Outcome::Inconclusive => println!("{}", failure.text()),
+        Err(failure) if failure.outcome == Outcome::NotExecuted => {}
+        Err(failure) => return Err(failure),
+    }
     Ok(())
 }
 '''
@@ -102,15 +136,16 @@ slug = "play-billing"
 name = "Google Play Billing"
 category = "payments"
 tier = "B"
-summary = "Google Play Billing products, subscriptions and purchase acknowledgement"
+summary = "Google Play Billing products, subscriptions, acknowledgement and consumption"
 platforms = ["android"]
+note = "A purchase can be pending, and Google refunds one that is not acknowledged within three days. The calls have no types yet."
 ios_frameworks = []
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
 android_maven_deps = ["com.android.billingclient:billing:8.3.0"]
 env_secrets = []
-operations = ["query_products call", "launch_purchase call", "acknowledge_purchase call", "query_purchases call", "watch_purchases stream"]
+operations = ["query_products call", "launch_purchase call", "acknowledge_purchase call", "consume_purchase call", "query_purchases call", "watch_purchases stream"]
 quickstart_snippet = '''
 use scion_plugin_play_billing::{PlayBillingPlugin, PluginError, json};
 
@@ -126,14 +161,15 @@ pub fn quickstart() -> Result<(), PluginError> {
 slug = "adapty"
 name = "Adapty"
 category = "payments"
-tier = "B"
+tier = "C"
 summary = "Adapty paywalls, subscription profiles and A/B tested offers over native billing"
 platforms = ["ios", "android"]
+defects = ["coordinates"]
 ios_frameworks = ["StoreKit"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
-android_maven_deps = ["com.android.billingclient:billing:8.3.0"]
+android_maven_deps = []
 env_secrets = ["ADAPTY_PUBLIC_SDK_KEY"]
 operations = ["get_paywall call", "make_purchase call", "restore_purchases call", "get_profile call"]
 quickstart_snippet = '''
@@ -178,14 +214,15 @@ pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
 slug = "qonversion"
 name = "Qonversion"
 category = "payments"
-tier = "B"
+tier = "C"
 summary = "Qonversion subscription products, entitlements and experiments over native billing"
 platforms = ["ios", "android"]
+defects = ["coordinates"]
 ios_frameworks = ["StoreKit"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
-android_maven_deps = ["com.android.billingclient:billing:8.3.0"]
+android_maven_deps = []
 env_secrets = ["QONVERSION_PROJECT_KEY"]
 operations = ["offerings call", "purchase call", "check_entitlements call", "restore_purchases call"]
 quickstart_snippet = '''
@@ -368,7 +405,9 @@ name = "Lemon Squeezy"
 category = "payments"
 tier = "A"
 summary = "Lemon Squeezy license activation, validation and deactivation"
-platforms = ["ios", "android", "web"]
+# Not on iOS: App Review guideline 3.1.1 forbids unlocking an app with licence keys.
+platforms = ["android", "web"]
+note = "Not on iOS: unlocking software with a licence key is against App Store guideline 3.1.1."
 ios_frameworks = []
 ios_plist_keys = []
 ios_entitlements = []
@@ -1063,6 +1102,7 @@ category = "backend"
 tier = "B"
 summary = "Local SQLite database using the operating system's own library"
 platforms = ["ios", "android"]
+delegated_to = "sdk::sqlite"
 ios_frameworks = []
 ios_plist_keys = []
 ios_entitlements = []
@@ -1228,6 +1268,7 @@ category = "messaging"
 tier = "B"
 summary = "Apple Push Notification service registration and delivery on iOS"
 platforms = ["ios"]
+delegated_to = "sdk::push"
 ios_frameworks = ["UserNotifications", "UIKit"]
 ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
 ios_entitlements = ["aps-environment=production"]
@@ -1253,6 +1294,7 @@ category = "messaging"
 tier = "C"
 summary = "Firebase Cloud Messaging tokens, topics and messages"
 platforms = ["ios", "android"]
+note = "On Android it needs a service class and a newer DataStore for 16 KB pages."
 ios_frameworks = ["FirebaseMessaging", "FirebaseCore", "UserNotifications"]
 ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
 ios_entitlements = ["aps-environment=production"]
@@ -1276,14 +1318,15 @@ pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
 slug = "onesignal"
 name = "OneSignal"
 category = "messaging"
-tier = "B"
+tier = "C"
 summary = "OneSignal push subscription, user tags and notification events over native push"
 platforms = ["ios", "android"]
+note = "On iOS, images, delivery receipts and badges need a notification service extension, and no Scion build makes one."
 ios_frameworks = ["UserNotifications", "UIKit"]
 ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
 ios_entitlements = ["aps-environment=production"]
 android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
-android_maven_deps = []
+android_maven_deps = ["com.onesignal:OneSignal:5.11.2"]
 env_secrets = ["ONESIGNAL_APP_ID"]
 operations = ["request_permission call", "login call", "add_tags call", "watch_notifications stream"]
 quickstart_snippet = '''
@@ -1445,6 +1488,7 @@ category = "messaging"
 tier = "B"
 summary = "Scheduled local notifications and reminders"
 platforms = ["ios", "android"]
+delegated_to = "sdk::push"
 ios_frameworks = ["UserNotifications"]
 ios_plist_keys = []
 ios_entitlements = []
@@ -1470,6 +1514,7 @@ category = "messaging"
 tier = "B"
 summary = "Lock Screen and Dynamic Island Live Activities through ActivityKit"
 platforms = ["ios"]
+unsupported = "a Live Activity is drawn by a widget extension of the app, and the one kind of extension a Scion build makes is a notification service, in a build with Xcode and with no plugin's adapter in it"
 ios_frameworks = ["ActivityKit", "WidgetKit"]
 ios_plist_keys = ["NSSupportsLiveActivities=true"]
 ios_entitlements = ["aps-environment=production"]
@@ -1495,6 +1540,7 @@ category = "analytics"
 tier = "A"
 summary = "Sentry error and crash reporting over the envelope API with an offline SQLite queue"
 platforms = ["ios", "android"]
+note = "Handled errors only. A process that has died sends nothing, so this reports no crash."
 ios_frameworks = []
 ios_plist_keys = []
 ios_entitlements = []
@@ -1947,6 +1993,7 @@ category = "maps"
 tier = "B"
 summary = "Native MKMapView maps, annotations and local search on iOS"
 platforms = ["ios"]
+defects = ["no-view"]
 ios_frameworks = ["MapKit", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
 ios_entitlements = []
@@ -1972,6 +2019,7 @@ category = "maps"
 tier = "C"
 summary = "Google Maps SDK map views, markers and camera control"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["GoogleMaps", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
 ios_entitlements = []
@@ -1998,6 +2046,7 @@ category = "maps"
 tier = "C"
 summary = "Mapbox vector maps, styles and camera animations"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["MapboxMaps", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "MBXAccessToken=REPLACE_WITH_MAPBOX_PUBLIC_TOKEN"]
 ios_entitlements = []
@@ -2024,6 +2073,7 @@ category = "maps"
 tier = "C"
 summary = "MapLibre Native open-source vector maps"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["MapLibre", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
 ios_entitlements = []
@@ -2049,6 +2099,7 @@ category = "maps"
 tier = "B"
 summary = "Device location fixes and continuous position updates"
 platforms = ["ios", "android"]
+delegated_to = "sdk::location"
 ios_frameworks = ["CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
 ios_entitlements = []
@@ -2180,6 +2231,7 @@ category = "maps"
 tier = "C"
 summary = "Mapbox Navigation turn-by-turn voice guidance"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["MapboxNavigationCore", "MapboxNavigationUIKit", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "NSLocationAlwaysAndWhenInUseUsageDescription=Your location is used in the background to alert you when you arrive at or leave a place.", "UIBackgroundModes=[location,audio]", "MBXAccessToken=REPLACE_WITH_MAPBOX_PUBLIC_TOKEN"]
 ios_entitlements = []
@@ -2260,6 +2312,7 @@ category = "media"
 tier = "B"
 summary = "Photo and video capture with the native camera"
 platforms = ["ios", "android"]
+delegated_to = "sdk::camera"
 ios_frameworks = ["AVFoundation", "UIKit"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to capture photos and video that you choose to take or share.", "NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to."]
 ios_entitlements = []
@@ -2285,6 +2338,7 @@ category = "media"
 tier = "B"
 summary = "QR code and barcode scanning"
 platforms = ["ios", "android"]
+delegated_to = "sdk::camera"
 ios_frameworks = ["AVFoundation", "Vision"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to scan codes and documents that you point it at."]
 ios_entitlements = []
@@ -2310,6 +2364,7 @@ category = "media"
 tier = "B"
 summary = "System photo and video picker that needs no library permission"
 platforms = ["ios", "android"]
+delegated_to = "sdk::photos"
 ios_frameworks = ["PhotosUI"]
 ios_plist_keys = []
 ios_entitlements = []
@@ -2360,6 +2415,7 @@ category = "media"
 tier = "B"
 summary = "Hardware-accelerated video playback with Picture in Picture"
 platforms = ["ios", "android"]
+delegated_to = "sdk::video"
 ios_frameworks = ["AVKit", "AVFoundation"]
 ios_plist_keys = ["UIBackgroundModes=[audio]"]
 ios_entitlements = []
@@ -2445,6 +2501,7 @@ category = "media"
 tier = "B"
 summary = "Microphone recording and low-latency audio playback"
 platforms = ["ios", "android"]
+delegated_to = "sdk::audio"
 ios_frameworks = ["AVFAudio", "AVFoundation"]
 ios_plist_keys = ["NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to."]
 ios_entitlements = []
@@ -2499,16 +2556,18 @@ ios_frameworks = ["Lottie"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = []
-android_maven_deps = ["com.airbnb.android:lottie:6.6.0"]
+android_maven_deps = ["com.airbnb.android:lottie:6.7.1"]
 env_secrets = []
-operations = ["load call", "play call", "pause call", "set_progress call"]
+operations = ["animation view", "play call main deadline=none player:text from_progress:float? to_progress:float? times:int? speed:float? -> finished:bool", "pause call main player:text -> progress:float", "seek call main player:text progress:float -> nothing"]
 quickstart_snippet = '''
-use scion_plugin_lottie::{LottiePlugin, PluginError, json};
+use scion_plugin_lottie::{LottiePlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+// Mount it first: `cx.platform_view(plugin.animation_view()?)` with the parameters
+// `{"player": "done", "asset": "confetti.json"}`.
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = LottiePlugin::linked()?;
-    let result = plugin.load(&json!({ "asset": "confetti.json", "loop": true }))?;
-    println!("{result}");
+    let played = plugin.play("done", None, None, Some(1), None).await?;
+    println!("to the end: {}", played.finished);
     Ok(())
 }
 '''
@@ -2520,20 +2579,22 @@ category = "media"
 tier = "C"
 summary = "Rive interactive state-machine animations"
 platforms = ["ios", "android"]
+note = "State machine inputs, triggers and events are what Rive calls its legacy API: deprecated in 11.17.2 on Android and 6.32.1 on iOS in favour of data binding, and to be removed. An adapter written now should look there first, and may change these calls."
 ios_frameworks = ["RiveRuntime"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = []
-android_maven_deps = ["app.rive:rive-android:9.11.0"]
+android_maven_deps = ["app.rive:rive-android:11.17.2"]
 env_secrets = []
-operations = ["load call", "fire_trigger call", "set_input call", "watch_events stream"]
+operations = ["canvas view", "set_input call main player:text input:text value:json -> nothing", "fire_trigger call main player:text input:text -> nothing", "watch_events stream main ordered player:text -> event:text properties:json"]
 quickstart_snippet = '''
-use scion_plugin_rive::{PluginError, RivePlugin, json};
+use scion_plugin_rive::{NativeFailure, RivePlugin};
 
-pub fn quickstart() -> Result<(), PluginError> {
+// Mount it first: `cx.platform_view(plugin.canvas_view()?)` with the parameters
+// `{"player": "button", "asset": "button.riv", "state_machine": "State Machine 1"}`.
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = RivePlugin::linked()?;
-    let result = plugin.load(&json!({ "asset": "button.riv", "state_machine": "State Machine 1" }))?;
-    println!("{result}");
+    plugin.fire_trigger("button", "press").await?;
     Ok(())
 }
 '''
@@ -2545,6 +2606,7 @@ category = "media"
 tier = "B"
 summary = "PDF rendering, page thumbnails and text extraction"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["PDFKit"]
 ios_plist_keys = []
 ios_entitlements = []
@@ -2620,6 +2682,7 @@ category = "media"
 tier = "B"
 summary = "Augmented-reality world tracking and object placement"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["ARKit", "RealityKit"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to place virtual objects in your surroundings."]
 ios_entitlements = []
@@ -2704,6 +2767,7 @@ category = "media"
 tier = "C"
 summary = "FFmpeg transcoding, trimming and muxing"
 platforms = ["ios", "android"]
+note = "The upstream project is retired."
 ios_frameworks = ["ffmpegkit", "AVFoundation", "VideoToolbox"]
 ios_plist_keys = []
 ios_entitlements = []
@@ -2929,6 +2993,7 @@ category = "ai"
 tier = "B"
 summary = "Live speech recognition with the system recognizer"
 platforms = ["ios", "android"]
+note = "The `voice` feature of the framework links the Speech framework and refuses to start. This entry has no adapter either."
 ios_frameworks = ["Speech", "AVFAudio"]
 ios_plist_keys = ["NSMicrophoneUsageDescription=The microphone is used to record audio when you ask the app to.", "NSSpeechRecognitionUsageDescription=Speech recognition is used to turn your voice into text."]
 ios_entitlements = []
@@ -3079,6 +3144,7 @@ category = "rtc"
 tier = "C"
 summary = "LiveKit WebRTC audio, video and data rooms"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["LiveKit", "AVFoundation"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio]"]
 ios_entitlements = []
@@ -3105,6 +3171,7 @@ category = "rtc"
 tier = "C"
 summary = "Daily WebRTC video calls"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["Daily", "AVFoundation"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio,voip]"]
 ios_entitlements = []
@@ -3131,6 +3198,7 @@ category = "rtc"
 tier = "C"
 summary = "Agora real-time voice, video and live streaming"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["AgoraRtcKit", "AVFoundation"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio]"]
 ios_entitlements = []
@@ -3157,6 +3225,7 @@ category = "rtc"
 tier = "C"
 summary = "Twilio Programmable Video and Voice"
 platforms = ["ios", "android"]
+defects = ["no-view"]
 ios_frameworks = ["TwilioVideo", "TwilioVoice", "AVFoundation"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio,voip]"]
 ios_entitlements = []
@@ -3292,6 +3361,7 @@ category = "growth"
 tier = "B"
 summary = "Universal Links, App Links and custom URL schemes"
 platforms = ["ios", "android"]
+note = "The router already receives a universal link when it arrives. Nothing else writes the associated-domains entitlement into a build yet, which is what this entry is still for."
 ios_frameworks = ["UIKit"]
 ios_plist_keys = []
 ios_entitlements = ["com.apple.developer.associated-domains=[applinks:example.com]"]
@@ -3446,6 +3516,7 @@ category = "growth"
 tier = "B"
 summary = "Store version check and in-app update prompt"
 platforms = ["ios", "android"]
+note = "iOS has no API that updates an app in place."
 ios_frameworks = ["StoreKit"]
 ios_plist_keys = []
 ios_entitlements = []
@@ -3471,6 +3542,7 @@ category = "growth"
 tier = "B"
 summary = "Native share sheet for text, links and files"
 platforms = ["ios", "android"]
+delegated_to = "sdk::share"
 ios_frameworks = ["UIKit"]
 ios_plist_keys = []
 ios_entitlements = []
@@ -3496,6 +3568,7 @@ category = "hardware"
 tier = "B"
 summary = "Face ID, Touch ID and Android BiometricPrompt authentication"
 platforms = ["ios", "android"]
+delegated_to = "sdk::biometrics"
 ios_frameworks = ["LocalAuthentication"]
 ios_plist_keys = ["NSFaceIDUsageDescription=Face ID is used to unlock your protected data."]
 ios_entitlements = []
@@ -3521,20 +3594,21 @@ category = "hardware"
 tier = "B"
 summary = "Keychain and Android Keystore encrypted key-value storage"
 platforms = ["ios", "android"]
-ios_frameworks = ["Security", "LocalAuthentication"]
-ios_plist_keys = ["NSFaceIDUsageDescription=Face ID is used to unlock your protected data."]
+ios_frameworks = ["Security"]
+ios_plist_keys = []
 ios_entitlements = []
-android_permissions = ["android.permission.USE_BIOMETRIC", "android.permission.USE_FINGERPRINT"]
+android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["set_item call", "get_item call", "delete_item call"]
+# The methods of `scion_plugin::SecureStorageClient`, which is built in: the hosts have the native half.
+operations = ["set call", "get call", "delete call"]
 quickstart_snippet = '''
 use scion_plugin_secure_storage::{PluginError, SecureStoragePlugin, json};
 
 pub fn quickstart() -> Result<(), PluginError> {
     let plugin = SecureStoragePlugin::linked()?;
-    let result = plugin.set_item(&json!({ "account": "session", "value": "opaque", "require_biometrics": true }))?;
-    println!("{result}");
+    let value = scion_plugin::base64::encode(b"opaque");
+    plugin.set(&json!({ "key": "session", "value_base64": value }))?;
     Ok(())
 }
 '''
@@ -3621,6 +3695,8 @@ category = "hardware"
 tier = "C"
 summary = "Android Health Connect activity and vitals records"
 platforms = ["android"]
+defects = ["min-sdk"]
+note = "The library is an alpha and needs Android 8 (API 26); Scion supports Android 7 (API 24)."
 ios_frameworks = []
 ios_plist_keys = []
 ios_entitlements = []
@@ -3696,6 +3772,7 @@ category = "hardware"
 tier = "B"
 summary = "System document picker for opening and saving files"
 platforms = ["ios", "android"]
+delegated_to = "sdk::document_picker"
 ios_frameworks = ["UIKit", "UniformTypeIdentifiers"]
 ios_plist_keys = []
 ios_entitlements = []
@@ -3721,6 +3798,7 @@ category = "hardware"
 tier = "B"
 summary = "Impact, selection and custom haptic patterns"
 platforms = ["ios", "android"]
+delegated_to = "sdk::haptics"
 ios_frameworks = ["UIKit", "CoreHaptics"]
 ios_plist_keys = []
 ios_entitlements = []
@@ -3746,6 +3824,7 @@ category = "hardware"
 tier = "B"
 summary = "Connectivity type, reachability and Wi-Fi details"
 platforms = ["ios", "android"]
+note = "`sdk::network` has the connection status already. This adds the Wi-Fi name."
 ios_frameworks = ["Network", "SystemConfiguration"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
 ios_entitlements = ["com.apple.developer.networking.wifi-info=true"]
@@ -3771,20 +3850,21 @@ category = "hardware"
 tier = "B"
 summary = "Battery level, charging, thermal state and low-power mode"
 platforms = ["ios", "android"]
+verified_on = ["android docs/evidence/framework-09/plugin-bridge/device-power-android.md"]
 ios_frameworks = ["UIKit"]
 ios_plist_keys = []
 ios_entitlements = []
-android_permissions = ["android.permission.WAKE_LOCK"]
+android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["battery_state call", "keep_awake call", "watch_power_state stream"]
+operations = ["battery_state call main -> level:float? charging:bool low_power:bool thermal:text", "keep_awake call main on:bool -> nothing", "watch_power_state stream main latest -> level:float? charging:bool low_power:bool thermal:text"]
 quickstart_snippet = '''
-use scion_plugin_device_power::{DevicePowerPlugin, PluginError, json};
+use scion_plugin_device_power::{DevicePowerPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = DevicePowerPlugin::linked()?;
-    let result = plugin.battery_state(&json!({ "include_thermal": true }))?;
-    println!("{result}");
+    let battery = plugin.battery_state().await?;
+    println!("{:?}, charging: {}", battery.level, battery.charging);
     Ok(())
 }
 '''
@@ -3796,8 +3876,10 @@ category = "hardware"
 tier = "B"
 summary = "Deferred background refresh and processing tasks"
 platforms = ["ios", "android"]
+delegated_to = "sdk::background_tasks"
 ios_frameworks = ["BackgroundTasks"]
-ios_plist_keys = ["UIBackgroundModes=[fetch,processing]", "BGTaskSchedulerPermittedIdentifiers=[com.example.app.refresh]"]
+# The app adds its own task identifiers to BGTaskSchedulerPermittedIdentifiers; iOS refuses one that is not there.
+ios_plist_keys = ["UIBackgroundModes=[fetch,processing]"]
 ios_entitlements = []
 android_permissions = ["android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.WAKE_LOCK"]
 android_maven_deps = ["androidx.work:work-runtime:2.10.0"]
@@ -3821,6 +3903,7 @@ category = "hardware"
 tier = "B"
 summary = "Home Screen widget timelines and shared data"
 platforms = ["ios", "android"]
+unsupported = "on iOS a widget is a widget extension of the app, and the one kind of extension a Scion build makes is a notification service, in a build with Xcode and with no plugin's adapter in it; the Android half needs only a receiver and is not written"
 ios_frameworks = ["WidgetKit"]
 ios_plist_keys = []
 ios_entitlements = ["com.apple.security.application-groups=[group.com.example.app]"]
@@ -3977,7 +4060,9 @@ summary = "App Attest and Play Integrity device attestation"
 platforms = ["ios", "android"]
 ios_frameworks = ["DeviceCheck"]
 ios_plist_keys = []
-ios_entitlements = ["com.apple.developer.devicecheck.appattest-environment=production"]
+# No environment: without the key a development build uses Apple's sandbox, and with `production` it would
+# write into fraud metrics that cannot be reset. Store builds use production either way.
+ios_entitlements = []
 android_permissions = ["android.permission.INTERNET"]
 android_maven_deps = ["com.google.android.play:integrity:1.4.0"]
 env_secrets = []

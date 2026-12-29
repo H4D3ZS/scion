@@ -1,0 +1,79 @@
+{
+  "area": [
+    "build",
+    "storage",
+    "layout"
+  ],
+  "evidence": [
+    {
+      "contents": "sizes with and without debug information and the incremental cache",
+      "path": "docs/BUILD_TOOLCHAIN.md"
+    }
+  ],
+  "id": "0027-layout-engine-in-every-program",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Debug information is too large, so the profile has to give some up.",
+      "correction": "`line-tables-only` is already the small setting. Most of it was the same code and the same names again, once for each program."
+    },
+    {
+      "assumption": "The long names repeat because one crate is compiled in many parts.",
+      "correction": "They repeat because each program had its own copy of the code they name."
+    }
+  ],
+  "known_limitations": [
+    "Calls to the measurer are no longer inlined. With one that costs nothing, a layout pass over 1,500 nodes takes 39 µs (3.5%) longer on the reference host.",
+    "Other generic functions can do the same. Nothing looks for them; the test covers this one."
+  ],
+  "negative_results": [
+    {
+      "finding": "Saves another 528 of 2,951 MiB and costs the function names and lines of a crash. Not done.",
+      "subject": "no debug information"
+    },
+    {
+      "finding": "Less than half the size, but a build after an edit took twice as long. It suits a single full run, and continuous integration sets it.",
+      "subject": "`CARGO_INCREMENTAL=0` while developing"
+    }
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "none",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "hardening_tests::all_measurers_share_one_copy_of_the_layout_algorithms"
+  ],
+  "remediations": [
+    {
+      "change": "`LayoutEngine::compute` and `compute_with_available_space` stay generic and call one private method that takes `&mut dyn TextMeasurer`.",
+      "label": "one copy of the algorithms",
+      "order": 1,
+      "verification": "A clean `cargo test --workspace --no-run` wrote 2,951 instead of 5,002 MiB. The gallery's release packages changed by -1.6% (iOS), +0.1% (Android) and -0.1% (web), and both versions ask for the same frames. With old and new taking turns, the build after an edit went from 23.8 to 16.3 s for one in `scion-layout` and from 0.56 to 0.39 s for one in an app (medians of 3 and 6)."
+    }
+  ],
+  "reproduction": {
+    "generic-down-to-the-closure": [
+      "Make `run` in `crates/scion-layout/src/engine.rs` generic over the measurer again.",
+      "Run `cargo test -p scion-layout --test hardening_tests one_copy`: it counts 3 copies."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "generic-down-to-the-closure",
+      "statement": "The layout pass was generic over the text measurer, and so was the closure it gives to taffy. Rust compiles a generic function again for each type and program, so every test and app contained its own copy of all of taffy's algorithms.",
+      "trigger": "A public generic function that hands a closure to a generic library.",
+      "verified_by": "Reading the names in all build outputs, and counting the copies in one test program: 3 before, 1 after."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "A clean debug build of all tests writes 5 GB.",
+    "Half of what compiled units and incremental caches hold is names that contain `taffy`, some of them 44 KB long."
+  ],
+  "title": "Every test and app compiled the whole layout library again, which was two fifths of a debug build",
+  "version": "1.0.0"
+}

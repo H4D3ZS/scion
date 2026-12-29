@@ -1,0 +1,140 @@
+=== sdk cross-check at 2026-12-29T01:37:02Z
+
+--- clipboard (sdk::clipboard::set_string -> ClipboardManager) ---
+No shell command implementation.
+
+--- vibrator (sdk::haptics::impact -> Vibrator.vibrate) ---
+  VibrationSettings:
+    vibrateOn = true
+    vibrateInputDevices = false
+    batterySaverMode = false
+--
+    VibrationIntensities:
+      UNKNOWN = MEDIUM, default: MEDIUM
+      ALARM = MEDIUM, default: MEDIUM
+      TOUCH = MEDIUM, default: MEDIUM
+--
+    VibrationConfig:
+      ignoreVibrationsOnWirelessCharger = false
+      defaultVibrationAmplitude = 255
+      hapticChannelMaxAmplitude = 0.0
+      rampStepDurationMs = 5
+      rampDownDurationMs = 0
+      requestVibrationParamsForUsages = [ALARM, RINGTONE, NOTIFICATION, COMMUNICATION_REQUEST]
+      requestVibrationParamsTimeoutMs = 50
+  
+  VibrationScaler:
+    ScaleLevels:
+      VERY_LOW = 0.6
+      LOW = 0.8
+--
+  CurrentVibration:
+    null
+  
+  NextVibration:
+    null
+  
+  
+  Recent vibrations:
+  
+  
+  Aggregated vibration history:
+  
+  
+  VibratorControlService:
+--
+    hasPendingVibrationParamsRequest = false
+
+--- notifications (sdk::push -> NotificationManager) ---
+PackagePreferences:
+      AppSettings: com.android.ons (1001) fixedImportance=true
+      AppSettings: com.scion.android_contract_probe (10158)
+        NotificationChannel{mId='scion_default', mName=Notifications, mDescription=, mImportance=3, mBypassDnd=false, mLockscreenVisibility=-1000, mSound=content://settings/system/notification_sound, mLights=false, mLightColor=0, mVibrationPattern=null, mVibrationEffect=null, mUserLockedFields=0, mUserVisibleTaskShown=false, mVibrationEnabled=false, mShowBadge=true, mDeleted=false, mDeletedTimeMs=-1, mGroup='null', mAudioAttributes=AudioAttributes: usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null, mBlockableSystem=false, mAllowBubbles=-1, mImportanceLockedDefaultApp=false, mOriginalImp=3, mParent=null, mConversationId=null, mDemoted=false, mImportantConvo=false, mLastNotificationUpdateTimeMs=0}
+      AppSettings: com.android.internal.display.cutout.emulation.corner (10026)
+      AppSettings: com.android.emergency (10116) defaultAppLocked=true
+      AppSettings: com.android.localtransport (1000) fixedImportance=true
+      AppSettings: com.android.pacprocessor (10082)
+      AppSettings: com.android.wallpaper (10121) importance=NONE userSet=false
+      AppSettings: com.android.systemui.emulation.pixel_3 (10015)
+      AppSettings: com.android.credentialmanager (10076)
+channels:
+Unknown command: list_channels
+permission state:
+      runtime permissions:
+        android.permission.CAMERA: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+
+Queries:
+  system apps queryable: false
+  queries via forceQueryable:
+  queries via package name:
+  queries via component:
+    com.android.settings.intelligence:
+      com.scion.android_contract_probe
+  queryable via interaction:
+    User 0:
+      [com.android.keychain,com.android.location.fused,com.android.settings,com.android.emulator.multidisplay,com.android.localtransport,com.android.server.telecom,com.android.dynsystem,android,com.android.inputdevices,com.android.DeviceAsWebcam,com.android.providers.settings]:
+        com.scion.android_contract_probe
+      com.android.webview:
+        com.scion.android_contract_probe
+      com.android.inputmethod.latin:
+        com.scion.android_contract_probe
+      com.scion.android_contract_probe:
+
+--- declared permissions (what the packaged manifest asked for) ---
+    requested permissions:
+      android.permission.INTERNET
+      android.permission.CAMERA
+      android.permission.RECORD_AUDIO
+    install permissions:
+      android.permission.INTERNET: granted=true
+    User 0: ceDataInode=344633 deDataInode=41528 installed=true hidden=false suspended=false distractionFlags=0 stopped=false notLaunched=false enabled=0 instant=false virtual=false quarantined=false
+      installReason=0
+      dataDir=/data/user/0/com.scion.android_contract_probe
+      firstInstallTime=2026-12-29 09:34:14
+      uninstallReason=0
+      overlay paths:
+        /product/overlay/EmulationPixel5/EmulationPixel5Overlay.apk
+        /data/resource-cache/com.android.systemui-neutral-hwQ5.frro
+        /data/resource-cache/com.android.systemui-accent-uVy5.frro
+        /data/resource-cache/com.android.systemui-dynamic-J4Jn.frro
+      legacy overlay paths:
+        /product/overlay/EmulationPixel5/EmulationPixel5Overlay.apk
+      gids=[3003]
+      runtime permissions:
+        android.permission.CAMERA: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+
+--- keep awake (sdk::system_ui::set_keep_awake -> FLAG_KEEP_SCREEN_ON) ---
+    mDisplayId=0 taskId=730 mSession=Session{c385e37 14569:u0a10158} mClient=android.os.BinderProxy@b60f0e
+    mOwnerUid=10158 showForAllUsers=false package=com.scion.android_contract_probe appop=NONE
+    mAttrs={(0,0)(fillxfill) sim={adjust=resize} layoutInDisplayCutoutMode=always ty=BASE_APPLICATION fmt=TRANSLUCENT wanim=0x103030e
+      fl=KEEP_SCREEN_ON LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS
+      pfl=NO_MOVE_ANIMATION EDGE_TO_EDGE_ENFORCED FORCE_DRAW_STATUS_BAR_BACKGROUND FIT_INSETS_CONTROLLED
+      bhv=DEFAULT
+      fitSides=
+Wake Locks: size=1
+  SCREEN_BRIGHT_WAKE_LOCK           'WindowManager/displayId:0' ON_AFTER_RELEASE ACQ=-1m10s97ms (uid=1000 pid=644 ws=WorkSource{10158 com.scion.android_contract_probe})
+
+Suspend Blockers: size=5
+  PowerManagerService.Booting: ref count=0 []
+  PowerManagerService.WakeLocks: ref count=1 [unknown: (12-29 09:35:53.001)]
+  PowerManagerService.Display: ref count=1 [holding display: (12-29 05:27:05.279)]
+
+--- network (sdk::network::status -> ConnectivityManager) ---
+Active default network: 111
+
+--- device (sdk::device::info -> Build, BatteryManager) ---
+ro.product.brand = Android
+ro.product.manufacturer = unknown
+ro.product.model = Android SDK built for arm64
+ro.build.version.release = 16
+  level: 100
+  scale: 100
+  Capacity level: -1
+
+--- IME (the keyboard inset ScionHost feeds into the viewport) ---
+      mImeWindowVis=0
+      mInputShown=false
+      mLastImeTargetWindow=android.os.BinderProxy@b60f0e
+    mImeInsetsConsumed=false
+      ImeInsetsSourceProvider

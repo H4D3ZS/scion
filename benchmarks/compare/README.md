@@ -7,9 +7,15 @@ in all three apps**: a main-run-loop `CADisplayLink` started at `didFinishLaunch
 (`ios_probe/ScionFrameProbe.swift` in the Flutter and React Native apps, its line-for-line Rust
 port `crates/scion-ios/src/frame_probe.rs` in Scion), recording vsync-to-vsync intervals for the
 measured seconds after a 2 s warm-up and printing `SCION_FRAMES {json}`. Statistics are
-nearest-rank P50 / P95 / P99 / P99.9; a frame is dropped when its interval exceeds the median frame
+nearest-rank P50 / P95 / P99 / P99.9; every row says whether it came from a device, an emulator or a
+simulator, and one table never mixes them; a frame is dropped when its interval exceeds the median frame
 budget by 15%. Each app's own `SCION_COMPARE {json}` line adds work per frame and memory, and its
 own frame count is kept as "app drop" (`tools/merge_frames.py`, `tools/table.py`).
+
+**What the probe can and cannot see.** It runs on each app's main thread and counts display-link
+callbacks that came late there. "0 dropped" means the main thread missed no interval. It does not
+mean that every frame reached the display on time: the probe cannot see Flutter's raster thread,
+React Native's JS thread, the iOS render server, or rows that are still blank.
 
 Earlier versions of this file compared each framework's own counter: React Native's JS-thread
 `requestAnimationFrame` (blind to UI-thread drops) and Scion's telemetry ring, which only reported
@@ -58,9 +64,17 @@ build (Hermes).
 | Scenario | Scion p99 / dropped | React Native p99 / dropped | Flutter (debug) p99 / dropped | Scion work p99 | Scion memory |
 |---|---|---|---|---|---|
 | `virtual_list_1000` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 4.50 ms | 25.9 MB |
-| `theme_rebuild` | 16.67 ms / 4 | 36.79 ms / 23 | 36.19 ms / 11 | 11.2 ms | 29.6 MB |
+| `theme_rebuild` | 16.67 ms / 4 (see below) | 36.79 ms / 23 | 36.19 ms / 11 | 11.2 ms | 29.6 MB |
 | `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 0.57 ms | 24.7 MB |
 | `glass_shader_scroll` | 16.67 ms / 0 | n/a (empty screen) | 16.67 ms / 1 | 1.85 ms | 26.8 MB |
+
+**Scion's `theme_rebuild` here was taken with a recorder that worked on the main thread when a frame dropped.**
+Until `c09b04b`, `devtools` wrote up to 400 ops out as text for each dropped frame, which the other two apps have
+no equivalent of. Measured afterwards on an M1, release, with today's version of the scenario, that cost 0.15 ms
+of CPU at P95 and 0.18 ms at worst, and at most about 0.4 ms for a full 400 ops. A frame counts as dropped
+2.5 ms past its budget, so the recorder is an unlikely cause of the 4; it was not in the work figure at all. The row was withdrawn
+for a few hours on 2026-12-29 and is back with this note. It has not been measured again. Rows with 0 dropped
+frames never ran that code. (`benchmarks/perf/app/examples/recorder_cost.rs`)
 
 Work is Scion's Rust state + layout + native mount on the main thread (Core Animation's render
 server is not included). Memory is Scion's `phys_footprint`; Flutter's debug RSS (280-340 MB) is
@@ -105,8 +119,9 @@ three times.
 | `hero_morph` | 16.67 ms / 0 | 16.67 ms / 0 | 16.67 ms / 0 | 1.23 ms | 3.44 ms | 10.0 MB | 95.4 MB |
 | `glass_shader_scroll` | 16.67 ms / 0 | 16.67 ms / 0 | n/a (empty screen) | 6.61 ms | 3.59 ms | 68.0 MB | 95.4 MB |
 
-"Work" is Scion's Rust state + layout + native mount and Flutter's build + raster time per frame.
-Memory is Scion's `phys_footprint` and Flutter's RSS; they are not the same measure, and React
+"Work" is Scion's Rust state + layout + native mount and Flutter's build + raster time per frame:
+different work, so the two columns are not a direct comparison.
+Memory is Scion's `phys_footprint` and Flutter's peak RSS; they are not the same measure, and React
 Native reports neither work nor memory on a device (its own report goes to the Mac's loopback).
 
 **`theme_rebuild` is the same workload in all three apps.** Every 400 ms the product page (a title
@@ -116,7 +131,7 @@ radii, and on five of the seven switches the type scale (display 31-36 pt, title
 `Preset::light()`. (Until 2026-12-11 the twins only swapped three colors with fixed fonts, so the
 earlier device result, Scion 16-32 dropped against 0 and 4-7, compared unequal work.)
 
-**Scion now ties Flutter on `theme_rebuild` on the phone: 0 dropped frames in three runs, like
+**Scion now ties Flutter on `theme_rebuild` on the phone: 0 dropped main-thread intervals in three runs, like
 Flutter, against React Native's 2 / 7 / 5** (measured 2026-12-11; before this, Scion dropped
 9 / 5 / 6). The path there, profiled per font-changing switch on the A12:
 `UILabel` used to spend 4.3 ms re-laying out its text in `setFont` / `setTextColor` alone, and up to
@@ -134,7 +149,7 @@ framed once per pass: a parent's move used to re-frame every child before the ch
 update, so the grid's 24 cards, 49 texts and 24 buttons were each set twice. The worst
 font-switch mount went from 15.7-24 ms to 12.6 ms in a profiled run.
 
-Scion still does more work per frame than Flutter for this: its work p99 is 10.3-22.6 ms
+Scion's measured work per frame is higher than Flutter's for this: its work p99 is 10.3-22.6 ms
 against Flutter's 3.2-3.4 ms. The cards still change size and corner radius natively on the same
 frame (`setFrame`, card shadows in the Core Animation commit, backgrounds about 1 ms). Its
 worst frames now fit the 16.7 ms budget on the XR, but with little margin: a heavier page or a
@@ -145,8 +160,8 @@ previous item; that moves glyph drawing into Scion's measured work on the scroll
 (`virtual_list_1000` work p99 9.8-11.0 ms, was 7.3 ms) without dropping frames.
 
 Elsewhere they tie on dropped frames too: 0 each on the list and the hero flight, and 0 for Scion
-and Flutter on the glass scroll. Scion uses 6-9x less memory than Flutter on the list, theme and
-hero scenarios and 1.4x less on the glass scroll (68.0 MB against 95.4 MB).
+and Flutter on the glass scroll. The memory columns are different
+measures (`phys_footprint` and RSS), so no ratio is given.
 
 ## React Native (measured 2026-12-10, RN 0.89 / React 19.3 / Hermes)
 
@@ -163,8 +178,8 @@ Frame times are in the two tables above. Core React Native has no blur or custom
 
 Measured with React Native's own JS-thread counter, the list scroll looked like 1 Scion drop
 against 20; with the shared display-link probe both drop 0. On the phone Scion ties
-Flutter on `theme_rebuild` (0 dropped each in three runs, though with 3-7x Flutter's per-frame
-work) and drops fewer frames than React Native (2 / 7 / 5); it loses to plain `node --test` on the
+Flutter on `theme_rebuild` (0 dropped each in three runs, though with higher measured work
+per frame) and drops fewer frames than React Native (2 / 7 / 5); it loses to plain `node --test` on the
 test loop.
 
 ## Android (`arm64-v8a`, batched direct-`ByteBuffer` JNI & zero-Gradle Release APK)

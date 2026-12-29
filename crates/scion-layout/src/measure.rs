@@ -1,5 +1,8 @@
 //! Native leaf text measurement trait and deterministic headless mock measurer.
 
+use scion_core::WidgetKind;
+use scion_core::component::Extent;
+
 /// Platform-agnostic native text measurement interface wired into
 /// `TaffyTree::compute_layout_with_measure`.
 ///
@@ -54,6 +57,32 @@ pub trait TextMeasurer {
         };
         self.measure_with_traits(&plain, font_size * largest, heaviest, traits, max_width)
     }
+
+    /// Makes a bundled font known before the pass that measures text in it. The mounter registers
+    /// the same font again from the frame's operations. Measurers without fonts ignore it.
+    fn register_font(&mut self, family: &str, weight: scion_core::FontWeight, bytes: &[u8]) {
+        let _ = (family, weight, bytes);
+    }
+
+    /// The size a native control has of its own ([`Extent`]), in logical points, as `(width, height)`; 0
+    /// for one that has none. A [`Extent::Wide`] one is wider or narrower than this where its place is. iOS overrides
+    /// it, because its switch changed size between versions.
+    fn control_size(&mut self, kind: WidgetKind) -> (f32, f32) {
+        match kind.component().extent {
+            Extent::Fixed(size, _) | Extent::Wide(size, _) => size,
+            _ => (0.0, 0.0),
+        }
+    }
+}
+
+/// Hands the fonts `ops` register to `measurer`. Hosts call it between flushing the runtime and
+/// computing the layout, so the first frame is already measured in the app's own typeface.
+pub fn register_fonts(ops: &[scion_core::MutationOp], measurer: &mut impl TextMeasurer) {
+    for op in ops {
+        if let scion_core::MutationOp::RegisterFont { family, weight, bytes } = op {
+            measurer.register_font(family, *weight, bytes);
+        }
+    }
 }
 
 /// Deterministic headless [`TextMeasurer`] used for unit tests, `scion verify`, and benchmarks.
@@ -106,14 +135,26 @@ impl TextMeasurer for MockTextMeasurer {
         weight: u16,
         max_width: Option<f32>,
     ) -> (f32, f32) {
+        self.measure_with_traits(text, font_size, weight, crate::TextTraits::default(), max_width)
+    }
+
+    /// Letter spacing widens each character, line height sets the line, and the line limit cuts.
+    fn measure_with_traits(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        traits: crate::TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
         let size = font_size.max(0.0);
         let weight_factor = if weight >= 600 {
             self.bold_width_multiplier
         } else {
             1.0
         };
-        let char_w = size * self.char_width_ratio * weight_factor;
-        let line_h = size * self.line_height_ratio;
+        let char_w = size * (self.char_width_ratio * weight_factor + traits.letter_spacing).max(0.0);
+        let line_h = size * traits.line_height.unwrap_or(self.line_height_ratio);
 
         if text.is_empty() {
             return (0.0, line_h);
@@ -150,7 +191,10 @@ impl TextMeasurer for MockTextMeasurer {
             }
         }
 
-        let total_lines = total_lines.max(1);
+        let mut total_lines = total_lines.max(1);
+        if traits.max_lines > 0 {
+            total_lines = total_lines.min(usize::from(traits.max_lines));
+        }
         (max_line_w, total_lines as f32 * line_h)
     }
 }

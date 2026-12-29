@@ -1,0 +1,478 @@
+{
+  "probe.screen": {
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      0,
+      0,
+      1080,
+      2340
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.root": {
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      0,
+      136,
+      1080,
+      2072
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.column": {
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      0,
+      136,
+      550,
+      2072
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.text": {
+    "class": "android.widget.TextView",
+    "bounds": [
+      11,
+      147,
+      539,
+      66
+    ],
+    "text": "Text",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.button": {
+    "class": "android.widget.Button",
+    "bounds": [
+      11,
+      219,
+      440,
+      121
+    ],
+    "text": "Button",
+    "content_desc": "Probe button",
+    "checked": false,
+    "checkable": false,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.text_input": {
+    "class": "android.widget.EditText",
+    "bounds": [
+      11,
+      345,
+      539,
+      121
+    ],
+    "text": "probe",
+    "content_desc": "Probe text input",
+    "checked": false,
+    "checkable": false,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": true
+  },
+  "probe.scroll_view": {
+    "class": "android.widget.ScrollView",
+    "bounds": [
+      11,
+      472,
+      539,
+      165
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": true,
+    "scrollable": true,
+    "long_clickable": false
+  },
+  "probe.scroll_child": {
+    "class": "android.widget.TextView",
+    "bounds": [
+      11,
+      472,
+      495,
+      165
+    ],
+    "text": "scroll child",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.lazy_list": {
+    "class": "android.widget.ScrollView",
+    "bounds": [
+      11,
+      642,
+      539,
+      110
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.metal_surface": {
+    "class": "android.view.SurfaceView",
+    "bounds": [
+      11,
+      757,
+      165,
+      110
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.image": {
+    "class": "android.widget.ImageView",
+    "bounds": [
+      11,
+      873,
+      132,
+      132
+    ],
+    "text": "",
+    "content_desc": "Probe image",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.progress_bar": {
+    "class": "android.widget.ProgressBar",
+    "bounds": [
+      11,
+      1010,
+      495,
+      44
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.shimmer": {
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      11,
+      1060,
+      330,
+      55
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.rich_text": {
+    "class": "android.widget.EditText",
+    "bounds": [
+      11,
+      1291,
+      539,
+      138
+    ],
+    "text": "rich",
+    "content_desc": "Probe rich text input",
+    "checked": false,
+    "checkable": false,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": true
+  },
+  "probe.platform_view": {
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      11,
+      1434,
+      220,
+      110
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.slider": {
+    "class": "android.widget.SeekBar",
+    "bounds": [
+      11,
+      1550,
+      440,
+      132
+    ],
+    "text": "",
+    "content_desc": "Probe slider",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.switch": {
+    "class": "android.widget.Switch",
+    "bounds": [
+      11,
+      1665,
+      143,
+      132
+    ],
+    "text": "",
+    "content_desc": "Probe switch",
+    "checked": true,
+    "checkable": true,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.spinner": {
+    "class": "android.widget.ProgressBar",
+    "bounds": [
+      11,
+      1781,
+      66,
+      66
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.readouts": {
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      550,
+      136,
+      530,
+      2072
+    ],
+    "text": "",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.readout.viewport": {
+    "class": "android.widget.TextView",
+    "bounds": [
+      561,
+      147,
+      508,
+      58
+    ],
+    "text": "vp w=392.73 h=850.91 s=2.75 fs=1.00 dark=1 top=49.5 bot=48.0 left=0.0 right=0.0 kb=0.0 rtl=0",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.readout.sdk": {
+    "class": "android.widget.TextView",
+    "bounds": [
+      561,
+      211,
+      508,
+      203
+    ],
+    "text": "clip=roundtrip | dev=Android/unknown/Android SDK built for arm64 os=16 phys=false loc=en-US | batt=1.00 | net=NetworkStatus { is_connected: false, kind: None, is_expensive: false, is_constrained: false } | haptic=sent | keep_awake=sent | push_perm=Denied | hooks=1",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.readout.store": {
+    "class": "android.widget.TextView",
+    "bounds": [
+      561,
+      419,
+      508,
+      29
+    ],
+    "text": "store: absent",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.measured": {
+    "class": "android.widget.TextView",
+    "bounds": [
+      561,
+      454,
+      413,
+      140
+    ],
+    "text": "This paragraph has no height of its own, so whatever height it ends up with was measured by the host's own text stack.",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": false,
+    "focusable": false,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.btn.sdk": {
+    "class": "android.widget.Button",
+    "bounds": [
+      561,
+      599,
+      508,
+      88
+    ],
+    "text": "sdk",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.btn.push": {
+    "class": "android.widget.Button",
+    "bounds": [
+      561,
+      693,
+      508,
+      88
+    ],
+    "text": "push",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.btn.pop": {
+    "class": "android.widget.Button",
+    "bounds": [
+      561,
+      786,
+      508,
+      88
+    ],
+    "text": "pop",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.btn.sheet": {
+    "class": "android.widget.Button",
+    "bounds": [
+      561,
+      880,
+      508,
+      88
+    ],
+    "text": "sheet",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  },
+  "probe.btn.store": {
+    "class": "android.widget.Button",
+    "bounds": [
+      561,
+      973,
+      508,
+      88
+    ],
+    "text": "store",
+    "content_desc": "",
+    "checked": false,
+    "checkable": false,
+    "clickable": true,
+    "focusable": true,
+    "scrollable": false,
+    "long_clickable": false
+  }
+}

@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
 use objc2_foundation::{NSArray, NSString, NSURL};
-#[allow(deprecated, reason = "initWithDocumentTypes:inMode: is the UTType-free picker initializer; the replacement needs UniformTypeIdentifiers, which strict feature gating keeps unlinked")]
+#[allow(deprecated, reason = "initWithDocumentTypes:inMode: is the UTType-free picker initializer; the replacement needs typed UniformTypeIdentifiers bindings, an extra crate")]
 use objc2_ui_kit::UIDocumentPickerMode;
 use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController};
 use scion_platform::sdk::document_picker::{
@@ -94,6 +94,32 @@ define_class!(
     }
 );
 
+#[link(name = "UniformTypeIdentifiers", kind = "framework")]
+unsafe extern "C" {}
+
+/// The type identifiers for `mime_types`: any item for none, and for one that iOS does not know.
+fn document_types(mime_types: &[String]) -> Vec<Retained<NSString>> {
+    let any = || NSString::from_str("public.item");
+    if mime_types.is_empty() {
+        return vec![any()];
+    }
+    let identifier = |mime: &String| match mime.as_str() {
+        "image/*" => NSString::from_str("public.image"),
+        "video/*" => NSString::from_str("public.movie"),
+        "audio/*" => NSString::from_str("public.audio"),
+        "text/*" => NSString::from_str("public.text"),
+        mime => {
+            // SAFETY: a class method taking an NSString and returning an autoreleased UTType or nil,
+            // and a property of it that is never nil.
+            unsafe {
+                let kind: Option<Retained<AnyObject>> = msg_send![class!(UTType), typeWithMIMEType: &*NSString::from_str(mime)];
+                kind.map_or_else(any, |kind| msg_send![&*kind, identifier])
+            }
+        }
+    };
+    mime_types.iter().map(identifier).collect()
+}
+
 /// The iOS document-picker backend.
 pub struct IosDocumentPicker;
 
@@ -110,8 +136,7 @@ impl DocumentPickerProvider for IosDocumentPicker {
         *pending().lock().unwrap_or_else(PoisonError::into_inner) =
             Some(Pending { callback: Some(callback), copy_to_cache: options.copy_to_cache });
 
-        // Coarse content filter: accept any item. Fine-grained UTType filtering is a later refinement.
-        let types = NSArray::from_retained_slice(&[NSString::from_str("public.item")]);
+        let types = NSArray::from_retained_slice(&document_types(&options.allowed_mime_types));
         // SAFETY: standard document picker setup + presentation on the main thread.
         #[allow(deprecated, reason = "UTType-free initializer; see the import note")]
         unsafe {

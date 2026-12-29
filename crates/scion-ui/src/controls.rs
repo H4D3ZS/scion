@@ -9,8 +9,8 @@
 use std::rc::Rc;
 
 use scion_core::{
-    A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, ScrollAxis, Signal,
-    UiContext,
+    A11yRole, A11yState, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, ScrollAxis,
+    Signal, TextContent, UiContext,
 };
 
 use crate::components::avatar;
@@ -23,9 +23,9 @@ use crate::typography::{TextStyle, Typography};
 /// One action in an [`action_sheet`].
 #[derive(Clone)]
 pub struct SheetAction {
-    label: String,
-    destructive: bool,
-    on_tap: Rc<dyn Fn()>,
+    pub(crate) label: String,
+    pub(crate) destructive: bool,
+    pub(crate) on_tap: Rc<dyn Fn()>,
 }
 
 impl SheetAction {
@@ -64,7 +64,18 @@ pub fn action_sheet<'a>(
     actions: Vec<SheetAction>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
-    let title = title.into();
+    action_sheet_with_cancel(cx, visible, title.into(), actions, "Cancel".to_string(), theme)
+}
+
+/// [`action_sheet`] with its Cancel button in the app's language.
+pub(crate) fn action_sheet_with_cancel<'a>(
+    cx: &'a mut UiContext<'_>,
+    visible: Signal<bool>,
+    title: String,
+    actions: Vec<SheetAction>,
+    cancel_label: String,
+    theme: Theme,
+) -> NodeBuilder<'a> {
     cx.overlay(visible, true, move |cx| {
         cx.vstack(move |cx| {
             cx.view(|_| {}).flex_grow(1.0);
@@ -106,8 +117,8 @@ pub fn action_sheet<'a>(
             .background(theme.surface_elevated)
             .corner_radius(theme.radius_card.max(12.0))
             .width(Dimension::Percent(100.0));
-            cx.button("Cancel")
-                .a11y_label("Cancel")
+            cx.button(cancel_label.clone())
+                .a11y_label(cancel_label)
                 .font_size(theme.body)
                 .font_weight(700)
                 .text_color(theme.ink)
@@ -140,6 +151,20 @@ pub fn action_sheet<'a>(
 /// Gap between a [`progress_ring`]'s stroke and its inner text column.
 pub const RING_LABEL_GAP: f32 = 8.0;
 
+/// How far inside a [`progress_ring`] of `size` its text sits: past the arc on every side, but
+/// never so far into a small ring that the reading in the middle has nowhere to go.
+///
+/// Exported because a test that re-derives this rule drifts away from the ring the moment the
+/// rule changes, and then reports a defect that is its own.
+#[must_use]
+pub fn ring_label_inset(size: f32) -> f32 {
+    let stroke = (size * 0.1).clamp(4.0, 12.0);
+    (stroke + RING_LABEL_GAP).min(size * 0.14)
+}
+
+/// Diameter of the dot a marked day carries in [`calendar_picker_marked`].
+const DAY_MARK_SIZE: f32 = 5.0;
+
 /// A circular progress ring (`progress` in `0.0..=1.0`): a native vector arc (track + sweep
 /// from 12 o'clock) that animates smoothly to every new value, with a rolling tabular
 /// percentage and an optional caption in the center.
@@ -160,12 +185,14 @@ pub fn progress_ring<'a>(
                 move || f64::from((progress.get().clamp(0.0, 1.0) * 100.0).round()),
                 |v| format!("{v:.0}%"),
                 TextStyle::title(theme).size((size * 0.24).round()),
-            );
+            )
+            // "100%" is four characters wide and belongs on one line of its own ring.
+            .max_lines(1);
             if !label.is_empty() {
                 // Scaled to the ring and capped for Dynamic Type; may shrink / wrap, never
                 // reaching the stroke.
                 cx.text(label)
-                    .text_style(TextStyle::caption(theme).size((size * 0.1).round().clamp(9.0, 13.0)).capped(1.2))
+                    .text_style(TextStyle::caption(theme).size((size * 0.1).round().clamp(9.0, 13.0)).max_scale(1.2))
                     .tag("progress-ring-label")
                     .flex_shrink(1.0)
                     .min_width(Dimension::Px(0.0))
@@ -175,8 +202,7 @@ pub fn progress_ring<'a>(
         .tag("progress-ring-inner")
         .align_items(Align::Center)
         .justify_content(Justify::Center)
-        // Inset by the stroke plus 8pt on every side so text clears the arc.
-        .padding(Theme::inset(stroke + RING_LABEL_GAP))
+        .padding(Theme::inset(ring_label_inset(size)))
         .width(Dimension::Percent(100.0))
         .height(Dimension::Percent(100.0));
     })
@@ -302,9 +328,13 @@ pub fn otp_pin_input<'a>(
                 });
             }
         })
+        // The field over the boxes says what is in them. A reader that also read the boxes would read a
+        // passcode out digit by digit, and an empty one as nothing at all.
+        .a11y_hidden(true)
         .gap(theme.s)
         .width(Dimension::Percent(100.0));
         cx.text_input(binding)
+            .content_type(TextContent::OneTimeCode)
             .tag("otp-field")
             .a11y_label(format!("One-time code, {digits} digits"))
             .text_color(theme.transparent)
@@ -365,7 +395,10 @@ pub fn radio_group<'a>(
                     .flex_grow(1.0);
             })
             .a11y_label(a11y)
-            .a11y_role(A11yRole::Button)
+            .a11y_role(A11yRole::Radio)
+            .reactive(move |patch| {
+                patch.set_a11y_state(A11yState::selected(selected.get() == i));
+            })
             .align_items(Align::Center)
             .gap(theme.m)
             .min_height(theme.min_hit)
@@ -428,6 +461,9 @@ pub fn select_picker<'a>(
                 })
                 .a11y_label(a11y)
                 .a11y_role(A11yRole::Button)
+                .reactive(move |patch| {
+                    patch.set_a11y_state(A11yState::selected(selected.get() == i));
+                })
                 .align_items(Align::Center)
                 .min_height(theme.min_hit)
                 .padding(Insets::symmetric(theme.xs, theme.l))
@@ -522,6 +558,30 @@ impl CalendarDate {
         [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ][usize::from(self.month - 1)]
+    }
+
+    /// Full month name (`"December"`).
+    #[must_use]
+    pub fn month_name(self) -> &'static str {
+        [
+            "January", "February", "March", "April", "May", "June", "July", "August",
+            "September", "October", "November", "December",
+        ][usize::from(self.month - 1)]
+    }
+
+    /// Number of days in this date's month (`28..=31`).
+    #[must_use]
+    pub fn month_len(self) -> u8 {
+        days_in_month(self.year, self.month)
+    }
+
+    /// First day of the next or previous month (`delta = +1` or `-1`).
+    #[must_use]
+    pub fn add_months(self, delta: i32) -> Self {
+        let total = self.year * 12 + i32::from(self.month - 1) + delta;
+        let year = total.div_euclid(12);
+        let month = (total.rem_euclid(12) + 1) as u8;
+        Self::new(year, month, 1)
     }
 
     /// Medium display string (`"Wed, Dec 9, 2026"`).
@@ -638,6 +698,405 @@ pub fn date_picker_row<'a>(
         .reactive(move |patch| patch.set_hidden(!expanded.get()));
     })
     .tag("date-picker-row")
+    .background(theme.surface_elevated)
+    .border(theme.hairline_width, theme.hairline)
+    .corner_radius(theme.radius_card)
+    .width(Dimension::Percent(100.0))
+}
+
+/// Wall-clock time of day in 24-hour form (`hour: 0..=23`, `minute: 0..=59`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimeOfDay {
+    /// Hour `0..=23`.
+    pub hour: u8,
+    /// Minute `0..=59`.
+    pub minute: u8,
+}
+
+impl TimeOfDay {
+    /// Creates a normalized [`TimeOfDay`], clamping `hour` to `0..=23` and `minute` to `0..=59`.
+    #[must_use]
+    pub fn new(hour: u8, minute: u8) -> Self {
+        Self {
+            hour: hour % 24,
+            minute: minute % 60,
+        }
+    }
+
+    /// Adds `delta_minutes` (positive or negative), wrapping around midnight.
+    #[must_use]
+    pub fn add_minutes(self, delta_minutes: i32) -> Self {
+        let total = (i32::from(self.hour) * 60 + i32::from(self.minute) + delta_minutes)
+            .rem_euclid(24 * 60);
+        Self {
+            hour: (total / 60) as u8,
+            minute: (total % 60) as u8,
+        }
+    }
+
+    /// Returns whether this time is in the afternoon/evening (`12:00..=23:59`).
+    #[must_use]
+    pub const fn is_pm(self) -> bool {
+        self.hour >= 12
+    }
+
+    /// 12-hour clock display (`"9:30 AM"`, `"12:00 PM"`).
+    #[must_use]
+    pub fn display_12h(self) -> String {
+        let h12 = match self.hour % 12 {
+            0 => 12,
+            h => h,
+        };
+        let suffix = if self.is_pm() { "PM" } else { "AM" };
+        format!("{h12}:{:02} {suffix}", self.minute)
+    }
+
+    /// 24-hour clock display (`"09:30"`).
+    #[must_use]
+    pub fn display_24h(self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+}
+
+/// Interactive time picker: header row with tabular 12-hour display, accessible hour/minute
+/// steppers (`>= 44pt`), AM/PM toggle, and quarter-hour quick picks (`:00`, `:15`, `:30`, `:45`).
+pub fn time_picker<'a>(
+    cx: &'a mut UiContext<'_>,
+    label: impl Into<String>,
+    value: Signal<TimeOfDay>,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    let label = label.into();
+    cx.vstack(move |cx| {
+        cx.hstack(move |cx| {
+            Icon::system("clock", 18.0, theme.ink_secondary)
+                .mount(cx)
+                .a11y_hidden(true);
+            cx.text(label)
+                .text_style(TextStyle::body(theme).weight(600))
+                .flex_grow(1.0);
+            cx.reactive_text(move || value.get().display_12h())
+                .text_style(TextStyle::title(theme).tabular().color(theme.accent));
+        })
+        .align_items(Align::Center)
+        .gap(theme.s)
+        .width(Dimension::Percent(100.0));
+
+        // Hour & minute stepper + AM/PM row.
+        cx.hstack(move |cx| {
+            // Hour stepper.
+            cx.hstack(move |cx| {
+                cx.button("-")
+                    .a11y_label("Decrease hour")
+                    .font_size(theme.title)
+                    .font_weight(700)
+                    .text_color(theme.ink)
+                    .background(theme.chip_bg)
+                    .corner_radius(theme.radius_pill)
+                    .width(Dimension::Px(theme.min_hit))
+                    .height(Dimension::Px(theme.min_hit))
+                    .haptic(HapticStyle::Selection)
+                    .on_tap(move || value.update(|t| *t = t.add_minutes(-60)));
+                cx.reactive_text(move || {
+                    let h = value.get().hour % 12;
+                    format!("{:02}", if h == 0 { 12 } else { h })
+                })
+                .text_style(TextStyle::title(theme).tabular())
+                .padding(Insets::symmetric(0.0, theme.xs));
+                cx.button("+")
+                    .a11y_label("Increase hour")
+                    .font_size(theme.title)
+                    .font_weight(700)
+                    .text_color(theme.ink)
+                    .background(theme.chip_bg)
+                    .corner_radius(theme.radius_pill)
+                    .width(Dimension::Px(theme.min_hit))
+                    .height(Dimension::Px(theme.min_hit))
+                    .haptic(HapticStyle::Selection)
+                    .on_tap(move || value.update(|t| *t = t.add_minutes(60)));
+            })
+            .align_items(Align::Center)
+            .gap(theme.xs);
+
+            cx.text(":").text_style(TextStyle::title(theme).tabular());
+
+            // Minute stepper (5-minute increments).
+            cx.hstack(move |cx| {
+                cx.button("-")
+                    .a11y_label("Decrease minute")
+                    .font_size(theme.title)
+                    .font_weight(700)
+                    .text_color(theme.ink)
+                    .background(theme.chip_bg)
+                    .corner_radius(theme.radius_pill)
+                    .width(Dimension::Px(theme.min_hit))
+                    .height(Dimension::Px(theme.min_hit))
+                    .haptic(HapticStyle::Selection)
+                    .on_tap(move || value.update(|t| *t = t.add_minutes(-5)));
+                cx.reactive_text(move || format!("{:02}", value.get().minute))
+                    .text_style(TextStyle::title(theme).tabular())
+                    .padding(Insets::symmetric(0.0, theme.xs));
+                cx.button("+")
+                    .a11y_label("Increase minute")
+                    .font_size(theme.title)
+                    .font_weight(700)
+                    .text_color(theme.ink)
+                    .background(theme.chip_bg)
+                    .corner_radius(theme.radius_pill)
+                    .width(Dimension::Px(theme.min_hit))
+                    .height(Dimension::Px(theme.min_hit))
+                    .haptic(HapticStyle::Selection)
+                    .on_tap(move || value.update(|t| *t = t.add_minutes(5)));
+            })
+            .align_items(Align::Center)
+            .gap(theme.xs);
+
+            cx.view(|_| {}).flex_grow(1.0);
+
+            // AM / PM toggle.
+            cx.button("AM")
+                .a11y_label("Toggle AM or PM")
+                .font_size(theme.meta)
+                .font_weight(700)
+                .min_height(theme.min_hit)
+                .min_width(Dimension::Px(56.0))
+                .corner_radius(theme.radius_pill)
+                .background(theme.accent)
+                .text_color(theme.accent_ink)
+                .haptic(HapticStyle::Selection)
+                .reactive(move |patch| {
+                    patch.set_text(if value.get().is_pm() { "PM" } else { "AM" });
+                })
+                .on_tap(move || value.update(|t| *t = t.add_minutes(12 * 60)));
+        })
+        .align_items(Align::Center)
+        .gap(theme.xs)
+        .width(Dimension::Percent(100.0));
+
+        // Quarter-hour quick picks.
+        cx.hstack(move |cx| {
+            for min in [0u8, 15, 30, 45] {
+                cx.button(format!(":{min:02}"))
+                    .a11y_label(format!("{min:02} minutes"))
+                    .font_size(theme.meta)
+                    .font_weight(700)
+                    .min_height(theme.min_hit)
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .corner_radius(theme.radius_pill)
+                    .haptic(HapticStyle::Selection)
+                    .reactive(move |patch| {
+                        let on = value.get().minute == min;
+                        patch.set_a11y_state(A11yState::selected(on));
+                        patch.set_background_color(if on { theme.accent } else { theme.chip_bg });
+                        patch.set_text_color(if on { theme.accent_ink } else { theme.chip_ink });
+                    })
+                    .on_tap(move || {
+                        value.update(|t| {
+                            t.minute = min;
+                        });
+                    });
+            }
+        })
+        .gap(theme.xs)
+        .width(Dimension::Percent(100.0));
+    })
+    .tag("time-picker")
+    .gap(theme.m)
+    .padding(Insets::all(theme.l))
+    .background(theme.surface_elevated)
+    .border(theme.hairline_width, theme.hairline)
+    .corner_radius(theme.radius_card)
+    .width(Dimension::Percent(100.0))
+}
+
+/// Full 7-column month grid calendar picker with previous/next month navigation, weekday headers
+/// (`Mo`..`Su`), today highlight, and accessible selected state (`A11yState::selected`).
+pub fn calendar_picker<'a>(
+    cx: &'a mut UiContext<'_>,
+    selected: Signal<CalendarDate>,
+    today: CalendarDate,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    calendar_picker_marked(cx, selected, today, |_| false, theme)
+}
+
+/// A month grid that also marks days, with a dot under the number: the days a bill falls on, the
+/// days something is booked. `marked` is asked for every day drawn, including as the month moves.
+pub fn calendar_picker_marked<'a>(
+    cx: &'a mut UiContext<'_>,
+    selected: Signal<CalendarDate>,
+    today: CalendarDate,
+    marked: impl Fn(CalendarDate) -> bool + 'static,
+    theme: Theme,
+) -> NodeBuilder<'a> {
+    let marked: Rc<dyn Fn(CalendarDate) -> bool> = Rc::new(marked);
+    let initial = selected.get_untracked();
+    let month_anchor = cx.use_state(CalendarDate::new(initial.year, initial.month, 1));
+
+    cx.vstack(move |cx| {
+        // Month header + prev/next buttons.
+        cx.hstack(move |cx| {
+            cx.vstack(|cx| {
+                Icon::system("chevron.left", 16.0, theme.ink)
+                    .mount(cx)
+                    .a11y_hidden(true);
+            })
+            .a11y_label("Previous month")
+            .a11y_role(A11yRole::Button)
+            .width(Dimension::Px(theme.min_hit))
+            .height(Dimension::Px(theme.min_hit))
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .haptic(HapticStyle::Light)
+            .on_tap(move || month_anchor.update(|m| *m = m.add_months(-1)));
+
+            cx.reactive_text(move || {
+                let m = month_anchor.get();
+                format!("{} {}", m.month_name(), m.year)
+            })
+            .a11y_role(A11yRole::Header)
+            .text_style(TextStyle::title(theme))
+            .flex_grow(1.0);
+
+            cx.vstack(|cx| {
+                Icon::system("chevron.right", 16.0, theme.ink)
+                    .mount(cx)
+                    .a11y_hidden(true);
+            })
+            .a11y_label("Next month")
+            .a11y_role(A11yRole::Button)
+            .width(Dimension::Px(theme.min_hit))
+            .height(Dimension::Px(theme.min_hit))
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .haptic(HapticStyle::Light)
+            .on_tap(move || month_anchor.update(|m| *m = m.add_months(1)));
+        })
+        .align_items(Align::Center)
+        .width(Dimension::Percent(100.0));
+
+        // Weekday column headers (Monday first).
+        cx.hstack(move |cx| {
+            for wd in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+                cx.vstack(move |cx| {
+                    cx.text(wd)
+                        .text_style(TextStyle::caption(theme).weight(700).color(theme.ink_secondary));
+                })
+                .align_items(Align::Center)
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0));
+            }
+        })
+        .width(Dimension::Percent(100.0));
+
+        // 6 fixed week rows (42 cells), reactively updated when `month_anchor` changes.
+        for week in 0..6usize {
+            let week_marked = Rc::clone(&marked);
+            cx.hstack(move |cx| {
+                for dow in 0..7usize {
+                    let slot = (week * 7 + dow) as i32;
+                    let cell_date = move || -> Option<CalendarDate> {
+                        let first = month_anchor.get();
+                        let offset = i32::from(first.weekday());
+                        let day_idx = slot - offset + 1;
+                        if day_idx >= 1 && day_idx <= i32::from(first.month_len()) {
+                            Some(CalendarDate::new(first.year, first.month, day_idx as u8))
+                        } else {
+                            None
+                        }
+                    };
+                    let dot_marked = Rc::clone(&week_marked);
+                    let label_marked = Rc::clone(&week_marked);
+                    cx.vstack(move |cx| {
+                        cx.reactive_text(move || {
+                            cell_date().map_or_else(String::new, |d| d.day.to_string())
+                        })
+                        .text_style(TextStyle::label(theme).tabular())
+                        .reactive(move |patch| {
+                            let d = cell_date();
+                            let is_sel = d.is_some_and(|dt| selected.get() == dt);
+                            let is_today = d.is_some_and(|dt| dt == today);
+                            patch.set_text_color(if is_sel {
+                                theme.accent_ink
+                            } else if is_today {
+                                theme.accent
+                            } else {
+                                theme.ink
+                            });
+                        });
+                        // The mark, under the number: a dot, never the only thing that says it --
+                        // the day's own label says it too, for a reader that cannot see the dot.
+                        cx.view(|_| {})
+                            .width(Dimension::Px(DAY_MARK_SIZE))
+                            .height(Dimension::Px(DAY_MARK_SIZE))
+                            .corner_radius(DAY_MARK_SIZE / 2.0)
+                            .reactive(move |patch| {
+                                let d = cell_date();
+                                let on = d.is_some_and(|dt| dot_marked(dt));
+                                patch.set_hidden(!on);
+                                let is_sel = d.is_some_and(|dt| selected.get() == dt);
+                                patch.set_background_color(if is_sel {
+                                    theme.accent_ink
+                                } else {
+                                    theme.accent
+                                });
+                            });
+                    })
+                    .a11y_role(A11yRole::Button)
+                    .align_items(Align::Center)
+                    .justify_content(Justify::Center)
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .min_height(theme.min_hit)
+                    .corner_radius(theme.radius_pill)
+                    .haptic(HapticStyle::Selection)
+                    .reactive(move |patch| {
+                        let d = cell_date();
+                        let is_sel = d.is_some_and(|dt| selected.get() == dt);
+                        let is_today = d.is_some_and(|dt| dt == today);
+                        patch.set_inert(d.is_none());
+                        patch.set_a11y_state(A11yState::selected(is_sel));
+                        // A slot outside the month is blank: it keeps its handler so the cell can
+                        // be reused next month, but VoiceOver must not land on an unnamed button.
+                        patch.set_a11y_hidden(d.is_none());
+                        if let Some(dt) = d {
+                            patch.set_a11y_label(if label_marked(dt) {
+                                format!("{}, marked", dt.display())
+                            } else {
+                                dt.display()
+                            });
+                        }
+                        patch.set_background(scion_core::BackgroundStyle {
+                            color_rgba: if is_sel {
+                                theme.accent
+                            } else {
+                                theme.transparent
+                            },
+                            corner_radius: theme.radius_pill,
+                            border_width: if is_today && !is_sel { 1.5 } else { 0.0 },
+                            border_rgba: if is_today && !is_sel {
+                                theme.accent
+                            } else {
+                                theme.transparent
+                            },
+                        });
+                    })
+                    .on_tap(move || {
+                        if let Some(dt) = cell_date() {
+                            selected.set(dt);
+                        }
+                    });
+                }
+            })
+            .width(Dimension::Percent(100.0));
+        }
+    })
+    .tag("calendar-picker")
+    .gap(theme.xs)
+    // Tight horizontal padding: seven columns have to fit, and every point spent here comes off
+    // the width of a day cell, which has to stay a 44pt target.
+    .padding(Theme::inset_vh(theme.m, theme.s))
     .background(theme.surface_elevated)
     .border(theme.hairline_width, theme.hairline)
     .corner_radius(theme.radius_card)

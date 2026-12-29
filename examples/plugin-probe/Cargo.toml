@@ -1,0 +1,15 @@
+[package]
+name = "plugin-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "One screen over one native plugin, `device-power`: what its two calls and its stream answer, and in which of the six states each of them ended."
+
+[lib]
+name = "plugin_probe"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion.workspace = true
+scion-plugin-device-power = { path = ".scion/plugins/scion-plugin-device-power" }

@@ -70,8 +70,13 @@ sdk-photos = ["scion-platform/sdk-photos", "scion-ui?/sdk-photos"]
 sdk-media-library = ["scion-platform/sdk-media-library", "scion-ui?/sdk-media-library"]
 sdk-audio = ["scion-platform/sdk-audio", "scion-ui?/sdk-audio"]
 sdk-video = ["scion-platform/sdk-video", "scion-ui?/sdk-video"]
-# Native voice dictation (`SFSpeechRecognizer` / Android `SpeechRecognizer`); native crates only.
+# Voice dictation API; not implemented on iOS or Android yet, so starting it returns an error.
 voice = ["scion-ui?/voice"]
+# `scion_core::background` tasks: `BGTaskScheduler` on iOS, `JobScheduler` on Android. Without it a
+# request says that it is unsupported.
+sdk-background-tasks = ["scion-platform/sdk-background-tasks", "scion-ui?/sdk-background-tasks"]
+# The older name of the same feature.
+background = ["sdk-background-tasks"]
 
 [dependencies]
 scion-core.workspace = true

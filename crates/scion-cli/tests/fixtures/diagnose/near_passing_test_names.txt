@@ -1,0 +1,5 @@
+running 2 tests
+test storage::tests::reports_no_space ... ok
+test logs::shows No space left on device ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored

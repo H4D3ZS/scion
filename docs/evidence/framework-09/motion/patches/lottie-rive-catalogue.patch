@@ -1,0 +1,53 @@
+--- a/crates/scion-plugin/catalog.toml	2026-12-29 19:32:12
++++ b/crates/scion-plugin/catalog.toml	2026-12-29 19:32:12
+@@ -2521,16 +2521,18 @@
+ ios_plist_keys = []
+ ios_entitlements = []
+ android_permissions = []
+-android_maven_deps = ["com.airbnb.android:lottie:6.6.0"]
++android_maven_deps = ["com.airbnb.android:lottie:6.7.1"]
+ env_secrets = []
+-operations = ["load call", "play call", "pause call", "set_progress call"]
+-quickstart_snippet = '''
+-use scion_plugin_lottie::{LottiePlugin, PluginError, json};
++operations = ["animation view", "play call main deadline=none player:text from_progress:float? to_progress:float? times:int? speed:float? -> finished:bool", "pause call main player:text -> progress:float", "seek call main player:text progress:float -> nothing"]
++quickstart_snippet = '''
++use scion_plugin_lottie::{LottiePlugin, NativeFailure};
+ 
+-pub fn quickstart() -> Result<(), PluginError> {
++// Mount it first: `cx.platform_view(plugin.animation_view()?)` with the parameters
++// `{"player": "done", "asset": "confetti.json"}`.
++pub async fn quickstart() -> Result<(), NativeFailure> {
+     let plugin = LottiePlugin::linked()?;
+-    let result = plugin.load(&json!({ "asset": "confetti.json", "loop": true }))?;
+-    println!("{result}");
++    let played = plugin.play("done", None, None, Some(1), None).await?;
++    println!("to the end: {}", played.finished);
+     Ok(())
+ }
+ '''
+@@ -2546,16 +2548,17 @@
+ ios_plist_keys = []
+ ios_entitlements = []
+ android_permissions = []
+-android_maven_deps = ["app.rive:rive-android:9.11.0"]
+-env_secrets = []
+-operations = ["load call", "fire_trigger call", "set_input call", "watch_events stream"]
++android_maven_deps = ["app.rive:rive-android:11.17.2"]
++env_secrets = []
++operations = ["canvas view", "set_input call main player:text input:text value:json -> nothing", "fire_trigger call main player:text input:text -> nothing", "watch_events stream main ordered player:text -> event:text properties:json"]
+ quickstart_snippet = '''
+-use scion_plugin_rive::{PluginError, RivePlugin, json};
++use scion_plugin_rive::{NativeFailure, RivePlugin};
+ 
+-pub fn quickstart() -> Result<(), PluginError> {
++// Mount it first: `cx.platform_view(plugin.canvas_view()?)` with the parameters
++// `{"player": "button", "asset": "button.riv", "state_machine": "State Machine 1"}`.
++pub async fn quickstart() -> Result<(), NativeFailure> {
+     let plugin = RivePlugin::linked()?;
+-    let result = plugin.load(&json!({ "asset": "button.riv", "state_machine": "State Machine 1" }))?;
+-    println!("{result}");
++    plugin.fire_trigger("button", "press").await?;
+     Ok(())
+ }
+ '''

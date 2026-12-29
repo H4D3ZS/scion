@@ -1,0 +1,11 @@
+--- a/templates/android-runner/src/dev/scion/runner/ScionViewMounter.java
++++ b/templates/android-runner/src/dev/scion/runner/ScionViewMounter.java
+@@ -3070,8 +3070,6 @@
+ 
+         VerticalScroll(Context context) {
+             super(context);
+-            // Off by default, and then a scroll view around this one takes every drag.
+-            setNestedScrollingEnabled(true);
+         }
+ 
+         @Override

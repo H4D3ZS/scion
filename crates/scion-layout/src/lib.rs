@@ -18,14 +18,17 @@ pub mod motion;
 pub mod rich;
 mod snap;
 mod style;
-pub use crate::style::{SAFE_BOTTOM_TAG, SAFE_NO_BOTTOM_TAG, SAFE_SIDES_TAG, SAFE_TOP_TAG};
+pub use crate::style::{
+    ABOVE_BAR_TAG, SAFE_BOTTOM_TAG, SAFE_NO_BOTTOM_TAG, SAFE_SIDES_TAG, SAFE_TOP_IF_IMMERSIVE_TAG,
+    SAFE_TOP_TAG, UNDER_BAR_TAG,
+};
 mod traits;
 
 pub use crate::engine::LayoutEngine;
 pub use crate::glyph_cache::{CachedTextMeasurer, GlyphRunCache};
 pub use crate::hit::{HitShape, MIN_TOUCH_TARGET, hit_test_frame, hit_test_shape};
-pub use crate::measure::{MockTextMeasurer, TextMeasurer};
-pub use crate::traits::{
+pub use crate::measure::{MockTextMeasurer, TextMeasurer, register_fonts};
+pub use crate::traits::{FontFamily,
     GRID_COLUMNS_TAG_PREFIX, GridColumns, TEXT_TRAITS_PREFIX, TextTraits, is_text_traits,
 };
 pub use crate::snap::{

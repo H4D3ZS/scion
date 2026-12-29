@@ -1,0 +1,13 @@
+diff --git a/crates/scion-core/src/ingress.rs b/crates/scion-core/src/ingress.rs
+index ec8e089..6967cf3 100644
+--- a/crates/scion-core/src/ingress.rs
++++ b/crates/scion-core/src/ingress.rs
+@@ -379,7 +379,7 @@ impl<S> HostCell<S> {
+         S: IngressSink<C>,
+     {
+         let result = {
+-            let mut slot = self.state.try_borrow_mut().map_err(|_| WithError::Busy)?;
++            let mut slot = self.state.borrow_mut();
+             let Some(state) = slot.as_mut() else {
+                 return Ok(None);
+             };

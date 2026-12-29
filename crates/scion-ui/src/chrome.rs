@@ -1,9 +1,12 @@
 //! Native OS-chrome treatments applied through the semantic `tag` convention the platform
 //! mounters recognize, with no new `scion-core` enum variants or `MutationOp`s.
 //!
-//! - [`NativeChrome::glass`] marks a container to mount as a frosted-glass floating dock
-//!   (`UIVisualEffectView` with `systemChromeMaterial` + a `0.5pt` hairline top border on iOS;
-//!   a translucent elevated M3 surface on Android). Its children mount inside the blur.
+//! - [`NativeChrome::glass`] marks a container to mount as a system-material floating dock: a
+//!   `UIVisualEffectView` on iOS, with `UIGlassEffect` from iOS 26 and the matching `UIBlurEffect`
+//!   below it, plus a one-pixel hairline top border. Its children mount inside the effect. **Android
+//!   draws the node's own colour as a translucent tonal surface, without blur; the materials differ
+//!   in opacity.** Android cannot blur what lies behind a view, so nothing shows through blurred and
+//!   `supports("scion:glass")` promises a system-styled surface rather than a blurred backdrop.
 //! - [`NativeChrome::sheet_content`] marks the subtree hosted inside a detented, drag-to-dismiss
 //!   native sheet (`UISheetPresentationController`) when the router presents a sheet.
 
@@ -16,8 +19,10 @@ pub const GLASS_DOCK_TAG: &str = "scion:glass";
 ///
 /// On iOS 26 `Regular`/`Thin`/`Thick` mount Liquid Glass (`UIGlassEffect.regular`) and `Clear`
 /// mounts `UIGlassEffect.clear`; earlier iOS uses the matching `UIBlurEffect` system material
-/// (chrome, thin, thick, ultra-thin). Android draws the node's background as a translucent
-/// elevated surface.
+/// (chrome, thin, thick, ultra-thin). On both, the material's alpha multiplies the authored one
+/// rather than replacing it. Android draws the node's own colour as a translucent tonal surface
+/// with no blur and no elevation, capped per material at 90% opacity, or 68% `Clear`, 82% `Thin`
+/// and 95% `Thick`, and goes fully opaque when the user raises the system contrast.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GlassBlur {
     /// The system chrome material used by docks and tab bars.

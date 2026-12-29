@@ -1,0 +1,106 @@
+{
+  "area": [
+    "ios",
+    "android",
+    "gestures"
+  ],
+  "evidence": [
+    {
+      "contents": "`ScionScrollView` and the mounting of platform views",
+      "path": "crates/scion-ios/src/embed.rs"
+    },
+    {
+      "contents": "`ScionFrameLayout.dispatchTouchEvent`",
+      "path": "templates/android-runner/src/dev/scion/runner/ScionViewMounter.java"
+    },
+    {
+      "contents": "manual checks 12 and 13",
+      "path": "docs/MOTION_ACCEPTANCE.md"
+    }
+  ],
+  "id": "0014-touch-ownership-per-touch",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A setting on the enclosing iOS scroll view affects only touches on the native view.",
+      "correction": "`canCancelContentTouches` and `delaysContentTouches` belong to the scroll view and apply to every touch on the page."
+    },
+    {
+      "assumption": "A touch listener on the Android container sees the touch before its native child.",
+      "correction": "A child that handles the touch takes it first, and the listener is never called."
+    }
+  ],
+  "known_limitations": [
+    "The Rust regression tests read the source. `benchmarks/native-input` drags over a page with a native view through the platform's own input, and needs an emulator or a simulator.",
+    "Checked by hand on a simulator and an emulator only. No phone was used."
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "iOS Simulator and Android emulator; no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "ios_common_tests::a_host_first_view_leaves_the_scroll_view_around_it_alone",
+    "runner_contract_tests::a_host_first_view_claims_the_touch_before_its_child_gets_it"
+  ],
+  "remediations": [
+    {
+      "change": "iOS scroll containers are `ScionScrollView`, which answers `touchesShouldCancelInContentView:` for each touch. The Android container claims the touch in `dispatchTouchEvent` before the child gets it (1061993).",
+      "label": "decide for each touch",
+      "order": 1,
+      "verification": "Both source tests pass and both fail on the sources before the fix. Scrolling was checked by hand."
+    }
+  ],
+  "reproduction": {
+    "touch-owner-decided-in-the-wrong-place": [
+      "Follow manual check 13 in docs/MOTION_ACCEPTANCE.md with the sources before 1061993."
+    ],
+    "uicontrol-keeps-touches": [
+      "Follow manual check 12 in docs/MOTION_ACCEPTANCE.md with the sources before 1061993."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "touch-owner-decided-in-the-wrong-place",
+      "statement": "Who owns a touch has to be decided for each touch, before the native view gets it. iOS decided once for the whole scroll view when the view was mounted. Android decided in a listener that runs only when the child does not handle the touch.",
+      "trigger": "`GestureOwnership::HostFirst` on a platform view inside a scroll container.",
+      "verified_by": "Reading the mounting code against the platforms' touch dispatch, then checking the corrected behaviour by hand on the iOS Simulator and the Android emulator."
+    },
+    {
+      "id": "uicontrol-keeps-touches",
+      "statement": "`UIScrollView` does not cancel touches that began on a `UIControl`, so a drag from a button or a text field never became a scroll.",
+      "trigger": "Any drag that starts on a button or a text field, with or without a native view.",
+      "verified_by": "The drag scrolls once `touchesShouldCancelInContentView:` answers yes for buttons and text fields; checked by hand on the iOS Simulator."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "On iOS a page that holds a host-first platform view does not scroll at all.",
+    "On iOS a drag that starts on a button or a text field does not scroll the page.",
+    "On Android the page takes over a drag that starts on a host-first native view."
+  ],
+  "test_receipts": [
+    {
+      "command": "cargo test --manifest-path crates/scion-ios/Cargo.toml --test ios_common_tests -- a_host_first_view_leaves_the_scroll_view_around_it_alone",
+      "commit": "9b776e9490c7b4bcb13b1826f80fe081b6c4cb6ce0427aca4707d0c0fbae26a7",
+      "exit_code": 0,
+      "passed": 1,
+      "recorded_unix": 1798060673,
+      "seal": "235c1f8140eca30585df982e36928ac4e3cda080bc89dac1689e309451afdc9f",
+      "test": "ios_common_tests::a_host_first_view_leaves_the_scroll_view_around_it_alone"
+    },
+    {
+      "command": "cargo test --manifest-path crates/scion-android/Cargo.toml --test runner_contract_tests -- a_host_first_view_claims_the_touch_before_its_child_gets_it",
+      "commit": "9b776e9490c7b4bcb13b1826f80fe081b6c4cb6ce0427aca4707d0c0fbae26a7",
+      "exit_code": 0,
+      "passed": 1,
+      "recorded_unix": 1798060673,
+      "seal": "5d2edfe80dfc7cdf5c096647a11a7bbc5377f3dc4058d8767c3fb578b70a30f6",
+      "test": "runner_contract_tests::a_host_first_view_claims_the_touch_before_its_child_gets_it"
+    }
+  ],
+  "title": "A host-first native view stopped its page from scrolling on iOS and could lose its own drag on Android",
+  "version": "1.0.1"
+}

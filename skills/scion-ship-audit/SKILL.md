@@ -9,10 +9,10 @@ Read before cutting a release build or TestFlight/Play upload. Work top to botto
 every item must be green before `scion ship`.
 
 ## 1. Static & behavioral gates
-- `scion check --strict` → `PASS`, 0 diagnostics (SCION001–SCION015). No raw hex in
-  UI (SCION009), no float money/domain floats (SCION010), 4-state Query + pooled
-  LazyList (SCION011), pure domain crates (SCION012), generated docs up to date
-  (SCION013).
+- `scion check --strict` → 0 diagnostics, and `PASS` once the iOS release is built (SCION001–SCION028). No raw hex in
+  UI (SCION009), no float money/domain floats (SCION010), 4-state Query and lists
+  built with `virtual_list` (SCION011), pure domain crates (SCION012), generated docs
+  up to date (SCION013), and a crate's dependencies obey its layer (SCION026–SCION027).
 - `scion doctor` → `PASS`. Besides toolchains, it audits the app against App Store
   and Google Play rules; `scion ship` runs it too.
 - `scion verify` → `"passed": true`, 0 violations, **P99 frame compute < 2.0 ms**
@@ -32,10 +32,18 @@ every item must be green before `scion ship`.
   fields (recipient, phone, street) are `Redacted<String>`.
 - No secrets in the repo, in `scion.toml`, or in OTA `.wasm` payloads.
 
-## 3. OTA safety (if OTA is enabled)
-- Every patch is Ed25519 + SHA-256 + ABI-fingerprint verified AND passes the
-  monotonic anti-downgrade check (version strictly exceeds
-  `max(base_version, last_installed_version)`) — confirm your release bumps it.
+## 3. Release binaries and OTA
+- `scion check --strict --require-tools` → `release_binary_audit` is `pass`, not
+  `skipped`: the audited binary is what this source builds. The receipt lists its SHA-256.
+- The `scion ship --json` report lists `audited_binaries`, and the `sha256` of the package you
+  upload is the one in `artifacts`. Read every `warning:` note.
+- Release builds hold no `wasmi`, code loader or DevTools server (SCION016, both platforms;
+  policy and limits in Scion's `docs/IOS_DEPLOY.md`). Never work around it. The rest of this
+  section is for debug builds and development hosts, which can run a patch.
+- Every patch is signed for one app, channel, minimum native version and ABI, and
+  expires. Its version must exceed the native app's and every version the device has
+  seen — confirm your release bumps it. `AppIdentity` gets the app's real version.
+  Threats, key rotation and limits: Scion's `docs/OTA_SECURITY.md`.
 - `OtaLimits` (fuel_per_dispatch, memory_pages, max_ops_per_frame) are set; the
   host falls back to native AOT on exhaustion.
 - `[ota.allowed_plugins]` lists only plugins the patch is permitted to drive.
@@ -58,7 +66,7 @@ every item must be green before `scion ship`.
   lowercase SHA-256 digest; runner SDKs / `.scion-pkg` carry a detached Ed25519
   `.sig`. Archive extraction rejects Zip-Slip entries.
 - `cargo audit` / `cargo deny` clean (or every advisory explicitly justified in
-  `.cargo/audit.toml`).
+  `deny.toml`, see docs/DEPENDENCY_ADVISORIES.md).
 
 ## 6. Ship
 - `scion ship --platform ios` / `--platform android --format aab`

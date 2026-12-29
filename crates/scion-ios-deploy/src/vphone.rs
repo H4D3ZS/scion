@@ -1,5 +1,9 @@
 //! Virtual iPhone (`vphone-windows` / `vphone-linux` / `vphone-cli`) target provider.
 //!
+//! **Blocked, and unreachable from a program.** [`TargetPolicy`](crate::TargetPolicy) refuses the class
+//! before this is constructed; what is left here is Scion's side of the interface, tested against a mock
+//! that Scion wrote. It says nothing about a real virtual device, and it is no way to run one.
+//!
 //! Strictly treats `vphone` as a user-supplied external runtime (like `ANDROID_HOME`): never
 //! bundles or downloads IPSWs, firmware, ROMs, or QEMU forks.
 //!
@@ -22,7 +26,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 use crate::DeployError;
-use crate::device::{LaunchOptions, LaunchResult};
+use crate::device::{LaunchOptions, LaunchResult, launched_pid, logs_cut};
 use crate::logs::matches_log_filter;
 use crate::target::{
     BoxFuture, IosTarget, IosTargetCapabilities, IosTargetKind, IosTargetProvider, LogLineCb,
@@ -277,14 +281,19 @@ impl IosTargetProvider for VPhoneProvider {
                 }
             }
 
+            let mut unanswered = None;
             for transport in &transports {
-                if let Ok(target) = probe_transport(transport, self.config.discovery_timeout).await
-                    && !found.iter().any(|t: &IosTarget| t.id == target.id)
-                {
-                    found.push(target);
+                match probe_transport(transport, self.config.discovery_timeout).await {
+                    Ok(target) if found.iter().any(|t: &IosTarget| t.id == target.id) => {}
+                    Ok(target) => found.push(target),
+                    Err(why) => unanswered = Some(why),
                 }
             }
-            Ok(found)
+            // An absent provider is not a provider with nothing to list.
+            match unanswered {
+                Some(why) if found.is_empty() => Err(why),
+                _ => Ok(found),
+            }
         })
     }
 
@@ -513,10 +522,9 @@ async fn launch_over_transport(
         let pid = out
             .split_whitespace()
             .rev()
-            .find_map(|tok| tok.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().ok())
-            .unwrap_or(0);
+            .find_map(|tok| tok.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().ok());
         return Ok(LaunchResult {
-            pid,
+            pid: launched_pid(&opts.bundle_id, pid)?,
             method: "vphone.cli_bridge".to_string(),
             stdio: None,
         });
@@ -535,9 +543,9 @@ async fn launch_over_transport(
         "kill_existing": opts.kill_existing,
     });
     let resp = send_request(transport, &req, timeout).await?;
-    let pid = resp.get("pid").and_then(Value::as_u64).unwrap_or(0);
+    let pid = resp.get("pid").and_then(Value::as_u64);
     Ok(LaunchResult {
-        pid,
+        pid: launched_pid(&opts.bundle_id, pid)?,
         method: "vphone.vphoned".to_string(),
         stdio: None,
     })
@@ -668,7 +676,7 @@ async fn stream_logs_over_transport(
                             }
                         }
                     }
-                    Err(_) => return Ok(()),
+                    Err(why) => return Err(logs_cut(why)),
                 }
             }
         }
@@ -735,7 +743,8 @@ async fn stream_child_stdout(
         }
         .map_err(|e| DeployError::Device(format!("failed reading vphone log output: {e}")))?;
         if n == 0 {
-            break;
+            let _ = child.kill().await;
+            return Err(logs_cut("the client exited"));
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if matches_log_filter(filter, trimmed, trimmed) && !on_line(trimmed) {
@@ -1158,7 +1167,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unreachable_vphone_returns_empty_quickly_without_hanging() {
+    async fn unreachable_vphone_is_an_error_quickly_and_not_an_empty_list() {
         // Bind and drop an ephemeral port so connecting refuses immediately.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_addr = listener.local_addr().unwrap().to_string();
@@ -1169,9 +1178,84 @@ mod tests {
         let provider = VPhoneProvider::new(cfg);
 
         let start = std::time::Instant::now();
-        let targets = provider.discover().await.expect("discover must not error");
-        assert!(targets.is_empty());
+        assert!(provider.discover().await.is_err(), "an absent provider passed with nothing to list");
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    fn phone_at(addr: &str) -> IosTarget {
+        target_from_info_response(&VPhoneTransport::Tcp { addr: addr.to_string() }, &json!({}))
+    }
+
+    fn launch_of(bundle_id: &str) -> LaunchOptions {
+        LaunchOptions { bundle_id: bundle_id.into(), args: vec![], env: vec![], kill_existing: false, attach_stdio: false }
+    }
+
+    /// Answers every connection to it with the bytes `answer`, and closes.
+    async fn answering(answer: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = read_framed_json(&mut stream).await;
+                let _ = stream.write_all(&answer).await;
+            }
+        });
+        addr
+    }
+
+    fn frame(value: &Value) -> Vec<u8> {
+        let body = value.to_string().into_bytes();
+        [&(body.len() as u32).to_be_bytes()[..], &body].concat()
+    }
+
+    /// R5: with the policy of a test every operation reaches the mock, and passes or fails there.
+    #[tokio::test]
+    async fn a_policy_that_no_program_has_reaches_the_mock() {
+        use crate::target::{TargetPolicy, provider_under, select_target_under};
+        for fails in [false, true] {
+            let (addr, server) = spawn_mock_vphoned(fails).await;
+            let phones = [phone_at(&addr)];
+            let phone = select_target_under(TargetPolicy::PERMITTED, &phones, Some("vphone")).unwrap();
+            let provider = provider_under(TargetPolicy::PERMITTED, phone.kind).unwrap();
+            assert_eq!(provider.launch(phone, &launch_of("dev.scion.hello")).await.is_ok(), !fails);
+            provider.uninstall(phone, "dev.scion.hello").await.unwrap();
+            provider.stream_logs(phone, None, None, Some(Duration::from_secs(3)), Box::new(|_| true)).await.unwrap();
+            server.abort();
+        }
+    }
+
+    /// R6, as far as this client can be asked it: what does not say that something happened never passes,
+    /// and nothing waits for ever.
+    #[tokio::test]
+    async fn an_answer_that_confirms_nothing_never_passes() {
+        let cut_short = frame(&json!({ "ok": true, "pid": 7 }))[..9].to_vec();
+        for (what, answer) in [
+            ("process id 0", frame(&json!({ "ok": true, "pid": 0 }))),
+            ("no process id", frame(&json!({ "ok": true }))),
+            ("no result", Vec::new()),
+            ("a cut result", cut_short),
+            ("a length and nothing after it", vec![0, 0, 0, 9]),
+            ("not JSON", [&4u32.to_be_bytes()[..], b"pass"].concat()),
+        ] {
+            let addr = answering(answer).await;
+            let provider = VPhoneProvider::new(VPhoneConfig::tcp(&addr));
+            let (phone, app) = (phone_at(&addr), launch_of("dev.scion.hello"));
+            let launched = tokio::time::timeout(Duration::from_secs(5), provider.launch(&phone, &app)).await.expect(what);
+            assert!(launched.is_err(), "{what} passed as a launch");
+        }
+
+        // Some lines, and then the connection is gone without an `eof`.
+        let addr = answering(frame(&json!({ "ok": true, "line": "first" }))).await;
+        let seen = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&seen);
+        let logs = VPhoneProvider::new(VPhoneConfig::tcp(&addr))
+            .stream_logs(&phone_at(&addr), None, None, Some(Duration::from_secs(5)), Box::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                true
+            }))
+            .await;
+        assert!(logs.unwrap_err().to_string().contains("inconclusive"));
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "what was read before the cut is kept");
     }
 
     #[tokio::test]

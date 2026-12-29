@@ -4,6 +4,7 @@
 //! root `AGENTS.md` generator used by `scion new --with-skills`.
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// An on-demand reference guide bundled alongside a skill.
@@ -34,9 +35,101 @@ pub struct BundledSkill {
 pub const BUNDLED_SKILLS: &[BundledSkill] = &[
     BundledSkill {
         name: "scion",
-        description: "Write and verify a Scion app or screen: rules, workflow (cargo check, scion check --strict, scion verify), the compiler-checked error table, 16 compiled recipes, motion presets and six theme recipes. Read before generating any app code.",
+        description: "Write and verify a Scion app or screen: rules, workflow, and one reference per topic (compiled recipes, error table, motion, six theme recipes). Read before generating any app code.",
         body: include_str!("../bundled/skills/scion/SKILL.md"),
         references: &[
+            BundledReference {
+                name: "state.md",
+                body: include_str!("../bundled/skills/scion/references/state.md"),
+            },
+            BundledReference {
+                name: "form.md",
+                body: include_str!("../bundled/skills/scion/references/form.md"),
+            },
+            BundledReference {
+                name: "lists.md",
+                body: include_str!("../bundled/skills/scion/references/lists.md"),
+            },
+            BundledReference {
+                name: "saved-list.md",
+                body: include_str!("../bundled/skills/scion/references/saved-list.md"),
+            },
+            BundledReference {
+                name: "responsive.md",
+                body: include_str!("../bundled/skills/scion/references/responsive.md"),
+            },
+            BundledReference {
+                name: "tabs.md",
+                body: include_str!("../bundled/skills/scion/references/tabs.md"),
+            },
+            BundledReference {
+                name: "navigation.md",
+                body: include_str!("../bundled/skills/scion/references/navigation.md"),
+            },
+            BundledReference {
+                name: "theme.md",
+                body: include_str!("../bundled/skills/scion/references/theme.md"),
+            },
+            BundledReference {
+                name: "glass-and-shaders.md",
+                body: include_str!("../bundled/skills/scion/references/glass-and-shaders.md"),
+            },
+            BundledReference {
+                name: "bloc-store.md",
+                body: include_str!("../bundled/skills/scion/references/bloc-store.md"),
+            },
+            BundledReference {
+                name: "fetch.md",
+                body: include_str!("../bundled/skills/scion/references/fetch.md"),
+            },
+            BundledReference {
+                name: "sse.md",
+                body: include_str!("../bundled/skills/scion/references/sse.md"),
+            },
+            BundledReference {
+                name: "websocket.md",
+                body: include_str!("../bundled/skills/scion/references/websocket.md"),
+            },
+            BundledReference {
+                name: "sheets-and-dialogs.md",
+                body: include_str!("../bundled/skills/scion/references/sheets-and-dialogs.md"),
+            },
+            BundledReference {
+                name: "native-capabilities.md",
+                body: include_str!("../bundled/skills/scion/references/native-capabilities.md"),
+            },
+            BundledReference {
+                name: "platform-view.md",
+                body: include_str!("../bundled/skills/scion/references/platform-view.md"),
+            },
+            BundledReference {
+                name: "brownfield.md",
+                body: include_str!("../bundled/skills/scion/references/brownfield.md"),
+            },
+            BundledReference {
+                name: "motion.md",
+                body: include_str!("../bundled/skills/scion/references/motion.md"),
+            },
+            BundledReference {
+                name: "testing.md",
+                body: include_str!("../bundled/skills/scion/references/testing.md"),
+            },
+            BundledReference {
+                name: "markdown-and-composer.md",
+                body: include_str!("../bundled/skills/scion/references/markdown-and-composer.md"),
+            },
+            BundledReference {
+                name: "ios-deploy.md",
+                body: include_str!("../bundled/skills/scion/references/ios-deploy.md"),
+            },
+            BundledReference {
+                name: "checks-and-tools.md",
+                body: include_str!("../bundled/skills/scion/references/checks-and-tools.md"),
+            },
+            BundledReference {
+                name: "errors-and-fixes.md",
+                body: include_str!("../bundled/skills/scion/references/errors-and-fixes.md"),
+            },
             BundledReference {
                 name: "themes/liquid-glass.md",
                 body: include_str!("../bundled/skills/scion/references/themes/liquid-glass.md"),
@@ -113,6 +206,34 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
 /// Returns the skill with slug `name`, if bundled.
 pub fn find_skill(name: &str) -> Option<&'static BundledSkill> {
     BUNDLED_SKILLS.iter().find(|s| s.name == name)
+}
+
+/// The slug of the skill whose references make up the guide.
+const GUIDE_SKILL: &str = "scion";
+/// The heading that starts the index of references in the guide's `SKILL.md`.
+const REFERENCES_HEADING: &str = "## References";
+
+/// The guide's core file and its references without the themes, in reading order.
+#[must_use]
+pub fn guide_parts() -> (&'static str, Vec<&'static BundledReference>) {
+    let Some(skill) = find_skill(GUIDE_SKILL) else { return ("", Vec::new()) };
+    (skill.body, skill.references.iter().filter(|r| !r.name.starts_with("themes/")).collect())
+}
+
+/// The whole guide as one file: the core up to its index, then every reference except the themes.
+///
+/// `ai/SKILL.md` is this text. The recipes compile from there, and the website serves it.
+#[must_use]
+pub fn full_guide() -> String {
+    let (core, references) = guide_parts();
+    let mut guide = core.split(REFERENCES_HEADING).next().unwrap_or(core).to_string();
+    for reference in references {
+        guide.push_str(reference.body);
+        guide.push('\n');
+    }
+    guide.truncate(guide.trim_end().len());
+    guide.push('\n');
+    guide
 }
 
 /// Target agent toolchain whose `skills/` directory receives the `SKILL.md` files.
@@ -238,8 +359,8 @@ transpilation, no DSL, no proc-macros, no nested generic widget types.
 - Zero proc-macros. Zero `.unwrap()` / `.expect()` in non-test code (use `?` / match).
 - Money is `i64` minor units with checked arithmetic — never `f32`/`f64` (SCION010).
 - No raw hex colors in UI; use `ThemeStyle` tokens (SCION009). No emoji as UI icons.
-- Every async screen handles all four `Query<T>` states + pooled `LazyList` with an
-  explicit `template_id` (SCION011).
+- Every async screen handles all four `Query<T>` states, and builds its list with
+  `virtual_list` / `VirtualList::builder` (SCION011). `cx.lazy_list` draws no rows.
 - `domain-*` crates are pure Rust: no `scion_*`, IO, or DTO imports (SCION012).
 - Secrets/PII in `Redacted<T>`, persisted only via `SecureStorage` (SCION008).
 
@@ -258,9 +379,13 @@ scion identity --tolerance 0.5                                    # cross-platfo
 
 ## Progressive disclosure — read the skill before you do the work
 Skills are installed under `.agents/skills/<name>/SKILL.md` and `.claude/skills/`.
-- Writing any app code (a screen, a store, a fetch) → read `scion` first: its 16 recipes
-  compile, its error table maps rustc / scion check / scion verify output to fixes, and
-  `references/themes/` has six theme recipes.
+- Starting a task → `scion docs --task "<the task>"`: the closest compiled recipe, exact signatures,
+  platform limits, and what Scion does not have. `--error <log>` adds the fix for a failure.
+- Unsure a name exists → `scion api search <words>` / `scion api show <name>`; it exits 1 and
+  lists the nearest real names when it does not.
+- Writing any app code (a screen, a store, a fetch) → read `scion` first. Its `references/` hold one
+  topic each: compiled recipes, `errors-and-fixes.md` (rustc / scion check / scion verify output to
+  fixes) and six theme recipes in `themes/`. Open only the one you need.
 - Writing or changing a UI screen or component → read `scion-ui-craft`
   (its `references/motion-and-gestures.md` for transitions/springs/gestures).
 - Laying out crates, modeling domain types, or writing a `Store<B>` → read
@@ -277,10 +402,34 @@ Reinstall or refresh these with `scion skills install` (`scion skills list` to s
     s
 }
 
-/// Writes the generated [`generate_agents_md`] to `<project_root>/AGENTS.md`.
+/// Where [`write_agents_md`] puts its text in a project that has another `AGENTS.md`.
+const AGENTS_BESIDE: &str = "AGENTS.scion.md";
+
+/// Writes the generated [`generate_agents_md`] to `<project_root>/AGENTS.md` and returns its path.
+///
+/// An `AGENTS.md` that says anything else is left as it is, whoever wrote it: the text then goes to
+/// `AGENTS.scion.md`, whose path is returned, and stderr says so.
 pub fn write_agents_md(project_root: &Path) -> Result<PathBuf, String> {
+    let fail = |path: &Path, e: io::Error| format!("failed to write {}: {e}", path.display());
+    let text = generate_agents_md();
     let path = project_root.join("AGENTS.md");
-    fs::write(&path, generate_agents_md())
-        .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    // `create_new` also refuses a symbolic link, which `write` would follow.
+    match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => file.write_all(text.as_bytes()).map_err(|e| fail(&path, e))?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::read(&path).is_ok_and(|on_disk| on_disk == text.as_bytes()) {
+                return Ok(path);
+            }
+            let beside = project_root.join(AGENTS_BESIDE);
+            fs::write(&beside, text).map_err(|e| fail(&beside, e))?;
+            eprintln!(
+                "{} was not changed: it has text that is not Scion's. The rules for a Scion app are in \
+                 {AGENTS_BESIDE}; refer to that file from yours, or copy what you want.",
+                path.display()
+            );
+            return Ok(beside);
+        }
+        Err(e) => return Err(fail(&path, e)),
+    }
     Ok(path)
 }

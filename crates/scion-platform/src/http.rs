@@ -1,8 +1,9 @@
-//! OS-native HTTP client interface (`http::Api`) backed by `NSURLSession` on iOS and
-//! `HttpURLConnection` on Android — zero `rustls`/TLS binary bloat, since the OS provides
-//! transport + trust evaluation. A deterministic [`MockHttp`] drives host tests and `scion verify`.
+//! HTTP client interface ([`Api`]) used by the generated Tier A plugins.
 //!
-//! `send` is blocking and executor-agnostic: native adapters run it on a background thread via
+//! Interface only: Scion ships a debug mock ([`MockHttp`]) and no iOS or Android implementation.
+//! Bring your own, or use `scion::net`, which calls the OS HTTP stack on both platforms.
+//!
+//! `send` is blocking and executor-agnostic: run it on a background thread via
 //! `scion_core::Effect::task` so decoded responses flow back into `Store<B>` through the
 //! `MainThreadWaker`.
 
@@ -10,6 +11,8 @@
 use std::collections::HashMap;
 #[cfg(debug_assertions)]
 use std::sync::Mutex;
+
+use scion_core::secrets::public_url;
 
 use crate::PlatformError;
 
@@ -44,8 +47,9 @@ impl HttpMethod {
     }
 }
 
-/// An outgoing HTTP request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An outgoing HTTP request. Its `Debug` leaves out what may be secret: the values of headers, the query and the
+/// body.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     /// Request method.
     pub method: HttpMethod,
@@ -55,6 +59,22 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
     /// Raw request body.
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &public_url(&self.url))
+            .field("headers", &header_names(&self.headers))
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
+/// The names of `headers`, for a log. Any of the values can be a session.
+fn header_names(headers: &[(String, String)]) -> Vec<&str> {
+    headers.iter().map(|(name, _)| name.as_str()).collect()
 }
 
 impl HttpRequest {
@@ -85,8 +105,8 @@ impl HttpRequest {
     }
 }
 
-/// An HTTP response.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An HTTP response. Its `Debug` leaves out the values of headers and the body.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     /// HTTP status code.
     pub status: u16,
@@ -96,6 +116,16 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+impl std::fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("headers", &header_names(&self.headers))
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
 impl HttpResponse {
     /// `true` for a 2xx status.
     pub fn is_success(&self) -> bool {
@@ -103,9 +133,9 @@ impl HttpResponse {
     }
 }
 
-/// OS-native HTTP transport. `send` blocks until the response arrives (run it on a background
-/// task). Implemented by `IosHttp` (`NSURLSession`), `AndroidHttp` (`HttpURLConnection`), and
-/// [`MockHttp`].
+/// HTTP transport you supply. `send` blocks until the response arrives (run it on a background
+/// task). Only [`MockHttp`] implements it, in debug builds; for ready-made requests use
+/// `scion::net`.
 pub trait Api: Send + Sync + 'static {
     /// Performs `request`, returning the response or a [`PlatformError`].
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, PlatformError>;

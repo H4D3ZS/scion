@@ -1,0 +1,371 @@
+//! Integration tests for SCION-FRAMEWORK-07 P2 UI Kit completion:
+//! - A switch of the system appearance keeps the open screen and what is typed in it
+//! - `Button` loading/disabled/size variants
+//! - `SearchBar` leading icon, clear, and cancel
+//! - `ToastQueue` + `toast_host` deterministic `VirtualClock` auto-dismiss & FIFO ordering
+//! - `Carousel` snapping (`PAGED_TAG`) & dot tap `MotionKind::ScrollToX`
+//! - `BottomSheet` detents & velocity-projected swipe dismiss
+//! - `time_picker` & `calendar_picker` month navigation
+//! - `virtual_list_with_end_reached`, `virtual_list_variable`, and `sectioned_virtual_list`
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use scion_core::{EventKind, EventPayload, PanEvent, Runtime, Viewport};
+use scion_layout::motion::{self, MotionKind};
+use scion_ui::blocks::commerce::PAGED_TAG;
+use scion_ui::prelude::*;
+
+/// The stock field, as `scion devtools` sees it before and after a tap on the eye.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stock_password_field_is_hidden_from_devtools_also_while_it_is_shown() {
+    let mut rt = Runtime::new();
+    rt.build(|cx| {
+        let password = cx.create_signal("hunter2".to_string());
+        cx.screen(|cx| {
+            password_field(cx, "Password", "", password, Theme::light());
+        });
+    });
+    rt.flush_mutations();
+    let eye = rt.nodes().find(|(_, node)| node.a11y_label.as_deref() == Some("Toggle password visibility")).unwrap().0;
+    for _ in 0..3 {
+        let dump = scion_core::devtools::inspect::tree_json(&rt, 100);
+        assert!(!dump.contains("hunter2") && dump.contains("[REDACTED]"), "{dump}");
+        assert!(rt.tap(eye));
+        rt.flush_mutations();
+    }
+}
+
+/// What a user of a tabbed app has in front of them when the sun sets: a screen two levels deep with a
+/// half-written note, and another tab they were in before.
+#[test]
+fn the_open_screen_and_what_is_typed_in_it_survive_a_switch_to_dark() {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Page {
+        Home,
+        Note,
+        Settings,
+    }
+    impl Route for Page {
+        fn route_id(&self) -> String {
+            format!("{self:?}")
+        }
+    }
+    type Notes = Rc<std::cell::RefCell<Vec<Signal<String>>>>;
+    fn app(rt: &mut Runtime, notes: &Notes) -> Router<Page> {
+        notes.borrow_mut().clear();
+        let notes = Rc::clone(notes);
+        rt.build(move |cx| {
+            let theme = Preset::Fintech.resolve(cx);
+            let router = Router::create_with_tabs(cx, vec![Page::Home, Page::Settings]);
+            RouterHost::new(router)
+                .connect_deep_links(false)
+                .mount(cx, move |cx, page| {
+                    if *page == Page::Note {
+                        let note = cx.use_state(String::new());
+                        notes.borrow_mut().push(note);
+                        cx.text_input(note);
+                    }
+                    cx.text(page.route_id()).text_color(theme.ink);
+                });
+            router
+        })
+    }
+    let mut rt = Runtime::with_viewport(Viewport { dark_mode: false, ..Viewport::default() });
+    let notes = Notes::default();
+    let router = app(&mut rt, &notes);
+    rt.flush_mutations();
+    router.push_animated(Page::Note, false);
+    rt.flush_mutations();
+    let note = notes.borrow()[0];
+    note.set("Dear Ada".into());
+    rt.flush_mutations();
+
+    rt.set_viewport(Viewport { dark_mode: true, ..rt.viewport() });
+    assert!(rt.needs_restyle());
+    let mut dark = rt.successor();
+    let router = app(&mut dark, &notes);
+    dark.adopt_mounted_from(&rt);
+    dark.flush_mutations();
+
+    assert_eq!(router.current(), Page::Note, "still on the screen");
+    assert_eq!(notes.borrow().as_slice(), [note], "built once");
+    assert_eq!(note.get_untracked(), "Dear Ada");
+    let title = dark.nodes().find(|(_, n)| n.text.as_deref() == Some("Note")).expect("the open screen").1;
+    assert_eq!(title.text_style.color_rgba, Preset::Fintech.dark().ink, "in the dark colors");
+    assert_ne!(Preset::Fintech.dark().ink, Preset::Fintech.light().ink);
+}
+
+#[test]
+fn button_loading_and_disabled_block_taps_and_expose_a11y_state() {
+    let mut rt = Runtime::new();
+    let theme = Theme::light();
+    let taps = Rc::new(Cell::new(0u32));
+    let taps_cb = Rc::clone(&taps);
+
+    let (loading, disabled, btn_id) = rt.build(|cx| {
+        let loading = cx.use_state(false);
+        let disabled = cx.use_state(false);
+        let id = Button::new("Submit", theme)
+            .variant(ButtonVariant::Primary)
+            .size(ButtonSize::Large)
+            .leading_icon("paperplane.fill")
+            .loading(loading)
+            .disabled(disabled)
+            .mount(cx, move || taps_cb.set(taps_cb.get() + 1))
+            .id();
+        (loading, disabled, id)
+    });
+    rt.flush_mutations();
+
+    assert!(rt.tap(btn_id));
+    assert_eq!(taps.get(), 1);
+
+    rt.enter(|| disabled.set(true));
+    rt.flush_mutations();
+    assert!(!rt.tap(btn_id), "disabled button drops taps");
+    assert_eq!(taps.get(), 1);
+    assert!(rt.get_node(btn_id).unwrap().a11y_disabled);
+
+    rt.enter(|| {
+        disabled.set(false);
+        loading.set(true);
+    });
+    rt.flush_mutations();
+    assert!(!rt.tap(btn_id), "loading button drops taps");
+    assert_eq!(taps.get(), 1);
+}
+
+#[test]
+fn toast_queue_advances_fifo_on_virtual_clock_and_invokes_action() {
+    let mut rt = Runtime::new();
+    let theme = Theme::light();
+    let undone = Rc::new(Cell::new(false));
+    let undone_cb = Rc::clone(&undone);
+
+    let queue = rt.build(|cx| {
+        let queue = ToastQueue::create(cx);
+        toast_host(cx, queue, theme);
+        queue
+    });
+    rt.flush_mutations();
+    assert!(rt.enter(|| queue.is_empty()));
+
+    rt.enter(|| {
+        queue.show_for(StatusKind::Success, "Saved draft", 1_000);
+        queue.show_with_action(StatusKind::Info, "Archived", 2_000, "Undo", move || {
+            undone_cb.set(true);
+        });
+    });
+    rt.flush_mutations();
+    assert_eq!(rt.enter(|| queue.len()), 2);
+
+    // Advance 1_000ms: first toast auto-dismisses, second becomes head and arms its 2_000ms timer.
+    rt.advance_clock(1_000);
+    rt.flush_mutations();
+    assert_eq!(rt.enter(|| queue.len()), 1);
+
+    // Tap the inline "Undo" button on the second toast.
+    let undo_btn = rt
+        .nodes()
+        .find(|(_, n)| n.text.as_deref() == Some("Undo"))
+        .map(|(id, _)| id)
+        .expect("Undo action button mounted");
+    assert!(rt.tap(undo_btn));
+    rt.flush_mutations();
+    assert!(undone.get());
+    assert!(rt.enter(|| queue.is_empty()));
+}
+
+#[test]
+fn carousel_sets_paged_tag_and_dot_taps_emit_scroll_to_x() {
+    let _ = motion::drain();
+    let mut rt = Runtime::new();
+    let theme = Theme::light();
+    let active = rt.build(|cx| {
+        let active = cx.use_state(0usize);
+        Carousel::new(3, 180.0, theme).mount(cx, active, |cx| {
+            for i in 0..3 {
+                cx.text(format!("Slide {i}"));
+            }
+        });
+        active
+    });
+    rt.flush_mutations();
+
+    let paged = rt
+        .nodes()
+        .any(|(_, n)| n.tag.as_deref() == Some(PAGED_TAG));
+    assert!(paged, "Carousel scroll view must carry scion:paged tag");
+
+    let dot_3 = rt
+        .nodes()
+        .find(|(_, n)| n.a11y_label.as_deref() == Some("Slide 3 of 3"))
+        .map(|(id, _)| id)
+        .expect("Slide 3 dot button");
+    assert!(rt.tap(dot_3));
+    rt.flush_mutations();
+    assert_eq!(rt.enter(|| active.get_untracked()), 2);
+    let cmds = motion::drain();
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c.kind, MotionKind::ScrollToX { x, animated: true } if x > 0.0)),
+        "expected horizontal ScrollToX command on dot tap: {cmds:?}"
+    );
+}
+
+#[test]
+fn bottom_sheet_detents_dismiss_on_downward_velocity_fling() {
+    let mut rt = Runtime::new();
+    let theme = Theme::light();
+    let visible = rt.build(|cx| {
+        let visible = cx.use_state(true);
+        BottomSheet::new(theme)
+            .title("Filters")
+            .detents(vec![0.45, 0.9])
+            .mount(cx, visible, |cx| {
+                cx.text("Sheet body");
+            });
+        visible
+    });
+    rt.flush_mutations();
+
+    let sheet = rt
+        .nodes()
+        .find(|(_, n)| n.tag.as_deref() == Some(SHEET_CONTENT_TAG))
+        .map(|(id, _)| id)
+        .expect("sheet surface mounted");
+    let pan_handler = rt
+        .get_node(sheet)
+        .unwrap()
+        .event_handlers
+        .get(&EventKind::Pan)
+        .copied()
+        .expect("sheet pan handler bound");
+    rt.dispatch_event(pan_handler, EventPayload::Pan(PanEvent::Began));
+    rt.dispatch_event(
+        pan_handler,
+        EventPayload::Pan(PanEvent::Changed { dx: 0.0, dy: 450.0, vx: 0.0, vy: 500.0 }),
+    );
+    rt.dispatch_event(
+        pan_handler,
+        EventPayload::Pan(PanEvent::Ended { vx: 0.0, vy: 800.0 }),
+    );
+    rt.flush_mutations();
+    assert!(!rt.enter(|| visible.get_untracked()), "downward fling dismisses detented sheet");
+}
+
+#[test]
+fn time_picker_and_calendar_picker_update_bound_signals() {
+    let mut rt = Runtime::new();
+    let theme = Theme::light();
+    let today = CalendarDate::new(2026, 12, 28);
+    let (time, date) = rt.build(|cx| {
+        let time = cx.use_state(TimeOfDay::new(9, 15));
+        let date = cx.use_state(today);
+        cx.vstack(|cx| {
+            time_picker(cx, "Departure", time, theme);
+            calendar_picker(cx, date, today, theme);
+        });
+        (time, date)
+    });
+    rt.flush_mutations();
+
+    let inc_hour = rt
+        .nodes()
+        .find(|(_, n)| n.a11y_label.as_deref() == Some("Increase hour"))
+        .map(|(id, _)| id)
+        .unwrap();
+    assert!(rt.tap(inc_hour));
+    assert_eq!(rt.enter(|| time.get_untracked()), TimeOfDay::new(10, 15));
+
+    let next_month = rt
+        .nodes()
+        .find(|(_, n)| n.a11y_label.as_deref() == Some("Next month"))
+        .map(|(id, _)| id)
+        .unwrap();
+    assert!(rt.tap(next_month));
+    rt.flush_mutations();
+
+    let jan_15 = rt
+        .nodes()
+        .find(|(_, n)| n.a11y_label.as_deref() == Some("Fri, Jan 15, 2027"))
+        .map(|(id, _)| id)
+        .expect("Jan 15, 2027 visible after advancing month from Dec 2026");
+    assert!(rt.tap(jan_15));
+    assert_eq!(rt.enter(|| date.get_untracked()), CalendarDate::new(2027, 1, 15));
+}
+
+#[test]
+fn virtual_list_end_reached_and_sectioned_sticky_header_respond_to_scroll() {
+    let mut rt = Runtime::new();
+    let theme = Theme::light();
+    let loads = Rc::new(Cell::new(0u32));
+    let loads_cb = Rc::clone(&loads);
+
+    let (inf_id, sec_id) = rt.build(|cx| {
+        let count = cx.use_state(30usize);
+        let inf = virtual_list_with_end_reached(
+            cx,
+            move || count.get(),
+            50.0,
+            0.0,
+            200.0,
+            3,
+            move || loads_cb.set(loads_cb.get() + 1),
+            |cx, row| {
+                cx.reactive_text(move || format!("Row {}", row.get()));
+            },
+        )
+        .id();
+
+        let sec = sectioned_virtual_list(
+            cx,
+            vec![ListSection::new("Alpha", 5), ListSection::new("Beta", 5)],
+            36.0,
+            48.0,
+            0.0,
+            200.0,
+            theme,
+            |cx, row| {
+                cx.reactive_text(move || format!("{:?}", row.get()));
+            },
+        )
+        .id();
+        (inf, sec)
+    });
+    rt.flush_mutations();
+
+    // Scroll infinite list near end: fires on_end_reached once.
+    let scroll_h = rt
+        .get_node(inf_id)
+        .unwrap()
+        .event_handlers
+        .get(&EventKind::Scroll)
+        .copied()
+        .unwrap();
+    rt.dispatch_event(scroll_h, EventPayload::Scroll { x: 0.0, y: 1200.0 });
+    rt.dispatch_event(scroll_h, EventPayload::Scroll { x: 0.0, y: 1250.0 });
+    assert_eq!(loads.get(), 1, "on_end_reached fires once per tail reach");
+
+    // Scroll sectioned list past Alpha (36 + 5*48 = 276pt) into Beta: sticky header updates to "Beta".
+    let sec_scroll = rt
+        .nodes()
+        .find(|(id, n)| *id != inf_id && n.tag.as_deref() == Some(scion_ui::virtualize::LIVE_SCROLL_TAG))
+        .map(|(id, _)| id)
+        .unwrap();
+    let sec_h = rt
+        .get_node(sec_scroll)
+        .unwrap()
+        .event_handlers
+        .get(&EventKind::Scroll)
+        .copied()
+        .unwrap();
+    rt.dispatch_event(sec_h, EventPayload::Scroll { x: 0.0, y: 310.0 });
+    rt.flush_mutations();
+    let sticky_text = rt
+        .nodes()
+        .find(|(_, n)| n.text.as_deref() == Some("Beta"));
+    assert!(sticky_text.is_some(), "sticky header updated to Beta; root={sec_id:?}");
+}

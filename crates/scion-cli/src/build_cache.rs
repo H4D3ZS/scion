@@ -2,7 +2,11 @@
 //!
 //! [`ScionCargoRunner`] routes builds into one versioned machine-wide artifact directory
 //! (`~/.scion/cache/target/v<cli version>`), isolates `wasm32-unknown-unknown` guests in
-//! `~/.scion/cache/wasm-target`, and transparently enables `sccache` / `mold` when installed.
+//! `~/.scion/cache/wasm-target`, uses `mold` when installed, and adds `sccache` on request
+//! ([`SCCACHE_OPT_IN`]).
+//!
+//! The `huacnlee/cargo` fork ignores `CARGO_TARGET_DIR` and always builds into the workspace's
+//! `target/`. There the runner reports the directory Cargo really uses, so the artifacts are found.
 //!
 //! `RUSTFLAGS` is never touched: it is part of every Cargo fingerprint, so setting it here would
 //! force a full rebuild whenever the user alternates between `scion` and plain `cargo`.
@@ -126,6 +130,8 @@ pub struct ScionCargoRunner {
     target_dir: PathBuf,
     rustc_wrapper: Option<PathBuf>,
     linker: Option<FastLinker>,
+    /// The active Cargo is the fork, and `target_dir` is the one directory it builds into.
+    fork_layout: bool,
 }
 
 impl ScionCargoRunner {
@@ -133,11 +139,16 @@ impl ScionCargoRunner {
     /// `project_root`.
     pub fn detect(kind: BuildKind, project_root: &Path) -> Self {
         let env: EnvLookup<'_> = &|key| std::env::var_os(key);
-        let dir = resolve_target_dir(env, kind == BuildKind::Wasm);
+        let fork_layout = crate::toolchain::active_cargo_is_fork();
+        let dir = if fork_layout {
+            fork_target_dir(project_root, crate::toolchain::reported_target_dir)
+        } else {
+            resolve_target_dir(env, kind == BuildKind::Wasm)
+        };
         // A relative `CARGO_TARGET_DIR` is relative to where the user ran `scion`; the local
         // `target/` is relative to the project. Both must be absolute because Cargo may run in a
         // different directory from the code that later reads its artifacts.
-        let dir = if explicit_target_dir(env).is_some() {
+        let dir = if !fork_layout && explicit_target_dir(env).is_some() {
             dir
         } else {
             project_root.join(dir)
@@ -147,16 +158,22 @@ impl ScionCargoRunner {
             target_dir: std::path::absolute(&dir).unwrap_or(dir),
             rustc_wrapper: resolve_rustc_wrapper(
                 env,
-                &cargo_configs(project_root, env),
+                &cargo_configs(project_root, env)
+                    .into_iter()
+                    .map(|(_, text)| text)
+                    .collect::<Vec<_>>(),
                 find_tool_in_path("sccache"),
             ),
             linker: resolve_linker(cfg!(target_os = "linux"), find_tool_in_path),
+            fork_layout,
         }
     }
 
-    /// Replaces the artifact directory.
+    /// Replaces the artifact directory. The fork ignores it: read what was built from Cargo's JSON
+    /// messages instead of from this directory.
     pub fn with_target_dir(mut self, target_dir: impl Into<PathBuf>) -> Self {
         self.target_dir = target_dir.into();
+        self.fork_layout = false;
         self
     }
 
@@ -187,7 +204,15 @@ impl ScionCargoRunner {
             }
             _ => Command::new("cargo"),
         };
-        cmd.env("CARGO_TARGET_DIR", &self.target_dir);
+        if self.fork_layout {
+            // The fork would only warn about `CARGO_TARGET_DIR`. Its GC deletes other targets'
+            // artifacts, and a project created on an upstream host has no config guard against it.
+            if std::env::var_os("CARGO_BUILD_GC_ENABLED").is_none() {
+                cmd.env("CARGO_BUILD_GC_ENABLED", "false");
+            }
+        } else {
+            cmd.env("CARGO_TARGET_DIR", &self.target_dir);
+        }
         if let Some(wrapper) = &self.rustc_wrapper {
             cmd.env("RUSTC_WRAPPER", wrapper);
             // `sccache` defaults to a 10 GiB cache, which is more than Scion's whole artifact
@@ -207,37 +232,52 @@ fn explicit_target_dir(env: EnvLookup<'_>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn home(env: EnvLookup<'_>) -> PathBuf {
+/// The artifact directory of the fork for `project_root`: the one Cargo reports, or the project's
+/// own `target/` when Cargo cannot say (no manifest yet).
+fn fork_target_dir(
+    project_root: &Path,
+    reported: impl Fn(&Path) -> Option<PathBuf>,
+) -> PathBuf {
+    reported(project_root).unwrap_or_else(|| PathBuf::from("target"))
+}
+
+pub(crate) fn home(env: EnvLookup<'_>) -> PathBuf {
     env("HOME")
         .or_else(|| env("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Reads every Cargo config file that applies to `project_root`.
-fn cargo_configs(project_root: &Path, env: EnvLookup<'_>) -> Vec<String> {
+/// `$CARGO_HOME`, or `~/.cargo`.
+pub(crate) fn cargo_home(env: EnvLookup<'_>) -> PathBuf {
+    env("CARGO_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home(env).join(".cargo"), PathBuf::from)
+}
+
+/// Every Cargo config file that applies to `project_root` with its contents, closest first.
+pub(crate) fn cargo_configs(project_root: &Path, env: EnvLookup<'_>) -> Vec<(PathBuf, String)> {
     let root = std::path::absolute(project_root).unwrap_or_else(|_| project_root.to_path_buf());
-    let cargo_home = env("CARGO_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home(env).join(".cargo"));
     root.ancestors()
         .map(|dir| dir.join(".cargo"))
-        .chain([cargo_home])
+        .chain([cargo_home(env)])
         .flat_map(|dir| [dir.join("config.toml"), dir.join("config")])
-        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text)))
         .collect()
 }
 
 /// Whether a Cargo config sets `rustc-wrapper` (under `[build]` or as `build.rustc-wrapper`).
 fn declares_rustc_wrapper(config: &str) -> bool {
-    config.lines().any(|line| {
-        line.split('#')
-            .next()
-            .and_then(|code| code.split_once('='))
-            .is_some_and(|(key, _)| {
-                let key = key.trim();
-                key == "rustc-wrapper" || key == "build.rustc-wrapper"
-            })
+    build_string(config, "rustc-wrapper").is_some()
+}
+
+/// The string a Cargo config assigns to `key` under `[build]`, or as `build.<key>`.
+pub(crate) fn build_string(config: &str, key: &str) -> Option<String> {
+    config.lines().find_map(|line| {
+        let (name, value) = line.split('#').next()?.split_once('=')?;
+        let name = name.trim();
+        (name == key || name.strip_prefix("build.") == Some(key))
+            .then(|| value.trim().trim_matches(['"', '\'']).to_string())
     })
 }
 
@@ -366,6 +406,7 @@ mod tests {
             target_dir: "/cache".into(),
             rustc_wrapper: Some("/bin/sccache".into()),
             linker: Some(FastLinker::Mold("/bin/mold".into())),
+            fork_layout: false,
         };
         let cmd = runner.command();
         // Cross builds must not run under `mold -run`.
@@ -385,5 +426,37 @@ mod tests {
             ..runner
         };
         assert_eq!(host.command().get_program(), "/bin/mold");
+    }
+
+    #[test]
+    fn the_fork_builds_into_the_directory_cargo_reports() {
+        // A member of a workspace builds into the workspace's `target/`, not its own.
+        let member = Path::new("/ws/crates/app");
+        assert_eq!(
+            fork_target_dir(member, |_| Some("/ws/target".into())),
+            Path::new("/ws/target")
+        );
+        assert_eq!(fork_target_dir(member, |_| None), Path::new("target"));
+
+        let runner = ScionCargoRunner {
+            kind: BuildKind::Cross,
+            target_dir: "/ws/target".into(),
+            rustc_wrapper: None,
+            linker: None,
+            fork_layout: true,
+        };
+        let env = |runner: &ScionCargoRunner, key: &str| {
+            let cmd = runner.command();
+            cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v.map(OsString::from))
+        };
+        // Setting it would only make the fork warn on every build.
+        assert_eq!(env(&runner, "CARGO_TARGET_DIR"), None);
+        if std::env::var_os("CARGO_BUILD_GC_ENABLED").is_none() {
+            assert_eq!(env(&runner, "CARGO_BUILD_GC_ENABLED"), Some("false".into()));
+        }
+        // Upstream gets no fork-only settings.
+        let upstream = ScionCargoRunner { fork_layout: false, ..runner };
+        assert_eq!(env(&upstream, "CARGO_TARGET_DIR"), Some("/ws/target".into()));
+        assert_eq!(env(&upstream, "CARGO_BUILD_GC_ENABLED"), None);
     }
 }

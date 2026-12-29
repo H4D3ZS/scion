@@ -32,10 +32,11 @@ struct CMTime {
 }
 
 // SAFETY: matches the C layout of `CMTime` (CoreMedia): CMTimeValue(i64), CMTimeScale(i32),
-// CMTimeFlags(u32), CMTimeEpoch(i64).
+// CMTimeFlags(u32), CMTimeEpoch(i64). The C struct is an anonymous typedef, so the runtime's
+// signatures name it `?`.
 unsafe impl Encode for CMTime {
     const ENCODING: Encoding = Encoding::Struct(
-        "CMTime",
+        "?",
         &[
             <i64 as Encode>::ENCODING,
             <i32 as Encode>::ENCODING,

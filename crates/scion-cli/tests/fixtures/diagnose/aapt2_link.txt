@@ -1,0 +1,2 @@
+/work/scratch/AndroidManifest.xml:1: error: unbound prefix.
+exit: 1

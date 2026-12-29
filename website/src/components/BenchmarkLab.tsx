@@ -5,7 +5,7 @@ type MetricTab = 'ios-frames' | 'ios-memory' | 'android-apk' | 'android-jni';
 
 const METRIC_TABS: { key: MetricTab; label: string; badge: string }[] = [
   { key: 'ios-frames', label: 'iOS Frame Pacing', badge: 'iPhone XR A12' },
-  { key: 'ios-memory', label: 'iOS Memory (MB)', badge: '6–9× lower' },
+  { key: 'ios-memory', label: 'iOS Memory (MB)', badge: 'iPhone XR A12' },
   { key: 'android-apk', label: 'Android APK Size', badge: '941 KB' },
   { key: 'android-jni', label: 'Android JNI Wire', badge: '1 call/frame' },
 ];
@@ -172,7 +172,7 @@ export default function BenchmarkLab() {
             <div className="flex flex-wrap items-center gap-2">
               <span className="scion-pill scion-pill-verified">VERIFIED HARDWARE</span>
               <span className="scion-mono text-xs" style={{ color: 'var(--scion-ink-muted)' }}>
-                {data.iosDevice.deviceModel} · Lower is better
+                {data.iosDevice.deviceModel} · Different measures: do not compare as a ratio
               </span>
             </div>
             <h2 className="mt-2 mb-1 text-xl font-bold">iOS Memory Footprint Across All 4 Scenarios</h2>
@@ -185,10 +185,6 @@ export default function BenchmarkLab() {
             {data.iosDevice.scenarios.map((sc) => {
               const scion = sc.frameworks.find((f) => f.name === 'Scion');
               const flutter = sc.frameworks.find((f) => f.name === 'Flutter');
-              const ratio =
-                scion?.memoryMb && flutter?.memoryMb
-                  ? (flutter.memoryMb / scion.memoryMb).toFixed(1)
-                  : null;
 
               return (
                 <div key={sc.id} className="space-y-2">
@@ -196,9 +192,6 @@ export default function BenchmarkLab() {
                     <span className="scion-mono font-semibold" style={{ color: 'var(--scion-ink)' }}>
                       {sc.id}
                     </span>
-                    {ratio && (
-                      <span className="scion-pill scion-pill-verified">{ratio}× lower than Flutter</span>
-                    )}
                   </div>
                   {[scion, flutter].map((fw) => {
                     if (!fw || fw.memoryMb === null) return null;
@@ -373,7 +366,7 @@ export default function BenchmarkLab() {
       <div className="scion-card p-6 space-y-3">
         <h3 className="m-0 text-base font-semibold">Methodology &amp; Reproducible Commands</h3>
         <p className="m-0 text-xs leading-relaxed" style={{ color: 'var(--scion-ink-muted)' }}>
-          All iOS numbers come from <code className="scion-mono">{data.source}</code> (verified {data.lastVerifiedDate}) using a single main-run-loop <code className="scion-mono">CADisplayLink</code> probe across Scion, Flutter, and React Native. A frame is counted as dropped when its vsync interval exceeds the median frame budget by 15%.
+          All iOS numbers come from <code className="scion-mono">{data.source}</code> (verified {data.lastVerifiedDate}) using a single main-run-loop <code className="scion-mono">CADisplayLink</code> probe across Scion, Flutter, and React Native. A frame is counted as dropped when its vsync interval exceeds the median frame budget by 15%. The probe sees only the main thread, not Flutter's raster thread, React Native's JS thread or the iOS render server, so 0 does not prove that every frame reached the display on time.
         </p>
         <pre className="scion-code-block m-0 text-xs">
 {`# Reproduce iOS physical-device three-way comparison (10 s per scenario)

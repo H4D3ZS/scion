@@ -1,6 +1,9 @@
-//! Unified cross-platform entry, secure storage, clipboard, haptics, lifecycle, and Tier-A
-//! native capability traits (`WebAuth`, `Location`, `CameraCapture`, `Biometrics`, `PushToken`,
-//! `DeepLinks`). The `Mock*` host implementations exist in debug builds only, so a release app can
+//! Secure storage, the native SDK modules ([`sdk`]), and capability traits.
+//!
+//! [`SecureStorage`] has iOS and Android backends. The other traits in this file (`WebAuth`,
+//! `Location`, `CameraCapture`, `Biometrics`, `PushToken`, `DeepLinks`, `QrScanner`, `PhotoPicker`,
+//! `ShareSheet`, `Clipboard`, `Haptics`) and [`http::Api`] are interfaces only: bring your own
+//! implementation, or use the [`sdk`] module each one names. The `Mock*` host implementations exist in debug builds only, so a release app can
 //! never ship a fake keystore, biometric prompt or auth flow by accident.
 //!
 //! All user-facing platform abstractions are 100% Safe Rust (`#![forbid(unsafe_code)]`) and
@@ -11,6 +14,7 @@
 
 pub mod browser;
 pub mod http;
+pub mod plugin_bridge;
 pub mod qr;
 pub mod secure;
 pub mod sdk;
@@ -92,6 +96,10 @@ impl std::error::Error for PlatformError {}
 /// Cross-platform encrypted key-value store backed by the iOS Keychain (`Security.framework`)
 /// and the Android Keystore (an AES-GCM key wrapping values in `SharedPreferences`). Open the
 /// device backend with [`secure::open`]; `MockSecureStorage` exists in debug builds only.
+///
+/// What is stored with [`Self::set`] stays on this device. A backup does not take it to another, and on
+/// Android it does not survive reinstalling the app either. [`secure::Vault`] can tell a value that was
+/// lost that way from one that was never there.
 pub trait SecureStorage {
     /// Error type returned by the platform keystore backend.
     type Error;
@@ -99,11 +107,23 @@ pub trait SecureStorage {
     /// Stores `value` encrypted under `key`.
     fn set(&mut self, key: &str, value: &[u8]) -> Result<(), Self::Error>;
 
-    /// Reads the decrypted bytes stored under `key`, or `Ok(None)` if absent.
+    /// Reads the decrypted bytes stored under `key`, or `Ok(None)` when this installation has none.
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Self::Error>;
 
     /// Removes `key` from secure storage.
     fn delete(&mut self, key: &str) -> Result<(), Self::Error>;
+
+    /// Whether `key` holds something that an earlier installation stored and this one can never read. The
+    /// default is for backends whose items disappear instead.
+    fn left_behind(&self, _key: &str) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    /// [`Self::set`] for a value that may move to the user's next device in an encrypted backup. `None`, with
+    /// nothing stored, where the platform has no such thing.
+    fn set_moving(&mut self, _key: &str, _value: &[u8]) -> Option<Result<(), Self::Error>> {
+        None
+    }
 }
 
 /// Deterministic in-memory host mock for [`SecureStorage`].
@@ -146,7 +166,9 @@ impl SecureStorage for MockSecureStorage {
     }
 }
 
-/// Cross-platform system clipboard interface.
+/// System clipboard interface.
+///
+/// Interface only: Scion ships no implementation. Bring your own, or use [`sdk::clipboard`].
 pub trait Clipboard {
     /// Copies UTF-8 text to the OS pasteboard.
     fn set_text(&mut self, text: &str);
@@ -155,7 +177,9 @@ pub trait Clipboard {
     fn get_text(&self) -> Option<String>;
 }
 
-/// Cross-platform tactile haptic feedback interface.
+/// Tactile haptic feedback interface.
+///
+/// Interface only: Scion ships no implementation. Bring your own, or use [`sdk::haptics`].
 pub trait Haptics {
     /// Triggers a single platform haptic impulse.
     fn impact(&mut self, style: HapticStyle);
@@ -165,8 +189,11 @@ pub trait Haptics {
 // Tier-A Native Platform APIs + Deterministic Host Mocks
 // ============================================================================
 
-/// Cross-platform OAuth / OIDC system browser authentication session backed by
-/// iOS `ASWebAuthenticationSession` and Android Chrome Custom Tabs.
+/// OAuth / OIDC browser authentication session.
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own,
+/// for example over `ASWebAuthenticationSession` and Chrome Custom Tabs, or use a web view with a
+/// callback URL (`WebViewPolicy::with_callback`).
 pub trait WebAuth {
     /// Launches an ephemeral system authentication sheet for `auth_url` expecting a redirect
     /// matching `callback_scheme`, returning the full redirect callback URL on success.
@@ -236,8 +263,10 @@ pub struct Coordinates {
     pub timestamp_ms: u64,
 }
 
-/// Cross-platform location services trait backed by iOS `CoreLocation` and Android
-/// `LocationManager` / Fused Location Provider.
+/// Location services interface.
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own,
+/// or use [`sdk::location`].
 pub trait Location {
     /// Returns the current OS location permission status.
     fn permission_status(&self) -> PermissionStatus;
@@ -303,8 +332,10 @@ pub struct CapturedPhoto {
     pub timestamp_ms: u64,
 }
 
-/// Cross-platform camera capture trait backed by iOS `AVFoundation` / `UIImagePickerController`
-/// and Android `Camera2` / `ActivityResultContracts.TakePicture`.
+/// Camera capture interface.
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own,
+/// or use [`sdk::camera`].
 pub trait CameraCapture {
     /// Returns the current camera permission status.
     fn permission_status(&self) -> PermissionStatus;
@@ -369,8 +400,10 @@ pub enum BiometricKind {
     None,
 }
 
-/// Cross-platform biometric authentication trait backed by iOS `LocalAuthentication` (`LAContext`)
-/// and Android `BiometricPrompt`.
+/// Biometric authentication interface.
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own,
+/// or use [`sdk::biometrics`].
 pub trait Biometrics {
     /// Reports the strongest enrolled biometric modality available on the device.
     fn available_kind(&self) -> BiometricKind;
@@ -431,8 +464,10 @@ impl Biometrics for MockBiometrics {
     }
 }
 
-/// Cross-platform push notification device token registration backed by APNs (`UIApplication`)
-/// on iOS and Firebase Cloud Messaging / UnifiedPush on Android.
+/// Push notification device token registration.
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own,
+/// or use [`sdk::push`] (remote tokens on iOS; Android needs a transport you supply).
 ///
 /// Feeds token updates directly into a BLoC [`scion_core::Store`] via [`EffectDispatcher`].
 pub trait PushToken<E: 'static> {
@@ -507,8 +542,11 @@ impl<E: 'static> PushToken<E> for MockPushToken<E> {
     }
 }
 
-/// Cross-platform incoming Universal Link / Android App Link listener feeding URLs directly into
-/// a BLoC [`scion_core::Store`] (or `scion-router`'s `Router`) via [`EffectDispatcher`].
+/// Incoming Universal Link / Android App Link listener feeding URLs directly into
+/// a BLoC [`scion_core::Store`] via [`EffectDispatcher`].
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own;
+/// `scion-router`'s `Router::handle_deep_link` routes a URL you pass to it.
 pub trait DeepLinks<E: 'static> {
     /// Registers an [`EffectDispatcher`] + event mapper invoked whenever the OS opens the app via
     /// a custom URL scheme, Universal Link, or Android App Link.
@@ -576,8 +614,10 @@ impl<E: 'static> DeepLinks<E> for MockDeepLinks<E> {
     }
 }
 
-/// Cross-platform camera QR / barcode scanner backed by iOS `AVCaptureMetadataOutput` and
-/// Android ML Kit / `BarcodeScanner`.
+/// Camera QR / barcode scanner interface.
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own,
+/// or use [`sdk::camera`], which scans QR codes.
 pub trait QrScanner {
     /// Presents the native scanner and returns the first decoded payload string.
     fn scan(&mut self) -> Result<String, PlatformError>;
@@ -614,8 +654,10 @@ impl QrScanner for MockQrScanner {
     }
 }
 
-/// Cross-platform system photo picker backed by iOS `PHPickerViewController` and the Android
-/// Photo Picker (`ACTION_PICK_IMAGES`).
+/// System photo picker interface.
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own,
+/// or use [`sdk::photos`].
 pub trait PhotoPicker {
     /// Presents the native picker and returns the selected image's encoded bytes.
     fn pick_image(&mut self) -> Result<Vec<u8>, PlatformError>;
@@ -652,8 +694,10 @@ impl PhotoPicker for MockPhotoPicker {
     }
 }
 
-/// Cross-platform native share sheet backed by iOS `UIActivityViewController` and Android
-/// `ACTION_SEND` chooser.
+/// Native share sheet interface.
+///
+/// Interface only: Scion ships a debug mock and no iOS or Android implementation. Bring your own,
+/// or use [`sdk::share`].
 pub trait ShareSheet {
     /// Presents the native share sheet for `text` and optional `url`.
     fn share(&mut self, text: &str, url: Option<&str>) -> Result<(), PlatformError>;

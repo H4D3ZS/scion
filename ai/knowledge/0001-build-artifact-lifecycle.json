@@ -64,7 +64,12 @@
       "statement": "`cargo clippy --all-targets` occupies the same unit artifact slots as `cargo test` but emits metadata only, never linking a test executable. Two concurrent cargo invocations against the shared workspace root do not serialise (no `Blocking waiting for file lock`), so an overlapping clippy run removes the test binaries a test run is about to execute.",
       "trigger": "Piping a long cargo invocation into an early-exiting filter such as `head`. The shell pipeline ends when `head` exits, so the command appears finished while cargo keeps writing artifacts; the next command then races it.",
       "signature": "error: test failed, to rerun pass `-p <pkg> --test <target>` / Caused by: could not execute process `<path>` (never executed) / Caused by: No such file or directory (os error 2) — with no `test result:` line at all.",
-      "verified_by": "Controlled reproduction: `cargo clippy --workspace --all-targets | head -1` followed immediately by `cargo test --workspace --no-fail-fast` reproduced the original signature on the same leading targets (66 targets affected, 29 result lines, 0 lock-blocking messages)."
+      "verified_by": "Controlled reproduction: `cargo clippy --workspace --all-targets | head -1` followed immediately by `cargo test --workspace --no-fail-fast` reproduced the original signature on the same leading targets (66 targets affected, 29 result lines, 0 lock-blocking messages).",
+      "superseded_by": {
+        "entry": "0003-atomic-build-coordination",
+        "root_cause": "foreign-build-gc",
+        "reason": "Entry 0003 records in `negative_results` why the clippy explanation was withdrawn."
+      }
     }
   ],
 
@@ -158,6 +163,8 @@
   ],
 
   "known_limitations": [
+    "Remediation 2 blames the incremental cache for all growth. 0026-units-of-earlier-sources found that units of earlier source versions grow without a limit, while the incremental cache keeps about the same size per crate, and removes them.",
+    "The root cause `clippy-test-artifact-race` above is superseded by 0003-atomic-build-coordination and kept only as history. 0003 could not reproduce it in any configuration it tried, and found that the fork's `build.gc`, run by another project's build, deletes the test binaries.",
     "Concurrent cargo invocations against the shared workspace root were observed not to serialise. Scion tooling must consult `cache::build_is_active()` or `scion storage preflight` rather than assuming mutual exclusion.",
     "`cargo clean --profile <name>` leaves `~/.cargo/targets/shared-deps/<name>/` behind; reclaiming a profile fully requires removing both.",
     "The fork's configuration schema is undocumented upstream and was derived by probing; it may change silently. `scion doctor` detects only the GC state.",

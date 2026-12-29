@@ -1,0 +1,10 @@
+    Checking field-notes v0.1.0 (/work/scratch/cdylib)
+error[E0463]: can't find crate for `std`
+  |
+  = note: the `riscv64gc-unknown-linux-gnu` target may not be installed
+  = help: consider downloading the target with `rustup target add riscv64gc-unknown-linux-gnu`
+  = help: consider building the standard library from source with `cargo build -Zbuild-std`
+
+For more information about this error, try `rustc --explain E0463`.
+error: could not compile `field-notes` (lib) due to 1 previous error
+exit: 101

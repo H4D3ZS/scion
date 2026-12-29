@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "id": "0005-exit-transitions",
+  "version": "1.0.0",
+  "title": "Making `.exiting(..)` play: handing departing views to ids no arena issues, across the rebuild that removes them",
+  "recorded": "2026-12-22",
+  "status": "resolved-with-known-limitations",
+  "severity": "medium",
+  "area": ["motion", "ios", "android", "web", "wasm-abi"],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "jobs": "CARGO_BUILD_JOBS=4",
+    "browser": "Chromium via the T3 preview automation, a `scion web build --dev-bridge` bundle over loopback",
+    "ios_device": "not used here; iOS is compile and clippy evidence only until a device run is recorded",
+    "android_device": "none attached; Android is compile, unit-test and source-contract evidence only"
+  },
+  "symptoms": [
+    "`.exiting(..)` was accepted, stored and unit-tested, but no app ever saw an exit play on any platform.",
+    "Entrances replayed on content that was already on screen each time a rebuild ran.",
+    "A browser that asked for reduced motion still animated until the preference was toggled."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Giving the fresh runtime ids that never collide with the old one would be the smallest fix.",
+      "correction": "Adopting the mounted tree depends on the fresh runtime reissuing the same ids, and builders capture the ids they are given. Only the departing views need different ids, so only they get them."
+    },
+    {
+      "assumption": "`Runtime::remove_node` is a second way for a node to leave, and exits could hang off it.",
+      "correction": "It is public but has no production caller, and handlers are never given a `&mut Runtime`. A full rebuild is the only path."
+    },
+    {
+      "assumption": "A ghost only has to stay mounted.",
+      "correction": "Its old parent is destroyed under it. It needs a place in the new tree: the nearest surviving ancestor, the rectangle it had on screen, and a position right below the nearest sibling above it that stayed, so it covers whatever replaced it."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "exit-unreachable",
+      "statement": "A rebuild runs the root builder on a fresh `Runtime` that reissues ids from the start, so all motion state keyed by an old id had to be dropped. Exits begin only when a node is destroyed, and only a rebuild destroys nodes, so every exit was dropped as it began.",
+      "verified_by": "Reading every caller of `reset_for_rebuild`, `reset_motion_for_rebuild` and `Runtime::remove_node`."
+    },
+    {
+      "id": "web-initial-reduced-motion-dropped",
+      "statement": "The generated loader reported `prefers-reduced-motion` before `scion_init`, when no guest exists to receive it, so the initial preference was silently lost.",
+      "verified_by": "A page whose media query matched from the start still animated; calling the same export after boot took effect at once."
+    }
+  ],
+  "reproduction": {
+    "exit-unreachable": [
+      "Give a list row `.tag(id).exiting(Preset::FadeOutDown(24.0))`.",
+      "Remove it from the state the builder reads and call `request_rebuild()`.",
+      "Before the fix its view was destroyed with the old tree, with no exit."
+    ],
+    "web-initial-reduced-motion-dropped": [
+      "Load a bundle with `prefers-reduced-motion: reduce` already set.",
+      "Before the fix an exit still animated."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "one owner of motion across a rebuild",
+      "change": "`scion_core::ExitPool` matches old content to new, keeps the views of what left and has an exit, moves running tracks to the id their content has now, drops entrances queued for content that stayed, and starts the layout transitions of what moved. iOS, Android and the Wasm guest all call it.",
+      "verification": "The `exit::tests` suite, and `a_requested_rebuild_keeps_the_departed_view_until_its_exit_ends` through the guest's own entry points."
+    },
+    {
+      "order": 2,
+      "label": "ids no arena issues",
+      "change": "`MutationOp::RetainGhost { id, ghost }` (opcode 34) re-keys a mounted view to a reserved id, one per view of the departing subtree. The host makes it inert and hides it from screen readers.",
+      "verification": "The codec round trip, the Java opcode contract test, and the same DOM element observed under its new id in the browser."
+    },
+    {
+      "order": 3,
+      "label": "reduced motion is honoured from the first frame and mid-flight",
+      "change": "The loader reports the preference right after `scion_init`, and turning reduced motion on lands whatever is already moving on the next step.",
+      "verification": "An order assertion on the generated loader and `turning_reduce_motion_on_lands_what_is_already_moving`."
+    }
+  ],
+  "benchmark_methodology": {
+    "principles": [
+      "Say which platform and which kind of evidence every number came from.",
+      "Judge a leak by returning to the baseline count, not by the peak."
+    ],
+    "web_runtime": "examples/motion-lab-wasm driven by real button taps, sampling computed style and element count on every animation frame."
+  },
+  "measurements": {
+    "web_reduced_motion_from_load": "with matchMedia overridden to match, the removed row was gone in the same task and no ghost was ever mounted",
+    "web_exit": "opacity 1 to 0 and translateY 0 to 23.95 px across 19 distinct opacities; removed 489.5 ms after the tap; no position or width change when the view was handed over",
+    "web_sibling_flip": "the row below slid from its old place, 52.3 px, without a jump",
+    "web_entrances_replayed_on_unchanged_content": 0,
+    "web_churn": "60 add/remove pairs in 836 ms: at most 34 ghosts and 102 elements, back to the 34-element baseline with 0 ghosts",
+    "web_idle_frames_requested": "0 across 2.4 s once settled"
+  },
+  "negative_results": [
+    {
+      "subject": "Ids that never collide across rebuilds",
+      "finding": "Rejected.",
+      "why": "It breaks adoption of the mounted tree, which every non-structural rebuild relies on.",
+      "policy": "The fresh runtime keeps issuing the ids it always did."
+    },
+    {
+      "subject": "Incremental removal instead of a rebuild",
+      "finding": "Rejected.",
+      "why": "It needs reconciliation of handlers and signals across two trees, which is a different feature.",
+      "policy": "Revisit only together with a reconciler."
+    }
+  ],
+  "regression_coverage": [
+    "exit::tests::a_removed_row_plays_its_exit_in_place_and_is_then_freed",
+    "exit::tests::content_that_stayed_does_not_enter_again_but_new_content_does",
+    "exit::tests::rows_below_a_removed_one_slide_up_from_where_they_were",
+    "exit::tests::exits_survive_further_rebuilds_and_keep_their_place",
+    "exit::tests::leaving_mid_entrance_starts_from_what_is_on_screen",
+    "exit::tests::a_whole_screen_can_leave",
+    "exit::tests::unrelated_content_of_the_same_shape_is_not_mistaken_for_the_old",
+    "exit::tests::reduced_motion_removes_at_once",
+    "exit::tests::churn_stays_bounded_and_returns_to_baseline",
+    "exit::tests::a_host_that_never_steps_keeps_no_ghosts",
+    "exit::tests::a_tree_without_motion_is_simply_torn_down",
+    "motion::tests::turning_reduce_motion_on_lands_what_is_already_moving",
+    "motion_host::tests::a_rebuild_does_not_let_an_old_exit_destroy_the_new_tree",
+    "abi_tests::a_requested_rebuild_keeps_the_departed_view_until_its_exit_ends"
+  ],
+  "known_limitations": [
+    "List items need a distinct `.tag(..)` each. Untagged items match by position, so removing the first animates the last.",
+    "At most 64 exits play at once. Past that a node is removed without its exit.",
+    "Exits ran in the iOS Simulator and an Android emulator, not on an iPhone or an Android phone.",
+    "Backgrounding mid-exit was not driven in a browser: the automation environment cannot hide a tab.",
+    "A settled pan offset is not an engine track, so a rebuild does not carry it over.",
+    "On Android a web view, text field or surface that is itself the exiting root may still take touches while it leaves."
+  ],
+  "evidence": [
+    { "path": "crates/scion-core/src/exit.rs", "contents": "the pool, its matching rules and its tests" },
+    { "path": "crates/scion-core/src/motion_host.rs", "contents": "begin_rebuild / finish_rebuild and the id-reuse regression test" },
+    { "path": "crates/scion-wasm-abi/tests/abi_tests.rs", "contents": "the whole path from request_rebuild to the freed view" },
+    { "path": "examples/motion-lab-wasm/src/lib.rs", "contents": "the browser harness: Add, Remove and Remove middle" },
+    { "path": "docs/MOTION_PARITY.md", "contents": "what is verified on which platform" }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It confers no permission to re-run the work, weaken a gate, or treat the unverified platforms above as verified."
+}

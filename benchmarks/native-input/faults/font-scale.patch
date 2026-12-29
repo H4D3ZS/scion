@@ -1,0 +1,29 @@
+diff --git a/crates/scion-core/src/runtime.rs b/crates/scion-core/src/runtime.rs
+index 2bc02a6..0fcb926 100644
+--- a/crates/scion-core/src/runtime.rs
++++ b/crates/scion-core/src/runtime.rs
+@@ -1055,14 +1055,13 @@ impl Runtime {
+         self.system_is_dark = viewport.dark_mode;
+         let viewport = Viewport { dark_mode: self.appearance.is_dark(viewport.dark_mode), ..viewport };
+         if self.viewport != viewport {
+-            let font_rescaled = self.viewport.font_scale != viewport.font_scale;
+             let redensified = self.viewport.scale_factor != viewport.scale_factor;
+             self.needs_restyle |= self.root.is_some() && self.viewport.dark_mode != viewport.dark_mode;
+             self.viewport = viewport;
+             self.layout_dirty = true;
+             let mut store = self.signals.borrow_mut();
+             for (id, node) in self.nodes.iter() {
+-                if node.is_viewport_responsive() || (font_rescaled && node.is_text_bearing()) || redensified {
++                if node.is_viewport_responsive() || redensified {
+                     store.mark_node_dirty(id);
+                 }
+             }
+@@ -2569,7 +2568,7 @@ impl Runtime {
+         let resolved_text_style = node.resolved_text_style(&self.viewport);
+         // As at mount: a node with nothing of its own is left with the native look.
+         let has_text_style = node.is_text_bearing() || resolved_text_style != ResolvedTextStyle::default();
+-        if (snapshot.scales != scales && has_text_style) || resolved_text_style != snapshot.text_style {
++        if (redensified && has_text_style) || resolved_text_style != snapshot.text_style {
+             ops.push(MutationOp::SetTextStyle {
+                 id,
+                 font_size: resolved_text_style.font_size,

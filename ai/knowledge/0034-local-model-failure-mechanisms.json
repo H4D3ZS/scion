@@ -1,0 +1,120 @@
+{
+  "area": [
+    "agentic",
+    "intelligence",
+    "cli"
+  ],
+  "diagnostics": [
+    "app.signal-value-dereferenced",
+    "app.cx-inside-closure",
+    "app.handler-name"
+  ],
+  "evidence": [
+    {
+      "path": "docs/LOCAL_MODEL_FAILURE_ANALYSIS.md",
+      "contents": "the failure classes with their counts per condition, the compiler messages behind them, and the measured result of the validated operations"
+    },
+    {
+      "path": "crates/scion-cli/tests/fixtures/diagnose/model_deref_signal.txt",
+      "contents": "captured compiler output of a model answer: `*score.get()` on a `Signal<i32>`"
+    },
+    {
+      "path": "crates/scion-cli/tests/fixtures/diagnose/model_cx_in_closure.txt",
+      "contents": "captured compiler output of a model answer: `cx` used inside an `on_tap` closure"
+    },
+    {
+      "path": "crates/scion-cli/tests/fixtures/diagnose/model_on_click.txt",
+      "contents": "captured compiler output of a model answer: `.on_click` on a `NodeBuilder`"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/model/bench/results/qwen7b-q3-17k/grades.jsonl",
+      "contents": "96 graded answers (24 items x 4 guidance conditions) with the compiler output of the 21 that failed to build"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-05/compose-verify.json",
+      "contents": "the five composed screens judged by the benchmark suites: build, accept, check, verify"
+    }
+  ],
+  "id": "0034-local-model-failure-mechanisms",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A 7B coding model fails at Scion for lack of documentation in its context, so more or better-targeted guidance raises the buildable rate.",
+      "correction": "Guidance changed which wrong names it used, not the shape of the code. Application generation scored 0/3 under every condition (none, compact 1.4k words, full 6k words, per-item retrieval); 21 of 21 whole-file answers failed to build. The failures are three habits from other frameworks: dereferencing a signal value, holding `cx` in a closure, and calling handlers and components by invented names and arities."
+    }
+  ],
+  "known_limitations": [
+    "One model, one quantisation (Qwen2.5-Coder-7B-Instruct Q3_K_M, 17,408 context) and one run of 24 items; the classes are exact for this run and plausible for similar models, not measured for them.",
+    "`scion compose` covers the operations the five generation tasks need (state, derived values, text, inputs, buttons with actions, form fields, toggles, steppers, cards, stacks, grids, conditional visibility, derived rows). Navigation, lists, motion and SDK calls other than a haptic are not plan operations yet.",
+    "Whether a model produces valid plans more often than valid Rust is not measured here: the benchmark condition exists, the run needs mains power."
+  ],
+  "negative_results": [
+    {
+      "subject": "More context",
+      "finding": "`full` (6,036 words) passed 9/24 and `compact` (1,367 words) 8/24; `none` 6/24. The whole-file items stayed at 0 in all four.",
+      "why": "The model copies recipe names it saw but keeps its own code shape; the shape is what the compiler rejects."
+    },
+    {
+      "subject": "Per-item retrieval",
+      "finding": "`retrieval` (median 1,874 prompt tokens) passed 9/24, the same as `full` at a fifth of the prompt, and still 0/3 on generation.",
+      "why": "Retrieval chose the right sections; the three habits are independent of what is retrieved."
+    }
+  ],
+  "recorded": "2026-12-25",
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "model": "Qwen2.5-Coder-7B-Instruct GGUF Q3_K_M, llama-server b12977, n_ctx 17408, one slot",
+    "scion": "scion-cli at b0e5dae and the commit that records this entry"
+  },
+  "regression_coverage": [
+    "compose::tests::every_example_validates_and_renders_its_reference_shape — the five plans render the compiled reference shapes, state before the tree",
+    "compose::tests::the_known_model_mistakes_are_refused_before_the_compiler — `cx` in a closure, `.get()` in an action, unknown state, duplicate test ids",
+    "intelligence_tests::every_fixture_gets_its_expected_first_diagnosis — the three captured compiler outputs get their correction",
+    "intelligence_tests::signatures_cite_real_entries_and_real_tests"
+  ],
+  "remediations": [
+    {
+      "order": 1,
+      "label": "validated operations",
+      "change": "`scion compose` and the `scion_compose` MCP tool render a screen from a JSON plan of operations. The Rust comes from the compiled reference shapes: signals created before the tree, `cx.vstack(move |cx| ..)`, `button(cx, label, variant, theme).on_tap(move || ..)`, `form_field`, `ResponsiveGrid`. Expressions in a plan are Rust; the validator refuses `cx` in them, `.get()` inside an action, unknown state, wrong state types and duplicate test ids before anything is compiled.",
+      "verification": "The five example plans (counter, signup_form, search_filter, responsive_cards, score: the five tasks the model failed in every condition) pass the benchmark's build, accept, `scion check --strict` and `scion verify` gates: `~/.scion-gate/a52-compose-verify.py`, 5/5, compose-verify.json."
+    },
+    {
+      "order": 2,
+      "label": "corrections with the compiler's words",
+      "change": "`scion diagnose` names the three habits (`app.signal-value-dereferenced`, `app.cx-inside-closure`, `app.handler-name`) with the correction and this entry, so a second turn gets the fix rather than rustc's nearest-name guess (`on_link`, `on_long_press`).",
+      "verification": "The three captured fixtures are diagnosed with those ids, verified, application origin, at the right line."
+    }
+  ],
+  "reproduction": {
+    "shape-not-names": [
+      "`grade.py results/qwen7b-q3-17k` (static) then `--cargo`; read `failed_at == build` rows and count `error[Eddd]` codes in `output`.",
+      "E0599 21 (invented names: `label` 7, `child` 4, `on_click`/`on_press` 4, `Grid`, `node`, `size`, `list`, `visible`, `padding`), E0614 12 (`*signal.get()`), E0609 4, E0277 4, E0061 4 (arity), E0425 3, E0505/E0521 (`cx` in a closure), E0689 1, E0308 1."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "shape-not-names",
+      "statement": "The model's whole-file answers fail on code shape, not on missing facts: it dereferences `Signal::get()` as if it returned a reference (E0614, 12 times), keeps `cx` inside closures and creates state there (`cx.use_state(0)` inside `on_tap`; E0505/E0521), and calls handlers and components by names and arities from other frameworks (`on_click`, `on_press`, `child`, `label`, `Grid::new`, `button` with five arguments). Guidance that lists the real names does not change the shape.",
+      "trigger": "Any whole-file generation item; 21 of 21 across four guidance conditions.",
+      "verified_by": "The compiler output of all 21 build-failing answers in grades.jsonl, counted by error code and by missing name; the per-condition pass counts in summary.json (0/3 generation in each)."
+    },
+    {
+      "id": "operations-not-source",
+      "statement": "When the caller chooses operations and literals and Scion renders the Rust from compiled reference shapes, the three habits cannot occur: state is always hoisted, handlers are always `on_tap(move || ..)`, names and arities come from the renderer. The remaining freedom (Rust expressions over signals) is checked for the two expression-level habits before the compiler runs.",
+      "trigger": "Plans for the five failed tasks.",
+      "verified_by": "compose-verify.json: 5 of 5 composed screens pass build, acceptance tests, `scion check --strict` and `scion verify` on the same scaffolded app the benchmark uses."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It describes one model's measured failure classes and the operations that remove them; it does not claim a buildable rate for any model writing plans.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "A local 7B coding model produced no buildable Scion application in 24 generation attempts, whatever guidance it was given.",
+    "error[E0614]: type `i32` cannot be dereferenced at `*score.get()`",
+    "error[E0505]: cannot move out of `cx` because it is borrowed, inside an `on_tap` closure",
+    "error[E0599]: no method named `on_click` found for struct `scion::prelude::NodeBuilder`"
+  ],
+  "title": "A 7B model wrote no buildable Scion app because of three code habits, not missing facts; validated operations render the shapes it cannot",
+  "version": "1.0.1"
+}

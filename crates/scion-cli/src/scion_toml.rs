@@ -76,6 +76,12 @@ impl ScionToml {
             .unwrap_or_default()
     }
 
+    /// The names of the settings in `table`.
+    pub fn keys<'a>(&'a self, table: &str) -> impl Iterator<Item = &'a str> + 'a {
+        let prefix = format!("{table}.");
+        self.entries.keys().filter_map(move |path| path.strip_prefix(&prefix))
+    }
+
     /// Every setting as `path = value`, sorted, without comments or layout.
     pub fn settings(&self) -> impl Iterator<Item = String> + '_ {
         self.entries.iter().map(|(path, raw)| {

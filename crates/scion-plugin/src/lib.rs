@@ -5,8 +5,11 @@
 //! - **Tier B** plugins drive an operating-system framework through the [`PluginClient`] seam.
 //! - **Tier C** plugins wrap a third-party native artifact behind the same [`PluginClient`] seam.
 //!
-//! Everything here is 100% Safe Rust. Native adapters live in the platform hosts, which register a
-//! [`PluginClient`] with [`link`].
+//! Everything here is 100% Safe Rust. The native half of a plugin is reached through
+//! [`scion_platform::plugin_bridge`], which compares its method table with the plugin's [`Contract`]
+//! before anything is called. A plugin whose catalog operations have types gets a client that is
+//! awaited and ends in one of six ways; the others keep the blocking, untyped [`PluginClient`] over the
+//! same bridge.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -18,9 +21,16 @@ pub mod generator;
 #[cfg(feature = "sqlite")]
 mod queue;
 pub mod rest;
+mod scripted;
+pub mod wire;
 
-pub use catalog::{Category, PluginCatalog, PluginEntry, PluginTier};
-pub use client::{MockPluginClient, PluginClient, SecureStorageClient, StreamControl, base64, link, link_secure_storage, linked};
+pub use catalog::{Caveats, Category, Defect, PluginCatalog, Phone, PluginEntry, PluginTier, Standing};
+pub use client::{MockPluginClient, PluginClient, SecureStorageClient, StreamControl, base64, link, link_secure_storage, linked, linked_to};
 pub use error::PluginError;
 #[cfg(feature = "sqlite")]
 pub use queue::{Delivery, FlushReport, OfflineQueue, QueuedRequest};
+pub use scion_core::NativeViewSlot;
+pub use scion_platform::plugin_bridge::{
+    Access, Call, Contract, Events, Flow, Gap, Method, NativeFailure, Outcome, Part, Plugin, Reply, Stopper, Support, declare,
+};
+pub use scripted::ScriptedNative;

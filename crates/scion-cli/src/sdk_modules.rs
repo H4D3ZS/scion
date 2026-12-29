@@ -28,7 +28,7 @@ pub struct PrivacyApi {
     pub reason: &'static str,
 }
 
-/// One `Info.plist` usage string a module requires.
+/// One `Info.plist` entry a module requires: a usage string, or a list written as a JSON array.
 #[derive(Clone, Copy, Debug)]
 pub struct UsageString {
     /// The plist key (e.g. `NSCameraUsageDescription`).
@@ -50,7 +50,9 @@ pub struct SdkModule {
     pub ios_frameworks: &'static [&'static str],
     /// `Info.plist` usage strings this module requires.
     pub ios_usage: &'static [UsageString],
-    /// iOS entitlement `key=value` pairs this module needs (e.g. `aps-environment=development`).
+    /// iOS entitlement `key=value` pairs this module needs. That a build is signed with `aps-environment` is
+    /// the module's to ask for; which service it names follows from the signature
+    /// (`signing::app_entitlements`, and Xcode when it exports), so `development` is where it starts.
     pub ios_entitlements: &'static [&'static str],
     /// Apple Required-Reason APIs this module declares in `PrivacyInfo.xcprivacy`.
     pub privacy_apis: &'static [PrivacyApi],
@@ -58,6 +60,9 @@ pub struct SdkModule {
     pub android_permissions: &'static [&'static str],
     /// Android `<queries>` `<intent>`/`<package>` fragments merged into the manifest.
     pub android_queries: &'static [&'static str],
+    /// Android `<service>`/`<receiver>` components merged into `<application>`, for a module whose
+    /// backend the system starts without an activity.
+    pub android_components: &'static [&'static str],
 }
 
 impl SdkModule {
@@ -97,22 +102,24 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "push",
         feature: "sdk-push",
-        summary: "Local + remote notifications (UserNotifications / NotificationManager).",
+        summary: "Local notifications (UserNotifications / NotificationManager); remote push on iOS only.",
         ios_frameworks: &["UserNotifications"],
         ios_usage: &[],
         ios_entitlements: &["aps-environment=development"],
         privacy_apis: &[],
         android_permissions: &["android.permission.POST_NOTIFICATIONS"],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "camera",
         feature: "sdk-camera",
-        summary: "Live camera preview, photo/video capture, torch, zoom and QR scanning.",
+        summary: "Live camera preview, photo capture, torch, zoom and QR scanning; video capture on iOS only.",
         ios_frameworks: &["AVFoundation"],
         ios_usage: &[UsageString {
             key: "NSCameraUsageDescription",
@@ -122,11 +129,12 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &["android.permission.CAMERA"],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "photos",
         feature: "sdk-photos",
-        summary: "System photo picker (PHPickerViewController / ACTION_PICK_IMAGES).",
+        summary: "System photo picker (PHPickerViewController / ACTION_GET_CONTENT).",
         ios_frameworks: &["PhotosUI", "Photos"],
         ios_usage: &[UsageString {
             key: "NSPhotoLibraryUsageDescription",
@@ -134,8 +142,12 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         }],
         ios_entitlements: &[],
         privacy_apis: &[],
-        android_permissions: &["android.permission.READ_MEDIA_IMAGES"],
+        android_permissions: &[
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_EXTERNAL_STORAGE",
+        ],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "media-library",
@@ -151,8 +163,11 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         android_permissions: &[
             "android.permission.READ_MEDIA_IMAGES",
             "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
         ],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "audio",
@@ -167,6 +182,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &["android.permission.RECORD_AUDIO"],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "video",
@@ -178,6 +194,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "secure-store",
@@ -189,6 +206,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "sqlite",
@@ -200,6 +218,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[FILE_TIMESTAMP],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "filesystem",
@@ -211,6 +230,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[FILE_TIMESTAMP, DISK_SPACE],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "document-picker",
@@ -222,11 +242,12 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "biometrics",
         feature: "sdk-biometrics",
-        summary: "Face ID / Touch ID / BiometricPrompt with passcode fallback.",
+        summary: "Face ID / Touch ID / BiometricPrompt; passcode fallback needs Android API 30.",
         ios_frameworks: &["LocalAuthentication"],
         ios_usage: &[UsageString {
             key: "NSFaceIDUsageDescription",
@@ -236,6 +257,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &["android.permission.USE_BIOMETRIC"],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "location",
@@ -259,6 +281,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
             "android.permission.ACCESS_COARSE_LOCATION",
         ],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "haptics",
@@ -270,17 +293,19 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &["android.permission.VIBRATE"],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "share",
         feature: "sdk-share",
-        summary: "System share sheet (UIActivityViewController / ACTION_SEND).",
+        summary: "System share sheet (UIActivityViewController / ACTION_SEND); files on iOS only.",
         ios_frameworks: &[],
         ios_usage: &[],
         ios_entitlements: &[],
         privacy_apis: &[],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "clipboard",
@@ -292,17 +317,21 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "browser",
         feature: "sdk-browser",
-        summary: "In-app browser (SFSafariViewController / Custom Tabs).",
+        summary: "In-app browser (SFSafariViewController); on Android, the default browser.",
         ios_frameworks: &["SafariServices"],
         ios_usage: &[],
         ios_entitlements: &[],
         privacy_apis: &[],
         android_permissions: &[],
-        android_queries: &["<intent><action android:name=\"android.intent.action.VIEW\"/><data android:scheme=\"https\"/></intent>"],
+        // `startActivity` needs no package visibility to open a URL, and the host handles a device
+        // without a browser: https://developer.android.com/training/package-visibility/use-cases
+        android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "device",
@@ -314,6 +343,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[SYSTEM_BOOT_TIME, DISK_SPACE],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "network",
@@ -325,17 +355,38 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         privacy_apis: &[],
         android_permissions: &["android.permission.ACCESS_NETWORK_STATE"],
         android_queries: &[],
+        android_components: &[],
     },
     SdkModule {
         name: "system-ui",
         feature: "sdk-system-ui",
-        summary: "Status bar style, orientation lock, keep-awake, brightness, splash control.",
+        summary: "Status bar style, orientation lock, keep-awake and brightness.",
         ios_frameworks: &[],
         ios_usage: &[],
         ios_entitlements: &[],
         privacy_apis: &[USER_DEFAULTS],
         android_permissions: &[],
         android_queries: &[],
+        android_components: &[],
+    },
+    SdkModule {
+        name: "background-tasks",
+        feature: "sdk-background-tasks",
+        summary: "Work the system starts while the app is closed (BGTaskScheduler / JobScheduler); requests end with a restart of an Android phone.",
+        ios_frameworks: &["BackgroundTasks"],
+        ios_usage: &[
+            UsageString { key: "UIBackgroundModes", default: r#"["fetch","processing"]"# },
+            // Only the app knows its identifiers, and iOS refuses a task that is not listed.
+            UsageString { key: "BGTaskSchedulerPermittedIdentifiers", default: "[]" },
+        ],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+        // The system starts it by this name, and only the system may.
+        android_components: &[
+            r#"<service android:name="dev.scion.runner.ScionJobService" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />"#,
+        ],
     },
 ];
 
@@ -388,6 +439,8 @@ pub fn manifests_for(
         out.push(PluginManifest {
             name: format!("scion-sdk-{}", m.slug()),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            // A module of the framework has its native half in the hosts, not in a crate of its own.
+            native: Vec::new(),
             ios: IosPluginConfig {
                 info_plist,
                 entitlements,
@@ -397,7 +450,9 @@ pub fn manifests_for(
             },
             android: AndroidPluginConfig {
                 permissions: m.android_permissions.iter().map(|s| s.to_string()).collect(),
-                activities: m.android_queries.iter().map(|s| s.to_string()).collect(),
+                activities: m.android_components.iter().map(|s| s.to_string()).collect(),
+                queries: m.android_queries.iter().map(|s| s.to_string()).collect(),
+                maven: Vec::new(),
                 aar_url: None,
                 aar_sha256: None,
             },
@@ -465,7 +520,11 @@ pub fn usage_overrides(project_root: &Path) -> BTreeMap<String, String> {
     };
     all_usage_keys()
         .into_iter()
-        .filter_map(|key| toml.get(&format!("sdk.usage.{key}")).map(|v| (key.to_string(), v)))
+        .filter_map(|key| {
+            let path = format!("sdk.usage.{key}");
+            let list = || Some(toml.list(&path)).filter(|items| !items.is_empty()).map(|items| serde_json::json!(items).to_string());
+            toml.get(&path).or_else(list).map(|value| (key.to_string(), value))
+        })
         .collect()
 }
 
@@ -473,11 +532,24 @@ pub fn usage_overrides(project_root: &Path) -> BTreeMap<String, String> {
 /// through the same manifest/privacy generators as real plugins. Empty when `[sdk]` is empty.
 #[must_use]
 pub fn sdk_manifests(project_root: &Path) -> Vec<PluginManifest> {
-    let enabled = enabled_modules(project_root);
-    if enabled.is_empty() {
-        return Vec::new();
+    app_sdk_manifests(project_root, None)
+}
+
+/// [`sdk_manifests`] of an app in `member`, a directory of the workspace at `workspace`. Both have a say,
+/// as SCION021 has it: either list enables a module, and where both word an entry the app's own counts.
+#[must_use]
+pub fn app_sdk_manifests(workspace: &Path, member: Option<&Path>) -> Vec<PluginManifest> {
+    let mut enabled = enabled_modules(workspace);
+    let mut overrides = usage_overrides(workspace);
+    if let Some(member) = member {
+        for name in enabled_modules(member) {
+            if !enabled.contains(&name) {
+                enabled.push(name);
+            }
+        }
+        overrides.extend(usage_overrides(member));
     }
-    manifests_for(&enabled, &usage_overrides(project_root))
+    if enabled.is_empty() { Vec::new() } else { manifests_for(&enabled, &overrides) }
 }
 
 /// Rewrites `scion.toml`'s `[sdk]` block so `enabled` is exactly `modules` (sorted, deduped),
@@ -628,6 +700,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         for p in module.android_permissions {
             println!("  Android perm     : {p}");
         }
+        for c in module.android_components {
+            println!("  Android manifest : {c}");
+        }
     }
     println!(
         "\nGenerated into Info.plist / AndroidManifest.xml / PrivacyInfo.xcprivacy on the next \
@@ -642,7 +717,7 @@ mod tests {
 
     #[test]
     fn registry_is_complete_and_well_formed() {
-        assert_eq!(WAVE1_MODULES.len(), 20, "Wave 1 has 20 modules");
+        assert_eq!(WAVE1_MODULES.len(), 21, "Wave 1 has 20 modules, and background-tasks came after it");
         for m in WAVE1_MODULES {
             assert!(m.feature.starts_with("sdk-"), "{} feature must be sdk-*", m.name);
             assert_eq!(m.slug(), m.name.trim_start_matches(""), "slug derives from feature");
@@ -709,6 +784,126 @@ mod tests {
         assert!(push.android.permissions.iter().any(|p| p == "android.permission.POST_NOTIFICATIONS"));
         // Push needs no Info.plist usage string.
         assert!(push.ios.info_plist.is_empty());
+    }
+
+    /// What Google allows below `<queries>` and `<application>`: `aapt2` refuses anything else there.
+    #[test]
+    fn every_android_fragment_belongs_where_it_is_merged() {
+        let element = |fragment: &str| -> String {
+            fragment.trim_start_matches('<').chars().take_while(|c| c.is_ascii_alphabetic() || *c == '-').collect()
+        };
+        let in_application = ["activity", "activity-alias", "service", "receiver", "provider", "meta-data"];
+        for m in WAVE1_MODULES {
+            for fragment in m.android_queries {
+                assert!(["package", "intent", "provider"].contains(&element(fragment).as_str()), "{}: {fragment}", m.name);
+            }
+            for fragment in m.android_components {
+                assert!(in_application.contains(&element(fragment).as_str()), "{}: {fragment}", m.name);
+            }
+        }
+        let names: Vec<String> = module_names().iter().map(|name| name.to_string()).collect();
+        for manifest in manifests_for(&names, &BTreeMap::new()) {
+            for fragment in &manifest.android.activities {
+                assert!(in_application.contains(&element(fragment).as_str()), "{}: {fragment}", manifest.name);
+            }
+        }
+    }
+
+    /// Android starts the task by the class that the manifest names, so the two have to agree.
+    #[test]
+    fn background_tasks_declare_their_service_inside_the_application() {
+        let bearers: Vec<&str> = WAVE1_MODULES.iter().filter(|m| !m.android_components.is_empty()).map(|m| m.name).collect();
+        assert_eq!(bearers, ["background-tasks"]);
+        let base = "<manifest>\n    <application>\n    </application>\n</manifest>\n";
+        let merged = crate::plugin::merge_android_manifest(base, &manifests_for(&["background-tasks".to_string()], &BTreeMap::new()));
+        let (_, application) = merged.split_once("<application>").unwrap();
+        let service = &application[application.find("<service").unwrap()..application.find("</application>").unwrap()];
+        assert!(service.contains("android:permission=\"android.permission.BIND_JOB_SERVICE\"") && service.contains("android:exported=\"false\""));
+        let class = service.split('"').nth(1).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../templates/android-runner/src/{}.java", class.replace('.', "/")));
+        assert!(std::fs::read_to_string(source).unwrap().contains(" extends JobService"), "{class}");
+    }
+
+    /// `scion check` lets an app of a workspace declare its modules in its own `scion.toml`, so a package
+    /// built from the workspace has to read it. It read the root's alone, and the calls failed on the device.
+    #[test]
+    fn a_workspace_app_is_packaged_with_the_modules_of_its_own_scion_toml() {
+        let root = crate::ship::TempDirGuard::new("workspace_sdk").unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"apps/one\", \"apps/two\"]\n");
+        for app in ["one", "two"] {
+            write(&format!("apps/{app}/Cargo.toml"), &format!("[package]\nname = \"{app}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
+            write(&format!("apps/{app}/src/lib.rs"), "");
+        }
+        write("scion.toml", "[sdk]\nenabled = [\"haptics\", \"camera\"]\n[sdk.usage]\nNSCameraUsageDescription = \"Everyone.\"\n");
+        write("apps/one/scion.toml", "[sdk]\nenabled = [\"camera\", \"background-tasks\"]\n[sdk.usage]\nNSCameraUsageDescription = \"One.\"\n");
+        let manifests = |app: &str| crate::plugin::discover_app_plugins(root.path(), app).unwrap();
+        let named = |found: &[PluginManifest]| found.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+        let one = manifests("one");
+        assert_eq!(named(&one), ["scion-sdk-haptics", "scion-sdk-camera", "scion-sdk-background-tasks"], "each once");
+        assert_eq!(one[1].ios.info_plist["NSCameraUsageDescription"], "One.");
+        assert!(one[2].android.activities[0].contains("ScionJobService"));
+        assert_eq!(named(&manifests("two")), ["scion-sdk-haptics", "scion-sdk-camera"], "the other app's are not its own");
+    }
+
+    #[test]
+    fn ios_background_tasks_get_their_modes_and_the_identifiers_of_the_app() {
+        let app = crate::ship::TempDirGuard::new("background_identifiers").unwrap();
+        let toml = "[sdk]\nenabled = [\"background-tasks\"]\n[sdk.usage]\nBGTaskSchedulerPermittedIdentifiers = [\"com.example.a\", \"com.example.b\"]\n";
+        std::fs::write(app.path().join("scion.toml"), toml).unwrap();
+        let plist = crate::plugin::merge_ios_plist("<dict>\n</dict>\n", &sdk_manifests(app.path()));
+        let flat: String = plist.split_whitespace().collect();
+        for (key, items) in [("UIBackgroundModes", ["fetch", "processing"]), ("BGTaskSchedulerPermittedIdentifiers", ["com.example.a", "com.example.b"])] {
+            let want = format!("<key>{key}</key><array><string>{}</string><string>{}</string></array>", items[0], items[1]);
+            assert!(flat.contains(&want), "{plist}");
+        }
+    }
+
+    /// The same question put to the tool that has the last word.
+    #[test]
+    fn aapt2_links_the_manifest_of_every_module() {
+        use crate::paths::{find_android_build_tool, find_android_platform_jar, find_android_sdk};
+        use crate::ship::{AndroidReleaseSpec, TempDirGuard, generate_android_release_manifest};
+        let tools = find_android_sdk()
+            .and_then(|sdk| Some((find_android_build_tool(&sdk, "aapt2")?, find_android_platform_jar(&sdk)?)));
+        let Some((aapt2, platform)) = tools else {
+            eprintln!("not executed: no Android SDK with aapt2 and a platform");
+            return;
+        };
+        let base: String = generate_android_release_manifest(&AndroidReleaseSpec {
+            package_id: "com.scion.modules".into(),
+            app_label: "Modules".into(),
+            native_lib: "modules".into(),
+            version_name: "0.1.0".into(),
+            version_code: 1,
+        })
+        .lines()
+        // They name resources, and there are none here.
+        .filter(|line| !line.contains("=\"@"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+        let dir = TempDirGuard::new("module_manifests").unwrap();
+        let every: Vec<String> = module_names().iter().map(|name| name.to_string()).collect();
+        for enabled in every.iter().map(std::slice::from_ref).chain([every.as_slice()]) {
+            let merged = crate::plugin::merge_android_manifest(&base, &manifests_for(enabled, &BTreeMap::new()));
+            let manifest = dir.path().join("AndroidManifest.xml");
+            std::fs::write(&manifest, &merged).unwrap();
+            let linked = std::process::Command::new(&aapt2)
+                .args(["link", "-I"])
+                .arg(&platform)
+                .arg("--manifest")
+                .arg(&manifest)
+                .arg("-o")
+                .arg(dir.path().join("out.apk"))
+                .output()
+                .unwrap();
+            assert!(linked.status.success(), "{enabled:?}: {}\n{merged}", String::from_utf8_lossy(&linked.stderr));
+        }
     }
 
     #[test]

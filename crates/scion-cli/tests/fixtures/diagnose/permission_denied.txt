@@ -1,0 +1,5 @@
+error: couldn't read `one.rs`: Permission denied (os error 13)
+
+error: aborting due to 1 previous error
+
+exit: 1

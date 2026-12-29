@@ -6,7 +6,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use scion_plugin::generator::{GeneratedFiles, ScionSource, generate, type_name, write_files};
+use scion_plugin::generator::{
+    AndroidLanguage, GeneratedFiles, ScionSource, generate, generate_in, type_name, write_files, written_android,
+};
 use scion_plugin::{PluginCatalog, PluginEntry, PluginTier};
 
 /// Plugins whose generated test suites run, one group per tier.
@@ -26,6 +28,11 @@ const REPRESENTATIVES: &[&str] = &[
     "speech-to-text",
     "device-attestation",
     "live-activities",
+    // Tier B with typed methods, over the bridge
+    "device-power",
+    // Tier B with a native half that both hosts have
+    "secure-storage",
+    "storekit2",
     // Tier C
     "mapbox",
     "livekit",
@@ -55,23 +62,153 @@ fn output_is_deterministic_safe_and_complete() {
         let lib = &files["src/lib.rs"];
         assert!(lib.contains("#![forbid(unsafe_code)]"), "{}", entry.slug);
         assert!(lib.contains("#![warn(missing_docs)]"), "{}", entry.slug);
-        assert!(lib.contains("pub struct MockPlugin"), "{}", entry.slug);
+        let mock = if entry.is_typed() { "pub fn scripted(" } else { "pub struct MockPlugin" };
+        assert!(lib.contains(mock), "{}", entry.slug);
         assert!(lib.contains(&format!("pub struct {} {{", type_name(entry))));
         assert!(!lib.contains(".unwrap()") && !lib.contains(".expect("));
         assert!(files["Cargo.toml"].contains(&entry.crate_name()));
         assert!(files.contains_key("tests/roundtrip.rs"), "{}", entry.slug);
         for (path, contents) in &files {
             assert!(!contents.contains("{{"), "{}: placeholder in {path}", entry.slug);
-            // `scion check` forbids native sources in app repositories.
-            for banned in [".swift", ".kt", ".gradle"] {
-                assert!(!path.ends_with(banned), "{path}");
+            // `scion check` lets native sources of a plugin into its `native/` only.
+            for banned in [".swift", ".kt", ".gradle", ".java"] {
+                assert!(!path.ends_with(banned) || path.starts_with("native/android/"), "{path}");
             }
         }
 
         let adapter = |extension: &str| files.keys().any(|path| path.ends_with(extension));
-        let native = entry.tier == PluginTier::TierB;
+        let native = entry.tier != PluginTier::TierA;
         assert_eq!(adapter(".swift.tmpl"), native && entry.platforms.ios);
-        assert_eq!(adapter(".kt.tmpl"), native && entry.platforms.android);
+        // Java, unless somebody asks for the other: it is what an Android build of Scion can compile.
+        let written = written_android(entry).is_some();
+        assert_eq!(adapter(".java.tmpl"), native && entry.platforms.android && !written);
+        assert_eq!(adapter(".java"), written);
+        assert!(!adapter(".kt.tmpl"));
+        let kotlin = generate_in(entry, &source(), AndroidLanguage::Kotlin);
+        assert_eq!(kotlin.keys().any(|path| path.ends_with(".kt.tmpl")), native && entry.platforms.android && !written);
+        assert!(!kotlin.keys().any(|path| path.ends_with(".java.tmpl")));
+    }
+}
+
+/// The only adapter with a body is the one that has run (`verified_on` in the catalogue).
+#[test]
+fn a_written_adapter_comes_as_a_source_and_only_with_its_own_table() {
+    let written: Vec<&str> = entries().iter().filter(|entry| written_android(entry).is_some()).map(|entry| entry.slug.as_str()).collect();
+    assert_eq!(written, ["device-power"]);
+    let power = entries().iter().find(|entry| entry.slug == "device-power").unwrap();
+    for language in [AndroidLanguage::Java, AndroidLanguage::Kotlin] {
+        let files = generate_in(power, &source(), language);
+        let java = &files["native/android/DevicePowerPlugin.java"];
+        assert!(!java.contains("missing(") && java.contains("getCurrentThermalStatus"));
+        assert!(files["src/lib.rs"].contains("include_str!(\"../native/android/DevicePowerPlugin.java\")"));
+    }
+    // `scion plugin new device-power --methods pay` is another plugin.
+    let mut other = power.clone();
+    other.operations.retain(|op| op.name == "keep_awake");
+    other.operations[0].name = "pay".into();
+    assert_eq!(written_android(&other), None);
+}
+
+/// `examples/plugin-probe` ran on a device with the crate that `scion plugin add device-power` writes. If the
+/// generator or the adapter changes, the probe has to have the new one (`scion plugin add device-power --force
+/// --dir examples/plugin-probe`), and what was seen on the device was seen with the old one.
+#[test]
+fn the_probe_has_the_crate_that_the_generator_writes() {
+    let power = entries().iter().find(|entry| entry.slug == "device-power").unwrap();
+    let dir = workspace_root().join("examples/plugin-probe/.scion/plugins/scion-plugin-device-power");
+    for (path, contents) in generate(power, &ScionSource::Path("../../../../../crates".into())) {
+        assert_eq!(fs::read_to_string(dir.join(&path)).unwrap_or_default(), contents, "{path}");
+    }
+}
+
+/// The generated adapters and the generated client carry one table, and the Android one does in both
+/// languages. If one of the generators
+/// changed a line alone, every app would report the method as unsupported.
+#[test]
+fn the_three_generated_tables_are_the_same() {
+    let quoted = |source: &str| -> Vec<String> {
+        source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.split('"').skip(1).step_by(2))
+            .filter(|text| matches!(text.split(' ').nth(1), Some("call" | "stream")))
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut native = 0;
+    for entry in entries().iter().filter(|entry| entry.tier != PluginTier::TierA) {
+        native += 1;
+        let files = generate(entry, &source());
+        let rust = quoted(&files["src/lib.rs"]);
+        let operations = entry.operations.iter().filter(|op| op.signature().is_some()).count();
+        assert_eq!(rust.len(), operations + usize::from(!entry.env_secrets.is_empty()), "{}", entry.slug);
+        let in_kotlin = generate_in(entry, &source(), AndroidLanguage::Kotlin);
+        let is_adapter = |path: &str| path.starts_with("adapters/") || path.starts_with("native/");
+        let adapters: Vec<_> = files.iter().chain(&in_kotlin).filter(|(path, _)| is_adapter(path)).collect();
+        assert_eq!(adapters.len(), 2 * (usize::from(entry.platforms.ios) + usize::from(entry.platforms.android)), "{}", entry.slug);
+        for (path, contents) in adapters {
+            assert_eq!(quoted(contents), rust, "{}: {path}", entry.slug);
+        }
+        assert_eq!(quoted(&in_kotlin["src/lib.rs"]), rust, "{}", entry.slug);
+        // The names the hosts look for (`ScionPlugins.className`, `scion_ios::embed::plugins`).
+        let name = scion_platform::plugin_bridge::native_name(&entry.slug);
+        if entry.platforms.ios {
+            let swift = &files[&format!("adapters/ios/{name}Adapter.swift.tmpl")];
+            assert!(swift.contains(&format!("@objc(ScionPlugin{name})")), "{}", entry.slug);
+        }
+        if entry.platforms.android {
+            let package = format!("package dev.scion.plugin.{}", entry.slug.replace('-', "_"));
+            let java = files.iter().find(|(path, _)| path.contains(&format!("android/{name}Plugin.java"))).unwrap().1;
+            assert!(java.contains(&format!("{package};\n")), "{}", entry.slug);
+            assert!(java.contains(&format!("public final class {name}Plugin extends ScionPlugin {{")), "{}", entry.slug);
+            assert!(java.contains(&format!("public {name}Plugin() {{\n        super(\"{}\");", entry.slug)), "{}", entry.slug);
+            if let Some(kotlin) = in_kotlin.get(&format!("adapters/android/{name}Adapter.kt.tmpl")) {
+                assert!(kotlin.contains(&format!("{package}\n")));
+                assert!(kotlin.contains(&format!("class {name}Plugin : ScionPlugin(\"{}\")", entry.slug)));
+            }
+        }
+    }
+    assert_eq!(native, 111);
+}
+
+/// A generated adapter does nothing yet, and must say so: it is unsupported, and neither fails nor passes.
+#[test]
+fn an_adapter_nobody_wrote_promises_nothing() {
+    for entry in entries().iter().filter(|entry| entry.tier != PluginTier::TierA) {
+        let (java, kotlin) = (generate(entry, &source()), generate_in(entry, &source(), AndroidLanguage::Kotlin));
+        for (path, contents) in java.iter().chain(&kotlin).filter(|(path, _)| path.starts_with("adapters/")) {
+            let table = contents.lines().filter(|line| line.contains(" call") || line.contains(" stream"));
+            for line in table.filter(|line| !line.trim_start().starts_with("//") && line.trim_start().starts_with(['"', 'm'])) {
+                assert!(line.contains("not written yet"), "{path}: {line}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_typed_plugin_has_typed_functions() {
+    let lib = |slug: &str| generate(entries().iter().find(|e| e.slug == slug).unwrap(), &source())["src/lib.rs"].clone();
+    let power = lib("device-power");
+    for expected in [
+        "pub fn battery_state(&self) -> Reply<BatteryStateReply>",
+        "pub fn keep_awake(&self, on: bool) -> Reply<()>",
+        "pub fn watch_power_state(&self) -> Events<WatchPowerStateEvent>",
+        "pub level: Option<f64>",
+        r#"Method::new("keep_awake call on:bool -> nothing").on_main()"#,
+        ".on_main().flowing(scion_plugin::Flow::Latest)",
+        r#"platforms: &["ios", "android"]"#,
+    ] {
+        assert!(power.contains(expected), "{expected}");
+    }
+    // A purchase waits for a person, and there is a way to finish it.
+    let store = lib("storekit2");
+    for expected in [
+        "pub fn purchase(&self, product: &str, quantity: Option<i64>, account: Option<&str>) -> Reply<PurchaseReply>",
+        ".on_main().for_a_person()",
+        "pub fn finish_transaction(&self, id: &str) -> Reply<()>",
+        "pub transactions: Vec<Value>",
+    ] {
+        assert!(store.contains(expected), "{expected}");
     }
 }
 
@@ -97,6 +234,12 @@ fn manifests_carry_the_exact_native_requirements() {
     assert!(manifest("live-activities").contains("\"NSSupportsLiveActivities\" = true"));
     assert!(!manifest("live-activities").contains("[android]"));
     assert!(!manifest("play-billing").contains("[ios]"));
+
+    // Which phones a plugin has a native half for is what lets Swift and Kotlin into its crate.
+    assert!(biometrics.contains("\nnative = [\"ios\", \"android\"]\n"));
+    assert!(manifest("live-activities").contains("\nnative = [\"ios\"]\n"));
+    assert!(manifest("play-billing").contains("\nnative = [\"android\"]\n"));
+    assert!(!manifest("paymongo").contains("native ="), "an HTTP plugin has none");
 }
 
 #[test]

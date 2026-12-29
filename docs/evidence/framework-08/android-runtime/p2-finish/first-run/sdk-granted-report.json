@@ -1,0 +1,50 @@
+{
+  "serial": "emulator-5554",
+  "stage": "sdk-granted",
+  "when": "2026-12-29T14:52:07",
+  "fingerprint": "Android/sdk_phone64_arm64/emu64a:16/BE2A.250530.026.D1/13818094:userdebug/test-keys",
+  "sdk_int": "36",
+  "abi": "arm64-v8a",
+  "density": "Physical density: 440",
+  "size": "Physical size: 1080x2340",
+  "font_scale": "1.0",
+  "bound_before": "bound text=\"probe\" rich=\"rich\" num=50.0 toggle=true submits=0",
+  "actions": [
+    {
+      "do": "tap:probe.btn.sdk",
+      "sent": "passed: tapped probe.btn.sdk at 815,533",
+      "bound_after": ""
+    }
+  ],
+  "accessibility_nodes": 0,
+  "view_tree_nodes": 37,
+  "tree": [
+    {
+      "outcome": "not-executed",
+      "note": "no --expect file given"
+    }
+  ],
+  "readouts": {
+    "probe.readout.viewport": "",
+    "probe.readout.sdk": "",
+    "probe.readout.store": "",
+    "probe.readout.bound": ""
+  },
+  "bindings": {
+    "switch_checkable": null,
+    "switch_checked": null,
+    "button_clickable": null,
+    "text_input_focusable": null,
+    "text_input_text": null,
+    "rich_text_text": null,
+    "scroll_view_scrollable": null,
+    "lazy_list_scrollable": null
+  },
+  "activity_records": [
+    "ActivityRecord{217460564 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t735}",
+    "ActivityRecord{217460564 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t735}",
+    "ActivityRecord{217460564 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t735}",
+    "ActivityRecord{217460564 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity t735}"
+  ],
+  "recents_label": null
+}

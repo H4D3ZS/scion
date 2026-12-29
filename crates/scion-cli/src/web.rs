@@ -1,5 +1,6 @@
 //! Static browser bundle packaging.
 use crate::build_cache::{BuildKind, ScionCargoRunner};
+use crate::build_lock;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -14,14 +15,14 @@ pub(crate) fn guest(package: &str) -> Result<Vec<u8>> {
 
 /// Compiles the wasm guest `package` of the project at `root`.
 pub(crate) fn guest_at(root: &Path, package: &str) -> Result<Vec<u8>> {
-    guest_in(root, package, &ScionCargoRunner::detect(BuildKind::Wasm, root))
+    guest_in(root, package, "", &ScionCargoRunner::detect(BuildKind::Wasm, root))
 }
 
 fn wasm_runner() -> ScionCargoRunner {
     ScionCargoRunner::detect(BuildKind::Wasm, Path::new("."))
 }
 
-fn guest_in(root: &Path, package: &str, runner: &ScionCargoRunner) -> Result<Vec<u8>> {
+fn guest_in(root: &Path, package: &str, features: &str, runner: &ScionCargoRunner) -> Result<Vec<u8>> {
     let mut cmd = runner.command();
     cmd.current_dir(root).args([
         "build",
@@ -34,9 +35,11 @@ fn guest_in(root: &Path, package: &str, runner: &ScionCargoRunner) -> Result<Vec
     if !package.is_empty() {
         cmd.args(["-p", package]);
     }
-    let out = cmd
-        .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "z")
-        .output()?;
+    if !features.is_empty() {
+        cmd.args(["--features", features]);
+    }
+    let _lock = build_lock::hold(root, Some(runner.target_dir()), "scion web guest build")?;
+    let out = build_lock::output(cmd.env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "z"))?;
     if !out.status.success() {
         return Err(format!(
             "Cargo failed: {} {}",
@@ -62,15 +65,17 @@ fn guest_in(root: &Path, package: &str, runner: &ScionCargoRunner) -> Result<Vec
 /// Writes the browser loader, screen module and preview shell.
 ///
 /// `dev_bridge` controls whether the dev-only `window.scionAgent` inspection/synthetic-input
-/// bridge is emitted; release bundles pass `false` so zero agent hooks ship.
-pub fn build(package: &str, dir: &Path, dev_bridge: bool) -> Result<()> {
-    build_in(package, dir, &wasm_runner(), dev_bridge)
+/// bridge is emitted; release bundles pass `false` so zero agent hooks ship. `features` are the
+/// package's own Cargo features, comma-separated.
+pub fn build(package: &str, dir: &Path, features: &str, dev_bridge: bool) -> Result<()> {
+    build_in(package, dir, features, &wasm_runner(), dev_bridge)
 }
 
-fn build_in(package: &str, dir: &Path, runner: &ScionCargoRunner, dev_bridge: bool) -> Result<()> {
-    let wasm = guest_in(Path::new("."), package, runner)?;
+fn build_in(package: &str, dir: &Path, features: &str, runner: &ScionCargoRunner, dev_bridge: bool) -> Result<()> {
+    let wasm = guest_in(Path::new("."), package, features, runner)?;
     fs::create_dir_all(dir)?;
     fs::write(dir.join("app.wasm"), wasm)?;
+    fs::write(dir.join("symbols.z"), scion_core::SYMBOL_DRAWINGS)?;
     fs::write(
         dir.join("loader.js"),
         scion_web::generate_web_loader_js("app.wasm", dev_bridge),
@@ -88,27 +93,30 @@ fn build_in(package: &str, dir: &Path, runner: &ScionCargoRunner, dev_bridge: bo
 
 /// Builds the bundle and optionally serves it on localhost.
 ///
-/// Flags (`--release`, `--dev-bridge`) may appear anywhere; remaining positional args are
+/// Flags (`--release`, `--dev-bridge`, `--features LIST`) may appear anywhere; remaining positional args are
 /// `PACKAGE [DIR]`. The dev-only `window.scionAgent` browser bridge is emitted when `--dev-bridge`
 /// is passed, or in debug CLI builds unless `--release` strips it (`scion web build --release`
 /// ships zero inspection/synthetic-input hooks). The preview server always binds to `127.0.0.1`.
 pub fn run(args: &[String]) -> Result<()> {
     let has_release = args.iter().any(|a| a == "--release");
     let has_dev_bridge = args.iter().any(|a| a == "--dev-bridge");
-    let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let features = args.iter().position(|a| a == "--features").map(|i| i + 1);
+    let positional: Vec<&String> =
+        args.iter().enumerate().filter(|(i, a)| !a.starts_with("--") && Some(*i) != features).map(|(_, a)| a).collect();
+    let features = features.and_then(|i| args.get(i)).map_or("", String::as_str);
 
     let [mode, rest @ ..] = positional.as_slice() else {
-        return Err("usage: scion web build|dev PACKAGE [DIR] [--release] [--dev-bridge]".into());
+        return Err("usage: scion web build|dev PACKAGE [DIR] [--release] [--dev-bridge] [--features LIST]".into());
     };
     if !matches!(mode.as_str(), "build" | "dev") || rest.len() > 2 {
-        return Err("usage: scion web build|dev PACKAGE [DIR] [--release] [--dev-bridge]".into());
+        return Err("usage: scion web build|dev PACKAGE [DIR] [--release] [--dev-bridge] [--features LIST]".into());
     }
     let package = rest.first().map(|s| s.as_str()).unwrap_or("");
     let dir = PathBuf::from(rest.get(1).map(|s| s.as_str()).unwrap_or("dist"));
 
     // Ship the agent bridge only when explicitly requested or in a non-release debug build.
     let dev_bridge = has_dev_bridge || (cfg!(debug_assertions) && !has_release);
-    build(package, &dir, dev_bridge)?;
+    build(package, &dir, features, dev_bridge)?;
     if mode.as_str() == "dev" && !preview_server(&dir).status()?.success() {
         return Err("preview server failed".into());
     }
@@ -136,7 +144,7 @@ mod tests {
         // build-directory file lock held by the outer `cargo test --workspace` invocation.
         let fixture_target = crate::paths::scion_home().join("cache").join("wasm-fixture");
         let runner = wasm_runner().with_target_dir(fixture_target);
-        build_in("hello-lippie-wasm", &dir, &runner, true).unwrap();
+        build_in("hello-lippie-wasm", &dir, "", &runner, true).unwrap();
         assert!(
             fs::read(dir.join("app.wasm"))
                 .unwrap()

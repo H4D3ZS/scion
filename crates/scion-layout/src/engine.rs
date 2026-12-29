@@ -2,14 +2,15 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use scion_core::{Frame, MutationOp, NodeId, Runtime, ScrollAxis, Size, UiNode, Viewport, WidgetKind};
+use scion_core::component::Extent;
+use scion_core::{Frame, Insets, MutationOp, NodeId, Runtime, ScrollAxis, Size, UiNode, Viewport, WidgetKind};
 use taffy::prelude::{AvailableSpace, Layout, Size as TaffySize, TaffyTree};
 use taffy::{LayoutInput, LayoutOutput, RunMode};
 
 use crate::hit::hit_test_frame;
 use crate::measure::TextMeasurer;
 use crate::snap::{snap_frame, snap_size};
-use crate::style::to_taffy_style;
+use crate::style::{button_yields_width, to_taffy_style};
 
 /// Inset of a [`WidgetKind::RichTextInput`]'s text from its frame, matching `UITextView`'s default
 /// and applied as padding on Android.
@@ -32,6 +33,10 @@ pub struct LayoutEngine {
     last_frames: FastMap<NodeId, Frame>,
     last_relative_frames: FastMap<NodeId, Frame>,
     last_content_sizes: FastMap<NodeId, Size>,
+    /// Insets last sent for each text node that has any.
+    last_text_insets: FastMap<NodeId, Insets>,
+    /// `Viewport::scale_factor` of the last pass; `None` before the first.
+    last_scale_factor: Option<f32>,
     /// Hash of each text leaf's measurement inputs (text, size, weight, family, font scale; never
     /// color): a leaf is re-measured only when one of them changes.
     last_measure_keys: FastMap<NodeId, u64>,
@@ -56,6 +61,8 @@ impl LayoutEngine {
             last_frames: FastMap::default(),
             last_relative_frames: FastMap::default(),
             last_content_sizes: FastMap::default(),
+            last_text_insets: FastMap::default(),
+            last_scale_factor: None,
             last_measure_keys: FastMap::default(),
         }
     }
@@ -117,6 +124,7 @@ impl LayoutEngine {
             self.last_frames.remove(&scion_id);
             self.last_relative_frames.remove(&scion_id);
             self.last_content_sizes.remove(&scion_id);
+            self.last_text_insets.remove(&scion_id);
             self.last_measure_keys.remove(&scion_id);
         }
 
@@ -134,15 +142,23 @@ impl LayoutEngine {
                 continue;
             };
             let parent_node = node.parent.and_then(|pid| runtime.get_node(pid));
-            let style = to_taffy_style(
+            let parent_layout = parent_node.map(|p| p.resolved_layout(&viewport));
+            let mut style = to_taffy_style(
                 node,
-                &viewport,
+                &crate::style::edges(runtime, node, &viewport),
                 parent_node.map(|p| p.kind),
-                parent_node.map(|p| p.resolved_layout(&viewport).container),
+                parent_layout.as_ref(),
                 parent_node.and_then(|p| p.tag.as_deref()),
             );
 
-            let measure_key = measure_key(node, viewport.font_scale);
+            if button_yields_width(runtime, node, &viewport) {
+                style.size.width = taffy::prelude::auto();
+                // Shrinking is by share of the text's full width: a long draft would crush the label.
+                style.flex_shrink = 0.0;
+                style.max_size.width = taffy::prelude::percent(1.0);
+            }
+
+            let measure_key = measure_key(node, &viewport, runtime.font_generation());
             if let Some(&taffy_id) = self.scion_to_taffy.get(&scion_id) {
                 // An unchanged style is not re-set, so taffy's caches keep every untouched subtree
                 // (a theme switch or one changed label lays out only what moved).
@@ -188,7 +204,7 @@ impl LayoutEngine {
     /// Synchronizes with `runtime`, runs `taffy` layout using `measurer` against
     /// `runtime.viewport()`, snaps every frame to physical pixels, updates `runtime`'s stored
     /// frames/content sizes, and returns the minimal `Vec<MutationOp>` containing only changed
-    /// `SetFrame` and `SetContentSize` operations.
+    /// `SetFrame`, `SetContentSize` and `SetTextInsets` operations.
     pub fn compute(
         &mut self,
         runtime: &mut Runtime,
@@ -208,6 +224,18 @@ impl LayoutEngine {
         &mut self,
         runtime: &mut Runtime,
         measurer: &mut impl TextMeasurer,
+        available_space: TaffySize<AvailableSpace>,
+    ) -> Vec<MutationOp> {
+        self.run(runtime, measurer, available_space)
+    }
+
+    /// The layout pass behind both public methods. Takes `dyn` because taffy compiles all its
+    /// algorithms again for each closure type, and a generic measurer would give every program
+    /// that computes a layout its own copy of them.
+    fn run(
+        &mut self,
+        runtime: &mut Runtime,
+        measurer: &mut dyn TextMeasurer,
         available_space: TaffySize<AvailableSpace>,
     ) -> Vec<MutationOp> {
         self.sync(runtime);
@@ -280,6 +308,7 @@ impl LayoutEngine {
                         )
                     }
                     WidgetKind::TextInput => {
+                        let traits = traits.for_input();
                         let sample = node
                             .text
                             .as_deref()
@@ -296,16 +325,17 @@ impl LayoutEngine {
                         )
                     }
                     WidgetKind::RichTextInput => {
+                        let traits = traits.for_input();
                         let text = node
                             .text
                             .as_deref()
                             .filter(|s| !s.is_empty())
                             .unwrap_or(" ");
-                        let font = node.resolved_font_size(&viewport) * viewport.font_scale;
+                        let font = node.resolved_font_size(&viewport) * font_scale;
                         let weight = node.text_style.weight;
                         let wrap = max_width.map(|w| (w - 2.0 * TEXT_AREA_INSET).max(0.0));
-                        let (width, height) = measurer.measure(text, font, weight, wrap);
-                        let (_, line) = measurer.measure(" ", font, weight, None);
+                        let (width, height) = measurer.measure_with_traits(text, font, weight, traits, wrap);
+                        let (_, line) = measurer.measure_with_traits(" ", font, weight, traits, None);
                         (
                             width + 2.0 * TEXT_AREA_INSET,
                             height.max(line * f32::from(node.min_lines)) + 2.0 * TEXT_AREA_INSET,
@@ -330,7 +360,16 @@ impl LayoutEngine {
                             _ => (0.0, 0.0),
                         }
                     }
-                    _ => (0.0, 0.0),
+                    kind if matches!(kind.component().extent, Extent::Wide(..)) => {
+                        let (width, height) = measurer.control_size(node.kind);
+                        match layout_input.available_space.width {
+                            AvailableSpace::Definite(place) => (place, height),
+                            AvailableSpace::MinContent => (width / 2.0, height),
+                            AvailableSpace::MaxContent => (width, height),
+                        }
+                    }
+                    // Its own size, or nothing where the app gives none.
+                    _ => measurer.control_size(node.kind),
                 };
 
                 let is_text_leaf = matches!(
@@ -348,6 +387,14 @@ impl LayoutEngine {
             },
         );
 
+        // The platform turns points into pixels when it applies an op, so at a new density even an
+        // unchanged frame has to be sent again.
+        let redensified = self.last_scale_factor.replace(viewport.scale_factor).is_some_and(|last| last != viewport.scale_factor);
+        if redensified {
+            self.last_frames.clear();
+            self.last_content_sizes.clear();
+        }
+
         let mut ops = Vec::new();
         let mut frame_updates = Vec::new();
         let mut content_updates = Vec::new();
@@ -355,6 +402,7 @@ impl LayoutEngine {
         self.collect_layout_results(
             runtime,
             &viewport,
+            redensified,
             root_scion_id,
             0.0,
             0.0,
@@ -418,6 +466,7 @@ impl LayoutEngine {
         &mut self,
         runtime: &Runtime,
         viewport: &Viewport,
+        redensified: bool,
         scion_id: NodeId,
         parent_abs_x: f32,
         parent_abs_y: f32,
@@ -434,6 +483,12 @@ impl LayoutEngine {
         let Some(node) = runtime.get_node(scion_id) else {
             return;
         };
+        // `taffy` lays a hidden subtree out at no size. Nobody sees it, so it keeps the frames it
+        // had: a scroll view told that it is empty would lose its position, and showing the subtree
+        // again would send every frame a second time.
+        if node.resolved_visibility(viewport).hidden {
+            return;
+        }
 
         let abs_x = parent_abs_x + layout.location.x;
         let abs_y = parent_abs_y + layout.location.y;
@@ -472,6 +527,16 @@ impl LayoutEngine {
             });
         }
 
+        // The frame includes the padding; only the mounter can keep the text out of it.
+        if node.kind == WidgetKind::Text {
+            let insets = node.resolved_layout(viewport).padding;
+            let sent = self.last_text_insets.get(&scion_id).copied().unwrap_or_default();
+            if sent != insets || (redensified && insets != Insets::default()) {
+                self.last_text_insets.insert(scion_id, insets);
+                ops.push(MutationOp::SetTextInsets { id: scion_id, insets });
+            }
+        }
+
         // `taffy` overflows a right-to-left row past its left edge, where native scroll views cannot
         // reach. Shift the content so it starts at zero.
         let rtl_shift = self.rtl_scroll_shift(node, &layout, viewport);
@@ -496,6 +561,7 @@ impl LayoutEngine {
             self.collect_layout_results(
                 runtime,
                 viewport,
+                redensified,
                 child_id,
                 abs_x + rtl_shift,
                 abs_y,
@@ -597,7 +663,7 @@ impl std::hash::Hasher for KeyHasher {
 }
 
 /// Hash of everything a node's intrinsic size depends on besides its taffy style.
-fn measure_key(node: &scion_core::UiNode, font_scale: f32) -> u64 {
+fn measure_key(node: &scion_core::UiNode, viewport: &scion_core::Viewport, font_generation: u32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = KeyHasher::default();
     node.kind.hash(&mut h);
@@ -605,12 +671,17 @@ fn measure_key(node: &scion_core::UiNode, font_scale: f32) -> u64 {
     node.placeholder.hash(&mut h);
     node.tag.hash(&mut h);
     node.min_lines.hash(&mut h);
-    node.text_style.font_size.to_bits().hash(&mut h);
+    node.resolved_font_size(viewport).to_bits().hash(&mut h);
     node.text_style.weight.hash(&mut h);
     node.text_style.font_family.hash(&mut h);
-    font_scale.to_bits().hash(&mut h);
+    // Text naming a family measures differently once that family is registered.
+    font_generation.hash(&mut h);
+    viewport.font_scale.to_bits().hash(&mut h);
+    // Platforms measure in whole pixels, so the size in points depends on the density.
+    viewport.scale_factor.to_bits().hash(&mut h);
     if let Some((src, _)) = &node.image {
-        format!("{src:?}").hash(&mut h);
+        // An image node has no size of its own: only having one matters, not its (large) bytes.
+        std::mem::discriminant(src).hash(&mut h);
     }
     h.finish()
 }

@@ -1,4 +1,4 @@
-use scion_core::{MutationOp, Runtime};
+use scion_core::{MutationOp, Runtime, Viewport};
 use scion_router::{Route, Router};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +208,48 @@ fn router_gate_shows_fallback_until_signed_in_then_restores_primary_stack() {
     });
 }
 
+static TAB_GATE_OPEN: AtomicBool = AtomicBool::new(true);
+
+fn tab_gate_is_open() -> bool {
+    TAB_GATE_OPEN.load(Ordering::SeqCst)
+}
+
+#[test]
+fn a_closed_gate_covers_every_tab_push_sheet_and_deep_link() {
+    let rt = Runtime::new();
+    let router = Router::with_tabs(&rt, vec![AppRoute::Home, AppRoute::Profile("me".into())]);
+    rt.enter(|| {
+        router.gate(tab_gate_is_open, AppRoute::Feed);
+        router.present_sheet("filters", vec![0.5]);
+        assert!(!router.is_gated());
+
+        // A sign-out nobody reported: the next navigation shows the fallback, not its destination.
+        TAB_GATE_OPEN.store(false, Ordering::SeqCst);
+        router.push(AppRoute::Settings);
+        assert_eq!(router.current(), AppRoute::Feed);
+        assert_eq!(router.active_sheet(), None, "a sheet over a gated screen closes");
+
+        router.switch_tab(1);
+        assert_eq!(router.current(), AppRoute::Feed, "another tab is covered too");
+
+        // The fallback has a stack of its own.
+        router.push(AppRoute::Home);
+        assert_eq!((router.current(), router.depth()), (AppRoute::Home, 2));
+        router.pop();
+        assert_eq!(router.current(), AppRoute::Feed);
+
+        assert!(router.handle_deep_link("lippie://settings"));
+        assert_eq!(router.current(), AppRoute::Feed, "the link waits for access");
+
+        TAB_GATE_OPEN.store(true, Ordering::SeqCst);
+        router.refresh_gate();
+        assert_eq!(router.current(), AppRoute::Settings);
+        assert_eq!((router.active_tab(), router.depth()), (1, 2));
+        router.switch_tab(0);
+        assert_eq!((router.current(), router.depth()), (AppRoute::Home, 1), "the refused push is gone");
+    });
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ShopRoute {
     Cart,
@@ -248,4 +290,175 @@ fn typed_deep_link_table_matches_typed_path_patterns() {
     assert_eq!(table.resolve("products/not-a-number"), None);
     assert_eq!(table.resolve("promo/maybe"), None);
     assert_eq!(table.resolve("unknown/path/here"), None);
+}
+
+#[test]
+fn entry_ids_modal_present_and_push_for_result_work_cleanly() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let rt = Runtime::new();
+    let router = Router::new(&rt, AppRoute::Home);
+    let results: Rc<RefCell<Vec<Option<String>>>> = Rc::new(RefCell::new(Vec::new()));
+
+    rt.enter(|| {
+        // Two pushes of the same route get distinct EntryIds.
+        router.push(AppRoute::Settings);
+        let first_id = router.top_entry().id;
+        router.push(AppRoute::Settings);
+        let second_id = router.top_entry().id;
+        assert_ne!(first_id, second_id);
+        router.pop_to_root(false);
+
+        // push_for_result + pop_with delivers Some(value).
+        let sink = Rc::clone(&results);
+        router.push_for_result(AppRoute::Profile("pick".into()), move |v: Option<String>| {
+            sink.borrow_mut().push(v);
+        });
+        router.pop_with("chosen".to_string());
+
+        // present_for_result + dismiss delivers None.
+        let sink = Rc::clone(&results);
+        router.present_for_result(AppRoute::Settings, move |v: Option<String>| {
+            sink.borrow_mut().push(v);
+        });
+        assert!(router.is_modal());
+        router.dismiss();
+        assert!(!router.is_modal());
+    });
+
+    assert_eq!(*results.borrow(), vec![Some("chosen".to_string()), None]);
+}
+
+/// A route type an app can rebuild from its id, which is what state restoration needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SavedRoute {
+    Home,
+    Order(u32),
+    Account,
+    Gone,
+}
+
+impl Route for SavedRoute {
+    fn route_id(&self) -> String {
+        match self {
+            Self::Home => "home".into(),
+            Self::Order(id) => format!("order:{id}"),
+            Self::Account => "account".into(),
+            Self::Gone => "gone".into(),
+        }
+    }
+
+    fn from_route_id(id: &str) -> Option<Self> {
+        match id {
+            "home" => Some(Self::Home),
+            "account" => Some(Self::Account),
+            other => other
+                .strip_prefix("order:")
+                .and_then(|n| n.parse().ok())
+                .map(Self::Order),
+        }
+    }
+}
+
+#[test]
+fn a_saved_app_starts_again_where_it_was() {
+    let mut rt = Runtime::new();
+    let router = Router::with_tabs(&rt, vec![SavedRoute::Home, SavedRoute::Account]);
+    rt.enter(|| {
+        router.push(SavedRoute::Order(42));
+        router.push(SavedRoute::Order(7));
+        router.switch_tab(1);
+    });
+    let saved = rt.enter(|| router.nav_state());
+    let _ = rt.flush_mutations();
+
+    // A new process: a fresh router at its roots, then the saved text.
+    let mut next = Runtime::new();
+    let restored = Router::with_tabs(&next, vec![SavedRoute::Home, SavedRoute::Account]);
+    assert_eq!(next.enter(|| restored.depth()), 1);
+    assert_eq!(restored.restore_nav_state(&mut next, &saved), Ok(()));
+    next.enter(|| {
+        assert_eq!(restored.active_tab(), 1, "the tab that was open");
+        restored.switch_tab(0);
+        assert_eq!(restored.depth(), 3, "and how deep its other tab was");
+        assert_eq!(restored.current(), SavedRoute::Order(7));
+        restored.pop();
+        assert_eq!(restored.current(), SavedRoute::Order(42), "every screen under it came back too");
+    });
+    // Restoring puts the app on screen without animating its way there.
+    restored.flush_to_runtime(&mut next);
+    assert!(next.flush_mutations().iter().any(|op| matches!(
+        op,
+        MutationOp::PushRoute { animated: false, .. }
+    )));
+}
+
+/// A builder restores what was saved, and it runs again when the phone goes dark. Where the user has got to by
+/// then is newer.
+#[test]
+fn a_switch_to_dark_does_not_take_the_app_back_to_where_it_was_saved() {
+    let before = Runtime::new();
+    let router = Router::with_tabs(&before, vec![SavedRoute::Home, SavedRoute::Account]);
+    let saved = before.enter(|| {
+        router.push(SavedRoute::Order(1));
+        router.nav_state()
+    });
+    let app = |rt: &mut Runtime| {
+        let router = Router::with_tabs(rt, vec![SavedRoute::Home, SavedRoute::Account]);
+        assert_eq!(router.restore_nav_state(rt, &saved), Ok(()));
+        rt.build(|cx| {
+            let ink = if cx.viewport().dark_mode { 0xFFFF_FFFF } else { 0x0000_00FF };
+            cx.text("Orders").text_color(ink);
+        });
+        router
+    };
+    let mut rt = Runtime::new();
+    let router = app(&mut rt);
+    rt.flush_mutations();
+    rt.enter(|| {
+        assert_eq!(router.current(), SavedRoute::Order(1), "a start goes back there");
+        router.push(SavedRoute::Order(2));
+        router.switch_tab(1);
+    });
+
+    rt.set_viewport(Viewport { dark_mode: true, ..rt.viewport() });
+    assert!(rt.needs_restyle());
+    let mut dark = rt.successor();
+    let router = app(&mut dark);
+    assert!(dark.adopt_mounted_from(&rt));
+    dark.enter(|| {
+        assert_eq!(router.active_tab(), 1, "the tab that is open");
+        router.switch_tab(0);
+        assert_eq!((router.current(), router.depth()), (SavedRoute::Order(2), 3));
+    });
+
+    let mut again = dark.successor();
+    let router = app(&mut again);
+    assert_eq!(again.enter(|| router.current()), SavedRoute::Order(1), "an app that starts over goes back");
+}
+
+#[test]
+fn a_saved_screen_the_app_no_longer_knows_is_reported_and_the_rest_restored() {
+    let rt = Runtime::new();
+    let router = Router::new(&rt, SavedRoute::Home);
+    rt.enter(|| {
+        router.push(SavedRoute::Order(1));
+        router.push(SavedRoute::Gone);
+    });
+    let saved = rt.enter(|| router.nav_state());
+
+    let mut next = Runtime::new();
+    let restored = Router::new(&next, SavedRoute::Home);
+    let outcome = restored.restore_nav_state(&mut next, &saved);
+    assert!(outcome.is_err_and(|e| e.contains("gone")), "it says which screen it could not rebuild");
+    next.enter(|| {
+        assert_eq!(restored.depth(), 2, "the screens it could read are there");
+        assert_eq!(restored.current(), SavedRoute::Order(1));
+    });
+
+    assert!(
+        restored.restore_nav_state(&mut next, "not a snapshot").is_err(),
+        "text from somewhere else is refused"
+    );
 }

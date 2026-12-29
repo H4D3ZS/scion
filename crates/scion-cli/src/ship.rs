@@ -11,25 +11,33 @@ use apple_codesign::cryptography::{InMemoryPrivateKey, parse_pfx_data};
 use apple_codesign::{SettingsScope, SigningSettings, UnifiedSigner};
 use serde::Serialize;
 
-use crate::ai::local_ai_feature_args;
+use crate::android_adapters::{self, Archives};
+use crate::android_package::{ApkContents, assemble_apk, link_manifest};
+use crate::app_icon::{ANDROID_BACKUP, ANDROID_EXTRACTION, ANDROID_ICON, ANDROID_THEME, SPLASH_COLOUR};
+use crate::app_identity::{AppIdentity, Splash};
 use crate::build_cache::{BuildKind, ScionCargoRunner};
-use crate::check::{CheckReport, run_check};
+use crate::release_audit::AuditedBinary;
+use crate::build_lock;
+use crate::check::{CheckReport, GateStatus, run_check};
 use crate::paths::{
     android_abi_spec, android_cc_env, cached_android_keystore, find_android_build_tool, find_android_ndk_linker,
-    find_android_platform_jar, find_android_sdk, find_bundletool, find_jdk_tool,
+    find_android_sdk, find_jdk_tool,
     find_tool_in_path,
 };
 use crate::doctor::{DoctorCheck, run_toolchain_checks};
 use crate::release::BuildStage;
+use crate::signing::{SigningReport, SigningState, secret};
 use crate::plugin::{
     PluginManifest, discover_app_plugins, merge_android_manifest, merge_ios_entitlements,
     merge_ios_plist,
 };
 use crate::store_audit::{
     Audit, audit_android_manifest, audit_elf, audit_entitlements, audit_info_plist, audit_macho,
-    audit_privacy_manifest, find_native_libraries, required_privacy_apis,
+    audit_privacy_manifest, find_native_libraries, parse_version, required_privacy_apis,
 };
-use crate::verify::{VerifyReport, audit_hello_lippie};
+pub(crate) use crate::store_audit::MIN_IOS_VERSION;
+use crate::verify::{audit_hello_lippie, run_verify_project};
+use crate::xcode::shell_quote;
 
 /// Linker flag enforcing Google Play's mandatory 16 KB ELF `PT_LOAD` page alignment on
 /// `aarch64-linux-android` shared libraries.
@@ -37,6 +45,8 @@ pub const ANDROID_16KB_LINK_FLAG: &str = "-C link-arg=-Wl,-z,max-page-size=16384
 
 /// Minimum required `p_align` value (16 KiB) for `aarch64-linux-android` ELF `PT_LOAD` segments.
 pub const ANDROID_MIN_PAGE_ALIGN: u64 = 16_384;
+/// `PT_GNU_RELRO`: the segment the dynamic linker makes read-only after relocation.
+const PT_GNU_RELRO: u32 = 0x6474_e552;
 
 /// Appends [`ANDROID_16KB_LINK_FLAG`] to an existing `RUSTFLAGS` string without duplicating it.
 pub fn append_android_16kb_rustflags(existing: Option<&str>) -> String {
@@ -118,6 +128,9 @@ pub fn verify_elf_16kb_alignment(bytes: &[u8]) -> Result<Vec<u64>, String> {
     }
 
     let mut load_alignments = Vec::new();
+    // (p_vaddr, p_vaddr + p_memsz) of every PT_LOAD and PT_GNU_RELRO, for the second half of the rule.
+    let mut loads: Vec<(u64, u64)> = Vec::new();
+    let mut relros: Vec<(usize, u64, u64)> = Vec::new();
     for idx in 0..e_phnum {
         let off = e_phoff
             .checked_add(idx.saturating_mul(e_phentsize))
@@ -139,11 +152,31 @@ pub fn verify_elf_16kb_alignment(bytes: &[u8]) -> Result<Vec<u64>, String> {
                 ));
             }
             load_alignments.push(p_align);
+            let (vaddr, memsz) = (read_u64(off + 16), read_u64(off + 40));
+            loads.push((vaddr, vaddr.saturating_add(memsz)));
+        } else if p_type == PT_GNU_RELRO {
+            let (vaddr, memsz) = (read_u64(off + 16), read_u64(off + 40));
+            relros.push((idx, vaddr, vaddr.saturating_add(memsz)));
         }
     }
 
     if load_alignments.is_empty() {
         return Err("ELF binary contains zero PT_LOAD program headers".to_string());
+    }
+
+    // The other half of Google's 16 KB rule: the read-only-after-relocation region must end on a page
+    // boundary, or run to the end of the load segment that holds it. Otherwise the dynamic linker on a
+    // 16 KB device cannot protect it and the app crashes at load. Aligned load segments alone, which is
+    // all the loop above checks, do not establish this.
+    for (idx, start, end) in relros {
+        let fills_its_load = loads.iter().any(|&(lo, hi)| lo <= start && start < hi && end == hi);
+        if end % ANDROID_MIN_PAGE_ALIGN != 0 && !fills_its_load {
+            return Err(format!(
+                "Android 16 KB compliance violation: ELF PT_GNU_RELRO segment #{idx} ends at {end:#x}, which is \
+                 neither a multiple of {ANDROID_MIN_PAGE_ALIGN} nor the end of its PT_LOAD segment; rebuild with \
+                 `{ANDROID_16KB_LINK_FLAG}` (and `-Wl,-z,common-page-size=16384` on NDK r27 or older)"
+            ));
+        }
     }
     Ok(load_alignments)
 }
@@ -278,14 +311,13 @@ pub struct ShipOptions {
     pub bundle_id: Option<String>,
     /// Validate pre-flight and emit structured release plan without compiling/signing/uploading.
     pub dry_run: bool,
-    /// Treat optional warnings (missing `cargo-audit`, non-minimal release profile) as hard errors.
+    /// Treat a non-minimal release profile as a hard error. The dependency audit no longer reads
+    /// this: a store stage blocks on its findings regardless (see [`AuditPolicy`]).
     pub strict: bool,
     /// Allow ad-hoc iOS signing (`apple-codesign` ad-hoc) or ephemeral debug Android keystore.
     pub ad_hoc: bool,
     /// Skip `cargo check` inside `scion check` (useful for fast offline static pre-flight tests).
     pub static_check_only: bool,
-    /// Compile native GGUF inference into the app (`--features local-llama`).
-    pub with_local_ai: bool,
     /// iOS: dispatch build to an ephemeral Tart macOS VM (`tart clone/run/exec/delete`).
     pub cloud: bool,
     /// iOS: Tart base macOS image name (default `"ghcr.io/cirruslabs/macos-sequoia-xcode:latest"`).
@@ -293,7 +325,7 @@ pub struct ShipOptions {
     /// iOS: path to `.p12` signing identity (fallback: `SCION_IOS_P12_PATH`).
     pub p12_path: Option<PathBuf>,
     /// iOS: password for `.p12` (fallback: `SCION_IOS_P12_PASSWORD`).
-    pub p12_password: Option<String>,
+    pub p12_password: Option<scion_core::Redacted<String>>,
     /// iOS: path to PEM/DER signing certificate (fallback: `SCION_IOS_CERT_PATH`).
     pub cert_path: Option<PathBuf>,
     /// iOS: path to PEM/DER private key paired with `--cert` (fallback: `SCION_IOS_KEY_PATH`).
@@ -304,6 +336,12 @@ pub struct ShipOptions {
     pub export_archive: bool,
     /// iOS: upload packaged `.ipa` to App Store Connect using `.p8` key + `xcrun altool`.
     pub upload: bool,
+    /// Lets `xcodebuild` change the Apple developer account while it builds: with
+    /// `-allowProvisioningUpdates` Xcode may register the bundle id, create certificates and create
+    /// or renew provisioning profiles. That is an account change, so it happens only when asked for
+    /// with `--allow-provisioning-updates`; a build that needs it and was not given it fails in Xcode
+    /// with a provisioning error rather than quietly editing the account.
+    pub allow_provisioning_updates: bool,
     /// Android: output format (`apk` or `aab`).
     pub android_format: AndroidFormat,
     /// Android: list of ABIs to compile (default `["arm64-v8a"]`).
@@ -313,9 +351,9 @@ pub struct ShipOptions {
     /// Android: keystore alias (fallback: `SCION_ANDROID_KEY_ALIAS`).
     pub keystore_alias: Option<String>,
     /// Android: keystore password (fallback: `SCION_ANDROID_KEYSTORE_PASS`).
-    pub keystore_pass: Option<String>,
+    pub keystore_pass: Option<scion_core::Redacted<String>>,
     /// Android: key password (fallback: `SCION_ANDROID_KEY_PASS`).
-    pub key_pass: Option<String>,
+    pub key_pass: Option<scion_core::Redacted<String>>,
     /// Release stage (`--stage`); `None` ships directly, without the native shell cache.
     pub stage: Option<BuildStage>,
     /// Ignore a cached native shell and rebuild it.
@@ -331,6 +369,12 @@ pub struct ShipOptions {
     pub wasm: Option<PathBuf>,
     /// Directory holding the signed guest files to embed in the app.
     pub guest_dir: Option<PathBuf>,
+    /// Name under the icon (`[app] name`; default derived from package).
+    pub app_name: Option<String>,
+    /// A square PNG of at least 1024 pixels (`[app] icon`; default drawn by Scion).
+    pub icon: Option<PathBuf>,
+    /// The colour behind the app while it starts (`[app] splash_background`).
+    pub splash: Option<Splash>,
 }
 
 impl ShipOptions {
@@ -350,7 +394,6 @@ impl ShipOptions {
             strict: false,
             ad_hoc: false,
             static_check_only: false,
-            with_local_ai: false,
             cloud: false,
             tart_image: "ghcr.io/cirruslabs/macos-sequoia-xcode:latest".to_string(),
             p12_path: None,
@@ -360,6 +403,7 @@ impl ShipOptions {
             provisioning_profile: None,
             export_archive: false,
             upload: false,
+            allow_provisioning_updates: false,
             android_format: AndroidFormat::Apk,
             android_abis: vec!["arm64-v8a".to_string()],
             keystore_path: None,
@@ -373,7 +417,23 @@ impl ShipOptions {
             guest: None,
             wasm: None,
             guest_dir: None,
+            app_name: None,
+            icon: None,
+            splash: None,
         }
+    }
+
+    /// The options of the app at `project_root`: the defaults, and what `[app]` in its `scion.toml`
+    /// sets.
+    pub fn for_app(
+        platform: ShipPlatform,
+        package: impl Into<String>,
+        project_root: PathBuf,
+    ) -> Result<Self, String> {
+        let identity = AppIdentity::load(&project_root, platform)?;
+        let mut opts = Self::new(platform, package, project_root);
+        identity.apply(&mut opts);
+        Ok(opts)
     }
 
     /// Resolves the reverse-DNS bundle/application identifier for this app.
@@ -391,6 +451,11 @@ impl ShipOptions {
     /// Converts kebab-case crate name (`hello-lippie`) to TitleCase (`HelloLippie`).
     pub fn display_app_name(&self) -> String {
         to_pascal_case(&self.package)
+    }
+
+    /// The name under the app's icon.
+    pub fn app_label(&self) -> String {
+        self.app_name.clone().unwrap_or_else(|| self.display_app_name())
     }
 }
 
@@ -416,6 +481,9 @@ pub struct CargoAuditResult {
     pub installed: bool,
     /// Whether the audit gate passed (or produced only a non-strict warning).
     pub ok: bool,
+    /// Whether the audit ran and found nothing that keeps an app out of a store, whatever the policy
+    /// made of it.
+    pub clean: bool,
     /// Summary message or remediation hint.
     pub detail: String,
     /// Advisory warnings collected during audit.
@@ -427,10 +495,17 @@ pub struct CargoAuditResult {
 pub struct PreflightReport {
     /// `true` if all blocking pre-flight gates passed.
     pub passed: bool,
+    /// The policy the build is held to. A signature that turns out to be for distribution raises it to
+    /// [`AuditPolicy::Blocking`].
+    pub policy: AuditPolicy,
+    /// What the strict store checks refuse about this build. Under [`AuditPolicy::Blocking`] any of it
+    /// stops the build; under the others the build goes on, and a distribution signature stops it later.
+    pub store_blockers: Vec<String>,
     /// Static guardrail + `cargo check` report.
     pub check: CheckReport,
-    /// Multi-viewport + 42-case parity verification report.
-    pub verify: VerifyReport,
+    /// `scion verify` report of the app being shipped, which `app` names. With `passed: null` nothing was
+    /// verified, and `not_run` says why.
+    pub verify: serde_json::Value,
     /// `[profile.release]` stripping & size-optimization check.
     pub release_profile: ReleaseProfileCheck,
     /// `cargo audit` security scan summary.
@@ -438,6 +513,50 @@ pub struct PreflightReport {
     /// `scion doctor` checks for the platform being shipped: store rules, then, unless this is a
     /// dry run or a cloud build, the local toolchain.
     pub doctor: Vec<DoctorCheck>,
+}
+
+impl PreflightReport {
+    /// Holds the build to the strict store checks once `signing`, read from the finished package, says it
+    /// is for distribution. The checks have run already; what the policy only warned about counts now.
+    /// `hooks` are the binaries that carry the acceptance probe.
+    ///
+    /// This is the backstop for a signature that could not be known before the build. It adds to `notes`
+    /// what a package that is for no store may have.
+    pub(crate) fn hold_to_signature(
+        &mut self,
+        signing: &SigningReport,
+        hooks: &[String],
+        notes: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if self.policy.strict_checks_owed(signing.state) {
+            if !self.store_blockers.is_empty() {
+                return Err(format!(
+                    "the package is signed for distribution{}, and the strict store checks that such a \
+                     package has to pass refuse it: {}",
+                    signing.certificate.as_ref().map(|name| format!(" by `{name}`")).unwrap_or_default(),
+                    self.store_blockers.join("; ")
+                ));
+            }
+            self.policy = AuditPolicy::Blocking;
+        }
+        if hooks.is_empty() {
+            return Ok(());
+        }
+        let found = format!(
+            "SCION016: {} built with the `motion-acceptance` feature, whose probe can inject touches and \
+             read the app's views",
+            hooks.join(", ")
+        );
+        if self.policy.blocks() {
+            return Err(format!("{found}; no store or distribution-signed package may have it, so build without the feature"));
+        }
+        let warning = format!("warning: {found}; a store build refuses it");
+        // A staged build looks at what the direct packager has looked at already.
+        if !notes.contains(&warning) {
+            notes.push(warning);
+        }
+        Ok(())
+    }
 }
 
 /// Ephemeral Tart macOS VM dispatch plan for `scion ship --platform ios --cloud`.
@@ -456,14 +575,16 @@ pub struct CloudDispatchPlan {
 /// Individual release artifact produced by `scion ship`.
 #[derive(Clone, Debug, Serialize)]
 pub struct ShippedArtifact {
-    /// Artifact role (`ipa`, `apk`, `aab`, `aab_base_module`, `ios_binary`, `android_so`).
+    /// Artifact role (`ipa`, `apk`, `aab`, `ios_binary`, `android_so`).
     pub kind: String,
     /// Filesystem path to the produced file.
     pub path: String,
     /// Exact file size in bytes.
     pub size_bytes: u64,
-    /// Human-readable size (e.g. `"1.42 MB"`).
+    /// Human-readable size (e.g. `"1.42 MiB"`).
     pub size_human: String,
+    /// SHA-256 of the file.
+    pub sha256: String,
 }
 
 /// Structured JSON summary returned by [`run_ship`].
@@ -481,10 +602,15 @@ pub struct ShipReport {
     pub dry_run: bool,
     /// Signing mode description (`apple-codesign:p12`, `apple-codesign:ad-hoc`, `apksigner:release`, etc.).
     pub signing_mode: String,
+    /// What the finished package's signature is worth, and what a store still needs. `None` for a dry
+    /// run.
+    pub signing: Option<SigningReport>,
     /// Pre-flight gate details.
     pub preflight: PreflightReport,
     /// All release artifacts and stripped binaries with exact sizes.
     pub artifacts: Vec<ShippedArtifact>,
+    /// The binaries inside the finished package, as audited there (SCION016).
+    pub audited_binaries: Vec<AuditedBinary>,
     /// Cloud VM dispatch plan if `--cloud` was requested.
     pub cloud_plan: Option<CloudDispatchPlan>,
     /// Advisory notices / remediation messages.
@@ -535,7 +661,7 @@ pub struct AscCredentials {
 }
 
 /// Resolved iOS signing mode for pure-Rust `apple-codesign`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum IosSigningConfig {
     /// Sign using a PKCS#12 (`.p12` / `.pfx`) certificate + key archive.
     P12 {
@@ -562,6 +688,27 @@ pub enum IosSigningConfig {
     },
 }
 
+/// Without the password of the archive: this is printed where a signing step fails.
+impl std::fmt::Debug for IosSigningConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::P12 { path, password: _, bundle_id } => f
+                .debug_struct("P12")
+                .field("path", path)
+                .field("password", &scion_core::REDACTION_PLACEHOLDER)
+                .field("bundle_id", bundle_id)
+                .finish(),
+            Self::CertAndKey { cert_path, key_path, bundle_id } => f
+                .debug_struct("CertAndKey")
+                .field("cert_path", cert_path)
+                .field("key_path", key_path)
+                .field("bundle_id", bundle_id)
+                .finish(),
+            Self::AdHoc { bundle_id } => f.debug_struct("AdHoc").field("bundle_id", bundle_id).finish(),
+        }
+    }
+}
+
 /// RAII temporary directory guard ensuring `/tmp` staging directories and ephemeral
 /// `.xcodeproj` bundles are always removed on exit.
 pub(crate) struct TempDirGuard {
@@ -575,7 +722,11 @@ impl TempDirGuard {
             .unwrap_or_default()
             .as_nanos();
         let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("scion_{prefix}_{pid}_{nanos}"));
+        // The clock is only good to about a microsecond here, so two threads asking at once would
+        // otherwise share a directory — which is how two tests came to fight over one `assets/`.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("scion_{prefix}_{pid}_{nanos}_{seq}"));
         fs::create_dir_all(&path)
             .map_err(|e| format!("failed to create temp dir {}: {e}", path.display()))?;
         Ok(Self { path })
@@ -607,14 +758,17 @@ impl Drop for TartVmGuard {
     }
 }
 
-/// Formats a byte count cleanly (e.g. `"1.24 MB"` or `"412.5 KB"`).
+/// Formats a byte count (e.g. `"1.24 MiB"` or `"412.5 KiB"`).
 pub fn format_bytes(bytes: u64) -> String {
-    const MIB: f64 = 1024.0 * 1024.0;
     const KIB: f64 = 1024.0;
-    if bytes as f64 >= MIB {
-        format!("{:.2} MB", bytes as f64 / MIB)
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    if bytes as f64 >= GIB {
+        format!("{:.2} GiB", bytes as f64 / GIB)
+    } else if bytes as f64 >= MIB {
+        format!("{:.2} MiB", bytes as f64 / MIB)
     } else if bytes as f64 >= KIB {
-        format!("{:.1} KB", bytes as f64 / KIB)
+        format!("{:.1} KiB", bytes as f64 / KIB)
     } else {
         format!("{bytes} B")
     }
@@ -686,6 +840,15 @@ pub fn android_runner_dex(project_root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Refuses a runner that `project_root` would use although its sources changed since it was built.
+pub(crate) fn check_runner_in_use(project_root: &Path) -> Result<(), String> {
+    // The directory that holds `templates/android-runner/classes.dex`.
+    let dex = android_runner_dex(project_root);
+    dex.as_deref()
+        .and_then(|dex| dex.ancestors().nth(3))
+        .map_or(Ok(()), crate::sdk::check_android_runner)
+}
+
 /// Verifies that `[profile.release]` in `project_root/Cargo.toml` configures size optimization,
 /// LTO, and symbol stripping (`opt-level = "z"`, `lto = "thin"`, `strip = "symbols"`).
 pub fn verify_release_profile(project_root: &Path) -> ReleaseProfileCheck {
@@ -745,104 +908,376 @@ pub fn verify_release_profile(project_root: &Path) -> ReleaseProfileCheck {
     }
 }
 
-/// Runs `cargo audit` if installed; emits a warning + install hint when missing unless `strict`.
-pub fn run_cargo_audit(project_root: &Path, strict: bool) -> CargoAuditResult {
-    if find_tool_in_path("cargo-audit").is_none() {
-        let hint = "cargo-audit not installed; run `cargo install cargo-audit` to audit Cargo.lock";
+/// How hard the store checks bite, which depends on where the artifact is going.
+///
+/// The rule, which every path of `scion ship` obeys: no artifact that is signed for distribution or bound
+/// for a store is reported as shipped unless the strict checks ran and passed. A known vulnerability blocks
+/// it, and so does a check, an audit or a verify that could not run, because one that did not happen leaves
+/// an unchecked build and not a clean one. It holds with a cached shell and without, with `--stage` and
+/// without. Everything else is only told what they found, so a developer without a tool or a network can
+/// still build and dry-run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuditPolicy {
+    /// `--stage production` or `post-dev`, `--upload`, or a key that signs for distribution: findings block.
+    Blocking,
+    /// A dry run of such a build: reports what *would* block, and exits 0 anyway.
+    Preview,
+    /// A dev build, and one that is signed for development, ad hoc or with a debug key: findings warn.
+    Advisory,
+}
+
+impl AuditPolicy {
+    /// Whether an artifact that turned out to be signed for distribution must get the strict store
+    /// checks although the options only asked for advisory ones. The owner's ruling: every
+    /// distribution-signed or store-bound artifact gets strict validation, upload requested or not.
+    /// A development- or ad-hoc-signed artifact under an advisory policy is what advisory is for.
+    pub fn strict_checks_owed(self, state: crate::signing::SigningState) -> bool {
+        state == SigningState::ReleaseSigned && !self.blocks()
+    }
+
+    /// Picks the policy for a ship invocation before anything is built, from where the artifact is bound
+    /// for and else from the key that will sign it.
+    ///
+    /// TestFlight and Play Internal Testing are stores, so `post-dev` is as strict as `production`. With
+    /// `--ad-hoc` it is a local rehearsal, unless a release key is given beside the flag, which then signs.
+    ///
+    /// Where the key cannot be read it says so and answers [`AuditPolicy::Advisory`]. That is a guess, and
+    /// the audit of the finished package corrects it (`hold_to_signature`).
+    pub fn for_ship(opts: &ShipOptions) -> Self {
+        let store_bound = opts.upload
+            || match opts.stage {
+                Some(BuildStage::Production) => true,
+                Some(BuildStage::PostDev) => !opts.ad_hoc,
+                Some(BuildStage::Dev) | None => false,
+            };
+        let strict = store_bound
+            || match crate::signing::expected_state(opts) {
+                Ok(state) => state == SigningState::ReleaseSigned,
+                Err(why) => {
+                    eprintln!(
+                        "[scion ship] not known before the build: whether this signs for distribution ({why}). \
+                         If the finished package is, it gets the strict store checks then"
+                    );
+                    false
+                }
+            };
+        match (strict, opts.dry_run) {
+            (true, false) => Self::Blocking,
+            (true, true) => Self::Preview,
+            (false, _) => Self::Advisory,
+        }
+    }
+
+    /// Whether a finding fails the gate rather than merely reporting.
+    pub(crate) fn blocks(self) -> bool {
+        matches!(self, Self::Blocking)
+    }
+
+    /// The clause appended to a finding, telling the reader what it did to this build.
+    fn consequence(self) -> &'static str {
+        match self {
+            Self::Blocking => "blocking this store build",
+            Self::Preview => "would block the real store build",
+            Self::Advisory => "not blocking; store builds block on this",
+        }
+    }
+}
+
+/// An accepted advisory from `deny.toml`, with the expiry its reason has to carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AcceptedAdvisory {
+    id: String,
+    /// `expires YYYY-MM-DD` as written in the reason, or `None` when the reason omits it.
+    expires: Option<String>,
+}
+
+/// Reads the accepted-advisory list out of `deny.toml`.
+///
+/// `cargo audit` reads the bare id list in `.cargo/audit.toml` and so cannot see an expiry;
+/// `scripts/check-advisories.py` does check the dates, but only in CI. Without this, an exception
+/// that lapsed keeps silencing its advisory in a store build, which is the one place it matters.
+/// Scanned line by line, as the rest of this crate reads TOML.
+fn read_accepted_advisories(project_root: &Path) -> Vec<AcceptedAdvisory> {
+    let Ok(src) = fs::read_to_string(project_root.join("deny.toml")) else {
+        return Vec::new();
+    };
+    let mut accepted = Vec::new();
+    let mut in_ignore = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with("ignore") && trimmed.contains('[') {
+            in_ignore = true;
+            continue;
+        }
+        if in_ignore {
+            if trimmed.starts_with(']') {
+                break;
+            }
+            if let Some(id) = field_after(trimmed, "id = \"") {
+                accepted.push(AcceptedAdvisory {
+                    id,
+                    expires: expiry_in(trimmed),
+                });
+            }
+        }
+    }
+    accepted
+}
+
+/// Pulls a quoted value out of a single-line TOML inline table.
+fn field_after(line: &str, key: &str) -> Option<String> {
+    let rest = line.split_once(key)?.1;
+    rest.split_once('"').map(|(value, _)| value.to_string())
+}
+
+/// Finds `expires YYYY-MM-DD` in an acceptance reason, matching `scripts/check-advisories.py`.
+fn expiry_in(line: &str) -> Option<String> {
+    let rest = line.split_once("expires ")?.1;
+    let date = rest.get(..10)?;
+    let bytes = date.as_bytes();
+    let shaped = bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && date
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
+    shaped.then(|| date.to_string())
+}
+
+/// Today as `YYYY-MM-DD`, from the system clock (Howard Hinnant's `civil_from_days`).
+fn today_utc() -> String {
+    let days = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs() / 86_400)
+        .unwrap_or(0) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = era * 400 + yoe + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Runs the dependency audit under `policy`.
+///
+/// Blocks a store build on a known vulnerability, on an audit that could not run, and on an
+/// accepted advisory whose exception has lapsed. Unmaintained, unsound, yanked and notice findings
+/// are informational and only ever warn: they are not defects, and failing on them teaches people
+/// to bypass the gate.
+pub fn run_cargo_audit(project_root: &Path, policy: AuditPolicy) -> CargoAuditResult {
+    // An exception that has run out stops being an exception, whether or not the audit can run.
+    let today = today_utc();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut lapsed: Vec<String> = Vec::new();
+    for accepted in read_accepted_advisories(project_root) {
+        match accepted.expires {
+            Some(expires) if expires.as_str() < today.as_str() => {
+                lapsed.push(format!("{} (expired {expires})", accepted.id));
+            }
+            Some(_) => {}
+            None => warnings.push(format!(
+                "deny.toml accepts {} with no `expires YYYY-MM-DD` in its reason",
+                accepted.id
+            )),
+        }
+    }
+    if !lapsed.is_empty() {
+        let summary = format!(
+            "accepted advisory exception has lapsed: {} — renew it with the owner's approval in \
+             deny.toml and docs/DEPENDENCY_ADVISORIES.md, or fix the advisory; {}",
+            lapsed.join(", "),
+            policy.consequence()
+        );
+        warnings.push(summary.clone());
         return CargoAuditResult {
-            installed: false,
-            ok: !strict,
-            detail: hint.to_string(),
-            warnings: vec![hint.to_string()],
+            installed: true,
+            ok: !policy.blocks(),
+            clean: false,
+            detail: summary,
+            warnings,
         };
     }
 
+    // An audit that did not run is not a pass. Say which it was.
+    let unrun = |reason: String| {
+        let summary = format!("the dependency audit did not run: {reason}; {}", policy.consequence());
+        let mut all = warnings.clone();
+        all.push(summary.clone());
+        CargoAuditResult {
+            installed: find_tool_in_path("cargo-audit").is_some(),
+            ok: !policy.blocks(),
+            clean: false,
+            detail: summary,
+            warnings: all,
+        }
+    };
+
+    if find_tool_in_path("cargo-audit").is_none() {
+        return unrun("cargo-audit is not installed, so run `cargo install cargo-audit`".to_string());
+    }
     let lockfile = project_root.join("Cargo.lock");
     if !lockfile.is_file() {
-        let msg = "Cargo.lock not found in project root; skipping cargo audit";
-        return CargoAuditResult {
-            installed: true,
-            ok: !strict,
-            detail: msg.to_string(),
-            warnings: vec![msg.to_string()],
-        };
+        return unrun("Cargo.lock is not in the project root, so there is nothing to audit".to_string());
     }
 
     let output = Command::new("cargo")
-        .args(["audit", "--file"])
+        .args(["audit", "--json", "--file"])
         .arg(&lockfile)
         .current_dir(project_root)
         .output();
+    let out = match output {
+        Ok(out) => out,
+        Err(err) => return unrun(format!("cargo audit would not start ({err})")),
+    };
 
-    match output {
-        Ok(out) if out.status.success() => CargoAuditResult {
+    // `cargo audit` exits non-zero for informational findings too, so the exit code cannot tell a
+    // vulnerability from an unmaintained crate. The JSON report can.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let Ok(report) = serde_json::from_str::<serde_json::Value>(stdout.trim()) else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let first = stderr.trim().lines().next().unwrap_or("no output").to_string();
+        return unrun(format!(
+            "cargo audit printed no JSON report, usually a stale or unreachable advisory database \
+             ({first})"
+        ));
+    };
+
+    for (kind, found) in report["warnings"].as_object().into_iter().flatten() {
+        for entry in found.as_array().into_iter().flatten() {
+            let id = entry["advisory"]["id"].as_str().unwrap_or("advisory");
+            let package = entry["package"]["name"].as_str().unwrap_or("a dependency");
+            warnings.push(format!("{kind}: {package} ({id}) — informational, never blocking"));
+        }
+    }
+
+    let vulnerable: Vec<String> = report["vulnerabilities"]["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            format!(
+                "{} in {} {}",
+                entry["advisory"]["id"].as_str().unwrap_or("advisory"),
+                entry["package"]["name"].as_str().unwrap_or("a dependency"),
+                entry["package"]["version"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+
+    if vulnerable.is_empty() {
+        let detail = if warnings.is_empty() {
+            "the dependency audit found no known vulnerability".to_string()
+        } else {
+            format!(
+                "the dependency audit found no known vulnerability, and {} informational finding(s)",
+                warnings.len()
+            )
+        };
+        return CargoAuditResult {
             installed: true,
             ok: true,
-            detail: "cargo audit passed (0 vulnerabilities)".to_string(),
-            warnings: Vec::new(),
-        },
-        Ok(out) => {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let advisories: Vec<String> = combined
-                .lines()
-                .filter_map(|line| {
-                    let trimmed = line.trim();
-                    trimmed
-                        .strip_prefix("ID:")
-                        .map(|id| id.trim().to_string())
-                })
-                .collect();
-            let summary = if !advisories.is_empty() {
-                format!(
-                    "cargo audit found {} advisory/advisories ({}) — pass --strict to block release",
-                    advisories.len(),
-                    advisories.join(", ")
-                )
-            } else {
-                combined
-                    .trim()
-                    .lines()
-                    .take(4)
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            };
-            CargoAuditResult {
-                installed: true,
-                ok: !strict,
-                detail: summary.clone(),
-                warnings: vec![summary],
-            }
-        }
-        Err(err) => CargoAuditResult {
-            installed: true,
-            ok: !strict,
-            detail: format!("failed to execute cargo audit: {err}"),
-            warnings: vec![format!("cargo audit invocation failed: {err}")],
-        },
+            clean: true,
+            detail,
+            warnings,
+        };
+    }
+
+    let summary = format!(
+        "{} known vulnerabilit{} in the dependency tree: {} — upgrade, drop the feature or replace \
+         the crate, or accept it in deny.toml with the owner's approval, a reason and an expiry; {}",
+        vulnerable.len(),
+        if vulnerable.len() == 1 { "y" } else { "ies" },
+        vulnerable.join("; "),
+        policy.consequence()
+    );
+    warnings.push(summary.clone());
+    CargoAuditResult {
+        installed: true,
+        ok: !policy.blocks(),
+        clean: false,
+        detail: summary,
+        warnings,
     }
 }
 
 /// Executes the complete pre-flight release gate: `scion check` + `scion verify` +
 /// `[profile.release]` check + `cargo audit`.
 pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
-    let check = run_check(&opts.project_root, !opts.static_check_only);
-    // Dual-target parity compiles the bundled demo, and says nothing about the app being shipped.
-    let verify = audit_hello_lippie();
-    let release_profile = verify_release_profile(&opts.project_root);
-    let cargo_audit = run_cargo_audit(&opts.project_root, opts.strict);
+    run_preflight_for(opts, NativeBuild::Needed)
+}
 
-    let doctor = run_ship_doctor(opts)?;
+/// Whether a ship has native code to compile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeBuild {
+    /// It has.
+    Needed,
+    /// A cached shell brings it. Its source was compiled when the shell was made, so neither `cargo check`
+    /// nor the native toolchain is asked for. What an artifact is held to does not depend on this.
+    Cached,
+}
+
+/// [`run_preflight`] of a build that may have nothing native to compile.
+pub(crate) fn run_preflight_for(opts: &ShipOptions, native: NativeBuild) -> Result<PreflightReport, String> {
+    let policy = AuditPolicy::for_ship(opts);
+    let static_only = opts.static_check_only || native == NativeBuild::Cached;
+    let check = run_check(&opts.project_root, !static_only);
+    let verify = verify_app(opts, static_only);
+    let release_profile = verify_release_profile(&opts.project_root);
+    let cargo_audit = run_cargo_audit(&opts.project_root, policy);
+
+    let doctor = run_ship_doctor(opts, native)?;
 
     let profile_gate = !opts.strict || release_profile.ok;
     let doctor_gate = doctor.iter().all(|check| check.ok || check.optional);
-    let passed = check.passed && verify.passed && cargo_audit.ok && profile_gate && doctor_gate;
+    // A guardrail that could not run and a verify that never ran are not passes. This is the owner's
+    // ruling on the dependency audit applied unchanged: a store-bound build fails on a check that
+    // could not do its job, and every other build says so and carries on.
+    let check_degraded = check.status == GateStatus::Degraded;
+    let verify_not_run = verify["not_run"].is_string();
+    for (what, consequence) in [(check_degraded, "scion check could not run every guardrail"),
+        (verify_not_run, "scion verify did not run")]
+        .into_iter()
+        .filter_map(|(hit, what)| hit.then_some((what, policy.consequence())))
+    {
+        eprintln!("[scion ship] {what} — {consequence}");
+    }
+    let mut store_blockers = Vec::new();
+    if check_degraded {
+        store_blockers.push(
+            "scion check reported DEGRADED: a guardrail this store build needs could not run (see the \
+             receipt for which, and why)"
+                .to_string(),
+        );
+    }
+    if verify_not_run {
+        store_blockers.push(format!(
+            "scion verify never ran for `{}`: {}",
+            opts.package,
+            verify["not_run"].as_str().unwrap_or("no reason given")
+        ));
+    }
+    if !cargo_audit.clean {
+        // Without what an advisory run says it did about it.
+        let said = &cargo_audit.detail;
+        let said = said.strip_suffix(&format!("; {}", policy.consequence())).unwrap_or(said);
+        store_blockers.push(format!("cargo audit failed: {said}"));
+    }
+    let verified = verify["passed"] == true || verify_not_run;
+    let store_gate = store_blockers.is_empty() || !policy.blocks();
+    let passed = check.passed && verified && store_gate && profile_gate && doctor_gate;
 
     let report = PreflightReport {
         passed,
+        policy,
+        store_blockers,
         check,
         verify,
         release_profile,
@@ -858,14 +1293,11 @@ pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
                 report.check.diagnostics.len()
             ));
         }
-        if !report.verify.passed {
-            reasons.push(format!(
-                "scion verify failed ({} layout violations, parity={})",
-                report.verify.total_violations, report.verify.parity.passed
-            ));
+        if !verified {
+            reasons.push(format!("scion verify failed for `{}`: {}", opts.package, verify_failure(&report.verify)));
         }
-        if !report.cargo_audit.ok {
-            reasons.push(format!("cargo audit failed: {}", report.cargo_audit.detail));
+        if policy.blocks() {
+            reasons.extend(report.store_blockers.iter().cloned());
         }
         if opts.strict && !report.release_profile.ok {
             reasons.push(report.release_profile.detail.clone());
@@ -879,10 +1311,103 @@ pub fn run_preflight(opts: &ShipOptions) -> Result<PreflightReport, String> {
     Ok(report)
 }
 
+/// Runs `scion verify` on the app being shipped, never on another one in its place.
+///
+/// With `static_only` nothing is compiled for an app that does not use Scion, and the report says it was
+/// not run.
+fn verify_app(opts: &ShipOptions, static_only: bool) -> serde_json::Value {
+    let package = &opts.package;
+    let report = app_under_ship(&opts.project_root, package).and_then(|(dir, uses_scion)| {
+        if static_only && !uses_scion {
+            let why = if opts.static_check_only { "with --static-only" } else { "for a cached shell" };
+            let reason = format!("`{package}` does not depend on `scion`, and {why} nothing is compiled");
+            eprintln!("[scion ship] not verified: {reason}");
+            return Ok(serde_json::json!({ "app": package, "passed": null, "not_run": reason }));
+        }
+        let report = if is_bundled_demo(&dir, package) {
+            // This binary carries the same app, so nothing has to be compiled.
+            serde_json::to_value(audit_hello_lippie()).map_err(|e| e.to_string())?
+        } else {
+            run_verify_project(&dir, None)?
+        };
+        if report["app"] != package.as_str() {
+            return Err(format!("the report is about {}, not about `{package}`", report["app"]));
+        }
+        Ok(report)
+    });
+    report.unwrap_or_else(|error| serde_json::json!({ "app": package, "passed": false, "error": error }))
+}
+
+/// The directory of `package` in the workspace at `project_root`, and whether it depends on Scion.
+fn app_under_ship(project_root: &Path, package: &str) -> Result<(PathBuf, bool), String> {
+    let output = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
+        .current_dir(project_root)
+        .output()
+        .map_err(|e| format!("cargo metadata: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("cargo metadata failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let app = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|found| found["name"] == package)
+        .ok_or_else(|| format!("no package `{package}` in {}", project_root.display()))?;
+    let dir = app["manifest_path"]
+        .as_str()
+        .and_then(|manifest| Path::new(manifest).parent())
+        .ok_or("cargo metadata names no manifest")?;
+    let uses_scion = app["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|d| matches!(d["name"].as_str(), Some("scion" | "scion-framework" | "scion-ui")));
+    Ok((dir.to_path_buf(), uses_scion))
+}
+
+/// Whether the app at `dir` is the demo this binary carries a copy of. A name is not enough: anyone can
+/// call an app `hello-lippie`, and the one in the framework can have changed since this was built.
+fn is_bundled_demo(dir: &Path, package: &str) -> bool {
+    fn code(source: &str) -> Vec<&str> {
+        source
+            .lines()
+            .map(str::trim)
+            .take_while(|line| !line.starts_with("scion_ui::android_entry!"))
+            .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with("#!["))
+            .collect()
+    }
+    package == "hello-lippie"
+        && fs::read_to_string(dir.join("src/lib.rs"))
+            .is_ok_and(|source| code(&source) == code(include_str!("reference_app.rs")))
+}
+
+/// What a failed `scion verify` report found, in one line.
+fn verify_failure(report: &serde_json::Value) -> String {
+    if let Some(error) = report["error"].as_str() {
+        return error.to_string();
+    }
+    let first = report["violations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|v| v["tier"] == "floor" || (v["tier"] == "reflex" && v["justified"] == false))
+        .map(|v| format!(", first {} in {}: {}", v["kind"], v["scenario"], v["message"]))
+        .unwrap_or_default();
+    format!(
+        "{} layout violations{first}; parity={}, interaction={}, perf={}",
+        report["total_violations"],
+        report["parity"]["passed"],
+        report["interaction"]["passed"],
+        report["perf"]["passed"]
+    )
+}
+
 /// Runs the part of `scion doctor` that concerns the platform being shipped.
-fn run_ship_doctor(opts: &ShipOptions) -> Result<Vec<DoctorCheck>, String> {
+fn run_ship_doctor(opts: &ShipOptions, native: NativeBuild) -> Result<Vec<DoctorCheck>, String> {
     let mut checks = store_checks(opts)?;
-    if !opts.dry_run && !opts.cloud {
+    if !opts.dry_run && !opts.cloud && native == NativeBuild::Needed {
         // Only what a release build runs. A build server has no simulators or emulators.
         let needed: &[&str] = match opts.platform {
             ShipPlatform::Ios => &["rustup:aarch64-apple-ios"],
@@ -949,7 +1474,7 @@ pub(crate) fn store_check(name: &str, audit: Audit) -> DoctorCheck {
         ok: problems.is_empty(),
         optional: audit.passed(),
         detail: if problems.is_empty() {
-            "ready to submit".to_string()
+            "no problems found".to_string()
         } else {
             problems.join("; ")
         },
@@ -966,20 +1491,66 @@ pub(crate) fn require(audit: Audit) -> Result<(), String> {
     }
 }
 
-pub(crate) const MIN_IOS_VERSION: &str = "15.0";
-
 /// The `Info.plist` the app ships with.
 pub(crate) fn ios_plist(opts: &ShipOptions, plugins: &[PluginManifest]) -> String {
-    let plist = merge_ios_plist(&generate_ios_release_plist(&ios_bundle_spec(opts)), plugins);
+    let plist = with_splash(generate_ios_release_plist(&ios_bundle_spec(opts)), opts.splash);
+    let plist = merge_ios_plist(&plist, plugins);
     let plist =
         crate::links::inject_ios_url_types(&plist, &crate::links::load_scion_links(&opts.project_root));
     crate::release::bind_ios_channel(plist, opts)
 }
 
+/// `plist` with the launch screen in the splash colour, if there is one.
+fn with_splash(plist: String, splash: Option<Splash>) -> String {
+    if splash.is_none() {
+        return plist;
+    }
+    plist.replacen(
+        "<key>UILaunchScreen</key>\n    <dict/>",
+        &format!(
+            "<key>UILaunchScreen</key>\n    <dict>\n        <key>UIColorName</key>\n        \
+             <string>{SPLASH_COLOUR}</string>\n    </dict>"
+        ),
+        1,
+    )
+}
+
+/// `template`, an app's own `Info.plist`, with the name, version and splash colour `opts` has, for no iOS
+/// older than the runtime works on.
+pub(crate) fn brand_ios_template(template: &str, opts: &ShipOptions) -> Result<String, String> {
+    let fail = |e: plist::Error| format!("the Info.plist template cannot be read: {e}");
+    let mut info = plist::Value::from_reader_xml(template.as_bytes()).map_err(fail)?;
+    let keys = info.as_dictionary_mut().ok_or("the Info.plist template is not a dictionary")?;
+    for (key, value) in [
+        ("CFBundleName", opts.app_label()),
+        ("CFBundleDisplayName", opts.app_label()),
+        ("CFBundleShortVersionString", opts.version.clone()),
+        ("CFBundleVersion", opts.build_number.to_string()),
+    ] {
+        keys.insert(key.into(), value.into());
+    }
+    raise_minimum_os(keys, MIN_IOS_VERSION);
+    if opts.splash.is_some() {
+        let colour = plist::Dictionary::from_iter([("UIColorName", SPLASH_COLOUR)]);
+        keys.insert("UILaunchScreen".into(), colour.into());
+    }
+    let mut xml = Vec::new();
+    info.to_writer_xml(&mut xml).map_err(fail)?;
+    String::from_utf8(xml).map_err(|e| e.to_string())
+}
+
+/// Sets `MinimumOSVersion` to `version`, unless `info` already asks for a newer one.
+pub(crate) fn raise_minimum_os(info: &mut plist::Dictionary, version: &str) {
+    let asked = info.get("MinimumOSVersion").and_then(plist::Value::as_string).and_then(parse_version);
+    if asked < parse_version(version) {
+        info.insert("MinimumOSVersion".into(), version.into());
+    }
+}
+
 fn ios_bundle_spec(opts: &ShipOptions) -> IosBundleSpec {
     IosBundleSpec {
         executable: opts.package.clone(),
-        app_name: opts.display_app_name(),
+        app_name: opts.app_label(),
         bundle_id: opts.resolved_bundle_id(),
         short_version: opts.version.clone(),
         build_version: opts.build_number.to_string(),
@@ -1000,7 +1571,7 @@ pub(crate) fn android_manifest(opts: &ShipOptions, plugins: &[PluginManifest]) -
 fn android_release_spec(opts: &ShipOptions) -> AndroidReleaseSpec {
     AndroidReleaseSpec {
         package_id: opts.resolved_bundle_id(),
-        app_label: opts.display_app_name(),
+        app_label: opts.app_label(),
         native_lib: opts.package.replace('-', "_"),
         version_name: opts.version.clone(),
         version_code: opts.build_number,
@@ -1073,6 +1644,13 @@ pub fn generate_ios_release_plist(spec: &IosBundleSpec) -> String {
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
+    <key>UISupportedInterfaceOrientations~ipad</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
 </dict>
 </plist>
 "#,
@@ -1103,11 +1681,17 @@ pub fn generate_android_release_manifest(spec: &AndroidReleaseSpec) -> String {
         android:label="{app_label}"
         android:supportsRtl="true"
         android:debuggable="false"
-        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
-        android:extractNativeLibs="true">
+        android:icon="{ANDROID_ICON}"
+        android:theme="{ANDROID_THEME}"
+        android:allowBackup="true"
+        android:fullBackupContent="{ANDROID_BACKUP}"
+        android:dataExtractionRules="{ANDROID_EXTRACTION}"
+        android:extractNativeLibs="true"
+        android:enableOnBackInvokedCallback="true">
         <activity
             android:name="dev.scion.runner.ScionActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|fontScale|density|keyboard|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
             <meta-data
@@ -1223,9 +1807,13 @@ pub fn build_asc_jwt_unsigned_payload(creds: &AscCredentials, now_epoch_secs: u6
 
 /// Builds the `xcrun altool` upload argument list for an `.ipa` + App Store Connect key.
 pub fn build_altool_upload_args(ipa_path: &Path, creds: &AscCredentials) -> Vec<String> {
+    altool_args("--upload-app", ipa_path, creds)
+}
+
+fn altool_args(action: &str, ipa_path: &Path, creds: &AscCredentials) -> Vec<String> {
     vec![
         "altool".to_string(),
-        "--upload-app".to_string(),
+        action.to_string(),
         "--type".to_string(),
         "ios".to_string(),
         "--file".to_string(),
@@ -1234,7 +1822,83 @@ pub fn build_altool_upload_args(ipa_path: &Path, creds: &AscCredentials) -> Vec<
         creds.key_id.clone(),
         "--apiIssuer".to_string(),
         creds.issuer_id.clone(),
+        // Without it altool looks only in a few fixed directories.
+        "--p8-file-path".to_string(),
+        creds.private_key_path.display().to_string(),
     ]
+}
+
+/// The `scion ship` command a `--cloud` build runs inside the VM.
+fn cloud_ship_command(opts: &ShipOptions) -> String {
+    let mut command = format!(
+        "scion ship --platform ios --package {} --version {} --build-number {}",
+        shell_quote(&opts.package),
+        shell_quote(&opts.version),
+        opts.build_number
+    );
+    if let Some(bundle_id) = &opts.bundle_id {
+        command.push_str(&format!(" --bundle-id {}", shell_quote(bundle_id)));
+    }
+    if opts.ad_hoc {
+        command.push_str(" --ad-hoc");
+    }
+    if opts.strict {
+        command.push_str(" --strict");
+    }
+    command
+}
+
+/// Refuses the options a `--cloud` build would drop without a word.
+fn refuse_unsupported_cloud_options(opts: &ShipOptions) -> Result<(), String> {
+    if !opts.cloud {
+        return Ok(());
+    }
+    if opts.platform != ShipPlatform::Ios {
+        return Err("--cloud builds iOS apps only; leave it out to ship for Android".to_string());
+    }
+    let default_out = opts.project_root.join("target").join("ship");
+    let signing_files = [
+        &opts.p12_path,
+        &opts.cert_path,
+        &opts.key_path,
+        &opts.provisioning_profile,
+    ];
+    let dropped = [
+        (
+            "--upload",
+            opts.upload,
+            "upload the .ipa it returns yourself",
+        ),
+        ("--export-archive", opts.export_archive, "leave it out"),
+        (
+            "--out-dir",
+            opts.out_dir != default_out,
+            "the .ipa is left in target/ship",
+        ),
+        (
+            "--p12, --cert, --key or --provisioning-profile",
+            signing_files.iter().any(|file| file.is_some()),
+            "signing files are not sent to the VM",
+        ),
+    ];
+    match dropped.iter().find(|(_, given, _)| *given) {
+        Some((flag, _, hint)) => Err(format!("--cloud does not support {flag}: {hint}")),
+        None => Ok(()),
+    }
+}
+
+/// Refuses `--upload` where nothing could be uploaded.
+pub(crate) fn refuse_impossible_upload(opts: &ShipOptions) -> Result<(), String> {
+    if !opts.upload {
+        return Ok(());
+    }
+    if opts.ad_hoc {
+        return Err("no store accepts an ad-hoc signed app; leave out --ad-hoc or --upload".to_string());
+    }
+    if opts.platform == ShipPlatform::Android {
+        return Err("--upload sends iOS apps only; upload the .aab in Play Console".to_string());
+    }
+    Ok(())
 }
 
 /// Constructs the deterministic Tart macOS VM lifecycle plan for `scion ship --platform ios --cloud`.
@@ -1244,22 +1908,7 @@ pub fn build_tart_cloud_plan(opts: &ShipOptions) -> CloudDispatchPlan {
         .unwrap_or_default()
         .as_secs();
     let vm_name = format!("scion-ship-{}-{ts}", opts.package.replace('_', "-"));
-    let mut inner_cmd = format!(
-        "scion ship --platform ios --package {} --version {} --build-number {}",
-        opts.package, opts.version, opts.build_number
-    );
-    if opts.ad_hoc {
-        inner_cmd.push_str(" --ad-hoc");
-    }
-    if opts.upload {
-        inner_cmd.push_str(" --upload");
-    }
-    if opts.strict {
-        inner_cmd.push_str(" --strict");
-    }
-    if opts.with_local_ai {
-        inner_cmd.push_str(" --with-local-ai");
-    }
+    let inner_cmd = cloud_ship_command(opts);
 
     CloudDispatchPlan {
         base_image: opts.tart_image.clone(),
@@ -1278,7 +1927,39 @@ pub fn build_tart_cloud_plan(opts: &ShipOptions) -> CloudDispatchPlan {
     }
 }
 
-/// Signs an assembled `.app` bundle in pure Rust using `apple-codesign = "0.29.0"`.
+/// The certificates in the PEM or DER file at `path`.
+fn load_certificates(path: &Path) -> Result<SigningSettings<'static>, String> {
+    let bytes = fs::read(path).map_err(|e| format!("failed to read certificate {}: {e}", path.display()))?;
+    let mut loader = SigningSettings::default();
+    if bytes.starts_with(b"-----BEGIN") {
+        loader
+            .chain_certificate_pem(&bytes)
+            .map_err(|e| format!("apple-codesign failed to parse PEM cert: {e}"))?;
+    } else {
+        loader
+            .chain_certificate_der(&bytes)
+            .map_err(|e| format!("apple-codesign failed to parse DER cert: {e}"))?;
+    }
+    Ok(loader)
+}
+
+/// The certificates that `signing` signs with, its own first. None for an ad-hoc signature.
+pub(crate) fn signing_certificates(signing: &IosSigningConfig) -> Result<SigningSettings<'static>, String> {
+    match signing {
+        IosSigningConfig::P12 { path, password, .. } => {
+            let bytes = fs::read(path).map_err(|e| format!("failed to read .p12 file {}: {e}", path.display()))?;
+            let (certificate, _) =
+                parse_pfx_data(&bytes, password).map_err(|e| format!("apple-codesign failed to parse .p12: {e}"))?;
+            let mut loader = SigningSettings::default();
+            loader.chain_certificate(certificate);
+            Ok(loader)
+        }
+        IosSigningConfig::CertAndKey { cert_path, .. } => load_certificates(cert_path),
+        IosSigningConfig::AdHoc { .. } => Ok(SigningSettings::default()),
+    }
+}
+
+/// Signs an assembled `.app` bundle in pure Rust using `scion-codesign`.
 pub fn sign_ios_app_bundle(
     app_bundle: &Path,
     signing: &IosSigningConfig,
@@ -1326,26 +2007,14 @@ pub fn sign_ios_app_bundle_with(
             key_path,
             bundle_id,
         } => {
-            let cert_bytes = fs::read(cert_path)
-                .map_err(|e| format!("failed to read certificate {}: {e}", cert_path.display()))?;
-            let key_bytes = fs::read(key_path)
-                .map_err(|e| format!("failed to read private key {}: {e}", key_path.display()))?;
-
-            let mut cert_loader = SigningSettings::default();
-            if cert_bytes.starts_with(b"-----BEGIN") {
-                cert_loader
-                    .chain_certificate_pem(&cert_bytes)
-                    .map_err(|e| format!("apple-codesign failed to parse PEM cert: {e}"))?;
-            } else {
-                cert_loader
-                    .chain_certificate_der(&cert_bytes)
-                    .map_err(|e| format!("apple-codesign failed to parse DER cert: {e}"))?;
-            }
+            let cert_loader = load_certificates(cert_path)?;
             let leaf_cert = cert_loader
                 .certificate_chain()
                 .first()
                 .cloned()
                 .ok_or("no X.509 certificate found in --cert file")?;
+            let key_bytes = fs::read(key_path)
+                .map_err(|e| format!("failed to read private key {}: {e}", key_path.display()))?;
 
             let key_der = if key_bytes.starts_with(b"-----BEGIN") {
                 decode_pem_body(&key_bytes)?
@@ -1475,11 +2144,26 @@ pub fn inspect_zip_entries(zip_path: &Path) -> Result<Vec<String>, String> {
 
 /// Runs the complete `scion ship` release pipeline for iOS or Android.
 pub fn run_ship(opts: &ShipOptions) -> Result<ShipReport, String> {
+    refuse_unsupported_cloud_options(opts)?;
+    refuse_impossible_upload(opts)?;
+    if opts.export_archive && !opts.dry_run {
+        return Err("--export-archive builds nothing by itself: --stage post-dev or --stage production \
+                    archives and exports the app with Xcode"
+            .to_string());
+    }
+    let mut adapter_notes = Vec::new();
+    if opts.platform == ShipPlatform::Ios {
+        // Before the preflight, which compiles. `ship_ios` asks again for a staged build that comes to it.
+        crate::xcode::extension::refuse_without_xcode(opts)?;
+        adapter_notes = crate::xcode::adapters::find(&opts.project_root, &opts.package, Archives::LeftOut)?;
+    }
     let preflight = run_preflight(opts)?;
-    match opts.platform {
+    let mut report = match opts.platform {
         ShipPlatform::Ios => ship_ios(opts, preflight),
         ShipPlatform::Android => ship_android(opts, preflight),
-    }
+    }?;
+    report.notes.extend(adapter_notes);
+    Ok(report)
 }
 
 pub(crate) fn resolve_ios_signing(opts: &ShipOptions) -> Result<IosSigningConfig, String> {
@@ -1489,11 +2173,10 @@ pub(crate) fn resolve_ios_signing(opts: &ShipOptions) -> Result<IosSigningConfig
         .clone()
         .or_else(|| std::env::var_os("SCION_IOS_P12_PATH").map(PathBuf::from));
     if let Some(path) = p12 {
-        let password = opts
-            .p12_password
-            .clone()
-            .or_else(|| std::env::var("SCION_IOS_P12_PASSWORD").ok())
-            .unwrap_or_default();
+        let password = match &opts.p12_password {
+            Some(password) => password.expose().clone(),
+            None => secret("SCION_IOS_P12_PASSWORD")?.unwrap_or_default(),
+        };
         return Ok(IosSigningConfig::P12 {
             path,
             password,
@@ -1529,7 +2212,8 @@ pub(crate) fn resolve_ios_signing(opts: &ShipOptions) -> Result<IosSigningConfig
     )
 }
 
-pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport, String> {
+pub(crate) fn ship_ios(opts: &ShipOptions, mut preflight: PreflightReport) -> Result<ShipReport, String> {
+    crate::xcode::extension::refuse_without_xcode(opts)?;
     let bundle_id = opts.resolved_bundle_id();
     let app_name = opts.display_app_name();
     let spec = ios_bundle_spec(opts);
@@ -1546,8 +2230,10 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
                 bundle_id,
                 dry_run: true,
                 signing_mode: "cloud:tart".to_string(),
+                signing: None,
                 preflight,
                 artifacts: Vec::new(),
+                audited_binaries: Vec::new(),
                 cloud_plan: Some(plan),
                 notes,
             });
@@ -1556,6 +2242,8 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
     }
 
     let signing_cfg = resolve_ios_signing(opts)?;
+    // Read first: compiling takes minutes.
+    let icon = crate::app_icon::source(opts)?;
     let signing_label = match &signing_cfg {
         IosSigningConfig::P12 { .. } => "apple-codesign:p12",
         IosSigningConfig::CertAndKey { .. } => "apple-codesign:cert",
@@ -1568,9 +2256,6 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
             "dry-run: generated iOS release Info.plist ({} bytes, UIApplicationSceneManifest included)",
             plist.len()
         ));
-        if opts.export_archive {
-            notes.push("dry-run: would generate ephemeral /tmp .xcodeproj for xcodebuild -exportArchive".to_string());
-        }
         if opts.upload {
             match resolve_asc_credentials() {
                 Ok(creds) => {
@@ -1595,8 +2280,10 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
             bundle_id,
             dry_run: true,
             signing_mode: signing_label.to_string(),
+            signing: None,
             preflight,
             artifacts: Vec::new(),
+            audited_binaries: Vec::new(),
             cloud_plan: None,
             notes,
         });
@@ -1606,8 +2293,9 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
     let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
     let target_dir = runner.target_dir();
     let _ = fs::create_dir_all(target_dir);
-    let build_status = runner
-        .command()
+    let lock = build_lock::hold(&opts.project_root, Some(target_dir), "scion ship --platform ios")?;
+    let mut build = runner.command();
+    build
         .args([
             "build",
             "--release",
@@ -1616,25 +2304,14 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
             "-p",
             &opts.package,
         ])
-        .args(local_ai_feature_args(opts.with_local_ai))
         .current_dir(&opts.project_root)
         // Without it rustc targets iOS 10, which no longer gets an LC_BUILD_VERSION.
         .env("IPHONEOS_DEPLOYMENT_TARGET", MIN_IOS_VERSION)
         // The dSYM for crash symbolication comes from this very link (dsymutil runs before strip).
-        .envs(crate::symbols::ios_symbol_env())
-        .status()
-        .map_err(|e| format!("failed to run cargo build --release for aarch64-apple-ios: {e}"))?;
-    if !build_status.success() {
-        return Err("iOS release build (`aarch64-apple-ios`) failed".to_string());
-    }
-
-    let bin_path = target_dir
-        .join("aarch64-apple-ios")
-        .join("release")
-        .join(&opts.package);
-    let bin_size = fs::metadata(&bin_path)
-        .map_err(|e| format!("missing iOS release binary {}: {e}", bin_path.display()))?
-        .len();
+        .envs(crate::symbols::ios_symbol_env());
+    let failed = "iOS release build (`aarch64-apple-ios`) failed";
+    let bin_path = cargo_artifact(&mut build, &opts.package, None, failed)?;
+    let ios_binary = shipped("ios_binary", &bin_path)?;
     let mut symbols = crate::symbols::manifest(&opts.project_root, &opts.package);
     let dsym = crate::symbols::export_ios_dsym(&opts.project_root, &bin_path, &mut symbols)?;
     let symbols_manifest = crate::symbols::write_manifest(&opts.project_root, &mut symbols)?;
@@ -1652,27 +2329,26 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
     let executable = fs::read(&bin_path)
         .map_err(|e| format!("failed to read iOS binary {}: {e}", bin_path.display()))?;
     require(audit_macho(&executable, &spec.min_ios_version))?;
+    crate::release_audit::require_ahead_of_time(&bin_path)?;
 
     let staged_bin = app_bundle.join(&opts.package);
     fs::copy(&bin_path, &staged_bin)
         .map_err(|e| format!("failed to copy iOS binary into bundle: {e}"))?;
+    drop(lock);
     set_executable_permissions(&staged_bin)?;
 
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     fs::write(app_bundle.join("Info.plist"), ios_plist(opts, &plugins))
         .map_err(|e| format!("failed to write Info.plist: {e}"))?;
+    notes.extend(crate::app_icon::brand_ios_app(&app_bundle, &icon, opts.splash, "iphoneos")?);
     fs::write(
         app_bundle.join("PrivacyInfo.xcprivacy"),
         generate_ios_privacy_manifest_for(&plugins),
     )
     .map_err(|e| format!("failed to write PrivacyInfo.xcprivacy: {e}"))?;
-    if let Some(entitlements) = merge_ios_entitlements(&plugins) {
-        fs::write(app_bundle.join("Entitlements.plist"), entitlements)
-            .map_err(|e| format!("failed to write Entitlements.plist: {e}"))?;
-        notes.push("merged plugin iOS entitlements into Entitlements.plist".to_string());
-    }
     fs::write(app_bundle.join("PkgInfo"), b"APPL????")
         .map_err(|e| format!("failed to write PkgInfo: {e}"))?;
+    crate::app_assets::copy_to(&opts.project_root, &app_bundle)?;
     if let Some(guest) = &opts.guest_dir {
         crate::release::copy_guest(guest, &app_bundle)?;
     }
@@ -1680,29 +2356,35 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
     let prov_profile = opts.provisioning_profile.clone().or_else(|| {
         std::env::var_os("SCION_IOS_PROVISIONING_PROFILE").map(PathBuf::from)
     });
+    let mut profile_bytes = None;
     if let Some(profile) = prov_profile {
-        fs::copy(&profile, app_bundle.join("embedded.mobileprovision")).map_err(|e| {
-            format!(
-                "failed to embed provisioning profile {}: {e}",
-                profile.display()
-            )
-        })?;
+        let fail =
+            |e: std::io::Error| format!("failed to embed provisioning profile {}: {e}", profile.display());
+        let bytes = fs::read(&profile).map_err(fail)?;
+        fs::write(app_bundle.join("embedded.mobileprovision"), &bytes).map_err(fail)?;
+        profile_bytes = Some(bytes);
         notes.push(format!("embedded provisioning profile {}", profile.display()));
     }
 
     // 3. Sign the .app bundle directly in pure Rust via `apple-codesign` 0.29.0.
-    let signing_mode = sign_ios_app_bundle_with(
-        &app_bundle,
-        &signing_cfg,
-        merge_ios_entitlements(&plugins).as_deref(),
-    )?;
+    let signer = crate::signing::ios_state(&signing_cfg, profile_bytes.as_deref())?;
+    let entitlements =
+        crate::signing::app_entitlements(profile_bytes.as_deref(), &bundle_id, &plugins, signer, &mut notes)?;
+    // The copy in the bundle says what the signature does, not what the plugins asked for.
+    if let Some(entitlements) = entitlements.as_ref().filter(|_| merge_ios_entitlements(&plugins).is_some()) {
+        fs::write(app_bundle.join("Entitlements.plist"), entitlements)
+            .map_err(|e| format!("failed to write Entitlements.plist: {e}"))?;
+        notes.push("merged plugin iOS entitlements into Entitlements.plist".to_string());
+    }
+    let signing_mode = sign_ios_app_bundle_with(&app_bundle, &signing_cfg, entitlements.as_deref())?;
 
-    // 4. Package Payload/<AppName>.app into `<out_dir>/<package>.ipa`.
+    // 4. Package Payload/<AppName>.app; the audit moves it to `<out_dir>/<package>.ipa`.
     let out_ipa = opts.out_dir.join(format!("{}.ipa", opts.package));
-    let ipa_size = package_ipa(staging.path(), &out_ipa)?;
+    let staged_ipa = staging.path().join("signed.ipa");
+    package_ipa(staging.path(), &staged_ipa)?;
 
     // Verify ZIP archive structure including mandatory Apple PrivacyInfo.xcprivacy.
-    let entries = inspect_zip_entries(&out_ipa)?;
+    let entries = inspect_zip_entries(&staged_ipa)?;
     let expected_plist = format!("Payload/{app_name}.app/Info.plist");
     if !entries.iter().any(|e| e == &expected_plist) {
         return Err(format!(
@@ -1716,19 +2398,12 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
         ));
     }
 
-    // 5. Optional ephemeral /tmp `.xcodeproj` fallback for `xcodebuild -exportArchive`.
-    if opts.export_archive {
-        let xcode_tmp = TempDirGuard::new("xcode_export")?;
-        let xcodeproj = generate_ephemeral_xcodeproj(&spec, xcode_tmp.path())?;
-        notes.push(format!(
-            "generated ephemeral Xcode project at {} (auto-cleaned on exit)",
-            xcodeproj.display()
-        ));
-    }
+    let Finished { artifact: ipa, audited_binaries, mut signing } =
+        audit_finished(opts, &mut preflight, "ipa", &staged_ipa, &out_ipa, &mut notes)?;
 
-    // 6. Optional App Store Connect `.p8` JWT + `xcrun altool` upload.
+    // 5. Optional App Store Connect `.p8` JWT + `xcrun altool` upload.
     if opts.upload {
-        notes.push(upload_ipa(&out_ipa)?);
+        notes.push(upload_ipa(&out_ipa, &mut signing)?);
     }
 
     Ok(ShipReport {
@@ -1738,21 +2413,10 @@ pub(crate) fn ship_ios(opts: &ShipOptions, preflight: PreflightReport) -> Result
         bundle_id,
         dry_run: false,
         signing_mode,
+        signing: Some(signing),
         preflight,
-        artifacts: vec![
-            ShippedArtifact {
-                kind: "ios_binary".to_string(),
-                path: bin_path.display().to_string(),
-                size_bytes: bin_size,
-                size_human: format_bytes(bin_size),
-            },
-            ShippedArtifact {
-                kind: "ipa".to_string(),
-                path: out_ipa.display().to_string(),
-                size_bytes: ipa_size,
-                size_human: format_bytes(ipa_size),
-            },
-        ],
+        artifacts: vec![ios_binary, ipa],
+        audited_binaries,
         cloud_plan: None,
         notes,
     })
@@ -1768,7 +2432,127 @@ pub(crate) fn shipped(kind: &str, path: &Path) -> Result<ShippedArtifact, String
         path: path.display().to_string(),
         size_bytes,
         size_human: format_bytes(size_bytes),
+        sha256: crate::plugin::sha256_file(path)?,
     })
+}
+
+/// Puts the audited `staged` file at `release`. A file that is not the one with `sha256` does not get
+/// there, nor does part of one.
+pub(crate) fn publish(
+    kind: &str,
+    staged: &Path,
+    sha256: &str,
+    release: &Path,
+) -> Result<ShippedArtifact, String> {
+    let fail = |e: std::io::Error| format!("failed to write {}: {e}", release.display());
+    if let Some(parent) = release.parent() {
+        fs::create_dir_all(parent).map_err(fail)?;
+    }
+    let name = release.file_name().unwrap_or_default().to_string_lossy();
+    let partial = release.with_file_name(format!("{name}.partial"));
+    let published = fs::copy(staged, &partial).map_err(fail).and_then(|_| {
+        let artifact = shipped(kind, &partial)?;
+        if artifact.sha256 != sha256 {
+            return Err(format!(
+                "{} is not the app that was audited",
+                staged.display()
+            ));
+        }
+        fs::rename(&partial, release).map_err(fail)?;
+        Ok(ShippedArtifact {
+            path: release.display().to_string(),
+            ..artifact
+        })
+    });
+    if published.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    published
+}
+
+/// A package that passed its audit.
+#[derive(Debug)]
+struct Finished {
+    artifact: ShippedArtifact,
+    audited_binaries: Vec<AuditedBinary>,
+    signing: SigningReport,
+}
+
+/// Audits the binaries inside the finished package `staged` (SCION016) and reads its signature, then
+/// puts it at `release` and describes it. Refuses one that breaks a rule, or one that is signed for
+/// distribution and `preflight` has something against, leaving nothing at `release`; warnings go to `notes`.
+fn audit_finished(
+    opts: &ShipOptions,
+    preflight: &mut PreflightReport,
+    kind: &str,
+    staged: &Path,
+    release: &Path,
+    notes: &mut Vec<String>,
+) -> Result<Finished, String> {
+    // An earlier release must not be taken for this one.
+    match fs::remove_file(release) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "cannot remove the earlier {}: {e}",
+                release.display()
+            ));
+        }
+        _ => {}
+    }
+    let sha256 = crate::plugin::sha256_file(staged)?;
+    let unpacked = TempDirGuard::new("ship_audit")?;
+    let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
+    let package = unpacked.path().join("package");
+    let found = crate::release::audit_package(opts, &plugins, staged, &package)?;
+    notes.extend(
+        found
+            .audit
+            .warnings
+            .iter()
+            .map(|warning| format!("warning: {warning}")),
+    );
+    require(found.audit)?;
+    let signing = crate::signing::inspect(opts, &plugins, staged, &package)?;
+    preflight.hold_to_signature(&signing, &found.acceptance_hooks, notes).map_err(|why| {
+        format!(
+            "{why}. The signed package was in a temporary directory and is removed; there is nothing at {}",
+            release.display()
+        )
+    })?;
+    Ok(Finished {
+        artifact: publish(kind, staged, &sha256, release)?,
+        audited_binaries: found.binaries,
+        signing,
+    })
+}
+
+/// Runs a `cargo build` and returns the file it reports for the target named `package`: the one that
+/// ends in `extension`, or the executable. A file an earlier build left at the usual path never counts.
+pub(crate) fn cargo_artifact(
+    build: &mut Command,
+    package: &str,
+    extension: Option<&str>,
+    failed: &str,
+) -> Result<PathBuf, String> {
+    let dir = TempDirGuard::new("cargo_messages")?;
+    let messages = dir.path().join("messages.json");
+    let file = fs::File::create(&messages)
+        .map_err(|e| format!("failed to create {}: {e}", messages.display()))?;
+    build
+        .arg("--message-format=json-render-diagnostics")
+        .stdout(file);
+    let status = build_lock::status(build).map_err(|e| format!("{failed}: {e}"))?;
+    if !status.success() {
+        return Err(failed.to_string());
+    }
+    let messages = fs::read_to_string(&messages)
+        .map_err(|e| format!("failed to read {}: {e}", messages.display()))?;
+    crate::hot_dev::parse_cargo_messages(&messages, package, extension)
+        .artifact
+        .ok_or_else(|| {
+            let kind = extension.unwrap_or("executable");
+            format!("{failed}: cargo built no {kind} for a target named `{package}`")
+        })
 }
 
 /// Cross-compiles the app's release `cdylib` for every requested ABI, checking each against Google
@@ -1782,6 +2566,7 @@ pub(crate) fn compile_android_libs(
     let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
     let target_dir = runner.target_dir();
     let _ = fs::create_dir_all(target_dir);
+    let _lock = build_lock::hold(&opts.project_root, Some(target_dir), "scion Android release build")?;
     let mut compiled_libs = Vec::new();
     let default_abis = ["arm64-v8a".to_string()];
     let abis = if opts.android_abis.is_empty() {
@@ -1807,7 +2592,6 @@ pub(crate) fn compile_android_libs(
             &opts.package,
             "--lib",
         ])
-        .args(local_ai_feature_args(opts.with_local_ai))
         .current_dir(&opts.project_root)
         .env(linker_env, &linker)
         .envs(android_cc_env(triple, &linker))
@@ -1817,41 +2601,54 @@ pub(crate) fn compile_android_libs(
             let existing = std::env::var("RUSTFLAGS").ok();
             cmd.env("RUSTFLAGS", append_android_16kb_rustflags(existing.as_deref()));
         }
-        let status = cmd
-            .status()
-            .map_err(|e| format!("failed to build Android release cdylib for {triple}: {e}"))?;
-        if !status.success() {
-            return Err(format!("Android release build failed for target {triple}"));
-        }
-
-        let so_path = target_dir
-            .join(triple)
-            .join("release")
-            .join(format!("lib{lib_name}.so"));
+        let failed = format!("Android release build failed for target {triple}");
+        let so_path = cargo_artifact(&mut cmd, &opts.package, Some(".so"), &failed)?;
         crate::symbols::export_android_so(&opts.project_root, abi, &so_path, symbols)?;
         let shipped = crate::symbols::strip_android_lib(&so_path, &linker, symbols);
         require(audit_elf(&shipped))?;
+        let library = fs::read(&shipped).map_err(|e| format!("cannot read {}: {e}", shipped.display()))?;
+        let name = format!("lib{lib_name}.so");
+        require(crate::release_audit::audit_android_library(&name, &library, true).1)?;
         compiled_libs.push((abi.clone(), shipped));
     }
     Ok(compiled_libs)
 }
 
-/// Uploads `ipa` to App Store Connect, returning a summary.
-pub(crate) fn upload_ipa(ipa: &Path) -> Result<String, String> {
-    let creds = resolve_asc_credentials()?;
+/// Has Apple validate `ipa`, which makes it store-ready, and uploads it to App Store Connect. Returns a
+/// summary.
+pub(crate) fn upload_ipa(ipa: &Path, signing: &mut SigningReport) -> Result<String, String> {
+    upload_ipa_with(Path::new("xcrun"), &resolve_asc_credentials()?, ipa, signing)
+}
+
+fn upload_ipa_with(
+    xcrun: &Path,
+    creds: &AscCredentials,
+    ipa: &Path,
+    signing: &mut SigningReport,
+) -> Result<String, String> {
+    if signing.state != SigningState::ReleaseSigned {
+        return Err(format!(
+            "{} is not release-signed, so App Store Connect would refuse it; it needs {}",
+            ipa.display(),
+            signing.missing.join(", ")
+        ));
+    }
     if !creds.private_key_path.is_file() {
         return Err(format!(
             "ASC_PRIVATE_KEY_PATH does not exist: {}",
             creds.private_key_path.display()
         ));
     }
-    let status = Command::new("xcrun")
-        .args(build_altool_upload_args(ipa, &creds))
-        .status()
-        .map_err(|e| format!("failed to invoke xcrun altool: {e}"))?;
-    if !status.success() {
-        return Err("xcrun altool --upload-app failed".to_string());
-    }
+    let altool = |action: &str| {
+        let mut command = Command::new(xcrun);
+        command.args(altool_args(action, ipa, creds));
+        crate::release::run_logged(&mut command, &format!("xcrun altool {action}"))
+    };
+    altool("--validate-app")?;
+    signing.state = SigningState::StoreReady;
+    signing.missing.clear();
+    signing.unproven = vec!["that App Review approves the app".to_string()];
+    altool("--upload-app")?;
     Ok(format!(
         "uploaded {} to App Store Connect via key_id={}",
         ipa.display(),
@@ -1861,7 +2658,7 @@ pub(crate) fn upload_ipa(ipa: &Path) -> Result<String, String> {
 
 fn execute_tart_cloud_build(
     opts: &ShipOptions,
-    preflight: PreflightReport,
+    mut preflight: PreflightReport,
     plan: CloudDispatchPlan,
 ) -> Result<ShipReport, String> {
     if find_tool_in_path("tart").is_none() {
@@ -1869,6 +2666,15 @@ fn execute_tart_cloud_build(
             "tart is not installed; install with `brew install cirruslabs/cli/tart` for `--cloud` macOS builds"
                 .to_string(),
         );
+    }
+
+    // The VM shares the project directory. An earlier build must not be taken for this one.
+    let out_ipa = opts.project_root.join("target/ship").join(format!("{}.ipa", opts.package));
+    match fs::remove_file(&out_ipa) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("cannot remove the earlier {}: {e}", out_ipa.display()));
+        }
+        _ => {}
     }
 
     let clone_status = Command::new("tart")
@@ -1896,12 +2702,8 @@ fn execute_tart_cloud_build(
 
     // Wait briefly for Tart guest agent readiness, then execute inner `scion ship`.
     let exec_cmd = format!(
-        "cd '/Volumes/My Shared Files/workspace' && scion ship --platform ios --package {} --version {} --build-number {}{}{}",
-        opts.package,
-        opts.version,
-        opts.build_number,
-        if opts.ad_hoc { " --ad-hoc" } else { "" },
-        if opts.with_local_ai { " --with-local-ai" } else { "" },
+        "cd '/Volumes/My Shared Files/workspace' && {}",
+        cloud_ship_command(opts)
     );
     let exec_status = Command::new("tart")
         .args(["exec", &plan.vm_name, "/bin/zsh", "-lc", &exec_cmd])
@@ -1915,6 +2717,14 @@ fn execute_tart_cloud_build(
         return Err("remote Tart macOS VM `scion ship --platform ios` failed".to_string());
     }
 
+    let mut notes = vec!["ephemeral Tart macOS VM deleted cleanly on exit".to_string()];
+    let staging = TempDirGuard::new("cloud_ship")?;
+    let staged_ipa = staging.path().join("signed.ipa");
+    let returned = fs::copy(&out_ipa, &staged_ipa);
+    let _ = fs::remove_file(&out_ipa);
+    returned.map_err(|e| format!("the VM returned no {}: {e}", out_ipa.display()))?;
+    let Finished { artifact: ipa, audited_binaries, signing } =
+        audit_finished(opts, &mut preflight, "ipa", &staged_ipa, &out_ipa, &mut notes)?;
     Ok(ShipReport {
         ok: true,
         platform: ShipPlatform::Ios,
@@ -1922,14 +2732,16 @@ fn execute_tart_cloud_build(
         bundle_id: opts.resolved_bundle_id(),
         dry_run: false,
         signing_mode: "cloud:tart".to_string(),
+        signing: Some(signing),
         preflight,
-        artifacts: Vec::new(),
+        artifacts: vec![ipa],
+        audited_binaries,
         cloud_plan: Some(plan),
-        notes: vec!["ephemeral Tart macOS VM deleted cleanly on exit".to_string()],
+        notes,
     })
 }
 
-pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Result<ShipReport, String> {
+pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -> Result<ShipReport, String> {
     let bundle_id = opts.resolved_bundle_id();
     let lib_name = opts.package.replace('-', "_");
     let abis = if opts.android_abis.is_empty() {
@@ -1946,10 +2758,7 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
         }
     }
 
-    let explicit_ks = opts
-        .keystore_path
-        .clone()
-        .or_else(|| std::env::var_os("SCION_ANDROID_KEYSTORE_PATH").map(PathBuf::from));
+    let explicit_ks = explicit_keystore(opts);
     if explicit_ks.is_none() && !opts.ad_hoc && !opts.dry_run {
         return Err(
             "no Android signing keystore supplied: pass --keystore <path> (or SCION_ANDROID_KEYSTORE_PATH), \
@@ -1970,6 +2779,8 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
         }
     };
 
+    // Read first: compiling takes minutes.
+    let icon = crate::app_icon::source(opts)?;
     if opts.dry_run {
         let manifest_xml = generate_android_release_manifest(&android_release_spec(opts));
         let mut notes = vec![format!(
@@ -1978,11 +2789,10 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
             opts.android_format,
             abis.join(",")
         )];
-        if opts.android_format == AndroidFormat::Aab && find_bundletool().is_none() {
-            notes.push(
-                "dry-run: bundletool not installed; run `brew install bundletool` to finalize .aab"
-                    .to_string(),
-            );
+        if opts.android_format == AndroidFormat::Aab
+            && let Err(e) = crate::bundletool::find()
+        {
+            notes.push(format!("dry-run: an .aab needs bundletool: {e}"));
         }
         return Ok(ShipReport {
             ok: true,
@@ -1991,34 +2801,32 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
             bundle_id,
             dry_run: true,
             signing_mode: signing_mode.to_string(),
+            signing: None,
             preflight,
             artifacts: Vec::new(),
+            audited_binaries: Vec::new(),
             cloud_plan: None,
             notes,
         });
     }
 
+    // Looked up first: compiling takes minutes.
+    let bundletool = match opts.android_format {
+        AndroidFormat::Aab => Some(crate::bundletool::find()?),
+        AndroidFormat::Apk => None,
+    };
     let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
-    let platform_jar = find_android_platform_jar(&sdk)
-        .ok_or("no platforms/android-*/android.jar found in Android SDK")?;
-    let aapt2 = find_android_build_tool(&sdk, "aapt2")
-        .ok_or("aapt2 not found in Android SDK build-tools")?;
 
-    let runner_dex = android_runner_dex(&opts.project_root).ok_or_else(|| {
-        format!(
-            "precompiled Android runner classes.dex not found at {} (nor in any ancestor \
-             templates/android-runner)",
-            opts.project_root
-                .join("templates")
-                .join("android-runner")
-                .join("classes.dex")
-                .display()
-        )
-    })?;
+    let runner_dex = crate::android_package::runner_dex(&opts.project_root)?;
+    let mut adapters = android_adapters::find(&opts.project_root, &opts.package, Archives::LeftOut)?;
 
     // 1. Cross-compile the `--release` cdylib for each requested ABI (unstripped symbols go to
     //    `dist/symbols/`, the APK gets the stripped copy).
     let mut symbols = crate::symbols::manifest(&opts.project_root, &opts.package);
+    // Held until the libraries are packaged.
+    let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
+    let _lock =
+        build_lock::hold(&opts.project_root, Some(runner.target_dir()), "scion ship --platform android")?;
     let compiled_libs = compile_android_libs(opts, &sdk, &mut symbols)?;
     let symbols_manifest = crate::symbols::write_manifest(&opts.project_root, &mut symbols)?;
     let mut artifacts: Vec<ShippedArtifact> = compiled_libs
@@ -2033,87 +2841,40 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
     fs::write(&release_manifest, android_manifest(opts, &plugins))
         .map_err(|e| format!("failed to write release AndroidManifest.xml: {e}"))?;
 
+    let res = staging.path().join("res");
+    crate::app_icon::write_android_resources(&res, &icon, opts.splash)?;
+
     fs::create_dir_all(&opts.out_dir)
         .map_err(|e| format!("failed to create {}: {e}", opts.out_dir.display()))?;
 
     let mut notes = vec![format!("symbols: {}", symbols_manifest.display())];
+    let adapter_dexes = adapters.dex(&sdk, &opts.project_root, staging.path())?;
+    notes.append(&mut adapters.notes);
+    let finished;
     match opts.android_format {
         AndroidFormat::Apk => {
-            let base_apk = staging.path().join("base.apk");
-            let link_status = Command::new(&aapt2)
-                .args(["link", "-I"])
-                .arg(&platform_jar)
-                .arg("--manifest")
-                .arg(&release_manifest)
-                .arg("-o")
-                .arg(&base_apk)
-                .status()
-                .map_err(|e| format!("failed to run aapt2 link: {e}"))?;
-            if !link_status.success() {
-                return Err("aapt2 link failed".to_string());
-            }
-
-            let pkg_root = staging.path().join("apk_staging");
-            fs::create_dir_all(&pkg_root).map_err(|e| format!("failed to stage apk: {e}"))?;
-            fs::copy(&runner_dex, pkg_root.join("classes.dex"))
-                .map_err(|e| format!("failed to copy classes.dex: {e}"))?;
-
-            let mut zip_inputs = vec!["classes.dex".to_string()];
-            for (abi, so_path) in &compiled_libs {
-                let abi_dir = pkg_root.join("lib").join(abi);
-                fs::create_dir_all(&abi_dir).map_err(|e| format!("mkdir abi dir: {e}"))?;
-                let rel = format!("lib/{abi}/lib{lib_name}.so");
-                fs::copy(so_path, pkg_root.join(&rel))
-                    .map_err(|e| format!("failed to stage {rel}: {e}"))?;
-                zip_inputs.push(rel);
-            }
-
-            if let Some(guest) = &opts.guest_dir {
-                crate::release::copy_guest(guest, &pkg_root.join("assets"))?;
-                zip_inputs.push("assets".to_string());
-            }
-
-            let unaligned = staging.path().join("unaligned.apk");
-            fs::copy(&base_apk, &unaligned).map_err(|e| format!("copy base.apk: {e}"))?;
-            let zip_status = Command::new("zip")
-                .args(["-q", "-r"])
-                .arg(&unaligned)
-                .args(&zip_inputs)
-                .current_dir(&pkg_root)
-                .status()
-                .map_err(|e| format!("failed to run zip on APK: {e}"))?;
-            if !zip_status.success() {
-                return Err("zip failed while packing APK payload".to_string());
-            }
+            let contents = ApkContents {
+                manifest: &release_manifest,
+                res: &res,
+                runner_dex: &runner_dex,
+                adapters: &adapter_dexes,
+                libraries: &compiled_libs,
+                lib_name: &lib_name,
+                project_root: &opts.project_root,
+                guest: opts.guest_dir.as_deref(),
+            };
+            let unaligned = assemble_apk(&sdk, &contents, staging.path())?;
 
             let out_apk = opts.out_dir.join(format!("{}.apk", opts.package));
-            sign_apk(&unaligned, &out_apk, opts)?;
+            let staged_apk = staging.path().join("signed.apk");
+            sign_apk(&unaligned, &staged_apk, opts)?;
 
-            let apk_size = fs::metadata(&out_apk)
-                .map_err(|e| format!("stat {}: {e}", out_apk.display()))?
-                .len();
-            artifacts.push(ShippedArtifact {
-                kind: "apk".to_string(),
-                path: out_apk.display().to_string(),
-                size_bytes: apk_size,
-                size_human: format_bytes(apk_size),
-            });
+            finished = audit_finished(opts, &mut preflight, "apk", &staged_apk, &out_apk, &mut notes)?;
             notes.push("verified release APK signature via apksigner verify (zero Gradle)".to_string());
         }
         AndroidFormat::Aab => {
             let proto_apk = staging.path().join("proto-base.apk");
-            let link_status = Command::new(&aapt2)
-                .args(["link", "--proto-format", "-I"])
-                .arg(&platform_jar)
-                .arg("--manifest")
-                .arg(&release_manifest)
-                .arg("-o")
-                .arg(&proto_apk)
-                .status()
-                .map_err(|e| format!("failed to run aapt2 link --proto-format: {e}"))?;
-            if !link_status.success() {
-                return Err("aapt2 link --proto-format failed".to_string());
-            }
+            link_manifest(&sdk, &release_manifest, &res, true, &proto_apk)?;
 
             // Stage AAB `base` module zip (`manifest/AndroidManifest.xml`, `dex/classes.dex`, `lib/<abi>/*.so`).
             let base_dir = staging.path().join("base_module");
@@ -2121,17 +2882,7 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
             fs::create_dir_all(base_dir.join("dex")).map_err(|e| e.to_string())?;
 
             let extract_dir = staging.path().join("proto_extracted");
-            fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
-            let unzip_status = Command::new("unzip")
-                .args(["-q", "-o"])
-                .arg(&proto_apk)
-                .arg("-d")
-                .arg(&extract_dir)
-                .status()
-                .map_err(|e| format!("failed to extract proto-base.apk: {e}"))?;
-            if !unzip_status.success() {
-                return Err("unzip failed extracting proto-format base APK".to_string());
-            }
+            crate::release::unzip(&proto_apk, &extract_dir)?;
             fs::copy(
                 extract_dir.join("AndroidManifest.xml"),
                 base_dir.join("manifest").join("AndroidManifest.xml"),
@@ -2144,8 +2895,14 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
                 )
                 .map_err(|e| format!("failed to copy resources.pb: {e}"))?;
             }
-            fs::copy(&runner_dex, base_dir.join("dex").join("classes.dex"))
-                .map_err(|e| format!("failed to copy classes.dex for AAB: {e}"))?;
+            // The files `resources.pb` names.
+            fs::rename(extract_dir.join("res"), base_dir.join("res"))
+                .map_err(|e| format!("failed to copy the resources of the app: {e}"))?;
+            for (index, dex) in std::iter::once(&runner_dex).chain(&adapter_dexes).enumerate() {
+                let name = android_adapters::dex_name(index + 1);
+                fs::copy(dex, base_dir.join("dex").join(&name))
+                    .map_err(|e| format!("failed to copy {name} for AAB: {e}"))?;
+            }
 
             for (abi, so_path) in &compiled_libs {
                 let abi_dir = base_dir.join("lib").join(abi);
@@ -2154,88 +2911,27 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
                     .map_err(|e| format!("failed to stage AAB lib for {abi}: {e}"))?;
             }
 
+            crate::app_assets::copy_to(&opts.project_root, &base_dir.join("assets"))?;
             if let Some(guest) = &opts.guest_dir {
                 crate::release::copy_guest(guest, &base_dir.join("assets"))?;
             }
 
-            let base_zip = opts.out_dir.join(format!("{}-base.zip", opts.package));
-            if base_zip.exists() {
-                let _ = fs::remove_file(&base_zip);
-            }
-            let abs_base_zip = if base_zip.is_absolute() {
-                base_zip.clone()
-            } else {
-                std::env::current_dir()
-                    .map_err(|e| e.to_string())?
-                    .join(&base_zip)
-            };
-            let zip_status = Command::new("zip")
-                .args(["-q", "-r"])
-                .arg(&abs_base_zip)
-                .arg(".")
-                .current_dir(&base_dir)
-                .status()
-                .map_err(|e| format!("failed to package AAB base module zip: {e}"))?;
-            if !zip_status.success() {
-                return Err("zip failed creating AAB base.zip".to_string());
-            }
-            let base_zip_size = fs::metadata(&abs_base_zip).map(|m| m.len()).unwrap_or(0);
-            artifacts.push(ShippedArtifact {
-                kind: "aab_base_module".to_string(),
-                path: abs_base_zip.display().to_string(),
-                size_bytes: base_zip_size,
-                size_human: format_bytes(base_zip_size),
-            });
-
-            let Some(bundletool) = find_bundletool() else {
-                return Err(format!(
-                    "staged AAB base module at {}, but `bundletool` is not installed. \
-                     Install it via `brew install bundletool` (or run `scion doctor`) to build the final .aab",
-                    abs_base_zip.display()
-                ));
-            };
-
             let out_aab = opts.out_dir.join(format!("{}.aab", opts.package));
-            if out_aab.exists() {
-                let _ = fs::remove_file(&out_aab);
-            }
-            let bt_status = if bundletool.extension().and_then(|e| e.to_str()) == Some("jar") {
-                let java = find_jdk_tool("java").ok_or("java runtime not found for bundletool.jar")?;
-                Command::new(java)
-                    .args([
-                        "-jar",
-                        &bundletool.display().to_string(),
-                        "build-bundle",
-                        &format!("--modules={}", abs_base_zip.display()),
-                        &format!("--output={}", out_aab.display()),
-                    ])
-                    .status()
-            } else {
-                Command::new(&bundletool)
-                    .args([
-                        "build-bundle",
-                        &format!("--modules={}", abs_base_zip.display()),
-                        &format!("--output={}", out_aab.display()),
-                    ])
-                    .status()
-            }
-            .map_err(|e| format!("failed to invoke bundletool: {e}"))?;
-            if !bt_status.success() {
-                return Err("bundletool build-bundle failed".to_string());
-            }
+            let staged_aab = staging.path().join("signed.aab");
+            let bundletool = bundletool.ok_or("bundletool was not looked up")?;
+            crate::aab::build(&bundletool, &base_dir, &staged_aab)?;
+            notes.push(format!(
+                "unsigned bundle SHA-256: {} (a signature holds the time it was made, so the signed \
+                 file differs every time)",
+                crate::plugin::sha256_file(&staged_aab)?
+            ));
+            sign_aab(&staged_aab, opts)?;
 
-            sign_aab(&out_aab, opts)?;
-
-            let aab_size = fs::metadata(&out_aab).map(|m| m.len()).unwrap_or(0);
-            artifacts.push(ShippedArtifact {
-                kind: "aab".to_string(),
-                path: out_aab.display().to_string(),
-                size_bytes: aab_size,
-                size_human: format_bytes(aab_size),
-            });
+            finished = audit_finished(opts, &mut preflight, "aab", &staged_aab, &out_aab, &mut notes)?;
             notes.push("built and signed Play App Bundle (.aab) with zero Gradle".to_string());
         }
     }
+    artifacts.push(finished.artifact);
 
     Ok(ShipReport {
         ok: true,
@@ -2244,50 +2940,96 @@ pub(crate) fn ship_android(opts: &ShipOptions, preflight: PreflightReport) -> Re
         bundle_id,
         dry_run: false,
         signing_mode: signing_mode.to_string(),
+        signing: Some(finished.signing),
         preflight,
         artifacts,
+        audited_binaries: finished.audited_binaries,
         cloud_plan: None,
         notes,
     })
 }
 
+/// Path, key alias, keystore password and key password.
+pub(crate) type AndroidKeystore = (PathBuf, String, String, String);
+
+/// Environment variables that carry the signing passwords to `apksigner` and `jarsigner`: any user
+/// of the machine can read a process's arguments.
+pub(crate) const KEYSTORE_PASS_VAR: &str = "SCION_SIGN_KEYSTORE_PASS";
+const KEY_PASS_VAR: &str = "SCION_SIGN_KEY_PASS";
+
+fn apksigner_sign_command(
+    apksigner: &Path,
+    (path, alias, keystore_pass, key_pass): &AndroidKeystore,
+    aligned: &Path,
+    out_apk: &Path,
+) -> Command {
+    let mut command = Command::new(apksigner);
+    command
+        .args(["sign", "--ks"])
+        .arg(path)
+        .args(["--ks-key-alias", alias])
+        .args(["--ks-pass", &format!("env:{KEYSTORE_PASS_VAR}")])
+        .args(["--key-pass", &format!("env:{KEY_PASS_VAR}")])
+        .arg("--out")
+        .args([out_apk, aligned])
+        .env(KEYSTORE_PASS_VAR, keystore_pass)
+        .env(KEY_PASS_VAR, key_pass);
+    command
+}
+
+fn jarsigner_command(
+    jarsigner: &Path,
+    (path, alias, keystore_pass, key_pass): &AndroidKeystore,
+    aab: &Path,
+) -> Command {
+    let mut command = Command::new(jarsigner);
+    command
+        .args([
+            "-sigalg",
+            "SHA256withRSA",
+            "-digestalg",
+            "SHA-256",
+            "-keystore",
+        ])
+        .arg(path)
+        .args([
+            "-storepass:env",
+            KEYSTORE_PASS_VAR,
+            "-keypass:env",
+            KEY_PASS_VAR,
+        ])
+        .arg(aab)
+        .arg(alias)
+        .env(KEYSTORE_PASS_VAR, keystore_pass)
+        .env(KEY_PASS_VAR, key_pass);
+    command
+}
+
 /// Aligns `unaligned`, signs it with the release keystore and verifies it, leaving it at `out_apk`.
 pub(crate) fn sign_apk(unaligned: &Path, out_apk: &Path, opts: &ShipOptions) -> Result<(), String> {
+    sign_apk_with(unaligned, out_apk, &resolve_or_create_android_keystore(opts)?)
+}
+
+/// [`sign_apk`] with `keystore`.
+pub(crate) fn sign_apk_with(unaligned: &Path, out_apk: &Path, keystore: &AndroidKeystore) -> Result<(), String> {
     let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
     let zipalign = find_android_build_tool(&sdk, "zipalign")
         .ok_or("zipalign not found in Android SDK build-tools")?;
     let apksigner = find_android_build_tool(&sdk, "apksigner")
         .ok_or("apksigner not found in Android SDK build-tools")?;
-    let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
 
     let aligned = out_apk.with_extension("aligned.apk");
-    let align_status = Command::new(&zipalign)
-        .args(["-f", "-p", "4"])
-        .arg(unaligned)
-        .arg(&aligned)
-        .status()
-        .map_err(|e| format!("failed to run zipalign: {e}"))?;
-    if !align_status.success() {
-        return Err("zipalign failed".to_string());
-    }
+    let align = |pages: &[&str]| {
+        let mut command = Command::new(&zipalign);
+        command.arg("-f").args(pages).arg("4").arg(unaligned).arg(&aligned);
+        crate::release::run_logged(&mut command, "zipalign")
+    };
+    // Build-tools before 35 align libraries to 4 KB only.
+    align(&["-P", "16"]).or_else(|_| align(&["-p"]))?;
 
-    let mut sign_cmd = Command::new(&apksigner);
+    let mut sign_cmd = apksigner_sign_command(&apksigner, keystore, &aligned, out_apk);
     apply_jdk_env(&mut sign_cmd);
     let sign_status = sign_cmd
-        .args([
-            "sign",
-            "--ks",
-            &ks_path.display().to_string(),
-            "--ks-key-alias",
-            &ks_alias,
-            "--ks-pass",
-            &format!("pass:{ks_pass}"),
-            "--key-pass",
-            &format!("pass:{key_pass}"),
-            "--out",
-            &out_apk.display().to_string(),
-        ])
-        .arg(&aligned)
         .status()
         .map_err(|e| format!("failed to run apksigner sign: {e}"))?;
     if !sign_status.success() {
@@ -2301,7 +3043,7 @@ pub(crate) fn sign_apk(unaligned: &Path, out_apk: &Path, opts: &ShipOptions) -> 
         .status()
         .map_err(|e| format!("failed to run apksigner verify: {e}"))?;
     if !verify_status.success() {
-        return Err("apksigner verify failed on release APK".to_string());
+        return Err("apksigner verify failed on the signed APK".to_string());
     }
     let _ = fs::remove_file(&aligned);
     Ok(())
@@ -2309,24 +3051,10 @@ pub(crate) fn sign_apk(unaligned: &Path, out_apk: &Path, opts: &ShipOptions) -> 
 
 /// Signs an Android App Bundle in place with the release keystore.
 pub(crate) fn sign_aab(aab: &Path, opts: &ShipOptions) -> Result<(), String> {
-    let (ks_path, ks_alias, ks_pass, key_pass) = resolve_or_create_android_keystore(opts)?;
-    let jarsigner = find_jdk_tool("jarsigner")
-        .ok_or("jarsigner not found in JDK to sign release .aab")?;
-    let sign_status = Command::new(jarsigner)
-        .args([
-            "-sigalg",
-            "SHA256withRSA",
-            "-digestalg",
-            "SHA-256",
-            "-keystore",
-            &ks_path.display().to_string(),
-            "-storepass",
-            &ks_pass,
-            "-keypass",
-            &key_pass,
-            &aab.display().to_string(),
-            &ks_alias,
-        ])
+    let keystore = resolve_or_create_android_keystore(opts)?;
+    let jarsigner =
+        find_jdk_tool("jarsigner").ok_or("jarsigner not found in JDK to sign release .aab")?;
+    let sign_status = jarsigner_command(&jarsigner, &keystore, aab)
         // Standard output is for the JSON report.
         .stdout(Stdio::null())
         .status()
@@ -2337,33 +3065,36 @@ pub(crate) fn sign_aab(aab: &Path, opts: &ShipOptions) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_or_create_android_keystore(
-    opts: &ShipOptions,
-) -> Result<(PathBuf, String, String, String), String> {
-    let explicit = opts
-        .keystore_path
-        .clone()
-        .or_else(|| std::env::var_os("SCION_ANDROID_KEYSTORE_PATH").map(PathBuf::from));
+/// The keystore that was named, which signs even with `--ad-hoc`.
+pub(crate) fn explicit_keystore(opts: &ShipOptions) -> Option<PathBuf> {
+    opts.keystore_path.clone().or_else(|| std::env::var_os("SCION_ANDROID_KEYSTORE_PATH").map(PathBuf::from))
+}
 
-    if let Some(path) = explicit {
+pub(crate) fn resolve_or_create_android_keystore(opts: &ShipOptions) -> Result<AndroidKeystore, String> {
+    if let Some(path) = explicit_keystore(opts) {
         let alias = opts
             .keystore_alias
             .clone()
             .or_else(|| std::env::var("SCION_ANDROID_KEY_ALIAS").ok())
             .ok_or("missing --ks-alias (or SCION_ANDROID_KEY_ALIAS)")?;
-        let ks_pass = opts
-            .keystore_pass
-            .clone()
-            .or_else(|| std::env::var("SCION_ANDROID_KEYSTORE_PASS").ok())
-            .ok_or("missing --ks-pass (or SCION_ANDROID_KEYSTORE_PASS)")?;
-        let key_pass = opts
-            .key_pass
-            .clone()
-            .or_else(|| std::env::var("SCION_ANDROID_KEY_PASS").ok())
-            .unwrap_or_else(|| ks_pass.clone());
+        let ks_pass = match &opts.keystore_pass {
+            Some(password) => password.expose().clone(),
+            None => secret("SCION_ANDROID_KEYSTORE_PASS")?.ok_or(
+                "missing the keystore password: set SCION_ANDROID_KEYSTORE_PASS, or \
+                 SCION_ANDROID_KEYSTORE_PASS_FILE to a file that holds it",
+            )?,
+        };
+        let key_pass = match &opts.key_pass {
+            Some(password) => password.expose().clone(),
+            None => secret("SCION_ANDROID_KEY_PASS")?.unwrap_or_else(|| ks_pass.clone()),
+        };
         return Ok((path, alias, ks_pass, key_pass));
     }
+    debug_keystore()
+}
 
+/// The keystore of this machine for debug and `--ad-hoc` builds, created on first use.
+pub(crate) fn debug_keystore() -> Result<AndroidKeystore, String> {
     let ks_path = cached_android_keystore();
     if !ks_path.is_file() {
         if let Some(parent) = ks_path.parent() {
@@ -2532,26 +3263,22 @@ pub fn build_release_with_symbols(opts: &ShipOptions) -> Result<BuildReport, Str
     let mut symbols = crate::symbols::manifest(&opts.project_root, &opts.package);
     let artifacts = match opts.platform {
         ShipPlatform::Ios => {
+            crate::dev::note_ios_adapters("scion build", &opts.project_root, &opts.package)?;
             let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
             let target_dir = runner.target_dir();
             let _ = fs::create_dir_all(target_dir);
-            let phonycode_env = crate::ios_deploy::prepare_phonycode_env(false, None)?;
+            let _lock = build_lock::hold(&opts.project_root, Some(target_dir), "scion build --release")?;
+            let phonycode_env = crate::ios_deploy::prepare_phonycode_env(false, Some(MIN_IOS_VERSION))?;
             let mut cmd = runner.command();
             cmd.args(["build", "--release", "--target", "aarch64-apple-ios", "-p", &opts.package])
-                .args(local_ai_feature_args(opts.with_local_ai))
                 .current_dir(&opts.project_root)
-                .env("IPHONEOS_DEPLOYMENT_TARGET", MIN_IOS_VERSION)
                 .envs(crate::symbols::ios_symbol_env());
             for (k, v) in &phonycode_env {
                 cmd.env(k, v);
             }
-            let status = cmd
-                .status()
-                .map_err(|e| format!("failed to run cargo build --release for aarch64-apple-ios: {e}"))?;
-            if !status.success() {
-                return Err("iOS release build (`aarch64-apple-ios`) failed".to_string());
-            }
-            let bin = target_dir.join("aarch64-apple-ios").join("release").join(&opts.package);
+            let failed = "iOS release build (`aarch64-apple-ios`) failed";
+            let bin = cargo_artifact(&mut cmd, &opts.package, None, failed)?;
+            crate::release_audit::require_ahead_of_time(&bin)?;
             crate::symbols::export_ios_dsym(&opts.project_root, &bin, &mut symbols)?;
             vec![bin.display().to_string()]
         }
@@ -2630,5 +3357,406 @@ mod package_resolution_tests {
         .unwrap();
         assert_eq!(package_name_from_manifest(&tmp), Some("real-pkg".to_string()));
         let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod release_path_tests {
+    use super::*;
+
+    /// The report of a pre-flight that let everything pass, with `blockers` for a store.
+    pub(crate) fn advisory(blockers: &[&str]) -> PreflightReport {
+        let dir = TempDirGuard::new("advisory").unwrap();
+        PreflightReport {
+            passed: true,
+            policy: AuditPolicy::Advisory,
+            store_blockers: blockers.iter().map(|blocker| (*blocker).to_string()).collect(),
+            check: run_check(dir.path(), false),
+            verify: serde_json::Value::Null,
+            release_profile: verify_release_profile(dir.path()),
+            cargo_audit: run_cargo_audit(dir.path(), AuditPolicy::Advisory),
+            doctor: Vec::new(),
+        }
+    }
+
+    /// An `.ipa` signed with a certificate that says what one for distribution says, and what signs it. The
+    /// certificate is not Apple's: while this lives, the test's thread takes it for one. `probe` puts a
+    /// framework with the acceptance probe in the app.
+    #[cfg(target_os = "macos")]
+    pub(crate) struct Distribution {
+        pub dir: TempDirGuard,
+        pub ipa: PathBuf,
+        pub opts: ShipOptions,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Distribution {
+        pub fn new(probe: bool, entitlements: Option<&str>) -> Self {
+            crate::signing::tests::TRUSTS_ITS_OWN.with(|trusts| trusts.set(true));
+            let dir = TempDirGuard::new("distribution").unwrap();
+            let path = |name: &str| dir.path().join(name);
+            let made = Command::new("/usr/bin/openssl")
+                .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"])
+                .args(["-subj", "/CN=Apple Distribution: Example (TEAM123456)"])
+                .args(["-addext", "1.2.840.113635.100.6.1.4=critical,DER:05:00", "-keyout"])
+                .arg(path("key.pem"))
+                .arg("-out")
+                .arg(path("cert.pem"))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+            let mut opts = options(ShipPlatform::Ios, &path("app"));
+            fs::create_dir_all(path("app/src")).unwrap();
+            fs::write(path("app/Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[workspace]\n").unwrap();
+            fs::write(path("app/src/lib.rs"), "").unwrap();
+            opts.static_check_only = true;
+            (opts.cert_path, opts.key_path) = (Some(path("cert.pem")), Some(path("key.pem")));
+
+            let app = path("Payload/Demo.app");
+            fs::create_dir_all(&app).unwrap();
+            fs::write(app.join("Info.plist"), generate_ios_release_plist(&ios_bundle_spec(&opts))).unwrap();
+            fs::write(app.join("PrivacyInfo.xcprivacy"), generate_ios_privacy_manifest()).unwrap();
+            fs::write(app.join("demo"), fs::read("/usr/bin/true").unwrap()).unwrap();
+            sign_ios_app_bundle_with(&app, &resolve_ios_signing(&opts).unwrap(), entitlements).unwrap();
+            if probe {
+                fs::create_dir_all(app.join("Frameworks/Lab.framework")).unwrap();
+                let binary = [&[0xCF, 0xFA, 0xED, 0xFE][..], b"\0ScionMotionProbe\0"].concat();
+                fs::write(app.join("Frameworks/Lab.framework/Lab"), binary).unwrap();
+            }
+            let ipa = path("signed.ipa");
+            package_ipa(dir.path(), &ipa).unwrap();
+            Self { ipa, opts, dir }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Distribution {
+        fn drop(&mut self) {
+            crate::signing::tests::TRUSTS_ITS_OWN.with(|trusts| trusts.set(false));
+        }
+    }
+
+    /// `ship_ios` and the cloud build both end here with what their signature turned out to be.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_ios_package_signed_for_distribution_is_held_to_the_store_checks() {
+        let signed = Distribution::new(false, None);
+        let release = signed.dir.path().join("out/demo.ipa");
+        let finish = |preflight: &mut PreflightReport| {
+            audit_finished(&signed.opts, preflight, "ipa", &signed.ipa, &release, &mut Vec::new())
+        };
+        let mut found = advisory(&["scion verify never ran for `demo`: no reason", "cargo audit failed: leaky"]);
+        let why = finish(&mut found).unwrap_err();
+        for said in ["signed for distribution by `Apple Distribution: Example (TEAM123456)`", "never ran", "leaky", "is removed"] {
+            assert!(why.contains(said), "{said}: {why}");
+        }
+        assert!(!release.exists());
+
+        // A guess that was wrong is no reason to refuse a build that passes.
+        let mut clean = advisory(&[]);
+        let finished = finish(&mut clean).unwrap();
+        assert_eq!((finished.signing.state, clean.policy), (SigningState::ReleaseSigned, AuditPolicy::Blocking));
+        assert!(release.is_file());
+
+        // The same findings do not stop what is not for distribution.
+        crate::signing::tests::TRUSTS_ITS_OWN.with(|trusts| trusts.set(false));
+        let mut found = advisory(&["leaky"]);
+        assert_eq!(finish(&mut found).unwrap().signing.state, SigningState::DebugSigned);
+        assert_eq!(found.policy, AuditPolicy::Advisory);
+    }
+
+    /// The certificate says what the package will be, so a build that would be refused is not begun.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_apple_distribution_certificate_gets_the_store_checks_before_the_build() {
+        let mut signed = Distribution::new(false, None);
+        assert_eq!(AuditPolicy::for_ship(&signed.opts), AuditPolicy::Blocking);
+        let why = run_ship(&signed.opts).unwrap_err();
+        assert!(why.contains("pre-flight release gate failed") && why.contains("scion verify never ran for `demo`"), "{why}");
+
+        // A `.p12` is read as well, and one that cannot be read is only a guess.
+        let p12 = signed.dir.path().join("dist.p12");
+        let made = Command::new("/usr/bin/openssl")
+            .args(["pkcs12", "-export", "-passout", "pass:throwaway", "-in"])
+            .arg(signed.opts.cert_path.take().unwrap())
+            .arg("-inkey")
+            .arg(signed.opts.key_path.take().unwrap())
+            .arg("-out")
+            .arg(&p12)
+            .status();
+        assert!(made.unwrap().success());
+        signed.opts.p12_path = Some(p12);
+        signed.opts.p12_password = Some(scion_core::Redacted::new("throwaway".to_string()));
+        assert_eq!(AuditPolicy::for_ship(&signed.opts), AuditPolicy::Blocking);
+        signed.opts.p12_password = Some(scion_core::Redacted::new("wrong".to_string()));
+        assert!(crate::signing::expected_state(&signed.opts).is_err());
+        assert_eq!(AuditPolicy::for_ship(&signed.opts), AuditPolicy::Advisory);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_ios_package_for_a_store_may_not_have_the_acceptance_probe() {
+        let signed = Distribution::new(true, None);
+        let release = signed.dir.path().join("out/demo.ipa");
+        let finish = |notes: &mut Vec<String>| {
+            audit_finished(&signed.opts, &mut advisory(&[]), "ipa", &signed.ipa, &release, notes).map(|done| done.audited_binaries)
+        };
+        let why = finish(&mut Vec::new()).unwrap_err();
+        assert!(why.contains("SCION016: Frameworks/Lab.framework/Lab") && why.contains("motion-acceptance"), "{why}");
+        assert!(!release.exists());
+        // The acceptance app itself, signed for the developer's phones.
+        crate::signing::tests::TRUSTS_ITS_OWN.with(|trusts| trusts.set(false));
+        let mut notes = Vec::new();
+        let binaries = finish(&mut notes).unwrap();
+        assert!(notes.iter().any(|note| note.contains("a store build refuses it")), "{notes:?}");
+        assert!(binaries.iter().any(|binary| binary.findings == ["motion-acceptance"]), "{binaries:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_distribution_signature_does_not_go_with_the_sandbox_push_service() {
+        let push = |service: &str| format!("<plist version=\"1.0\"><dict><key>aps-environment</key><string>{service}</string></dict></plist>");
+        for (service, passes) in [("development", false), ("production", true)] {
+            let signed = Distribution::new(false, Some(&push(service)));
+            let release = signed.dir.path().join("out/demo.ipa");
+            let done = audit_finished(&signed.opts, &mut advisory(&[]), "ipa", &signed.ipa, &release, &mut Vec::new());
+            assert_eq!((done.is_ok(), release.exists()), (passes, passes), "{service}: {done:?}");
+            assert!(passes || done.unwrap_err().contains("`aps-environment` is `development`"));
+        }
+    }
+
+    #[test]
+    fn a_splash_colour_reaches_every_ios_plist() {
+        let mut opts = options(ShipPlatform::Ios, Path::new("."));
+        opts.app_name = Some("Salt & Tide".to_string());
+        opts.version = "2.1".to_string();
+        let template = include_str!("../../../templates/ios-shell.app/Info.plist");
+        for splash in [None, Some(Splash { light: [255; 3], dark: [0; 3] })] {
+            opts.splash = splash;
+            for xml in [ios_plist(&opts, &[]), brand_ios_template(template, &opts).unwrap()] {
+                let info = plist::Value::from_reader_xml(xml.as_bytes()).unwrap();
+                let info = info.as_dictionary().unwrap();
+                let launch = info["UILaunchScreen"].as_dictionary().unwrap();
+                assert_eq!(launch.contains_key("UIColorName"), splash.is_some(), "{xml}");
+                assert_eq!(info["CFBundleDisplayName"].as_string(), Some("Salt & Tide"));
+                assert_eq!(info["CFBundleShortVersionString"].as_string(), Some("2.1"));
+            }
+        }
+    }
+
+    fn options(platform: ShipPlatform, dir: &Path) -> ShipOptions {
+        ShipOptions::new(platform, "demo", dir.to_path_buf())
+    }
+
+    #[test]
+    fn a_cloud_build_refuses_what_it_would_drop() {
+        let refused = |change: fn(&mut ShipOptions)| {
+            let mut opts = options(ShipPlatform::Ios, Path::new("/nowhere"));
+            opts.cloud = true;
+            change(&mut opts);
+            run_ship(&opts).unwrap_err()
+        };
+        assert!(refused(|o| o.upload = true).contains("--upload"));
+        assert!(refused(|o| o.export_archive = true).contains("--export-archive"));
+        assert!(refused(|o| o.out_dir = PathBuf::from("/elsewhere")).contains("--out-dir"));
+        assert!(refused(|o| o.p12_path = Some(PathBuf::from("a.p12"))).contains("--p12"));
+        assert!(refused(|o| o.platform = ShipPlatform::Android).contains("iOS"));
+    }
+
+    #[test]
+    fn a_cloud_build_passes_its_options_to_the_vm() {
+        let mut opts = options(ShipPlatform::Ios, Path::new("/project"));
+        opts.cloud = true;
+        assert!(refuse_unsupported_cloud_options(&opts).is_ok());
+        opts.strict = true;
+        opts.bundle_id = Some("com.example.it's".to_string());
+        opts.version = "1.0; id".to_string();
+        opts.package = "demo; id".to_string();
+        let command = cloud_ship_command(&opts);
+        assert!(command.contains(" --package 'demo; id'"), "{command}");
+        assert!(command.contains(" --version '1.0; id'"), "{command}");
+        assert!(command.contains(" --strict"), "{command}");
+        assert!(
+            command.contains(r" --bundle-id 'com.example.it'\''s'"),
+            "{command}"
+        );
+        assert!(build_tart_cloud_plan(&opts).commands[2].contains(&command));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_file_cargo_reports_is_shipped() {
+        let build = |script: &str, extension: Option<&str>| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            cargo_artifact(&mut command, "my-app", extension, "build failed")
+        };
+        let library = r#"echo '{"reason":"compiler-artifact","target":{"name":"my_app"},"filenames":["/t/libmy_app.rlib","/t/libmy_app.so"],"executable":null}'"#;
+        let program = r#"echo '{"reason":"compiler-artifact","target":{"name":"my-app"},"filenames":["/t/my-app"],"executable":"/t/my-app"}'"#;
+        assert_eq!(
+            build(library, Some(".so")),
+            Ok(PathBuf::from("/t/libmy_app.so"))
+        );
+        assert_eq!(build(program, None), Ok(PathBuf::from("/t/my-app")));
+        assert!(build(library, None).unwrap_err().contains("no executable"));
+        assert!(build("true", Some(".so")).unwrap_err().contains("no .so"));
+        assert_eq!(
+            build(&format!("{program}; exit 1"), None),
+            Err("build failed".to_string())
+        );
+    }
+
+    #[test]
+    fn a_package_reaches_the_release_path_only_after_its_audit() {
+        let dir = TempDirGuard::new("release_path").unwrap();
+        let opts = options(ShipPlatform::Android, dir.path());
+        let staged = dir.path().join("staged.apk");
+        let release = dir.path().join("out/demo.apk");
+        fs::create_dir_all(dir.path().join("out")).unwrap();
+
+        fs::write(&staged, "not a package").unwrap();
+        fs::write(&release, "an earlier release").unwrap();
+        assert!(audit_finished(&opts, &mut advisory(&[]), "apk", &staged, &release, &mut Vec::new()).is_err());
+        assert!(!release.exists());
+
+        assert!(publish("apk", &staged, "another hash", &release).is_err());
+        assert_eq!(fs::read_dir(dir.path().join("out")).unwrap().count(), 0);
+
+        let sha256 = crate::plugin::sha256_file(&staged).unwrap();
+        let artifact = publish("apk", &staged, &sha256, &release).unwrap();
+        assert_eq!(
+            (artifact.path, artifact.sha256),
+            (release.display().to_string(), sha256)
+        );
+        assert_eq!(fs::read(&release).unwrap(), b"not a package");
+        assert_eq!(fs::read_dir(dir.path().join("out")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_upload_that_cannot_work_is_refused_before_the_build() {
+        let refused = |platform, ad_hoc| {
+            let mut opts = options(platform, Path::new("/nowhere"));
+            (opts.upload, opts.ad_hoc) = (true, ad_hoc);
+            run_ship(&opts).unwrap_err()
+        };
+        assert!(refused(ShipPlatform::Android, false).contains("Play Console"));
+        assert!(refused(ShipPlatform::Ios, true).contains("ad-hoc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_an_app_apple_validated_is_store_ready_and_uploaded() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDirGuard::new("upload").unwrap();
+        let path = |name: &str| dir.path().join(name);
+        fs::write(path("key.p8"), "key").unwrap();
+        let creds = AscCredentials {
+            key_id: "KEY".into(),
+            issuer_id: "ISSUER".into(),
+            private_key_path: path("key.p8"),
+        };
+        let upload = |state: SigningState, refuses: &str| {
+            let _ = fs::remove_file(path("log"));
+            let script = format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *{refuses}*) echo refused; exit 1;; esac\n",
+                path("log").display()
+            );
+            fs::write(path("xcrun"), script).unwrap();
+            fs::set_permissions(path("xcrun"), fs::Permissions::from_mode(0o755)).unwrap();
+            let mut signing = SigningReport {
+                state,
+                certificate: None,
+                certificate_sha256: None,
+                missing: vec!["an app icon".into()],
+                unproven: Vec::new(),
+            };
+            let result = upload_ipa_with(&path("xcrun"), &creds, &path("demo.ipa"), &mut signing);
+            let log = fs::read_to_string(path("log")).unwrap_or_default();
+            (result, signing.state, log)
+        };
+
+        let (result, state, log) = upload(SigningState::ReleaseSigned, "nothing");
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(state, SigningState::StoreReady);
+        let calls: Vec<&str> = log.lines().collect();
+        assert_eq!(calls.len(), 2, "{log}");
+        assert!(calls[0].contains("--validate-app") && calls[1].contains("--upload-app"), "{log}");
+        assert!(calls[1].contains(&format!("--p8-file-path {}", path("key.p8").display())), "{log}");
+
+        let (result, state, log) = upload(SigningState::ReleaseSigned, "--validate-app");
+        assert!(result.unwrap_err().contains("refused"));
+        assert_eq!(state, SigningState::ReleaseSigned);
+        assert!(!log.contains("--upload-app"), "{log}");
+
+        let (result, _, log) = upload(SigningState::DevelopmentSigned, "nothing");
+        assert!(result.unwrap_err().contains("not release-signed"));
+        assert_eq!(log, "");
+    }
+
+    #[test]
+    fn an_ipad_app_supports_every_orientation() {
+        // App Store Connect refuses an iPad app that takes part in multitasking without all four.
+        let plist = generate_ios_release_plist(&ios_bundle_spec(&options(ShipPlatform::Ios, Path::new("/x"))));
+        let info = plist::Value::from_reader_xml(plist.as_bytes()).unwrap();
+        let ipad = info.as_dictionary().unwrap().get("UISupportedInterfaceOrientations~ipad");
+        assert_eq!(ipad.and_then(plist::Value::as_array).map(Vec::len), Some(4));
+    }
+
+    #[test]
+    fn signing_passwords_are_not_process_arguments() {
+        let keystore: AndroidKeystore = (
+            "release.jks".into(),
+            "upload".into(),
+            "store-secret".into(),
+            "key-secret".into(),
+        );
+        let file = Path::new("app");
+        for command in [
+            apksigner_sign_command(Path::new("apksigner"), &keystore, file, file),
+            jarsigner_command(Path::new("jarsigner"), &keystore, file),
+        ] {
+            let arguments: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy())
+                .collect();
+            assert!(
+                !arguments.iter().any(|arg| arg.contains("secret")),
+                "{arguments:?}"
+            );
+            for (name, value) in [
+                (KEYSTORE_PASS_VAR, "store-secret"),
+                (KEY_PASS_VAR, "key-secret"),
+            ] {
+                assert!(
+                    arguments.iter().any(|arg| arg.ends_with(name)),
+                    "{arguments:?}"
+                );
+                assert!(
+                    command
+                        .get_envs()
+                        .any(|(key, given)| key == name && given == Some(value.as_ref()))
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod strict_signing_tests {
+    use super::AuditPolicy;
+    use crate::signing::SigningState::{AdHocSigned, DebugSigned, DevelopmentSigned, ReleaseSigned, Unsigned};
+
+    #[test]
+    fn a_distribution_signature_owes_strict_checks_only_when_the_policy_was_advisory() {
+        // Advisory and preview policies did not run the strict checks, so a distribution-signed
+        // artifact under them owes a rerun; the blocking policy already ran them.
+        assert!(AuditPolicy::Advisory.strict_checks_owed(ReleaseSigned));
+        assert!(AuditPolicy::Preview.strict_checks_owed(ReleaseSigned));
+        assert!(!AuditPolicy::Blocking.strict_checks_owed(ReleaseSigned));
+        // Anything not signed for distribution is what advisory checks are for.
+        for state in [Unsigned, AdHocSigned, DebugSigned, DevelopmentSigned] {
+            assert!(!AuditPolicy::Advisory.strict_checks_owed(state), "{state:?}");
+        }
     }
 }

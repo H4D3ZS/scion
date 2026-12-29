@@ -13,16 +13,18 @@ use objc2_foundation::{
     NSRange, NSString,
 };
 use objc2_ui_kit::{
-    NSFontAttributeName, NSForegroundColorAttributeName, NSLayoutManager,
+    NSBaselineOffsetAttributeName, NSFontAttributeName, NSForegroundColorAttributeName, NSKernAttributeName,
+    NSLayoutManager, NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment,
     NSStrikethroughColorAttributeName, NSStrikethroughStyleAttributeName, NSTextContainer,
-    NSTextStorage, NSUnderlineStyleAttributeName, UIFont, UIGestureRecognizer, UILabel,
+    NSTextStorage, NSUnderlineStyleAttributeName, UIGestureRecognizer, UILabel,
     UITapGestureRecognizer,
 };
 use scion_core::{EventPayload, HandlerId, NavigationEvent, NavigationPhase};
+use scion_layout::TextTraits;
 use scion_layout::rich::RichSpan;
 
-use crate::common::css_weight_to_uikit_weight;
 use crate::mounter::uicolor_from_rgba;
+use crate::text_layout::Setting;
 
 /// Private attribute holding a linked span's target.
 const LINK_ATTRIBUTE: &str = "ScionLink";
@@ -36,8 +38,10 @@ pub(crate) struct BaseStyle {
     pub weight: u16,
     /// Text color (`0xRRGGBBAA`).
     pub color: u32,
-    /// Tabular numerals for every span.
-    pub tabular: bool,
+    /// Typeface, spacing, alignment and line limit; tabular numerals apply to every span.
+    pub traits: TextTraits,
+    /// Whether the app reads right to left.
+    pub rtl: bool,
 }
 
 /// Builds the attributed string for `spans` over `base`.
@@ -45,14 +49,23 @@ pub(crate) fn attributed(spans: &[RichSpan], base: BaseStyle) -> Retained<NSAttr
     let out = NSMutableAttributedString::new();
     let one = NSNumber::numberWithInteger(1);
     let link_key = NSString::from_str(LINK_ATTRIBUTE);
+    let setting = Setting::new(&base.traits, base.size, base.rtl);
+    let paragraph = NSMutableParagraphStyle::new();
+    paragraph.setAlignment(setting.align);
+    let mut rise = 0.0;
+    if let Some(height) = setting.line_height {
+        paragraph.setMinimumLineHeight(height);
+        paragraph.setMaximumLineHeight(height);
+        // TextKit puts all the extra height above the glyphs: lift them to the middle, every span
+        // by the same amount so they share a baseline.
+        // SAFETY: reading a metric of a valid font.
+        rise = (height - unsafe { crate::fonts::font(&base.traits, base.size, base.weight).lineHeight() }) / 2.0;
+    }
+    let (kern, rise) = (NSNumber::numberWithDouble(setting.kern), NSNumber::numberWithDouble(rise));
     for span in spans {
         let size = (base.size * CGFloat::from(span.effective_scale())).max(1.0);
-        let weight = css_weight_to_uikit_weight(span.weight.unwrap_or(base.weight)) as CGFloat;
-        let font = if span.tabular || base.tabular {
-            UIFont::monospacedDigitSystemFontOfSize_weight(size, weight)
-        } else {
-            UIFont::systemFontOfSize_weight(size, weight)
-        };
+        let traits = TextTraits { tabular_numerals: span.tabular || base.traits.tabular_numerals, ..base.traits };
+        let font = crate::fonts::font(&traits, size, span.weight.unwrap_or(base.weight));
         let color = uicolor_from_rgba(span.color.unwrap_or(base.color));
         let link = span.link.as_deref().map(NSString::from_str);
         // SAFETY: each key is a UIKit attribute constant paired with a value of its documented
@@ -61,6 +74,14 @@ pub(crate) fn attributed(spans: &[RichSpan], base: BaseStyle) -> Retained<NSAttr
             let mut keys: Vec<&NSAttributedStringKey> =
                 vec![NSFontAttributeName, NSForegroundColorAttributeName];
             let mut values: Vec<&AnyObject> = vec![font.as_ref(), color.as_ref()];
+            if setting.line_height.is_some() || setting.align != NSTextAlignment::Natural {
+                keys.extend([NSParagraphStyleAttributeName, NSBaselineOffsetAttributeName]);
+                values.extend([paragraph.as_ref() as &AnyObject, rise.as_ref()]);
+            }
+            if setting.kern != 0.0 {
+                keys.push(NSKernAttributeName);
+                values.push(kern.as_ref());
+            }
             if span.strikethrough {
                 keys.extend([NSStrikethroughStyleAttributeName, NSStrikethroughColorAttributeName]);
                 values.extend([one.as_ref() as &AnyObject, color.as_ref()]);
@@ -83,6 +104,15 @@ pub(crate) fn attributed(spans: &[RichSpan], base: BaseStyle) -> Retained<NSAttr
         out.appendAttributedString(&piece);
     }
     out.into_super()
+}
+
+/// Shows `spans` in `label`, within the style's line limit.
+pub(crate) fn show(label: &UILabel, spans: &[RichSpan], base: BaseStyle) {
+    let lines = base.traits.max_lines;
+    label.setNumberOfLines(isize::try_from(lines).unwrap_or(0));
+    label.setAttributedText(Some(&attributed(spans, base)));
+    // After the text: UIKit writes it into the paragraph style.
+    label.setLineBreakMode(if lines == 0 { NSLineBreakMode::ByWordWrapping } else { NSLineBreakMode::ByTruncatingTail });
 }
 
 /// The link target under `point` (in `label`'s coordinates), if a linked span is there.

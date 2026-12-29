@@ -15,6 +15,26 @@ struct RunStyle {
     tabular: bool,
     /// Dynamic Type cap of the run (`TextTraits::max_font_scale`).
     max_font_scale: Option<u32>,
+    family: Option<crate::FontFamily>,
+    line_height: Option<u32>,
+    letter_spacing: u32,
+    max_lines: u16,
+}
+
+impl RunStyle {
+    fn new(font_size: f32, weight: u16, traits: crate::TextTraits, max_width: Option<f32>) -> Self {
+        Self {
+            font_size: font_size.to_bits(),
+            weight,
+            max_width: max_width.map(f32::to_bits),
+            tabular: traits.tabular_numerals,
+            max_font_scale: traits.max_font_scale.map(f32::to_bits),
+            family: traits.family,
+            line_height: traits.line_height.map(f32::to_bits),
+            letter_spacing: traits.letter_spacing.to_bits(),
+            max_lines: traits.max_lines,
+        }
+    }
 }
 
 struct Run {
@@ -160,13 +180,7 @@ impl<M: TextMeasurer> TextMeasurer for CachedTextMeasurer<'_, M> {
         if text.len() > GlyphRunCache::MAX_TEXT_LEN {
             return self.inner.measure(text, font_size, weight, max_width);
         }
-        let style = RunStyle {
-            font_size: font_size.to_bits(),
-            weight,
-            max_width: max_width.map(f32::to_bits),
-            tabular: false,
-            max_font_scale: None,
-        };
+        let style = RunStyle::new(font_size, weight, crate::TextTraits::default(), max_width);
         if let Some(size) = self.cache.get(style, text) {
             return size;
         }
@@ -185,19 +199,13 @@ impl<M: TextMeasurer> TextMeasurer for CachedTextMeasurer<'_, M> {
         traits: crate::TextTraits,
         max_width: Option<f32>,
     ) -> (f32, f32) {
-        if !traits.tabular_numerals && traits.max_font_scale.is_none() {
+        if !traits.affects_metrics() && traits.max_font_scale.is_none() {
             return self.measure(text, font_size, weight, max_width);
         }
         if traits.secure || traits.multiline || traits.rich || text.len() > GlyphRunCache::MAX_TEXT_LEN {
             return self.inner.measure_with_traits(text, font_size, weight, traits, max_width);
         }
-        let style = RunStyle {
-            font_size: font_size.to_bits(),
-            weight,
-            max_width: max_width.map(f32::to_bits),
-            tabular: traits.tabular_numerals,
-            max_font_scale: traits.max_font_scale.map(f32::to_bits),
-        };
+        let style = RunStyle::new(font_size, weight, traits, max_width);
         if let Some(size) = self.cache.get(style, text) {
             return size;
         }
@@ -215,6 +223,15 @@ impl<M: TextMeasurer> TextMeasurer for CachedTextMeasurer<'_, M> {
         max_width: Option<f32>,
     ) -> (f32, f32) {
         self.inner.measure_rich(spans, font_size, weight, traits, max_width)
+    }
+
+    fn register_font(&mut self, family: &str, weight: scion_core::FontWeight, bytes: &[u8]) {
+        self.inner.register_font(family, weight, bytes);
+        self.cache.clear();
+    }
+
+    fn control_size(&mut self, kind: scion_core::WidgetKind) -> (f32, f32) {
+        self.inner.control_size(kind)
     }
 }
 
@@ -258,6 +275,10 @@ mod forwarding_tests {
             self.rich_calls += 1;
             (1.0, font_size)
         }
+
+        fn control_size(&mut self, _: scion_core::WidgetKind) -> (f32, f32) {
+            (63.0, 28.0)
+        }
     }
 
     #[test]
@@ -271,5 +292,6 @@ mod forwarding_tests {
         let _ = cache.wrap(&mut probe).measure_rich(&rich, 17.0, 400, crate::TextTraits::default(), None);
         assert_eq!(probe.traits_calls, 1, "only the tabular run bypasses the cache");
         assert_eq!(probe.rich_calls, 1);
+        assert_eq!(cache.wrap(&mut probe).control_size(scion_core::WidgetKind::Switch), (63.0, 28.0));
     }
 }

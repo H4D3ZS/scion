@@ -82,7 +82,7 @@ fn nsurlsession_fetch_sse_timeout_cancel_and_https() {
                 let tls = fetch(Request::get("https://example.com/")).await;
                 log.update(|v| v.push(match tls {
                     Ok(res) => format!("https {}", res.status),
-                    Err(e) => format!("https unavailable: {e}"),
+                    Err(e) => format!("https unavailable: {}", e.text()),
                 }));
                 log.update(|v| v.push("done".into()));
             });

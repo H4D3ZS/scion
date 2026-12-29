@@ -1,6 +1,7 @@
 package dev.scion.runner;
 
 import android.app.Fragment;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.LayoutInflater;
@@ -56,6 +57,7 @@ public class ScionFragment extends Fragment {
         String props = args == null ? "" : args.getString(ARG_PROPS, "");
         host = new ScionHost(getActivity(), root, entry, props);
         host.setEventListener(listener);
+        host.setOwner(this);
         return root;
     }
 
@@ -95,6 +97,23 @@ public class ScionFragment extends Fragment {
             host = null;
         }
         super.onDestroyView();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (host != null) {
+            host.deliverPermissionResult(permissions, grantResults);
+        }
+    }
+
+    @Override
+    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (host != null) {
+            host.deliverActivityResult(requestCode, resultCode);
+            host.handleActivityResultData(requestCode, resultCode, data);
+        }
     }
 
     @Override

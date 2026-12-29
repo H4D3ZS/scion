@@ -33,11 +33,12 @@ pub fn sample(s: &FrameSample) -> String {
             "{{\"frame\":{},\"t\":{},\"budget_us\":{},\"dt_us\":{},\"rust_us\":{},\"taffy_us\":{},",
             "\"encode_us\":{},\"mount_us\":{},\"ops\":{},\"views\":{},\"route\":{},\"rss\":{},",
             "\"hw_total_us\":{},\"hw_layout_us\":{},\"hw_draw_us\":{},\"hw_sync_us\":{},\"active_hz\":{},\"max_hz\":{},",
-            "\"dropped\":{},\"health\":\"{}\"}}"
+            "\"motion_us\":{},\"input_us\":{},\"cpu_permille\":{},\"dropped\":{},\"health\":\"{}\"}}"
         ),
         s.frame, s.timestamp_us, s.budget_us, s.actual_dt_us, s.rust_state_us, s.taffy_layout_us,
         s.wire_encode_us, s.native_mount_us, s.mutation_ops, s.native_views, s.route, s.rss_bytes,
-        s.hw_total_us, s.hw_layout_us, s.hw_draw_us, s.hw_sync_us, s.active_hz, s.max_hz, s.dropped(),
+        s.hw_total_us, s.hw_layout_us, s.hw_draw_us, s.hw_sync_us, s.active_hz, s.max_hz,
+        s.motion_step_us, s.input_latency_us, s.cpu_permille, s.dropped(),
         match FrameHealth::of(s) { FrameHealth::Good => "good", FrameHealth::Warn => "warn", FrameHealth::Jank => "jank" },
     )
 }
@@ -46,10 +47,18 @@ pub fn sample(s: &FrameSample) -> String {
 #[must_use]
 pub fn stats(s: &FrameStats) -> String {
     format!(
-        "{{\"frames\":{},\"fps\":{:.1},\"dropped\":{},\"p50_ms\":{:.3},\"p95_ms\":{:.3},\"p99_ms\":{:.3},\"p999_ms\":{:.3},\"max_ms\":{:.3},\"busy_frames\":{},\"rust_taffy_us\":{:.1},\"native_mount_ms\":{:.3},\"peak_rss\":{},\"rss\":{},\"active_hz\":{},\"max_hz\":{},\"budget_ms\":{:.3}}}",
+        concat!(
+            "{{\"frames\":{},\"fps\":{:.1},\"dropped\":{},\"p50_ms\":{:.3},\"p95_ms\":{:.3},\"p99_ms\":{:.3},",
+            "\"p999_ms\":{:.3},\"max_ms\":{:.3},\"busy_frames\":{},\"rust_taffy_us\":{:.1},\"native_mount_ms\":{:.3},",
+            "\"peak_rss\":{},\"rss\":{},\"active_hz\":{},\"max_hz\":{},\"budget_ms\":{:.3},\"motion_step_us\":{:.1},",
+            "\"input_p95_ms\":{:.3},\"input_max_ms\":{:.3},\"cpu_permille\":{:.0},\"peak_cpu_permille\":{},",
+            "\"startup_ms\":{:.1},\"state_us\":{:.1},\"layout_us\":{:.1},\"rss_growth\":{}}}"
+        ),
         s.frames, s.fps, s.dropped, s.p50_ms, s.p95_ms, s.p99_ms, s.p999_ms, s.max_ms, s.busy_frames, s.rust_taffy_us,
         s.native_mount_ms, s.peak_rss_bytes, s.rss_bytes, s.active_hz, s.max_hz,
-        f64::from(crate::display::budget_us(f32::from(s.active_hz))) / 1000.0
+        f64::from(crate::display::budget_us(f32::from(s.active_hz))) / 1000.0,
+        s.motion_step_us, s.input_p95_ms, s.input_max_ms, s.cpu_permille, s.peak_cpu_permille, s.startup_ms,
+        s.state_us, s.layout_us, s.rss_growth_bytes
     )
 }
 

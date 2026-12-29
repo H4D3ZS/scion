@@ -1,0 +1,85 @@
+{
+  "area": [
+    "ios",
+    "viewport",
+    "acceptance"
+  ],
+  "evidence": [
+    {
+      "contents": "the iOS column of the real-input table and how the dark mode scenario found this",
+      "path": "docs/MOTION_ACCEPTANCE.md"
+    },
+    {
+      "contents": "the scenario that fails without the fix",
+      "path": "benchmarks/native-input/drive.py"
+    }
+  ],
+  "id": "0028-ios-dark-mode-missed-during-flush",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The app never learns about dark mode on iOS.",
+      "correction": "It did in 20 of 575 reports and in every toggle on a freshly opened page. Only a change that lands while a flush runs was lost."
+    },
+    {
+      "assumption": "Reading the appearance from the root view is the same as reading it from its controller.",
+      "correction": "During `traitCollectionDidChange:` of the controller, the view still has the old traits. The handler that read the view wrote the old appearance back."
+    }
+  ],
+  "known_limitations": [
+    "Only the Simulator has been driven. A phone switching with the Control Center or at sunset follows the same callback, but has not been watched.",
+    "Found by the real-input driver, not by a unit test: the callback order is UIKit's and cannot run on the host."
+  ],
+  "negative_results": [
+    {
+      "finding": "Adding a `traitCollectionDidChange:` on the root view itself was not tried: the controller is told first and is the trait environment UIKit documents for this.",
+      "subject": "a second observer on the view"
+    }
+  ],
+  "recorded": "2026-12-25",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "iOS 26.3 Simulator, iPhone 11",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "benchmarks/native-input/drive.py"
+  ],
+  "remediations": [
+    {
+      "change": "`read_viewport_from_window` asks the controller that owns the root view for `userInterfaceStyle`, or honours the view's `overrideUserInterfaceStyle` when one is set.",
+      "label": "read the controller's traits",
+      "order": 1,
+      "verification": "With a trace in the handler, the controller said dark while the view said light in every lost toggle."
+    },
+    {
+      "change": "`handle_trait_change` queues itself on the main dispatch queue when the app state is borrowed, instead of returning.",
+      "label": "retry after the flush",
+      "order": 2,
+      "verification": "Toggling dark and light 24 times across four pages: 0 wrong, where the same script had 5 of 8 wrong on the text page before. The driver's dark mode and churn scenarios pass: 18 pass, 0 fail, 3 not_run."
+    }
+  ],
+  "reproduction": {
+    "traits-read-from-the-view": [
+      "Open the text page of `examples/native-input` on a Simulator, then `xcrun simctl ui <udid> appearance dark`.",
+      "The report log in the app's `tmp/scion-accept.log` keeps `\"dark\":false` for seconds; a rotation then corrects it."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "traits-read-from-the-view",
+      "statement": "UIKit tells the controller about new traits before its view. When the flush that the layout pass starts is still running, `traitCollectionDidChange:` found the app state borrowed and did nothing; when it ran, it read the view, which still named the old appearance. Nothing came afterwards, so the app kept the old appearance until an unrelated viewport change.",
+      "trigger": "A dark mode switch while a page with text is being laid out.",
+      "verified_by": "A temporary trace of the view's, the window's and the controller's style and of the borrow state inside both callbacks, on the Simulator."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "The real-input driver on the iOS Simulator fails `dark mode comes and goes without a trace` and `many changes in a row leave nothing behind`: the viewport never says dark within 25 s.",
+    "Switching the Simulator's appearance by hand sometimes leaves the app in the old appearance until it is rotated."
+  ],
+  "title": "iOS kept the old appearance when dark mode changed during a flush",
+  "version": "1.0.0"
+}

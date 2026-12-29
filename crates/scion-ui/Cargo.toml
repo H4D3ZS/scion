@@ -18,6 +18,9 @@ ota = ["dep:scion-ota","scion-ios/ota","scion-android/ota"]
 hot-reload = ["ota", "scion-ios/hot-reload", "scion-android/hot-reload"]
 # Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
 devtools = ["scion-core/devtools", "scion-ios/devtools", "scion-android/devtools"]
+# Motion acceptance instrumentation: native view readback and gesture injection. Works in `--release`,
+# and is never enabled by another feature, so a normal build has none of it.
+motion-acceptance = ["scion-core/motion-acceptance", "scion-ios/motion-acceptance", "scion-android/motion-acceptance"]
 # Wave 1 native SDK surfaces, forwarded to the platform crates.
 sdk-permissions = ["scion-platform/sdk-permissions", "scion-ios/sdk-permissions", "scion-android/sdk-permissions"]
 sdk-push = ["scion-platform/sdk-push", "scion-ios/sdk-push", "scion-android/sdk-push"]
@@ -40,6 +43,10 @@ sdk-media-library = ["scion-platform/sdk-media-library", "scion-ios/sdk-media-li
 sdk-audio = ["scion-platform/sdk-audio", "scion-ios/sdk-audio", "scion-android/sdk-audio"]
 sdk-video = ["scion-platform/sdk-video", "scion-ios/sdk-video", "scion-android/sdk-video"]
 voice = ["scion-ios/voice", "scion-android/voice"]
+# `scion_core::background` over `BGTaskScheduler` on iOS and `JobScheduler` on Android.
+sdk-background-tasks = ["scion-platform/sdk-background-tasks", "scion-ios/background", "scion-android/background"]
+# The older name of the same feature.
+background = ["sdk-background-tasks"]
 
 [dependencies]
 pulldown-cmark.workspace = true

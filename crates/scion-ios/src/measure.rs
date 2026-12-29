@@ -13,10 +13,13 @@ use objc2::{AnyThread, MainThreadMarker};
 use objc2_core_foundation::{CFAttributedString, CFRange, CGFloat, CGRect, CGSize};
 use objc2_core_text::CTFramesetter;
 use objc2_foundation::{NSAttributedString, NSDictionary, NSString};
-use objc2_ui_kit::{NSFontAttributeName, NSLineBreakMode, UIFont, UILabel};
+use objc2_ui_kit::{NSFontAttributeName, NSLineBreakMode, UIFont, UILabel, UISwitch};
+use scion_core::component::Extent;
+use scion_core::{FontWeight, WidgetKind};
 use scion_layout::{TextMeasurer, TextTraits};
 
-use crate::common::css_weight_to_uikit_weight;
+use crate::fonts::FontRegistry;
+use crate::text_layout::{self, Setting};
 
 /// Native iOS [`TextMeasurer`] backed by a reusable main-thread `UILabel::sizeThatFits`.
 ///
@@ -24,6 +27,8 @@ use crate::common::css_weight_to_uikit_weight;
 /// and CSS `weight` using authentic UIKit typography metrics.
 pub struct IosTextMeasurer {
     label: Retained<UILabel>,
+    /// The size of a `UISwitch` on this system, once one was laid out.
+    switch: Option<(f32, f32)>,
 }
 
 impl IosTextMeasurer {
@@ -32,7 +37,7 @@ impl IosTextMeasurer {
         let label = UILabel::initWithFrame(mtm.alloc(), CGRect::ZERO);
         label.setNumberOfLines(0);
         label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
-        Self { label }
+        Self { label, switch: None }
     }
 }
 
@@ -44,9 +49,7 @@ impl TextMeasurer for IosTextMeasurer {
         weight: u16,
         max_width: Option<f32>,
     ) -> (f32, f32) {
-        let ui_weight = css_weight_to_uikit_weight(weight) as CGFloat;
-        let font = UIFont::systemFontOfSize_weight(font_size.max(1.0) as CGFloat, ui_weight);
-        self.measure_with_font(text, &font, max_width)
+        self.measure_with_traits(text, font_size, weight, TextTraits::default(), max_width)
     }
 
     fn measure_with_traits(
@@ -57,15 +60,15 @@ impl TextMeasurer for IosTextMeasurer {
         traits: TextTraits,
         max_width: Option<f32>,
     ) -> (f32, f32) {
-        if !traits.tabular_numerals {
-            return self.measure(text, font_size, weight, max_width);
+        // The exact font the mounter renders, so prices and metrics never truncate.
+        let size = CGFloat::from(font_size.max(1.0));
+        let font = crate::fonts::font(&traits, size, weight);
+        let setting = Setting::new(&traits, size, false);
+        if setting.is_plain() {
+            self.measure_with_font(text, &font, max_width)
+        } else {
+            measure_lines(text, &font, &setting, max_width)
         }
-        // Tabular digits are wider than proportional ones: measure with the exact font the
-        // mounter renders so prices and metrics never truncate.
-        let ui_weight = css_weight_to_uikit_weight(weight) as CGFloat;
-        let font =
-            UIFont::monospacedDigitSystemFontOfSize_weight(font_size.max(1.0) as CGFloat, ui_weight);
-        self.measure_with_font(text, &font, max_width)
     }
 
     fn measure_rich(
@@ -78,57 +81,70 @@ impl TextMeasurer for IosTextMeasurer {
     ) -> (f32, f32) {
         // The exact attributed string the mounter renders (color does not affect metrics).
         let base = crate::rich::BaseStyle {
-            size: font_size.max(1.0) as CGFloat,
+            size: CGFloat::from(font_size.max(1.0)),
             weight,
             color: 0x0000_00FF,
-            tabular: traits.tabular_numerals,
+            traits,
+            rtl: false,
         };
-        self.label.setAttributedText(Some(&crate::rich::attributed(spans, base)));
-        let constraint_w = max_width
-            .filter(|w| w.is_finite() && *w >= 0.0)
-            .map(f64::from)
-            .unwrap_or(10_000.0);
-        let fitted = self.label.sizeThatFits(CGSize::new(constraint_w as CGFloat, 100_000.0));
-        let empty = spans.iter().all(|s| s.text.is_empty());
-        let width = if empty {
-            0.0
-        } else {
-            let w = fitted.width.ceil() as f32;
-            max_width.filter(|l| l.is_finite()).map_or(w, |l| w.min(l.max(0.0)))
-        };
-        (width, fitted.height.ceil() as f32)
+        crate::rich::show(&self.label, spans, base);
+        let fitted = self.label.sizeThatFits(CGSize::new(limit(max_width), 100_000.0));
+        fit(spans.iter().all(|s| s.text.is_empty()), fitted, max_width)
     }
+
+    fn register_font(&mut self, family: &str, weight: FontWeight, bytes: &[u8]) {
+        FontRegistry::shared().register(family, weight, bytes);
+    }
+
+    fn control_size(&mut self, kind: WidgetKind) -> (f32, f32) {
+        match kind {
+            // iOS 26 has a wider one than the systems before it.
+            WidgetKind::Switch => *self.switch.get_or_insert_with(|| {
+                let mtm = MainThreadMarker::from(&*self.label);
+                let size = UISwitch::initWithFrame(mtm.alloc(), CGRect::ZERO).bounds().size;
+                (size.width as f32, size.height as f32)
+            }),
+            _ => match kind.component().extent {
+                Extent::Fixed(_, size) | Extent::Wide(_, size) => size,
+                _ => (0.0, 0.0),
+            },
+        }
+    }
+}
+
+/// The widest a line may get.
+fn limit(max_width: Option<f32>) -> CGFloat {
+    max_width.filter(|w| w.is_finite() && *w >= 0.0).map_or(10_000.0, CGFloat::from)
+}
+
+/// `size` in whole points, within `max_width`; empty text keeps its line's height only.
+fn fit(empty: bool, size: CGSize, max_width: Option<f32>) -> (f32, f32) {
+    let width = if empty { 0.0 } else { size.width.ceil() as f32 };
+    let width = max_width.filter(|l| l.is_finite()).map_or(width, |l| width.min(l.max(0.0)));
+    (width.max(0.0), size.height.ceil().max(0.0) as f32)
+}
+
+/// Measures the lines the mounter draws for text with its own line height, spacing or line limit.
+fn measure_lines(text: &str, font: &UIFont, setting: &Setting, max_width: Option<f32>) -> (f32, f32) {
+    let sample = if text.is_empty() { " " } else { text };
+    let string = text_layout::attributed(sample, font, None, setting);
+    let lines = text_layout::lay_out(&string, font, setting, limit(max_width));
+    fit(text.is_empty(), CGSize::new(lines.width, lines.height), max_width)
 }
 
 impl IosTextMeasurer {
     fn measure_with_font(&mut self, text: &str, font: &UIFont, max_width: Option<f32>) -> (f32, f32) {
         let sample = if text.is_empty() { " " } else { text };
-        let ns_text = NSString::from_str(sample);
+        // Rich text leaves its own line limit behind.
+        self.label.setNumberOfLines(0);
+        self.label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
         // SAFETY: `font` is a valid retained `UIFont` on the main thread.
         unsafe {
             self.label.setFont(Some(font));
         }
-        self.label.setText(Some(&ns_text));
-
-        let constraint_w = max_width
-            .filter(|w| w.is_finite() && *w >= 0.0)
-            .map(f64::from)
-            .unwrap_or(10_000.0);
-        let fitted = self
-            .label
-            .sizeThatFits(CGSize::new(constraint_w as CGFloat, 100_000.0));
-
-        let width = if text.is_empty() {
-            0.0
-        } else {
-            let w = fitted.width.ceil() as f32;
-            match max_width {
-                Some(limit) if limit.is_finite() => w.min(limit.max(0.0)),
-                _ => w,
-            }
-        };
-        let height = fitted.height.ceil() as f32;
-        (width.max(0.0), height.max(0.0))
+        self.label.setText(Some(&NSString::from_str(sample)));
+        let fitted = self.label.sizeThatFits(CGSize::new(limit(max_width), 100_000.0));
+        fit(text.is_empty(), fitted, max_width)
     }
 }
 
@@ -144,11 +160,24 @@ impl TextMeasurer for CoreTextMeasurer {
         weight: u16,
         max_width: Option<f32>,
     ) -> (f32, f32) {
+        self.measure_with_traits(text, font_size, weight, TextTraits::default(), max_width)
+    }
+
+    fn measure_with_traits(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        traits: TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let size = CGFloat::from(font_size.max(1.0));
+        let font = crate::fonts::font(&traits, size, weight);
+        let setting = Setting::new(&traits, size, false);
+        if !setting.is_plain() {
+            return measure_lines(text, &font, &setting, max_width);
+        }
         let sample = if text.is_empty() { " " } else { text };
-        let font = UIFont::systemFontOfSize_weight(
-            font_size.max(1.0) as CGFloat,
-            css_weight_to_uikit_weight(weight) as CGFloat,
-        );
         // SAFETY: `NSFontAttributeName` is a UIKit constant whose value is a `UIFont`.
         let string = unsafe {
             let attributes =
@@ -179,14 +208,10 @@ impl TextMeasurer for CoreTextMeasurer {
                 ptr::null_mut(),
             )
         };
-        let width = if text.is_empty() {
-            0.0
-        } else {
-            let width = fitted.width.ceil() as f32;
-            max_width
-                .filter(|w| w.is_finite())
-                .map_or(width, |limit| width.min(limit.max(0.0)))
-        };
-        (width, fitted.height.ceil() as f32)
+        fit(text.is_empty(), fitted, max_width)
+    }
+
+    fn register_font(&mut self, family: &str, weight: FontWeight, bytes: &[u8]) {
+        FontRegistry::shared().register(family, weight, bytes);
     }
 }

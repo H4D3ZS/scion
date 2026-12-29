@@ -1,14 +1,18 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scion_cli::check::run_check;
 use scion_cli::dev::run_gc;
 use scion_cli::docs::generate_llms_txt;
 use scion_cli::mcp::McpServer;
+use scion_cli::app_identity::AppIdentity;
 use scion_cli::scaffold::scaffold_project;
+use scion_cli::ship::ShipPlatform;
 use scion_cli::verify::{
     run_hello_lippie_parity, run_verify_hello_lippie, run_verify_with_builder,
 };
+use scion_ui::prelude::VirtualList;
 use serde_json::{Value, json};
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
@@ -22,16 +26,43 @@ fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn a_short_list_is_not_reported_as_repeated_copy_but_four_equal_cards_are() {
+    let repeated = |builder: fn(&mut scion_core::Runtime)| {
+        let report = run_verify_with_builder("rows", builder);
+        report.violations.into_iter().any(|v| v.kind == "duplicated_boilerplate")
+    };
+    // Two rows in a window that keeps room for ten: the spare ones are hidden.
+    assert!(!repeated(|rt| rt.build(|cx| {
+        cx.screen(|cx| {
+            VirtualList::builder(|| 2, 56.0).viewport_height(560.0).build(cx, |cx, i| {
+                cx.reactive_text(move || if i.get() == 0 { "Milk".into() } else { "Bread".into() });
+            });
+        });
+    })));
+    assert!(repeated(|rt| rt.build(|cx| {
+        cx.screen(|cx| {
+            for _ in 0..4 {
+                cx.vstack(|cx| {
+                    cx.text("Revenue");
+                });
+            }
+        });
+    })));
+}
+
+#[test]
 fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check() {
     let tmp = unique_temp_dir("new");
     let res = scaffold_project(&tmp, "demo-app").expect("scaffold project");
-    assert_eq!(res.files.len(), 13);
+    assert_eq!(res.files.len(), 16);
     // A modular workspace: a thin root package, the shell, the tokens and one feature crate.
     for rel in [
         "Cargo.toml",
         "src/lib.rs",
         "src/main.rs",
         ".mcp.json",
+        "scion.toml",
+        ".gitignore",
         "crates/app-shell/Cargo.toml",
         "crates/app-shell/src/lib.rs",
         "crates/design-tokens/Cargo.toml",
@@ -39,12 +70,29 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
         "crates/features/home/Cargo.toml",
         "crates/features/home/src/lib.rs",
         "crates/features/home/src/screens/home.rs",
+        "tests/app.rs",
     ] {
         assert!(res.root.join(rel).is_file(), "{rel}");
     }
+    // The home screen takes its theme from the shell; an unused dependency warns on a fresh build.
+    let home_manifest = fs::read_to_string(res.root.join("crates/features/home/Cargo.toml")).unwrap();
+    assert!(!home_manifest.contains("design-tokens"), "{home_manifest}");
     let root_lib = fs::read_to_string(res.root.join("src/lib.rs")).unwrap();
     assert!(root_lib.contains("pub use app_shell::build_app;"));
     assert!(root_lib.contains("scion::android_entry!(build_app);"));
+
+    // The settings load as they are, and as they are with every comment taken away.
+    let settings = fs::read_to_string(res.root.join("scion.toml")).unwrap();
+    for settings in [settings.clone(), settings.replace("# icon", "icon").replace("# splash", "splash")] {
+        fs::write(res.root.join("scion.toml"), settings).unwrap();
+        fs::write(res.root.join("icon.png"), "").unwrap();
+        for platform in [ShipPlatform::Ios, ShipPlatform::Android] {
+            let app = AppIdentity::load(&res.root, platform).unwrap();
+            assert_eq!(app.name.as_deref(), Some("Demo App"));
+            assert_eq!(app.bundle_id.as_deref(), Some("com.example.demoapp"));
+        }
+    }
+    assert!(fs::read_to_string(res.root.join(".gitignore")).unwrap().contains("/target\n"));
 
     // `.mcp.json` must be valid JSON wired to `scion mcp`.
     let mcp_raw = fs::read_to_string(res.root.join(".mcp.json")).unwrap();
@@ -95,7 +143,7 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
     // Static check passes cleanly on freshly scaffolded repo.
     let clean = run_check(&res.root, false);
     assert!(clean.passed, "expected clean check: {:?}", clean.diagnostics);
-    assert_eq!(clean.rust_files_scanned, 6);
+    assert_eq!(clean.rust_files_scanned, 7);
 
     // Adding a forbidden .swift file or unsafe block triggers static guardrail errors!
     fs::write(res.root.join("Bad.swift"), "import SwiftUI").unwrap();
@@ -195,14 +243,23 @@ fn scion_docs_llms_covers_all_widgets_signals_clock_and_mcp_tools() {
     }
 }
 
+/// Every part of a report that can fail it. `passed` alone does not say which one did, and a failure
+/// seen once under load is not there to be asked again.
+fn why_it_failed(report: &scion_cli::verify::VerifyReport) -> String {
+    format!(
+        "violations: {:?}\nparity: {:?}\ninteraction: {:?}\nframe budget: {:?}\nwasm guest against native: {:?}",
+        report.violations,
+        report.parity.failures,
+        report.interaction.failures,
+        report.perf,
+        report.dual_target_parity.as_ref().map(|parity| (parity.passed, &parity.failures)),
+    )
+}
+
 #[test]
 fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
     let report = run_verify_hello_lippie();
-    assert!(
-        report.passed,
-        "verify failed with violations: {:?}, parity failures: {:?}",
-        report.violations, report.parity.failures
-    );
+    assert!(report.passed, "{}", why_it_failed(&report));
     let parity = report.dual_target_parity.as_ref().expect("source tree is present");
     assert!(parity.passed, "AOT and wasm diverged: {:?}", parity.failures);
     assert_eq!(parity.frames_compared, 12);
@@ -210,7 +267,7 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
     assert!(parity.memory_bytes > 0 && parity.memory_bytes < parity.memory_budget_bytes);
     assert!(report.perf.p99_frame_ms < 2.0, "{:?}", report.perf);
 
-    assert_eq!(report.total_scenarios, 22);
+    assert_eq!(report.total_scenarios, 24);
     assert_eq!(report.total_violations, 0);
     assert_eq!(report.parity.flex_passed, 18);
     assert_eq!(report.parity.hit_passed, 12);
@@ -223,6 +280,8 @@ fn scion_verify_passes_universal_device_matrix_and_42_parity_cases() {
         "se-375x667",
         "pro-393x852-ime",
         "pro-393x852-rtl",
+        "pro-393x852-dark-1.0x",
+        "pro-393x852-light-3.1x",
         "promax-430x932",
         "landscape-852x393",
         "foldable-673x841",
@@ -416,7 +475,7 @@ fn scion_mcp_json_rpc_drives_inspect_tap_type_viewport_clock_and_verify() {
         }))
         .expect("tap_node response");
     assert_eq!(tap["result"]["structuredContent"]["dispatched"], true);
-    let after_nodes = tap["result"]["structuredContent"]["tree"]["nodes"]
+    let after_nodes = tap["result"]["structuredContent"]["changed"]
         .as_array()
         .unwrap();
     let counter_after = after_nodes
@@ -438,7 +497,7 @@ fn scion_mcp_json_rpc_drives_inspect_tap_type_viewport_clock_and_verify() {
             }
         }))
         .expect("type_text response");
-    let typed_nodes = typed["result"]["structuredContent"]["tree"]["nodes"]
+    let typed_nodes = typed["result"]["structuredContent"]["changed"]
         .as_array()
         .unwrap();
     let greeting = typed_nodes
@@ -626,6 +685,7 @@ fn scion_mcp_get_stores_reports_live_bloc_state_history_and_clock_effects() {
     assert_eq!(history[1]["timestamp_ms"], 200);
 }
 
+#[allow(deprecated)]
 #[test]
 fn scion_mcp_drives_focus_submit_gesture_and_refresh_tools() {
     let mut server = McpServer::with_builder(|rt| {
@@ -732,7 +792,7 @@ fn scion_mcp_http_requires_bearer_token_on_non_loopback_host() {
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
 
     let build_request = |auth: Option<&str>| -> String {
-        let mut req = String::from("POST / HTTP/1.1\r\nHost: example.com\r\n");
+        let mut req = String::from("POST / HTTP/1.1\r\nHost: localhost:7332\r\nContent-Type: application/json\r\n");
         if let Some(a) = auth {
             req.push_str(&format!("Authorization: {a}\r\n"));
         }
@@ -768,6 +828,26 @@ fn scion_mcp_http_requires_bearer_token_on_non_loopback_host() {
     // 4. Loopback server (no token required) serves without any Authorization header.
     let loopback = server.handle_http_request(build_request(None).as_bytes(), None);
     assert!(String::from_utf8_lossy(&loopback).starts_with("HTTP/1.1 200"));
+
+    // 5. It refuses whatever a web page could send it.
+    for (from, to) in [
+        ("Content-Type: application/json\r\n", "Content-Type: text/plain\r\n"),
+        ("Content-Type: application/json\r\n", ""),
+        ("Host: localhost:7332\r\n", "Host: localhost:7332\r\nOrigin: https://evil.example\r\n"),
+        ("Host: localhost:7332\r\n", "Host: localhost:7332\r\nOrigin: null\r\n"),
+        ("Host: localhost:7332\r\n", "Host: rebound.example:7332\r\n"),
+        ("Host: localhost:7332\r\n", "Host: localhost.evil.example\r\n"),
+    ] {
+        let request = build_request(None).replace(from, to);
+        let refused = server.handle_http_request(request.as_bytes(), None);
+        let refused = String::from_utf8_lossy(&refused);
+        assert!(refused.starts_with("HTTP/1.1 403") && !refused.contains("serverInfo"), "{request}\n{refused}");
+    }
+    for host in ["127.0.0.1:7332", "[::1]:7332", "LOCALHOST"] {
+        let request = build_request(None).replace("localhost:7332", host);
+        let served = server.handle_http_request(request.as_bytes(), None);
+        assert!(String::from_utf8_lossy(&served).starts_with("HTTP/1.1 200"), "{host}");
+    }
 }
 
 #[test]
@@ -914,16 +994,29 @@ fn scion_identity_detects_touch_target_and_parity_violations() {
 }
 
 #[test]
-fn scion_verify_screen_flag_boots_into_deep_linked_route() {
-    use scion_cli::verify::{resolve_initial_screen, run_verify_hello_lippie_on_screen};
+fn scion_verify_screen_flag_records_the_request_and_never_claims_the_boot() {
+    use scion_cli::verify::{VerifyOutcome, resolve_initial_screen, run_verify_hello_lippie_on_screen};
 
     assert_eq!(resolve_initial_screen(Some("/cart")), Some("cart".to_string()));
     assert_eq!(resolve_initial_screen(Some("  ")), None);
     assert_eq!(resolve_initial_screen(None), None);
 
+    // The bundled app has no router, so there is no `checkout` to open. This used to pass on an audit of the
+    // launch screen, which is an answer to another question.
     let report = run_verify_hello_lippie_on_screen(Some("checkout"));
-    assert_eq!(report.booted_screen.as_deref(), Some("checkout"));
-    assert!(report.passed, "deep-launched verify must still pass audits");
+    assert_eq!(report.requested_screen.as_deref(), Some("checkout"));
+    assert_eq!(report.routes.outcome, VerifyOutcome::Unsupported);
+    assert!(!report.passed && report.scenarios.is_empty(), "{:?}", report.routes);
+    assert!(report.error.as_deref().is_some_and(|error| error.contains("no `Router`")), "{:?}", report.error);
+
+    let json = serde_json::to_string(&report).expect("the report serializes");
+    assert!(!json.contains("booted_screen"), "only `routes`, which is read from the tree, says what was shown: {json}");
+
+    // Asking for nothing is reported as nothing, not as the default route under another name.
+    let plain = run_verify_hello_lippie_on_screen(None);
+    assert_eq!(plain.requested_screen, None);
+    assert!(plain.passed, "{}", why_it_failed(&plain));
+    assert!(plain.routes.summary.starts_with("only the launch screen was verified"), "{}", plain.routes.summary);
 }
 
 #[test]
@@ -1033,8 +1126,8 @@ fn run_check_flags_scion009_through_012_on_violating_fixtures() {
     write("crates/ui-screens/src/catalog.rs", "fn v(cx: &C) { cx.rect().background(0xFF3366FF); }\n");
     // SCION010: float money field.
     write("crates/domain-cart/src/money.rs", "pub struct Line { pub price: f64 }\n");
-    // SCION011: unpooled lazy_list.
-    write("crates/ui-screens/src/feed.rs", "fn v(cx: &C) { cx.lazy_list(n, row); }\n");
+    // SCION011: a lazy_list, which draws no rows whatever it is given.
+    write("crates/ui-screens/src/feed.rs", "fn v(cx: &C) { cx.lazy_list(n, row).template_id(1); }\n");
     // SCION012: framework import in a domain crate.
     write("crates/domain-cart/src/lib.rs", "use scion_core::Signal;\n");
 
@@ -1058,10 +1151,10 @@ fn run_check_passes_compliant_ddd_and_ui_fixtures() {
         fs::write(&p, body).unwrap();
     };
     write("Cargo.toml", "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n");
-    // Token color, pooled list + full 4-state handling.
+    // Token color, virtual list + full 4-state handling.
     write(
         "crates/ui-screens/src/catalog.rs",
-        "fn v(cx: &C, q: Q) { cx.rect().background(theme.accent); match q { QueryState::Loading=>a, QueryState::Error(_)=>b, QueryState::Ready(x)=>c, QueryState::Idle=>d }; cx.lazy_list(n, row).template_id(1); }\n",
+        "fn v(cx: &C, q: Q) { cx.rect().background(theme.accent); match q { QueryState::Loading=>a, QueryState::Error(_)=>b, QueryState::Ready(x)=>c, QueryState::Idle=>d }; VirtualList::builder(n, 56.0).build(cx, row); }\n",
     );
     // i64 money, pure domain.
     write("crates/domain-cart/src/lib.rs", "use std::fmt; pub struct Money { pub minor_units: i64 }\n");
@@ -1159,6 +1252,17 @@ fn verify_skips_hidden_subtrees_and_honors_the_display_type_cap() {
     assert!(shown.violations.iter().any(|v| v.kind == "touch_target_too_small"));
 }
 
+/// Where Cargo keeps the intermediates of the project at `root`, which can be outside of it.
+fn cargo_build_directory(root: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("cargo")
+        .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
+        .current_dir(root)
+        .output()
+        .ok()?;
+    let metadata: Value = serde_json::from_slice(&out.stdout).ok()?;
+    metadata["build_directory"].as_str().map(PathBuf::from)
+}
+
 /// `scion new` then `scion check --strict` and `scion verify` in the scaffolded workspace: the
 /// commands an agent runs mean the same thing in a user project as in the framework checkout.
 /// Slow (compiles the scaffold and its verify harness), so opt-in:
@@ -1196,9 +1300,37 @@ fn scaffold_passes_scion_check_strict_and_scion_verify() {
         String::from_utf8_lossy(&verify.stderr)
     );
     assert_eq!(report["app"], "verified-app");
-    assert!(res.root.join(scion_cli::verify::PROJECT_HARNESS_DIR).join("Cargo.toml").is_file());
+    // The harness itself is one that every project uses; the project keeps what it resolved to.
+    assert!(res.root.join(scion_cli::verify::PROJECT_HARNESS_DIR).join("Cargo.lock").is_file());
 
+    let intermediates = cargo_build_directory(&res.root);
     let _ = fs::remove_dir_all(&tmp);
+    if let Some(dir) = intermediates.filter(|dir| dir.file_name().is_some_and(|name| {
+        name.to_string_lossy().starts_with("verified-app-")
+    })) {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// An agent parses stdout: a project that cannot be verified still answers with a JSON report.
+#[test]
+fn verify_reports_a_project_it_cannot_build_as_json() {
+    let root = unique_temp_dir("verify_error");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "").unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[workspace]\n").unwrap();
+    for args in [&["verify"][..], &["verify", "--summary"]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_scion"))
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .expect("run scion verify");
+        assert!(!out.status.success());
+        let report: Value = serde_json::from_slice(&out.stdout).expect("verify error JSON");
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["error"], "package `demo` does not depend on `scion`");
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1252,6 +1384,19 @@ fn scion_mcp_workspace_tools_search_patch_check_and_imports_stay_inside_the_root
     assert_eq!(hits["hits"][0]["path"], "src/lib.rs");
     assert_eq!(hits["hits"][0]["line"], 1);
 
+    // A common word returns a first page and says there is more; the caller can ask for the rest.
+    fs::write(root.join("many.txt"), "needle\n".repeat(60)).unwrap();
+    for (args, count, truncated) in [
+        (json!({"query": "needle"}), 50, true),
+        (json!({"query": "needle", "max_results": 200}), 60, false),
+    ] {
+        let (err, hits) = call(&mut server, "search", args);
+        assert!(!err);
+        assert_eq!(hits["hits"].as_array().unwrap().len(), count);
+        assert_eq!(hits["truncated"], truncated);
+    }
+    fs::remove_file(root.join("many.txt")).unwrap();
+
     let (err, msg) = call(&mut server, "search", json!({"query": "x", "path": "../"}));
     assert!(err && msg.as_str().unwrap().contains("`..`"));
 
@@ -1291,6 +1436,59 @@ fn scion_mcp_workspace_tools_search_patch_check_and_imports_stay_inside_the_root
     assert!(!err);
     let (err, msg) = call(&mut read_only, "patch_apply", json!({"diff": diff}));
     assert!(err && msg.as_str().unwrap().contains("read-only"));
+    // Nor do they run the project's code; the static check does not.
+    for (tool, args) in [
+        ("scion_verify", json!({})),
+        ("scion_check", json!({"cargo": true})),
+    ] {
+        let (err, msg) = call(&mut read_only, tool, args);
+        assert!(
+            err && msg.as_str().unwrap().contains("read-only"),
+            "{tool}: {msg}"
+        );
+    }
+    let (err, check) = call(&mut read_only, "scion_check", json!({"strict": false}));
+    assert!(!err, "{check}");
+    // Locating the release binaries would start Cargo, so the strict check says it did not.
+    let (err, check) = call(&mut read_only, "scion_check", json!({}));
+    assert!(!err, "{check}");
+    let checks = check["receipt"]["checks"].as_array().unwrap();
+    let audit = checks.iter().find(|c| c["name"] == "release_binary_audit");
+    assert_eq!(audit.unwrap()["outcome"], "skipped", "{check}");
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scion_check_flags_an_asset_that_is_not_packaged() {
+    let root = std::env::temp_dir().join(format!("scion_check_assets_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for dir in ["src", "assets"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    for file in ["logo.png", "logo.psd", "seed.toml"] {
+        fs::write(root.join("assets").join(file), file).unwrap();
+    }
+    // This file must not name an asset itself: `scion check` reads it too.
+    let assets = "assets";
+    let source = format!(
+        "fn view(cx: &mut Cx) {{\n    cx.image(ImageSource::Asset(\"{assets}/logo.png\".into()));\n    \
+         cx.image(ImageSource::Asset(\"sf:star\".into()));\n    \
+         let seed = include_str!(\"{assets}/seed.toml\");\n    \
+         cx.image(ImageSource::Asset(\"logo.png\".into()));\n    \
+         cx.image(ImageSource::Asset(\"{assets}/logo.psd\".into()));\n    \
+         cx.image(ImageSource::Asset(\"{assets}/hero.png\".into()));\n}}\n"
+    );
+    fs::write(root.join("src/lib.rs"), source).unwrap();
+    let report = run_check(&root, false);
+    let _ = fs::remove_dir_all(&root);
+    let mut found: Vec<_> =
+        report.diagnostics.iter().filter(|d| d.code == "SCION007").map(|d| d.message.as_str()).collect();
+    found.sort_unstable();
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(found[0].contains("'logo.png' is packaged as 'assets/logo.png'"), "{found:?}");
+    assert!(found[1].contains("hero.png' does not exist"), "{found:?}");
+    assert!(found[2].contains("logo.psd' is not packaged"), "{found:?}");
+    assert!(!report.passed);
 }

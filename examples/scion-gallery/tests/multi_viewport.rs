@@ -455,6 +455,6 @@ fn progress_ring_label_clears_the_stroke() {
     h.relayout();
     let ring = tagged(&h, "progress-ring").unwrap().1;
     let label = tagged(&h, "progress-ring-label").unwrap().1;
-    let inset = (120.0f32 * 0.1).clamp(4.0, 12.0) + scion_ui::controls::RING_LABEL_GAP;
+    let inset = scion_ui::controls::ring_label_inset(120.0);
     assert!(label.x >= ring.x + inset - 0.5 && label.x + label.width <= ring.x + ring.width - inset + 0.5, "{label:?} in {ring:?}");
 }

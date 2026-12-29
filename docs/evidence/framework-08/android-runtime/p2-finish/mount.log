@@ -1,0 +1,41 @@
+Tue Dec 29 06:56:39 UTC 2026
+Status: ok
+stage=mount a11y-nodes=29 views=37
+view_tree: failed=11, passed=19
+accessibility: failed=17, inconclusive=1, passed=12
+view_tree same_class: 30/30
+view_tree same_size: 24/30
+view_tree exact: 17/30
+  FAILED accessibility probe.text d3: want android.widget.TextView [11, 147, 550, 66], got android.widget.TextView [11, 147, 539, 66]
+  FAILED accessibility probe.text_input d3: want android.widget.EditText [11, 345, 550, 121], got android.widget.EditText [11, 345, 539, 121]
+  FAILED accessibility probe.scroll_view d3: want android.widget.ScrollView [11, 472, 550, 165], got android.widget.ScrollView [11, 472, 539, 165]
+  FAILED accessibility probe.scroll_child d4: want android.widget.TextView [11, 472, 495, 330], got android.widget.TextView [11, 472, 495, 165]
+  FAILED accessibility probe.lazy_list d3: want android.widget.ScrollView [11, 642, 550, 110], got android.widget.ScrollView [11, 642, 539, 110]
+  FAILED accessibility probe.rich_text d3: want android.widget.EditText [11, 1291, 550, 138], got android.widget.EditText [11, 1291, 539, 138]
+  FAILED view_tree probe.switch d3: want dev.scion.runner.ScionControls$Toggle [11, 1551, 143, 88], got dev.scion.runner.ScionControls$Toggle [11, 1529, 143, 132]
+  FAILED accessibility probe.switch d3: want android.widget.Switch [11, 1687, 143, 88], got android.widget.Switch [11, 1665, 143, 132]
+  FAILED view_tree probe.readout.viewport d3: want android.widget.TextView [11, 11, 508, 93], got android.widget.TextView [11, 11, 508, 58]
+  FAILED accessibility probe.readout.viewport d3: want android.widget.TextView [561, 147, 508, 93], got android.widget.TextView [561, 147, 508, 58]
+  FAILED view_tree probe.readout.sdk d3: want android.widget.TextView [11, 109, 508, 31], got android.widget.TextView [11, 75, 508, 29]
+  FAILED accessibility probe.readout.sdk d3: want android.widget.TextView [561, 245, 508, 31], got android.widget.TextView [561, 211, 508, 29]
+  FAILED view_tree probe.readout.store d3: want android.widget.TextView [11, 146, 508, 31], got android.widget.TextView [11, 109, 508, 29]
+  FAILED accessibility probe.readout.store d3: want android.widget.TextView [561, 282, 508, 31], got android.widget.TextView [561, 245, 508, 29]
+  FAILED view_tree probe.readout.bound d3: want android.widget.TextView [11, 182, 508, 62], got android.widget.TextView [11, 144, 508, 58]
+  FAILED accessibility probe.readout.bound d3: want android.widget.TextView [561, 318, 508, 62], got android.widget.TextView [561, 280, 508, 58]
+  FAILED view_tree probe.measured d3: want android.widget.TextView [11, 250, 413, 227], got android.widget.TextView [11, 207, 413, 140]
+  FAILED accessibility probe.measured d3: want android.widget.TextView [561, 386, 413, 227], got android.widget.TextView [561, 343, 413, 140]
+  FAILED view_tree probe.btn.sdk d3: want android.widget.Button [11, 482, 508, 88], got android.widget.Button [11, 353, 508, 88]
+  FAILED accessibility probe.btn.sdk d3: want android.widget.Button [561, 618, 508, 88], got android.widget.Button [561, 489, 508, 88]
+  FAILED view_tree probe.btn.push d3: want android.widget.Button [11, 575, 508, 88], got android.widget.Button [11, 446, 508, 88]
+  FAILED accessibility probe.btn.push d3: want android.widget.Button [561, 711, 508, 88], got android.widget.Button [561, 582, 508, 88]
+  FAILED view_tree probe.btn.pop d3: want android.widget.Button [11, 669, 508, 88], got android.widget.Button [11, 540, 508, 88]
+  FAILED accessibility probe.btn.pop d3: want android.widget.Button [561, 805, 508, 88], got android.widget.Button [561, 676, 508, 88]
+  FAILED view_tree probe.btn.sheet d3: want android.widget.Button [11, 762, 508, 88], got android.widget.Button [11, 633, 508, 88]
+  FAILED accessibility probe.btn.sheet d3: want android.widget.Button [561, 898, 508, 88], got android.widget.Button [561, 769, 508, 88]
+  FAILED view_tree probe.btn.store d3: want android.widget.Button [11, 856, 508, 88], got android.widget.Button [11, 727, 508, 88]
+  FAILED accessibility probe.btn.store d3: want android.widget.Button [561, 992, 508, 88], got android.widget.Button [561, 863, 508, 88]
+probe.readout.viewport: vp w=392.73 h=850.91 s=2.75 fs=1.00 dark=1 top=49.5 bot=48.0 left=0.0 right=0.0 kb=0.0 rtl=0
+probe.readout.sdk: sdk: not run
+probe.readout.store: store: read kept-across-restart
+probe.readout.bound: bound text="probe" rich="rich" num=50.0 toggle=true submits=0
+wrote docs/evidence/framework-08/android-runtime/p2-finish/mount-report.json

@@ -5,7 +5,7 @@ description: Side-by-side widget, state, rendering engine, memory, APK size, and
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Flutter replaces the OS UI toolkit with its own Dart runtime and Impeller/Skia rendering engine. Scion takes the opposite trade-off: **compile directly to native ARM64 Rust and drive authentic OS views**, trading custom canvas uniformity for smaller binaries, lower RAM, and native OS accessibility/input physics.
+Flutter replaces the OS UI toolkit with its own Dart runtime and Impeller/Skia rendering engine. Scion takes the opposite trade-off: **compile directly to native ARM64 Rust and drive authentic OS views**, trading custom canvas uniformity for smaller binaries and native OS accessibility/input physics.
 
 ## Trade-Offs & Measured Deltas
 
@@ -14,11 +14,12 @@ Flutter replaces the OS UI toolkit with its own Dart runtime and Impeller/Skia r
 | **Rendering surface** | Impeller / Skia custom canvas | Authentic UIKit & Android Views (wgpu isolated to explicit shader/metal leaf) |
 | **iOS installed size (arm64)** | `13.7 MB` (`Flutter.framework` alone is `10.0 MB`) | **`1.4–1.8 MB`** (links only system frameworks) |
 | **Android Release APK (arm64-v8a)** | `~15 MB` | **`941 KB`** (zero Gradle in user repo) |
-| **iOS memory (iPhone XR A12)** | `94.9–95.4 MB` RSS | **`10.0–15.0 MB`** `phys_footprint` (`68.0 MB` on 400 blurred glass cards) |
-| **iOS `theme_rebuild` dropped frames** | `0 / 0 / 0` (work P99 `3.2–3.4 ms`) | **`0 / 0 / 0`** (work P99 `10.3–22.6 ms` — less headroom than Flutter on heavy swaps) |
+| **iOS `theme_rebuild`, missed main-thread intervals** | `0 / 0 / 0` (work P99 `3.2–3.4 ms`) | **`0 / 0 / 0`** (work P99 `10.3–22.6 ms` — less headroom on heavy swaps) |
 | **Hot reload (Simulator, debug)** | `194–310 ms` (`flutter run --machine`) | **`164–183 ms`** (`scion dev`, `.wasm` guest swap preserving state) |
 | **Business logic throughput (1M events)** | `163 ns/event` (Dart AOT) | **`84.6 ns/event`** (Rust AOT `Store<B>`, `1.9×` faster) |
 | **Warm logic test loop** | `1.31–1.37 s` (`flutter test`) | **`0.26–0.31 s`** (`cargo test`, `~5×` faster) |
+
+The frame probe is a display link on the main thread. It cannot see Flutter's raster thread or the iOS render server, so `0` does not prove that every frame reached the display on time. Memory is not in the table because the two apps reported different measures: Scion used `10.0–15.0 MB` of `phys_footprint` (`68.0 MB` on 400 blurred glass cards), and the Flutter app reported its peak RSS.
 
 ## Widget Tree & State Rebuilds
 

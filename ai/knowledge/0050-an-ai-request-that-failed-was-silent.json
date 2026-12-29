@@ -1,0 +1,84 @@
+{
+  "area": [
+    "ai",
+    "evidence"
+  ],
+  "evidence": [
+    {
+      "contents": "The bounded wait",
+      "path": "crates/scion-ai/src/effect.rs"
+    },
+    {
+      "contents": "N1 to N3 and N6",
+      "path": "docs/evidence/framework-09/audit/capability-matrix.md"
+    }
+  ],
+  "id": "0050-an-ai-request-that-failed-was-silent",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The store gets a last event when a stream ends.",
+      "correction": "Only a complete answer had one. The error was dropped."
+    },
+    {
+      "assumption": "An engine that is available can answer.",
+      "correction": "Two of three were stubs."
+    }
+  ],
+  "known_limitations": [
+    "The iOS host registers no task spawner, so an `Effect::task` runs on the main thread there, and with it the wait for a model. A patch for `scion-ios` is in docs/evidence/framework-09/intelligence/patches.",
+    "Scion has no on-device model. No real model server was asked.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "crates/scion-ai/tests/failure_tests.rs::a_refused_connection_is_heard",
+    "crates/scion-ai/tests/failure_tests.rs::an_engine_that_never_returns_does_not_keep_the_store_waiting",
+    "crates/scion-ai/tests/failure_tests.rs::a_stream_that_breaks_off_is_not_a_complete_answer"
+  ],
+  "remediations": [
+    {
+      "change": "The last chunk is `Done` or `Failed`, with one of five reasons. A silent engine is given up after a limit. An engine that cannot answer says so before it is asked. The bindings are gone and the README says what works.",
+      "label": "every request ends",
+      "order": 1,
+      "verification": "`failure_tests.rs`; written, not run."
+    }
+  ],
+  "reproduction": {
+    "stream-error-dropped": [
+      "Point `RemoteOpenAiEngine` at a closed port and dispatch a request at 49fbbde: no event comes"
+    ],
+    "stubs-sold-as-engines": [
+      "Put `AppleFoundationModelsEngine` first in a `HybridRouterEngine` on a device that reports it as available"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "stream-error-dropped",
+      "statement": "`AiEffect::stream_chat` ignored the `Err` of the engine, and an engine that fails sends no last chunk.",
+      "trigger": "No server, a wrong key, or an engine that is a stub.",
+      "verified_by": "Reading `effect.rs` at 49fbbde: `let _ = engine.stream_chat(..)`."
+    },
+    {
+      "id": "stubs-sold-as-engines",
+      "statement": "The Apple and llama.cpp engines returned an error on every path, `local-candle` was an empty feature, and the router stopped at the first engine that had called itself available.",
+      "trigger": "Any app that uses them.",
+      "verified_by": "Reading the engines at 49fbbde. The llama binding also passes other parameters than `llama.h` declares, so it could not have been linked safely."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "open",
+  "symptoms": [
+    "A chat screen shows its waiting state for ever when the model server is off",
+    "An answer that was cut off is shown as complete",
+    "The README offers Apple's model and llama.cpp, and both fail on every request"
+  ],
+  "title": "A refused connection to a model left the app waiting for ever",
+  "version": "1.0.0"
+}

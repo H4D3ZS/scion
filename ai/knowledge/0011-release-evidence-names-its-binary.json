@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "id": "0011-release-evidence-names-its-binary",
+  "version": "1.1.0",
+  "title": "The release-binary gate could pass on a binary built from older source, and did not look for the debugging server",
+  "recorded": "2026-12-23",
+  "status": "resolved-with-known-limitations",
+  "severity": "high",
+  "area": [
+    "release",
+    "security",
+    "ios",
+    "android"
+  ],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "see docs/STABILITY_03_1_REPORT.md"
+  },
+  "symptoms": [
+    "`scion check --strict` passed on an iOS release binary built hours before the commit under test.",
+    "No gate looked for the DevTools server in a release binary.",
+    "An interpreter beside a bundled guest was a warning in the release pipeline, and an error elsewhere.",
+    "`scion ship` audited the compiled binary, not what was inside the finished package."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A passing audit is about the current source.",
+      "correction": "It is about a file. The file may be from any earlier build, so the receipt now carries its SHA-256, and the check does not count unless Cargo confirms that the current source builds those bytes."
+    },
+    {
+      "assumption": "Compile-time guards keep debugging code out of release builds.",
+      "correction": "They follow debug assertions, which a profile or an environment variable can turn on in a release build."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "evidence-without-identity",
+      "statement": "The audit reported a count of binaries, with no hash and no comparison with the source.",
+      "verified_by": "The strict check on the unchanged tree used a binary older than several sources."
+    },
+    {
+      "id": "debug-server-in-release",
+      "statement": "The DevTools server compiles in with debug assertions or the devtools feature, both of which a release build can turn on, and the audit did not look for it.",
+      "verified_by": "Release builds with debug assertions forced on contain it, on iOS and Android."
+    },
+    {
+      "id": "two-rule-tables",
+      "statement": "Signing and packaging each had their own list of forbidden symbols and Mach-O magics, and read errors were ignored in some paths.",
+      "verified_by": "Reading both; there is now one table, in crates/scion-ios-deploy/src/signing.rs."
+    }
+  ],
+  "reproduction": {
+    "evidence-without-identity": [
+      "Build a release: `scion build --release --platform ios --package scion-remote`. `scion check --strict --require-tools` passes.",
+      "Change a line of code in crates/scion-core/src/lib.rs, build nothing, and run it again: it is DEGRADED, exits 1 and names the crate that Cargo would compile. A `touch` alone changes nothing with the Cargo fork, which compares contents."
+    ],
+    "debug-server-in-release": [
+      "Run `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true scion build --release --platform ios --package scion-remote`: refused, naming `devtools-server`.",
+      "Delete the binary and build again without the variable."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "audit the package",
+      "change": "scion ship and scion release unzip the finished package and audit every executable, library and dex file in it.",
+      "verification": "Unit tests, and real iOS and Android builds with the server forced in, which were refused."
+    },
+    {
+      "order": 2,
+      "label": "name the bytes",
+      "change": "Reports and receipts list the SHA-256 of each binary and package. scion release compares the delivered file with the audited one.",
+      "verification": "evidence_names_the_exact_bytes_audited"
+    },
+    {
+      "order": 3,
+      "label": "stale is not a pass",
+      "change": "A binary that the current source does not build makes the strict gate DEGRADED. Until 2026-12-29 file times decided that, which refused correct binaries that Cargo had restored from its cache and accepted any that was copied in.",
+      "verification": "a_binary_of_an_earlier_source_is_not_evidence, a_binary_that_was_put_there_is_not_evidence"
+    },
+    {
+      "order": 4,
+      "label": "one interpreter rule",
+      "change": "wasmi is an error in every release package, with or without a guest.",
+      "verification": "a_packaged_app_with_a_loader_is_refused"
+    }
+  ],
+  "measurements": {
+    "ios_build_with_server": "refused",
+    "android_build_with_server": "refused",
+    "clean_ios_build": "passed"
+  },
+  "regression_coverage": [
+    "release_audit::tests::evidence_names_the_exact_bytes_audited",
+    "release_audit::tests::an_android_package_is_audited_by_what_its_libraries_import",
+    "release_audit::tests::a_packaged_app_with_a_loader_is_refused",
+    "check::lint_tests::a_stale_release_binary_degrades_the_strict_gate",
+    "p0_release_provenance::what_cargo_built_from_this_source_is_evidence_whatever_the_file_times_say",
+    "p0_release_provenance::a_binary_of_an_earlier_source_is_not_evidence",
+    "p0_release_provenance::a_binary_that_was_put_there_is_not_evidence"
+  ],
+  "known_limitations": [
+    "The scan finds names. Obfuscated or assembled names, `[bundle load]` calls and `System.load(path)` are missed.",
+    "A binary built with other `RUSTFLAGS` or profile overrides than `scion ship` uses is not recognised. With upstream Cargo, which compares file times, a touched source has to be built again.",
+    "A clean scan is not App Store or Google Play approval.",
+    "An `.aab` has been built, audited and turned into installable packages with bundletool. No store has received one."
+  ],
+  "evidence": [
+    {
+      "path": "crates/scion-cli/src/release_audit.rs",
+      "contents": "the audit and its tests"
+    },
+    {
+      "path": "crates/scion-ios-deploy/src/signing.rs",
+      "contents": "the table of forbidden patterns"
+    },
+    {
+      "path": "docs/IOS_DEPLOY.md",
+      "contents": "the policy, the store distinction and the limits"
+    }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It is engineering policy, not legal advice, and does not authorize relaxing a gate."
+}

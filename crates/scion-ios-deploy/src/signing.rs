@@ -16,26 +16,38 @@ use serde::Serialize;
 
 use crate::DeployError;
 
-/// Environment variable checked when `--p12-password` is not passed explicitly.
+/// Environment variable that holds the `.p12` password.
 pub const P12_PASSWORD_ENV: &str = "SCION_IOS_P12_PASSWORD";
 
-/// 64-bit Mach-O magic bytes (little-endian `MH_MAGIC_64`).
-const MACH_O_64: [u8; 4] = [0xCF, 0xFA, 0xED, 0xFE];
-/// Universal / fat Mach-O magic bytes (`FAT_MAGIC` big-endian).
-const MACH_O_FAT: [u8; 4] = [0xCA, 0xFE, 0xBA, 0xBE];
+/// The first four bytes of every kind of Mach-O file: 64-bit and 32-bit in both byte orders, then
+/// universal files with 32-bit and 64-bit offsets.
+const MACH_O_MAGICS: [[u8; 4]; 6] = [
+    [0xCF, 0xFA, 0xED, 0xFE],
+    [0xCE, 0xFA, 0xED, 0xFE],
+    [0xFE, 0xED, 0xFA, 0xCF],
+    [0xFE, 0xED, 0xFA, 0xCE],
+    [0xCA, 0xFE, 0xBA, 0xBE],
+    [0xCA, 0xFE, 0xBA, 0xBF],
+];
 
-/// A symbol or byte pattern forbidden in `--release` iOS binaries under App Store Guideline 2.5.2.
+/// A symbol or byte pattern forbidden in release binaries (SCION016).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ForbiddenReleaseSymbol {
     /// Short diagnostic name.
     pub name: &'static str,
-    /// Raw bytes scanned inside Mach-O executables.
+    /// Raw bytes scanned for.
     pub bytes: &'static [u8],
-    /// Explanation of the Guideline 2.5.2 violation.
+    /// Why it is forbidden.
     pub reason: &'static str,
 }
 
-/// Patterns forbidden in release iOS binaries (matches `scion-cli`'s SCION016 audit).
+/// Name of the [`FORBIDDEN_RELEASE_SYMBOLS`] entry for Scion's own debugging socket.
+pub const DEVTOOLS_SERVER: &str = "devtools-server";
+
+/// What a release binary must not contain: the one table behind every SCION016 audit.
+///
+/// Mach-O import names carry a leading underscore, so `_dlopen` matches the undefined-symbol entry
+/// and not prose that merely mentions it.
 pub const FORBIDDEN_RELEASE_SYMBOLS: &[ForbiddenReleaseSymbol] = &[
     ForbiddenReleaseSymbol {
         name: "wasmi",
@@ -48,6 +60,16 @@ pub const FORBIDDEN_RELEASE_SYMBOLS: &[ForbiddenReleaseSymbol] = &[
         reason: "`dlopen` dynamically loads code at run time",
     },
     ForbiddenReleaseSymbol {
+        name: "dlopen_from",
+        bytes: b"_dlopen_from\0",
+        reason: "`dlopen_from` dynamically loads code at run time",
+    },
+    ForbiddenReleaseSymbol {
+        name: "dlopen_preflight",
+        bytes: b"_dlopen_preflight\0",
+        reason: "`dlopen_preflight` checks code that is to be loaded at run time",
+    },
+    ForbiddenReleaseSymbol {
         name: "dlsym",
         bytes: b"_dlsym\0",
         reason: "`dlsym` dynamically resolves symbols at run time",
@@ -56,6 +78,27 @@ pub const FORBIDDEN_RELEASE_SYMBOLS: &[ForbiddenReleaseSymbol] = &[
         name: "NSBundle.load",
         bytes: b"loadAndReturnError:\0",
         reason: "`NSBundle` loads executable bundles at run time",
+    },
+    ForbiddenReleaseSymbol {
+        name: "CFBundleLoadExecutable",
+        bytes: b"_CFBundleLoadExecutable",
+        reason: "`CFBundle` loads executable bundles at run time",
+    },
+    ForbiddenReleaseSymbol {
+        name: "NSLinkModule",
+        bytes: b"_NSLinkModule\0",
+        reason: "`NSLinkModule` links object code at run time",
+    },
+    ForbiddenReleaseSymbol {
+        name: "JSEvaluateScript",
+        bytes: b"_JSEvaluateScript\0",
+        reason: "JavaScriptCore interprets scripts at run time",
+    },
+    ForbiddenReleaseSymbol {
+        name: DEVTOOLS_SERVER,
+        // The server reads its port from this variable, so every build that contains it has the name.
+        bytes: b"SCION_DEVTOOLS_PORT",
+        reason: "the DevTools server (`devtools` feature or debug assertions) opens a debugging socket",
     },
 ];
 
@@ -298,14 +341,14 @@ impl SigningIdentity {
     }
 }
 
-/// Resolves the `.p12` password from an explicit CLI argument or [`P12_PASSWORD_ENV`].
+/// Resolves the `.p12` password from an explicit value or [`P12_PASSWORD_ENV`].
 pub fn resolve_p12_password(cli_password: Option<&str>) -> Result<String, DeployError> {
     if let Some(pw) = cli_password {
         return Ok(pw.to_string());
     }
     std::env::var(P12_PASSWORD_ENV).map_err(|_| {
         DeployError::Signing(format!(
-            "missing .p12 password: pass --p12-password or set {P12_PASSWORD_ENV}"
+            "missing .p12 password: set {P12_PASSWORD_ENV}"
         ))
     })
 }
@@ -328,7 +371,7 @@ pub fn load_p12_identity(p12_path: &Path, password: &str) -> Result<SigningIdent
 }
 
 /// Parameters controlling pure-Rust `.app` bundle signing.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SignOptions {
     /// Path to the `.app` bundle directory to sign in place.
     pub app_path: PathBuf,
@@ -346,6 +389,20 @@ pub struct SignOptions {
     pub release: bool,
 }
 
+/// Without the password of the signing identity.
+impl std::fmt::Debug for SignOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignOptions")
+            .field("app_path", &self.app_path)
+            .field("p12_path", &self.p12_path)
+            .field("p12_password", &"[REDACTED]")
+            .field("profile_path", &self.profile_path)
+            .field("bundle_id_override", &self.bundle_id_override)
+            .field("release", &self.release)
+            .finish()
+    }
+}
+
 /// Summary returned after signing an `.app` bundle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SignedBundleReport {
@@ -361,47 +418,29 @@ pub struct SignedBundleReport {
     pub release_audited: bool,
 }
 
-/// Scans all Mach-O binaries inside `app_bundle` (main executable, `Frameworks/`, `PlugIns/`) for
-/// App Store Guideline 2.5.2 violations (`wasmi`, `_dlopen`, `_dlsym`, `NSBundle.load`).
+/// The [`FORBIDDEN_RELEASE_SYMBOLS`] in `bytes`, in table order.
+pub fn forbidden_in(bytes: &[u8]) -> Vec<&'static ForbiddenReleaseSymbol> {
+    FORBIDDEN_RELEASE_SYMBOLS
+        .iter()
+        .filter(|pattern| bytes.windows(pattern.bytes.len()).any(|w| w == pattern.bytes))
+        .collect()
+}
+
+/// Audits every Mach-O file inside `app_bundle` against App Store Guideline 2.5.2 and for debugging
+/// sockets. Fails when it cannot look at all of them.
 pub fn check_release_252_compliance(app_bundle: &Path) -> Result<(), DeployError> {
-    let mut binaries = Vec::new();
-
-    if let Ok(info) = read_info_plist(app_bundle)
-        && let Some(exec_name) = info.get("CFBundleExecutable").and_then(Value::as_string)
-    {
-        let main_bin = app_bundle.join(exec_name);
-        if main_bin.is_file() {
-            binaries.push(main_bin);
-        }
-    }
-
-    for sub in ["Frameworks", "PlugIns"] {
-        let dir = app_bundle.join(sub);
-        if dir.is_dir() {
-            collect_macho_files(&dir, &mut binaries)?;
-        }
-    }
-
-    binaries.sort();
-    binaries.dedup();
-
     let mut violations = Vec::new();
-    for bin in &binaries {
-        let bytes = fs::read(bin)
+    for bin in app_bundle_binaries(app_bundle)? {
+        let bytes = fs::read(&bin)
             .map_err(|e| DeployError::Io(format!("failed to read {}: {e}", bin.display())))?;
-        if !is_mach_o_bytes(&bytes) {
-            continue;
-        }
-        for pattern in FORBIDDEN_RELEASE_SYMBOLS {
-            if bytes.windows(pattern.bytes.len()).any(|w| w == pattern.bytes) {
-                let rel = bin.strip_prefix(app_bundle).unwrap_or(bin);
-                violations.push(format!(
-                    "{}: forbidden symbol '{}' ({})",
-                    rel.display(),
-                    pattern.name,
-                    pattern.reason
-                ));
-            }
+        for pattern in forbidden_in(&bytes) {
+            let rel = bin.strip_prefix(app_bundle).unwrap_or(&bin);
+            violations.push(format!(
+                "{}: forbidden symbol '{}' ({})",
+                rel.display(),
+                pattern.name,
+                pattern.reason
+            ));
         }
     }
 
@@ -414,39 +453,61 @@ pub fn check_release_252_compliance(app_bundle: &Path) -> Result<(), DeployError
     Ok(())
 }
 
+/// Every Mach-O file inside `app_bundle`, wherever it is: frameworks and extensions are reviewed with
+/// the app. The main executable comes first, and not finding it is an error.
+pub fn app_bundle_binaries(app_bundle: &Path) -> Result<Vec<PathBuf>, DeployError> {
+    let info = read_info_plist(app_bundle)?;
+    let name = info
+        .get("CFBundleExecutable")
+        .and_then(Value::as_string)
+        .ok_or_else(|| {
+            DeployError::ReleaseAudit(format!(
+                "{} names no CFBundleExecutable to audit",
+                app_bundle.display()
+            ))
+        })?;
+    let main = app_bundle.join(name);
+    if !is_mach_o_file(&main)? {
+        return Err(DeployError::ReleaseAudit(format!(
+            "{} is not a Mach-O executable, so it cannot be audited",
+            main.display()
+        )));
+    }
+    let mut others = Vec::new();
+    collect_macho_files(app_bundle, &mut others)?;
+    others.sort();
+    others.retain(|path| *path != main);
+    let mut binaries = vec![main];
+    binaries.append(&mut others);
+    Ok(binaries)
+}
+
 fn collect_macho_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), DeployError> {
     let entries = fs::read_dir(dir)
         .map_err(|e| DeployError::Io(format!("failed to read {}: {e}", dir.display())))?;
     for entry in entries {
         let entry = entry.map_err(|e| DeployError::Io(format!("directory entry error: {e}")))?;
         let path = entry.path();
+        // Does not follow links: what one points to in the bundle is audited where it is.
         let file_type = entry
             .file_type()
             .map_err(|e| DeployError::Io(format!("file_type error for {}: {e}", path.display())))?;
-        if file_type.is_symlink() {
-            continue;
-        }
         if file_type.is_dir() {
-            if path.file_name().and_then(|n| n.to_str()) == Some("_CodeSignature") {
-                continue;
-            }
             collect_macho_files(&path, out)?;
-        } else if file_type.is_file() && is_mach_o_file(&path) {
+        } else if file_type.is_file() && is_mach_o_file(&path)? {
             out.push(path);
         }
     }
     Ok(())
 }
 
-fn is_mach_o_file(path: &Path) -> bool {
-    let mut magic = [0u8; 4];
+/// Whether `path` is a Mach-O file of any kind. A file that cannot be read is an error, not a no.
+pub fn is_mach_o_file(path: &Path) -> Result<bool, DeployError> {
+    let mut magic = Vec::with_capacity(4);
     fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok_and(|()| is_mach_o_bytes(&magic))
-}
-
-fn is_mach_o_bytes(bytes: &[u8]) -> bool {
-    bytes.len() >= 4 && (bytes[..4] == MACH_O_64 || bytes[..4] == MACH_O_FAT)
+        .and_then(|file| file.take(4).read_to_end(&mut magic))
+        .map_err(|e| DeployError::Io(format!("failed to read {}: {e}", path.display())))?;
+    Ok(MACH_O_MAGICS.iter().any(|known| magic == known))
 }
 
 /// Signs an iOS `.app` bundle completely in Rust using `apple-codesign`:
@@ -592,8 +653,8 @@ pub fn sign_app_bundle(options: &SignOptions) -> Result<SignedBundleReport, Depl
     })
 }
 
-/// Signs an iOS `.app` bundle ad-hoc via `apple-codesign` (strictly for dev / `vphone` /
-/// emulator targets — NEVER permitted for `--release` production signing).
+/// Signs an iOS `.app` bundle ad-hoc via `apple-codesign` (strictly for dev builds on a
+/// Simulator — NEVER permitted for `--release` production signing).
 pub fn sign_app_bundle_adhoc(
     app_path: &Path,
     bundle_id_override: Option<&str>,
@@ -791,6 +852,21 @@ fn walk_nested(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), DeployError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The options of a signing step are what an error about it would print.
+    #[test]
+    fn sign_options_print_no_password() {
+        let options = SignOptions {
+            app_path: PathBuf::from("Demo.app"),
+            p12_path: PathBuf::from("id.p12"),
+            p12_password: "hunter2-correct-horse".into(),
+            profile_path: PathBuf::from("demo.mobileprovision"),
+            bundle_id_override: None,
+            release: false,
+        };
+        let text = format!("{options:?}\n{options:#?}");
+        assert!(!text.contains("hunter2") && text.contains("[REDACTED]") && text.contains("id.p12"), "{text}");
+    }
     use apple_codesign::{CertificateProfile, create_self_signed_code_signing_certificate};
     use x509_certificate::KeyAlgorithm;
 

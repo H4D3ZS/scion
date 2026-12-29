@@ -1,0 +1,31 @@
+[package]
+name = "scion-travel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Scion Travel Lab: the 26-screen editorial reference application for the Scion framework — destination discovery, country and city profiles, media galleries, a map, journeys and itinerary editing, in 100% Safe Rust over native views."
+
+[lib]
+name = "scion_travel"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Release builds with the profiler, ScionPerfOverlay and DevTools (`scion bench`).
+devtools = ["scion/devtools"]
+
+[dependencies]
+travel-domain = { path = "domain" }
+scion.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+scion-layout.workspace = true
+scion-ui.workspace = true
+
+# The modules `scion check` holds to a layer (SCION027). `media` is not here: it reads the disk and
+# `ui` calls it directly, which its layer (`infra`) would refuse.
+[package.metadata.scion.modules]
+screens = "ui"
+store = "app"
+ui = "ui"

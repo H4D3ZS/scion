@@ -1,0 +1,5 @@
+error: couldn't create a temp dir: No space left on device (os error 28) at path "/work/scratch/tiny/rmeta9moaBK"
+
+error: aborting due to 1 previous error
+
+exit: 1

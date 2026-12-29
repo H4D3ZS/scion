@@ -1,0 +1,132 @@
+[
+ {
+  "id": "0041-verify-screen-flag-did-nothing",
+  "file": "0041-verify-screen-flag-did-nothing.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "verify",
+   "testing",
+   "evidence"
+  ],
+  "summary": "`scion verify --screen` audited the launch screen and reported the screen that was asked for"
+ },
+ {
+  "id": "0042-android-calls-dropped-their-failure",
+  "file": "0042-android-calls-dropped-their-failure.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "android",
+   "sdk",
+   "evidence"
+  ],
+  "summary": "Android device calls that failed looked like calls that worked"
+ },
+ {
+  "id": "0043-sdk-call-needs-two-switches",
+  "file": "0043-sdk-call-needs-two-switches.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "check",
+   "sdk",
+   "android",
+   "ios"
+  ],
+  "summary": "An SDK module that was compiled but not declared passed `scion check` and failed on the device"
+ },
+ {
+  "id": "0044-probe-tests-took-each-others-flag",
+  "file": "0044-probe-tests-took-each-others-flag.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "testing",
+   "concurrency"
+  ],
+  "summary": "A test of the Android probe failed in two of three runs, because a sibling took its flag"
+ },
+ {
+  "id": "0045-recorder-tests-shared-one-ring",
+  "file": "0045-recorder-tests-shared-one-ring.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "testing",
+   "concurrency",
+   "devtools"
+  ],
+  "summary": "The gate passed cold and failed warm: two tests wrote the same frame id into one ring"
+ },
+ {
+  "id": "0046-a-candidate-was-frozen-without-a-full-run",
+  "file": "0046-a-candidate-was-frozen-without-a-full-run.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "release",
+   "testing",
+   "evidence",
+   "agentic"
+  ],
+  "summary": "A release candidate was frozen that had never passed the gate"
+ },
+ {
+  "id": "0047-builds-could-change-the-apple-account",
+  "file": "0047-builds-could-change-the-apple-account.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "release",
+   "signing",
+   "ios"
+  ],
+  "summary": "Every staged iOS build let Xcode change the developer account, and nobody had asked for it"
+ },
+ {
+  "id": "0048-verify-looked-at-one-screen",
+  "file": "0048-verify-looked-at-one-screen.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "verify",
+   "ui",
+   "evidence"
+  ],
+  "summary": "An app passed `scion verify` on its welcome screen; the faults were behind it"
+ },
+ {
+  "id": "0049-agents-were-shown-passwords",
+  "file": "0049-agents-were-shown-passwords.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "security",
+   "mcp",
+   "devtools"
+  ],
+  "summary": "`scion mcp` printed what was typed into a password field"
+ },
+ {
+  "id": "0050-an-ai-request-that-failed-was-silent",
+  "file": "0050-an-ai-request-that-failed-was-silent.json",
+  "version": "1.0.0",
+  "recorded": "2026-12-29",
+  "status": "open",
+  "area": [
+   "ai",
+   "evidence"
+  ],
+  "summary": "A refused connection to a model left the app waiting for ever"
+ }
+]

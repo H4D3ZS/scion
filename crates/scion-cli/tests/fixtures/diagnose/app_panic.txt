@@ -1,0 +1,14 @@
+   Compiling scion-core v0.1.0 (/work/scion/crates/scion-core)
+   Compiling scion-net v0.1.0 (/work/scion/crates/scion-net)
+   Compiling scion-platform v0.1.0 (/work/scion/crates/scion-platform)
+   Compiling scion-router v0.1.0 (/work/scion/crates/scion-router)
+   Compiling scion-layout v0.1.0 (/work/scion/crates/scion-layout)
+   Compiling scion-ui v0.1.0 (/work/scion/crates/scion-ui)
+   Compiling scion-framework v0.1.0 (/work/scion/crates/scion)
+   Compiling field-notes v0.1.0 (/work/scratch/app)
+    Finished `dev` profile [unoptimized + partial debuginfo] target(s) in 5.35s
+     Running `target/debug/examples/app_panic`
+
+thread 'main' (5343023) panicked at examples/app_panic.rs:3:107:
+index out of bounds: the len is 0 but the index is 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

@@ -6,6 +6,8 @@
 //! on-accent ink and a soft accent tint automatically. Every component in
 //! [`crate::components`] reads only from a `Theme`, so a whole app re-skins from one value.
 
+use scion_core::{NodeBuilder, Shadow};
+
 /// Themeable design tokens consumed by every [`crate::components`] component.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -96,6 +98,20 @@ pub struct Theme {
     pub surface_containers: [u32; 5],
     /// How controls acknowledge touches (ripple / compress / bloom).
     pub feedback: scion_layout::motion::FeedbackStyle,
+    /// Color of the shadows under raised surfaces ([`Theme::elevation`]); its alpha is their
+    /// strength, so a fully transparent one makes the app flat.
+    pub shadow: u32,
+}
+
+/// How far a surface sits above the screen, and with it how large its shadow is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Elevation {
+    /// Content on the screen: cards, tiles, grouped lists.
+    Card,
+    /// Something floating above the content: toasts, docks, floating buttons.
+    Raised,
+    /// Something in front of the screen: sheets, dialogs, menus.
+    Overlay,
 }
 
 impl Theme {
@@ -144,6 +160,7 @@ impl Theme {
             border_muted: 0xF3F4_F6FF,
             surface_containers: [0xFFFF_FFFF, 0xF8F9_FAFF, 0xF3F4_F6FF, 0xECEE_F1FF, 0xE5E7_EBFF],
             feedback: scion_layout::motion::FeedbackStyle::Compress,
+            shadow: 0x1118_271F,
         }
     }
 
@@ -177,11 +194,14 @@ impl Theme {
             popover: 0x161A_22FF,
             border_muted: 0x1F24_2EFF,
             surface_containers: [0x080A_0EFF, 0x1114_1AFF, 0x161A_22FF, 0x1D22_2BFF, 0x242A_35FF],
+            shadow: 0x0000_0080,
             ..Self::light()
         }
     }
 
-    /// Resolves the theme for the given dark-mode flag.
+    /// Resolves the theme for the given dark-mode flag (`cx.viewport().dark_mode`). Take it once, where
+    /// the app is built, and hand it down: when the system switches between light and dark, the app is
+    /// built again with its state in place ([`scion_core::Runtime::successor`]).
     #[must_use]
     pub const fn for_mode(dark_mode: bool) -> Self {
         if dark_mode { Self::dark() } else { Self::light() }
@@ -199,6 +219,18 @@ impl Theme {
         };
         self.accent_soft = (accent & 0xFFFF_FF00) | 0x33;
         self
+    }
+
+    /// The shadow of a surface at `level`, in the theme's [`shadow`](Self::shadow) color.
+    #[must_use]
+    pub fn elevation(&self, level: Elevation) -> Shadow {
+        let (strength, y, blur, spread) = match level {
+            Elevation::Card => (0.6, 1.0, 3.0, 0.0),
+            Elevation::Raised => (1.0, 4.0, 16.0, -2.0),
+            Elevation::Overlay => (1.4, 16.0, 40.0, -8.0),
+        };
+        let alpha = ((self.shadow & 0xFF) as f32 * strength).round().min(255.0) as u32;
+        Shadow::new((self.shadow & 0xFFFF_FF00) | alpha, y, blur).spread(spread)
     }
 
     /// Uniform insets of `value` points on all four sides.
@@ -293,6 +325,31 @@ impl Theme {
     }
 }
 
+/// Themed surfaces for any node: `cx.vstack(..).elevated(theme, Elevation::Card)`.
+pub trait Elevated {
+    /// Makes the node a surface of `theme` at `level`: its fill, hairline border, card radius and
+    /// shadow. Later modifiers still win (`.corner_radius(..)`, `.shadow(Shadow::NONE)`).
+    ///
+    /// Give it padding, or round what touches its corners: a box with a shadow does not clip.
+    #[must_use]
+    fn elevated(self, theme: Theme, level: Elevation) -> Self;
+}
+
+impl Elevated for NodeBuilder<'_> {
+    fn elevated(self, theme: Theme, level: Elevation) -> Self {
+        let (fill, border) = match level {
+            // Tonal themes lift what floats by tone, without an outline.
+            Elevation::Overlay if crate::kit::popover::tonal_surfaces(&theme) => (theme.surface_container_high(), 0.0),
+            Elevation::Overlay => (theme.popover, theme.hairline_width),
+            Elevation::Card | Elevation::Raised => (theme.surface_elevated, theme.hairline_width),
+        };
+        self.background(fill)
+            .border(border, theme.hairline)
+            .corner_radius(theme.radius_card)
+            .shadow(theme.elevation(level))
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Self::light()
@@ -308,7 +365,7 @@ const fn relative_luminance_const(rgba: u32) -> f32 {
 }
 
 /// Every design token [`Theme::set_token`] accepts: colors first, then sizes.
-pub const TOKEN_NAMES: [&str; 39] = ["surface", "surface_elevated", "stage", "ink", "ink_muted", "ink_secondary", "accent", "accent_ink", "accent_soft", "accent_alt", "chip_bg", "chip_ink", "star", "info", "success", "warning", "danger", "hairline", "scrim", "overlay_soft", "overlay_strong", "transparent", "watermark", "popover", "border_muted", "title", "body", "meta", "caption", "xs", "s", "m", "l", "xl", "xxl", "radius_card", "radius_pill", "hairline_width", "min_hit"];
+pub const TOKEN_NAMES: [&str; 40] = ["surface", "surface_elevated", "stage", "ink", "ink_muted", "ink_secondary", "accent", "accent_ink", "accent_soft", "accent_alt", "chip_bg", "chip_ink", "star", "info", "success", "warning", "danger", "hairline", "scrim", "overlay_soft", "overlay_strong", "transparent", "watermark", "popover", "border_muted", "shadow", "title", "body", "meta", "caption", "xs", "s", "m", "l", "xl", "xxl", "radius_card", "radius_pill", "hairline_width", "min_hit"];
 
 impl Theme {
     /// Sets design token `name` (a field name: `accent`, `radius_card`, `l`, ...) from text:
@@ -343,6 +400,7 @@ impl Theme {
             "watermark" => self.watermark = parse_color(value)?,
             "popover" => self.popover = parse_color(value)?,
             "border_muted" => self.border_muted = parse_color(value)?,
+            "shadow" => self.shadow = parse_color(value)?,
             "title" => self.title = parse_number(value)?,
             "body" => self.body = parse_number(value)?,
             "meta" => self.meta = parse_number(value)?,
@@ -434,6 +492,44 @@ mod token_tests {
         assert!(t.set_token("accent", "red").is_err());
         assert!(t.set_token("nope", "1").is_err());
         assert!(t.set_token("l", "-4").is_err());
+    }
+
+    #[test]
+    fn higher_surfaces_cast_larger_shadows_and_a_clear_token_none() {
+        for theme in [Theme::light(), Theme::dark()] {
+            let [card, raised, overlay] = [Elevation::Card, Elevation::Raised, Elevation::Overlay].map(|l| theme.elevation(l));
+            assert!(card.is_visible() && card.blur < raised.blur && raised.blur < overlay.blur);
+            assert!((card.color_rgba & 0xFF) < (raised.color_rgba & 0xFF) && (raised.color_rgba & 0xFF) < (overlay.color_rgba & 0xFF));
+        }
+        assert!(!Theme { shadow: 0, ..Theme::light() }.elevation(Elevation::Overlay).is_visible());
+        let strong = Theme { shadow: 0x0000_00FF, ..Theme::light() };
+        assert_eq!(strong.elevation(Elevation::Overlay).color_rgba, 0x0000_00FF);
+    }
+
+    #[test]
+    fn an_elevated_box_takes_everything_from_the_theme_and_later_modifiers_win() {
+        let mut rt = scion_core::Runtime::new();
+        let (mut plain, mut own, mut tonal) = (None, None, None);
+        rt.build(|cx| {
+            cx.vstack(|cx| {
+                plain = Some(cx.view(|_| {}).elevated(Theme::light(), Elevation::Card).id());
+                own = Some(cx.view(|_| {}).elevated(Theme::light(), Elevation::Card).corner_radius(3.0).shadow(Shadow::NONE).id());
+                tonal = Some(cx.view(|_| {}).elevated(Theme::material3(0x6750_A4FF), Elevation::Overlay).id());
+            });
+        });
+        let look = |id: Option<scion_core::NodeId>| {
+            let node = rt.get_node(id.unwrap()).unwrap();
+            (node.background, node.surface.as_ref().and_then(|s| s.shadow).unwrap())
+        };
+        let theme = Theme::light();
+        let (background, shadow) = look(plain);
+        assert_eq!((background.color_rgba, background.border_rgba), (theme.surface_elevated, theme.hairline));
+        assert!((background.corner_radius - theme.radius_card).abs() < f32::EPSILON);
+        assert_eq!(shadow, theme.elevation(Elevation::Card));
+        assert!((look(own).0.corner_radius - 3.0).abs() < f32::EPSILON && look(own).1 == Shadow::NONE);
+        let (background, shadow) = look(tonal);
+        assert!(background.border_width == 0.0 && !shadow.is_visible());
+        assert_eq!(background.color_rgba, Theme::material3(0x6750_A4FF).surface_container_high());
     }
 
     #[test]

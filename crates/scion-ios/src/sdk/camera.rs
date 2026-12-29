@@ -46,6 +46,8 @@ struct Session {
     movie_output: Option<usize>,
     facing: CameraFacing,
     recording_path: Option<std::path::PathBuf>,
+    /// Mounted preview and QR scanner views.
+    previews: usize,
 }
 
 fn session_state() -> &'static Mutex<Session> {
@@ -104,14 +106,15 @@ fn discover_device(facing: CameraFacing) -> *mut AnyObject {
     }
 }
 
-/// Lazily builds the capture session (preview + QR metadata + photo + movie outputs) and starts it.
+/// Lazily builds the capture session (preview + QR metadata + photo + movie outputs).
+/// [`sync_running`] starts it.
 fn ensure_session(mtm: MainThreadMarker) {
     {
         if session_state().lock().unwrap_or_else(PoisonError::into_inner).session.is_some() {
             return;
         }
     }
-    // SAFETY: build and wire an AVCaptureSession on the main thread; start it on a background queue.
+    // SAFETY: build and wire an AVCaptureSession on the main thread.
     unsafe {
         let session: *mut AnyObject = msg_send![class!(AVCaptureSession), new];
         let _: () = msg_send![session, beginConfiguration];
@@ -174,9 +177,8 @@ fn ensure_session(mtm: MainThreadMarker) {
             st.movie_output = if can_movie { Some(movie_output as usize) } else { None };
             st.facing = CameraFacing::Back;
         }
-        // Retain the session for the process lifetime and start it off the main thread.
+        // Retain the session for the process lifetime.
         let _: *mut AnyObject = msg_send![session, retain];
-        start_session_async(session);
     }
 }
 
@@ -189,23 +191,75 @@ fn dispatch_get_main_queue_ptr() -> *mut AnyObject {
     std::ptr::addr_of!(_dispatch_main_q) as *mut AnyObject
 }
 
-fn start_session_async(session: *mut AnyObject) {
-    let session_addr = session as usize;
-    let block = RcBlock::new(move || {
-        // SAFETY: startRunning is safe to call off the main thread (recommended by Apple).
-        unsafe {
-            let s = session_addr as *mut AnyObject;
-            let running: bool = msg_send![s, isRunning];
-            if !running {
-                let _: () = msg_send![s, startRunning];
-            }
-        }
+/// Runs the session while a preview is mounted, a photo is pending or a movie is recording, and
+/// stops it otherwise. Off the main thread, because both calls block.
+fn sync_running() {
+    let block = RcBlock::new(|| {
+        settle_running();
     });
     // dispatch_async to a global queue.
     let queue = dispatch_get_global_queue_ptr();
     dispatch_async_block(queue, &block);
-    std::mem::forget(block);
     // (RcBlock derefs to Block for the call above.)
+}
+
+/// [`sync_running`] on this thread. A capture without a running preview waits for it, because
+/// AVFoundation refuses one on a stopped session.
+fn settle_running() {
+    static RUNNING: Mutex<()> = Mutex::new(());
+    // One at a time, each reading the need afresh, so the last one always settles it.
+    let _guard = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let photo = photo_pending()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some();
+    let (session, needed) = {
+        let st = session_state()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (
+            ptr(st.session),
+            photo || st.previews > 0 || st.recording_path.is_some(),
+        )
+    };
+    let Some(session) = session else { return };
+    // SAFETY: the session is retained for the process lifetime; startRunning and stopRunning
+    // are safe to call from any thread.
+    unsafe {
+        let running: bool = msg_send![session, isRunning];
+        if needed && !running {
+            let _: () = msg_send![session, startRunning];
+        } else if !needed && running {
+            let _: () = msg_send![session, stopRunning];
+        }
+    }
+}
+
+/// Whether `output` can capture video now: AVFoundation raises an exception when a capture starts
+/// without an active, enabled connection, which is what denied camera access leaves.
+fn video_connection_ready(output: *mut AnyObject) -> Result<(), SdkError> {
+    use scion_platform::sdk::PermissionStatus;
+    let media = NSString::from_str(MEDIA_TYPE_VIDEO);
+    // SAFETY: `output` is a live AVCaptureOutput; the connection is nil when it has no video input.
+    let ready = unsafe {
+        let connection: *mut AnyObject = msg_send![output, connectionWithMediaType: &*media];
+        if connection.is_null() {
+            false
+        } else {
+            let active: bool = msg_send![connection, isActive];
+            let enabled: bool = msg_send![connection, isEnabled];
+            active && enabled
+        }
+    };
+    if ready {
+        return Ok(());
+    }
+    Err(match av_media_auth(MEDIA_TYPE_VIDEO) {
+        PermissionStatus::Denied | PermissionStatus::Restricted => {
+            SdkError::Denied("camera access is not allowed".into())
+        }
+        _ => SdkError::Unavailable("no active camera connection".into()),
+    })
 }
 
 fn dispatch_get_global_queue_ptr() -> *mut AnyObject {
@@ -280,6 +334,7 @@ define_class!(
         #[unsafe(method(captureOutput:didFinishProcessingPhoto:error:))]
         fn did_finish_photo(&self, _output: *mut AnyObject, photo: *mut AnyObject, error: *mut NSError) {
             let Some(cb) = photo_pending().lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+            sync_running();
             // SAFETY: `photo` is an AVCapturePhoto; `fileDataRepresentation` yields JPEG NSData.
             unsafe {
                 if !error.is_null() {
@@ -316,7 +371,15 @@ define_class!(
     impl ScionMovieDelegate {
         #[unsafe(method(captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:))]
         fn did_finish_movie(&self, _output: *mut AnyObject, url: *mut AnyObject, _conns: *mut AnyObject, error: *mut NSError) {
-            let Some(cb) = movie_pending().lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+            let cb = {
+                // Under the session lock, so a `stop_recording` either sees the recording and is
+                // answered here, or sees none.
+                let mut st = session_state().lock().unwrap_or_else(PoisonError::into_inner);
+                st.recording_path = None;
+                movie_pending().lock().unwrap_or_else(PoisonError::into_inner).take()
+            };
+            sync_running();
+            let Some(cb) = cb else { return };
             // SAFETY: `url` is the finished movie file URL.
             unsafe {
                 if !error.is_null() {
@@ -363,6 +426,11 @@ define_class!(
 
 fn create_preview_view(_params: &str, mtm: MainThreadMarker) -> Retained<UIView> {
     ensure_session(mtm);
+    session_state()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .previews += 1;
+    sync_running();
     // SAFETY: wire the preview layer to the shared session.
     unsafe {
         let view: Retained<ScionCameraPreviewView> =
@@ -375,6 +443,17 @@ fn create_preview_view(_params: &str, mtm: MainThreadMarker) -> Retained<UIView>
         }
         view.into_super()
     }
+}
+
+/// A preview left the screen: the camera stops with the last one.
+fn release_preview(_view: &UIView, _mtm: MainThreadMarker) {
+    {
+        let mut st = session_state()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        st.previews = st.previews.saturating_sub(1);
+    }
+    sync_running();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -395,7 +474,35 @@ impl CameraController for IosCamera {
             callback(Err(SdkError::Unavailable("no photo output".into())));
             return;
         };
-        *photo_pending().lock().unwrap_or_else(PoisonError::into_inner) = Some(callback);
+        let refused = {
+            let mut pending = photo_pending()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if pending.is_some() {
+                Some(callback)
+            } else {
+                *pending = Some(callback);
+                None
+            }
+        };
+        if let Some(callback) = refused {
+            callback(Err(SdkError::Failed(
+                "a photo capture is already in progress".into(),
+            )));
+            return;
+        }
+        settle_running();
+        if let Err(error) = video_connection_ready(output) {
+            let callback = photo_pending()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            sync_running();
+            if let Some(callback) = callback {
+                callback(Err(error));
+            }
+            return;
+        }
         // SAFETY: build default photo settings and trigger capture with the retained delegate.
         unsafe {
             let delegate: Retained<ScionPhotoCaptureDelegate> =
@@ -417,6 +524,27 @@ impl CameraController for IosCamera {
         };
         let path = scion_platform::sdk::filesystem::cache_dir()
             .join(format!("scion-video-{}.mov", unique_suffix()));
+        {
+            // Set before recording starts: a failed start clears it from another thread.
+            let mut st = session_state()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if st.recording_path.is_some() {
+                return Err(SdkError::Failed(
+                    "a recording is already in progress".into(),
+                ));
+            }
+            st.recording_path = Some(path.clone());
+        }
+        settle_running();
+        if let Err(error) = video_connection_ready(output) {
+            session_state()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recording_path = None;
+            sync_running();
+            return Err(error);
+        }
         // SAFETY: start recording to a file URL with the retained delegate.
         unsafe {
             let delegate: Retained<ScionMovieDelegate> = msg_send![mtm.alloc::<ScionMovieDelegate>(), init];
@@ -425,7 +553,6 @@ impl CameraController for IosCamera {
             let _: () = msg_send![output, startRecordingToOutputFileURL: url, recordingDelegate: &*delegate];
             MOVIE_DELEGATE.with(|c| *c.borrow_mut() = Some(delegate));
         }
-        session_state().lock().unwrap_or_else(PoisonError::into_inner).recording_path = Some(path);
         Ok(())
     }
 
@@ -435,7 +562,26 @@ impl CameraController for IosCamera {
             callback(Err(SdkError::Unavailable("no movie output".into())));
             return;
         };
-        *movie_pending().lock().unwrap_or_else(PoisonError::into_inner) = Some(callback);
+        let refused = {
+            let st = session_state()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut pending = movie_pending()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if st.recording_path.is_none() {
+                Some((callback, "no recording in progress"))
+            } else if pending.is_some() {
+                Some((callback, "the recording is already stopping"))
+            } else {
+                *pending = Some(callback);
+                None
+            }
+        };
+        if let Some((callback, reason)) = refused {
+            callback(Err(SdkError::Failed(reason.into())));
+            return;
+        }
         // SAFETY: stops recording; the movie delegate fires the callback with the file.
         unsafe { let _: () = msg_send![output, stopRecording]; }
     }
@@ -568,7 +714,7 @@ pub fn install() {
             PlatformViewHandlers {
                 create: Box::new(create_preview_view),
                 update: None,
-                unmount: None,
+                unmount: Some(Box::new(release_preview)),
             },
         );
         register_platform_view_with(
@@ -577,7 +723,7 @@ pub fn install() {
             PlatformViewHandlers {
                 create: Box::new(create_preview_view),
                 update: None,
-                unmount: None,
+                unmount: Some(Box::new(release_preview)),
             },
         );
     }

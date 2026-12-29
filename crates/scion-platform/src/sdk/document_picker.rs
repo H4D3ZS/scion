@@ -3,7 +3,7 @@
 //! the picked documents (or an error / empty cancel) arrive via a one-shot callback.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use super::SdkError;
 
@@ -42,22 +42,30 @@ pub trait DocumentPickerProvider: Send + Sync {
     fn pick(&self, options: &DocumentPickerOptions, callback: PickCallback);
 }
 
-type Provider = Box<dyn DocumentPickerProvider>;
+type Provider = Arc<dyn DocumentPickerProvider>;
 
 fn registry() -> &'static Mutex<Option<Provider>> {
     static PROVIDER: OnceLock<Mutex<Option<Provider>>> = OnceLock::new();
     PROVIDER.get_or_init(|| Mutex::new(None))
 }
 
+/// The installed backend. The lock is released before it is called, because a backend may run a
+/// callback at once and that callback may use this module again.
+fn backend() -> Option<Provider> {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Installs the native document-picker backend (host only).
 pub fn install(provider: impl DocumentPickerProvider + 'static) {
-    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(provider));
+    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(provider));
 }
 
 /// Presents the document picker. Without a backend, `callback` fires with [`SdkError::Unavailable`].
 pub fn pick(options: DocumentPickerOptions, callback: PickCallback) {
-    let guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-    match guard.as_ref() {
+    match backend() {
         Some(p) => p.pick(&options, callback),
         None => callback(Err(SdkError::Unavailable("no document picker backend installed".to_string()))),
     }

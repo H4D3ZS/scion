@@ -5,24 +5,240 @@
 //! `StoreObserver` analytics, and deterministic `VirtualClock` testing—with `Copy`
 //! handle ergonomics (`Router<R>`) and zero nested generic widget types.
 //!
-//! Native route transitions emit [`MutationOp::PushRoute`], [`MutationOp::PopRoute`],
-//! [`MutationOp::PresentSheet`], and [`MutationOp::DismissSheet`] backed by
-//! `UINavigationController` / `UISheetPresentationController` on iOS and
-//! `OnBackInvokedCallback` / sheet overlays on Android.
+//! Route changes emit [`MutationOp::PushRoute`], [`MutationOp::PopRoute`],
+//! [`MutationOp::PresentSheet`], and [`MutationOp::DismissSheet`], which tell the host about the
+//! change but carry no content: render the screen from the router's current route.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use scion_core::{Bloc, Effect, MutationOp, Runtime, Selector, Store, UiContext};
+
+mod fixture;
+pub mod probe;
+
+pub use fixture::{RouteFixture, ScreenState};
+
+/// Unique, monotonically increasing identity of one screen entry on a navigation stack.
+///
+/// Two instances of the same route (for example pushing `Profile(42)` -> `Post(7)` -> `Profile(42)`)
+/// receive distinct [`EntryId`]s so [`scion_core::UiContext::keyed`] and `RouterHost` keep their
+/// local state, scroll offsets, and exit animations separate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EntryId(pub u64);
+
+static NEXT_ENTRY_ID: AtomicU64 = AtomicU64::new(1);
+
+impl EntryId {
+    fn next() -> Self {
+        Self(NEXT_ENTRY_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// One mounted or queued entry on a router stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteEntry<R> {
+    /// Stable instance identity used as the key for screen mounting and result delivery.
+    pub id: EntryId,
+    /// User route value for this entry.
+    pub route: R,
+    /// `true` when presented modally via [`Router::present`], `false` for normal stack pushes.
+    pub modal: bool,
+}
+
+/// What kind of navigation change produced the current [`RouterState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionKind {
+    /// Initial state before any navigation occurred.
+    None,
+    /// A route was pushed onto the active stack.
+    Push,
+    /// One or more routes were popped from the active stack.
+    Pop,
+    /// A route was presented modally.
+    Present,
+    /// A modal route was dismissed.
+    Dismiss,
+    /// The top route or stack was replaced in place.
+    Replace,
+    /// The active tab changed.
+    SwitchTab,
+    /// An auth gate opened or closed.
+    Gate,
+}
+
+/// Resolved destination of a deep link URL, supporting both single-route pushes and multi-route
+/// stack targets (optionally switching to a specific tab).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeepLinkTarget<R> {
+    /// Optional tab index to activate before applying [`Self::routes`].
+    pub tab: Option<usize>,
+    /// Routes to apply in bottom-to-top order. Must be non-empty to match.
+    pub routes: Vec<R>,
+    /// When `true`, replaces the target tab's stack with [`Self::routes`]; when `false`, pushes
+    /// [`Self::routes`] onto the existing stack.
+    pub replace_stack: bool,
+}
+
+impl<R> DeepLinkTarget<R> {
+    /// Pushes a single route onto the active tab's stack.
+    pub fn push(route: R) -> Self {
+        Self {
+            tab: None,
+            routes: vec![route],
+            replace_stack: false,
+        }
+    }
+
+    /// Replaces the active tab's stack with `routes` (bottom to top).
+    pub fn stack(routes: Vec<R>) -> Self {
+        Self {
+            tab: None,
+            routes,
+            replace_stack: true,
+        }
+    }
+
+    /// Switches to `tab` and replaces its stack with `routes` (bottom to top).
+    pub fn in_tab(tab: usize, routes: Vec<R>) -> Self {
+        Self {
+            tab: Some(tab),
+            routes,
+            replace_stack: true,
+        }
+    }
+
+    /// Switches to `tab` and pushes `route` onto its stack.
+    pub fn push_in_tab(tab: usize, route: R) -> Self {
+        Self {
+            tab: Some(tab),
+            routes: vec![route],
+            replace_stack: false,
+        }
+    }
+}
+
+type ResultCallback = Box<dyn FnOnce(Option<Box<dyn Any>>)>;
+
+thread_local! {
+    static PENDING_RESULTS: RefCell<HashMap<EntryId, ResultCallback>> = RefCell::new(HashMap::new());
+}
+
+fn settle_dropped(dropped: &[EntryId], resolved: Option<(EntryId, Box<dyn Any>)>) {
+    let mut resolved = resolved;
+    for &id in dropped {
+        let cb = PENDING_RESULTS.with(|map| map.borrow_mut().remove(&id));
+        if let Some(cb) = cb {
+            let value = match resolved.as_ref() {
+                Some((rid, _)) if *rid == id => resolved.take().map(|(_, v)| v),
+                _ => None,
+            };
+            cb(value);
+        }
+    }
+}
+
+/// Lockstep storage for a stack's `Vec<R>` (for zero-cost `&[R]` slicing) and `Vec<RouteEntry<R>>`.
+#[derive(Clone, Debug, PartialEq)]
+struct EntryStack<R: Route> {
+    routes: Vec<R>,
+    entries: Vec<RouteEntry<R>>,
+}
+
+impl<R: Route> EntryStack<R> {
+    fn new() -> Self {
+        Self {
+            routes: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn single(root: R) -> Self {
+        let mut s = Self::new();
+        s.push(root, false);
+        s
+    }
+
+    fn push(&mut self, route: R, modal: bool) -> EntryId {
+        let id = EntryId::next();
+        self.routes.push(route.clone());
+        self.entries.push(RouteEntry { id, route, modal });
+        id
+    }
+
+    fn pop(&mut self) -> Option<RouteEntry<R>> {
+        self.routes.pop();
+        self.entries.pop()
+    }
+
+    /// Drops everything from depth `keep` up, and returns it.
+    fn truncate(&mut self, keep: usize) -> Vec<RouteEntry<R>> {
+        if self.entries.len() <= keep {
+            return Vec::new();
+        }
+        self.routes.truncate(keep);
+        self.entries.split_off(keep)
+    }
+
+    /// The depth of the topmost modal entry, which may have pushed others on top of itself.
+    fn modal_depth(&self) -> Option<usize> {
+        self.entries.iter().rposition(|entry| entry.modal)
+    }
+
+    fn replace_top(&mut self, route: R) -> Option<RouteEntry<R>> {
+        let id = EntryId::next();
+        if let (Some(r), Some(e)) = (self.routes.last_mut(), self.entries.last_mut()) {
+            let old = e.clone();
+            *r = route.clone();
+            *e = RouteEntry { id, route, modal: e.modal };
+            Some(old)
+        } else {
+            self.push(route, false);
+            None
+        }
+    }
+
+    fn replace_all(&mut self, routes: Vec<R>) -> Vec<RouteEntry<R>> {
+        let old = std::mem::take(&mut self.entries);
+        self.routes.clear();
+        for route in routes {
+            self.push(route, false);
+        }
+        old
+    }
+
+    fn clear(&mut self) -> Vec<RouteEntry<R>> {
+        self.routes.clear();
+        std::mem::take(&mut self.entries)
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn routes(&self) -> &[R] {
+        &self.routes
+    }
+
+    fn entries(&self) -> &[RouteEntry<R>] {
+        &self.entries
+    }
+}
 
 /// Application route contract implemented by user-defined route enums.
 pub trait Route: Clone + PartialEq + Eq + 'static {
     /// Stable string identifier for this route (used in native transitions, deep links, and logs).
     fn route_id(&self) -> String;
 
-    /// Optional native navigation bar title displayed by `UINavigationController` / Android back stack.
+    /// A title for this route, carried by [`MutationOp::PushRoute`]. Nothing draws it on its own: a
+    /// screen shows the title it builds. Only an app that calls [`Router::flush_to_runtime`] passes it
+    /// on, and then Android names its activity after it.
     fn title(&self) -> Option<String> {
         None
     }
@@ -35,11 +251,28 @@ pub trait Route: Clone + PartialEq + Eq + 'static {
         None
     }
 
+    /// Parses an incoming deep link URL into a full [`DeepLinkTarget`] (optional target tab plus a
+    /// stack of routes). Defaults to pushing [`Self::parse_deep_link`] onto the active tab.
+    fn parse_deep_link_stack(url: &str) -> Option<DeepLinkTarget<Self>> {
+        Self::parse_deep_link(url).map(DeepLinkTarget::push)
+    }
+
     /// Rebuilds a route from its [`Self::route_id`], so `scion dev` hot reloads keep the
     /// navigation stack. Defaults to [`Self::parse_deep_link`]; routes that are not deep-linkable
     /// override it (or reload back to their root).
     fn from_route_id(route_id: &str) -> Option<Self> {
         Self::parse_deep_link(route_id)
+    }
+
+    /// Every screen of the app, so that `scion verify` can open each one: tab roots, pushed and modal
+    /// routes, routes with parameters and the values to open them with, what someone signed out sees,
+    /// and the empty, loading and error states. See [`RouteFixture`].
+    ///
+    /// Empty by default, and then only the screen the app launches on is verified, which the report says.
+    /// Nothing can tell that a route is missing from the list, so keep a test beside it that matches on
+    /// the enum without a wildcard.
+    fn every_route() -> Vec<RouteFixture<Self>> {
+        Vec::new()
     }
 }
 
@@ -80,78 +313,95 @@ impl fmt::Debug for GatePredicate {
 }
 
 /// An installed authentication/authorization gate: a predicate, the `fallback` route shown while
-/// it returns `false`, and the primary stack saved for restoration.
+/// it returns `false`, and the stack built on top of that fallback (sign-in, then sign-up, ...).
+/// The tabs behind a closed gate are never touched, so opening it shows them as they were.
 #[derive(Clone, Debug, PartialEq)]
 struct RouteGate<R: Route> {
     predicate: GatePredicate,
     fallback: R,
-    saved_stack: Option<Vec<R>>,
+    stack: EntryStack<R>,
     active: bool,
 }
 
 /// Immutable-by-convention state managed by [`RouterBloc<R>`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RouterState<R: Route> {
-    tabs: Vec<Vec<R>>,
+    tabs: Vec<EntryStack<R>>,
     active_tab: usize,
     active_sheet: Option<SheetPresentation>,
     pending_ops: Vec<MutationOp>,
     last_deep_link_matched: bool,
     gate: Option<RouteGate<R>>,
+    last_transition: TransitionKind,
+    last_animated: bool,
+    revision: u64,
+    dropped_entries: Vec<EntryId>,
 }
 
-/// Re-evaluates an installed [`RouteGate`] against its predicate, swapping the active tab stack
-/// to the fallback route when access is denied and restoring the saved primary stack when
-/// access is restored. No-op when no gate is installed or its state already matches.
-fn apply_gate<R: Route>(state: &mut RouterState<R>) {
-    let Some(gate) = state.gate.as_ref() else {
+/// Closes an open [`RouteGate`] whose predicate denies access: the fallback covers every tab and
+/// an open sheet is dismissed. No-op when no gate is installed or it is already closed.
+fn close_gate<R: Route>(state: &mut RouterState<R>) {
+    let Some(gate) = state.gate.as_mut() else {
         return;
     };
-    let allowed = gate.predicate.eval();
-    let active = gate.active;
-    if !allowed && !active {
-        let fallback = gate.fallback.clone();
-        let route_id = fallback.route_id();
-        let title = fallback.title();
-        let saved = state.tabs[state.active_tab].clone();
-        state.tabs[state.active_tab] = vec![fallback];
-        if let Some(g) = state.gate.as_mut() {
-            g.saved_stack = Some(saved);
-            g.active = true;
-        }
-        state.pending_ops.push(MutationOp::PushRoute {
-            route_id,
-            title,
-            animated: false,
-        });
-    } else if allowed && active {
-        let saved = state.gate.as_mut().and_then(|g| {
-            g.active = false;
-            g.saved_stack.take()
-        });
-        if let Some(saved) = saved {
-            state.tabs[state.active_tab] = saved;
-        }
-        if let Some(top) = state.tabs[state.active_tab].last().cloned() {
-            state.pending_ops.push(MutationOp::PushRoute {
-                route_id: top.route_id(),
-                title: top.title(),
-                animated: false,
-            });
-        }
+    if gate.active || gate.predicate.eval() {
+        return;
     }
+    gate.active = true;
+    let dropped = gate.stack.replace_all(vec![gate.fallback.clone()]);
+    state.dropped_entries.extend(dropped.into_iter().map(|e| e.id));
+    if state.active_sheet.take().is_some() {
+        state.pending_ops.push(MutationOp::DismissSheet { animated: false });
+    }
+    state.last_transition = TransitionKind::Gate;
+    state.last_animated = false;
+    state.revision = state.revision.wrapping_add(1);
+    show_top(state);
+}
+
+/// Re-evaluates an installed [`RouteGate`] against its predicate, closing it when access is denied
+/// and uncovering the tabs when access is restored.
+fn apply_gate<R: Route>(state: &mut RouterState<R>) {
+    let Some(gate) = state.gate.as_mut() else {
+        return;
+    };
+    if gate.active && gate.predicate.eval() {
+        gate.active = false;
+        let dropped = gate.stack.clear();
+        state.dropped_entries.extend(dropped.into_iter().map(|e| e.id));
+        state.last_transition = TransitionKind::Gate;
+        state.last_animated = false;
+        state.revision = state.revision.wrapping_add(1);
+        show_top(state);
+    } else {
+        close_gate(state);
+    }
+}
+
+/// Queues the native op that shows the visible route without a transition.
+fn show_top<R: Route>(state: &mut RouterState<R>) {
+    let (route_id, title) = (state.current().route_id(), state.current().title());
+    state.pending_ops.push(MutationOp::PushRoute {
+        route_id,
+        title,
+        animated: false,
+    });
 }
 
 impl<R: Route> RouterState<R> {
     /// Creates a single-tab router state rooted at `initial_route`.
     pub fn single(initial_route: R) -> Self {
         Self {
-            tabs: vec![vec![initial_route]],
+            tabs: vec![EntryStack::single(initial_route)],
             active_tab: 0,
             active_sheet: None,
             pending_ops: Vec::new(),
             last_deep_link_matched: false,
             gate: None,
+            last_transition: TransitionKind::None,
+            last_animated: false,
+            revision: 0,
+            dropped_entries: Vec::new(),
         }
     }
 
@@ -165,27 +415,90 @@ impl<R: Route> RouterState<R> {
             "RouterState::with_tabs requires at least one root route"
         );
         Self {
-            tabs: tab_roots.into_iter().map(|r| vec![r]).collect(),
+            tabs: tab_roots.into_iter().map(EntryStack::single).collect(),
             active_tab: 0,
             active_sheet: None,
             pending_ops: Vec::new(),
             last_deep_link_matched: false,
             gate: None,
+            last_transition: TransitionKind::None,
+            last_animated: false,
+            revision: 0,
+            dropped_entries: Vec::new(),
         }
     }
 
     /// Returns the currently visible top route on the active tab.
     #[inline]
     pub fn current(&self) -> &R {
-        self.tabs[self.active_tab]
+        self.stack()
             .last()
             .expect("each router tab stack always contains at least its root route")
     }
 
-    /// Returns the full navigation stack for the active tab (bottom to top).
+    /// Returns the currently visible top [`RouteEntry`].
+    #[inline]
+    pub fn top_entry(&self) -> &RouteEntry<R> {
+        self.entries()
+            .last()
+            .expect("each router tab stack always contains at least its root entry")
+    }
+
+    /// Returns `true` while the visible screen was presented modally, or was pushed from one that was.
+    #[inline]
+    pub fn is_modal(&self) -> bool {
+        self.entries().iter().any(|entry| entry.modal)
+    }
+
+    /// Returns the visible navigation stack (bottom to top): the active tab's, or the one on top
+    /// of the gate's fallback while the gate is closed.
     #[inline]
     pub fn stack(&self) -> &[R] {
-        &self.tabs[self.active_tab]
+        match &self.gate {
+            Some(gate) if gate.active => gate.stack.routes(),
+            _ => self.tabs[self.active_tab].routes(),
+        }
+    }
+
+    /// Returns the visible navigation stack's entries (bottom to top) with their stable
+    /// [`EntryId`]s and modal flags.
+    #[inline]
+    pub fn entries(&self) -> &[RouteEntry<R>] {
+        match &self.gate {
+            Some(gate) if gate.active => gate.stack.entries(),
+            _ => self.tabs[self.active_tab].entries(),
+        }
+    }
+
+    /// Returns the stack entries for tab `index` (empty if `index` is out of bounds).
+    #[inline]
+    pub fn tab_entries(&self, index: usize) -> &[RouteEntry<R>] {
+        self.tabs.get(index).map_or(&[], EntryStack::entries)
+    }
+
+    /// Returns the transition kind of the most recent navigation change.
+    #[inline]
+    pub fn last_transition(&self) -> TransitionKind {
+        self.last_transition
+    }
+
+    /// Returns whether the most recent navigation change asked for animation.
+    #[inline]
+    pub fn last_animated(&self) -> bool {
+        self.last_animated
+    }
+
+    /// Monotonic counter incremented on every navigation change.
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn stack_mut(&mut self) -> &mut EntryStack<R> {
+        match &mut self.gate {
+            Some(gate) if gate.active => &mut gate.stack,
+            _ => &mut self.tabs[self.active_tab],
+        }
     }
 
     /// Returns the index of the currently selected tab.
@@ -200,16 +513,16 @@ impl<R: Route> RouterState<R> {
         self.tabs.len()
     }
 
-    /// Returns the current navigation stack depth on the active tab (minimum `1`).
+    /// Returns the current navigation stack depth (minimum `1`).
     #[inline]
     pub fn depth(&self) -> usize {
-        self.tabs[self.active_tab].len()
+        self.stack().len()
     }
 
-    /// Returns `true` if the active tab has more than one route and can pop back.
+    /// Returns `true` if more than one route is stacked and the top one can pop.
     #[inline]
     pub fn can_pop(&self) -> bool {
-        self.tabs[self.active_tab].len() > 1
+        self.stack().len() > 1
     }
 
     /// Returns the currently presented bottom sheet, if any.
@@ -248,6 +561,18 @@ pub enum RouterEvent<R: Route> {
         /// Whether to animate the native platform transition.
         animated: bool,
     },
+    /// Presents `route` modally above the active tab's navigation stack.
+    Present {
+        /// Modal destination route.
+        route: R,
+        /// Whether to animate the modal presentation.
+        animated: bool,
+    },
+    /// Dismisses the topmost modal route and everything pushed from it (no-op without one).
+    Dismiss {
+        /// Whether to animate the modal dismissal.
+        animated: bool,
+    },
     /// Pops the top route from the active tab's stack (no-op if already at the root route).
     Pop {
         /// Whether to animate the native platform pop transition.
@@ -268,7 +593,7 @@ pub enum RouterEvent<R: Route> {
         /// Zero-based destination tab index.
         index: usize,
     },
-    /// Presents a native bottom sheet (`UISheetPresentationController` / Android sheet overlay).
+    /// Records an open bottom sheet for the app to show; see [`Router::present_sheet`].
     PresentSheet {
         /// Stable sheet identifier.
         id: String,
@@ -294,7 +619,13 @@ pub enum RouterEvent<R: Route> {
     EvaluateGate,
     /// Clears queued native [`MutationOp`]s after they have been flushed into [`Runtime`].
     ClearPendingOps,
+    /// Clears recently removed [`EntryId`]s after pending result waiters have been settled.
+    ClearDroppedEntries,
 }
+
+/// Native ops kept for a host that may ask for them ([`Router::flush_to_runtime`]). Most apps never
+/// do, and the oldest of theirs go.
+const MAX_PENDING_OPS: usize = 256;
 
 /// [`Bloc`] implementation backing [`Router<R>`].
 pub struct RouterBloc<R: Route>(std::marker::PhantomData<fn() -> R>);
@@ -304,40 +635,107 @@ impl<R: Route> Bloc for RouterBloc<R> {
     type Event = RouterEvent<R>;
 
     fn reduce(state: &mut Self::State, event: Self::Event) -> Effect<Self::Event> {
+        // Navigation never outruns a sign-out that nobody reported with `EvaluateGate`.
+        if matches!(
+            event,
+            RouterEvent::Push { .. }
+                | RouterEvent::Present { .. }
+                | RouterEvent::Replace { .. }
+                | RouterEvent::SwitchTab { .. }
+                | RouterEvent::PresentSheet { .. }
+                | RouterEvent::DeepLink { .. }
+        ) {
+            let was_open = !state.is_gated();
+            close_gate(state);
+            // The gate closing is the answer to this request; a link is kept for later below.
+            if was_open
+                && state.is_gated()
+                && !matches!(event, RouterEvent::DeepLink { .. } | RouterEvent::SwitchTab { .. })
+            {
+                return Effect::none();
+            }
+        }
         match event {
             RouterEvent::Push { route, animated } => {
                 let route_id = route.route_id();
                 let title = route.title();
-                state.tabs[state.active_tab].push(route);
+                state.stack_mut().push(route, false);
+                state.last_transition = TransitionKind::Push;
+                state.last_animated = animated;
+                state.revision = state.revision.wrapping_add(1);
                 state.pending_ops.push(MutationOp::PushRoute {
                     route_id,
                     title,
                     animated,
                 });
             }
+            RouterEvent::Present { route, animated } => {
+                let route_id = route.route_id();
+                let title = route.title();
+                state.stack_mut().push(route, true);
+                state.last_transition = TransitionKind::Present;
+                state.last_animated = animated;
+                state.revision = state.revision.wrapping_add(1);
+                state.pending_ops.push(MutationOp::PushRoute {
+                    route_id,
+                    title,
+                    animated,
+                });
+            }
+            RouterEvent::Dismiss { animated } => {
+                if let Some(depth) = state.stack_mut().modal_depth().filter(|depth| *depth > 0) {
+                    let dropped = state.stack_mut().truncate(depth);
+                    state.pending_ops.extend(dropped.iter().map(|_| MutationOp::PopRoute { animated }));
+                    state.dropped_entries.extend(dropped.into_iter().map(|e| e.id));
+                    state.last_transition = TransitionKind::Dismiss;
+                    state.last_animated = animated;
+                    state.revision = state.revision.wrapping_add(1);
+                }
+            }
             RouterEvent::Pop { animated } => {
-                let stack = &mut state.tabs[state.active_tab];
-                if stack.len() > 1 {
-                    stack.pop();
+                let stack = state.stack_mut();
+                if stack.len() > 1
+                    && let Some(popped) = stack.pop()
+                {
+                    let was_modal = popped.modal;
+                    state.dropped_entries.push(popped.id);
+                    state.last_transition = if was_modal {
+                        TransitionKind::Dismiss
+                    } else {
+                        TransitionKind::Pop
+                    };
+                    state.last_animated = animated;
+                    state.revision = state.revision.wrapping_add(1);
                     state.pending_ops.push(MutationOp::PopRoute { animated });
                 }
             }
             RouterEvent::PopToRoot { animated } => {
-                let stack = &mut state.tabs[state.active_tab];
-                while stack.len() > 1 {
-                    stack.pop();
+                let dropped = state.stack_mut().truncate(1);
+                let popped = dropped.len();
+                let was_modal = dropped.last().is_some_and(|e| e.modal);
+                state.dropped_entries.extend(dropped.into_iter().map(|e| e.id));
+                if popped > 0 {
+                    state.last_transition = if was_modal {
+                        TransitionKind::Dismiss
+                    } else {
+                        TransitionKind::Pop
+                    };
+                    state.last_animated = animated;
+                    state.revision = state.revision.wrapping_add(1);
+                }
+                for _ in 0..popped {
                     state.pending_ops.push(MutationOp::PopRoute { animated });
                 }
             }
             RouterEvent::Replace { route } => {
                 let route_id = route.route_id();
                 let title = route.title();
-                let stack = &mut state.tabs[state.active_tab];
-                if let Some(top) = stack.last_mut() {
-                    *top = route;
-                } else {
-                    stack.push(route);
+                if let Some(old) = state.stack_mut().replace_top(route) {
+                    state.dropped_entries.push(old.id);
                 }
+                state.last_transition = TransitionKind::Replace;
+                state.last_animated = false;
+                state.revision = state.revision.wrapping_add(1);
                 state.pending_ops.push(MutationOp::PushRoute {
                     route_id,
                     title,
@@ -347,6 +745,9 @@ impl<R: Route> Bloc for RouterBloc<R> {
             RouterEvent::SwitchTab { index } => {
                 if index < state.tabs.len() && index != state.active_tab {
                     state.active_tab = index;
+                    state.last_transition = TransitionKind::SwitchTab;
+                    state.last_animated = false;
+                    state.revision = state.revision.wrapping_add(1);
                 }
             }
             RouterEvent::PresentSheet { id, detents } => {
@@ -376,15 +777,50 @@ impl<R: Route> Bloc for RouterBloc<R> {
                 }
             }
             RouterEvent::DeepLink { url } => {
-                if let Some(route) = R::parse_deep_link(&url) {
+                if let Some(target) = R::parse_deep_link_stack(&url)
+                    && !target.routes.is_empty()
+                {
                     state.last_deep_link_matched = true;
-                    let already_top = state.tabs[state.active_tab]
-                        .last()
-                        .is_some_and(|top| top == &route);
-                    if !already_top {
-                        let route_id = route.route_id();
-                        let title = route.title();
-                        state.tabs[state.active_tab].push(route);
+                    let tab_idx = target
+                        .tab
+                        .filter(|&i| i < state.tabs.len())
+                        .unwrap_or(state.active_tab);
+                    let switched = tab_idx != state.active_tab;
+                    if switched {
+                        state.active_tab = tab_idx;
+                    }
+                    let mut changed = switched;
+                    if target.replace_stack {
+                        let dropped = state.tabs[tab_idx].replace_all(target.routes);
+                        state.dropped_entries.extend(dropped.into_iter().map(|e| e.id));
+                        changed = true;
+                    } else if target.routes.len() == 1 {
+                        let route = target.routes.into_iter().next().unwrap();
+                        let already_top = state.tabs[tab_idx]
+                            .routes()
+                            .last()
+                            .is_some_and(|top| top == &route);
+                        if !already_top {
+                            state.tabs[tab_idx].push(route, false);
+                            changed = true;
+                        }
+                    } else {
+                        for route in target.routes {
+                            state.tabs[tab_idx].push(route, false);
+                        }
+                        changed = true;
+                    }
+                    if changed && !state.is_gated() {
+                        let top = state.tabs[tab_idx].routes().last().unwrap();
+                        let route_id = top.route_id();
+                        let title = top.title();
+                        state.last_transition = if target.replace_stack || switched {
+                            TransitionKind::Replace
+                        } else {
+                            TransitionKind::Push
+                        };
+                        state.last_animated = !target.replace_stack && !switched;
+                        state.revision = state.revision.wrapping_add(1);
                         state.pending_ops.push(MutationOp::PushRoute {
                             route_id,
                             title,
@@ -402,7 +838,7 @@ impl<R: Route> Bloc for RouterBloc<R> {
                 state.gate = Some(RouteGate {
                     predicate,
                     fallback,
-                    saved_stack: None,
+                    stack: EntryStack::new(),
                     active: false,
                 });
                 apply_gate(state);
@@ -413,7 +849,12 @@ impl<R: Route> Bloc for RouterBloc<R> {
             RouterEvent::ClearPendingOps => {
                 state.pending_ops.clear();
             }
+            RouterEvent::ClearDroppedEntries => {
+                state.dropped_entries.clear();
+            }
         }
+        let excess = state.pending_ops.len().saturating_sub(MAX_PENDING_OPS);
+        state.pending_ops.drain(..excess);
         Effect::none()
     }
 }
@@ -451,39 +892,27 @@ impl<R: Route> PartialEq for Router<R> {
 
 impl<R: Route> Eq for Router<R> {}
 
-/// Hot-reload snapshot of a router: tab stacks of route ids and the active tab.
-#[cfg(debug_assertions)]
-mod hot {
+/// Where the app is: every tab's stack of route ids and the tab that is open. Saved when the app
+/// is backgrounded and read back when it starts again, and the same text `scion dev` carries a
+/// router across a hot reload.
+mod nav_state {
     use super::{Route, Router, RouterEvent};
 
-    const TAB: char = '\u{1e}';
-    const ROUTE: char = '\u{1f}';
+    pub(super) const TAB: char = '\u{1e}';
+    pub(super) const ROUTE: char = '\u{1f}';
 
-    type Parts = (
-        String,
-        Box<dyn Fn() -> Option<String>>,
-        Box<dyn Fn(&mut scion_core::Runtime, &str) -> Result<(), String>>,
-    );
-
-    /// The extra's name, encoder and restorer.
-    pub(super) fn parts<R: Route>(router: Router<R>) -> Parts {
-        (
-            format!("router:{}", std::any::type_name::<R>()),
-            Box::new(move || Some(encode(router))),
-            Box::new(move |rt, raw| restore(rt, router, raw)),
-        )
-    }
-
-    fn encode<R: Route>(router: Router<R>) -> String {
+    pub(super) fn encode<R: Route>(router: Router<R>) -> String {
         router.store.with_state(|s| {
             let tabs: Vec<String> = s.tabs.iter().map(|stack| {
-                stack.iter().map(Route::route_id).collect::<Vec<_>>().join(&ROUTE.to_string())
+                stack.routes().iter().map(Route::route_id).collect::<Vec<_>>().join(&ROUTE.to_string())
             }).collect();
             format!("{}{TAB}{}", s.active_tab, tabs.join(&TAB.to_string()))
         })
     }
 
-    fn restore<R: Route>(rt: &mut scion_core::Runtime, router: Router<R>, raw: &str) -> Result<(), String> {
+    /// Walks the saved stacks with the router's own events, so an installed gate still decides what
+    /// the app may show and a route whose id no longer exists is reported instead of guessed.
+    pub(super) fn restore<R: Route>(router: Router<R>, raw: &str) -> Result<(), String> {
         let mut parts = raw.split(TAB);
         let active: usize = parts.next().and_then(|a| a.parse().ok()).ok_or("unreadable router snapshot")?;
         let mut missing = Vec::new();
@@ -508,11 +937,31 @@ mod hot {
             }
         }
         router.store.dispatch(RouterEvent::SwitchTab { index: active });
-        router.flush_to_runtime(rt);
         match missing.as_slice() {
             [] => Ok(()),
             ids => Err(format!("route(s) {ids:?} cannot be rebuilt from their id; implement Route::from_route_id")),
         }
+    }
+}
+
+/// Hot-reload snapshot of a router, which is the same text as [`nav_state`].
+#[cfg(debug_assertions)]
+mod hot {
+    use super::{Route, Router, nav_state};
+
+    type Parts = (
+        String,
+        Box<dyn Fn() -> Option<String>>,
+        Box<dyn Fn(&mut scion_core::Runtime, &str) -> Result<(), String>>,
+    );
+
+    /// The extra's name, encoder and restorer.
+    pub(super) fn parts<R: Route>(router: Router<R>) -> Parts {
+        (
+            format!("router:{}", std::any::type_name::<R>()),
+            Box::new(move || Some(nav_state::encode(router))),
+            Box::new(move |rt, raw| rt.enter(|| nav_state::restore(router, raw))),
+        )
     }
 }
 
@@ -522,6 +971,7 @@ impl<R: Route> Router<R> {
         {
             let (name, encode, restore) = hot::parts(self);
             rt.register_hot_extra(name, encode, restore);
+            probe::note(self);
         }
         #[cfg(not(debug_assertions))]
         let _ = rt;
@@ -548,6 +998,7 @@ impl<R: Route> Router<R> {
         {
             let (name, encode, restore) = hot::parts(router);
             cx.register_hot_extra(name, encode, restore);
+            probe::note(router);
         }
         router
     }
@@ -560,6 +1011,7 @@ impl<R: Route> Router<R> {
         {
             let (name, encode, restore) = hot::parts(router);
             cx.register_hot_extra(name, encode, restore);
+            probe::note(router);
         }
         router
     }
@@ -584,6 +1036,14 @@ impl<R: Route> Router<R> {
         self.store
     }
 
+    fn flush_dropped(self, resolved: Option<(EntryId, Box<dyn Any>)>) {
+        let dropped = self.store.with_state(|s| s.dropped_entries.clone());
+        if !dropped.is_empty() {
+            self.store.dispatch(RouterEvent::ClearDroppedEntries);
+            settle_dropped(&dropped, resolved);
+        }
+    }
+
     /// Pushes `route` onto the active tab's navigation stack with native transition animation.
     pub fn push(self, route: R) {
         self.push_animated(route, true);
@@ -592,6 +1052,95 @@ impl<R: Route> Router<R> {
     /// Pushes `route` onto the active tab's navigation stack with explicit animation control.
     pub fn push_animated(self, route: R, animated: bool) {
         self.store.dispatch(RouterEvent::Push { route, animated });
+        self.flush_dropped(None);
+    }
+
+    /// Presents `route` modally above the active tab's navigation stack with animation.
+    pub fn present(self, route: R) {
+        self.present_animated(route, true);
+    }
+
+    /// Presents `route` modally with explicit animation control.
+    pub fn present_animated(self, route: R, animated: bool) {
+        self.store.dispatch(RouterEvent::Present { route, animated });
+        self.flush_dropped(None);
+    }
+
+    /// Dismisses the topmost modal route with animation, together with everything pushed from it.
+    /// Without a modal route it does nothing.
+    pub fn dismiss(self) {
+        self.dismiss_animated(true);
+    }
+
+    /// [`Self::dismiss`] with explicit animation control.
+    pub fn dismiss_animated(self, animated: bool) {
+        self.store.dispatch(RouterEvent::Dismiss { animated });
+        self.flush_dropped(None);
+    }
+
+    /// Pushes `route` and invokes `on_result(Some(value))` when that entry pops via
+    /// [`Self::pop_with`], or `on_result(None)` if it is popped, replaced, or closed without a
+    /// result.
+    pub fn push_for_result<T: 'static>(
+        self,
+        route: R,
+        on_result: impl FnOnce(Option<T>) + 'static,
+    ) {
+        let before = self.top_entry().id;
+        self.push(route);
+        let after = self.top_entry().id;
+        if after == before {
+            on_result(None);
+            return;
+        }
+        PENDING_RESULTS.with(|map| {
+            map.borrow_mut().insert(
+                after,
+                Box::new(move |val| {
+                    on_result(val.and_then(|b| b.downcast::<T>().ok()).map(|b| *b));
+                }),
+            );
+        });
+    }
+
+    /// Presents `route` modally and invokes `on_result(Some(value))` when it closes via
+    /// [`Self::pop_with`], or `on_result(None)` if dismissed without a result.
+    pub fn present_for_result<T: 'static>(
+        self,
+        route: R,
+        on_result: impl FnOnce(Option<T>) + 'static,
+    ) {
+        let before = self.top_entry().id;
+        self.present(route);
+        let after = self.top_entry().id;
+        if after == before {
+            on_result(None);
+            return;
+        }
+        PENDING_RESULTS.with(|map| {
+            map.borrow_mut().insert(
+                after,
+                Box::new(move |val| {
+                    on_result(val.and_then(|b| b.downcast::<T>().ok()).map(|b| *b));
+                }),
+            );
+        });
+    }
+
+    /// Pops the top route (stack or modal) and delivers `Some(result)` to its
+    /// [`Self::push_for_result`] or [`Self::present_for_result`] callback, if one is waiting.
+    pub fn pop_with<T: 'static>(self, result: T) {
+        self.pop_with_animated(result, true);
+    }
+
+    /// Like [`Self::pop_with`] with explicit animation control.
+    pub fn pop_with_animated<T: 'static>(self, result: T, animated: bool) {
+        let top = self.top_entry().id;
+        if !self.can_pop() {
+            return;
+        }
+        self.store.dispatch(RouterEvent::Pop { animated });
+        self.flush_dropped(Some((top, Box::new(result))));
     }
 
     /// Pops the top route from the active tab's navigation stack with animation.
@@ -602,49 +1151,101 @@ impl<R: Route> Router<R> {
     /// Pops the top route from the active tab's navigation stack with explicit animation control.
     pub fn pop_animated(self, animated: bool) {
         self.store.dispatch(RouterEvent::Pop { animated });
+        self.flush_dropped(None);
     }
 
     /// Pops all pushed routes on the active tab back to its root route.
     pub fn pop_to_root(self, animated: bool) {
         self.store.dispatch(RouterEvent::PopToRoot { animated });
+        self.flush_dropped(None);
     }
 
     /// Replaces the top route on the active tab without increasing stack depth.
     pub fn replace(self, route: R) {
         self.store.dispatch(RouterEvent::Replace { route });
+        self.flush_dropped(None);
     }
 
     /// Switches to the tab at `index`, preserving every tab's independent navigation stack.
     pub fn switch_tab(self, index: usize) {
         self.store.dispatch(RouterEvent::SwitchTab { index });
+        self.flush_dropped(None);
     }
 
-    /// Presents a native modal bottom sheet (`UISheetPresentationController` / Android sheet overlay).
+    /// Records that the sheet `sheet_id` is open. **It puts nothing on screen**: show a
+    /// `scion_ui::BottomSheet` while [`Self::select_sheet_id`] names it, or [`Self::present`] a route.
+    ///
+    /// The router closes it with [`Self::dismiss_sheet`], and by itself when a gate closes over it. The
+    /// detents are kept in [`Self::active_sheet`]. The native op behind it opens an empty sheet, on iOS
+    /// only, for an app that calls [`Self::flush_to_runtime`].
     pub fn present_sheet(self, sheet_id: impl Into<String>, detents: Vec<f32>) {
         self.store.dispatch(RouterEvent::PresentSheet {
             id: sheet_id.into(),
             detents,
         });
+        self.flush_dropped(None);
     }
 
-    /// Dismisses the currently presented native bottom sheet, if any.
+    /// Records that no sheet is open any more.
     pub fn dismiss_sheet(self) {
         self.store.dispatch(RouterEvent::DismissSheet);
     }
 
-    /// Attempts to parse `url` via [`Route::parse_deep_link`] and navigate to the resolved route.
+    /// Where the app is, as text to save: every tab's stack and the tab that is open.
+    ///
+    /// Save it when the app goes to the background and hand it to [`Self::restore_nav_state`] the
+    /// next time the app starts, and a user who was three screens deep is put back there.
+    ///
+    /// ```no_run
+    /// # use scion_router::{Route, Router};
+    /// # fn example<R: Route>(router: Router<R>) {
+    /// // In the handler that runs when the app goes to the background:
+    /// let _save_this = router.nav_state();
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn nav_state(self) -> String {
+        nav_state::encode(self)
+    }
+
+    /// Puts the app back where [`Self::nav_state`] saw it last, screen by screen through the
+    /// router's own events: an installed gate still decides what may be shown, and a saved screen
+    /// whose id no longer exists is named in the error instead of being guessed at.
+    ///
+    /// Call it once at startup, before the first flush. In a builder that runs again because the appearance
+    /// changed ([`Runtime::is_restyling`]) it does nothing: the user is somewhere newer than what was saved.
+    ///
+    /// # Errors
+    /// Returns the ids of saved routes that [`Route::from_route_id`] no longer knows, or a message
+    /// when the text was not written by [`Self::nav_state`]. The stacks it could read are restored
+    /// either way.
+    pub fn restore_nav_state(self, rt: &mut Runtime, saved: &str) -> Result<(), String> {
+        if rt.is_restyling() {
+            return Ok(());
+        }
+        rt.enter(|| nav_state::restore(self, saved))
+    }
+
+    /// Attempts to parse `url` via [`Route::parse_deep_link_stack`] (falling back to
+    /// [`Route::parse_deep_link`]) and navigate to the resolved target.
     ///
     /// Returns `true` if `url` matched a valid route, or `false` if ignored.
     pub fn handle_deep_link(self, url: &str) -> bool {
         self.store.dispatch(RouterEvent::DeepLink {
             url: url.to_string(),
         });
+        self.flush_dropped(None);
         self.store.with_state(|s| s.last_deep_link_matched())
     }
 
-    /// Installs an authentication gate: while `predicate()` returns `false`, the active view is
-    /// switched to `fallback` (e.g. a login screen) and the primary navigation stack is saved;
-    /// when it returns `true` again (after [`Router::refresh_gate`]), the saved stack is restored.
+    /// Installs an authentication gate: while `predicate()` returns `false`, `fallback` (e.g. a
+    /// login screen) covers every tab; when it returns `true` again (after
+    /// [`Router::refresh_gate`]), the tabs are shown as they were.
+    ///
+    /// Navigating re-checks the predicate, so a push after an unreported sign-out shows the
+    /// fallback instead. While the gate is closed, pushes stack on the fallback (sign-up,
+    /// password reset), and a deep link waits on the tab until access is restored: open links and
+    /// notifications with [`Router::handle_deep_link`], not [`Router::push`].
     ///
     /// `predicate` is a plain `fn() -> bool` (a non-capturing closure coerces), typically reading
     /// a global auth `Store` via `Store::from_runtime`. Evaluated immediately on install.
@@ -653,12 +1254,14 @@ impl<R: Route> Router<R> {
             predicate: GatePredicate(predicate),
             fallback,
         });
+        self.flush_dropped(None);
     }
 
     /// Re-evaluates the installed auth gate. Dispatch this right after the auth state changes
     /// (sign-in or sign-out) so the router shows the fallback or restores the primary stack.
     pub fn refresh_gate(self) {
         self.store.dispatch(RouterEvent::EvaluateGate);
+        self.flush_dropped(None);
     }
 
     /// Returns `true` while the installed auth gate is denying access (showing its fallback).
@@ -669,6 +1272,26 @@ impl<R: Route> Router<R> {
     /// Returns a clone of the currently active top route.
     pub fn current(self) -> R {
         self.store.with_state(|s| s.current().clone())
+    }
+
+    /// Returns a clone of the currently active top [`RouteEntry`].
+    pub fn top_entry(self) -> RouteEntry<R> {
+        self.store.with_state(|s| s.top_entry().clone())
+    }
+
+    /// Returns a clone of the visible navigation stack entries (bottom to top).
+    pub fn entries(self) -> Vec<RouteEntry<R>> {
+        self.store.with_state(|s| s.entries().to_vec())
+    }
+
+    /// Returns `true` while the visible screen was presented modally, or was pushed from one that was.
+    pub fn is_modal(self) -> bool {
+        self.store.with_state(RouterState::is_modal)
+    }
+
+    /// Returns the total number of tabs managed by this router.
+    pub fn tab_count(self) -> usize {
+        self.store.with_state(RouterState::tab_count)
     }
 
     /// Returns the active tab index.
@@ -696,6 +1319,11 @@ impl<R: Route> Router<R> {
         self.store.select(|s| s.current().clone())
     }
 
+    /// Creates a fine-grained [`Selector<RouteEntry<R>>`] tracking the active top stack entry.
+    pub fn select_top_entry(self) -> Selector<RouteEntry<R>> {
+        self.store.select(|s| s.top_entry().clone())
+    }
+
     /// Creates a fine-grained [`Selector<usize>`] tracking only the active tab index.
     pub fn select_tab(self) -> Selector<usize> {
         self.store.select(|s| s.active_tab())
@@ -716,8 +1344,13 @@ impl<R: Route> Router<R> {
         ops
     }
 
-    /// Drains queued native navigation [`MutationOp`]s and enqueues them directly onto `rt`
-    /// so the next `rt.flush_mutations()` forwards them to `scion-ios` / `scion-android`.
+    /// Hands the queued navigation [`MutationOp`]s to `rt`, whose next flush sends them to the host.
+    /// An app with a `RouterHost` never needs this: its screens and transitions are drawn from the
+    /// router's state.
+    ///
+    /// iOS and the web ignore a push and a pop. Android slides the whole window, names the activity
+    /// after [`Route::title`], and keeps a back stack of its own that the back button pops first, so an
+    /// app that calls this once has to call it after every navigation.
     pub fn flush_to_runtime(self, rt: &mut Runtime) -> usize {
         let ops = rt.enter(|| self.drain_native_ops());
         let count = ops.len();
@@ -945,6 +1578,7 @@ mod hot_tests {
         fresh.enter(|| router.switch_tab(0));
         let stack = fresh.enter(|| router.store().with_state(|s| s.stack().to_vec()));
         assert_eq!(stack, vec![Page::Home, Page::Cart, Page::Item(7)]);
+        router.flush_to_runtime(&mut fresh);
         let pushes = fresh.flush_mutations().into_iter().filter(|op| matches!(op, MutationOp::PushRoute { animated: false, .. })).count();
         assert_eq!(pushes, 2, "restored routes reach the mounter without animation");
     }

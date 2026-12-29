@@ -4,8 +4,15 @@
 use crate::embed::{GestureOwnership, NavigationEvent, NativeViewSlot, WebViewConfig};
 use crate::id::{HandlerId, NodeId};
 use crate::node::ScrollAxis;
+use crate::surface::SurfaceStyle;
+use crate::control::{A11yState, A11yTree, ControlStyle};
+use crate::viewport::Insets;
 
 /// Authentic OS widget primitive backed directly by UIKit on iOS and Android Views on Android.
+///
+/// Everything else about a kind (its views, events, properties, role and size) is its row in
+/// [`crate::component`], and that page says how to add one. A variant's position is its number on the
+/// wire, so a new one goes last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WidgetKind {
@@ -17,28 +24,37 @@ pub enum WidgetKind {
     Text,
     /// Native tappable control (`UIButton` / `android.widget.Button`).
     Button,
-    /// Native single/multiline text input (`UITextField` / `EditText`) with two-way signal binding.
+    /// Native text input (`UITextField`, or `UITextView` when multiline / `EditText`) with two-way
+    /// signal binding.
     TextInput,
     /// Native vertical or horizontal scroll container (`UIScrollView` / `ScrollView`).
     ScrollView,
-    /// Virtualized list (`UICollectionView` / `RecyclerView`) backed by template pooling.
+    /// Virtualized list in a plain scroll container (`UIScrollView` / `ScrollView`). Scion mounts
+    /// and reuses the rows itself; `UICollectionView` and `RecyclerView` are not used.
     LazyList,
     /// Raw GPU leaf surface (`CAMetalLayer` / `SurfaceView`) strictly isolated for `wgpu`.
     MetalSurface,
     /// Native image display view (`UIImageView` on iOS / `ImageView` on Android).
     Image,
-    /// Native progress indicator (`UIProgressView` / Android `ProgressBar` / HTML `<progress>`).
+    /// Native progress indicator (`UIProgressView` / Android `ProgressBar`). Indeterminate progress
+    /// is a still bar on iOS.
     ProgressBar,
-    /// GPU shimmer skeleton placeholder (`CAGradientLayer` / hardware gradient / CSS keyframes)
-    /// with zero per-frame Rust CPU work.
+    /// Loading placeholder, animated by the platform without per-frame Rust work (`CAGradientLayer` on
+    /// iOS, `ObjectAnimator` on Android). An empty element on the web.
     Shimmer,
     /// Sandboxed web content (`WKWebView` / `android.webkit.WebView`) restricted to an HTTPS
-    /// allowlist.
+    /// allowlist. The web host uses a sandboxed `iframe`, which does not enforce the allowlist.
     WebView,
     /// Multi-line text editor (`UITextView` / multi-line `EditText`).
     RichTextInput,
     /// Clipping container for a native view supplied by the platform host.
     PlatformView,
+    /// Native slider (`UISlider` / `SeekBar` / `<input type="range">`).
+    Slider,
+    /// Native on/off switch (`UISwitch` / `android.widget.Switch`).
+    Switch,
+    /// Native activity indicator (`UIActivityIndicatorView` / circular `ProgressBar`), always turning.
+    Spinner,
 }
 
 /// Image payload source for [`WidgetKind::Image`] mounted directly onto native image views.
@@ -67,7 +83,7 @@ pub enum ContentMode {
 }
 
 /// Logical font weight for bundled font registration and text styling, mapped to native
-/// `UIFont.Weight` / Android `Typeface` styles / CSS `font-weight` for pixel-identical rendering.
+/// `UIFont.Weight` / Android `Typeface` styles / CSS `font-weight`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FontWeight {
@@ -131,8 +147,8 @@ impl IntoFontWeight for FontWeight {
 }
 
 /// Bundled custom font registered via [`crate::Runtime::register_font`] and emitted as
-/// [`MutationOp::RegisterFont`] so iOS (CoreText), Android (`Typeface`), and Web (`@font-face`)
-/// all resolve `.font_family(...)` to identical glyph metrics.
+/// [`MutationOp::RegisterFont`] so `.font_family(...)` resolves to it on iOS (CoreText) and Android
+/// (`Typeface`) and on the web (`FontFace`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FontAsset {
@@ -205,8 +221,7 @@ pub enum HapticStyle {
     Warning,
 }
 
-/// Physical spring parameters for interruptible, velocity-retaining animations
-/// (`CASpringAnimation` on iOS, `DynamicAnimation.SpringAnimation` on Android).
+/// Physical spring parameters for interruptible, velocity-retaining animations.
 ///
 /// When a running spring is retargeted or grabbed mid-flight, its instantaneous velocity is
 /// preserved via [`initial_velocity`](SpringSpec::initial_velocity) instead of snapping to zero.
@@ -224,7 +239,12 @@ pub struct SpringSpec {
 }
 
 impl SpringSpec {
-    /// A snappy default spring (`mass 1`, `stiffness 180`, `damping 20`, zero initial velocity).
+    /// A spring of 0.47 s, the slowest of the three that were called `snappy`.
+    ///
+    /// Its only consumer was `NodeBuilder::spring`, which never did anything and is deprecated. Use
+    /// [`SpringConfig::snappy`](crate::SpringConfig::snappy), the engine default on every host. This
+    /// goes when `spring` does.
+    #[deprecated(note = "use `SpringConfig::snappy`: this spring's only consumer was the no-op `NodeBuilder::spring`")]
     pub const fn snappy() -> Self {
         Self {
             mass: 1.0,
@@ -280,10 +300,11 @@ pub enum PanEvent {
 }
 
 /// Declarative OS-thread animation specification attached to [`MutationOp::SetFrame`] or
-/// [`MutationOp::SetVisibility`] for 120fps native transitions.
+/// [`MutationOp::SetVisibility`] for transitions run by the OS.
 ///
 /// - When `spring_damping` and `spring_response` are `Some`, drives a native spring curve
-///   (`UISpringTimingParameters` / `ViewPropertyAnimator` spring/decelerate).
+///   (`UISpringTimingParameters`) on iOS. Android approximates it with an overshoot interpolator
+///   and ignores the response; the web host uses a CSS ease.
 /// - Otherwise drives a smooth cubic ease animation for `duration_ms`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -344,9 +365,20 @@ pub enum A11yRole {
     List,
     /// High-priority alert or banner.
     Alert,
+    /// Drawn on/off switch; say which with [`crate::A11yState::checked`]. A native one needs no role.
+    Switch,
+    /// Checkbox; say whether it is ticked with [`crate::A11yState::checked`].
+    Checkbox,
+    /// One of a group of radio buttons; say whether it is picked with [`crate::A11yState::checked`].
+    Radio,
+    /// Slider. Native ones have it already.
+    Slider,
 }
 
-/// Native UI interaction events dispatched back into Rust from iOS or Android.
+/// Native UI interaction events dispatched back into Rust.
+///
+/// Any node can raise the [common](Self::is_common) ones. The others belong to certain components, and
+/// not every host sends each: see [`Component::raises`](crate::component::Component::raises).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EventKind {
@@ -354,22 +386,26 @@ pub enum EventKind {
     Tap,
     /// Text content edited (`EditingChanged` / `TextWatcher`).
     TextChanged,
-    /// Input focus gained or lost.
+    /// Input focus of a text field gained or lost.
     FocusChanged,
-    /// Scroll offset changed.
+    /// Scroll offset changed. iOS sends it when scrolling settles; Android and the web send it while
+    /// scrolling.
     Scroll,
-    /// Keyboard return / submit action.
+    /// Keyboard return / submit action of a single-line field. In a [`WidgetKind::RichTextInput`] return
+    /// starts a new line, and only a browser has another way to submit it.
     Submit,
     /// Long-press gesture recognized (`UILongPressGestureRecognizer` / `OnLongClickListener`).
     LongPress,
-    /// Directional swipe gesture recognized (`UISwipeGestureRecognizer` / touch detector).
+    /// Directional swipe. Hosts send it only for the system back gesture, not for a swipe on a view.
     Swipe,
-    /// Pull-to-refresh triggered on a scroll container (`UIRefreshControl` / swipe-refresh).
+    /// Pull-to-refresh triggered on a scroll container (`UIRefreshControl`, iOS only).
     Refresh,
-    /// Interactive pan gesture (`UIPanGestureRecognizer` / touch tracking) delivering velocity.
+    /// Interactive pan gesture delivering velocity, for a node that has `on_pan_motion` as well.
     Pan,
     /// Web view navigation (`WKNavigationDelegate` / `WebViewClient`).
     Navigation,
+    /// A slider was moved (sent while it moves) or a switch flipped, by the user.
+    ValueChanged,
 }
 
 /// Event data delivered by the platform mounter when an OS control fires.
@@ -397,6 +433,8 @@ pub enum EventPayload {
     Pan(PanEvent),
     /// Web view navigation.
     Navigation(NavigationEvent),
+    /// A slider's new value, or `1.0` / `0.0` for a switch turned on or off.
+    Value(f32),
 }
 
 /// Version of the `MutationOp` wire encoding shared by the mounters and reported by `DevTools`.
@@ -435,13 +473,14 @@ pub enum MutationOp {
         child: NodeId,
     },
     /// Sets the DPI-snapped frame rectangle `(x, y, width, height)` in logical points,
-    /// optionally animated on the OS render thread via [`TransitionSpec`].
+    /// optionally animated on the OS render thread via [`TransitionSpec`]. The position is measured
+    /// from the root's origin, not the parent's.
     SetFrame {
         /// Target node.
         id: NodeId,
-        /// Left coordinate relative to parent in logical points.
+        /// Left coordinate relative to the root in logical points.
         x: f32,
-        /// Top coordinate relative to parent in logical points.
+        /// Top coordinate relative to the root in logical points.
         y: f32,
         /// Width in logical points.
         width: f32,
@@ -557,21 +596,23 @@ pub enum MutationOp {
         /// Dataset item index bound into `slot_index`.
         item_index: usize,
     },
-    /// Pushes a route onto the native navigation stack (`UINavigationController` / Android back stack).
+    /// Tells the host that a route was pushed. It carries no content: iOS and the web ignore it. Render
+    /// the screen from the router's current route.
     PushRoute {
         /// Unique route path/identifier.
         route_id: String,
-        /// Optional native navigation bar title.
+        /// Optional title. Android names its activity after it.
         title: Option<String>,
         /// Whether to animate the native push transition.
         animated: bool,
     },
-    /// Pops the top route from the native navigation stack.
+    /// Tells the host that the top route was popped.
     PopRoute {
         /// Whether to animate the native pop transition.
         animated: bool,
     },
-    /// Presents a native modal bottom sheet (`UISheetPresentationController` / Android sheet overlay).
+    /// Presents a native sheet on iOS around the node tagged `scion:sheet`, or an empty one without it.
+    /// Android and the web ignore it. Use the `BottomSheet` component for a sheet on every host.
     PresentSheet {
         /// Unique sheet identifier.
         sheet_id: String,
@@ -585,8 +626,8 @@ pub enum MutationOp {
         /// Whether to animate dismissal.
         animated: bool,
     },
-    /// Registers bundled custom font bytes so `.font_family(...)` resolves identically across
-    /// iOS (CoreText `CTFontManagerRegisterGraphicsFont`), Android (`Typeface`), and Web (`@font-face`).
+    /// Registers bundled custom font bytes for `.font_family(...)` on iOS (CoreText) and Android
+    /// (`Typeface`). The web host ignores it.
     RegisterFont {
         /// Font family name referenced by [`SetTextStyle::font_family`](MutationOp::SetTextStyle).
         family: String,
@@ -596,15 +637,17 @@ pub enum MutationOp {
         bytes: Vec<u8>,
     },
     /// Sets a solid placeholder fill shown on a [`WidgetKind::Image`] while a remote URL loads
-    /// or after it fails (before any fallback asset resolves).
+    /// or after it fails (before any fallback asset resolves). On a text field, the color of its
+    /// [`MutationOp::SetPlaceholder`] hint, which iOS leaves as it is on a single-line one.
     SetImagePlaceholder {
-        /// Target image node.
+        /// Target image or text input node.
         id: NodeId,
-        /// Packed `0xRRGGBBAA` placeholder fill color.
+        /// Packed `0xRRGGBBAA` placeholder color.
         color_rgba: u32,
     },
     /// Moves native first-responder / input focus to `id`, or clears focus when `None`
-    /// (`becomeFirstResponder`/`resignFirstResponder`, `requestFocus`+`InputMethodManager`, `.focus()`/`.blur()`).
+    /// (`becomeFirstResponder`/`resignFirstResponder`, `requestFocus`+`InputMethodManager`,
+    /// `focus`/`blur` on the web).
     SetFocus {
         /// Node to focus, or `None` to blur the currently focused node.
         id: Option<NodeId>,
@@ -617,7 +660,7 @@ pub enum MutationOp {
         kind: ReturnKeyType,
     },
     /// Sets the pull-to-refresh spinner state on a `ScrollView` or `LazyList`
-    /// (`UIRefreshControl.beginRefreshing/endRefreshing` / swipe-refresh indicator).
+    /// (`UIRefreshControl.beginRefreshing/endRefreshing`, iOS only).
     SetRefreshing {
         /// Target scroll container node.
         id: NodeId,
@@ -702,4 +745,120 @@ pub enum MutationOp {
         /// New parameters (JSON by convention).
         params: String,
     },
+    /// Hands the view of departed node `id` over to an exit animation, under the id `ghost`.
+    ///
+    /// The host keeps the view attached where it is, forgets everything else it holds for `id`
+    /// (handlers above all), takes the view out of reach of touch and assistive technology, and
+    /// from then on knows it as `ghost`. Later ops place, animate and destroy `ghost` like any
+    /// view. No `DestroyView` follows for `id`.
+    RetainGhost {
+        /// The departed node.
+        id: NodeId,
+        /// Reserved id the view answers to from now on; never issued to a live node.
+        ghost: NodeId,
+    },
+    /// Sets the hint an empty text field shows. Its color is [`MutationOp::SetImagePlaceholder`]'s.
+    SetPlaceholder {
+        /// Target text input node.
+        id: NodeId,
+        /// Hint text.
+        text: String,
+    },
+    /// Insets a text view's text from its frame, which its background fills.
+    SetTextInsets {
+        /// Target text node.
+        id: NodeId,
+        /// The node's padding, resolved for this viewport and reading direction.
+        insets: Insets,
+    },
+    /// Sets a box's shadow, gradient and rounded corners; the default takes them away.
+    SetSurface {
+        /// Target node.
+        id: NodeId,
+        /// The whole surface, replacing what was sent before.
+        surface: Box<SurfaceStyle>,
+    },
+    /// Sets what a [`WidgetKind::Slider`], [`WidgetKind::Switch`] or [`WidgetKind::Spinner`] shows.
+    SetControl {
+        /// Target control node.
+        id: NodeId,
+        /// The whole state, replacing what was sent before.
+        control: ControlStyle,
+    },
+    /// Sets what assistive technology says about the node's state; the default takes it back.
+    SetA11yState {
+        /// Target node.
+        id: NodeId,
+        /// The whole state, replacing what was sent before.
+        state: A11yState,
+    },
+    /// Sets how assistive technology navigates the node and its subtree (`Auto`, `Group`, `Modal`,
+    /// or `Hidden`).
+    SetA11yTree {
+        /// Target node.
+        id: NodeId,
+        /// Tree behavior, replacing what was sent before.
+        tree: A11yTree,
+    },
+    /// Tells assistive technology that the screen has changed and that reading starts again at
+    /// this node: a screen pushed, a card presented, or the screen one of those left behind.
+    ///
+    /// Without it a screen reader keeps its place in a tree that is no longer on screen, which is
+    /// how a navigation leaves a blind user stranded. Hosts post it as the platform's own screen
+    /// change (`UIAccessibilityScreenChangedNotification`, `TYPE_WINDOW_STATE_CHANGED`).
+    AnnounceScreen {
+        /// The node reading starts at, usually a screen's root.
+        id: NodeId,
+    },
 }
+
+impl MutationOp {
+    /// The variant's name: what a host says it was applying when a callback came back in.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::CreateView { .. } => "CreateView",
+            Self::DestroyView { .. } => "DestroyView",
+            Self::AttachChild { .. } => "AttachChild",
+            Self::DetachChild { .. } => "DetachChild",
+            Self::SetFrame { .. } => "SetFrame",
+            Self::SetContentSize { .. } => "SetContentSize",
+            Self::SetText { .. } => "SetText",
+            Self::SetTextStyle { .. } => "SetTextStyle",
+            Self::SetBackground { .. } => "SetBackground",
+            Self::SetVisibility { .. } => "SetVisibility",
+            Self::BindEvent { .. } => "BindEvent",
+            Self::SetImage { .. } => "SetImage",
+            Self::SetAccessibility { .. } => "SetAccessibility",
+            Self::BindListTemplate { .. } => "BindListTemplate",
+            Self::UpdateListItem { .. } => "UpdateListItem",
+            Self::PushRoute { .. } => "PushRoute",
+            Self::PopRoute { .. } => "PopRoute",
+            Self::PresentSheet { .. } => "PresentSheet",
+            Self::DismissSheet { .. } => "DismissSheet",
+            Self::RegisterFont { .. } => "RegisterFont",
+            Self::SetImagePlaceholder { .. } => "SetImagePlaceholder",
+            Self::SetFocus { .. } => "SetFocus",
+            Self::SetReturnKeyType { .. } => "SetReturnKeyType",
+            Self::SetRefreshing { .. } => "SetRefreshing",
+            Self::PresentOverlay { .. } => "PresentOverlay",
+            Self::DismissOverlay { .. } => "DismissOverlay",
+            Self::SetTransform { .. } => "SetTransform",
+            Self::SetProgress { .. } => "SetProgress",
+            Self::PerformHaptic { .. } => "PerformHaptic",
+            Self::SetScrollAxis { .. } => "SetScrollAxis",
+            Self::LoadWebView { .. } => "LoadWebView",
+            Self::BindPlatformView { .. } => "BindPlatformView",
+            Self::UpdatePlatformView { .. } => "UpdatePlatformView",
+            Self::RetainGhost { .. } => "RetainGhost",
+            Self::SetPlaceholder { .. } => "SetPlaceholder",
+            Self::SetTextInsets { .. } => "SetTextInsets",
+            Self::SetSurface { .. } => "SetSurface",
+            Self::SetControl { .. } => "SetControl",
+            Self::SetA11yState { .. } => "SetA11yState",
+            Self::SetA11yTree { .. } => "SetA11yTree",
+            Self::AnnounceScreen { .. } => "AnnounceScreen",
+        }
+    }
+}
+

@@ -1,0 +1,64 @@
+{
+  "area": [
+    "ota",
+    "security",
+    "storage"
+  ],
+  "evidence": [
+    {
+      "contents": "the criteria and their limits",
+      "path": "docs/OTA_SECURITY.md"
+    }
+  ],
+  "id": "0021-ota-power-cut",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Write to a temporary file and rename: the replacement is atomic, so it is durable.",
+      "correction": "Rename is atomic for other processes. The new name is durable only after the directory is synced."
+    }
+  ],
+  "known_limitations": [
+    "It is a model. No device has lost power during a test, and flash storage may reorder what it says it has written."
+  ],
+  "negative_results": [],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "Android 16 emulator (software rendering); no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "power_cut_tests::a_power_cut_at_any_point_leaves_the_old_patch_or_the_new_one",
+    "power_cut_tests::killing_the_process_at_any_point_leaves_the_old_patch_or_the_new_one"
+  ],
+  "remediations": [
+    {
+      "change": "Every change goes through `crates/scion-ota/src/disk.rs`, which syncs files and directories and lets tests record or stop at each step. The state has two copies with a revision.",
+      "label": "one door to the disk",
+      "order": 1,
+      "verification": "Kill and power-cut tests over five scenarios."
+    }
+  ],
+  "reproduction": {
+    "order-is-not-durable": [
+      "Remove the directory sync in `crates/scion-ota/src/disk.rs` and run `cargo test -p scion-ota power_cut`."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "order-is-not-durable",
+      "statement": "A killed process keeps every write it made. A power cut may keep a later write and lose an earlier one, unless the file and its directory were synced between them.",
+      "trigger": "Power lost during an install or a start.",
+      "verified_by": "A test that records each disk operation and replays every state POSIX allows afterwards."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "A patch update is safe against a killed process but its state file may be old, missing or torn after power loss.",
+    "An older patch is accepted again after a restart."
+  ],
+  "title": "Killing the process at every step did not cover what a power cut can leave behind",
+  "version": "1.0.0"
+}

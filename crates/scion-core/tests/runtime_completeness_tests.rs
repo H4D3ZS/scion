@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scion_core::{
+    ContainerKind,
     Bloc, Effect, EventKind, EventPayload, FocusManager, ImageCache, ImageLoader, MainThreadWaker,
     MockImageFetcher, MutationOp, NodeId, Runtime, ScrollAxis, SwipeDirection, TaskHandle,
     WidgetKind, keyboard_avoidance_offset,
@@ -229,6 +230,7 @@ fn handler_for(rt: &Runtime, id: NodeId, event: EventKind) -> scion_core::Handle
         .unwrap_or_else(|| panic!("node has no {event:?} handler"))
 }
 
+#[allow(deprecated)]
 #[test]
 fn gesture_handlers_dispatch_long_press_swipe_and_refresh() {
     let long_pressed = Rc::new(Cell::new(false));
@@ -335,4 +337,84 @@ fn overlay_renders_above_base_route_and_dismisses_on_backdrop() {
 
     // WidgetKind sanity: overlay is a container View.
     assert_eq!(rt.get_node(overlay).unwrap().kind, WidgetKind::View);
+}
+
+#[test]
+fn focus_requested_before_mount_follows_create_view() {
+    let mut rt = Runtime::new();
+    let text = rt.create_signal(String::new());
+    let mut input = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| input = cx.text_input(text).id());
+    });
+    rt.focus(input);
+    let ops = rt.flush_mutations();
+    let created = ops
+        .iter()
+        .position(|op| matches!(op, MutationOp::CreateView { id, .. } if *id == input));
+    let focused = ops
+        .iter()
+        .position(|op| matches!(op, MutationOp::SetFocus { id: Some(id) } if *id == input));
+    assert!(created.unwrap() < focused.unwrap());
+}
+
+/// A shadow, gradient or choice of corners reaches the mounter once, when it changes.
+#[test]
+fn a_surface_is_sent_when_it_changes() {
+    use scion_core::{Corners, Gradient, MutationOp, Runtime, Shadow, SurfaceStyle};
+
+    let sent = |ops: Vec<MutationOp>| -> Vec<SurfaceStyle> {
+        ops.into_iter()
+            .filter_map(|op| if let MutationOp::SetSurface { surface, .. } = op { Some(*surface) } else { None })
+            .collect()
+    };
+    let mut rt = Runtime::new();
+    let raised = rt.create_signal(true);
+    let other = rt.create_signal(0);
+    rt.build(|cx| {
+        cx.view(|_| {}).corners(Corners::TOP).reactive(move |patch| {
+            other.get();
+            patch.set_shadow(if raised.get() { Shadow::new(0x0000_0033, 4.0, 12.0) } else { Shadow::NONE });
+            patch.set_gradient((!raised.get()).then(|| Gradient::linear(90.0, [1, 2])));
+        });
+        cx.view(|_| {});
+    });
+    let mounted = sent(rt.flush_mutations());
+    assert_eq!(mounted.len(), 1, "a plain box sends none");
+    assert_eq!((mounted[0].corners, mounted[0].shadow.is_some()), (Corners::TOP, true));
+
+    other.set(1);
+    assert_eq!(sent(rt.flush_mutations()), []);
+    raised.set(false);
+    let changed = sent(rt.flush_mutations());
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].shadow == Some(Shadow::NONE) && changed[0].gradient.is_some());
+}
+
+/// A flush starts its tasks first and builds keyed children after that. Nothing else has to happen on the screen
+/// for the task of such a child to start: it used to wait for the next touch.
+#[test]
+fn the_task_of_a_keyed_child_asks_for_the_flush_that_starts_it() {
+    let mut rt = Runtime::new();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    rt.set_waker(Arc::new(CountingWaker(Arc::clone(&wakes))));
+    let (open, loaded) = rt.build(|cx| {
+        let (open, loaded) = (cx.use_state(Vec::<u8>::new()), cx.use_state(0));
+        cx.screen(|cx| {
+            cx.keyed(ContainerKind::VStack, move || open.get(), move |cx, key: &u8| {
+                let key = i32::from(*key);
+                cx.spawn(async move { loaded.set(key) });
+                cx.text("child")
+            });
+        });
+        (open, loaded)
+    });
+    rt.flush_mutations();
+    open.set(vec![7]);
+    let before = wakes.load(Ordering::SeqCst);
+    rt.flush_mutations();
+    assert_eq!(loaded.get_untracked(), 0, "this flush had started its tasks already");
+    assert!(wakes.load(Ordering::SeqCst) > before, "nobody would flush again");
+    rt.flush_mutations();
+    assert_eq!(loaded.get_untracked(), 7);
 }

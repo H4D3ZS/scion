@@ -1,0 +1,8 @@
+   Compiling field-notes v0.1.0 (/work/scratch/app)
+    Finished `dev` profile [unoptimized + partial debuginfo] target(s) in 0.29s
+     Running `target/debug/examples/framework_panic`
+
+thread 'main' (5905101) panicked at ./src/signal.rs:203:10:
+Signal accessed outside of a live scion_core::Runtime
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+exit: 101

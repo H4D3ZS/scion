@@ -1,0 +1,26 @@
+[package]
+name = "android-contract-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "android_contract_probe"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion = { workspace = true, features = [
+    "sdk-background-tasks",
+    "sdk-clipboard",
+    "sdk-device",
+    "sdk-document-picker",
+    "sdk-filesystem",
+    "sdk-haptics",
+    "sdk-network",
+    "sdk-photos",
+    "sdk-push",
+    "sdk-secure-store",
+    "sdk-sqlite",
+    "sdk-system-ui",
+] }

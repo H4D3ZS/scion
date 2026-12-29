@@ -10,6 +10,7 @@
 
 pub mod bridge;
 #[cfg(target_arch = "wasm32")]
+#[deprecated(note = "it binds no events, so nothing it mounts can be tapped; serve the loader of `generate_web_loader_js`")]
 pub mod dom;
 pub mod shell;
 

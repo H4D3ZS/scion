@@ -537,7 +537,7 @@ mod tests {
         match get("/bad") {
             Err(error @ PluginError::Http { status: 503, .. }) => {
                 assert!(error.is_transient());
-                assert!(error.to_string().len() < 1200);
+                assert!(error.text().len() < 1200);
             }
             other => panic!("unexpected {other:?}"),
         }

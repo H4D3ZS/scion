@@ -2,6 +2,7 @@
 //! screenshots, and log streaming (`scion devices --ios`, `scion deploy --ios`,
 //! `scion run --ios --device`, `scion phonycode ...`) powered by `scion-ios-deploy`.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,20 +11,116 @@ use std::time::Duration;
 
 use plist::Value;
 use scion_ios_deploy::{
-    DEPLOYMENT_TARGET_ENV, IosTarget, IosTargetKind, IosTargetProvider, LaunchOptions,
-    PhonycodeToolchainStatus, ProviderDiscoveryStatus, SignOptions, SigningPolicy, UsbmuxdProvider,
-    VPhoneProvider, XcodeSimProvider, check_release_252_compliance, default_phonycode_cache_dir,
-    default_sdks_config_path, detect_phonycode_toolchain, discover_all_targets, install_profile,
-    materialize_shims, package_app_to_ipa, parse_env_pair, phonycode_build_env,
-    resolve_deployment_target, resolve_p12_password, select_target, should_use_phonycode,
+    DEPLOYMENT_TARGET_ENV, IosTarget, LaunchOptions, P12_PASSWORD_ENV, PhonycodeToolchainStatus,
+    ProviderDiscoveryStatus, SignOptions, SigningPolicy, TargetPolicy, check_release_252_compliance,
+    default_phonycode_cache_dir, default_sdks_config_path, detect_phonycode_toolchain, discover_all_targets,
+    install_profile, materialize_shims, package_app_to_ipa, parse_env_pair, phonycode_build_env, provider_for,
+    resolve_p12_password, select_target, should_use_phonycode,
     sign_app_bundle, sign_app_bundle_adhoc, stream_stdio, validate_signing_policy,
 };
 use serde::Serialize;
+
+use crate::app_icon;
+use crate::app_identity::AppIdentity;
+use crate::plugin::discover_app_plugins;
+use crate::ship::{ShipOptions, ShipPlatform, brand_ios_template, ios_plist, raise_minimum_os};
+use crate::store_audit::{MIN_IOS_VERSION, parse_version};
 
 /// Environment variable for the default PKCS#12 signing identity path.
 pub const P12_PATH_ENV: &str = "SCION_IOS_P12";
 /// Environment variable for the default `.mobileprovision` path.
 pub const PROFILE_PATH_ENV: &str = "SCION_IOS_PROFILE";
+
+/// Why nothing is linked against Apple's SDK, or signed, on a computer that is not Apple's.
+const APPLE_HOST_ONLY: &str = "iOS apps are linked and signed on an Apple computer only: Apple's Xcode and SDK \
+     agreement excludes using its SDK on another one, and Scion does not offer that pending legal review. \
+     Nothing was compiled, linked, signed or imported. Build on a Mac; `scion check`, `scion verify` and \
+     `cargo test` work here, and an .ipa that a Mac signed can be installed from here with --no-sign";
+
+/// An operation that did not pass: the state it ended in, and why.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NotPassed {
+    pub(crate) state: &'static str,
+    pub(crate) error: String,
+}
+
+impl NotPassed {
+    pub(crate) fn new(state: &'static str, error: impl Into<String>) -> Self {
+        Self { state, error: error.into() }
+    }
+
+    /// The error of the command. With `--json` stdout gets the state as well: the summary of a
+    /// command that never started is not printed.
+    pub(crate) fn report(&self, as_json: bool) -> String {
+        if as_json {
+            println!("{}", serde_json::json!({ "state": self.state, "signed": false, "error": self.error }));
+        }
+        self.to_string()
+    }
+}
+
+impl fmt::Display for NotPassed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.state, self.error)
+    }
+}
+
+/// Refuses to link or sign for iOS on a `host` (as in [`std::env::consts::OS`]) that is not a Mac.
+pub(crate) fn require_apple_host(host: &str) -> Result<(), NotPassed> {
+    if host == "macos" { Ok(()) } else { Err(NotPassed::new("blocked", APPLE_HOST_ONLY)) }
+}
+
+/// Refuses `scion ship --platform ios` on such a `host`. A plan and a build in the cloud link nothing here.
+pub fn require_ship_host(host: &str, opts: &ShipOptions) -> Result<(), String> {
+    if opts.platform != ShipPlatform::Ios || opts.dry_run || opts.cloud {
+        return Ok(());
+    }
+    require_apple_host(host).map_err(|stopped| stopped.to_string())
+}
+
+/// Refuses an `--app` that signing and packaging would pass over: they work on a bundle directory.
+pub(crate) fn require_bundle(app: &Path) -> Result<(), NotPassed> {
+    if app.is_dir() {
+        return Ok(());
+    }
+    let missing = !app.exists();
+    let app = app.display();
+    if missing {
+        return Err(NotPassed::new("not executed", format!("{app} does not exist, so nothing was signed or packaged")));
+    }
+    Err(NotPassed::new(
+        "unsupported",
+        format!(
+            "{app} is not a .app bundle, and a packaged .ipa cannot be signed again: nothing was signed and no .ipa \
+             was written. Unpack it (`unzip {app} -d unpacked`) and pass `--app unpacked/Payload/<name>.app`"
+        ),
+    ))
+}
+
+/// Refuses what cannot or may not be done, before a device is looked for or anything is compiled.
+pub(crate) fn require_possible(host: &str, opts: &IosDeployCliOptions) -> Result<(), NotPassed> {
+    require_target(opts.target_selector())?;
+    let needs_artifact = opts.sign_only || !opts.no_install;
+    let Some(app) = &opts.app_path else {
+        return if needs_artifact { require_apple_host(host) } else { Ok(()) };
+    };
+    // The certificate in the environment is a default, and a signed archive needs none. One that was
+    // named is a request to sign.
+    let named = |path: &Option<PathBuf>, env: &str| path.is_some() && *path != std::env::var_os(env).map(PathBuf::from);
+    let signs = !opts.no_sign && (named(&opts.p12_path, P12_PATH_ENV) || named(&opts.profile_path, PROFILE_PATH_ENV));
+    if signs || opts.sign_only || opts.out_ipa.is_some() {
+        require_bundle(app)?;
+    }
+    if needs_artifact && !opts.no_sign && app.is_dir() { require_apple_host(host) } else { Ok(()) }
+}
+
+/// Refuses a `--target` whose class may not be used, before the list of targets is even read.
+fn require_target(selector: Option<&str>) -> Result<(), NotPassed> {
+    TargetPolicy::CURRENT.require_selector(selector).map_err(|refused| match refused {
+        scion_ios_deploy::DeployError::Blocked(why) => NotPassed::new("blocked", why),
+        other => NotPassed::new("failed", other.to_string()),
+    })
+}
 
 /// Parsed options for `scion deploy --ios` / `scion run --ios --device` / `scion phonycode run`.
 #[derive(Clone, Debug)]
@@ -34,17 +131,17 @@ pub struct IosDeployCliOptions {
     pub package: Option<String>,
     /// Additional Cargo `--features` when building from source.
     pub features: Option<String>,
-    /// Path to `.p12` signing identity (optional for dev simulator / `vphone` ad-hoc deploys).
+    /// Path to `.p12` signing identity (optional for ad-hoc deploys to a Simulator).
     pub p12_path: Option<PathBuf>,
     /// Explicit `.p12` password override (otherwise reads `SCION_IOS_P12_PASSWORD`).
-    pub p12_password: Option<String>,
+    pub p12_password: Option<scion_core::Redacted<String>>,
     /// Path to `.mobileprovision` profile.
     pub profile_path: Option<PathBuf>,
     /// Optional explicit `CFBundleIdentifier` override.
     pub bundle_id: Option<String>,
     /// Legacy alias for `--target` (physical iOS device UDID).
     pub udid: Option<String>,
-    /// Unified target selector (`id`, `name`, or kind: `usb`, `wifi`, `sim`, `vphone`).
+    /// Unified target selector (`id`, `name`, or kind: `usb`, `wifi`, `sim`).
     pub target: Option<String>,
     /// Build/audit in `--release` mode (requires `.p12` + `.mobileprovision` and enforces 2.5.2).
     pub release: bool,
@@ -96,7 +193,7 @@ pub struct DeploySummary {
     pub ipa: Option<String>,
     /// Selected target identifier, if a target was resolved.
     pub target_id: Option<String>,
-    /// Selected target kind label (`usb`, `wifi`, `sim`, `vphone`), if a target was resolved.
+    /// Selected target kind label (`usb`, `wifi`, `sim`), if a target was resolved.
     pub target_kind: Option<String>,
     /// Signing mode applied (`"p12"`, `"ad-hoc"`, or `"none"`).
     pub signing_mode: String,
@@ -106,31 +203,33 @@ pub struct DeploySummary {
     pub installed: bool,
     /// Launched PID (if `--launch` was requested).
     pub pid: Option<u64>,
-    /// Launch transport used (e.g. `"core_device.appservice"`, `"dvt.processcontrol"`, `"simctl"`, `"vphoned"`).
+    /// Launch transport used (e.g. `"core_device.appservice"`, `"dvt.processcontrol"`, `"simctl"`).
     pub launch_method: Option<String>,
 }
 
 /// Structured report combining Phonycode toolchain status and live iOS target discovery.
 #[derive(Clone, Debug, Serialize)]
 pub struct IosDoctorReport {
-    /// `true` when the Phonycode cross-build toolchain is ready or Xcode is available on macOS.
+    /// `passed` when an iOS build can run here, or `blocked`.
+    pub state: &'static str,
+    /// `true` when it passed.
     pub ok: bool,
     /// Host OS (`macos`, `linux`, `windows`).
     pub host_os: String,
     /// Phonycode SDK + `clang` + `lld` + `aarch64-apple-ios` target readiness.
     pub toolchain: PhonycodeToolchainStatus,
-    /// Discovered iOS targets across all providers (`usb`, `wifi`, `sim`, `vphone`).
+    /// Discovered iOS targets across all providers (`usb`, `wifi`, `sim`).
     pub targets: Vec<IosTarget>,
-    /// Per-provider discovery statuses (errors are non-fatal diagnostics).
+    /// Per-provider discovery statuses (errors are non-fatal diagnostics), and the blocked class.
     pub providers: Vec<ProviderDiscoveryStatus>,
 }
 
 /// Structured discovery payload for MCP and JSON consumers.
 #[derive(Clone, Debug, Serialize)]
 pub struct IosDevicesPayload {
-    /// Aggregated targets across `usbmuxd`, `simctl`, and `vphone`.
+    /// Aggregated targets across `usbmuxd` and `simctl`.
     pub targets: Vec<IosTarget>,
-    /// Per-provider discovery statuses.
+    /// Per-provider discovery statuses, and the class that is blocked.
     pub providers: Vec<ProviderDiscoveryStatus>,
 }
 
@@ -145,7 +244,7 @@ fn block_on<F: std::future::Future>(fut: F) -> Result<F::Output, String> {
 /// Formats discovered [`IosTarget`] entries as a human-readable table with a `KIND` column.
 pub fn format_targets_table(targets: &[IosTarget]) -> String {
     if targets.is_empty() {
-        return "No iOS targets discovered (checked usbmuxd, simctl, and vphone).".to_string();
+        return "No iOS targets discovered (checked usbmuxd and simctl).".to_string();
     }
     let mut out = String::new();
     out.push_str(&format!(
@@ -182,18 +281,36 @@ pub fn format_targets_json(targets: &[IosTarget]) -> Result<String, String> {
         .map_err(|e| format!("failed to serialize iOS target list: {e}"))
 }
 
-/// Discovers all iOS targets across `usbmuxd`, `simctl`, and `vphone` synchronously.
+/// Discovers all iOS targets across `usbmuxd` and `simctl` synchronously.
 pub fn discover_ios_targets_payload() -> Result<IosDevicesPayload, String> {
     let (targets, providers) = block_on(discover_all_targets())?;
     Ok(IosDevicesPayload { targets, providers })
 }
 
+/// What keeps a build from running on `host`, if anything does.
+///
+/// Off a Mac it is the host itself: `toolchain` then loses the advice on how to complete it there, which
+/// would be advice to install Apple's SDK.
+pub(crate) fn toolchain_verdict(host: &str, toolchain: &mut PhonycodeToolchainStatus) -> Result<(), NotPassed> {
+    if let Err(blocked) = require_apple_host(host) {
+        toolchain.ready = false;
+        toolchain.diagnostics = vec![blocked.error.clone()];
+        return Err(blocked);
+    }
+    if toolchain.ready {
+        return Ok(());
+    }
+    Err(NotPassed::new("blocked", format!("an iOS build cannot run here: {}", toolchain.diagnostics.join("; "))))
+}
+
 /// Collects the combined Phonycode toolchain and iOS target discovery doctor report.
 pub fn collect_ios_doctor_report() -> Result<IosDoctorReport, String> {
-    let toolchain = detect_phonycode_toolchain(&default_sdks_config_path());
+    let mut toolchain = detect_phonycode_toolchain(&default_sdks_config_path());
+    let verdict = toolchain_verdict(std::env::consts::OS, &mut toolchain);
     let (targets, providers) = block_on(discover_all_targets())?;
     Ok(IosDoctorReport {
-        ok: toolchain.ready,
+        state: verdict.as_ref().map_or_else(|stopped| stopped.state, |()| "passed"),
+        ok: verdict.is_ok(),
         host_os: std::env::consts::OS.to_string(),
         toolchain,
         targets,
@@ -201,7 +318,19 @@ pub fn collect_ios_doctor_report() -> Result<IosDoctorReport, String> {
     })
 }
 
-/// Runs `scion devices --ios [--json]` across `usbmuxd`, `simctl`, and `vphone`.
+/// Refuses a `--release` app, or an `.ipa` of one, that breaks guideline 2.5.2 (SCION016).
+fn audit_release_artifact(artifact: &Path) -> Result<(), String> {
+    if artifact.is_dir() {
+        return check_release_252_compliance(artifact).map_err(|e| e.to_string());
+    }
+    let unpacked = crate::ship::TempDirGuard::new("deploy_audit")?;
+    let package = unpacked.path().join("package");
+    crate::release::unzip(artifact, &package)?;
+    let app = crate::release::find_by_extension(&package.join("Payload"), "app")?;
+    check_release_252_compliance(&app).map_err(|e| e.to_string())
+}
+
+/// Runs `scion devices --ios [--json]` across `usbmuxd` and `simctl`.
 pub fn run_devices_ios(args: &[String]) -> Result<(), String> {
     let json = args.iter().any(|a| a == "--json");
     let payload = discover_ios_targets_payload()?;
@@ -252,6 +381,7 @@ pub fn parse_deploy_args(args: &[String]) -> Result<IosDeployCliOptions, String>
         json: false,
     };
 
+    crate::signing::refuse_secret_arguments(args)?;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -269,9 +399,6 @@ pub fn parse_deploy_args(args: &[String]) -> Result<IosDeployCliOptions, String>
             }
             "--p12" => {
                 opts.p12_path = Some(PathBuf::from(next_val(args, &mut i, flag)?));
-            }
-            "--p12-password" => {
-                opts.p12_password = Some(next_val(args, &mut i, flag)?.to_string());
             }
             "--profile" => {
                 opts.profile_path = Some(PathBuf::from(next_val(args, &mut i, flag)?));
@@ -350,21 +477,14 @@ fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str
 }
 
 /// Resolves the [`SigningPolicy`] for `target` and `opts`, failing fast on compliance errors
-/// (e.g. `--release` targeting `vphone` or missing `.p12` + `.mobileprovision`).
+/// (e.g. `--release` without `.p12` + `.mobileprovision`, or a target of a blocked class).
 pub fn resolve_deploy_signing_policy(
     target: Option<&IosTarget>,
     opts: &IosDeployCliOptions,
 ) -> Result<Option<SigningPolicy>, String> {
     if opts.no_sign {
-        if opts.release
-            && target.is_some_and(|t| t.kind == IosTargetKind::VPhone)
-        {
-            return Err(
-                "--release signing/deploy is not permitted for `vphone` targets: production \
-                 releases must be signed with an official Apple Developer `.p12` + \
-                 `.mobileprovision` for physical iOS hardware or App Store distribution."
-                    .to_string(),
-            );
+        if let Some(target) = target {
+            TargetPolicy::CURRENT.require(target.kind).map_err(|e| e.to_string())?;
         }
         return Ok(None);
     }
@@ -378,9 +498,6 @@ pub fn resolve_deploy_signing_policy(
     Ok(Some(policy))
 }
 
-/// Executes `scion deploy --ios`: resolves the target across `usbmuxd`/`simctl`/`vphone`,
-/// optionally builds (via Xcode or Phonycode), enforces signing/2.5.2 policy, signs, packages
-/// `.ipa` when `--out` is given, installs, launches, and streams logs purely in Rust.
 /// Whether the project's `scion.toml` enables the `push` SDK module (`[sdk] enabled = [... "push"]`).
 fn push_enabled_in_project() -> bool {
     std::env::current_dir()
@@ -421,20 +538,35 @@ fn dev_host_release_conflict(toml: &crate::scion_toml::ScionToml, release: bool)
 /// Loads the `scion.toml` for `package` (preferring `apps/<pkg>/scion.toml`, then the current
 /// directory), for the dev-host deploy guard.
 fn load_package_scion_toml(package: Option<&str>) -> Option<crate::scion_toml::ScionToml> {
-    let cwd = std::env::current_dir().ok()?;
-    if let Some(pkg) = package {
-        for root in [cwd.join("apps").join(pkg), cwd.join(pkg)] {
-            if let Ok(toml) = crate::scion_toml::ScionToml::load(&root) {
-                return Some(toml);
-            }
-        }
-    }
-    crate::scion_toml::ScionToml::load(&cwd).ok()
+    crate::scion_toml::ScionToml::load(&package_root(package)).ok()
+}
+
+/// The directory with the `scion.toml` of `package`: `apps/<pkg>`, `<pkg>`, or the current one.
+fn package_root(package: Option<&str>) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    package
+        .into_iter()
+        .flat_map(|package| [cwd.join("apps").join(package), cwd.join(package)])
+        .find(|root| root.join("scion.toml").is_file())
+        .unwrap_or(cwd)
+}
+
+/// Whether the workspace `root` is in has a `[profile.ios-deploy]`.
+fn defines_ios_deploy_profile(root: &Path) -> bool {
+    root.ancestors().any(|dir| {
+        fs::read_to_string(dir.join("Cargo.toml"))
+            .is_ok_and(|manifest| manifest.lines().any(|line| line.trim() == "[profile.ios-deploy]"))
+    })
 }
 
 /// Executes `scion deploy --ios`: resolves the target, signs (or ad-hoc signs) the bundle, warns
 /// when a push-enabled app is deployed unsigned, installs, optionally launches, and streams logs.
+///
+/// # Errors
+/// When a step failed, and before any step when one could not be done: a virtual target, a link or a
+/// signature off a Mac, an archive that was to be signed or packaged.
 pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, String> {
+    require_possible(std::env::consts::OS, opts).map_err(|stopped| stopped.to_string())?;
     // Fail fast: a dev-host package cannot be `--release`-deployed (2.5.2 / SCION016). Reject
     // before building so no stale `release/` artifact is ever written.
     if let Some(toml) = load_package_scion_toml(opts.package.as_deref())
@@ -451,6 +583,7 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
             Err(err) => {
                 let notes: Vec<String> = statuses
                     .iter()
+                    .filter(|s| s.state == "failed")
                     .filter_map(|s| s.note.as_ref().map(|e| format!("{}: {e}", s.provider)))
                     .collect();
                 if notes.is_empty() {
@@ -488,12 +621,14 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
     let mut bundle_id = opts.bundle_id.clone();
 
     if let Some(ref artifact) = artifact_path
+        && opts.release
+    {
+        // Whatever the signing policy, and whoever built it.
+        audit_release_artifact(artifact)?;
+    }
+    if let Some(ref artifact) = artifact_path
         && artifact.is_dir()
     {
-        if opts.release && opts.no_sign {
-            // Even with `--no-sign`, never bypass App Store Guideline 2.5.2 on `--release`.
-            check_release_252_compliance(artifact).map_err(|e| e.to_string())?;
-        }
         match signing_policy {
             Some(SigningPolicy::DeveloperP12) => {
                 let p12_path = opts.p12_path.as_ref().ok_or_else(|| {
@@ -508,8 +643,11 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
                         artifact.display()
                     )
                 })?;
-                let p12_password = resolve_p12_password(opts.p12_password.as_deref())
-                    .map_err(|e| e.to_string())?;
+                let given = match &opts.p12_password {
+                    Some(password) => Some(password.expose().clone()),
+                    None => crate::signing::secret(P12_PASSWORD_ENV)?,
+                };
+                let p12_password = resolve_p12_password(given.as_deref()).map_err(|e| e.to_string())?;
 
                 let report = sign_app_bundle(&SignOptions {
                     app_path: artifact.clone(),
@@ -634,24 +772,8 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
                 eprintln!("[scion deploy] installing... {pct}%");
             }
         });
-        block_on(async {
-            match target.kind {
-                IosTargetKind::PhysicalUsb | IosTargetKind::PhysicalWifi => {
-                    UsbmuxdProvider.install(&target, artifact, progress_cb).await
-                }
-                IosTargetKind::XcodeSimulator => {
-                    XcodeSimProvider
-                        .install(&target, artifact, progress_cb)
-                        .await
-                }
-                IosTargetKind::VPhone => {
-                    VPhoneProvider::from_env()
-                        .install(&target, artifact, progress_cb)
-                        .await
-                }
-            }
-        })?
-        .map_err(|e| e.to_string())?;
+        block_on(provider_for(target.kind).map_err(|e| e.to_string())?.install(&target, artifact, progress_cb))?
+            .map_err(|e| e.to_string())?;
         installed = true;
     }
 
@@ -669,22 +791,8 @@ pub fn run_deploy_ios(opts: &IosDeployCliOptions) -> Result<DeploySummary, Strin
             kill_existing: true,
             attach_stdio: opts.logs,
         };
-        let launched = block_on(async {
-            match target.kind {
-                IosTargetKind::PhysicalUsb | IosTargetKind::PhysicalWifi => {
-                    UsbmuxdProvider.launch(&target, &launch_opts).await
-                }
-                IosTargetKind::XcodeSimulator => {
-                    XcodeSimProvider.launch(&target, &launch_opts).await
-                }
-                IosTargetKind::VPhone => {
-                    VPhoneProvider::from_env()
-                        .launch(&target, &launch_opts)
-                        .await
-                }
-            }
-        })?
-        .map_err(|e| e.to_string())?;
+        let launched = block_on(provider_for(target.kind).map_err(|e| e.to_string())?.launch(&target, &launch_opts))?
+            .map_err(|e| e.to_string())?;
         pid = Some(launched.pid);
         launch_method = Some(launched.method.clone());
         if !opts.json {
@@ -766,53 +874,22 @@ fn stream_target_logs(
         }
         true
     });
-    block_on(async {
-        match target.kind {
-            IosTargetKind::PhysicalUsb | IosTargetKind::PhysicalWifi => {
-                UsbmuxdProvider
-                    .stream_logs(target, bundle_id, pid, max_dur, cb)
-                    .await
-            }
-            IosTargetKind::XcodeSimulator => {
-                XcodeSimProvider
-                    .stream_logs(target, bundle_id, pid, max_dur, cb)
-                    .await
-            }
-            IosTargetKind::VPhone => {
-                VPhoneProvider::from_env()
-                    .stream_logs(target, bundle_id, pid, max_dur, cb)
-                    .await
-            }
-        }
-    })?
-    .map_err(|e| e.to_string())
+    let provider = provider_for(target.kind).map_err(|e| e.to_string())?;
+    block_on(provider.stream_logs(target, bundle_id, pid, max_dur, cb))?.map_err(|e| e.to_string())
 }
 
-/// Captures a screenshot from the selected iOS target (`vphone`, `sim`, etc.) to `out_path`.
+/// Captures a screenshot from the selected iOS target (a Simulator) to `out_path`.
 pub fn run_screenshot_ios(
     target_selector: Option<&str>,
     out_path: &Path,
 ) -> Result<(IosTarget, PathBuf), String> {
+    require_target(target_selector).map_err(|stopped| stopped.to_string())?;
     let (targets, _) = block_on(discover_all_targets())?;
     let target = select_target(&targets, target_selector)
         .map_err(|e| e.to_string())?
         .clone();
-    let path = block_on(async {
-        match target.kind {
-            IosTargetKind::PhysicalUsb | IosTargetKind::PhysicalWifi => {
-                UsbmuxdProvider.screenshot(&target, out_path).await
-            }
-            IosTargetKind::XcodeSimulator => {
-                XcodeSimProvider.screenshot(&target, out_path).await
-            }
-            IosTargetKind::VPhone => {
-                VPhoneProvider::from_env()
-                    .screenshot(&target, out_path)
-                    .await
-            }
-        }
-    })?
-    .map_err(|e| e.to_string())?;
+    let provider = provider_for(target.kind).map_err(|e| e.to_string())?;
+    let path = block_on(provider.screenshot(&target, out_path))?.map_err(|e| e.to_string())?;
     Ok((target, path))
 }
 
@@ -823,22 +900,22 @@ pub fn run_screenshot_ios(
 pub fn run_ios_device(args: &[String]) -> Result<(), String> {
     let mut opts = parse_deploy_args(args)?;
     opts.launch = true;
+    require_possible(std::env::consts::OS, &opts).map_err(|stopped| stopped.to_string())?;
 
-    let explicit_virtual_target = opts
-        .target_selector()
-        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "vphone" | "sim" | "simulator"));
+    let names_simulator =
+        opts.target_selector().is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "sim" | "simulator"));
 
     if opts.p12_path.is_some()
         || opts.phonycode
-        || explicit_virtual_target
+        || names_simulator
         || !cfg!(target_os = "macos")
     {
         run_deploy_ios(&opts)?;
         return Ok(());
     }
 
-    // On macOS without `--p12`, check if `--target` matches a discovered non-physical target
-    // (like a booted `vphone` or simulator) before falling back to `xcrun devicectl`.
+    // On macOS without `--p12`, check if `--target` matches a Simulator by its id or name before
+    // falling back to `xcrun devicectl`.
     if let Some(sel) = opts.target_selector()
         && let Ok((targets, _)) = block_on(discover_all_targets())
         && let Ok(matched) = select_target(&targets, Some(sel))
@@ -864,7 +941,7 @@ pub fn run_ios_device(args: &[String]) -> Result<(), String> {
         .map(ToString::to_string)
         .or_else(first_devicectl_device)
         .ok_or_else(|| {
-            "no physical iOS device found via `xcrun devicectl` (or pass --p12 + --profile or --target vphone)"
+            "no physical iOS device found via `xcrun devicectl` (or pass --p12 + --profile, or --target sim)"
                 .to_string()
         })?;
     let bundle_id = opts
@@ -950,16 +1027,17 @@ fn emit_summary(summary: &DeploySummary, as_json: bool) -> Result<(), String> {
 }
 
 /// Synthesizes Phonycode cross-build environment variables when Phonycode mode is active
-/// (non-macOS host, `--phonycode`, or `SCION_IOS_PHONYCODE=1`).
+/// (`--phonycode`, or `SCION_IOS_PHONYCODE=1`). *Blocked* off a Mac, in any mode: what follows links.
 ///
 /// Always resolves `IPHONEOS_DEPLOYMENT_TARGET` cleanly: explicit `min_ios` (`--min-ios`) >
-/// `IPHONEOS_DEPLOYMENT_TARGET` env var > `"16.0"` (capped at SDK version only if SDK < 16.0).
+/// `IPHONEOS_DEPLOYMENT_TARGET` env var > [`MIN_IOS_VERSION`], below which neither may go.
 pub fn prepare_phonycode_env(
     force_phonycode: bool,
     min_ios: Option<&str>,
 ) -> Result<Vec<(String, String)>, String> {
+    require_apple_host(std::env::consts::OS).map_err(|stopped| stopped.to_string())?;
+    let deployment = deployment_target(min_ios, std::env::var(DEPLOYMENT_TARGET_ENV).ok().as_deref())?;
     if !should_use_phonycode(force_phonycode) {
-        let deployment = resolve_deployment_target("16.0", min_ios);
         return Ok(vec![(DEPLOYMENT_TARGET_ENV.to_string(), deployment)]);
     }
     let status = detect_phonycode_toolchain(&default_sdks_config_path());
@@ -973,7 +1051,7 @@ pub fn prepare_phonycode_env(
         .sdk
         .clone()
         .ok_or_else(|| "no iPhoneOS.sdk configured — run `scion sdk import-ios <path>`".to_string())?;
-    sdk.deployment_target = resolve_deployment_target(&sdk.version, min_ios);
+    sdk.deployment_target = deployment;
     let clang = status
         .clang
         .as_deref()
@@ -993,10 +1071,36 @@ pub fn prepare_phonycode_env(
     )
 }
 
+/// The iOS version to build for: `explicit`, then `env`, then [`MIN_IOS_VERSION`].
+fn deployment_target(explicit: Option<&str>, env: Option<&str>) -> Result<String, String> {
+    let given = [explicit, env].into_iter().flatten().map(str::trim).find(|version| !version.is_empty());
+    let target = given.unwrap_or(MIN_IOS_VERSION);
+    match parse_version(target) {
+        None => Err(format!("`{target}` is not an iOS version")),
+        version if version < parse_version(MIN_IOS_VERSION) => {
+            Err(format!("cannot build for iOS {target}: the runtime needs iOS {MIN_IOS_VERSION} or later"))
+        }
+        Some(_) => Ok(target.to_string()),
+    }
+}
+
+/// `plist`, asking for at least the iOS version that `build_env` compiles for.
+fn with_minimum_os(plist: &str, build_env: &[(String, String)]) -> Result<String, String> {
+    let fail = |e: plist::Error| format!("the Info.plist cannot be read: {e}");
+    let mut info = Value::from_reader_xml(plist.as_bytes()).map_err(fail)?;
+    let keys = info.as_dictionary_mut().ok_or("the Info.plist is not a dictionary")?;
+    if let Some((_, version)) = build_env.iter().find(|(name, _)| name == DEPLOYMENT_TARGET_ENV) {
+        raise_minimum_os(keys, version);
+    }
+    let mut xml = Vec::new();
+    info.to_writer_xml(&mut xml).map_err(fail)?;
+    String::from_utf8(xml).map_err(|e| e.to_string())
+}
+
 /// Builds a Rust binary for `aarch64-apple-ios` and packages it into a staged `.app` bundle
 /// using Cargo's `--message-format=json` output (safe with the huacnlee cargo fork).
 ///
-/// When `use_phonycode` is true (or on non-macOS hosts / `SCION_IOS_PHONYCODE=1`), automatically
+/// When `use_phonycode` is true (or with `SCION_IOS_PHONYCODE=1`), automatically
 /// injects `SDKROOT`, `IPHONEOS_DEPLOYMENT_TARGET`, `CARGO_TARGET_AARCH64_APPLE_IOS_LINKER`,
 /// `CC_aarch64_apple_ios`, `CFLAGS_aarch64_apple_ios`, and the generated `xcrun` shim into `PATH`.
 pub fn build_ios_app_bundle(
@@ -1006,6 +1110,13 @@ pub fn build_ios_app_bundle(
     use_phonycode: bool,
     min_ios: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let root = package_root(package);
+    // Read first: compiling takes minutes.
+    let identity = AppIdentity::load(&root, ShipPlatform::Ios)?;
+    if let Some(note) = crate::xcode::extension::left_out(&root, package.unwrap_or_default())? {
+        eprintln!("[scion deploy] {note}");
+    }
+    crate::dev::note_ios_adapters("scion deploy", &root, package.unwrap_or_default())?;
     let build_env = prepare_phonycode_env(use_phonycode, min_ios)?;
 
     let mut cmd = Command::new("cargo");
@@ -1021,8 +1132,12 @@ pub fn build_ios_app_bundle(
         // A non-release device deploy uses the optimized dev-host profile (opt-level 2, debug
         // symbols + `debug_assertions` kept) so the app reaches first frame fast on device while
         // staying a dev build (preview runtime / hot-reload intact, outside the 2.5.2 `release/`
-        // audit). Falls back to plain `dev` if an older workspace lacks the profile.
+        // audit). A workspace that does not define the profile gets it on the command line.
         cmd.arg("--profile=ios-deploy");
+        if !defines_ios_deploy_profile(&root) {
+            cmd.args(["--config", "profile.ios-deploy.inherits=\"dev\""]);
+            cmd.args(["--config", "profile.ios-deploy.opt-level=2"]);
+        }
     }
     if let Some(pkg) = package {
         cmd.args(["-p", pkg, "--bin", pkg]);
@@ -1034,8 +1149,8 @@ pub fn build_ios_app_bundle(
         cmd.env(key, val);
     }
 
-    let output = cmd
-        .output()
+    let lock = crate::build_lock::hold(Path::new("."), None, "scion deploy --ios")?;
+    let output = crate::build_lock::output(&mut cmd)
         .map_err(|e| format!("failed to invoke cargo build for aarch64-apple-ios: {e}"))?;
     if !output.status.success() {
         return Err(format!(
@@ -1060,6 +1175,9 @@ pub fn build_ios_app_bundle(
         "cargo build produced no executable artifact (pass --package <bin-crate> or --app <bundle.app>)"
             .to_string()
     })?;
+    if release {
+        crate::release_audit::require_ahead_of_time(&exe_path)?;
+    }
     let exe_name = exe_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1082,48 +1200,36 @@ pub fn build_ios_app_bundle(
             staging.display()
         )
     })?;
+    drop(lock);
 
-    let plist_template = find_ios_shell_plist();
-    let plist_xml = if let Some(template) = plist_template {
+    let mut app = ShipOptions::new(ShipPlatform::Ios, exe_name, root.clone());
+    app.app_name = Some(humanize_app_name(exe_name));
+    let has_bundle_id = identity.bundle_id.is_some();
+    identity.apply(&mut app);
+    let icon = app_icon::source(&app)?;
+    let plist_xml = if let Some(template) = find_ios_shell_plist() {
         let raw = fs::read_to_string(&template)
             .map_err(|e| format!("failed to read {}: {e}", template.display()))?;
-        raw.replace("<string>scion-app</string>", &format!("<string>{exe_name}</string>"))
-            .replace(
-                "<string>ScionApp</string>",
-                &format!("<string>{}</string>", humanize_app_name(exe_name)),
-            )
+        let mut raw = raw.replace("<string>scion-app</string>", &format!("<string>{exe_name}</string>"));
+        if has_bundle_id {
+            let id = format!("<string>{}</string>", app.resolved_bundle_id());
+            raw = raw.replace("<string>com.scion.app</string>", &id);
+        }
+        brand_ios_template(&raw, &app)?
     } else {
-        default_ios_info_plist(exe_name)
+        ios_plist(&app, &discover_app_plugins(&root, exe_name)?)
     };
+    let plist_xml = with_minimum_os(&plist_xml, &build_env)?;
     fs::write(staging.join("Info.plist"), plist_xml)
         .map_err(|e| format!("failed to write Info.plist into {}: {e}", staging.display()))?;
-
-    // Copy optional `assets/` directory if present in cwd so bundled icons/fonts ship inside `.app`.
-    if let Ok(cwd) = std::env::current_dir() {
-        let assets_src = cwd.join("assets");
-        if assets_src.is_dir() {
-            copy_dir_recursive(&assets_src, &staging.join("assets"))?;
-        }
+    if let Some(lacks) = app_icon::brand_ios_app(&staging, &icon, app.splash, "iphoneos")? {
+        println!("[scion deploy] {lacks}");
     }
+
+    let assets = if root.join(crate::app_assets::DIR).is_dir() { root.as_path() } else { Path::new(".") };
+    crate::app_assets::copy_to(assets, &staging)?;
 
     Ok(staging)
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
-    let entries = fs::read_dir(src).map_err(|e| format!("read {}: {e}", src.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("read dir entry in {}: {e}", src.display()))?;
-        let path = entry.path();
-        let target = dst.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir_recursive(&path, &target)?;
-        } else if path.is_file() {
-            fs::copy(&path, &target)
-                .map_err(|e| format!("copy {} -> {}: {e}", path.display(), target.display()))?;
-        }
-    }
-    Ok(())
 }
 
 /// Turn a package/binary name like `scion-go` into a home-screen display name
@@ -1153,44 +1259,111 @@ fn find_ios_shell_plist() -> Option<PathBuf> {
     None
 }
 
-fn default_ios_info_plist(executable: &str) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleExecutable</key>
-    <string>{executable}</string>
-    <key>CFBundleIdentifier</key>
-    <string>dev.scion.{executable}</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>{executable}</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
-    <key>LSRequiresIPhoneOS</key>
-    <true/>
-    <key>MinimumOSVersion</key>
-    <string>16.0</string>
-    <key>UIDeviceFamily</key>
-    <array><integer>1</integer><integer>2</integer></array>
-</dict>
-</plist>
-"#
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scion_ios_deploy::IosTargetCapabilities;
+    use scion_ios_deploy::{IosTargetCapabilities, IosTargetKind, VIRTUAL_IOS_NOT_AUTHORIZED};
+
+    fn options(args: &[&str]) -> IosDeployCliOptions {
+        parse_deploy_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    /// Off a Mac nothing is linked or signed, by any command: each goes through this or through
+    /// `prepare_phonycode_env`. What a Mac has signed is only carried to the phone.
+    #[test]
+    fn off_a_mac_nothing_is_linked_or_signed_and_a_signed_archive_is_installed() {
+        let dir = std::env::temp_dir().join(format!("scion_off_mac_{}", std::process::id()));
+        let app = dir.join("X.app");
+        fs::create_dir_all(&app).unwrap();
+        let ipa = dir.join("X.ipa");
+        fs::write(&ipa, b"PK").unwrap();
+        let (app, ipa) = (app.display().to_string(), ipa.display().to_string());
+        let state = |host: &str, args: &[&str]| {
+            require_possible(host, &options(args)).map_or_else(|stopped| stopped.state, |()| "passed")
+        };
+        for pc in ["windows", "linux"] {
+            for stopped in [&["--package", "x"][..], &["--package", "x", "--phonycode"], &["--app", &app], &["--app", &app, "--sign-only"]] {
+                assert_eq!(state(pc, stopped), "blocked", "{pc}: {stopped:?}");
+                assert_eq!(state("macos", stopped), "passed", "{stopped:?}");
+            }
+            assert_eq!(state(pc, &["--app", &ipa, "--no-sign"]), "passed", "{pc}");
+            assert_eq!(state(pc, &["--no-install", "--launch", "--bundle-id", "a.b"]), "passed", "{pc}");
+        }
+
+        let ship = |platform, cloud, dry_run| {
+            let mut opts = ShipOptions::new(platform, "x", dir.clone());
+            (opts.cloud, opts.dry_run) = (cloud, dry_run);
+            opts
+        };
+        let ios = ShipPlatform::Ios;
+        assert!(require_ship_host("windows", &ship(ios, false, false)).unwrap_err().starts_with("blocked: "));
+        for (host, opts) in [
+            ("macos", ship(ios, false, false)),
+            ("windows", ship(ios, true, false)),
+            ("windows", ship(ios, false, true)),
+            ("windows", ship(ShipPlatform::Android, false, false)),
+        ] {
+            assert_eq!(require_ship_host(host, &opts), Ok(()));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `--sign-only --app X.ipa --p12 ..` exited 0 and signed nothing: signing skips a file.
+    #[test]
+    fn an_archive_that_was_to_be_signed_or_packaged_is_refused() {
+        let ipa = std::env::temp_dir().join(format!("scion_archive_{}.ipa", std::process::id()));
+        fs::write(&ipa, b"PK").unwrap();
+        let path = ipa.display().to_string();
+        let state = |more: &[&str]| {
+            let args = [&["--app", &path][..], more].concat();
+            require_possible("macos", &options(&args)).map_or_else(|stopped| stopped.state, |()| "passed")
+        };
+        assert_eq!(state(&["--sign-only", "--p12", "k.p12", "--profile", "p.mobileprovision"]), "unsupported");
+        assert_eq!(state(&["--sign-only", "--no-sign"]), "unsupported");
+        assert_eq!(state(&["--p12", "k.p12", "--profile", "p.mobileprovision"]), "unsupported");
+        assert_eq!(state(&["--out", "/tmp/Y.ipa"]), "unsupported");
+        assert_eq!(state(&["--no-sign"]), "passed");
+        let _ = fs::remove_file(&ipa);
+        assert_eq!(state(&["--sign-only"]), "not executed");
+    }
+
+    #[test]
+    fn a_virtual_target_is_refused_first_whatever_else_is_asked() {
+        for args in [
+            &["--target", "vphone", "--package", "x"][..],
+            &["--target", "vphone", "--app", "/nowhere/X.app"],
+            &["--udid", "vphone:127.0.0.1:1339", "--no-install", "--launch"],
+            &["--target", "virtual", "--sign-only", "--app", "/nowhere/X.app"],
+        ] {
+            for host in ["macos", "windows", "linux"] {
+                let stopped = require_possible(host, &options(args)).unwrap_err();
+                assert_eq!(stopped.state, "blocked", "{host}: {args:?}");
+                assert!(stopped.error.contains(VIRTUAL_IOS_NOT_AUTHORIZED), "{host}: {stopped}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_build_never_targets_an_ios_older_than_the_runtime_and_its_plist_says_the_same() {
+        assert_eq!(deployment_target(None, None).as_deref(), Ok(MIN_IOS_VERSION));
+        assert_eq!(deployment_target(Some(" "), Some("")).as_deref(), Ok(MIN_IOS_VERSION));
+        assert_eq!(deployment_target(None, Some("17.0")).as_deref(), Ok("17.0"));
+        assert_eq!(deployment_target(Some("18.0"), Some("17.0")).as_deref(), Ok("18.0"));
+        assert!(deployment_target(Some("14.9"), None).unwrap_err().contains(MIN_IOS_VERSION));
+        assert!(deployment_target(None, Some("latest")).is_err());
+
+        let minimum = |plist: &str, target: &str| {
+            let env = [(DEPLOYMENT_TARGET_ENV.to_string(), target.to_string())];
+            let xml = with_minimum_os(plist, &env).unwrap();
+            let info = Value::from_reader_xml(xml.as_bytes()).unwrap();
+            info.as_dictionary().unwrap()["MinimumOSVersion"].as_string().unwrap().to_string()
+        };
+        let plist = |body: &str| format!("<plist version=\"1.0\"><dict>{body}</dict></plist>");
+        assert_eq!(minimum(&plist(""), "17.0"), "17.0");
+        let asks = plist("<key>MinimumOSVersion</key><string>16.4</string>");
+        assert_eq!(minimum(&asks, "17.0"), "17.0");
+        assert_eq!(minimum(&asks, "15.0"), "16.4");
+    }
 
     #[test]
     fn dev_host_release_deploy_is_refused_but_debug_and_non_dev_host_pass() {
@@ -1234,8 +1407,6 @@ mod tests {
             "/tmp/Demo.app",
             "--p12",
             "/tmp/dev.p12",
-            "--p12-password",
-            "pw",
             "--profile",
             "/tmp/dev.mobileprovision",
             "--bundle-id",
@@ -1267,7 +1438,9 @@ mod tests {
         let opts = parse_deploy_args(&args).expect("parse deploy args");
         assert_eq!(opts.app_path, Some(PathBuf::from("/tmp/Demo.app")));
         assert_eq!(opts.p12_path, Some(PathBuf::from("/tmp/dev.p12")));
-        assert_eq!(opts.p12_password.as_deref(), Some("pw"));
+        let password = ["--p12-password".to_string(), "hunter2".to_string()];
+        let refused = parse_deploy_args(&password).expect_err("a password on the command line");
+        assert!(refused.contains("SCION_IOS_P12_PASSWORD") && !refused.contains("hunter2"), "{refused}");
         assert_eq!(opts.profile_path, Some(PathBuf::from("/tmp/dev.mobileprovision")));
         assert_eq!(opts.bundle_id.as_deref(), Some("com.example.demo"));
         assert_eq!(opts.udid.as_deref(), Some("00008020-1234"));
@@ -1290,12 +1463,12 @@ mod tests {
 
     #[test]
     fn target_flag_overrides_legacy_udid_and_rejects_unknown_flag() {
-        let args: Vec<String> = ["--ios", "--target", "vphone"]
+        let args: Vec<String> = ["--ios", "--target", "sim"]
             .iter()
             .map(|s| (*s).to_string())
             .collect();
         let opts = parse_deploy_args(&args).expect("parse target flag");
-        assert_eq!(opts.target_selector(), Some("vphone"));
+        assert_eq!(opts.target_selector(), Some("sim"));
 
         let bad = vec!["--ios".to_string(), "--bogus".to_string()];
         assert!(parse_deploy_args(&bad).is_err());
@@ -1366,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    fn release_guardrail_rejects_vphone_and_adhoc_signing() {
+    fn release_guardrail_rejects_adhoc_signing_and_any_virtual_target() {
         let vphone_target = IosTarget {
             id: "vphone:tcp".to_string(),
             name: "vphone".to_string(),
@@ -1403,7 +1576,7 @@ mod tests {
         opts.p12_path = None;
         opts.profile_path = None;
 
-        // Release on vphone is always rejected even with --p12 or --no-sign.
+        // A virtual target is always rejected, also with --p12 or --no-sign.
         assert!(resolve_deploy_signing_policy(Some(&vphone_target), &opts).is_err());
         opts.p12_path = Some(PathBuf::from("/tmp/dev.p12"));
         opts.profile_path = Some(PathBuf::from("/tmp/dev.mobileprovision"));
@@ -1411,6 +1584,9 @@ mod tests {
 
         opts.no_sign = true;
         assert!(resolve_deploy_signing_policy(Some(&vphone_target), &opts).is_err());
+        opts.release = false;
+        assert!(resolve_deploy_signing_policy(Some(&vphone_target), &opts).is_err());
+        opts.release = true;
 
         // Release on physical device requires both p12 and profile.
         opts.no_sign = false;

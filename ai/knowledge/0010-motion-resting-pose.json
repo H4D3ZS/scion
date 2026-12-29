@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "id": "0010-motion-resting-pose",
+  "version": "1.0.0",
+  "title": "Reviewing the motion code found defects around views that rest away from their origin, which 18 of 18 passing scenarios had not shown",
+  "recorded": "2026-12-23",
+  "status": "resolved-with-known-limitations",
+  "severity": "medium",
+  "area": [
+    "motion",
+    "ios",
+    "android",
+    "web"
+  ],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "ios": "iOS 26.3 Simulator; not a phone",
+    "android": "Android 16 (API 36) arm64 emulator; not a phone"
+  },
+  "symptoms": [
+    "A layout move could spring a dragged card back to offset 0 instead of the offset it rested at.",
+    "A dragged card that was removed left from its origin, not from where it was.",
+    "A drag and its release in one frame settled at the drag position instead of the release target.",
+    "On Web, a frame holding op 32 or 33 could misread the ops after it."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "18 of 18 scenarios on three platforms meant the motion code was correct.",
+      "correction": "The scenarios did not remove a dragged card, release in the same frame as a move, or send every op to the web decoder."
+    },
+    {
+      "assumption": "Every motion ends at identity.",
+      "correction": "A drag, a snap or a scroll binding leaves a view with a resting offset. Later motion has to end there."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "identity-as-the-end",
+      "statement": "Layout moves and rebuilds sprang their channels to identity, and exits started from identity, ignoring the pose the node had settled at.",
+      "verified_by": "Unit tests in exit.rs and motion.rs that drag a card first."
+    },
+    {
+      "id": "stale-drag-after-release",
+      "statement": "A release did not drop the drag moves still queued for its channel, so applying them later in the frame overwrote the settled value.",
+      "verified_by": "A core test failed on it while the other fixes were being tested, and passes now."
+    },
+    {
+      "id": "web-op-layout",
+      "statement": "The web decoder read op 32 with the wrong fields and had no case for op 33.",
+      "verified_by": "A test runs the real encoder's bytes through the page's decoder in node."
+    }
+  ],
+  "reproduction": {
+    "identity-as-the-end": [
+      "Return None from resting() in crates/scion-core/src/motion.rs, so callers use the origin.",
+      "Run `cargo test -p scion-core --lib`; the first and third tests under regression_coverage fail, at 114.2 instead of 120 and at 0 instead of 120."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "one resting value",
+      "change": "resting(node, channel) is where layout moves and rebuilds end and where exits begin. Exit offsets are relative to it.",
+      "verification": "The unit tests below."
+    },
+    {
+      "order": 2,
+      "label": "a release supersedes queued moves",
+      "change": "Releasing drops the queued moves of its channel, and clamps a free release into its bounds.",
+      "verification": "The unit tests below."
+    },
+    {
+      "order": 3,
+      "label": "decode what the encoder writes",
+      "change": "The web decoder reads both ops at their real length.",
+      "verification": "the_loader_decodes_every_op_the_encoder_writes"
+    }
+  ],
+  "measurements": {
+    "ios_result": "18 of 18",
+    "android_result": "18 of 18",
+    "web_result": "18 of 18"
+  },
+  "regression_coverage": [
+    "exit::tests::a_card_that_was_dragged_leaves_from_where_it_rests",
+    "exit::tests::a_drag_after_a_plain_rebuild_starts_where_the_new_view_is",
+    "motion::tests::a_layout_move_leaves_a_dragged_card_at_its_offset",
+    "motion::tests::a_free_release_past_the_bound_returns_to_it_under_reduced_motion",
+    "web_tests::the_loader_decodes_every_op_the_encoder_writes"
+  ],
+  "known_limitations": [
+    "The defects were found by reading. None was first seen on a screen.",
+    "The acceptance scenarios pass before and after, so they do not guard these cases; the unit tests do.",
+    "A settled drag offset is not carried across a rebuild.",
+    "Nothing here ran on a phone."
+  ],
+  "evidence": [
+    {
+      "path": "crates/scion-core/src/motion.rs",
+      "contents": "resting() and the release rules"
+    },
+    {
+      "path": "crates/scion-core/src/exit.rs",
+      "contents": "exits and their tests"
+    },
+    {
+      "path": "crates/scion-web/src/shell.rs",
+      "contents": "the web decoder"
+    },
+    {
+      "path": "benchmarks/motion/ios26-simulator-release.json",
+      "contents": "the iOS run after the fixes"
+    }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It does not make a simulator or emulator result a phone result."
+}

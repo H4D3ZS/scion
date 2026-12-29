@@ -1,0 +1,76 @@
+{
+  "area": [
+    "android",
+    "sdk",
+    "evidence"
+  ],
+  "evidence": [
+    {
+      "contents": "`with_host` and its callers",
+      "path": "crates/scion-android/src/sdk/mod.rs"
+    },
+    {
+      "contents": "The calls on the emulator, and what the system logged",
+      "path": "docs/evidence/framework-08/android-runtime/README.md"
+    }
+  ],
+  "id": "0042-android-calls-dropped-their-failure",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A call without an error went through.",
+      "correction": "The error was in the `Option` that the caller dropped."
+    }
+  ],
+  "known_limitations": [
+    "None of the 28 calls drops its failure any more, and none tells the app: each writes the reason to logcat once, because its signature has no place for a failure. Each still needs a result that the app can see: the six states of the 08.4 report. `docs/evidence/framework-09/native-ui/android.md` lists them by name with what each would take.",
+    "21 other calls map a call that had no answer to a value of their own (`false`, `None`, an empty list). They were not reviewed one by one.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "incident_guards::no_new_android_call_throws_its_failure_away"
+  ],
+  "remediations": [
+    {
+      "label": "no new ones",
+      "observation": "Not corrected yet. A test counts the calls and fails when there are more, and when the count is not lowered after one is corrected.",
+      "order": 1
+    },
+    {
+      "label": "said in logcat, and the pickers in their answer",
+      "observation": "30 December 2026, after the review of candidate C3. `ask_host` returns why a call had no answer (*blocked* without an activity, *not executed* when the call threw). The document and photo pickers now end with an error for a failure and with an empty list only for a cancel. The 28 calls go through `tell_host`, which logs the reason once. The test asks for no dropped result at all and counts the calls that can only log; that number may only go down. Not run on a device when this was written.",
+      "order": 2
+    }
+  ],
+  "reproduction": {
+    "host-result-discarded": [
+      "Enable the Cargo feature `sdk-haptics` without the module in `[sdk] enabled`",
+      "Call `sdk::haptics::impact` on an emulator",
+      "Read `dumpsys vibrator_manager`: no new vibration"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "host-result-discarded",
+      "statement": "`with_host` turns a Java exception or a missing method into `None`, and 28 callers in `scion-android/src/sdk/mod.rs` bind it to `_`.",
+      "trigger": "An undeclared permission, a method missing from the runner, or no host yet.",
+      "verified_by": "On the emulator the call returned and the vibrator log had no new entry. The 28 calls are counted in the source by a test."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "critical",
+  "status": "open",
+  "symptoms": [
+    "`sdk::haptics::impact` returns and nothing vibrates; the system's list of recent vibrations is empty",
+    "`sdk::network::status` says `is_connected: false` while the device has a validated network",
+    "A method that the Java runner does not have is called and no error appears"
+  ],
+  "title": "Android device calls that failed looked like calls that worked",
+  "version": "1.1.0"
+}

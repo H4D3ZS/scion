@@ -4,9 +4,56 @@ use std::rc::Rc;
 
 use scion_core::{
     ContainerKind, EventKind, EventPayload, Frame, Insets, KeyboardBehavior, MutationOp, NodeId,
-    Runtime, ScrollAxis, Signal, Size, SizeClass, Viewport, WidgetKind, node_id_from_i32_pair,
+    NodePatch, Runtime, ScrollAxis, Signal, Size, SizeClass, Viewport, WidgetKind, node_id_from_i32_pair,
     node_id_from_u64, node_id_to_i32_pair, node_id_to_u64,
 };
+
+/// Looking up the selected row of a list reads one signal inside another's `with`.
+#[test]
+fn with_closure_may_read_and_write_other_signals() {
+    let mut rt = Runtime::new();
+    let rows: Signal<Vec<u32>> = rt.create_signal(vec![7, 8]);
+    let selected: Signal<Option<u32>> = rt.create_signal(Some(8));
+    let reads: Signal<u32> = rt.create_signal(0);
+    let mut label = NodeId::default();
+    rt.build(|cx| {
+        label = cx
+            .reactive_text(move || rows.with(|r| format!("{:?}", r.iter().find(|id| Some(**id) == selected.get()))))
+            .id();
+    });
+    assert_eq!(rt.get_node(label).and_then(|n| n.text.clone()).as_deref(), Some("Some(8)"));
+    rt.flush_mutations();
+
+    selected.set(Some(9));
+    assert!(rt.dirty_nodes().contains(&label), "a read inside with() is tracked");
+    rows.with(|r| {
+        reads.set(r.len() as u32);
+        rows.set(vec![1]);
+        assert_eq!(r, &[7, 8], "the closure keeps the value it was given");
+    });
+    assert_eq!((reads.get(), rows.get()), (2, vec![1]));
+}
+
+/// `.reactive(..)` on a `reactive_text` or `text_input` used to drop the text binding.
+#[test]
+fn a_second_reactive_closure_keeps_the_first() {
+    let mut rt = Runtime::new();
+    let error: Signal<String> = rt.create_signal(String::new());
+    let mut ids = Vec::new();
+    rt.build(|cx| {
+        let hide = move |patch: &mut NodePatch<'_>| patch.set_hidden(error.with(String::is_empty));
+        ids.push(cx.reactive_text(move || error.get()).reactive(hide).id());
+        ids.push(cx.text_input(error).reactive(hide).id());
+    });
+    rt.flush_mutations();
+    error.set("Too short".into());
+    rt.flush_mutations();
+    for id in ids {
+        let node = rt.get_node(id).expect("node");
+        assert_eq!(node.text.as_deref(), Some("Too short"), "{:?}", node.kind);
+        assert!(!node.visibility.hidden);
+    }
+}
 
 #[test]
 fn mutating_signal_i32_marks_only_subscribed_nodes_dirty() {
@@ -206,6 +253,7 @@ fn signal_string_is_copy_and_powers_two_way_text_input() {
     });
 
     let ops = rt.flush_mutations();
+    assert!(ops.contains(&MutationOp::SetPlaceholder { id: input_id, text: "Enter name".to_string() }));
     let text_handler = ops
         .iter()
         .find_map(|op| match op {
@@ -378,6 +426,7 @@ fn viewport_size_class_snapping_and_keyboard_insets() {
     assert!((vp_3x.snap(10.17) - (31.0 / 3.0)).abs() < 1e-5);
 }
 
+#[allow(deprecated)]
 #[test]
 fn native_view_escape_hatch_lazy_list_metal_surface_and_ffi_id_roundtrip() {
     let mut rt = Runtime::new();
@@ -620,4 +669,162 @@ fn responsive_viewport_metrics_fluid_values_rules_and_theme_style() {
         opacity: 1.0,
         transition: None,
     }));
+}
+
+#[test]
+fn a_new_font_scale_sends_every_text_style_again() {
+    let mut rt = Runtime::new();
+    let mut texts = Vec::new();
+    let mut hidden = NodeId::default();
+    let shown = rt.create_signal(false);
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            texts.push(cx.text("Title").font_size(20.0).id());
+            texts.push(cx.button("Go").id());
+            cx.view(|cx| hidden = cx.text("Later").id())
+                .reactive(move |node| node.set_hidden(!shown.get()));
+        });
+    });
+    let _ = rt.flush_mutations();
+    let styled = |ops: &[MutationOp]| -> Vec<NodeId> {
+        ops.iter()
+            .filter_map(|op| match op {
+                MutationOp::SetTextStyle { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let larger = Viewport { font_scale: 1.35, ..rt.viewport() };
+    rt.set_viewport(larger);
+    let mut sent = styled(&rt.flush_mutations());
+    shown.set(true);
+    sent.extend(styled(&rt.flush_mutations()));
+    sent.sort_unstable();
+    let mut expected = vec![texts[0], texts[1], hidden];
+    expected.sort_unstable();
+    assert_eq!(sent, expected);
+
+    // Any other viewport change leaves the styles alone.
+    rt.set_viewport(Viewport { keyboard_height: 300.0, ..larger });
+    assert!(styled(&rt.flush_mutations()).is_empty());
+}
+
+#[test]
+fn a_new_density_sends_everything_the_platform_turned_into_pixels_again() {
+    let mut rt = Runtime::new();
+    let mut card = NodeId::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            card = cx.view(|cx| { cx.text("Title"); }).background(0xFF00_00FF).id();
+        });
+    });
+    let _ = rt.flush_mutations();
+    let denser = Viewport { scale_factor: rt.viewport().scale_factor + 0.5, ..rt.viewport() };
+    rt.set_viewport(denser);
+    let ops = rt.flush_mutations();
+    // The plain screen has no style of its own, so nothing is sent for it.
+    assert_eq!(ops.iter().filter(|op| matches!(op, MutationOp::SetTextStyle { .. })).count(), 1, "{ops:?}");
+    assert!(matches!(
+        ops.iter().filter(|op| matches!(op, MutationOp::SetBackground { .. })).collect::<Vec<_>>()[..],
+        [MutationOp::SetBackground { id, .. }] if *id == card
+    ));
+    assert!(rt.flush_mutations().is_empty());
+}
+
+#[test]
+fn an_extra_text_changed_callback_keeps_the_binding() {
+    let mut rt = Runtime::new();
+    let name = rt.create_signal(String::new());
+    let seen = rt.create_signal(String::new());
+    let input = rt.build(|cx| {
+        let mut id = NodeId::default();
+        cx.screen(|cx| {
+            id = cx
+                .text_input(name)
+                .on_text_changed(move |t| seen.set(t))
+                .id();
+        });
+        id
+    });
+    let handler = rt
+        .flush_mutations()
+        .iter()
+        .find_map(|op| match op {
+            MutationOp::BindEvent {
+                id,
+                event: EventKind::TextChanged,
+                handler_id,
+            } if *id == input => Some(*handler_id),
+            _ => None,
+        })
+        .expect("TextChanged handler");
+    assert!(rt.dispatch_event(handler, EventPayload::Text("Ada".to_string())));
+    assert_eq!(rt.get_signal(seen), "Ada");
+    assert_eq!(rt.get_signal(name), "Ada", "the binding still updates");
+}
+
+#[test]
+fn a_second_text_changed_callback_replaces_the_first() {
+    let mut rt = Runtime::new();
+    let name = rt.create_signal(String::new());
+    let calls = Rc::new(Cell::new((0, 0)));
+    let (first, second) = (Rc::clone(&calls), Rc::clone(&calls));
+    let input = rt.build(|cx| {
+        cx.text_input(name)
+            .on_text_changed(move |_| first.set((first.get().0 + 1, first.get().1)))
+            .on_text_changed(move |_| second.set((second.get().0, second.get().1 + 1)))
+            .id()
+    });
+    let handler = rt
+        .get_node(input)
+        .and_then(|n| n.event_handlers.get(&EventKind::TextChanged).copied())
+        .expect("handler");
+    assert!(rt.dispatch_event(handler, EventPayload::Text("Ada".to_string())));
+    assert_eq!(calls.get(), (0, 1));
+    assert_eq!(rt.get_signal(name), "Ada");
+}
+
+#[test]
+fn clearing_a_percentage_width_returns_to_auto() {
+    let mut rt = Runtime::new();
+    let half = rt.create_signal(true);
+    let view = rt.build(|cx| {
+        cx.view(|_| {})
+            .reactive(move |p| p.set_width_pct(half.get().then_some(50.0)))
+            .id()
+    });
+    half.set(false);
+    let _ = rt.flush_mutations();
+    assert_eq!(
+        rt.get_node(view).unwrap().layout.width,
+        scion_core::Dimension::Auto
+    );
+}
+
+#[test]
+fn a_screen_announcement_names_a_live_node_and_only_the_last_one_asked_for() {
+    let mut rt = Runtime::new();
+    let (first, second) = rt.build(|cx| {
+        let first = cx.view(|_| {}).id();
+        let second = cx.view(|_| {}).id();
+        (first, second)
+    });
+    let _ = rt.flush_mutations();
+
+    scion_core::announce_screen(first);
+    scion_core::announce_screen(second);
+    let ops = rt.flush_mutations();
+    assert_eq!(
+        ops.iter().filter(|op| matches!(op, MutationOp::AnnounceScreen { .. })).collect::<Vec<_>>(),
+        vec![&MutationOp::AnnounceScreen { id: second }],
+        "one screen is read, the one asked for last"
+    );
+    assert!(rt.flush_mutations().is_empty(), "and only once");
+
+    // A screen that left before the flush is never named to a host that no longer has it.
+    rt.remove_node(second);
+    scion_core::announce_screen(second);
+    let ops = rt.flush_mutations();
+    assert!(!ops.iter().any(|op| matches!(op, MutationOp::AnnounceScreen { .. })));
 }

@@ -1,11 +1,11 @@
 ---
 title: Native SDK Reference (Wave 1) — Scion Framework
-description: The 20 Wave 1 scion::sdk::* capabilities — camera, photos, media library, audio, video, biometrics, location, push, permissions, secure store, SQLite, filesystem, document picker, haptics, share, clipboard, browser, device, network, and system UI — with real native iOS and Android backends, copy-pasteable Rust, required frameworks and permissions, APNs setup, and honest platform caveats.
+description: The 20 Wave 1 scion::sdk::* capabilities — camera, photos, media library, audio, video, biometrics, location, push, permissions, secure store, SQLite, filesystem, document picker, haptics, share, clipboard, browser, device, network, and system UI — with native iOS and Android backends, copy-pasteable Rust, required frameworks and permissions, APNs setup, and honest platform caveats.
 ---
 
-Scion's native SDK suite gives 100% Safe Rust app code one portable surface — `scion::sdk::*` — backed by **real** native implementations on each platform (objc2/UIKit + `AVFoundation`/`Photos`/`PHPicker`/`AVPlayer`/`LocalAuthentication`/`CoreLocation`/`UserNotifications` on iOS; packed-array JNI + `Camera2`/`MediaStore`/`MediaPlayer`/`BiometricPrompt`/`VideoView` on Android). No capability links an OS framework unless you opt into it — a default app links **none** of the optional frameworks.
+Scion's native SDK suite gives 100% Safe Rust app code one portable surface — `scion::sdk::*` — backed by native implementations on iOS and Android (objc2/UIKit + `AVFoundation`/`Photos`/`PHPicker`/`AVPlayer`/`LocalAuthentication`/`CoreLocation`/`UserNotifications` on iOS; packed-array JNI + `Camera2`/`MediaStore`/`MediaPlayer`/`BiometricPrompt`/`VideoView` on Android). No capability links an OS framework unless you opt into it — a default app links **none** of the optional frameworks. No module has a web backend: on the web, calls return an unavailable error or do nothing.
 
-See every capability live in **Scion Go → SDK Lab** (`apps/scion-go`), which enables all 20 modules and drives each one with interactive controls.
+See every capability live in **Scion Go → SDK Lab** (`apps/scion-go`), which enables 20 of the 21 modules, all but `background-tasks`, and drives each one with interactive controls.
 
 ## 1. Quick start
 
@@ -45,12 +45,12 @@ let status = sdk::permissions::request(sdk::permissions::Permission::Camera);
 sdk::haptics::impact(sdk::haptics::ImpactStyle::Medium);
 ```
 
-## 2. The 20 Wave 1 modules
+## 2. The 21 modules
 
 | Module | `scion::sdk::` | iOS framework(s) | Android permission | Summary |
 | --- | --- | --- | --- | --- |
 | permissions | `permissions` | — | — | Unified runtime permission status/request |
-| push | `push` | UserNotifications | POST_NOTIFICATIONS | Local + remote (APNs/FCM seam) notifications |
+| push | `push` | UserNotifications | POST_NOTIFICATIONS | Local notifications; remote on iOS only (Android needs a transport you supply) |
 | haptics | `haptics` | CoreHaptics | VIBRATE | Impact / notification / selection feedback |
 | secure-store | `secure_store` | Security | — | Keychain / Android KeyStore key-value |
 | filesystem | `filesystem` | — | — | App container dirs + std::fs helpers |
@@ -58,17 +58,18 @@ sdk::haptics::impact(sdk::haptics::ImpactStyle::Medium);
 | clipboard | `clipboard` | — | — | Copy / paste text |
 | device | `device` | — | — | Device + battery + thermal info |
 | network | `network` | Network | ACCESS_NETWORK_STATE | Reachability + change subscriptions |
-| biometrics | `biometrics` | LocalAuthentication | USE_BIOMETRIC | Face ID / Touch ID / BiometricPrompt |
+| biometrics | `biometrics` | LocalAuthentication | USE_BIOMETRIC | Face ID / Touch ID / BiometricPrompt; passcode fallback needs Android API 30 |
 | location | `location` | CoreLocation | ACCESS_FINE/COARSE_LOCATION | One-shot + watched geolocation |
-| share | `share` | — | — | System share sheet |
-| browser | `browser` | SafariServices | — | In-app browser (SFSafariVC / Custom Tabs) |
+| share | `share` | — | — | System share sheet; `share_file` is iOS only (Android returns an unavailable error) |
+| browser | `browser` | SafariServices | — | In-app browser (SFSafariVC); Android opens the default browser |
 | system-ui | `system_ui` | — | — | Keep-awake, brightness, orientation, status bar |
 | document-picker | `document_picker` | UniformTypeIdentifiers | — | System document picker |
-| camera | `camera` | AVFoundation | CAMERA | Preview, photo/video capture, torch/zoom, QR |
+| camera | `camera` | AVFoundation | CAMERA | Preview, photo capture, torch/zoom, QR; video capture on iOS only |
 | photos | `photos` | PhotosUI, Photos | READ_MEDIA_IMAGES | System photo/video picker |
 | media-library | `media_library` | Photos | READ_MEDIA_IMAGES/VIDEO | Save images/videos to the library |
 | audio | `audio` | AVFoundation | RECORD_AUDIO | Playback + recording |
 | video | `video` | AVFoundation, AVKit | — | Native video playback surface |
+| background-tasks | `background_tasks` | `BackgroundTasks`; background modes and `BGTaskSchedulerPermittedIdentifiers` | `ScionJobService` | Work the system starts while the app is closed |
 
 ## 3. Copy-pasteable snippets
 
@@ -85,7 +86,7 @@ let _ = push::schedule_local(&push::LocalNotification {
     delay_secs: 5, badge: Some(1),
 });
 
-// Remote APNs/FCM token (async — arrives on the callback).
+// Remote APNs token, iOS only (async — arrives on the callback).
 push::on_token(|t| println!("{} token = {}", t.platform, t.token));
 let _ = push::register();
 ```
@@ -171,11 +172,18 @@ Remote tokens require a **real signing identity** — ad-hoc builds will not rec
 3. `push::register()` triggers `registerForRemoteNotifications`; the device-token bytes are delivered to `push::on_token` as a lowercase hex string.
 4. Wire your server/FCM transport behind the `RemotePushProvider` seam (no transport ships in Wave 1).
 
-`scion ship` emits `PrivacyInfo.xcprivacy` automatically from the enabled modules' Required-Reason APIs, and refuses an ad-hoc/unsigned push build with a warning rather than a silent no-op.
+`scion ship` emits `PrivacyInfo.xcprivacy` automatically from the enabled modules' Required-Reason APIs. `scion deploy` warns about an ad-hoc or unsigned push build; `scion ship` does not check.
 
 ## 5. Honest platform caveats
 
-Scion never papers over a platform gap — each degrades to a typed error or documented no-op, never a silent stub:
+Some calls return an error on one platform, and some do nothing without telling you. These are the known gaps:
+
+- **Web:** no module has a backend. Calls return an unavailable error, a default value, or do nothing.
+- **Android push** works for local notifications only. `push::register()` returns an unavailable error without a `RemotePushProvider`, `push::set_badge` does nothing, and `on_token`, `on_message` and `on_tap` are not called.
+- **`browser::dismiss`** does nothing on Android, which also ignores the browser options.
+- **`system_ui`:** `set_brightness(None)` does nothing on iOS.
+- **Ignored options:** `max` in the Android photo picker, and the MIME type filter in the iOS document picker.
+- **Android biometrics** needs API 30 for the passcode fallback.
 
 - **Android `camera::start_recording`** returns `SdkError::Unavailable` — Camera2 movie recording is not wired yet (photo capture, preview, torch, zoom, switch, and QR all work).
 - **Android `video` mute** (`video::set_muted`) is a **no-op** — `VideoView` exposes no direct mute; per-stream volume lands with the `MediaPlayer`-backed player in a later wave.

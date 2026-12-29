@@ -1,0 +1,1598 @@
+{
+ "build": "release",
+ "device": "iOS 26.3.1, arm64",
+ "methods": [
+  "readback: UIView bounds, center, frame, transform and alpha; the presentation layer when Core Animation is animating the view",
+  "interval: CADisplayLink.timestamp of a link the probe owns",
+  "budget: CADisplayLink.targetTimestamp - timestamp",
+  "step_apply: mach_absolute_time (std Instant) around the engine step and the UIView property writes; Core Animation's commit is not included",
+  "memory: task_info(TASK_VM_INFO).phys_footprint, the number Jetsam uses",
+  "cpu: clock_gettime(CLOCK_PROCESS_CPUTIME_ID), all threads, probe included",
+  "buffer_reallocs: times the engine's batch buffer moved, seen from its address"
+ ],
+ "os_reduce_motion": false,
+ "platform": "ios",
+ "schema": 1,
+ "complete": true,
+ "summary": {
+  "pass": 18,
+  "fail": 0,
+  "not_run": 0
+ },
+ "scenarios": [
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": 1695.19,
+     "what": "process start to first frame was measured"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "missing": 0,
+      "views": 17
+     },
+     "what": "every stage view is mounted with a size"
+    },
+    {
+     "ok": true,
+     "saw": true,
+     "what": "the boot entrances ran without any input"
+    },
+    {
+     "ok": true,
+     "saw": 0.0,
+     "what": "a boot entrance was seen on its way"
+    },
+    {
+     "ok": true,
+     "saw": null,
+     "what": "every entrance card ends at identity"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 210,
+      "engine": 1.001,
+      "missing": 0,
+      "view": 1.0,
+      "worst": "Opacity"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 702.0,
+   "evidence": "view-readback",
+   "id": 1,
+   "measured": {
+    "launch": "unlabelled",
+    "lowest_opacity_seen": 0.0,
+    "startup_method": "kernel process start (KERN_PROC p_starttime) to the first display link callback after mounting; includes prewarming if iOS prewarmed the app",
+    "startup_ms": 1695.19,
+    "views_compared": 210
+   },
+   "name": "startup",
+   "perf": {
+    "batch_bytes": 8404,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 387.832,
+    "dropped": 3,
+    "frames": 35,
+    "interval_ms": {
+     "max": 93.994,
+     "p50": 16.666,
+     "p95": 48.637,
+     "p99": 93.994
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 0,
+    "memory_bytes": {
+     "end": 36380032,
+     "peak": 37264768,
+     "start": 24157184
+    },
+    "motion_frames": 33,
+    "step_apply_us": {
+     "max": 133.958,
+     "p50": 76.791,
+     "p95": 112.542
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "frames_between": 18,
+      "furthest": 0.966
+     },
+     "what": "FadeIn starts away from rest and moves through"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "frames_between": 18,
+      "furthest": 0.966
+     },
+     "what": "FadeInUp starts away from rest and moves through"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "frames_between": 18,
+      "furthest": 0.966
+     },
+     "what": "SlideInRight starts away from rest and moves through"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "frames_between": 18,
+      "furthest": 0.966
+     },
+     "what": "ZoomIn starts away from rest and moves through"
+    },
+    {
+     "ok": true,
+     "saw": 0,
+     "what": "no frame shows a card before its entrance starts"
+    },
+    {
+     "ok": true,
+     "saw": null,
+     "what": "the entrances finish"
+    },
+    {
+     "ok": true,
+     "saw": null,
+     "what": "every entrance card ends at identity"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 270,
+      "engine": 1.001,
+      "missing": 0,
+      "view": 1.0,
+      "worst": "Opacity"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 750.0,
+   "evidence": "view-readback",
+   "id": 2,
+   "measured": {
+    "views_compared": 270
+   },
+   "name": "entering",
+   "perf": {
+    "batch_bytes": 13684,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 29.369,
+    "dropped": 0,
+    "frames": 45,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 0,
+    "memory_bytes": {
+     "end": 38264192,
+     "peak": 38329728,
+     "start": 37576064
+    },
+    "motion_frames": 41,
+    "step_apply_us": {
+     "max": 582.333,
+     "p50": 156.959,
+     "p95": 336.834
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "after": 35,
+      "before": 37,
+      "ghosts": 0
+     },
+     "what": "the row is gone afterwards"
+    },
+    {
+     "ok": true,
+     "saw": 1,
+     "what": "the removed row stays on screen to leave"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "from": 1.0,
+      "to": 0.0
+     },
+     "what": "the removed row fades out on screen"
+    },
+    {
+     "ok": true,
+     "saw": 24.0,
+     "what": "the removed row moves down as it fades"
+    }
+   ],
+   "duration_ms": 617.0,
+   "evidence": "view-readback",
+   "id": 3,
+   "measured": {
+    "ghost_peak": 1,
+    "views_compared": 0
+   },
+   "name": "exiting",
+   "perf": {
+    "batch_bytes": 1672,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 38.206,
+    "dropped": 0,
+    "frames": 37,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 0,
+    "memory_bytes": {
+     "end": 38673792,
+     "peak": 38673792,
+     "start": 38477184
+    },
+    "motion_frames": 38,
+    "step_apply_us": {
+     "max": 429.5,
+     "p50": 300.709,
+     "p95": 423.375
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "saw": 56.0,
+      "want": 56.0
+     },
+     "what": "a resized card first shows at its old height"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 76.0,
+      "want": 76.0
+     },
+     "what": "a moved card first shows at its old place"
+    },
+    {
+     "ok": true,
+     "saw": 0.014,
+     "what": "the resized card's top edge, which layout did not move, never moves"
+    },
+    {
+     "ok": true,
+     "saw": 15,
+     "what": "the change is animated"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 140.0,
+      "want": 140.0
+     },
+     "what": "the resized card ends at its new height"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 160.0,
+      "want": 160.0
+     },
+     "what": "the moved card ends at its new place"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "after": 109.738,
+      "before": 108.205,
+      "fair": 1.185
+     },
+     "what": "a reversed transition continues from where the card is"
+    },
+    {
+     "ok": true,
+     "saw": 140.0,
+     "what": "the reversed transition ends in place"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 120.0,
+      "want": 120.0
+     },
+     "what": "a card is dragged away before layout moves it"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "x": 120.0,
+      "y": 271.0,
+      "y_before": 355.0
+     },
+     "what": "a dragged card moved by layout keeps its size and offset"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 1037,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 2033.0,
+   "evidence": "view-readback",
+   "id": 4,
+   "measured": {
+    "views_compared": 1037
+   },
+   "name": "flip-layout",
+   "perf": {
+    "batch_bytes": 9020,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 71.245,
+    "dropped": 0,
+    "frames": 122,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 6,
+    "memory_bytes": {
+     "end": 38722944,
+     "peak": 38788480,
+     "start": 38788480
+    },
+    "motion_frames": 118,
+    "step_apply_us": {
+     "max": 443.0,
+     "p50": 241.75,
+     "p95": 351.166
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "saw": 30.0,
+      "want": 30.0
+     },
+     "what": "the card is under the finger at 30"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 60.0,
+      "want": 60.0
+     },
+     "what": "the card is under the finger at 60"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 0.0,
+      "want": 0.0
+     },
+     "what": "a horizontal card ignores vertical movement"
+    },
+    {
+     "ok": true,
+     "saw": 205.0,
+     "what": "past its bound the card resists"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 40.0,
+      "want": 40.0
+     },
+     "what": "a two-axis card follows x"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": -20.0,
+      "want": -20.0
+     },
+     "what": "a two-axis card follows y"
+    },
+    {
+     "ok": true,
+     "saw": null,
+     "what": "both cards come to rest"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 120.0,
+      "want": 120.0
+     },
+     "what": "an overdragged card returns inside its bounds"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 534,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 1183.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 5,
+   "measured": {
+    "views_compared": 534
+   },
+   "name": "pan",
+   "perf": {
+    "batch_bytes": 3872,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 45.376,
+    "dropped": 0,
+    "frames": 71,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 28,
+    "memory_bytes": {
+     "end": 38870400,
+     "peak": 38870400,
+     "start": 38870400
+    },
+    "motion_frames": 63,
+    "step_apply_us": {
+     "max": 389.959,
+     "p50": 299.5,
+     "p95": 370.25
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": [
+      1.0,
+      1.0,
+      0.0
+     ],
+     "what": "the header follows offset 0"
+    },
+    {
+     "ok": true,
+     "saw": [
+      0.938,
+      0.825,
+      -6.0
+     ],
+     "what": "the header follows offset 40"
+    },
+    {
+     "ok": true,
+     "saw": [
+      0.875,
+      0.65,
+      -12.0
+     ],
+     "what": "the header follows offset 80"
+    },
+    {
+     "ok": true,
+     "saw": [
+      0.75,
+      0.3,
+      -24.0
+     ],
+     "what": "the header follows offset 160"
+    },
+    {
+     "ok": true,
+     "saw": [
+      0.75,
+      0.3,
+      -24.0
+     ],
+     "what": "the header follows offset 240"
+    },
+    {
+     "ok": true,
+     "saw": [
+      1.0,
+      1.0,
+      0.0
+     ],
+     "what": "the header follows offset 0"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 84,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 200.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 6,
+   "measured": {
+    "container_scrolled": false,
+    "views_compared": 84
+   },
+   "name": "scroll-linked",
+   "perf": {
+    "batch_bytes": 264,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 6.782,
+    "dropped": 0,
+    "frames": 12,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 6,
+    "memory_bytes": {
+     "end": 38821248,
+     "peak": 38886784,
+     "start": 38886784
+    },
+    "motion_frames": 6,
+    "step_apply_us": {
+     "max": 433.625,
+     "p50": 361.417,
+     "p95": 433.625
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": 92.819,
+     "what": "a flick keeps going the way it was thrown"
+    },
+    {
+     "ok": true,
+     "saw": null,
+     "what": "the flick comes to rest"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 120.0,
+      "want": 120.0
+     },
+     "what": "it rests on the detent nearest the release"
+    },
+    {
+     "ok": true,
+     "saw": null,
+     "what": "a gentle release comes to rest"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 0.0,
+      "want": 0.0
+     },
+     "what": "a gentle release springs back"
+    },
+    {
+     "ok": true,
+     "saw": 87.595,
+     "what": "release velocity is carried into the spring"
+    },
+    {
+     "ok": true,
+     "saw": 0.0,
+     "what": "a hard throw rests on a detent"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 777,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 1850.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 7,
+   "measured": {
+    "hard_throw_from_40_rests_at": 0.0,
+    "views_compared": 777
+   },
+   "name": "flick-spring-release",
+   "perf": {
+    "batch_bytes": 4488,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 65.952,
+    "dropped": 0,
+    "frames": 111,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 18,
+    "memory_bytes": {
+     "end": 38870400,
+     "peak": 38870400,
+     "start": 38870400
+    },
+    "motion_frames": 102,
+    "step_apply_us": {
+     "max": 410.959,
+     "p50": 292.958,
+     "p95": 374.0
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "saw": -120.0,
+      "want": -120.0
+     },
+     "what": "released at -100 it snaps"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 0.0,
+      "want": 0.0
+     },
+     "what": "released at 20 it snaps"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 120.0,
+      "want": 120.0
+     },
+     "what": "released at 90 it snaps"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 90.0,
+      "want": 90.0
+     },
+     "what": "x snaps to its own detents"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 30.0,
+      "want": 30.0
+     },
+     "what": "y snaps to its own detents"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 90.0,
+      "want": 90.0
+     },
+     "what": "the snapped card stays put"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 1116,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 2533.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 8,
+   "measured": {
+    "views_compared": 1116
+   },
+   "name": "snap",
+   "perf": {
+    "batch_bytes": 5544,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 82.095,
+    "dropped": 0,
+    "frames": 152,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 24,
+    "memory_bytes": {
+     "end": 38870400,
+     "peak": 38870400,
+     "start": 38870400
+    },
+    "motion_frames": 126,
+    "step_apply_us": {
+     "max": 379.667,
+     "p50": 268.292,
+     "p95": 352.166
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "caught": 82.991,
+      "held": 82.991
+     },
+     "what": "a card caught in flight stops under the finger"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 82.991,
+      "want": 82.991
+     },
+     "what": "the first movement does not make it jump"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 92.991,
+      "want": 92.991
+     },
+     "what": "it then moves with the finger"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 120.0,
+      "want": 120.0
+     },
+     "what": "it rests after the second release"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 110.0,
+      "want": 110.0
+     },
+     "what": "a second drag starts from where the card rests"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 546,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 1300.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 9,
+   "measured": {
+    "views_compared": 546
+   },
+   "name": "gesture-interruption",
+   "perf": {
+    "batch_bytes": 2948,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 46.901,
+    "dropped": 0,
+    "frames": 78,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 15,
+    "memory_bytes": {
+     "end": 38870400,
+     "peak": 38870400,
+     "start": 38870400
+    },
+    "motion_frames": 67,
+    "step_apply_us": {
+     "max": 385.292,
+     "p50": 297.125,
+     "p95": 361.417
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": 82.991,
+     "what": "stopping its channel stops the card part way"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 82.991,
+      "want": 82.991
+     },
+     "what": "it stays where it stopped"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "idle": true,
+      "tracks": 0
+     },
+     "what": "nothing keeps running"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 252,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 600.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 10,
+   "measured": {
+    "not_exercised": "a gesture cancelled by the OS",
+    "views_compared": 252
+   },
+   "name": "cancellation",
+   "perf": {
+    "batch_bytes": 440,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 14.589,
+    "dropped": 0,
+    "frames": 36,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 6,
+    "memory_bytes": {
+     "end": 38903168,
+     "peak": 38903168,
+     "start": 38903168
+    },
+    "motion_frames": 10,
+    "step_apply_us": {
+     "max": 345.75,
+     "p50": 297.875,
+     "p95": 345.75
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "moved": 9.0,
+      "rebuilds": 12
+     },
+     "what": "every round rebuilt the tree, and the new one was shown"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "after": 37,
+      "before": 37,
+      "ghosts": 0
+     },
+     "what": "no views are left behind"
+    },
+    {
+     "ok": true,
+     "saw": 0,
+     "what": "no animation is left behind"
+    },
+    {
+     "ok": true,
+     "saw": 0,
+     "what": "every view of the last tree is there"
+    },
+    {
+     "ok": true,
+     "saw": null,
+     "what": "every entrance card ends at identity"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 372,
+      "engine": 1.001,
+      "missing": 0,
+      "view": 1.0,
+      "worst": "Opacity"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 1033.0,
+   "evidence": "view-readback",
+   "id": 11,
+   "measured": {
+    "views_compared": 372,
+    "views_peak": 37
+   },
+   "name": "rapid-mount-unmount",
+   "perf": {
+    "batch_bytes": 53900,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 2,
+    "cpu_ms": 136.027,
+    "dropped": 0,
+    "frames": 62,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 0,
+    "memory_bytes": {
+     "end": 39329152,
+     "peak": 40066432,
+     "start": 39001472
+    },
+    "motion_frames": 72,
+    "step_apply_us": {
+     "max": 577.125,
+     "p50": 189.5,
+     "p95": 441.125
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": 9.0,
+     "what": "the entrance cards were mounted again"
+    },
+    {
+     "ok": true,
+     "saw": 0,
+     "what": "entrances land at once"
+    },
+    {
+     "ok": true,
+     "saw": null,
+     "what": "every entrance card ends at identity"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 120.0,
+      "want": 120.0
+     },
+     "what": "a flick lands on its detent at once"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": 140.0,
+      "want": 140.0
+     },
+     "what": "a layout change lands at once"
+    },
+    {
+     "ok": true,
+     "saw": 15,
+     "what": "motion returns when the preference is cleared"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 823,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 1733.0,
+   "evidence": "view-readback, preference-injected-at-setter",
+   "id": 13,
+   "measured": {
+    "views_compared": 823
+   },
+   "name": "reduced-motion",
+   "perf": {
+    "batch_bytes": 3080,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 48.699,
+    "dropped": 0,
+    "frames": 104,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 5,
+    "memory_bytes": {
+     "end": 39329152,
+     "peak": 39329152,
+     "start": 39329152
+    },
+    "motion_frames": 36,
+    "step_apply_us": {
+     "max": 856.0,
+     "p50": 77.709,
+     "p95": 362.542
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "columns": 2,
+      "grid_width": 351.0,
+      "inside": true
+     },
+     "what": "375 pt wide: 2 columns that fit"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "columns": 4,
+      "grid_width": 810.0,
+      "inside": true
+     },
+     "what": "834 pt wide: 4 columns that fit"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "columns": 2,
+      "grid_width": 390.0,
+      "own_grid_width": 390.0
+     },
+     "what": "the real window's layout returns"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 704,
+      "engine": 19.5,
+      "missing": 0,
+      "view": 19.5,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 1467.0,
+   "evidence": "view-readback",
+   "id": 14,
+   "measured": {
+    "views_compared": 704
+   },
+   "name": "responsive-viewport",
+   "perf": {
+    "batch_bytes": 7480,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 86.281,
+    "dropped": 0,
+    "frames": 88,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 0,
+    "memory_bytes": {
+     "end": 39722368,
+     "peak": 40312192,
+     "start": 39329152
+    },
+    "motion_frames": 85,
+    "step_apply_us": {
+     "max": 341.667,
+     "p50": 263.625,
+     "p95": 327.625
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "ghosts": 0,
+      "tracks": 0
+     },
+     "what": "no leaving view is kept"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "after": 37,
+      "before": 37
+     },
+     "what": "the views are the ones the tree has"
+    },
+    {
+     "ok": true,
+     "saw": 6,
+     "what": "removed rows stay on screen to leave"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 189,
+      "engine": 1.001,
+      "missing": 0,
+      "view": 1.0,
+      "worst": "Opacity"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 2983.0,
+   "evidence": "view-readback",
+   "id": 15,
+   "measured": {
+    "ghost_peak": 6,
+    "views_compared": 189
+   },
+   "name": "ghost-cleanup",
+   "perf": {
+    "batch_bytes": 38412,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 261.158,
+    "dropped": 4,
+    "frames": 175,
+    "interval_ms": {
+     "max": 36.001,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 34.493
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 0,
+    "memory_bytes": {
+     "end": 39886208,
+     "peak": 40050048,
+     "start": 39738752
+    },
+    "motion_frames": 186,
+    "step_apply_us": {
+     "max": 442.708,
+     "p50": 197.25,
+     "p95": 366.292
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "awake_frames": 0,
+      "loop_frames": 0,
+      "of": 60
+     },
+     "what": "an idle app asks for no frames"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "frames": 1
+     },
+     "what": "a gesture alone wakes it"
+    },
+    {
+     "ok": true,
+     "saw": 2,
+     "what": "frames asked for are counted"
+    },
+    {
+     "ok": true,
+     "saw": true,
+     "what": "the loop is seen running while the card moves"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 916,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 2467.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 16,
+   "measured": {
+    "views_compared": 916
+   },
+   "name": "idle-shutdown",
+   "perf": {
+    "batch_bytes": 1144,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 51.586,
+    "dropped": 0,
+    "frames": 148,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 1,
+    "memory_bytes": {
+     "end": 39525760,
+     "peak": 39886208,
+     "start": 39886208
+    },
+    "motion_frames": 26,
+    "step_apply_us": {
+     "max": 355.208,
+     "p50": 307.917,
+     "p95": 351.375
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "moved": 37,
+      "of": 40
+     },
+     "what": "the drags move the cards"
+    },
+    {
+     "ok": true,
+     "saw": 178.365,
+     "what": "no card is lost or leaves the screen"
+    },
+    {
+     "ok": true,
+     "saw": [
+      0.0,
+      0.0,
+      30.0
+     ],
+     "what": "every card rests on a detent"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 3252,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 6783.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 17,
+   "measured": {
+    "furthest": 178.365,
+    "gestures": 40,
+    "views_compared": 3252
+   },
+   "name": "interaction-stress",
+   "perf": {
+    "batch_bytes": 26488,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 258.164,
+    "dropped": 0,
+    "frames": 407,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 55,
+    "memory_bytes": {
+     "end": 39558528,
+     "peak": 39558528,
+     "start": 39525760
+    },
+    "motion_frames": 405,
+    "step_apply_us": {
+     "max": 406.5,
+     "p50": 306.708,
+     "p95": 372.083
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "of": 58,
+      "reached": 58
+     },
+     "what": "every throw takes the card to its side"
+    },
+    {
+     "ok": true,
+     "saw": 0,
+     "what": "everything comes to rest"
+    },
+    {
+     "ok": true,
+     "saw": -120.0,
+     "what": "the card rests on a detent"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "after_5s": 39574912,
+      "end": 39673216
+     },
+     "what": "memory does not keep growing"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 10782,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 20533.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 18,
+   "measured": {
+    "turns": 58,
+    "views_compared": 10782
+   },
+   "name": "long-running",
+   "perf": {
+    "batch_bytes": 86416,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 740.544,
+    "dropped": 0,
+    "frames": 1232,
+    "interval_ms": {
+     "max": 16.666,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 16.666
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 226,
+    "memory_bytes": {
+     "end": 39673216,
+     "peak": 39673216,
+     "start": 39525760
+    },
+    "motion_frames": 1243,
+    "step_apply_us": {
+     "max": 441.125,
+     "p50": 292.458,
+     "p95": 375.625
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  },
+  {
+   "checks": [
+    {
+     "ok": true,
+     "saw": {
+      "frames_since_seen_in_flight": 0
+     },
+     "what": "the card was being thrown when the app left"
+    },
+    {
+     "ok": true,
+     "saw": 120.0,
+     "what": "the card is where a card can be on return"
+    },
+    {
+     "ok": true,
+     "saw": 120.0,
+     "what": "the interrupted animation finishes on a detent"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "saw": -120.0,
+      "want": -120.0
+     },
+     "what": "a drag after returning works"
+    },
+    {
+     "ok": true,
+     "saw": {
+      "compared": 1281,
+      "engine": 0.0,
+      "missing": 0,
+      "view": 0.0,
+      "worst": "TranslateX"
+     },
+     "what": "every frame, every driven view shows what the engine computed"
+    }
+   ],
+   "duration_ms": 8033.0,
+   "evidence": "view-readback, injected-at-recognizer-boundary",
+   "id": 12,
+   "measured": {
+    "away_s": 6.133,
+    "transition": "os",
+    "views_compared": 1281
+   },
+   "name": "background-foreground",
+   "perf": {
+    "batch_bytes": 5456,
+    "budget_ms": 16.667,
+    "buffer_reallocs": 0,
+    "cpu_ms": 129.047,
+    "dropped": 3,
+    "frames": 183,
+    "interval_ms": {
+     "max": 4801.708,
+     "p50": 16.666,
+     "p95": 16.666,
+     "p99": 211.337
+    },
+    "jni_calls": 0,
+    "loop_frames_while_idle": 20,
+    "memory_bytes": {
+     "end": 42818944,
+     "peak": 42818944,
+     "start": 39558528
+    },
+    "motion_frames": 124,
+    "step_apply_us": {
+     "max": 658.5,
+     "p50": 200.458,
+     "p95": 382.709
+    }
+   },
+   "reason": null,
+   "status": "pass"
+  }
+ ]
+}

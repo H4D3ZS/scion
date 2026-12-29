@@ -1,0 +1,102 @@
+=== stage undeclared at 2026-12-29T02:57:27Z (emulator)
+Android/sdk_phone64_arm64/emu64a:16/BE2A.250530.026.D1/13818094:userdebug/test-keys
+Serving...
+All files should be loaded. Notifying the device.
+Performing Incremental Install
+Success
+Install command complete in 1103 ms
+installed apk sha256 c0f4fae5893f1f3845ffed443ccb3ba69305db35da555f41cc1612c65082cde5
+installed so sha256  8b484ebbbbe23c0338d9333d8b97b6099578b42e24536744d5677f379d0e900b
+installed dex sha256 09d359fe362ce47cdc4fb81ca918799d8e570e54fdaf30b8e0338ed7177f8f6b
+android_dex_sha256 = "09d359fe362ce47cdc4fb81ca918799d8e570e54fdaf30b8e0338ed7177f8f6b"
+Starting: Intent { cmp=com.scion.android_contract_probe/dev.scion.runner.ScionActivity }
+Status: ok
+Activity: com.scion.android_contract_probe/dev.scion.runner.ScionActivity
+--- permissions
+        android.permission.CAMERA: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+      android.permission.CAMERA
+      android.permission.INTERNET
+      android.permission.INTERNET: granted=true
+      android.permission.RECORD_AUDIO
+--- before the tap
+  Recent vibrations:
+  
+  
+  Aggregated vibration history:
+no posted notification
+--- tap
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/xml/etree/ElementTree.py", line 1549, in __init__
+    from xml.parsers import expat
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/xml/parsers/expat.py", line 4, in <module>
+    from pyexpat import *
+ImportError: dlopen(/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/lib-dynload/pyexpat.cpython-315-darwin.so, 0x0002): Symbol not found: _XML_SetAllocTrackerActivationThreshold
+  Referenced from: <817AF818-A320-3130-A6FD-00AFDB48A9F3> /opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/lib-dynload/pyexpat.cpython-315-darwin.so
+  Expected in:     <4D62FA9D-D86A-3DD0-98F2-C6D0718849E8> /usr/lib/libexpat.1.dylib
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/xml/etree/ElementTree.py", line 1552, in __init__
+    import pyexpat as expat
+ImportError: dlopen(/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/lib-dynload/pyexpat.cpython-315-darwin.so, 0x0002): Symbol not found: _XML_SetAllocTrackerActivationThreshold
+  Referenced from: <817AF818-A320-3130-A6FD-00AFDB48A9F3> /opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/lib-dynload/pyexpat.cpython-315-darwin.so
+  Expected in:     <4D62FA9D-D86A-3DD0-98F2-C6D0718849E8> /usr/lib/libexpat.1.dylib
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/dev/Desktop/scion/scripts/android-contract-probe.py", line 464, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/Users/dev/Desktop/scion/scripts/android-contract-probe.py", line 306, in main
+    before = dump_accessibility()
+  File "/Users/dev/Desktop/scion/scripts/android-contract-probe.py", line 88, in dump_accessibility
+    for node in ET.fromstring(raw).iter("node"):
+                ~~~~~~~~~~~~~^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/xml/etree/ElementTree.py", line 1368, in XML
+    parser = XMLParser(target=TreeBuilder())
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/xml/etree/ElementTree.py", line 1554, in __init__
+    raise ImportError(
+        "No module named expat; use SimpleXMLTreeBuilder instead"
+        )
+ImportError: No module named expat; use SimpleXMLTreeBuilder instead
+--- after the tap
+  Recent vibrations:
+  
+  
+  Aggregated vibration history:
+no posted notification
+Active default network: 111
+--- logcat
+12-29 10:57:30.917 28063 28063 V GraphicsEnvironment: com.scion.android_contract_probe is not listed in ANGLE allowlist or settings, returning default
+12-29 10:57:30.972   644   695 V WindowManager: Sent Transition (#1043) createdAt=12-29 10:57:30.330 via request=TransitionRequestInfo { type = OPEN, triggerTask = TaskInfo{userId=0 taskId=732 effectiveUid=10158 displayId=0 isRunning=true baseIntent=Intent { flg=0x10000000 cmp=com.scion.android_contract_probe/dev.scion.runner.ScionActivity } baseActivity=ComponentInfo{com.scion.android_contract_probe/dev.scion.runner.ScionActivity} topActivity=ComponentInfo{com.scion.android_contract_probe/dev.scion.runner.ScionActivity} origActivity=null realActivity=ComponentInfo{com.scion.android_contract_probe/dev.scion.runner.ScionActivity} numActivities=1 lastActiveTime=19833954 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{RemoteToken{9059b1f Task{24ac95e #732 type=standard A=10158:com.scion.android_contract_probe}}} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=Rect(0, 136 - 0, 0) topActivityInfo=ActivityInfo{5a0ae6c dev.scion.runner.ScionActivity} launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=false isVisible=false isVisibleRequested=false isTopActivityNoDisplay=false isSleeping=false locusId=null displayAreaFeatureId=1 isTopActivityTransparent=false isActivityStackTransparent=false lastNonFullscreenBounds=Rect(259, 632 - 821, 1712) capturedLink=null capturedLinkTimestamp=0 requestedVisibleTypes=-9 topActivityRequestOpenInBrowserEducationTimestamp=0 appCompatTaskInfo=AppCompatTaskInfo { topActivityInSizeCompat=false eligibleForLetterboxEducation= false isLetterboxEducationEnabled= false isLetterboxDoubleTapEnabled= false eligibleForUserAspectRatioButton= false topActivityBoundsLetterboxed= false isFromLetterboxDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 topActivityAppBounds=Rect(0, 0 - 1080, 2340) isUserFullscreenOverrideEnabled=false isSystemFullscreenOverrideEnabled=false hasMinAspectRatioOverride=false topActivityLetterboxBounds=null cameraCompatTaskInfo=CameraCompatTaskInfo { freeformCameraCompatMode=inactive}} topActivityMainWindowFrame=null}, pipChange = null, remoteTransition = null, displayChange = null, flags = 0, debugId = 1043 }
+12-29 10:57:30.972   644   695 V WindowManager:         {WCT{RemoteToken{9059b1f Task{24ac95e #732 type=standard A=10158:com.scion.android_contract_probe}}} m=OPEN f=NONE leash=Surface(name=Task=732)/@0x5d40228 sb=Rect(0, 0 - 1080, 2340) eb=Rect(0, 0 - 1080, 2340) epz=Point(1080, 2340) d=0 taskParent=-1},
+12-29 10:57:30.972   644   695 V WindowManager:         {WCT{RemoteToken{d49a4ac Task{161ce4 #729 type=standard A=10153:com.scion.scion_gallery}}} m=TO_BACK f=NONE leash=Surface(name=Task=729)/@0x5064afe sb=Rect(0, 0 - 1080, 2340) eb=Rect(0, 0 - 1080, 2340) epz=Point(1080, 2340) d=0 taskParent=-1}
+12-29 10:57:31.345 28063 28063 D nativeloader: Load /data/app/~~Hdo4Bgn7r4B5wWaZ1wwLyQ==/com.scion.android_contract_probe-0uW9RXTDjjt2RJzZpaT-Iw==/lib/arm64/libandroid_contract_probe.so using class loader ns clns-9 (caller=/data/app/~~Hdo4Bgn7r4B5wWaZ1wwLyQ==/com.scion.android_contract_probe-0uW9RXTDjjt2RJzZpaT-Iw==/base.apk): ok
+12-29 10:57:31.427  6530  6530 D VRI[ScionActivity]: visibilityChanged oldVisibility=true newVisibility=false
+12-29 10:57:31.888   644   740 D CoreBackPreview: Window{f2801a3 u0 com.scion.android_contract_probe/dev.scion.runner.ScionActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@b66d059, mPriority=-1, mIsAnimationCallback=false, mOverrideBehavior=0}
+12-29 10:57:32.205 28063 28098 I cr_VariationsUtils: Failed reading seed file "/data/user/0/com.scion.android_contract_probe/app_webview/variations_seed_new"
+12-29 10:57:32.265   644  1027 I ActivityManager: Start proc 28101:com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0/u0i2 for  {com.scion.android_contract_probe/org.chromium.content.app.SandboxedProcessService0:0}
+12-29 10:57:32.336 28063 28063 D vulkan  : searching for layers in '/data/app/~~Hdo4Bgn7r4B5wWaZ1wwLyQ==/com.scion.android_contract_probe-0uW9RXTDjjt2RJzZpaT-Iw==/lib/arm64'
+12-29 10:57:32.336 28063 28063 D vulkan  : searching for layers in '/data/app/~~Hdo4Bgn7r4B5wWaZ1wwLyQ==/com.scion.android_contract_probe-0uW9RXTDjjt2RJzZpaT-Iw==/base.apk!/lib/arm64-v8a'
+12-29 10:57:32.400 14602 14602 D ActivityThread: Package [com.scion.android_contract_probe] reported as REPLACED, but missing application info. Assuming REMOVED.
+12-29 10:57:32.407   644   740 W ProcessStats: Tracking association SourceState{b0babb6 com.scion.android_contract_probe/10158 BTop #11408} whose proc state 2 is better than process ProcessState{a5031ca com.android.webview:webview_service/10103 pkg=com.android.webview} proc state 14 (0 skipped)
+12-29 10:57:32.454 28063 28063 W Scion   : no platform view registered for slot 'probe.slot'
+12-29 10:57:32.479 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionViewMounter$ScionFrameLayout{e5757ad V.E...... ......ID 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.479 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionViewMounter$ScionFrameLayout{5e71e73 V.E...... ......ID 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.479 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionViewMounter$ScionFrameLayout{ea13130 V.E...... ......ID 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.479 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionViewMounter$VerticalScroll{da0305c VFED.V... ......ID 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.479 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionViewMounter$VerticalScroll{9df443a VFED.V... ......ID 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.479 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionViewMounter$ScionFrameLayout{2df648 V.E...... ......ID 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.481 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionViewMounter$Bar{fe688c V.ED..... ......ID 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.481 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionViewMounter$ScionFrameLayout{c06e2db V.E...... ......I. 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.481 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionControls$Slider{86f8178 VFED..... ......I. 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.481 28063 28063 W View    : requestLayout() improperly called by dev.scion.runner.ScionControls$Toggle{bbce051 VFED..C.. ......I. 0,0-0,0} during layout: running second layout pass
+12-29 10:57:32.691   644   695 I ActivityTaskManager: Displayed com.scion.android_contract_probe/dev.scion.runner.ScionActivity for user 0: +2s365ms
+12-29 10:57:33.058   644   786 I ImeTracker: com.scion.android_contract_probe:e5004d82: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-29 10:57:33.916 28063 28063 I ImeTracker: com.scion.android_contract_probe:e5004d82: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-29 10:57:38.942 28021 28021 I artd    : GetBestInfo: /data/app/~~Hdo4Bgn7r4B5wWaZ1wwLyQ==/com.scion.android_contract_probe-0uW9RXTDjjt2RJzZpaT-Iw==/base.apk has no usable artifacts
+12-29 10:57:39.021 28174 28174 W dumpsys : Thread Pool max thread count is 0. Cannot cache binder as linkToDeath cannot be implemented. serviceName: vibrator_manager
+12-29 10:57:43.403 28228 28228 W dumpsys : Thread Pool max thread count is 0. Cannot cache binder as linkToDeath cannot be implemented. serviceName: vibrator_manager

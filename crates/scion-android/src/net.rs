@@ -114,12 +114,36 @@ impl Transport for AndroidTransport {
         })
     }
 
-    fn websocket(&self, url: &str, events: EventSink) -> Result<Box<dyn Socket>, NetError> {
+    fn websocket(&self, url: &str, mut events: EventSink) -> Result<Box<dyn Socket>, NetError> {
+        let messages = move |event: SocketEvent| {
+            if event != SocketEvent::Opened {
+                events(event);
+            }
+        };
+        self.open_websocket(url, &[], Box::new(messages))
+    }
+
+    fn open_websocket(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        events: EventSink,
+    ) -> Result<Box<dyn Socket>, NetError> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         routes(|r| r.insert(id, Route::Socket(Some(events))));
         let opened = call(|env, class| {
             let url = JString::from_str(env, url)?;
-            env.call_static_method(class, jni_str!("wsOpen"), jni_sig!("(JLjava/lang/String;)V"), &[JValue::Long(id), JValue::Object(url.as_ref())])?;
+            let headers = string_array(env, headers)?;
+            env.call_static_method(
+                class,
+                jni_str!("wsOpen"),
+                jni_sig!("(JLjava/lang/String;[Ljava/lang/String;)V"),
+                &[
+                    JValue::Long(id),
+                    JValue::Object(url.as_ref()),
+                    JValue::Object(headers.as_ref()),
+                ],
+            )?;
             Ok(())
         });
         if let Err(e) = opened {
@@ -169,6 +193,7 @@ fn net_error(kind: jint, message: String) -> NetError {
         0 => NetError::Unsupported(message),
         2 => NetError::Timeout,
         3 => NetError::Cancelled,
+        5 => NetError::Unreachable(message),
         _ => NetError::Transport(message),
     }
 }
@@ -240,7 +265,8 @@ pub extern "system" fn Java_dev_scion_runner_ScionNet_nativeOnDone<'caller>(
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// Socket `id` event (reader thread): 0 text, 1 binary, 2 closed cleanly, 3 failed (`reason`).
+/// Socket `id` event (reader thread): 0 text, 1 binary, 2 closed cleanly, 3 failed (`reason`),
+/// 4 opened.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_scion_runner_ScionNet_nativeOnWsEvent<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
@@ -255,7 +281,12 @@ pub extern "system" fn Java_dev_scion_runner_ScionNet_nativeOnWsEvent<'caller>(
             0 => SocketEvent::Message(Message::Text(String::from_utf8_lossy(&bytes(env, &data)?).into_owned())),
             1 => SocketEvent::Message(Message::Binary(bytes(env, &data)?)),
             2 => SocketEvent::Closed(None),
-            _ => SocketEvent::Closed(Some(if reason.is_null() { "connection lost".into() } else { reason.try_to_string(env)? })),
+            4 => SocketEvent::Opened,
+            _ => SocketEvent::Closed(Some(if reason.is_null() {
+                "connection lost".into()
+            } else {
+                reason.try_to_string(env)?
+            })),
         };
         let closed = matches!(event, SocketEvent::Closed(_));
         let sink = routes(|r| match r.get_mut(&id) {

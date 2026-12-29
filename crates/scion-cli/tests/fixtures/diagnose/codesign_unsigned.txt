@@ -1,0 +1,3 @@
+/work/scratch/out/ls.bin: code object is not signed at all
+In architecture: arm64e
+exit: 1

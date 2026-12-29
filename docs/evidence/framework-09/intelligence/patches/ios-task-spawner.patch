@@ -1,0 +1,33 @@
+--- a/crates/scion-ios/src/app.rs
++++ b/crates/scion-ios/src/app.rs
+@@ -129,6 +129,7 @@
+         let viewport = self.runtime.viewport();
+         let mut fresh = Runtime::with_viewport(viewport);
+         fresh.set_waker(std::sync::Arc::new(IosWaker));
++        run_tasks_in_background(&fresh);
+         fresh.continue_lifecycle(&self.runtime);
+         crate::hook_bus::begin_runtime();
+         builder(&mut fresh);
+@@ -742,6 +743,14 @@
+     static APP_STATE: HostCell<IosAppState> = const { HostCell::new() };
+     /// Status bar style and whether it is hidden, once the app has set them.
+     static STATUS_BAR: std::cell::Cell<Option<(UIStatusBarStyle, bool)>> = const { std::cell::Cell::new(None) };
++}
++
++/// Gives each `Effect::task` a thread of its own, as on Android. Without a spawner it runs inline, which
++/// here is the main thread: the app stands still until the task is done.
++fn run_tasks_in_background(runtime: &Runtime) {
++    runtime.set_task_spawner(std::sync::Arc::new(|task: Box<dyn FnOnce() + Send>| {
++        std::thread::spawn(task);
++    }));
+ }
+ 
+ /// Runs `f` on the app state and then delivers what native callbacks left while it ran. `false`
+@@ -1605,6 +1614,7 @@
+         devtools: crate::devtools::IosDevtools::install(window.clone(), mtm),
+     };
+     state.runtime.set_waker(std::sync::Arc::new(IosWaker));
++    run_tasks_in_background(&state.runtime);
+     // Mirror the OS "Reduce Motion" setting into the physics engine (collapses to instant settles).
+     state.motion_engine.set_system_reduce_motion(UIAccessibilityIsReduceMotionEnabled());
+     #[cfg(scion_hot)]

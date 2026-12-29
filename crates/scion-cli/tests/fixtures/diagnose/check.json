@@ -1,0 +1,72 @@
+{
+  "passed": false,
+  "status": "fail",
+  "project_root": ".",
+  "rust_files_scanned": 1,
+  "diagnostics": [
+    {
+      "severity": "error",
+      "code": "SCION017",
+      "file": "src/lib.rs:2",
+      "message": "`.unwrap()` / `.expect()` in production code: handle the error (`?`, `match`, `unwrap_or_else`) or move it under `#[cfg(test)]`"
+    }
+  ],
+  "receipt": {
+    "git_head": null,
+    "git_dirty": null,
+    "tools": [
+      {
+        "name": "cargo",
+        "found": true,
+        "detail": "/Users/dev/.cargo/bin/cargo"
+      },
+      {
+        "name": "android_sdk",
+        "found": true,
+        "detail": "/Users/dev/Library/Android/sdk"
+      },
+      {
+        "name": "xcode",
+        "found": true,
+        "detail": "/usr/bin/xcrun"
+      }
+    ],
+    "checks": [
+      {
+        "name": "static_rules",
+        "outcome": "fail",
+        "detail": "SCION001-SCION012, SCION017-SCION020, SCION022-SCION023 over 1 Rust files"
+      },
+      {
+        "name": "docs_sync",
+        "outcome": "skipped",
+        "detail": "needs --strict"
+      },
+      {
+        "name": "release_binary_audit",
+        "outcome": "skipped",
+        "detail": "needs --strict"
+      },
+      {
+        "name": "sdk_consistency",
+        "outcome": "skipped",
+        "detail": "needs --strict"
+      },
+      {
+        "name": "cargo_check",
+        "outcome": "skipped",
+        "detail": "static rules already failed"
+      },
+      {
+        "name": "android_sdk",
+        "outcome": "pass",
+        "detail": "Android builds (`scion dev --device android`, `scion ship --platform android`): /Users/dev/Library/Android/sdk"
+      },
+      {
+        "name": "xcode",
+        "outcome": "pass",
+        "detail": "iOS builds (`scion dev`, `scion ship`): /usr/bin/xcrun"
+      }
+    ]
+  }
+}

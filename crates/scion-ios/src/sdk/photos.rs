@@ -45,7 +45,8 @@ fn finish_if_done(collected: &Arc<Mutex<Collected>>) {
     {
         let items = std::mem::take(&mut guard.0);
         drop(guard);
-        cb(Ok(items));
+        // A cancel does not come here: something was chosen, and none of it could be had.
+        cb(if items.is_empty() { Err(SdkError::Failed("none of the items chosen could be read".into())) } else { Ok(items) });
     }
 }
 

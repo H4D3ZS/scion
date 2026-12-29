@@ -1,0 +1,7 @@
+{
+  "bad": {
+    "goals-scored-ignored": "accept",
+    "half-a-score-counts": "accept",
+    "unlabelled-inputs": "verify"
+  }
+}

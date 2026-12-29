@@ -1,0 +1,591 @@
+//! Runs `ScionJobService.java`, `ScionTouchRoom.java` and `ScionPicks.java` on a desktop JVM, over stand-ins for the
+//! Android classes they use. The stand-ins do what the platform's sources say, so this shows what the
+//! runner asks of Android, and not that Android does it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn find_jdk_bin(tool: &str) -> Option<PathBuf> {
+    if let Ok(home) = std::env::var("JAVA_HOME") {
+        let p = Path::new(&home).join("bin").join(tool);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let output = Command::new("which").arg(tool).output().ok()?;
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
+}
+
+fn runner(class: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../templates/android-runner/src/dev/scion/runner/{class}.java"));
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Compiles `files`, by path, and runs `dev.scion.runner.Harness`, which prints `OK` at its end.
+fn run_harness(name: &str, files: &[(&str, &str)]) {
+    let (Some(javac), Some(java)) = (find_jdk_bin("javac"), find_jdk_bin("java")) else {
+        assert!(std::env::var_os("SCION_REQUIRE_JVM").is_none(), "SCION_REQUIRE_JVM is set and no JDK was found");
+        eprintln!("skipping the JVM test {name}: no JDK found (SCION_REQUIRE_JVM=1 makes this a failure)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("scion-{name}-jvm-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let mut sources = Vec::new();
+    for (path, text) in files {
+        let file = dir.join("src").join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, text).unwrap();
+        sources.push(file);
+    }
+    let run = |command: &mut Command| {
+        let out = command.current_dir(&dir).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{said}");
+        said
+    };
+    let classes = dir.join("classes");
+    run(Command::new(javac).arg("-d").arg(&classes).args(&sources));
+    let said = run(Command::new(java).arg("-cp").arg(&classes).arg("dev.scion.runner.Harness"));
+    assert!(said.lines().any(|line| line == "OK"), "{said}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const JOB_STUBS: [(&str, &str); 14] = [
+    ("dev/scion/runner/ScionActivity.java", "package dev.scion.runner; public class ScionActivity {}"),
+    (
+        "android/content/Context.java",
+        r#"
+package android.content;
+import android.app.job.JobScheduler;
+public class Context {
+    public static final String JOB_SCHEDULER_SERVICE = "jobscheduler";
+    public static final JobScheduler SCHEDULER = new JobScheduler();
+    public Context getApplicationContext() { return this; }
+    public Object getSystemService(String name) { return SCHEDULER; }
+    public java.io.File getFilesDir() { return new java.io.File("/data/files"); }
+    public android.content.pm.PackageManager getPackageManager() { return new android.content.pm.PackageManager(); }
+}
+"#,
+    ),
+    (
+        "android/content/ComponentName.java",
+        "package android.content; public class ComponentName { public ComponentName(Context c, Class<?> k) {} }",
+    ),
+    (
+        "android/content/pm/PackageManager.java",
+        r#"
+package android.content.pm;
+public class PackageManager {
+    public static final int GET_META_DATA = 128;
+    public static class NameNotFoundException extends Exception {}
+    public static class ActivityInfo { public android.os.Bundle metaData; }
+    /** A host app that loaded the library itself: there is no name, and nothing to load. */
+    public ActivityInfo getActivityInfo(android.content.ComponentName name, int flags) throws NameNotFoundException {
+        return new ActivityInfo();
+    }
+}
+"#,
+    ),
+    ("android/os/Bundle.java", "package android.os; public class Bundle { public String getString(String k) { return null; } }"),
+    (
+        "android/os/PersistableBundle.java",
+        r#"
+package android.os;
+public class PersistableBundle {
+    private final java.util.HashMap<String, String> map = new java.util.HashMap<>();
+    public void putString(String k, String v) { map.put(k, v); }
+    public String getString(String k) { return map.get(k); }
+    public String getString(String k, String missing) { return map.getOrDefault(k, missing); }
+}
+"#,
+    ),
+    ("android/system/ErrnoException.java", "package android.system; public class ErrnoException extends Exception {}"),
+    (
+        "android/system/Os.java",
+        r#"
+package android.system;
+public class Os {
+    public static final java.util.TreeMap<String, String> ENV = new java.util.TreeMap<>();
+    public static void setenv(String k, String v, boolean over) throws ErrnoException { ENV.put(k, v); }
+}
+"#,
+    ),
+    (
+        "android/util/Log.java",
+        r#"
+package android.util;
+public class Log {
+    public static int w(String t, String m) { return 0; }
+    public static int e(String t, String m) { return 0; }
+}
+"#,
+    ),
+    (
+        "android/app/job/JobInfo.java",
+        r#"
+package android.app.job;
+public class JobInfo {
+    public int id; public long latency = -1; public boolean idle; public android.os.PersistableBundle extras;
+    public int getId() { return id; }
+    public android.os.PersistableBundle getExtras() { return extras; }
+    public static class Builder {
+        private final JobInfo job = new JobInfo();
+        public Builder(int id, android.content.ComponentName service) { job.id = id; }
+        public Builder setMinimumLatency(long ms) { job.latency = ms; return this; }
+        public Builder setRequiresDeviceIdle(boolean idle) { job.idle = idle; return this; }
+        public Builder setExtras(android.os.PersistableBundle extras) { job.extras = extras; return this; }
+        public JobInfo build() {
+            if (job.latency < 0 && !job.idle) throw new IllegalArgumentException("no constraints");
+            return job;
+        }
+    }
+}
+"#,
+    ),
+    (
+        "android/app/job/JobParameters.java",
+        r#"
+package android.app.job;
+public class JobParameters {
+    private final JobInfo job;
+    public JobParameters(JobInfo job) { this.job = job; }
+    public int getJobId() { return job.id; }
+    public android.os.PersistableBundle getExtras() { return job.extras; }
+}
+"#,
+    ),
+    (
+        "android/app/job/JobScheduler.java",
+        r#"
+package android.app.job;
+import java.util.TreeMap;
+/** "If a job with the given ID is currently running, it will be stopped." */
+public class JobScheduler {
+    public static final int RESULT_FAILURE = 0, RESULT_SUCCESS = 1;
+    public final TreeMap<Integer, JobInfo> pending = new TreeMap<>();
+    public JobParameters running;
+    public JobService service;
+    public boolean undeclared;
+    public int schedule(JobInfo job) {
+        if (undeclared) throw new IllegalArgumentException("No such service ComponentInfo{app/dev.scion.runner.ScionJobService}");
+        stop(job.id);
+        pending.put(job.id, job);
+        return RESULT_SUCCESS;
+    }
+    public JobInfo getPendingJob(int id) { return pending.get(id); }
+    public void cancel(int id) { pending.remove(id); stop(id); }
+    public void stop(int id) {
+        if (running != null && running.getJobId() == id) {
+            JobParameters stopped = running;
+            running = null;
+            service.onStopJob(stopped);
+        }
+    }
+    public void start(JobInfo job) { pending.remove(job.id); running = new JobParameters(job); service.onStartJob(running); }
+}
+"#,
+    ),
+    (
+        "android/app/job/JobService.java",
+        r#"
+package android.app.job;
+public abstract class JobService extends android.content.Context {
+    public final java.util.concurrent.LinkedBlockingQueue<Integer> finished = new java.util.concurrent.LinkedBlockingQueue<>();
+    public void onCreate() {}
+    public abstract boolean onStartJob(JobParameters job);
+    public abstract boolean onStopJob(JobParameters job);
+    public final void jobFinished(JobParameters job, boolean again) {
+        if (again) throw new AssertionError("a task is asked for again by the app alone");
+        finished.add(job.getJobId());
+    }
+}
+"#,
+    ),
+    (
+        "dev/scion/runner/Harness.java",
+        r#"
+package dev.scion.runner;
+import android.app.job.*;
+import android.content.Context;
+import java.util.concurrent.*;
+public final class Harness {
+    /** What stands for Rust: `background::run` and `Expiry::expire`. */
+    interface Handler { void run(long run, String task); }
+    static volatile Handler handler;
+    static final LinkedBlockingQueue<Long> expired = new LinkedBlockingQueue<>();
+
+    private static void check(String what, boolean holds) { if (!holds) throw new AssertionError(what); }
+    private static int only(JobScheduler jobs) {
+        check("one job waits, not " + jobs.pending.keySet(), jobs.pending.size() == 1);
+        return jobs.pending.firstKey();
+    }
+
+    public static void main(String[] args) throws Exception {
+        JobScheduler jobs = Context.SCHEDULER;
+        check("too early", ScionJobService.schedule("sync", false, 0) != null);
+
+        ScionJobService service = new ScionJobService();
+        service.onCreate();
+        jobs.service = service;
+        check("storage has a place", "/data/files".equals(android.system.Os.ENV.get("SCION_APP_DATA_DIR")));
+
+        check("accepted", ScionJobService.schedule("sync", false, 3600) == null);
+        int first = only(jobs);
+        check("later", jobs.pending.get(first).latency == 3_600_000L && !jobs.pending.get(first).idle);
+        check("a later request replaces it", ScionJobService.schedule("sync", true, 0) == null && only(jobs) == first);
+        check("a long task waits for an idle phone", jobs.pending.get(first).idle);
+        check("no overflow", ScionJobService.schedule("sync", false, Integer.MAX_VALUE) == null
+                && jobs.pending.get(first).latency == Integer.MAX_VALUE * 1000L);
+
+        // As the documentation of `background` does it: the next run first, then the work.
+        CountDownLatch asked = new CountDownLatch(1), go = new CountDownLatch(1);
+        handler = (run, task) -> {
+            check("the name comes back", task.equals("sync"));
+            check("asked from inside", ScionJobService.schedule("sync", false, 60) == null);
+            check("and once more", ScionJobService.schedule("sync", false, 90) == null);
+            asked.countDown();
+            try { go.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+            ScionJobService.finished(run, true);
+            ScionJobService.finished(run, true);
+        };
+        jobs.start(jobs.pending.get(first));
+        check("the handler ran", asked.await(5, TimeUnit.SECONDS));
+        check("asking for the next run did not stop this one", jobs.running != null && expired.isEmpty());
+        int second = only(jobs);
+        check("the last request holds", second != first && jobs.pending.get(second).latency == 90_000L);
+        go.countDown();
+        check("reported", service.finished.poll(5, TimeUnit.SECONDS) == first);
+        check("once", service.finished.poll(100, TimeUnit.MILLISECONDS) == null);
+        jobs.running = null;
+        // Asked from the screen now, the same task takes one place again.
+        check("from the screen", ScionJobService.schedule("sync", false, 5) == null);
+        check("one place", only(jobs) == first);
+
+        // The system takes the time back.
+        CountDownLatch started = new CountDownLatch(1);
+        long[] seen = {0};
+        handler = (run, task) -> { seen[0] = run; started.countDown(); };
+        JobInfo job = jobs.pending.get(first);
+        jobs.start(job);
+        check("started", started.await(5, TimeUnit.SECONDS));
+        jobs.stop(first);
+        check("told", expired.poll(5, TimeUnit.SECONDS) == seen[0]);
+        ScionJobService.finished(seen[0], false);
+        check("a stopped job is not answered", service.finished.isEmpty());
+
+        // A library without the natives, or a handler that threw into Java.
+        handler = (run, task) -> { throw new UnsatisfiedLinkError("nativeRun"); };
+        jobs.start(job);
+        check("given up, not left to time out", service.finished.poll(5, TimeUnit.SECONDS) == first);
+
+        jobs.pending.clear();
+        // The two names have one hash.
+        check("Aa", ScionJobService.schedule("Aa", false, 1) == null);
+        String refused = ScionJobService.schedule("BB", false, 1);
+        check("two tasks with one number: " + refused, refused != null && refused.contains("`Aa`"));
+        jobs.undeclared = true;
+        refused = ScionJobService.schedule("sync", false, 1);
+        check("not in the manifest: " + refused, refused != null && refused.contains("background-tasks"));
+        System.out.println("OK");
+    }
+}
+"#,
+    ),
+];
+
+#[test]
+fn a_background_task_runs_ends_once_and_may_ask_for_its_next_run() {
+    // The natives have no library here, so the harness is called in their place.
+    let mut service = runner("ScionJobService");
+    for (native, body) in [
+        (
+            "private static native void nativeRun(Context app, long run, String task);",
+            "private static void nativeRun(Context app, long run, String task) { Harness.handler.run(run, task); }",
+        ),
+        (
+            "private static native void nativeExpire(long run);",
+            "private static void nativeExpire(long run) { Harness.expired.add(run); }",
+        ),
+    ] {
+        assert_eq!(service.matches(native).count(), 1, "{native}");
+        service = service.replace(native, body);
+    }
+    let mut files = JOB_STUBS.to_vec();
+    files.push(("dev/scion/runner/ScionJobService.java", &service));
+    run_harness("job-service", &files);
+}
+
+const TOUCH_STUBS: [(&str, &str); 7] = [
+    ("android/graphics/Rect.java", "package android.graphics; public class Rect {}"),
+    (
+        "android/graphics/Region.java",
+        r#"
+package android.graphics;
+public class Region {
+    public final int left, top, right, bottom;
+    public Region(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; }
+}
+"#,
+    ),
+    (
+        "android/view/MotionEvent.java",
+        r#"
+package android.view;
+public class MotionEvent {
+    public static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3;
+    public static final int ACTION_HOVER_MOVE = 7, ACTION_HOVER_ENTER = 9, ACTION_HOVER_EXIT = 10;
+    private int action; private float x, y;
+    public MotionEvent(int action, float x, float y) { this.action = action; this.x = x; this.y = y; }
+    public int getActionMasked() { return action; }
+    public void setAction(int action) { this.action = action; }
+    public float getX() { return x; }
+    public float getY() { return y; }
+    public void setLocation(float x, float y) { this.x = x; this.y = y; }
+}
+"#,
+    ),
+    (
+        "android/view/View.java",
+        r#"
+package android.view;
+public class View {
+    public static final int VISIBLE = 0, GONE = 8;
+    public final String name; public int left, top, width, height, visibility; public float translationX, translationY;
+    public final StringBuilder got = new StringBuilder();
+    public View(String name, int left, int top, int width, int height) {
+        this.name = name; this.left = left; this.top = top; this.width = width; this.height = height;
+    }
+    public int getWidth() { return width; }
+    public int getHeight() { return height; }
+    public float getX() { return left + translationX; }
+    public float getY() { return top + translationY; }
+    public int getVisibility() { return visibility; }
+    public boolean dispatchTouchEvent(MotionEvent e) { return note("t", e); }
+    public boolean dispatchGenericMotionEvent(MotionEvent e) { return note("h", e); }
+    private boolean note(String kind, MotionEvent e) {
+        got.append(kind).append(e.getActionMasked()).append('@').append((int) e.getX()).append(',').append((int) e.getY()).append(' ');
+        return true;
+    }
+}
+"#,
+    ),
+    (
+        "android/view/ViewGroup.java",
+        r#"
+package android.view;
+public class ViewGroup extends View {
+    public final java.util.ArrayList<View> children = new java.util.ArrayList<>();
+    private TouchDelegate delegate;
+    public ViewGroup(int width, int height) { super("group", 0, 0, width, height); }
+    public int getChildCount() { return children.size(); }
+    public View getChildAt(int i) { return children.get(i); }
+    public void setTouchDelegate(TouchDelegate d) { delegate = d; }
+    public TouchDelegate getTouchDelegate() { return delegate; }
+    public ViewGroup getResources() { return this; }
+    public Metrics getDisplayMetrics() { return new Metrics(); }
+    public static class Metrics { public float density = 2f; }
+}
+"#,
+    ),
+    (
+        "android/view/TouchDelegate.java",
+        r#"
+package android.view;
+import android.view.accessibility.AccessibilityNodeInfo.TouchDelegateInfo;
+public class TouchDelegate {
+    public TouchDelegate(android.graphics.Rect bounds, View view) {}
+    public boolean onTouchEvent(MotionEvent e) { return false; }
+    public boolean onTouchExplorationHoverEvent(MotionEvent e) { return false; }
+    public TouchDelegateInfo getTouchDelegateInfo() { return null; }
+}
+"#,
+    ),
+    (
+        "android/view/accessibility/AccessibilityNodeInfo.java",
+        r#"
+package android.view.accessibility;
+import java.util.Map;
+public class AccessibilityNodeInfo {
+    public static final class TouchDelegateInfo {
+        public final Map<android.graphics.Region, android.view.View> map;
+        public TouchDelegateInfo(Map<android.graphics.Region, android.view.View> map) {
+            if (map.isEmpty()) throw new IllegalArgumentException();
+            this.map = map;
+        }
+    }
+}
+"#,
+    ),
+];
+
+/// A row 200 px high at density 2, so that a finger is 96 px, with two switches 64 px high in it.
+const TOUCH_HARNESS: &str = r#"
+package dev.scion.runner;
+import android.graphics.Region;
+import android.view.*;
+public final class Harness {
+    private static void check(String what, boolean holds) { if (!holds) throw new AssertionError(what); }
+    private static void got(String what, View view, String want) {
+        String is = view.got.toString().trim();
+        view.got.setLength(0);
+        check(what + ": wanted `" + want + "`, got `" + is + "`", is.equals(want));
+    }
+    private static boolean send(ViewGroup row, int action, float x, float y) {
+        MotionEvent e = new MotionEvent(action, x, y);
+        boolean taken = row.getTouchDelegate().onTouchEvent(e);
+        check("the event is given back as it came", e.getX() == x && e.getY() == y && e.getActionMasked() == action);
+        return taken;
+    }
+    public static void main(String[] args) {
+        ViewGroup row = new ViewGroup(400, 200);
+        View text = new View("text", 0, 0, 100, 40);
+        View wifi = new View("switch", 200, 50, 104, 64);
+        View sync = new View("switch", 200, 130, 104, 64);
+        row.children.add(text); row.children.add(wifi); row.children.add(sync);
+        ScionTouchRoom.make(row, child -> child.name.equals("switch"));
+        TouchDelegate made = row.getTouchDelegate();
+        ScionTouchRoom.make(row, child -> false);
+        check("one for the whole row", row.getTouchDelegate() == made);
+
+        // 96 px need 16 more above and below 64. It is wide enough already.
+        check("above", send(row, MotionEvent.ACTION_DOWN, 210, 35) && send(row, MotionEvent.ACTION_UP, 212, 36));
+        got("at the nearest point inside", wifi, "t0@10,0 t1@12,0");
+        check("too far above", !send(row, MotionEvent.ACTION_DOWN, 210, 33));
+        check("beside it", !send(row, MotionEvent.ACTION_DOWN, 199, 60));
+        check("text is no control", !send(row, MotionEvent.ACTION_DOWN, 50, 45));
+        got("nothing", wifi, "");
+        // Between the two, both reach: the one on top has it.
+        check("between", send(row, MotionEvent.ACTION_DOWN, 210, 118));
+        got("the upper", wifi, "");
+        got("the lower", sync, "t0@10,0");
+        // A finger that slides off lets go, as it does on the control itself.
+        send(row, MotionEvent.ACTION_MOVE, 210, 400);
+        send(row, MotionEvent.ACTION_UP, 210, 400);
+        got("slid off", sync, "t2@10,270 t1@10,270");
+        check("the finger is up", !send(row, MotionEvent.ACTION_MOVE, 210, 118));
+        // An animation moves the room too.
+        wifi.translationY = -30;
+        check("moved", send(row, MotionEvent.ACTION_DOWN, 210, 5));
+        got("moved with it", wifi, "t0@10,0");
+        send(row, MotionEvent.ACTION_CANCEL, 210, 5);
+        got("cancelled", wifi, "t3@10,0");
+        wifi.translationY = 0;
+
+        // What TalkBack is told, and a finger that explores.
+        int rooms = 0;
+        for (java.util.Map.Entry<Region, View> room : made.getTouchDelegateInfo().map.entrySet()) {
+            Region r = room.getKey();
+            check("a room of 48 dp", r.bottom - r.top == 96 && r.right - r.left == 104 && r.top == room.getValue().top - 16);
+            rooms++;
+        }
+        check("two rooms", rooms == 2);
+        made.onTouchExplorationHoverEvent(new MotionEvent(MotionEvent.ACTION_HOVER_ENTER, 210, 40));
+        made.onTouchExplorationHoverEvent(new MotionEvent(MotionEvent.ACTION_HOVER_MOVE, 210, 190));
+        made.onTouchExplorationHoverEvent(new MotionEvent(MotionEvent.ACTION_HOVER_EXIT, 210, 190));
+        got("explored and left", wifi, "h9@10,0 h10@10,140");
+        got("entered", sync, "h9@10,60 h10@10,60");
+
+        wifi.visibility = sync.visibility = View.GONE;
+        check("not for one that is hidden", !send(row, MotionEvent.ACTION_DOWN, 210, 80));
+        check("nothing to tell, and no crash", made.getTouchDelegateInfo() == null);
+        System.out.println("OK");
+    }
+}
+"#;
+
+#[test]
+fn a_finger_beside_a_switch_hits_it_and_no_frame_changes() {
+    let room = runner("ScionTouchRoom");
+    let mut files = TOUCH_STUBS.to_vec();
+    files.push(("dev/scion/runner/Harness.java", TOUCH_HARNESS));
+    files.push(("dev/scion/runner/ScionTouchRoom.java", &room));
+    run_harness("touch-room", &files);
+}
+
+const PICK_STUBS: [(&str, &str); 5] = [
+    (
+        "android/app/Activity.java",
+        "package android.app; public class Activity { public static final int RESULT_OK = -1, RESULT_CANCELED = 0; }",
+    ),
+    ("android/net/Uri.java", "package android.net; public class Uri { public final String it; public Uri(String it) { this.it = it; } }"),
+    (
+        "android/content/ClipData.java",
+        r#"
+package android.content;
+import android.net.Uri;
+public class ClipData {
+    private final Uri[] uris;
+    public ClipData(Uri... uris) { this.uris = uris; }
+    public int getItemCount() { return uris.length; }
+    public Item getItemAt(int i) { return new Item(uris[i]); }
+    public static class Item {
+        private final Uri uri;
+        Item(Uri uri) { this.uri = uri; }
+        public Uri getUri() { return uri; }
+    }
+}
+"#,
+    ),
+    (
+        "android/content/Intent.java",
+        r#"
+package android.content;
+import android.net.Uri;
+public class Intent {
+    private final Uri data; private final ClipData clip;
+    public Intent(Uri data, ClipData clip) { this.data = data; this.clip = clip; }
+    public Uri getData() { return data; }
+    public ClipData getClipData() { return clip; }
+}
+"#,
+    ),
+    (
+        "dev/scion/runner/Harness.java",
+        r#"
+package dev.scion.runner;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.Intent;
+import android.net.Uri;
+public final class Harness {
+    private static void expect(String what, int result, Intent data, String want) {
+        String got = ScionPicks.records(result, data, (records, uri) -> {
+            records.append(uri.it.length() > 4 ? "" : uri.it);
+            if (uri.it.equals("gone!")) throw new java.io.IOException("no\tspace\nleft");
+            if (uri.it.equals("theirs")) throw new SecurityException("not yours");
+            records.append("\tmime\n");
+        });
+        if (!got.equals(want)) throw new AssertionError(what + ": wanted <" + want + ">, got <" + got + ">");
+    }
+    private static Intent one(String uri) { return new Intent(new Uri(uri), null); }
+    public static void main(String[] args) {
+        Uri a = new Uri("a"), b = new Uri("b"), gone = new Uri("gone!");
+        expect("a cancel", Activity.RESULT_CANCELED, null, "");
+        expect("a cancel with data", Activity.RESULT_CANCELED, one("a"), "");
+        expect("one", Activity.RESULT_OK, one("a"), "a\tmime\n");
+        expect("two", Activity.RESULT_OK, new Intent(null, new ClipData(a, b)), "a\tmime\nb\tmime\n");
+        // Something was chosen, or something went wrong. Neither is a cancel.
+        expect("one that cannot be read", Activity.RESULT_OK, one("gone!"), "\tjava.io.IOException: no space left\n");
+        expect("one of another user", Activity.RESULT_OK, one("theirs"), "\tjava.lang.SecurityException: not yours\n");
+        expect("one of two", Activity.RESULT_OK, new Intent(null, new ClipData(a, gone)), "a\tmime\n\tjava.io.IOException: no space left\n");
+        expect("an item with no address", Activity.RESULT_OK, new Intent(null, new ClipData((Uri) null)), "\tan item came without an address\n");
+        expect("no data", Activity.RESULT_OK, null, "\tthe picker answered and named nothing\n");
+        expect("empty data", Activity.RESULT_OK, new Intent(null, null), "\tthe picker answered and named nothing\n");
+        expect("a result of its own", 7, one("a"), "\tthe picker ended with result 7\n");
+        System.out.println("OK");
+    }
+}
+"#,
+    ),
+];
+
+#[test]
+fn a_pick_that_failed_is_not_told_as_a_cancel() {
+    let picks = runner("ScionPicks");
+    let mut files = PICK_STUBS.to_vec();
+    files.push(("dev/scion/runner/ScionPicks.java", &picks));
+    run_harness("picks", &files);
+}

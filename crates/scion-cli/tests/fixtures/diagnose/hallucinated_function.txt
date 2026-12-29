@@ -1,0 +1,19 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0425]: cannot find function `app_barr` in this scope
+ --> examples/hallucinated_function.rs:3:86
+  |
+3 | fn build(rt: &mut Runtime) { rt.build(|cx| { let theme = Preset::Shadcn.resolve(cx); app_barr(cx, "Notes", theme); }); }
+  |                                                                                      ^^^^^^^^
+  |
+ --> ./src/components.rs:215:0
+  |
+  = note: similarly named function `app_bar` defined here
+help: a function with a similar name exists
+  |
+3 - fn build(rt: &mut Runtime) { rt.build(|cx| { let theme = Preset::Shadcn.resolve(cx); app_barr(cx, "Notes", theme); }); }
+3 + fn build(rt: &mut Runtime) { rt.build(|cx| { let theme = Preset::Shadcn.resolve(cx); app_bar(cx, "Notes", theme); }); }
+  |
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `field-notes` (example "hallucinated_function") due to 1 previous error
+exit: 101

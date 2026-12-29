@@ -69,22 +69,31 @@ pub trait LocationProvider: Send + Sync {
     fn stop(&self, token: u64);
 }
 
-type Provider = Box<dyn LocationProvider>;
+type Provider = Arc<dyn LocationProvider>;
 
 fn registry() -> &'static Mutex<Option<Provider>> {
     static PROVIDER: OnceLock<Mutex<Option<Provider>>> = OnceLock::new();
     PROVIDER.get_or_init(|| Mutex::new(None))
 }
 
+/// The installed backend. The lock is released before it is called, because a backend may run a
+/// callback at once and that callback may use this module again.
+fn backend() -> Option<Provider> {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Installs the native location backend (host only).
 pub fn install(provider: impl LocationProvider + 'static) {
-    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(provider));
+    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(provider));
 }
 
 /// The current location authorization, for the `permissions` module to surface.
 #[must_use]
 pub fn permission_status() -> super::PermissionStatus {
-    match registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+    match backend() {
         Some(p) => p.permission_status(),
         None => super::PermissionStatus::NotDetermined,
     }
@@ -92,15 +101,14 @@ pub fn permission_status() -> super::PermissionStatus {
 
 /// Requests location authorization.
 pub fn request_permission(access: LocationAccess) {
-    if let Some(p) = registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+    if let Some(p) = backend() {
         p.request_permission(access);
     }
 }
 
 /// Requests a single position fix.
 pub fn current_position(options: LocationOptions, callback: PositionCallback) {
-    let guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-    match guard.as_ref() {
+    match backend() {
         Some(p) => p.current_position(options, callback),
         None => callback(Err(SdkError::Unavailable("no location backend installed".to_string()))),
     }
@@ -125,7 +133,7 @@ impl Drop for Subscription {
         let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         if *active {
             *active = false;
-            if let Some(p) = registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            if let Some(p) = backend() {
                 p.stop(self.token);
             }
         }
@@ -134,11 +142,42 @@ impl Drop for Subscription {
 
 static HOST_TOKEN: AtomicU64 = AtomicU64::new(1);
 
+/// Metres between two fixes, over the great circle.
+fn distance_m(a: &Location, b: &Location) -> f64 {
+    const EARTH_RADIUS_M: f64 = 6_371_000.0;
+    let (from, to) = (a.latitude.to_radians(), b.latitude.to_radians());
+    let half = |from: f64, to: f64| ((to - from) / 2.0).sin().powi(2);
+    let h = half(from, to) + from.cos() * to.cos() * half(a.longitude.to_radians(), b.longitude.to_radians());
+    2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
+}
+
+/// `callback`, told of a fix only once it is `metres` away from the last one it was told of. A backend
+/// may filter as well, and measure a little differently, hence the hundredth.
+fn filtered(metres: u32, callback: impl Fn(Location) + Send + Sync + 'static) -> WatchCallback {
+    if metres == 0 {
+        return Arc::new(callback);
+    }
+    let last = Mutex::new(None);
+    Arc::new(move |fix| {
+        {
+            let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+            if last.as_ref().is_some_and(|last| distance_m(last, &fix) < f64::from(metres) * 0.99) {
+                return;
+            }
+            *last = Some(fix);
+        }
+        callback(fix);
+    })
+}
+
 /// Starts continuous position updates, returning a [`Subscription`]. Without a backend, no updates
 /// are delivered and the subscription is inert.
-pub fn watch_position(options: LocationOptions, callback: impl Fn(Location) + Send + Sync + 'static) -> Subscription {
-    if let Some(p) = registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-        let token = p.watch_position(options, Arc::new(callback));
+pub fn watch_position(
+    options: LocationOptions,
+    callback: impl Fn(Location) + Send + Sync + 'static,
+) -> Subscription {
+    if let Some(p) = backend() {
+        let token = p.watch_position(options, filtered(options.distance_filter_m, callback));
         return Subscription { token, active: Arc::new(Mutex::new(true)) };
     }
     Subscription {

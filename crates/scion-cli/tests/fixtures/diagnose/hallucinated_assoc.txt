@@ -1,0 +1,24 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0599]: no associated function or constant named `midnight_blue` found for struct `scion::prelude::Theme` in the current scope
+ --> examples/hallucinated_assoc.rs:2:28
+  |
+2 | fn main() { let _ = Theme::midnight_blue(); }
+  |                            ^^^^^^^^^^^^^ associated function or constant not found in `scion::prelude::Theme`
+  |
+note: if you're trying to build a new `scion::prelude::Theme` consider using one of the following associated functions:
+      scion::prelude::Theme::light
+      scion::prelude::Theme::dark
+      scion::prelude::Theme::for_mode
+      presets::<impl scion::prelude::Theme>::editorial
+      and 9 others
+ --> ./src/theme.rs:104:4
+ --> ./src/presets.rs:115:4
+help: there is an associated function `midnight` with a similar name
+  |
+2 - fn main() { let _ = Theme::midnight_blue(); }
+2 + fn main() { let _ = Theme::midnight(); }
+  |
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `field-notes` (example "hallucinated_assoc") due to 1 previous error
+exit: 101

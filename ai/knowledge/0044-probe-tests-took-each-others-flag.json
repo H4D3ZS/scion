@@ -1,0 +1,67 @@
+{
+  "area": [
+    "testing",
+    "concurrency"
+  ],
+  "evidence": [
+    {
+      "contents": "The rounds, and the measured rate",
+      "path": "docs/evidence/framework-08/audit/c1-gate-rounds.md"
+    },
+    {
+      "contents": "The flag, the mutex and the test",
+      "path": "examples/android-contract-probe/src/lib.rs"
+    }
+  ],
+  "id": "0044-probe-tests-took-each-others-flag",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A round that passes shows that the test is sound.",
+      "correction": "It passed in round 3 of a series in which it fails 65 percent of the time."
+    }
+  ],
+  "known_limitations": [
+    "The other test suites were not searched for the same shape: a `static` that one test sets and another reads. Entry 0045 is a second case.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "examples/android-contract-probe/src/lib.rs::route_ops_reach_the_frame"
+  ],
+  "remediations": [
+    {
+      "change": "Every test that calls `build_probe` holds one mutex (9046d75).",
+      "label": "one test at a time",
+      "order": 1,
+      "verification": "The tests pass. The rate with the mutex was not measured."
+    }
+  ],
+  "reproduction": {
+    "process-global-want-push": [
+      "At d2c3133, run the tests of `android-contract-probe` 200 times and count"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "process-global-want-push",
+      "statement": "`WANT_PUSH` is one flag per process. One test sets it, `build_probe` takes it with `swap(false)`, and the sibling tests call `build_probe` too.",
+      "trigger": "The tests of the module run on several threads.",
+      "verified_by": "130 failures in 200 runs; 0 in 200 on one thread; 0 in 200 alone."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "open",
+  "symptoms": [
+    "`route_ops_reach_the_frame` fails with `the rebuild queued no PushRoute`, and passes when it is run alone",
+    "Two gate rounds on the same commit fail different steps"
+  ],
+  "title": "A test of the Android probe failed in two of three runs, because a sibling took its flag",
+  "version": "1.0.0"
+}

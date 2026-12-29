@@ -1,0 +1,32 @@
+{
+ "commit": "b051007e3b4a549ec62eeb3eeababda0253d97082c60bbd293cff7144c0dd056",
+ "worktree": "~/.scion-swarm/wt/agentic-freeze",
+ "default_repo": "~/Desktop/scion",
+ "host": "aarch64-apple-darwin",
+ "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: aarch64-apple-darwin\nrelease: 1.98.1\nLLVM version: 22.1.8",
+ "cargo": {
+  "path": "~/.cargo/bin/cargo",
+  "version": "cargo 1.102.0 (50f80389b 2026-12-25) (huacnlee/cargo 0.103.0-6, https://huacnlee.github.io/cargo/)",
+  "sha256": "10a2e110a0f09077d2b59363ff27318408e29068a7c3c417cfaf915bdf6ea42e"
+ },
+ "cargo_config": {
+  "path": "~/.cargo/config.toml",
+  "sha256": "7756662967dce44bd34eb5d78c18d48d83964d662fbbca98bff594f4be426b35"
+ },
+ "benches": {
+  "bench-06": {
+   "root": "~/.scion/evidence/stability-04-2026-12/model/bench-06",
+   "binary": "~/.scion-swarm/scratch/model/bin/scion",
+   "scion": "0b212c330b24695eb2bffdfaf0f5b9b71e5fb021642ce1c8c2062ee42f772185",
+   "frozen": "FROZEN-06.json",
+   "frozen_sha256": "87c9c2ab7875aa81e1fedd9deee4a0e135e60af136d74185710257c05ce29c38"
+  },
+  "bench-07": {
+   "root": "~/.scion/evidence/stability-04-2026-12/model/bench-07",
+   "binary": "~/.scion-swarm/scratch/model/bin/scion-v2",
+   "scion": "c2102e77dd302a7634bd0a3ea9cfd11905eb5543d885d0311a552cf2890390c6",
+   "frozen": "FROZEN-07.json",
+   "frozen_sha256": "7e445f44173037a1722e5a044e45dda3db93ef9480cda4dbba97d82fd4447f62"
+  }
+ }
+}

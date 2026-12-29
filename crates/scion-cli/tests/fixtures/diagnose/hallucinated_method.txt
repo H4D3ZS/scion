@@ -1,0 +1,16 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0599]: no method named `h_stack` found for mutable reference `&mut UiContext<'_>` in the current scope
+ --> examples/hallucinated_method.rs:3:49
+  |
+3 | fn build(rt: &mut Runtime) { rt.build(|cx| { cx.h_stack(|cx| { cx.text("a"); }); }); }
+  |                                                 ^^^^^^^
+  |
+help: there is a method `hstack` with a similar name
+  |
+3 - fn build(rt: &mut Runtime) { rt.build(|cx| { cx.h_stack(|cx| { cx.text("a"); }); }); }
+3 + fn build(rt: &mut Runtime) { rt.build(|cx| { cx.hstack(|cx| { cx.text("a"); }); }); }
+  |
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `field-notes` (example "hallucinated_method") due to 1 previous error
+exit: 101

@@ -208,6 +208,11 @@ impl HotRegistry {
         self.slots.push(HotSlot { scope, signal, type_name: std::any::type_name::<T>(), codec: codec_for::<T>() });
     }
 
+    /// Drops the slots of `signals`, which are disposed.
+    pub(crate) fn forget(&mut self, signals: &[SignalId]) {
+        self.slots.retain(|slot| !signals.contains(&slot.signal));
+    }
+
     pub(crate) fn register_extra(&mut self, name: String, encode: ExtraEncode, restore: ExtraRestore) {
         self.extras.retain(|(n, _, _)| *n != name);
         self.extras.push((name, encode, restore));

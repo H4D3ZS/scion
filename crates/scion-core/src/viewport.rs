@@ -229,6 +229,31 @@ pub struct Viewport {
     pub direction: LayoutDirection,
 }
 
+/// Which appearance the app shows: the one the system has, or one the user chose in the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Appearance {
+    /// Light or dark as the system is, also when that changes while the app runs.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+impl Appearance {
+    /// Whether the app is dark under a system that is dark or not.
+    #[must_use]
+    pub const fn is_dark(self, system_is_dark: bool) -> bool {
+        match self {
+            Self::System => system_is_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
 impl Default for Viewport {
     fn default() -> Self {
         Self {

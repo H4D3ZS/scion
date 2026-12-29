@@ -7,7 +7,7 @@ use std::process::Command;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::paths::find_android_sdk;
+use crate::paths::{find_adb, find_android_sdk};
 
 /// Normalized device descriptor returned by `scion device list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -32,7 +32,7 @@ pub fn list_devices() -> Vec<DeviceInfo> {
     devices
 }
 
-fn list_ios_simulators() -> Vec<DeviceInfo> {
+pub(crate) fn list_ios_simulators() -> Vec<DeviceInfo> {
     if !cfg!(target_os = "macos") {
         return Vec::new();
     }
@@ -87,15 +87,10 @@ fn list_ios_simulators() -> Vec<DeviceInfo> {
     result
 }
 
-fn list_android_devices() -> Vec<DeviceInfo> {
+/// The Android devices and emulators that `adb devices -l` reports online.
+pub fn attached_android_devices() -> Vec<DeviceInfo> {
     let mut result = Vec::new();
-    let Some(sdk) = find_android_sdk() else {
-        return result;
-    };
-
-    // 1. Online devices from `adb devices -l`
-    let adb = sdk.join("platform-tools").join("adb");
-    if adb.is_file()
+    if let Some(adb) = find_adb()
         && let Ok(out) = Command::new(&adb).args(["devices", "-l"]).output()
             && out.status.success() {
                 for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
@@ -118,7 +113,16 @@ fn list_android_devices() -> Vec<DeviceInfo> {
                 }
             }
 
-    // 2. Installed AVDs from `emulator -list-avds` (native binary — zero Java dependency!)
+    result
+}
+
+fn list_android_devices() -> Vec<DeviceInfo> {
+    let mut result = attached_android_devices();
+    let Some(sdk) = find_android_sdk() else {
+        return result;
+    };
+
+    // Installed AVDs from `emulator -list-avds` (native binary — zero Java dependency!)
     let emulator = sdk.join("emulator").join("emulator");
     if emulator.is_file()
         && let Ok(out) = Command::new(&emulator).arg("-list-avds").output()

@@ -22,6 +22,12 @@ pub fn take_rebuild_request() -> bool {
     REBUILD.with(|r| r.replace(false))
 }
 
+/// Whether a rebuild waits for the next frame. A platform shell keeps asking for frames while it does.
+#[must_use]
+pub fn rebuild_requested() -> bool {
+    REBUILD.with(Cell::get)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -30,7 +36,9 @@ mod tests {
     fn request_is_taken_once() {
         assert!(!take_rebuild_request());
         request_rebuild();
+        assert!(rebuild_requested());
         assert!(take_rebuild_request());
+        assert!(!rebuild_requested());
         assert!(!take_rebuild_request());
     }
 }

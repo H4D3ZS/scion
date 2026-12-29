@@ -20,7 +20,7 @@ const COMMANDS: CommandItem[] = [
   {
     label: 'Cross-platform iOS targets',
     cmd: 'scion devices --ios',
-    note: 'Lists USB/Wi-Fi (usbmuxd), Simulators, and external vphone VMs',
+    note: 'Lists USB/Wi-Fi (usbmuxd) devices and Simulators',
   },
   {
     label: 'Install AI agent skill',

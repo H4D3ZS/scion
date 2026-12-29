@@ -1,0 +1,11 @@
+{
+  "bad": {
+    "faster-with-every-start": "accept",
+    "rest-at-the-end": "accept",
+    "unwrap": "check"
+  },
+  "good": [
+    "frame-loop",
+    "whole-seconds"
+  ]
+}

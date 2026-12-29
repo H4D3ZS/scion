@@ -1,0 +1,10 @@
+{
+  "bad": {
+    "undo-brings-all-back": "accept",
+    "old-timer-hides-undo": "accept",
+    "colour-literal": "check"
+  },
+  "good": [
+    "recycled-list"
+  ]
+}

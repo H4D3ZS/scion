@@ -1,0 +1,40 @@
+[package]
+name = "scion-perf"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Performance workloads and raw per-frame capture for benchmarks/perf. See ../README.md."
+
+[lib]
+name = "scion_perf"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "scion-perf"
+path = "src/main.rs"
+
+# `devtools` is the frame telemetry every number here is read from, so it is not optional.
+[dependencies]
+scion-core = { path = "../../../crates/scion-core", features = ["devtools"] }
+scion-layout = { path = "../../../crates/scion-layout" }
+scion-ui = { path = "../../../crates/scion-ui", features = ["devtools"] }
+serde_json = "1"
+# The CPU clock of a thread, without unsafe code here.
+rustix = { version = "1", default-features = false, features = ["std", "time"] }
+
+# The host runner packs frames for Android's wire, which is plain Rust.
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+scion-android = { path = "../../../crates/scion-android", features = ["devtools"] }
+scion-ios = { path = "../../../crates/scion-ios" }
+
+# Standalone: not a member of the Scion workspace.
+[workspace]
+
+# The workspace's own release profile. Cargo takes a profile from the root being built, so without
+# this the framework would be measured with settings no app ships.
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

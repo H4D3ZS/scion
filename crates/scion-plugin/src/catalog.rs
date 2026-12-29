@@ -1,4 +1,4 @@
-//! The embedded 150-entry plugin catalog (`plugins/catalog.toml`), its hand-written TOML-subset
+//! The embedded 150-entry plugin catalog (`catalog.toml`), its hand-written TOML-subset
 //! parser, and search.
 
 use std::fmt;
@@ -6,6 +6,9 @@ use std::str::FromStr;
 use std::sync::OnceLock;
 
 use scion_platform::http::HttpMethod;
+use scion_platform::plugin_bridge::{DEADLINE_MS, Flow};
+
+use crate::client::BUILT_IN;
 use serde::{Serialize, Serializer};
 
 const CATALOG_TOML: &str = include_str!("../catalog.toml");
@@ -265,10 +268,150 @@ pub enum OperationKind {
         /// `true` when undelivered events go to the offline queue.
         queued: bool,
     },
-    /// Tier B or C one-shot native call.
+    /// Tier B or C one-shot native call without types: JSON in, JSON out, on a thread that waits.
     Call,
-    /// Tier B or C native event stream.
+    /// Tier B or C native event stream without types.
     Stream,
+    /// Tier B or C call or stream whose arguments and answer have types.
+    Typed(Signature),
+    /// A permission the plugin can report and ask for.
+    Permission {
+        /// The `Info.plist` keys with its texts. iOS ends an app that asks without one.
+        ios: Vec<String>,
+        /// The Android permissions behind it.
+        android: Vec<String>,
+    },
+    /// A native view the plugin can make.
+    View,
+    /// Something the plugin is told about the app: one of [`HOOKS`].
+    Hook,
+}
+
+/// What a plugin can be told about the app.
+pub const HOOKS: [&str; 5] = ["launch", "foreground", "inactive", "background", "low_memory"];
+
+/// The types of a native method, and how it is called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    /// A stream of events, or one answer.
+    pub stream: bool,
+    /// Whether the adapter is called on the main thread.
+    pub main: bool,
+    /// How long to wait for the answer; `None` for one a person gives.
+    pub deadline_ms: Option<u64>,
+    /// What a stream may lose.
+    pub flow: Flow,
+    /// The arguments.
+    pub args: Vec<TypedField>,
+    /// The fields of the answer or of each event; empty for `nothing`.
+    pub returns: Vec<TypedField>,
+}
+
+/// An argument, or a field of an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypedField {
+    /// `snake_case` name.
+    pub name: String,
+    /// Its type.
+    pub kind: FieldKind,
+    /// A list of them.
+    pub list: bool,
+    /// It may be absent.
+    pub optional: bool,
+}
+
+/// The types a value can have on the way between the two halves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    /// Text.
+    Text,
+    /// A whole number.
+    Int,
+    /// A number.
+    Float,
+    /// Yes or no.
+    Bool,
+    /// Bytes; base64 on the wire.
+    Bytes,
+    /// Anything, for what has a schema of its own.
+    Json,
+}
+
+impl FieldKind {
+    const ALL: [Self; 6] = [Self::Text, Self::Int, Self::Float, Self::Bool, Self::Bytes, Self::Json];
+
+    /// The word for it in a signature.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Bool => "bool",
+            Self::Bytes => "bytes",
+            Self::Json => "json",
+        }
+    }
+}
+
+impl TypedField {
+    fn parse(raw: &str) -> Result<Self, String> {
+        let malformed = || format!("malformed field '{raw}' (expected name:type, as in `level:float?` or `ids:text[]`)");
+        let (name, kind) = raw.split_once(':').ok_or_else(malformed)?;
+        let (kind, optional) = kind.strip_suffix('?').map_or((kind, false), |kind| (kind, true));
+        let (kind, list) = kind.strip_suffix("[]").map_or((kind, false), |kind| (kind, true));
+        let kind = FieldKind::ALL.into_iter().find(|known| known.word() == kind).ok_or_else(malformed)?;
+        if name.is_empty() || (list && optional) {
+            return Err(malformed());
+        }
+        Ok(Self { name: name.to_string(), kind, list, optional })
+    }
+}
+
+impl fmt::Display for TypedField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let suffix = if self.list { "[]" } else if self.optional { "?" } else { "" };
+        write!(f, "{}:{}{suffix}", self.name, self.kind.word())
+    }
+}
+
+impl Signature {
+    /// Reads what follows `name call` or `name stream`: `[main] [latest] [deadline=..] arg:type.. ->
+    /// field:type..`.
+    fn parse(stream: bool, words: &[&str], raw: &str) -> Result<Self, String> {
+        let arrow = words.iter().position(|word| *word == "->");
+        let arrow = arrow.ok_or_else(|| format!("'{raw}' has arguments and no '->' (use '-> nothing')"))?;
+        let mut signature = Self {
+            stream,
+            main: false,
+            deadline_ms: Some(DEADLINE_MS),
+            flow: Flow::Ordered,
+            args: Vec::new(),
+            returns: Vec::new(),
+        };
+        for word in &words[..arrow] {
+            match (*word, word.strip_prefix("deadline=")) {
+                ("main", _) => signature.main = true,
+                ("ordered", _) if stream => signature.flow = Flow::Ordered,
+                ("latest", _) if stream => signature.flow = Flow::Latest,
+                ("samples", _) if stream => signature.flow = Flow::Samples,
+                (_, Some("none")) if !stream => signature.deadline_ms = None,
+                (_, Some(ms)) if !stream => {
+                    let ms = ms.parse().map_err(|_| format!("'{word}' in '{raw}' is no number of milliseconds"))?;
+                    signature.deadline_ms = Some(ms);
+                }
+                _ => signature.args.push(TypedField::parse(word)?),
+            }
+        }
+        match &words[arrow + 1..] {
+            ["nothing"] => {}
+            [] => return Err(format!("nothing follows '->' in '{raw}' (use 'nothing')")),
+            fields => signature.returns = fields.iter().map(|field| TypedField::parse(field)).collect::<Result<_, _>>()?,
+        }
+        if stream && signature.returns.is_empty() {
+            return Err(format!("the events of '{raw}' carry nothing"));
+        }
+        Ok(signature)
+    }
 }
 
 /// One operation the generated plugin exposes as a method.
@@ -318,12 +461,46 @@ impl Operation {
             }
             (PluginTier::TierB | PluginTier::TierC, [_, "call"]) => OperationKind::Call,
             (PluginTier::TierB | PluginTier::TierC, [_, "stream"]) => OperationKind::Stream,
+            (PluginTier::TierB | PluginTier::TierC, [_, kind @ ("call" | "stream"), rest @ ..]) => {
+                OperationKind::Typed(Signature::parse(*kind == "stream", rest, raw)?)
+            }
+            (PluginTier::TierB | PluginTier::TierC, [_, "permission", rest @ ..]) if !rest.is_empty() => {
+                let (android, ios) = rest.iter().map(|word| (*word).to_string()).partition(|word| word.contains('.'));
+                OperationKind::Permission { ios, android }
+            }
+            (PluginTier::TierB | PluginTier::TierC, [_, "view"]) => OperationKind::View,
+            (PluginTier::TierB | PluginTier::TierC, [name, "hook"]) if HOOKS.contains(name) => OperationKind::Hook,
             _ => return Err(format!("malformed operation '{raw}'")),
         };
         Ok(Self {
             name: words[0].to_string(),
             kind,
         })
+    }
+
+    /// The line of the method table that both halves of the plugin carry, or `None` for what is no
+    /// native method. How long to wait and on which thread is the app's side alone, and not in it.
+    pub fn signature(&self) -> Option<String> {
+        let mut line = match &self.kind {
+            OperationKind::Call => return Some(format!("{} call", self.name)),
+            OperationKind::Stream => return Some(format!("{} stream", self.name)),
+            OperationKind::Typed(signature) => {
+                format!("{} {}", self.name, if signature.stream { "stream" } else { "call" })
+            }
+            _ => return None,
+        };
+        let OperationKind::Typed(signature) = &self.kind else { return Some(line) };
+        for arg in &signature.args {
+            line += &format!(" {arg}");
+        }
+        line += " ->";
+        if signature.returns.is_empty() {
+            line += " nothing";
+        }
+        for field in &signature.returns {
+            line += &format!(" {field}");
+        }
+        Some(line)
     }
 }
 
@@ -384,6 +561,184 @@ impl AuthSpec {
     }
 }
 
+/// Something that is wrong with an entry. An adapter written from it would inherit the mistake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Defect {
+    /// It is something to look at, and its contract declares no native view.
+    NoView,
+    /// It sets `aps-environment` itself. The provisioning profile decides that, and adding a plugin must
+    /// not decide what a store build is signed for.
+    PushEnvironment,
+    /// It reads `FIREBASE_API_KEY` as a secret at run time. It is no secret, and Firebase starts on
+    /// Android before Rust could hand it over.
+    FirebaseKey,
+    /// Its Android library needs a newer system than Scion's lowest.
+    MinSdk,
+    /// It needs a vendor's library and names none: the coordinates were never looked up.
+    Coordinates,
+}
+
+impl Defect {
+    /// Every defect, in the order they are reported.
+    pub const ALL: [Self; 5] = [Self::NoView, Self::PushEnvironment, Self::FirebaseKey, Self::MinSdk, Self::Coordinates];
+
+    /// The word for it in `catalog.toml` and in `--json`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::NoView => "no-view",
+            Self::PushEnvironment => "push-environment",
+            Self::FirebaseKey => "firebase-key",
+            Self::MinSdk => "min-sdk",
+            Self::Coordinates => "coordinates",
+        }
+    }
+
+    /// What is wrong, for the person who is about to write an adapter from the entry.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::NoView => "it is something to look at, and the entry declares no native view: there are calls and nothing to show",
+            Self::PushEnvironment => {
+                "the entry sets `aps-environment` itself; the provisioning profile decides that, and a plugin must not \
+                 decide what a store build is signed for"
+            }
+            Self::FirebaseKey => {
+                "the entry reads FIREBASE_API_KEY as a secret at run time; it is no secret, and Firebase starts on \
+                 Android before Rust could hand it over"
+            }
+            Self::MinSdk => "its Android library needs a newer Android than the lowest Scion supports (API 24)",
+            Self::Coordinates => "it needs the vendor's library and names none: the coordinates were never looked up",
+        }
+    }
+
+    /// Whether the catalogue has to say it. The others are read from the entry, so they cannot go stale.
+    const fn is_declared(self) -> bool {
+        matches!(self, Self::NoView | Self::MinSdk | Self::Coordinates)
+    }
+}
+
+/// A phone that a plugin can have a native half for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phone {
+    /// iOS.
+    Ios,
+    /// Android.
+    Android,
+}
+
+impl Phone {
+    /// The word for it in `catalog.toml` and in `scion-plugin.toml`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Ios => "ios",
+            Self::Android => "android",
+        }
+    }
+
+    /// Its name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ios => "iOS",
+            Self::Android => "Android",
+        }
+    }
+}
+
+/// What the catalogue says of an entry beyond its other fields: each is a line of `catalog.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Caveats {
+    /// `delegated_to`: the part of the framework that does this already.
+    pub delegated_to: Option<String>,
+    /// `unsupported`: what it needs that no Scion build makes.
+    pub unsupported: Option<String>,
+    /// `defects`: those that cannot be read from the entry.
+    pub defects: Vec<Defect>,
+    /// `verified`: where the evidence is that an HTTP client ran against the real service.
+    pub verified: Option<String>,
+    /// `verified_on`: the same for a native half, phone by phone. What ran on one says nothing of the other.
+    pub verified_on: Vec<(Phone, String)>,
+    /// `note`: what somebody should know before choosing it, and no other field says.
+    pub note: Option<String>,
+}
+
+/// How far an entry is from a plugin that works. Every entry has exactly one, and it is never assumed:
+/// what nobody has run is not [`Standing::Verified`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// It ran against the real service, or against the SDK of every phone it is for, and the evidence is on
+    /// record.
+    Verified {
+        /// Where the evidence is.
+        evidence: String,
+    },
+    /// It ran against the SDK of one phone, and on the other nothing of it has.
+    VerifiedOn {
+        /// The phone it ran on.
+        phone: Phone,
+        /// The one it did not run on.
+        not_on: Phone,
+        /// Where the evidence is.
+        evidence: String,
+    },
+    /// It works as far as it was tried: an HTTP client against a mock that the same generator writes,
+    /// or a native half that both hosts bring. Nobody has run it against the service.
+    Partial,
+    /// The entry itself is wrong.
+    Defective(Vec<Defect>),
+    /// The contract is there, and nobody has written the native half.
+    Missing,
+    /// The framework has it. A second implementation would only stay without an adapter.
+    Delegated {
+        /// The module of the framework, such as `sdk::camera`.
+        to: String,
+    },
+    /// It needs something that no Scion build makes.
+    Unsupported {
+        /// What it needs.
+        why: String,
+    },
+}
+
+impl Standing {
+    /// The word for it in listings and in `--json`.
+    pub const fn key(&self) -> &'static str {
+        match self {
+            Self::Verified { .. } => "verified",
+            Self::VerifiedOn { phone: Phone::Android, .. } => "verified-android",
+            Self::VerifiedOn { phone: Phone::Ios, .. } => "verified-ios",
+            Self::Partial => "partial",
+            Self::Defective(_) => "defective",
+            Self::Missing => "missing",
+            Self::Delegated { .. } => "delegated",
+            Self::Unsupported { .. } => "unsupported",
+        }
+    }
+
+    /// Whether `scion plugin add` generates it. What the framework has, and what cannot be built, is
+    /// refused with the reason: a generated crate would look like a plugin and could never be one.
+    pub const fn can_be_added(&self) -> bool {
+        !matches!(self, Self::Delegated { .. } | Self::Unsupported { .. })
+    }
+
+    /// One sentence for a person.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Verified { evidence } => format!("verified against the real thing ({evidence})"),
+            Self::VerifiedOn { phone, not_on, evidence } => {
+                let (on, off) = (phone.name(), not_on.name());
+                format!("verified on {on} only ({evidence}): on {off} nothing of it has run")
+            }
+            Self::Partial => "partial: tested against a generated mock only; nobody has run it against the service".to_string(),
+            Self::Defective(defects) => {
+                let what: Vec<&str> = defects.iter().map(|defect| defect.key()).collect();
+                format!("defective ({}): the entry itself is wrong, and an adapter would inherit it", what.join(", "))
+            }
+            Self::Missing => "missing: the contract is there and nobody has written the native half".to_string(),
+            Self::Delegated { to } => format!("delegated: Scion has this as `{to}`"),
+            Self::Unsupported { why } => format!("unsupported: {why}"),
+        }
+    }
+}
+
 /// One plugin in the catalog.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PluginEntry {
@@ -425,6 +780,9 @@ pub struct PluginEntry {
     pub operations: Vec<Operation>,
     /// Copy-paste Rust example.
     pub quickstart_snippet: String,
+    /// What the catalogue says of it beyond the fields above. [`Self::standing`] is the answer.
+    #[serde(skip)]
+    pub caveats: Caveats,
 }
 
 impl PluginEntry {
@@ -438,6 +796,119 @@ impl PluginEntry {
         self.env_secrets
             .iter()
             .filter(|key| !self.optional_secrets.contains(key))
+    }
+
+    /// What is wrong with the entry: what the catalogue says, and what its own fields show.
+    pub fn defects(&self) -> Vec<Defect> {
+        let sets_push = self.ios_entitlements.iter().any(|entry| entry.key == "aps-environment");
+        let firebase = self.tier != PluginTier::TierA && self.env_secrets.iter().any(|key| key == "FIREBASE_API_KEY");
+        Defect::ALL
+            .into_iter()
+            .filter(|defect| match defect {
+                Defect::PushEnvironment => sets_push,
+                Defect::FirebaseKey => firebase,
+                declared => self.caveats.defects.contains(declared),
+            })
+            .collect()
+    }
+
+    /// How far the entry is from a plugin that works.
+    ///
+    /// What cannot be built comes first and what the framework has second: neither is helped by an
+    /// adapter. A defect outranks evidence, because the evidence is of something that was wrong.
+    pub fn standing(&self) -> Standing {
+        let defects = self.defects();
+        if let Some(why) = &self.caveats.unsupported {
+            Standing::Unsupported { why: why.clone() }
+        } else if let Some(to) = &self.caveats.delegated_to {
+            Standing::Delegated { to: to.clone() }
+        } else if !defects.is_empty() {
+            Standing::Defective(defects)
+        } else if let Some(evidence) = &self.caveats.verified {
+            Standing::Verified { evidence: evidence.clone() }
+        } else if let Some(standing) = self.verified_on() {
+            standing
+        } else if self.tier == PluginTier::TierA || self.slug == BUILT_IN {
+            Standing::Partial
+        } else {
+            Standing::Missing
+        }
+    }
+
+    /// The phones that it is for.
+    fn phones(&self) -> impl Iterator<Item = Phone> {
+        let phones = [(self.platforms.ios, Phone::Ios), (self.platforms.android, Phone::Android)];
+        phones.into_iter().filter_map(|(on, phone)| on.then_some(phone))
+    }
+
+    /// What the evidence phone by phone comes to. It is [`Standing::Verified`] when there is some for each.
+    fn verified_on(&self) -> Option<Standing> {
+        let on = &self.caveats.verified_on;
+        let (phone, evidence) = on.first()?.clone();
+        Some(match self.phones().find(|phone| on.iter().all(|(ran, _)| ran != phone)) {
+            Some(not_on) => Standing::VerifiedOn { phone, not_on, evidence },
+            None => {
+                let evidence: Vec<&str> = on.iter().map(|(_, evidence)| evidence.as_str()).collect();
+                Standing::Verified { evidence: evidence.join(", ") }
+            }
+        })
+    }
+
+    /// Whether the native methods have types, and the plugin therefore the client that is awaited.
+    pub fn is_typed(&self) -> bool {
+        self.operations.iter().any(|op| matches!(op.kind, OperationKind::Typed(_)))
+    }
+
+    /// What the parser of one operation cannot see: that they fit each other and the rest of the entry.
+    fn check_operations(&self) -> Result<(), String> {
+        let untyped = |op: &&Operation| matches!(op.kind, OperationKind::Call | OperationKind::Stream);
+        if self.is_typed() && let Some(op) = self.operations.iter().find(untyped) {
+            return Err(format!("'{}' has no types and others have; give it '->' too", op.name));
+        }
+        for op in &self.operations {
+            match &op.kind {
+                OperationKind::Permission { .. } | OperationKind::View | OperationKind::Hook if !self.is_typed() => {
+                    return Err(format!("'{}' needs an entry whose methods have types", op.name));
+                }
+                OperationKind::Permission { ios, android } => {
+                    let plist = |key: &&String| !self.ios_plist_keys.iter().any(|entry| entry.key == **key);
+                    let manifest = |name: &&String| !self.android_permissions.contains(name);
+                    if let Some(missing) = ios.iter().find(plist).or_else(|| android.iter().find(manifest)) {
+                        return Err(format!("permission '{}' names '{missing}', which the entry does not declare", op.name));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// A caveat that the rest of the entry contradicts was true once and is stale now.
+    fn check_caveats(&self) -> Result<(), String> {
+        let has_view = self.operations.iter().any(|op| op.kind == OperationKind::View);
+        if has_view && self.caveats.defects.contains(&Defect::NoView) {
+            return Err("'no-view' is listed and the entry declares a view".to_string());
+        }
+        if self.caveats.defects.contains(&Defect::Coordinates) && !self.android_maven_deps.is_empty() {
+            return Err("'coordinates' is listed and the entry names a library".to_string());
+        }
+        let http = self.tier == PluginTier::TierA;
+        if self.caveats.verified.is_some() && !http {
+            return Err("a native half is verified phone by phone: write verified_on = [\"android docs/..\"]".to_string());
+        }
+        if http && !self.caveats.verified_on.is_empty() {
+            return Err("an HTTP entry has no native half to verify on a phone: write 'verified'".to_string());
+        }
+        if let Some((phone, _)) = self.caveats.verified_on.iter().find(|(ran, _)| self.phones().all(|phone| phone != *ran)) {
+            return Err(format!("verified on {}, which the entry is not for", phone.key()));
+        }
+        if self.caveats.delegated_to.is_some() && self.caveats.unsupported.is_some() {
+            return Err("an entry is delegated or unsupported, not both".to_string());
+        }
+        if self.tier == PluginTier::TierA && (self.caveats.delegated_to.is_some() || self.caveats.unsupported.is_some()) {
+            return Err("an HTTP entry needs nothing from the framework or the build".to_string());
+        }
+        Ok(())
     }
 
     /// Relevance of this entry to a lowercase search `term` (`0` is no match).
@@ -682,7 +1153,8 @@ impl Table {
             Some(Field::Text(_)) => return Err("'android_components' must be an array".into()),
             None => Vec::new(),
         };
-        Ok(PluginEntry {
+        let caveats = self.caveats()?;
+        let entry = PluginEntry {
             slug,
             name: self.required("name")?,
             category: self.required("category")?.parse()?,
@@ -704,7 +1176,59 @@ impl Table {
                 .map(|raw| Operation::parse(raw, tier))
                 .collect::<Result<_, _>>()?,
             quickstart_snippet: self.required("quickstart_snippet")?,
-        })
+            caveats,
+        };
+        entry.check_operations()?;
+        entry.check_caveats()?;
+        Ok(entry)
+    }
+
+    /// The optional lines that say how far an entry is from working.
+    fn caveats(&mut self) -> Result<Caveats, String> {
+        let mut text = |key: &str| match self.take(key) {
+            Some(Field::Text(text)) if !text.trim().is_empty() => Ok(Some(text)),
+            Some(_) => Err(format!("'{key}' must be a string that says something")),
+            None => Ok(None),
+        };
+        let (delegated_to, unsupported, verified) = (text("delegated_to")?, text("unsupported")?, text("verified")?);
+        let note = text("note")?;
+        let mut defects = Vec::new();
+        match self.take("defects") {
+            Some(Field::List(items)) => {
+                for item in items {
+                    let defect = Defect::ALL.into_iter().find(|defect| defect.key() == item);
+                    let defect = defect.ok_or_else(|| format!("unknown defect '{item}'"))?;
+                    if !defect.is_declared() {
+                        return Err(format!("'{item}' is read from the entry itself and is not written here"));
+                    }
+                    if defects.contains(&defect) {
+                        return Err(format!("'{item}' is listed twice"));
+                    }
+                    defects.push(defect);
+                }
+            }
+            Some(Field::Text(_)) => return Err("'defects' must be an array".into()),
+            None => {}
+        }
+        let mut verified_on: Vec<(Phone, String)> = Vec::new();
+        match self.take("verified_on") {
+            Some(Field::List(items)) if !items.is_empty() => {
+                for item in items {
+                    let (word, evidence) = item.split_once(' ').unwrap_or((&item, ""));
+                    let phone = [Phone::Ios, Phone::Android].into_iter().find(|phone| phone.key() == word);
+                    let (Some(phone), false) = (phone, evidence.trim().is_empty()) else {
+                        return Err(format!("'{item}' is not \"ios\" or \"android\" and where the evidence is"));
+                    };
+                    if verified_on.iter().any(|(listed, _)| *listed == phone) {
+                        return Err(format!("'{word}' is listed twice in 'verified_on'"));
+                    }
+                    verified_on.push((phone, evidence.trim().to_string()));
+                }
+            }
+            Some(_) => return Err("'verified_on' must be an array that says something".into()),
+            None => {}
+        }
+        Ok(Caveats { delegated_to, unsupported, defects, verified, verified_on, note })
     }
 }
 
@@ -874,6 +1398,60 @@ let a = "b";
         );
         assert_eq!(entry.operations[1].kind, OperationKind::Stream);
         assert_eq!(entry.quickstart_snippet, "let a = \"b\";\n  indented\n");
+    }
+
+    fn with_operations(operations: &str) -> Result<PluginCatalog, CatalogError> {
+        PluginCatalog::parse(&MINIMAL.replace("\"shoot call\", \"watch stream\"", operations))
+    }
+
+    #[test]
+    fn typed_operations_say_what_crosses_and_what_does_not() {
+        let catalog = with_operations(
+            r#""shoot call main deadline=none quality:float? tags:text[] -> photo:bytes size:int", "watch stream latest -> lux:float", "stop call -> nothing", "camera permission NSCameraUsageDescription", "finder view", "background hook""#,
+        )
+        .unwrap();
+        let entry = catalog.get("demo").unwrap();
+        assert!(entry.is_typed());
+        let lines: Vec<_> = entry.operations.iter().filter_map(Operation::signature).collect();
+        // The thread, the deadline and what may be lost are the app's own business: a change to one of
+        // them must not make an adapter that is out there unsupported.
+        assert_eq!(
+            lines,
+            [
+                "shoot call quality:float? tags:text[] -> photo:bytes size:int",
+                "watch stream -> lux:float",
+                "stop call -> nothing",
+            ]
+        );
+        let OperationKind::Typed(shoot) = &entry.operations[0].kind else { panic!("untyped") };
+        assert!(shoot.main && !shoot.stream && shoot.deadline_ms.is_none());
+        let OperationKind::Typed(watch) = &entry.operations[1].kind else { panic!("untyped") };
+        assert_eq!((watch.flow, watch.deadline_ms), (Flow::Latest, Some(DEADLINE_MS)));
+        assert_eq!(
+            entry.operations[3].kind,
+            OperationKind::Permission { ios: vec!["NSCameraUsageDescription".into()], android: Vec::new() }
+        );
+    }
+
+    #[test]
+    fn typed_operations_that_cannot_work_are_rejected() {
+        for (operations, expected) in [
+            (r#""shoot call a:text""#, "no '->'"),
+            (r#""shoot call ->""#, "nothing follows"),
+            (r#""shoot call a:number -> nothing""#, "malformed field"),
+            (r#""shoot call a:text[]? -> nothing""#, "malformed field"),
+            (r#""shoot call latest -> nothing""#, "malformed field"),
+            (r#""shoot call deadline=soon -> nothing""#, "milliseconds"),
+            (r#""watch stream -> nothing""#, "carry nothing"),
+            (r#""shoot call -> nothing", "watch stream""#, "has no types"),
+            (r#""shoot call", "finder view""#, "whose methods have types"),
+            (r#""shoot call -> nothing", "sunset hook""#, "malformed operation"),
+            (r#""shoot call -> nothing", "mic permission NSMicrophoneUsageDescription""#, "does not declare"),
+            (r#""shoot call -> nothing", "mic permission android.permission.RECORD_AUDIO""#, "does not declare"),
+        ] {
+            let error = with_operations(operations).expect_err(expected);
+            assert!(error.message.contains(expected), "{error} vs {expected}");
+        }
     }
 
     #[test]

@@ -1,0 +1,14 @@
+[package]
+name = "motion-lab-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion-ui.workspace = true
+scion-core.workspace = true
+scion-wasm-abi = { workspace = true, features = ["guest-exports"] }

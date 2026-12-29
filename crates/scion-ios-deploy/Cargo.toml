@@ -3,7 +3,7 @@ name = "scion-ios-deploy"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Scion Framework pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming powered by apple-codesign and idevice."
+description = "Scion Framework pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming powered by scion-codesign and idevice."
 repository.workspace = true
 homepage.workspace = true
 readme = "../../docs/IOS_DEPLOY.md"
@@ -13,7 +13,7 @@ categories = ["development-tools::build-utils", "os::ios-apis"]
 [dependencies]
 apple-codesign.workspace = true
 base64 = "0.22"
-cryptographic-message-syntax = "0.27"
+cryptographic-message-syntax = "0.28"
 idevice = { version = "=0.1.68", default-features = false, features = [
     "usbmuxd",
     "afc",
@@ -43,8 +43,8 @@ tokio = { version = "1", features = [
     "time",
 ] }
 uuid = "1"
-x509-certificate = "0.24"
-zip = { version = "2", default-features = false }
+x509-certificate = "0.25"
+zip = { version = "9.0.5", default-features = false }
 
 [dev-dependencies]
 chrono = "0.4"

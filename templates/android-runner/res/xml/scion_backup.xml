@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android 11 and older leave out of a backup: see scion_extraction.xml. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="scion_secure.xml" />
+    <exclude domain="sharedpref" path="scion_permissions.xml" />
+</full-backup-content>

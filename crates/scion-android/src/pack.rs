@@ -8,14 +8,16 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
-    GestureOwnership, ImageSource, Insets, MutationOp, NativeViewSlot, NavigationDecision, NavigationEvent,
+    A11yRole, A11yState, A11yTree, ContentMode, ControlStyle, Corners, Gradient, GradientShape, GradientStop, Shadow, SurfaceStyle, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
+    GestureOwnership, ImageSource, Insets, LaunchReason, MutationOp, NativeViewSlot, NavigationDecision, NavigationEvent,
     NavigationPhase, NodeId, PanEvent, ProgressValue, ReturnKeyType, Runtime, ScrollAxis,
     SwipeDirection, TransitionSpec, Viewport, WebViewConfig, WebViewError, WebViewPolicy, WidgetKind,
     node_id_from_i32_pair, node_id_to_i32_pair,
 };
-use scion_layout::motion::{MotionCommand, MotionKind, Spring};
+use scion_layout::motion::{MotionCommand, MotionKind};
 use scion_layout::{LayoutEngine, TextMeasurer};
+
+use crate::native::{self, FLAG_VALUE, NativeChoice, NativeRequest};
 
 /// Opcode tag for [`MutationOp::CreateView`].
 pub const OP_CREATE_VIEW: i32 = 1;
@@ -83,6 +85,22 @@ pub const OP_LOAD_WEB_VIEW: i32 = 31;
 pub const OP_BIND_PLATFORM_VIEW: i32 = 32;
 /// Opcode tag for [`MutationOp::UpdatePlatformView`].
 pub const OP_UPDATE_PLATFORM_VIEW: i32 = 33;
+/// Opcode tag for [`MutationOp::RetainGhost`].
+pub const OP_RETAIN_GHOST: i32 = 34;
+/// Opcode tag for [`MutationOp::SetPlaceholder`].
+pub const OP_SET_PLACEHOLDER: i32 = 35;
+/// Opcode tag for [`MutationOp::SetTextInsets`].
+pub const OP_SET_TEXT_INSETS: i32 = 36;
+/// Opcode tag for [`MutationOp::SetSurface`].
+pub const OP_SET_SURFACE: i32 = 37;
+/// Opcode tag for [`MutationOp::SetControl`].
+pub const OP_SET_CONTROL: i32 = 38;
+/// Opcode tag for [`MutationOp::SetA11yState`].
+pub const OP_SET_A11Y_STATE: i32 = 39;
+/// Opcode tag for [`MutationOp::SetA11yTree`].
+pub const OP_SET_A11Y_TREE: i32 = 40;
+/// Opcode tag for [`MutationOp::AnnounceScreen`].
+pub const OP_ANNOUNCE_SCREEN: i32 = 41;
 /// Opcode tag for a `scion_layout::motion::MotionCommand` (kinetic motion, not a `MutationOp`).
 ///
 /// Non-mutation records live at `64+` so every `MutationOp` opcode (`1..=63`) stays strictly
@@ -95,10 +113,37 @@ pub const OP_UPDATE_PLATFORM_VIEW: i32 = 33;
 /// 13 shader (`aux` = colors 0/1, `aux2` = color 2 + preset code; floats = speed, intensity),
 /// 14 hero morph (`aux` = source node; floats = spring response, damping ratio),
 /// 15 touch feedback (`aux` = style code, color), 16 rubber band (`aux_hi` = horizontal;
-/// floats = limit, response, damping), 17 predictive back, 18 anchor (`aux` = anchor; float = gap).
+/// floats = limit, response, damping), 17 predictive back, 18 anchor (`aux` = anchor; float = gap),
+/// 19 scroll-to, 20 end back gesture, 21 scroll-to-x, 22 card dismiss gesture (iOS only).
 pub const OP_MOTION: i32 = 64;
 /// Fixed float payload width of an [`OP_MOTION`] record.
 pub const MOTION_FLOATS: usize = 7;
+/// Opcode tag for a node's semantic `tag` (`NodeBuilder::tag`), which no `MutationOp` carries: the
+/// iOS mounter reads it off the arena, and Java cannot.
+///
+/// Layout: `[OP_SET_TAG, hi, lo, string index]`, right after the node's [`OP_CREATE_VIEW`], so the
+/// view is what its tag asks for before anything styles, frames or attaches it. Only the
+/// [`HOST_TAGS`] are sent. A tag never changes under a mounted view: a rebuild that moves one
+/// replaces the tree.
+pub const OP_SET_TAG: i32 = 65;
+
+/// Opcode tag for what a `scion:native:*` node shows, once it is mounted and each time that changes.
+/// See [`NativeRequest`] for the layout. Four floats follow when it has a value.
+pub const OP_NATIVE: i32 = 66;
+
+/// The tags the Android mounter acts on. The rest stay in Rust: layout reads `scion:safe-*`,
+/// `scion:grid-cols=` and `scion:above-bar`, the core reads `scion:route:` and `scion:hook`, and the
+/// others are names for inspection. `scion:live-scroll` needs nothing here, because Android reports
+/// every scroll tick of every container; `scion:sheet` has no native sheet to go in.
+pub const HOST_TAGS: [&str; 7] = [
+    "scion:glass",
+    "scion:glass:clear",
+    "scion:glass:thin",
+    "scion:glass:thick",
+    "scion:paged",
+    "scion:clip",
+    "scion:scroll-reset",
+];
 
 /// Three flat primitive buffers representing an entire frame's [`MutationOp`] delta,
 /// flushed across the Android JNI boundary in a single `applyBatch(int[], float[], String[])` call.
@@ -170,44 +215,19 @@ pub enum PackError {
 /// Encodes a [`WidgetKind`] into its compact wire `i32` code.
 #[inline]
 pub const fn widget_kind_to_code(kind: WidgetKind) -> i32 {
-    match kind {
-        WidgetKind::Screen => 0,
-        WidgetKind::View => 1,
-        WidgetKind::Text => 2,
-        WidgetKind::Button => 3,
-        WidgetKind::TextInput => 4,
-        WidgetKind::ScrollView => 5,
-        WidgetKind::LazyList => 6,
-        WidgetKind::MetalSurface => 7,
-        WidgetKind::Image => 8,
-        WidgetKind::ProgressBar => 9,
-        WidgetKind::Shimmer => 10,
-        WidgetKind::WebView => 11,
-        WidgetKind::RichTextInput => 12,
-        WidgetKind::PlatformView => 13,
-    }
+    kind.code() as i32
 }
 
 /// Decodes a wire `i32` code back into a [`WidgetKind`].
 #[inline]
 pub const fn code_to_widget_kind(code: i32) -> Result<WidgetKind, PackError> {
-    match code {
-        0 => Ok(WidgetKind::Screen),
-        1 => Ok(WidgetKind::View),
-        2 => Ok(WidgetKind::Text),
-        3 => Ok(WidgetKind::Button),
-        4 => Ok(WidgetKind::TextInput),
-        5 => Ok(WidgetKind::ScrollView),
-        6 => Ok(WidgetKind::LazyList),
-        7 => Ok(WidgetKind::MetalSurface),
-        8 => Ok(WidgetKind::Image),
-        9 => Ok(WidgetKind::ProgressBar),
-        10 => Ok(WidgetKind::Shimmer),
-        11 => Ok(WidgetKind::WebView),
-        12 => Ok(WidgetKind::RichTextInput),
-        13 => Ok(WidgetKind::PlatformView),
-        other => Err(PackError::UnknownWidgetKind(other)),
+    if code >= 0
+        && code <= u8::MAX as i32
+        && let Some(kind) = WidgetKind::from_code(code as u8)
+    {
+        return Ok(kind);
     }
+    Err(PackError::UnknownWidgetKind(code))
 }
 
 /// Encodes an [`EventKind`] into its compact wire `i32` code.
@@ -224,6 +244,7 @@ pub const fn event_kind_to_code(event: EventKind) -> i32 {
         EventKind::Refresh => 7,
         EventKind::Pan => 8,
         EventKind::Navigation => 9,
+        EventKind::ValueChanged => 10,
     }
 }
 
@@ -241,6 +262,7 @@ pub const fn code_to_event_kind(code: i32) -> Result<EventKind, PackError> {
         7 => Ok(EventKind::Refresh),
         8 => Ok(EventKind::Pan),
         9 => Ok(EventKind::Navigation),
+        10 => Ok(EventKind::ValueChanged),
         other => Err(PackError::UnknownEventKind(other)),
     }
 }
@@ -280,6 +302,10 @@ pub const fn a11y_role_to_code(role: A11yRole) -> i32 {
         A11yRole::Tab => 7,
         A11yRole::List => 8,
         A11yRole::Alert => 9,
+        A11yRole::Switch => 10,
+        A11yRole::Checkbox => 11,
+        A11yRole::Radio => 12,
+        A11yRole::Slider => 13,
     }
 }
 
@@ -297,6 +323,10 @@ pub const fn code_to_a11y_role(code: i32) -> Result<A11yRole, PackError> {
         7 => Ok(A11yRole::Tab),
         8 => Ok(A11yRole::List),
         9 => Ok(A11yRole::Alert),
+        10 => Ok(A11yRole::Switch),
+        11 => Ok(A11yRole::Checkbox),
+        12 => Ok(A11yRole::Radio),
+        13 => Ok(A11yRole::Slider),
         other => Err(PackError::UnknownA11yRole(other)),
     }
 }
@@ -332,11 +362,23 @@ pub const fn android_argb_to_rgba(argb: i32) -> u32 {
 /// Packs a slice of [`MutationOp`]s verbatim into a [`PackedBatch`] without transforming
 /// coordinates, deduplicating UTF-8 strings into `strings`.
 pub fn pack_raw(ops: &[MutationOp]) -> PackedBatch {
+    pack_tagged(ops, |_| None)
+}
+
+/// [`pack_raw`], with an [`OP_SET_TAG`] record behind each created view that has a host tag.
+fn pack_tagged<'a>(ops: &[MutationOp], tag_of: impl Fn(NodeId) -> Option<&'a str>) -> PackedBatch {
     let mut batch = PackedBatch::default();
     let mut string_index: HashMap<String, i32> = HashMap::new();
 
     for op in ops {
         encode_op(op, &mut batch, &mut string_index);
+        if let MutationOp::CreateView { id, .. } = op
+            && let Some(tag) = tag_of(*id).filter(|tag| HOST_TAGS.contains(tag))
+        {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let tag = intern_string(tag, &mut batch, &mut string_index);
+            batch.opcodes.extend_from_slice(&[OP_SET_TAG, hi, lo, tag]);
+        }
     }
 
     batch
@@ -948,12 +990,111 @@ fn encode_op(
                 .opcodes
                 .extend_from_slice(&[OP_UPDATE_PLATFORM_VIEW, hi, lo, params]);
         }
+        MutationOp::RetainGhost { id, ghost } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let (ghi, glo) = node_id_to_i32_pair(*ghost);
+            batch.opcodes.extend_from_slice(&[OP_RETAIN_GHOST, hi, lo, ghi, glo]);
+        }
+        MutationOp::SetPlaceholder { id, text } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let text_idx = intern_string(text, batch, string_table);
+            batch.opcodes.extend_from_slice(&[OP_SET_PLACEHOLDER, hi, lo, text_idx]);
+        }
+        MutationOp::SetTextInsets { id, insets } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[OP_SET_TEXT_INSETS, hi, lo]);
+            batch.floats.extend_from_slice(&[insets.top, insets.bottom, insets.left, insets.right]);
+        }
+        MutationOp::SetSurface { id, surface } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let stops = surface.gradient.as_ref().map_or(0, |g| g.stops.len());
+            batch.opcodes.extend_from_slice(&[
+                OP_SET_SURFACE,
+                hi,
+                lo,
+                i32::from(surface.corners.bits()),
+                i32::from(surface.shadow.is_some()),
+                stops as i32,
+            ]);
+            if let Some(s) = surface.shadow {
+                batch.opcodes.push(s.color_rgba as i32);
+                batch.floats.extend_from_slice(&[s.x, s.y, s.blur, s.spread]);
+            }
+            if let Some(g) = surface.gradient.as_ref().filter(|_| stops > 0) {
+                match g.shape {
+                    GradientShape::Linear { angle_deg } => {
+                        batch.opcodes.push(0);
+                        batch.floats.push(angle_deg);
+                    }
+                    GradientShape::Radial { x, y, radius } => {
+                        batch.opcodes.push(1);
+                        batch.floats.extend_from_slice(&[x, y, radius]);
+                    }
+                }
+                for stop in &g.stops {
+                    batch.opcodes.push(stop.color_rgba as i32);
+                    batch.floats.push(stop.position);
+                }
+            }
+        }
+        MutationOp::SetControl { id, control } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[
+                OP_SET_CONTROL,
+                hi,
+                lo,
+                i32::from(control.enabled),
+                control.active_rgba as i32,
+                control.track_rgba as i32,
+                control.thumb_rgba as i32,
+            ]);
+            batch.floats.extend_from_slice(&[control.value, control.min, control.max, control.step]);
+        }
+        MutationOp::SetA11yState { id, state } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            let value_idx = intern_opt_string(state.value.as_deref(), batch, string_table);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_SET_A11Y_STATE, hi, lo, i32::from(state.flags()), value_idx]);
+        }
+        MutationOp::SetA11yTree { id, tree } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch
+                .opcodes
+                .extend_from_slice(&[OP_SET_A11Y_TREE, hi, lo, i32::from(tree.code())]);
+        }
+        MutationOp::AnnounceScreen { id } => {
+            let (hi, lo) = node_id_to_i32_pair(*id);
+            batch.opcodes.extend_from_slice(&[OP_ANNOUNCE_SCREEN, hi, lo]);
+        }
     }
 }
 
 /// Decodes a [`PackedBatch`] back into a `Vec<MutationOp>`, validating stream bounds and tags.
 pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
+    decode(batch).map(|decoded| decoded.ops)
+}
+
+/// The semantic tags in a [`PackedBatch`], by node, in the order the mounter reads them.
+pub fn unpack_tags(batch: &PackedBatch) -> Result<Vec<(NodeId, String)>, PackError> {
+    decode(batch).map(|decoded| decoded.tags)
+}
+
+/// The native requests in a [`PackedBatch`], in the order the mounter reads them.
+pub fn unpack_requests(batch: &PackedBatch) -> Result<Vec<NativeRequest>, PackError> {
+    decode(batch).map(|decoded| decoded.requests)
+}
+
+struct Decoded {
+    ops: Vec<MutationOp>,
+    tags: Vec<(NodeId, String)>,
+    requests: Vec<NativeRequest>,
+}
+
+fn decode(batch: &PackedBatch) -> Result<Decoded, PackError> {
     let mut ops = Vec::new();
+    let mut tags = Vec::new();
+    let mut requests = Vec::new();
     let mut oi = 0usize;
     let mut fi = 0usize;
 
@@ -1334,6 +1475,95 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                 let params = read_string(next_i32(&mut oi)?)?;
                 ops.push(MutationOp::UpdatePlatformView { id, params });
             }
+            OP_RETAIN_GHOST => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let ghost = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                ops.push(MutationOp::RetainGhost { id, ghost });
+            }
+            OP_SET_PLACEHOLDER => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let text = read_string(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::SetPlaceholder { id, text });
+            }
+            OP_SET_TEXT_INSETS => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let insets = Insets {
+                    top: next_f32(&mut fi)?,
+                    bottom: next_f32(&mut fi)?,
+                    left: next_f32(&mut fi)?,
+                    right: next_f32(&mut fi)?,
+                };
+                ops.push(MutationOp::SetTextInsets { id, insets });
+            }
+            OP_SET_SURFACE => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let corners = Corners::from_bits(next_i32(&mut oi)? as u8);
+                let has_shadow = next_i32(&mut oi)? != 0;
+                let count = next_len(&mut oi)?;
+                let shadow = if has_shadow {
+                    Some(Shadow {
+                        color_rgba: next_i32(&mut oi)? as u32,
+                        x: next_f32(&mut fi)?,
+                        y: next_f32(&mut fi)?,
+                        blur: next_f32(&mut fi)?,
+                        spread: next_f32(&mut fi)?,
+                    })
+                } else {
+                    None
+                };
+                let gradient = if count > 0 {
+                    let shape = if next_i32(&mut oi)? == 0 {
+                        GradientShape::Linear { angle_deg: next_f32(&mut fi)? }
+                    } else {
+                        GradientShape::Radial {
+                            x: next_f32(&mut fi)?,
+                            y: next_f32(&mut fi)?,
+                            radius: next_f32(&mut fi)?,
+                        }
+                    };
+                    let mut stops = Vec::new();
+                    for _ in 0..count {
+                        stops.push(GradientStop {
+                            color_rgba: next_i32(&mut oi)? as u32,
+                            position: next_f32(&mut fi)?,
+                        });
+                    }
+                    Some(Gradient { shape, stops })
+                } else {
+                    None
+                };
+                let surface = Box::new(SurfaceStyle { shadow, corners, gradient });
+                ops.push(MutationOp::SetSurface { id, surface });
+            }
+            OP_SET_CONTROL => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let control = ControlStyle {
+                    enabled: next_i32(&mut oi)? != 0,
+                    active_rgba: next_i32(&mut oi)? as u32,
+                    track_rgba: next_i32(&mut oi)? as u32,
+                    thumb_rgba: next_i32(&mut oi)? as u32,
+                    value: next_f32(&mut fi)?,
+                    min: next_f32(&mut fi)?,
+                    max: next_f32(&mut fi)?,
+                    step: next_f32(&mut fi)?,
+                };
+                ops.push(MutationOp::SetControl { id, control });
+            }
+            OP_SET_A11Y_STATE => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let flags = next_i32(&mut oi)? as u8;
+                let value = read_opt_string(next_i32(&mut oi)?)?;
+                ops.push(MutationOp::SetA11yState { id, state: A11yState::from_flags(flags, value) });
+            }
+            OP_SET_A11Y_TREE => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                let tree = A11yTree::from_code(next_i32(&mut oi)? as u8);
+                ops.push(MutationOp::SetA11yTree { id, tree });
+            }
+            OP_ANNOUNCE_SCREEN => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                ops.push(MutationOp::AnnounceScreen { id });
+            }
             OP_MOTION => {
                 // Motion records ride the same batch but are not mutation ops: skip them.
                 let mut ints = [0i32; 8];
@@ -1345,11 +1575,55 @@ pub fn unpack_batch(batch: &PackedBatch) -> Result<Vec<MutationOp>, PackError> {
                     next_f32(&mut fi)?;
                 }
             }
+            OP_SET_TAG => {
+                let id = node_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?);
+                tags.push((id, read_string(next_i32(&mut oi)?)?));
+            }
+            OP_NATIVE => {
+                let mut ints = [0i32; 18];
+                for slot in &mut ints {
+                    *slot = next_i32(&mut oi)?;
+                }
+                let [hi, lo, component, flags, open, ohi, olo, vhi, vlo, tint, tag, label, hint, title, message, ahi, alo, count] =
+                    ints;
+                let mut items = Vec::new();
+                for _ in 0..usize::try_from(count).map_err(|_| PackError::InvalidLength(count))? {
+                    items.push(NativeChoice {
+                        label: read_string(next_i32(&mut oi)?)?,
+                        spoken: read_string(next_i32(&mut oi)?)?,
+                        symbol: read_opt_string(next_i32(&mut oi)?)?,
+                        flags: next_i32(&mut oi)?,
+                        tap: handler_id_from_i32_pair(next_i32(&mut oi)?, next_i32(&mut oi)?),
+                    });
+                }
+                let mut value = [0.0; 4];
+                if flags & FLAG_VALUE != 0 {
+                    for part in &mut value {
+                        *part = next_f32(&mut fi)?;
+                    }
+                }
+                requests.push(NativeRequest {
+                    id: node_id_from_i32_pair(hi, lo),
+                    component,
+                    flags,
+                    open: (open >= 0).then(|| (open != 0, handler_id_from_i32_pair(ohi, olo))),
+                    value_handler: handler_id_from_i32_pair(vhi, vlo),
+                    value,
+                    tint: tint as u32,
+                    tag: read_string(tag)?,
+                    label: read_opt_string(label)?,
+                    hint: read_opt_string(hint)?,
+                    title: read_opt_string(title)?,
+                    message: read_opt_string(message)?,
+                    anchor: ((ahi, alo) != (0, 0)).then(|| node_id_from_i32_pair(ahi, alo)),
+                    items,
+                });
+            }
             other => return Err(PackError::UnknownOpcode(other)),
         }
     }
 
-    Ok(ops)
+    Ok(Decoded { ops, tags, requests })
 }
 
 fn base64_encode(input: &[u8]) -> String {
@@ -1488,6 +1762,23 @@ impl FrameResolver {
     }
 }
 
+/// A gesture recognizer the Java mounter must attach to a node's native view. Rust decides *that*
+/// a view is draggable or scroll-linked; Java only reports raw samples back, so no physics or
+/// policy crosses the boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GestureBind {
+    /// Attach a drag recognizer to this node's view.
+    Pan(NodeId),
+    /// Watch this scroll container's offset.
+    Scroll(NodeId),
+}
+
+/// A layout move to play back: the node, where it was, where it is, and its spring.
+pub type PendingFlip = (NodeId, (f32, f32, f32, f32), (f32, f32, f32, f32), scion_core::SpringConfig);
+
+/// A rescued exit to play: the ghost, its preset, and the size and opacity to resolve it against.
+pub type PendingGhostExit = (scion_core::GhostId, scion_core::Preset, (f32, f32), f32);
+
 /// Stateful frame packer transforming screen-space [`MutationOp`] deltas into parent-relative
 /// Android `FrameLayout` commands packed into a single [`PackedBatch`].
 #[derive(Clone, Debug, Default)]
@@ -1497,8 +1788,39 @@ pub struct AndroidFramePacker {
     /// not sent again (a parent move re-deriving an unchanged child, a layout pass that lands on
     /// the same snapped rectangle).
     sent_frames: HashMap<NodeId, Frame>,
+    /// `Viewport::scale_factor` of the last frame; `None` before the first.
+    scale_factor: Option<f32>,
+    /// The next frame is the first at a new density: views hold `sent_frames` in the old pixels.
+    redensified: bool,
+    /// The opacity last sent for each node, which a fade ends at or starts from.
+    opacities: HashMap<NodeId, f32>,
     /// Nodes whose staggered entrance already played (replayed when re-shown).
     entered: std::collections::HashSet<NodeId>,
+    /// Nodes destroyed by the frame just packed, drained by the host so it can stop any motion
+    /// still driving a view that no longer exists.
+    destroyed: Vec<NodeId>,
+    /// Nodes whose native view was created by the frame just packed, so an entrance preset plays
+    /// exactly once per (re-)mount rather than on every flush that touches the node.
+    created: Vec<NodeId>,
+    /// Nodes in [`Self::created`] with `.with_native_view(..)` hooks, which run once Java has
+    /// mounted the frame.
+    hooked: Vec<NodeId>,
+    /// Mounted `scion:native:*` nodes, with what Java was last told about each.
+    requests: Vec<(NodeId, Option<NativeRequest>)>,
+    /// Exit presets registered by `.exiting(..)`, consulted when the node is destroyed.
+    exits: HashMap<NodeId, scion_core::Preset>,
+    /// Springs registered by `.layout_transition(..)`, consulted when the node's frame moves.
+    layout_transitions: HashMap<NodeId, scion_core::SpringConfig>,
+    /// Ghosts rescued from this flush's teardown: their view stays mounted while the exit plays.
+    pending_ghost_exits: Vec<PendingGhostExit>,
+    /// FLIP play-backs to launch. The engine inverts them, because it knows the current transform.
+    pending_flips: Vec<PendingFlip>,
+    /// Pan drivers registered by `.on_pan_motion(..)`, read when a drag sample arrives.
+    pan_motions: HashMap<NodeId, scion_core::PanMotionConfig>,
+    /// Scroll-linked bindings registered by `.on_scroll_motion(..)`, read when the offset moves.
+    scroll_motions: HashMap<NodeId, scion_core::ScrollMotionBinding>,
+    /// Recognizers Java still has to attach, drained once per frame by the host.
+    pending_gesture_binds: Vec<GestureBind>,
     web_policies: WebPolicies,
     /// Mirror of every op packed for the mounter, for `scion dev` in-place reloads.
     #[cfg(scion_hot)]
@@ -1540,9 +1862,177 @@ impl AndroidFramePacker {
         self.web_policies.clone()
     }
 
+    /// Registers the exit preset `.exiting(..)` asked for; consulted when `node` is destroyed.
+    pub fn register_exit(&mut self, node: NodeId, preset: scion_core::Preset) {
+        self.exits.insert(node, preset);
+    }
+
+    /// Registers the FLIP spring `.layout_transition(..)` asked for; consulted when `node` moves.
+    pub fn register_layout_transition(&mut self, node: NodeId, spring: scion_core::SpringConfig) {
+        self.layout_transitions.insert(node, spring);
+    }
+
+    /// Registers a velocity-preserving pan driver for `node`.
+    pub fn register_pan_motion(&mut self, node: NodeId, config: scion_core::PanMotionConfig) {
+        // The builder re-enqueues this on every rebuild. Only report a bind when the recognizer
+        // Java must attach actually changed, so a steady UI costs no JNI calls per frame.
+        let axis_changed = self.pan_motions.get(&node).map(|prev| prev.axis) != Some(config.axis);
+        self.pan_motions.insert(node, config);
+        if axis_changed {
+            self.pending_gesture_binds.push(GestureBind::Pan(node));
+        }
+    }
+
+    /// The pan driver registered for `node`, if it is draggable.
+    #[must_use]
+    pub fn pan_motion(&self, node: NodeId) -> Option<&scion_core::PanMotionConfig> {
+        self.pan_motions.get(&node)
+    }
+
+    /// Links scroll container `node`'s offset to derived channel animations.
+    pub fn register_scroll_motion(&mut self, node: NodeId, binding: scion_core::ScrollMotionBinding) {
+        // Java's listener is offset-only, so it needs re-attaching only for a container it is not
+        // already watching; a changed mapping is read from here on the next offset report.
+        let first = !self.scroll_motions.contains_key(&node);
+        self.scroll_motions.insert(node, binding);
+        if first {
+            self.pending_gesture_binds.push(GestureBind::Scroll(node));
+        }
+    }
+
+    /// Takes the gesture recognizers Java must attach for nodes bound since the last call.
+    pub fn take_pending_gesture_binds(&mut self) -> Vec<GestureBind> {
+        std::mem::take(&mut self.pending_gesture_binds)
+    }
+
+    /// Drops every motion registration before a full teardown, so the destroys the host is about
+    /// to pack reach Java as real destroys instead of being withheld for exits that no longer have
+    /// anything to animate.
+    ///
+    /// Without this a live rebuild withholds the outgoing tree's destroys, leaving stale native
+    /// views mounted underneath the new tree, and a surviving exit can later free a node id the
+    /// rebuilt runtime has reissued.
+    pub fn reset_motion_for_rebuild(&mut self) {
+        self.exits.clear();
+        self.layout_transitions.clear();
+        self.pan_motions.clear();
+        self.scroll_motions.clear();
+        self.pending_ghost_exits.clear();
+        self.pending_flips.clear();
+        self.pending_gesture_binds.clear();
+    }
+
+    /// The exits and layout transitions registered for the mounted tree.
+    #[must_use]
+    pub fn motion_registrations(
+        &self,
+    ) -> (&HashMap<NodeId, scion_core::Preset>, &HashMap<NodeId, scion_core::SpringConfig>) {
+        (&self.exits, &self.layout_transitions)
+    }
+
+    /// Forgets the frames of ghosts Java is about to free.
+    pub fn release_ghosts(&mut self, ghosts: &[scion_core::GhostId]) {
+        for ghost in ghosts {
+            self.resolver.remove(ghost.0);
+            self.sent_frames.remove(&ghost.0);
+            self.opacities.remove(&ghost.0);
+        }
+    }
+
+    /// The scroll-linked binding registered for container `node`, if any.
+    #[must_use]
+    pub fn scroll_motion(&self, node: NodeId) -> Option<&scion_core::ScrollMotionBinding> {
+        self.scroll_motions.get(&node)
+    }
+
+    /// Takes the nodes whose view was created by the frames packed since the last call.
+    pub fn take_created(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.created)
+    }
+
+    /// Takes the nodes whose view was created since the last call and that have
+    /// `.with_native_view(..)` hooks waiting for it.
+    pub fn take_hooked(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.hooked)
+    }
+
+    /// Takes the ghosts rescued from teardown, with the preset and what to resolve it against.
+    pub fn take_pending_ghost_exits(&mut self) -> Vec<PendingGhostExit> {
+        std::mem::take(&mut self.pending_ghost_exits)
+    }
+
+    /// Takes the FLIP play-backs queued by layout moves since the last call.
+    pub fn take_pending_flips(&mut self) -> Vec<PendingFlip> {
+        std::mem::take(&mut self.pending_flips)
+    }
+
+    /// The last frame sent for `node`, used to resolve a preset against the node's own bounds.
+    pub fn node_size(&self, node: NodeId) -> Option<(f32, f32)> {
+        self.sent_frames.get(&node).map(|f| (f.width, f.height))
+    }
+
+    /// The opacity last sent for `node` (opaque until one is).
+    #[must_use]
+    pub fn node_opacity(&self, node: NodeId) -> f32 {
+        self.opacities.get(&node).copied().unwrap_or(1.0)
+    }
+
+    /// Takes the nodes destroyed by the frames packed since the last call.
+    ///
+    /// The host stops the motion engine's tracks for these so physics never keeps integrating —
+    /// and the frame clock never stays awake — for a view that no longer exists.
+    pub fn take_destroyed(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.destroyed)
+    }
+
+    /// Tells the packer the density Java applies the next frame at. After a change that frame is sent
+    /// in full, since the same dp are now other pixels.
+    fn set_scale_factor(&mut self, scale_factor: f32) {
+        self.redensified |= self.scale_factor.replace(scale_factor).is_some_and(|last| last != scale_factor);
+    }
+
     /// Resolves screen-space frames into parent-relative Android dp coordinates and encodes
     /// all operations into one [`PackedBatch`].
+    ///
+    /// For ops with no arena behind them (a teardown, an interpreted guest frame): views created
+    /// here have no tags and no native-view hooks. A frame of `runtime` takes
+    /// [`Self::pack_frame_of`].
     pub fn pack_frame(&mut self, ops: &[MutationOp]) -> PackedBatch {
+        pack_raw(&self.resolve(ops))
+    }
+
+    /// [`Self::pack_frame`] for a frame of `runtime`, whose nodes say what the views created by it
+    /// are for: their semantic tags travel with them ([`OP_SET_TAG`]), and the ones with
+    /// `.with_native_view(..)` hooks are kept for [`Self::take_hooked`].
+    pub fn pack_frame_of(&mut self, ops: &[MutationOp], runtime: &Runtime) -> PackedBatch {
+        let resolved = self.resolve(ops);
+        let tag_of = |id| runtime.get_node(id).and_then(|node| node.tag.as_deref());
+        for op in &resolved {
+            let MutationOp::CreateView { id, kind } = op else { continue };
+            if runtime.has_native_view_hooks(*id) {
+                self.hooked.push(*id);
+            }
+            if tag_of(*id).is_some_and(|tag| native::accepts(tag, *kind)) {
+                self.requests.push((*id, None));
+            }
+        }
+        pack_tagged(&resolved, tag_of)
+    }
+
+    /// Appends an [`OP_NATIVE`] record for each request that shows something new, and for the owner
+    /// of every handler in `ran`: the control on screen has already moved to what the user chose, and
+    /// when the app did not take that over nothing changed here to say so.
+    fn pack_requests(&mut self, batch: &mut PackedBatch, runtime: &Runtime, ran: &[HandlerId]) {
+        for (id, sent) in &mut self.requests {
+            let Some(now) = NativeRequest::read(runtime, *id) else { continue };
+            if sent.as_ref() != Some(&now) || ran.iter().any(|handler| now.runs(*handler)) {
+                now.encode(batch);
+                *sent = Some(now);
+            }
+        }
+    }
+
+    fn resolve(&mut self, ops: &[MutationOp]) -> Vec<MutationOp> {
         #[cfg(scion_hot)]
         self.hot.observe(ops);
         let mut resolved = Vec::with_capacity(ops.len());
@@ -1569,15 +2059,46 @@ impl AndroidFramePacker {
                         });
                     }
                 }
+                MutationOp::CreateView { id, .. } => {
+                    self.created.push(*id);
+                    resolved.push(op.clone());
+                }
                 MutationOp::DetachChild { parent, child } => {
                     self.resolver.detach(*parent, *child);
                     resolved.push(op.clone());
                 }
                 MutationOp::DestroyView { id } => {
+                    self.requests.retain(|(request, _)| request != id);
+                    let exit = self.exits.remove(id);
+                    let size = self
+                        .sent_frames
+                        .get(id)
+                        .map_or((0.0, 0.0), |f| (f.width, f.height));
+                    let opacity = self.opacities.remove(id).unwrap_or(1.0);
                     self.resolver.remove(*id);
                     self.sent_frames.remove(id);
+                    self.layout_transitions.remove(id);
+                    // A destroyed node's recognizers go with its view: a recycled NodeId must not
+                    // inherit a drag, and a queued bind for a view that no longer exists is dropped.
+                    self.pan_motions.remove(id);
+                    self.scroll_motions.remove(id);
+                    self.pending_gesture_binds
+                        .retain(|bind| !matches!(bind, GestureBind::Pan(n) | GestureBind::Scroll(n) if n == id));
                     self.web_policies.set(*id, None);
-                    resolved.push(op.clone());
+                    if let Some(preset) = exit {
+                        // The view outlives the node: hold it mounted, play the exit on it, and
+                        // destroy it only when the engine reports the exit settled. The destroy op
+                        // is deliberately not emitted here.
+                        self.pending_ghost_exits.push((
+                            scion_core::GhostId(*id),
+                            preset,
+                            size,
+                            opacity,
+                        ));
+                    } else {
+                        self.destroyed.push(*id);
+                        resolved.push(op.clone());
+                    }
                 }
                 MutationOp::SetFrame {
                     id,
@@ -1619,11 +2140,15 @@ impl AndroidFramePacker {
                     self.web_policies.set(*id, Some(config.policy().clone()));
                     resolved.push(op.clone());
                 }
+                MutationOp::SetVisibility { id, opacity, .. } => {
+                    self.opacities.insert(*id, *opacity);
+                    resolved.push(op.clone());
+                }
                 other => resolved.push(other.clone()),
             }
         }
         self.dedup_frames(&mut resolved);
-        pack_raw(&resolved)
+        resolved
     }
 
     /// Keeps one `SetFrame` per node per frame (the last, where it keeps its place after the
@@ -1642,6 +2167,7 @@ impl AndroidFramePacker {
         if frame_ops == 0 {
             return;
         }
+        let redensified = std::mem::take(&mut self.redensified);
         let mut index = 0usize;
         ops.retain(|op| {
             let i = index;
@@ -1653,8 +2179,38 @@ impl AndroidFramePacker {
                 return false;
             }
             let frame = Frame { x: *x, y: *y, width: *width, height: *height };
-            self.sent_frames.insert(*id, frame) != Some(frame)
+            let previous = self.sent_frames.insert(*id, frame);
+            if let Some(pre) = previous
+                && pre != frame
+                && let Some(spring) = self.layout_transitions.get(id).copied()
+            {
+                // FLIP: the view is already at its new frame, so the engine inverts the delta and
+                // springs it back to identity from where it visually was.
+                self.pending_flips.push((
+                    *id,
+                    (pre.x, pre.y, pre.width, pre.height),
+                    (frame.x, frame.y, frame.width, frame.height),
+                    spring,
+                ));
+            }
+            redensified || previous != Some(frame)
         });
+    }
+}
+
+/// Why the app was opened, from the `kind` and the texts of `ScionLaunch.java`. An empty text is none.
+pub fn launch_reason_from_wire(kind: i32, id: String, link: String, payload_json: String) -> LaunchReason {
+    match kind {
+        1 => LaunchReason::Link { url: link },
+        2 => LaunchReason::Notification {
+            id,
+            // The runner posts no buttons yet, and Firebase does not say which one it was.
+            action: None,
+            link: (!link.is_empty()).then_some(link),
+            payload_json,
+        },
+        3 => LaunchReason::Restored,
+        _ => LaunchReason::User,
     }
 }
 
@@ -1691,6 +2247,22 @@ pub fn normalize_viewport(
     }
 }
 
+/// The haptic `payload` plays, if the builder of `handler_id`'s node set one with `.haptic(..)`: on
+/// a tap, when a switch turns, and when a slider moves from one step to another.
+pub fn event_haptic(runtime: &Runtime, handler_id: HandlerId, payload: &EventPayload) -> Option<HapticStyle> {
+    let kind = match payload {
+        EventPayload::Click => EventKind::Tap,
+        EventPayload::Value(_) => EventKind::ValueChanged,
+        _ => return None,
+    };
+    let (_, node) = runtime
+        .nodes()
+        .find(|(_, node)| node.event_handlers.get(&kind) == Some(&handler_id))?;
+    // Without steps there is a new value on every frame of a drag.
+    let stepless = node.kind == WidgetKind::Slider && node.control.is_some_and(|control| control.step == 0.0);
+    node.haptic.filter(|_| !stepless)
+}
+
 /// A native Android widget event queued for dispatch into `scion-core`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingEvent {
@@ -1704,6 +2276,8 @@ pub struct PendingEvent {
 #[derive(Clone, Debug, Default)]
 pub struct EventQueue {
     events: VecDeque<PendingEvent>,
+    /// Handlers run since [`Self::take_ran`].
+    ran: Vec<HandlerId>,
 }
 
 impl EventQueue {
@@ -1739,11 +2313,17 @@ impl EventQueue {
     pub fn flush_into(&mut self, runtime: &mut Runtime) -> usize {
         let mut dispatched = 0;
         while let Some(ev) = self.events.pop_front() {
+            self.ran.push(ev.handler_id);
             if runtime.dispatch_event(ev.handler_id, ev.payload) {
                 dispatched += 1;
             }
         }
         dispatched
+    }
+
+    /// Takes the handlers events were dispatched to since the last call.
+    fn take_ran(&mut self) -> Vec<HandlerId> {
+        std::mem::take(&mut self.ran)
     }
 }
 
@@ -1835,7 +2415,10 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
                 f[2] = spring.damping_ratio;
                 16
             }
-            MotionKind::PredictiveBack => 17,
+            // A card is pulled down on iOS. Here the system's back gesture closes it, as it does any
+            // screen, and the runner has to know that there is one to close.
+            MotionKind::PredictiveBack | MotionKind::BackGesture { .. } | MotionKind::DismissGesture { .. } => 17,
+            MotionKind::EndBackGesture => 20,
             MotionKind::Anchor { anchor, gap } => {
                 aux = node_id_to_i32_pair(*anchor);
                 f[0] = *gap;
@@ -1845,6 +2428,11 @@ pub fn pack_motions(batch: &mut PackedBatch, commands: &[MotionCommand]) {
                 f[0] = *y;
                 f[1] = if *animated { 1.0 } else { 0.0 };
                 19
+            }
+            MotionKind::ScrollToX { x, animated } => {
+                f[0] = *x;
+                f[1] = if *animated { 1.0 } else { 0.0 };
+                21
             }
             MotionKind::AttachSwipeRow { content, actions_width } => {
                 aux = node_id_to_i32_pair(*content);
@@ -1889,12 +2477,7 @@ impl AndroidFramePacker {
             if self.entered.insert(id) {
                 out.push(MotionCommand {
                     node: id,
-                    kind: MotionKind::Entrance {
-                        delay_ms: (index as u32).min(24) * delay,
-                        offset_y: 12.0,
-                        from_scale: 0.97,
-                        spring: Spring::gentle(),
-                    },
+                    kind: scion_layout::motion::staggered_entrance(index, delay),
                     haptic: None,
                 });
             }
@@ -1912,6 +2495,19 @@ pub fn flush_frame_batch(
     events: &mut EventQueue,
     packer: &mut AndroidFramePacker,
 ) -> PackedBatch {
+    flush_frame_batch_with_motion(runtime, layout, measurer, events, packer, None)
+}
+
+/// Like [`flush_frame_batch`], reconciling style/visibility ops against a live [`MotionEngine`] so
+/// the engine and active gestures remain the single owner of every animated property.
+pub fn flush_frame_batch_with_motion(
+    runtime: &mut Runtime,
+    layout: &mut LayoutEngine,
+    measurer: &mut impl TextMeasurer,
+    events: &mut EventQueue,
+    packer: &mut AndroidFramePacker,
+    mut motion_engine: Option<&mut scion_core::MotionEngine>,
+) -> PackedBatch {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     use scion_core::devtools::{Stage, StageTimer};
     #[cfg(any(debug_assertions, feature = "devtools"))]
@@ -1923,17 +2519,43 @@ pub fn flush_frame_batch(
     #[cfg(any(debug_assertions, feature = "devtools"))]
     let timer = StageTimer::start(Stage::TaffyLayout);
     if runtime.is_layout_dirty() || !ops.is_empty() {
+        scion_layout::register_fonts(&ops, measurer);
         let layout_ops = layout.compute(runtime, measurer);
         ops.extend(layout_ops);
+    }
+    if let Some(engine) = motion_engine.as_deref_mut() {
+        engine.reconcile(&mut ops);
     }
     #[cfg(any(debug_assertions, feature = "devtools"))]
     let _ = timer.stop();
     #[cfg(any(debug_assertions, feature = "devtools"))]
     let timer = StageTimer::start(Stage::WireEncode);
-    let mut batch = packer.pack_frame(&ops);
+    packer.set_scale_factor(runtime.viewport().scale_factor);
+    let mut batch = packer.pack_frame_of(&ops, runtime);
+    attach_root(&mut batch, &ops, runtime);
+    let ran = events.take_ran();
+    if !(ops.is_empty() && ran.is_empty()) {
+        packer.pack_requests(&mut batch, runtime, &ran);
+    }
     // Kinetic motion rides the same single JNI crossing, after the frame's ops.
     let mut motions = packer.entrance_motions(&ops, runtime);
     motions.extend(scion_layout::motion::drain());
+    if let Some(engine) = motion_engine {
+        motions.retain(|cmd| match cmd.kind {
+            // The setting that reduces motion here makes the system's own animators take no time, so
+            // the fade that is left of an entrance has to be the engine's.
+            MotionKind::Entrance { .. } if scion_layout::motion::reduced_motion() => {
+                engine.enter(cmd.node, &scion_core::Preset::FadeIn, (0.0, 0.0));
+                false
+            }
+            MotionKind::Pop { .. }
+            | MotionKind::Shake
+            | MotionKind::Animate { .. }
+            | MotionKind::Entrance { .. } => engine.lend(cmd.node, true, true),
+            MotionKind::Pulse { .. } => engine.lend(cmd.node, false, true),
+            _ => true,
+        });
+    }
     pack_motions(&mut batch, &motions);
     #[cfg(any(debug_assertions, feature = "devtools"))]
     {
@@ -1942,6 +2564,22 @@ pub fn flush_frame_batch(
         scion_core::devtools::stream_ops(scion_core::devtools::FRAMES.latest_frame() + 1, &ops);
     }
     batch
+}
+
+/// Puts a new root in the activity's container, for which the null id stands. Java does that itself
+/// for a `Screen`; a root of any other kind has no parent to appear in.
+fn attach_root(batch: &mut PackedBatch, ops: &[MutationOp], runtime: &Runtime) {
+    let is_new_root = |op: &MutationOp| {
+        matches!(op, MutationOp::CreateView { id, kind } if Some(*id) == runtime.root() && *kind != WidgetKind::Screen)
+    };
+    if let Some(root) = runtime.root()
+        && ops.iter().any(is_new_root)
+    {
+        let (parent_hi, parent_lo) = node_id_to_i32_pair(NodeId::default());
+        let (hi, lo) = node_id_to_i32_pair(root);
+        // Below any screen built beside it, as the order of creation has it.
+        batch.opcodes.extend_from_slice(&[OP_ATTACH_CHILD, parent_hi, parent_lo, hi, lo, 0]);
+    }
 }
 
 /// Most text [`StringInterner`] remembers, so that text which is never repeated does not pile up.
@@ -2150,9 +2788,199 @@ mod adversarial_tests {
 }
 
 #[cfg(test)]
+mod engine_motion_tests {
+    use super::*;
+    use scion_core::{Preset, SpringConfig};
+
+    fn node(n: i32) -> NodeId {
+        node_id_from_i32_pair(0, n)
+    }
+
+    fn frame_op(id: NodeId, x: f32, y: f32) -> MutationOp {
+        MutationOp::SetFrame { id, x, y, width: 100.0, height: 40.0, transition: None }
+    }
+
+    #[test]
+    fn a_created_view_is_reported_once_so_an_entrance_cannot_replay() {
+        let mut packer = AndroidFramePacker::new();
+        let id = node(1);
+        packer.pack_frame(&[MutationOp::CreateView { id, kind: WidgetKind::View }]);
+        assert_eq!(packer.take_created(), vec![id]);
+        // A later flush that merely re-frames the node must not look like a fresh mount.
+        packer.pack_frame(&[frame_op(id, 0.0, 0.0)]);
+        assert!(packer.take_created().is_empty());
+    }
+
+    #[test]
+    fn a_node_with_an_exit_keeps_its_view_mounted_instead_of_being_destroyed() {
+        let mut packer = AndroidFramePacker::new();
+        let id = node(2);
+        packer.pack_frame(&[
+            MutationOp::CreateView {
+                id,
+                kind: WidgetKind::View,
+            },
+            MutationOp::SetVisibility {
+                id,
+                hidden: false,
+                opacity: 0.5,
+                transition: None,
+            },
+            frame_op(id, 0.0, 0.0),
+        ]);
+        let _ = packer.take_created();
+        assert_eq!(
+            packer.node_opacity(id),
+            0.5,
+            "an entrance fades to the node's own opacity"
+        );
+        packer.register_exit(id, Preset::FadeOut);
+
+        let batch = packer.pack_frame(&[MutationOp::DestroyView { id }]);
+        let ops = unpack_batch(&batch).expect("decodes");
+        assert!(
+            !ops.iter().any(|op| matches!(op, MutationOp::DestroyView { .. })),
+            "the view must survive the frame so the exit has something to animate"
+        );
+        assert!(packer.take_destroyed().is_empty(), "it is not gone yet, so motion is not stopped");
+
+        let pending = packer.take_pending_ghost_exits();
+        assert_eq!(pending.len(), 1);
+        let (ghost, _, size, opacity) = &pending[0];
+        assert_eq!(ghost.0, id);
+        assert_eq!(
+            *size,
+            (100.0, 40.0),
+            "the preset resolves against the node's own bounds"
+        );
+        assert_eq!(*opacity, 0.5, "the exit fades from the node's own opacity");
+        assert_eq!(
+            packer.node_opacity(id),
+            1.0,
+            "a recycled id must not inherit the opacity"
+        );
+    }
+
+    #[test]
+    fn a_node_without_an_exit_is_destroyed_and_reported_for_motion_teardown() {
+        let mut packer = AndroidFramePacker::new();
+        let id = node(3);
+        packer.pack_frame(&[MutationOp::CreateView { id, kind: WidgetKind::View }]);
+        let batch = packer.pack_frame(&[MutationOp::DestroyView { id }]);
+        let ops = unpack_batch(&batch).expect("decodes");
+        assert!(ops.iter().any(|op| matches!(op, MutationOp::DestroyView { .. })));
+        assert_eq!(packer.take_destroyed(), vec![id]);
+        assert!(packer.take_pending_ghost_exits().is_empty());
+    }
+
+    #[test]
+    fn a_moved_node_with_a_layout_transition_queues_an_inverted_flip() {
+        let mut packer = AndroidFramePacker::new();
+        let id = node(4);
+        packer.pack_frame(&[
+            MutationOp::CreateView { id, kind: WidgetKind::View },
+            frame_op(id, 0.0, 0.0),
+        ]);
+        packer.register_layout_transition(id, SpringConfig::default());
+        assert!(packer.take_pending_flips().is_empty(), "registering alone animates nothing");
+
+        packer.pack_frame(&[frame_op(id, 0.0, 60.0)]);
+        let flips = packer.take_pending_flips();
+        assert_eq!(flips.len(), 1, "the move queues exactly one play-back");
+        let (flipped, pre, post, _) = flips[0];
+        assert_eq!(flipped, id);
+        let inverted = scion_core::MotionEngine::new().flip_from_pose(id, pre, post);
+        // The view is already at y=60, so the inversion puts it visually back at y=0.
+        assert!(inverted.translate_y < 0.0, "inverted delta, got {}", inverted.translate_y);
+    }
+
+    #[test]
+    fn a_ghost_is_placed_under_its_new_parent_and_forgotten_once_released() {
+        let (id, root, ghost) = (node(7), node(8), node(9));
+        let mut packer = AndroidFramePacker::new();
+        packer.pack_frame(&[
+            MutationOp::CreateView { id, kind: WidgetKind::View },
+            frame_op(id, 10.0, 30.0),
+        ]);
+        packer.register_exit(id, Preset::FadeOut);
+        // What a rebuild packs: registrations go first, so nothing is withheld for them.
+        packer.reset_motion_for_rebuild();
+        let retained = MutationOp::RetainGhost { id, ghost };
+        let teardown = packer.pack_frame(std::slice::from_ref(&retained));
+        assert_eq!(unpack_batch(&teardown).expect("decodes"), vec![retained]);
+        assert!(packer.take_pending_ghost_exits().is_empty(), "the pool owns this exit");
+
+        // The next tree gets a fresh packer, then the ghost is placed in it.
+        let mut packer = AndroidFramePacker::new();
+        packer.pack_frame(&[
+            MutationOp::CreateView { id: root, kind: WidgetKind::View },
+            frame_op(root, 4.0, 20.0),
+        ]);
+        let placed = packer.pack_frame(&[
+            MutationOp::AttachChild { parent: root, child: ghost, index: 0 },
+            frame_op(ghost, 10.0, 30.0),
+        ]);
+        let ops = unpack_batch(&placed).expect("decodes");
+        assert!(ops.contains(&frame_op(ghost, 6.0, 10.0)), "parent-relative: {ops:?}");
+
+        packer.release_ghosts(&[scion_core::GhostId(ghost)]);
+        let moved = packer.pack_frame(&[frame_op(root, 4.0, 50.0)]);
+        assert_eq!(unpack_batch(&moved).expect("decodes"), vec![frame_op(root, 4.0, 50.0)]);
+    }
+
+    #[test]
+    fn a_resized_node_inverts_about_the_centre_android_scales_from() {
+        let mut packer = AndroidFramePacker::new();
+        let id = node(4);
+        let sized = |height| MutationOp::SetFrame { id, x: 0.0, y: 0.0, width: 100.0, height, transition: None };
+        packer.pack_frame(&[MutationOp::CreateView { id, kind: WidgetKind::View }, sized(60.0)]);
+        packer.register_layout_transition(id, SpringConfig::default());
+        packer.pack_frame(&[sized(160.0)]);
+        let (_, pre, post, _) = packer.take_pending_flips()[0];
+        let inverted = scion_core::MotionEngine::new().flip_from_pose(id, pre, post);
+        let top = 80.0 + inverted.translate_y - 80.0 * inverted.scale_y;
+        assert!(top.abs() < 1e-3, "the top edge never moved in layout, but it shows at {top}");
+    }
+
+    #[test]
+    fn a_node_that_did_not_move_queues_no_flip() {
+        let mut packer = AndroidFramePacker::new();
+        let id = node(5);
+        packer.pack_frame(&[
+            MutationOp::CreateView { id, kind: WidgetKind::View },
+            frame_op(id, 10.0, 10.0),
+        ]);
+        packer.register_layout_transition(id, SpringConfig::default());
+        packer.pack_frame(&[frame_op(id, 10.0, 10.0)]);
+        assert!(packer.take_pending_flips().is_empty(), "an unchanged frame is not a transition");
+    }
+
+    #[test]
+    fn destroying_a_node_forgets_the_policies_registered_for_it() {
+        let mut packer = AndroidFramePacker::new();
+        let id = node(6);
+        packer.pack_frame(&[
+            MutationOp::CreateView { id, kind: WidgetKind::View },
+            frame_op(id, 0.0, 0.0),
+        ]);
+        packer.register_layout_transition(id, SpringConfig::default());
+        packer.pack_frame(&[MutationOp::DestroyView { id }]);
+        let _ = packer.take_pending_flips();
+
+        // A recycled slot must not inherit the dead node's FLIP spring.
+        packer.pack_frame(&[
+            MutationOp::CreateView { id, kind: WidgetKind::View },
+            frame_op(id, 0.0, 0.0),
+        ]);
+        packer.pack_frame(&[frame_op(id, 0.0, 99.0)]);
+        assert!(packer.take_pending_flips().is_empty(), "the policy died with the node");
+    }
+}
+
+#[cfg(test)]
 mod motion_wire_tests {
     use super::*;
-    use scion_layout::motion::MotionTransform;
+    use scion_layout::motion::{MotionTransform, Spring};
 
     #[test]
     fn motion_records_have_fixed_width_and_are_skipped_by_unpack() {
@@ -2187,6 +3015,55 @@ mod motion_wire_tests {
         assert_eq!(batch.floats.len(), 4 * MOTION_FLOATS + 6);
         let decoded = unpack_batch(&batch).expect("decodes");
         assert_eq!(decoded, vec![MutationOp::PerformHaptic { style: HapticStyle::Light }]);
+    }
+
+    /// `ANIMATOR_DURATION_SCALE` of 0 is how Android asks for less motion, and with it an animator of the
+    /// runner is over as it starts. What is left of an entrance has to be stepped by the engine.
+    #[test]
+    fn a_staggered_entrance_is_the_runners_until_motion_is_reduced() {
+        for reduced in [false, true] {
+            scion_layout::motion::set_reduced_motion(reduced);
+            let mut rt = Runtime::new();
+            let mut tile = NodeId::default();
+            rt.build(|cx| {
+                cx.screen(|cx| tile = cx.view(|_| {}).height(40.0).entrance_stagger(2, 50).id());
+            });
+            let mut engine = scion_core::MotionEngine::new();
+            engine.set_system_reduce_motion(reduced);
+            let batch = flush_frame_batch_with_motion(
+                &mut rt,
+                &mut LayoutEngine::new(),
+                &mut scion_layout::MockTextMeasurer::new(),
+                &mut EventQueue::default(),
+                &mut AndroidFramePacker::new(),
+                Some(&mut engine),
+            );
+            scion_layout::motion::set_reduced_motion(false);
+            let (hi, lo) = node_id_to_i32_pair(tile);
+            let sent = batch.opcodes.windows(4).any(|op| op == [OP_MOTION, hi, lo, 7]);
+            assert_eq!((sent, engine.is_idle()), (!reduced, !reduced));
+            if reduced {
+                engine.step(1.0 / 60.0);
+                let first = *engine.pose(tile).unwrap();
+                assert!(first.opacity > 0.0 && first.opacity < 0.5 && first.translate_y == 0.0, "{first:?}");
+            }
+        }
+    }
+
+    /// The runner did nothing with a card's own gesture, so with a card on top it had nothing to go
+    /// back to, gave Back to the system, and the app closed with the card still open.
+    #[test]
+    fn back_is_the_way_out_of_a_card_as_of_any_screen() {
+        let node = node_id_from_i32_pair(3, 5);
+        let record = |kind| {
+            let mut batch = PackedBatch::default();
+            pack_motions(&mut batch, &[MotionCommand { node, kind, haptic: None }]);
+            batch.opcodes
+        };
+        assert_eq!(
+            record(MotionKind::DismissGesture { beneath: Some(node) }),
+            record(MotionKind::BackGesture { beneath: Some(node) })
+        );
     }
 
     #[test]
@@ -2266,11 +3143,12 @@ mod opcode_contract_tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), values.len(), "duplicate opcode ids: {ops:?}");
-        let mutation: Vec<i32> = ops.iter().filter(|(n, _)| n != "OP_MOTION").map(|(_, v)| *v).collect();
+        let beside = ["OP_MOTION", "OP_SET_TAG", "OP_NATIVE"];
+        let mutation: Vec<i32> = ops.iter().filter(|(n, _)| !beside.contains(&&n[..])).map(|(_, v)| *v).collect();
         assert!(mutation.windows(2).all(|w| w[0] < w[1]), "mutation opcodes out of order: {ops:?}");
         assert_eq!(mutation.first(), Some(&1));
-        assert!(mutation.iter().all(|v| *v < OP_MOTION), "OP_MOTION must sit above every mutation op");
-        const { assert!(OP_MOTION >= 64, "motion records live in the reserved 64+ range") };
+        assert!(mutation.iter().all(|v| *v < 64), "64+ is for records that are not mutation ops");
+        const { assert!(OP_MOTION >= 64 && OP_SET_TAG >= 64 && OP_NATIVE >= 64, "they live in the reserved 64+ range") };
     }
 
     #[test]

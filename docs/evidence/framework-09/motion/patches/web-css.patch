@@ -1,0 +1,15 @@
+diff --git a/crates/scion-web/src/shell.rs b/crates/scion-web/src/shell.rs
+index a17f545..1fce416 100644
+--- a/crates/scion-web/src/shell.rs
++++ b/crates/scion-web/src/shell.rs
+@@ -139,6 +139,10 @@ pub fn generate_web_shell_html(
+       transition: transform 200ms ease;
+     }}
+     .scion-switch:checked::before {{ transform: translateX(20px); }}
++    @media (prefers-reduced-motion: reduce) {{
++      /* The engine has its own answer. This is for what the page animates by itself. */
++      .device-bezel, #scion-root *, #scion-root *::before {{ transition-duration: 0.01ms !important; }}
++    }}
+     .scion-switch::after {{ content: ""; position: absolute; inset: -6px 0; }}
+     .scion-spinner::before {{
+       content: "";

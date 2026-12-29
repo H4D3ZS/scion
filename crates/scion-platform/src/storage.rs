@@ -1,16 +1,28 @@
-//! Batteries-included persistent storage: a typed key-value store (`storage::kv()`) and an
+//! Batteries-included persistent storage: a typed key-value store (`storage::kv()`), one document
+//! that is never lost without a word ([`SaveFile`]), changes that wait for a server ([`sync`]) and an
 //! optional versioned WAL SQLite helper (`storage::open_db`, behind the `sqlite` feature).
 //!
 //! The key-value store serializes values as JSON into a single atomically-rewritten map file under
-//! the app data directory (backed by `SecureStorage` on device). It is 100% Safe Rust and
-//! host-testable via [`kv_at`].
+//! the app data directory. It is 100% Safe Rust and host-testable via [`kv_at`]. In a browser the page
+//! keeps the file ([`disk`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use scion_core::{SnapshotError, StateSnapshot};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+pub mod disk;
+mod save_file;
+pub mod sync;
+
+use disk::Disk;
+pub use save_file::{Loaded, SaveFile, StorageFault};
+
+/// The file of a [`KvStore`], with all of its keys.
+const FILE: &str = "scion-kv.json";
 
 /// Errors returned by the storage helpers.
 #[derive(Debug)]
@@ -61,6 +73,10 @@ impl From<serde_json::Error> for StorageError {
 /// Returns the default app data directory: `$SCION_APP_DATA_DIR`, which the Android runner sets, else
 /// `Library/Application Support` in an iOS app's container, else `~/.scion/app-data`.
 fn default_app_data_dir() -> PathBuf {
+    // A name for the host, which keeps the files of each app apart.
+    if cfg!(target_family = "wasm") {
+        return PathBuf::from("data");
+    }
     if let Some(dir) = std::env::var_os("SCION_APP_DATA_DIR") {
         return PathBuf::from(dir);
     }
@@ -76,18 +92,26 @@ fn default_app_data_dir() -> PathBuf {
 }
 
 /// Typed key-value store serializing values as JSON into a single atomically-rewritten map file.
+///
+/// A write waits for the disk, which takes some milliseconds: write when something was changed, not while
+/// it is being dragged.
 pub struct KvStore {
     root: PathBuf,
+    disk: Arc<dyn Disk>,
 }
 
 impl KvStore {
+    /// A store under `root` on a disk of your own, for a test or another host.
+    pub fn on(disk: Arc<dyn Disk>, root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into(), disk }
+    }
+
     fn map_path(&self) -> PathBuf {
-        self.root.join("scion-kv.json")
+        self.root.join(FILE)
     }
 
     fn load(&self) -> Result<HashMap<String, serde_json::Value>, StorageError> {
-        let path = self.map_path();
-        match std::fs::read(&path) {
+        match self.disk.read(&self.map_path()) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
             Err(e) => Err(StorageError::Io(e)),
@@ -95,13 +119,7 @@ impl KvStore {
     }
 
     fn save(&self, map: &HashMap<String, serde_json::Value>) -> Result<(), StorageError> {
-        std::fs::create_dir_all(&self.root)?;
-        let bytes = serde_json::to_vec(map)?;
-        // Atomic replace via a sibling `.part` file.
-        let tmp = self.root.join("scion-kv.json.part");
-        std::fs::write(&tmp, &bytes)?;
-        std::fs::rename(&tmp, self.map_path())?;
-        Ok(())
+        Ok(self.disk.replace(&self.map_path(), &serde_json::to_vec(map)?)?)
     }
 
     /// Stores `value` under `key`, serialized as JSON.
@@ -131,16 +149,12 @@ impl KvStore {
 
     /// Saves the app state captured when it was backgrounded, replacing any earlier snapshot.
     pub fn save_snapshot(&self, snapshot: &StateSnapshot) -> Result<(), StorageError> {
-        std::fs::create_dir_all(&self.root)?;
-        let tmp = self.root.join("scion-state.snapshot.part");
-        std::fs::write(&tmp, snapshot.to_bytes())?;
-        std::fs::rename(&tmp, self.snapshot_path())?;
-        Ok(())
+        Ok(self.disk.replace(&self.snapshot_path(), &snapshot.to_bytes())?)
     }
 
     /// Reads the snapshot saved by [`Self::save_snapshot`], or `None` when there is none.
     pub fn load_snapshot(&self) -> Result<Option<StateSnapshot>, StorageError> {
-        match std::fs::read(self.snapshot_path()) {
+        match self.disk.read(&self.snapshot_path()) {
             Ok(bytes) => Ok(Some(StateSnapshot::from_bytes(&bytes)?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(StorageError::Io(e)),
@@ -159,14 +173,12 @@ impl KvStore {
 
 /// Returns the app-wide typed key-value store rooted at the default app data directory.
 pub fn kv() -> KvStore {
-    KvStore {
-        root: default_app_data_dir(),
-    }
+    kv_at(default_app_data_dir())
 }
 
 /// Returns a key-value store rooted at an explicit directory (for tests and scoped stores).
 pub fn kv_at(root: impl Into<PathBuf>) -> KvStore {
-    KvStore { root: root.into() }
+    KvStore::on(disk::installed(), root)
 }
 
 /// Opens (creating if needed) a versioned WAL SQLite database `name` under the app data directory,

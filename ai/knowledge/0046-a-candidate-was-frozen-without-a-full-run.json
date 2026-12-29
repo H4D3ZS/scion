@@ -1,0 +1,94 @@
+{
+  "area": [
+    "release",
+    "testing",
+    "evidence",
+    "agentic"
+  ],
+  "evidence": [
+    {
+      "contents": "The rounds on 431a793",
+      "path": "docs/evidence/framework-08/audit/gate-repeatability.md"
+    },
+    {
+      "contents": "The rounds on d2c3133",
+      "path": "docs/evidence/framework-08/audit/c1-gate-rounds.md"
+    },
+    {
+      "contents": "Sections 1.1 and 1.2",
+      "path": "docs/SCION_FRAMEWORK_08_4_COMPLETION_REPORT.md"
+    }
+  ],
+  "id": "0046-a-candidate-was-frozen-without-a-full-run",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The tests that my change touches pass, so the candidate is good.",
+      "correction": "They were found with a text search. The test that broke drives the program from outside and contains none of the words."
+    },
+    {
+      "assumption": "The full gate passed.",
+      "correction": "It had passed 54 commits earlier."
+    }
+  ],
+  "known_limitations": [
+    "`fae28ec` also removed the only assertions that a production build keeps its archive and dSYMs. That coverage is still missing.",
+    "Neither candidate of 08.4 has passed the gate. This entry says why; it does not say that the next one will.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "release_tests::a_miss_builds_in_the_cache_and_the_next_ship_is_a_hit",
+    "store_audit_tests::a_check_or_a_verify_that_never_ran_is_not_a_pass_for_a_store_build"
+  ],
+  "remediations": [
+    {
+      "change": "The cache test ships `post-dev`, which is not bound for a store (fae28ec).",
+      "label": "the test ships what may be shipped",
+      "order": 1,
+      "verification": "Step 14 of the rounds on d2c3133 no longer names it."
+    },
+    {
+      "label": "run everything on the candidate, once, before it is frozen",
+      "observation": "A rule for whoever cuts a candidate. Nothing enforces it. The SDLC design would refuse at the freeze by comparing two commit ids.",
+      "order": 2
+    }
+  ],
+  "reproduction": {
+    "generated-documents-not-generated": [
+      "At d2c3133, run `scion check --strict`"
+    ],
+    "subset-chosen-by-search": [
+      "At 431a793, run `release_tests::a_miss_builds_in_the_cache_and_the_next_ship_is_a_hit`"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "subset-chosen-by-search",
+      "statement": "`16cb7bc` made `scion ship` refuse a store build whose verify cannot run. A test of the build cache shipped exactly that. After the change five test targets were run, chosen by searching for words; this one was not among them, and the candidate was frozen.",
+      "trigger": "A guard that changes what an existing command accepts.",
+      "verified_by": "`git log 16cb7bc..431a793` on the test file is empty, and the test fails in every round and alone."
+    },
+    {
+      "id": "generated-documents-not-generated",
+      "statement": "`f2affbc` added a workspace member, and `ARCHITECTURE.md` and `llms.txt` were not generated again. One cause failed three steps, and the failure of SCION013 kept `cargo_check` from running at all.",
+      "trigger": "Any change of a public API or of the workspace members.",
+      "verified_by": "`scion check --strict` passes after `scion docs --write`."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "open",
+  "symptoms": [
+    "The first full run on a frozen candidate fails one test of 2,176, and the failure is the same in every round",
+    "A report names a green round, and that round was on another commit",
+    "The next candidate fails too, on documents that nobody generated again after a crate was added"
+  ],
+  "title": "A release candidate was frozen that had never passed the gate",
+  "version": "1.0.0"
+}

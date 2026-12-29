@@ -1,0 +1,21 @@
+aapt2 link against the manifest merge_android_manifest produces for sdk-browser.
+Toolchain: /Users/dev/Library/Android/sdk/build-tools/37.0.0
+Run 2026-12-29T01:59:55Z
+
+--- as-shipped: <intent> inserted before </application> (plugin.rs:897-904) ---
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.scion.qtest">
+    <application android:label="q">
+        <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent>
+    </application>
+</manifest>
+exit=1
+/tmp/scion-p2-queries/as-shipped.xml:4: error: unexpected element <intent> found in <manifest><application>.
+
+--- correct: <queries> as a child of <manifest> ---
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.scion.qtest">
+    <queries><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent></queries>
+    <application android:label="q"/>
+</manifest>
+exit=0 (no diagnostics)

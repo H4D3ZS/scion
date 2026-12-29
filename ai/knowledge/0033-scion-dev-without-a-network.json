@@ -1,0 +1,70 @@
+{
+  "area": [
+    "cli",
+    "dev-loop",
+    "offline"
+  ],
+  "evidence": [
+    {
+      "contents": "the paragraph on a session without a network",
+      "path": "docs/BUILD_TOOLCHAIN.md"
+    }
+  ],
+  "id": "0033-scion-dev-without-a-network",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "With the crates in the local registry and the platform filter of `20cb098`, `scion dev` starts without a network.",
+      "correction": "It did in the offline proof because `CARGO_NET_OFFLINE=true` was set there. Without that flag a fresh app, which has no lockfile, makes Cargo ask the registry for `config.json` before it resolves; Cargo retries and gives up after about 28 s, and the session dies at `cargo metadata`."
+    }
+  ],
+  "known_limitations": [
+    "The fallback is in the dev loop (`cargo metadata`, the guest build, the Simulator build). `cargo build` run by hand still needs `--offline` or `CARGO_NET_OFFLINE=true` without a network.",
+    "A crate that was never fetched is not in the local registry; the fallback cannot make it appear."
+  ],
+  "negative_results": [
+    {
+      "finding": "Always passing `--offline` would refuse the first fetch of a new dependency when a network is there. The fallback only follows a failure that names the network.",
+      "subject": "offline by default"
+    }
+  ],
+  "recorded": "2026-12-25",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "a stub DevTools device on loopback",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "hot_dev::tests::cargo_runs_again_offline_when_the_registry_is_out_of_reach"
+  ],
+  "remediations": [
+    {
+      "change": "`run_cargo` in the dev loop runs Cargo again with `--offline` when the first run failed with a message that names the registry or the connection, and says so once.",
+      "label": "offline fallback",
+      "order": 1,
+      "verification": "In a `sandbox-exec` profile that denies every outbound connection and without `CARGO_NET_OFFLINE`: `scion new`, session start in 58 s, three edits delivered to the stub device in 0.59–0.63 s, exit 0. Before the change the session died at `cargo metadata`."
+    }
+  ],
+  "reproduction": {
+    "fresh-app-asks-the-registry": [
+      "Block outbound connections (`sandbox-exec -p '(version 1)(allow default)(deny network-outbound) ...'`), unset `CARGO_NET_OFFLINE`.",
+      "`scion new farmapp`, then `scion dev --dir farmapp --package farmapp --no-install --device 127.0.0.1:<stub>`: before the change, `cargo metadata failed: ... unable to update registry crates-io ... Couldn't connect to server`."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "fresh-app-asks-the-registry",
+      "statement": "Cargo updates the registry index before resolving a project without a lockfile, and a sparse index needs `config.json` from the network for that. The dev loop ran Cargo as it is, so the first session of a new app needed a network even with every crate on disk.",
+      "trigger": "`scion dev` on an app without `Cargo.lock`, without a network.",
+      "verified_by": "The session log in the sandbox, before and after the change."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "`scion dev` on a new app without a network stops after about 30 s with `cargo metadata failed: unable to update registry crates-io`."
+  ],
+  "title": "`scion dev` died without a network because a fresh app made Cargo ask the registry",
+  "version": "1.0.0"
+}

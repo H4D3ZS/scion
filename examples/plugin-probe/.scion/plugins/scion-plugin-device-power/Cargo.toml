@@ -1,0 +1,10 @@
+[package]
+name = "scion-plugin-device-power"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Battery level, charging, thermal state and low-power mode"
+
+[dependencies]
+scion-plugin = { path = "../../../../../crates/scion-plugin" }
+serde_json = "1.0"

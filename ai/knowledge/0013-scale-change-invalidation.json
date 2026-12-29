@@ -1,0 +1,136 @@
+{
+  "area": [
+    "android",
+    "ios",
+    "layout",
+    "reactivity"
+  ],
+  "evidence": [
+    {
+      "contents": "compares the scales before it skips an op",
+      "path": "crates/scion-core/src/runtime.rs"
+    },
+    {
+      "contents": "the scale is part of the measuring and frame caches",
+      "path": "crates/scion-layout/src/engine.rs"
+    },
+    {
+      "contents": "forgets sent frames when the density changes",
+      "path": "crates/scion-android/src/pack.rs"
+    },
+    {
+      "contents": "manual checks 14 and 15",
+      "path": "docs/MOTION_ACCEPTANCE.md"
+    }
+  ],
+  "id": "0013-scale-change-invalidation",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "An op whose values are unchanged does not need to be sent again.",
+      "correction": "The platform multiplies by the font scale or the density when it applies the op. The same points give different pixels after either changes."
+    }
+  ],
+  "known_limitations": [
+    "On Android, parallax, arc and shader radii, swipe rows and the rubber band keep their old size after a live display change until the view is attached again.",
+    "The live change was checked by hand on an emulator. No phone was used."
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "iOS Simulator and Android emulator; no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "core_tests::a_new_font_scale_sends_every_text_style_again",
+    "core_tests::a_new_density_sends_everything_the_platform_turned_into_pixels_again",
+    "hardening_tests::a_new_density_sends_unchanged_frames_again",
+    "hardening_tests::a_new_density_measures_text_again",
+    "android_pack_tests::a_new_density_sends_every_frame_again"
+  ],
+  "remediations": [
+    {
+      "change": "Core sends every text style again when the font scale changes (59ada66).",
+      "label": "text size",
+      "order": 1,
+      "verification": "`a_new_font_scale_sends_every_text_style_again` passes."
+    },
+    {
+      "change": "Core compares the font scale and the scale factor, layout sends unchanged frames and measures text again, and the Android packer resends every frame (e8eafc7).",
+      "label": "display density",
+      "order": 2,
+      "verification": "The four density tests pass. On the Android emulator, going to 540 and 360 and back to 440 gave a pixel-identical screen on return."
+    }
+  ],
+  "reproduction": {
+    "caches-ignored-the-scale": [
+      "Open an app, change the system text size (iOS or Android) or the display size (Android), and return without restarting.",
+      "Compare with the same screen after a restart."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "caches-ignored-the-scale",
+      "signature": "Sizes are right after a restart and wrong after changing the setting live.",
+      "statement": "Core, layout and the Android packer each skipped ops and measurements that looked unchanged, and compared only values in points. None of them compared the font scale and the display density that the platform applies to those values.",
+      "trigger": "A new font scale or scale factor while the app runs, with nothing else changing: text styles, unchanged frames, measured text widths and packed frames are all suppressed.",
+      "verified_by": "Each regression test changes only the scale and counts what is sent again. `a_new_density_sends_every_frame_again` was run without the fix and got 0 frames where 2 were expected."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "After the system text size changed while the app ran, layout grew but text kept its old size until the app was restarted.",
+    "After the Android display size changed while the app ran, views and text kept the pixel sizes of the old density.",
+    "A last letter wrapped or went missing after a display size change."
+  ],
+  "test_receipts": [
+    {
+      "command": "cargo test --manifest-path crates/scion-core/Cargo.toml --test core_tests -- a_new_font_scale_sends_every_text_style_again",
+      "commit": "9b776e9490c7b4bcb13b1826f80fe081b6c4cb6ce0427aca4707d0c0fbae26a7",
+      "exit_code": 0,
+      "passed": 1,
+      "recorded_unix": 1798060671,
+      "seal": "3a2ec9d622fda2262c08defc29c1de087ecbfd1e5fd8649c6974139f9c368448",
+      "test": "core_tests::a_new_font_scale_sends_every_text_style_again"
+    },
+    {
+      "command": "cargo test --manifest-path crates/scion-core/Cargo.toml --test core_tests -- a_new_density_sends_everything_the_platform_turned_into_pixels_again",
+      "commit": "9b776e9490c7b4bcb13b1826f80fe081b6c4cb6ce0427aca4707d0c0fbae26a7",
+      "exit_code": 0,
+      "passed": 1,
+      "recorded_unix": 1798060672,
+      "seal": "6fafc309eea1263c041c5d868c53ca5c706b75c7c29f5aa7520290215103e81b",
+      "test": "core_tests::a_new_density_sends_everything_the_platform_turned_into_pixels_again"
+    },
+    {
+      "command": "cargo test --manifest-path crates/scion-layout/Cargo.toml --test hardening_tests -- a_new_density_sends_unchanged_frames_again",
+      "commit": "9b776e9490c7b4bcb13b1826f80fe081b6c4cb6ce0427aca4707d0c0fbae26a7",
+      "exit_code": 0,
+      "passed": 1,
+      "recorded_unix": 1798060672,
+      "seal": "c946a08c27e042f3e8b50c7ffb23d38fa0f0bf559aa489ff1cc7afb92674a444",
+      "test": "hardening_tests::a_new_density_sends_unchanged_frames_again"
+    },
+    {
+      "command": "cargo test --manifest-path crates/scion-layout/Cargo.toml --test hardening_tests -- a_new_density_measures_text_again",
+      "commit": "9b776e9490c7b4bcb13b1826f80fe081b6c4cb6ce0427aca4707d0c0fbae26a7",
+      "exit_code": 0,
+      "passed": 1,
+      "recorded_unix": 1798060672,
+      "seal": "8aee4597b244098e157712c18e3572848068e47441003a5dc78ac45480c36ddc",
+      "test": "hardening_tests::a_new_density_measures_text_again"
+    },
+    {
+      "command": "cargo test --manifest-path crates/scion-android/Cargo.toml --test android_pack_tests -- a_new_density_sends_every_frame_again",
+      "commit": "9b776e9490c7b4bcb13b1826f80fe081b6c4cb6ce0427aca4707d0c0fbae26a7",
+      "exit_code": 0,
+      "passed": 1,
+      "recorded_unix": 1798060673,
+      "seal": "21c85a8c98b9a0db95bf992cca35af2381200fbe949946f75e85dfc6db27a11a",
+      "test": "android_pack_tests::a_new_density_sends_every_frame_again"
+    }
+  ],
+  "title": "After a text size or display size change, views kept their old size: caches compared points, the platform applied pixels",
+  "version": "1.0.0"
+}

@@ -1,0 +1,82 @@
+{
+  "area": [
+    "agents",
+    "documentation",
+    "tooling"
+  ],
+  "evidence": [
+    {
+      "contents": "the attribution",
+      "path": "docs/AGENT_EFFICIENCY_PLAN.md"
+    },
+    {
+      "contents": "the command",
+      "path": "docs/SCION_INTELLIGENCE.md"
+    },
+    {
+      "contents": "the data",
+      "path": "~/.scion/evidence/stability-04-2026-12/tokens"
+    }
+  ],
+  "id": "0019-agent-token-cost",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Tool output and source files are where the tokens go.",
+      "correction": "About 95% of input is context read again from the cache. Each request sends it once more."
+    },
+    {
+      "assumption": "The full guide lowers the cost because it prevents mistakes.",
+      "correction": "It had the highest tokens per accepted app of the four arms."
+    }
+  ],
+  "known_limitations": [
+    "Differences between the arms were not statistically significant (p = 0.135).",
+    "Precision is low: most names returned are not needed.",
+    "Deep links are not found by any of the scored tasks that need them."
+  ],
+  "negative_results": [
+    {
+      "finding": "None found more than ripgrep and `scion api` where it matters, and each has a cost. See the table in docs/AGENT_EFFICIENCY_PLAN.md.",
+      "subject": "Language servers, code graphs, embeddings, output reducers"
+    }
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "Android 16 emulator (software rendering); no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "task_context::tests::every_name_exists_and_every_answer_fits_and_repeats"
+  ],
+  "remediations": [
+    {
+      "change": "`scion docs --task` returns the names, recipes and limits one task needs; `--error` does so for a failure. Names it does not list may still exist: check with `scion api search`.",
+      "label": "answer the task",
+      "order": 1,
+      "verification": "It found 64 of 92 names in 3,000 tokens; the full guide has 62 in about 22,400. No live session has been measured yet."
+    }
+  ],
+  "reproduction": {
+    "tokens-follow-requests": [
+      "Read the method in docs/AGENT_EFFICIENCY_PLAN.md and run its scripts on the recorded sessions."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "tokens-follow-requests",
+      "statement": "The cost of a session is about its number of requests times the size of its context. The agent's own prompt and tools are 38 to 67% of the input.",
+      "trigger": "Any session with many small steps.",
+      "verified_by": "Attribution of all 72 recorded sessions against their recorded usage."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "Shortening the guide or command output changes the bill much less than expected.",
+    "A session reads the whole guide to use a few names from it."
+  ],
+  "title": "Most of what an agent costs on Scion is the same context sent again with each request",
+  "version": "1.0.0"
+}

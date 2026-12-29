@@ -18,6 +18,9 @@ ota = ["dep:scion-ota"]
 hot-reload = ["ota"]
 # Frame telemetry, ScionPerfOverlay and the DevTools server in optimized builds (always on in debug).
 devtools = ["scion-core/devtools", "scion-ota?/devtools"]
+# Motion acceptance instrumentation: native view readback and gesture injection. Works in `--release`,
+# and is never enabled by another feature, so a normal build has none of it.
+motion-acceptance = ["scion-core/motion-acceptance"]
 # Wave 1 native SDK backends (NotificationManager, Vibrator, runtime permissions over JNI).
 sdk-permissions = ["scion-platform/sdk-permissions"]
 sdk-push = ["scion-platform/sdk-push"]
@@ -40,7 +43,9 @@ sdk-photos = ["scion-platform/sdk-photos"]
 sdk-media-library = ["scion-platform/sdk-media-library"]
 sdk-audio = ["scion-platform/sdk-audio"]
 sdk-video = ["scion-platform/sdk-video"]
-# Android `SpeechRecognizer` voice-dictation bridge.
+# `scion_core::background` over `JobScheduler`. The app has to declare `ScionJobService`.
+background = []
+# Accepted for parity with iOS: Android has no dictation backend, so sessions report unavailable.
 voice = []
 
 [dependencies]

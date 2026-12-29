@@ -5,9 +5,13 @@
 //! // A no-op on a desktop/test host; a real taptic buzz on device.
 //! haptics::impact(ImpactStyle::Light);
 //! haptics::selection();
+//! // To play one says nothing about whether it was felt. This does:
+//! assert!(haptics::check().is_err(), "a desktop has no motor");
 //! ```
 
 use std::sync::{Mutex, OnceLock, PoisonError};
+
+use crate::PlatformError;
 
 /// Physical impact feedback intensity (maps to `UIImpactFeedbackGenerator.FeedbackStyle` and to
 /// tuned `VibrationEffect`s on Android).
@@ -44,6 +48,10 @@ pub trait HapticProvider: Send + Sync {
     fn notification(&self, feedback: NotificationFeedback);
     /// Plays a selection-changed tick.
     fn selection(&self);
+    /// What keeps the others from being felt, if the platform says.
+    fn check(&self) -> Result<(), PlatformError> {
+        Ok(())
+    }
 }
 
 type Provider = Box<dyn HapticProvider>;
@@ -79,6 +87,21 @@ pub fn selection() {
     with_provider(|p| p.selection());
 }
 
+/// Whether a haptic can be felt now. The calls that play one return nothing, so ask here before a
+/// setting that offers them. iOS answers `Ok` always: it does not tell an app that the user turned
+/// haptics off.
+///
+/// # Errors
+/// [`PlatformError::PermissionDenied`] when the Android manifest does not declare `VIBRATE`, which
+/// the `haptics` module of `scion.toml` does. [`PlatformError::Unavailable`] without a motor or without a
+/// backend.
+pub fn check() -> Result<(), PlatformError> {
+    match registry().lock().unwrap_or_else(PoisonError::into_inner).as_deref() {
+        Some(provider) => provider.check(),
+        None => Err(PlatformError::Unavailable("this build has no haptics backend".to_owned())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +130,7 @@ mod tests {
         impact(ImpactStyle::Heavy);
         notification(NotificationFeedback::Error);
         selection();
+        assert!(matches!(check(), Err(PlatformError::Unavailable(_))));
     }
 
     #[test]
@@ -118,6 +142,7 @@ mod tests {
         notification(NotificationFeedback::Success);
         selection();
         assert_eq!(count.load(Ordering::SeqCst), 111);
+        assert_eq!(check(), Ok(()), "a backend that knows of no obstacle");
         *registry().lock().unwrap() = None;
     }
 }

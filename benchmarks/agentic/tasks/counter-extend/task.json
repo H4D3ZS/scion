@@ -1,0 +1,7 @@
+{
+  "bad": {
+    "lifetime-adds-the-step": "accept",
+    "tab-lost": "accept",
+    "unwrap": "check"
+  }
+}

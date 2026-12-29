@@ -1,0 +1,9 @@
+# The probe compiles twelve sdk features (Cargo.toml) to exercise their Android backends on a runtime.
+# This list is the second switch SCION021 compares against: the declaration that gives each module
+# its permission and manifest entries when `scion ship` packages the app.
+#
+# The permission-ladder scenarios (docs/evidence/framework-08/android-runtime/) are packaged by
+# scripts/package-android-apk.sh, which declares permissions from SCION_APK_PERMISSIONS and never
+# reads this file, so the undeclared / declared / granted runs stay reproducible with it present.
+[sdk]
+enabled = ["background-tasks", "clipboard", "device", "document-picker", "filesystem", "haptics", "network", "photos", "push", "secure-store", "sqlite", "system-ui"]

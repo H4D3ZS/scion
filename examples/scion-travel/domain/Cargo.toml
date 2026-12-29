@@ -1,0 +1,14 @@
+[package]
+name = "travel-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The rules of the Scion Travel Lab: places, journeys and lists, with no screen and no disk."
+
+[dependencies]
+serde.workspace = true
+
+# `scion check` rejects a dependency here on the framework, a platform, a network or a database (SCION026).
+[package.metadata.scion]
+layer = "domain"

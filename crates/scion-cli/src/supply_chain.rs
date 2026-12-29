@@ -291,6 +291,7 @@ mod tests {
         let mut m = PluginManifest {
             name: "scion-camera".to_string(),
             version: "0.1.0".to_string(),
+            native: Vec::new(),
             ios: IosPluginConfig::default(),
             android: AndroidPluginConfig {
                 aar_url: Some("http://evil.example/x.aar".to_string()),

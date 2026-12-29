@@ -1,0 +1,2 @@
+Apple Distribution: Nobody (AAAAAAAAAA): no identity found
+exit: 1

@@ -1,20 +1,26 @@
 //! Native `UIView` registry, `ScionActionTarget` UIControl trampoline, `ScionMetalView`,
-//! 120fps `UIViewPropertyAnimator` transitions, accessibility traits, `LazyList` view pooling,
-//! native `UINavigationController`/`UISheetPresentationController` navigation, and `MutationOp`
-//! execution on the UIKit main thread.
+//! 120fps `UIViewPropertyAnimator` transitions, accessibility traits,
+//! native `UISheetPresentationController` sheets, and `MutationOp` execution on the UIKit main thread.
 
 use std::cell::{Cell, RefCell};
 
 mod async_text;
 mod backdrop;
 mod button;
+mod control;
+mod edges;
+mod entry;
 mod feedback;
+mod glass;
 mod hero;
 pub(crate) mod motion;
+mod native;
 pub(crate) mod shader;
+mod surface;
 mod velocity;
 mod textview;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use block2::StackBlock;
 use objc2::rc::Retained;
@@ -32,32 +38,35 @@ use objc2_quartz_core::{
 };
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
-    UIAccessibilityPostNotification, UIAccessibilityTraitButton, UIAccessibilityTraitHeader,
-    UIAccessibilityTraitImage, UIAccessibilityTraitLink, UIAccessibilityTraitNotEnabled,
-    UIAccessibilityIdentification, UIAccessibilityTraitStaticText, UIBlurEffect, UIBlurEffectStyle,
-    UIColor, UIControl, UIControlEvents, UICornerConfiguration, UICornerRadius,
-    UIEdgeInsets, UIFont, UIGlassEffect, UIGlassEffectStyle, UIImage, UIImageView,
-    UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel, UIModalPresentationStyle,
-    UINavigationController, UINotificationFeedbackGenerator, UINotificationFeedbackType,
-    UIProgressView, UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollView,
-    UIScrollViewDelegate, UISelectionFeedbackGenerator, UISemanticContentAttribute,
-    UISheetPresentationControllerDetent, UITextBorderStyle, UITextField, UITextFieldViewMode,
-    UITextView, UIView, UIViewAnimating, UIViewAnimationCurve,
-    UIViewAutoresizing, UIViewContentMode, UIViewController, UIViewPropertyAnimator,
-    UIVisualEffectView,
+    UIAccessibilityIdentification, UIAccessibilityIsReduceMotionEnabled, UIAccessibilityPostNotification,
+    UIAccessibilityScreenChangedNotification, UIActivityIndicatorView,
+    UIColor, UIControl, UIControlEvents, UIEdgeInsets, UIGestureRecognizerState, UIImage,
+    UIImageView, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel,
+    UILongPressGestureRecognizer, UINavigationController,
+    UINotificationFeedbackGenerator, UINotificationFeedbackType, UIProgressView,
+    UIProgressViewStyle, UIRefreshControl, UIReturnKeyType, UIScrollEdgeElementContainerInteraction,
+    UIScrollView, UIScrollViewDelegate,
+    UISelectionFeedbackGenerator, UISemanticContentAttribute, UISwitch,
+    UITextBorderStyle, UITextField, UITextFieldViewMode, UITextView, UIUserInterfaceStyle, UIView, UIViewAnimating,
+    UIViewAnimatingPosition, UIViewAnimationCurve, UIViewContentMode,
+    UIViewPropertyAnimator,
 };
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, FontWeight, Frame, HandlerId, HapticStyle,
-    ImageSource, MutationOp, NodeId, ProgressValue, ReturnKeyType, Runtime, ScrollAxis,
-    TransitionSpec, WebViewConfig, WidgetKind,
+    A11yRole, ContentMode, EventKind, EventPayload, Frame, HandlerId, HapticStyle,
+    ImageSource, MutationOp, NodeId, ProgressValue, ROUTE_TAG, ReturnKeyType, Runtime, ScrollAxis,
+    TextEntry, TransitionSpec, WebViewConfig, WidgetKind,
 };
 
-use crate::app::enqueue_event_and_flush;
-use crate::common::{FrameResolver, css_weight_to_uikit_weight, rgba_u32_to_components};
+use crate::app::{enqueue_event_and_flush, log_unsupported_once};
+use crate::common::{
+    FlipTracker, FrameResolver, Pose, rgba_u32_to_components,
+};
 use crate::embed::{
-    ScionTextViewDelegate, ScionWebViewDelegate, mount_platform_view, new_web_view,
+    ScionScrollView, ScionTextViewDelegate, ScionWebViewDelegate, mount_platform_view, new_web_view,
 };
 use crate::fonts::FontRegistry;
+use crate::glass::{GlassMaterial, clamp_corner_radius, is_chrome};
+use crate::navigation::Sheet;
 
 define_class!(
     /// `UIView` subclass backed directly by `CAMetalLayer` for explicit `WidgetKind::MetalSurface`
@@ -140,6 +149,10 @@ impl ScionShimmerView {
         gradient.setStartPoint(CGPoint::new(0.0, 0.5));
         gradient.setEndPoint(CGPoint::new(1.0, 0.5));
 
+        // A sweep that never ends is what Reduce Motion asks to be spared. The skeleton stays.
+        if UIAccessibilityIsReduceMotionEnabled() {
+            return;
+        }
         let from = number_array(&[-1.0, -0.5, 0.0]);
         let to = number_array(&[1.0, 1.5, 2.0]);
         let key = NSString::from_str("locations");
@@ -180,33 +193,36 @@ pub struct ActionTargetIvars {
     handler_id: Cell<HandlerId>,
     /// Micro-haptic fired on tap (`.haptic(style)` on the node), if any.
     haptic: Cell<Option<HapticStyle>>,
+    /// Pose of the pressed control before the touch, while one is down.
+    resting: Cell<Option<Pose>>,
 }
 
-/// Tactile press feedback: a subtle scale (0.96) + opacity (0.85) on touch-down, restored on
-/// release. Applied to `UIControl`s via touch events and pulsed on gesture-tapped views.
-fn animate_press(view: &UIView, down: bool, mtm: MainThreadMarker) {
+/// The transform and opacity `view` was last given.
+fn pose(view: &UIView) -> Pose {
+    let t = view.transform();
+    Pose {
+        matrix: [t.a, t.b, t.c, t.d, t.tx, t.ty],
+        alpha: view.alpha(),
+    }
+}
+
+/// Tactile press feedback: a subtle scale (0.96) + opacity (0.85) on top of the `rest` pose on
+/// touch-down, back to it on release. Applied to `UIControl`s via touch events and pulsed on
+/// gesture-tapped views.
+fn animate_press(view: &UIView, rest: Pose, down: bool, mtm: MainThreadMarker) {
+    let (matrix, alpha) = if down {
+        let pressed = rest.pressed();
+        (Some(pressed.matrix), Some(pressed.alpha))
+    } else {
+        rest.release(pose(view))
+    };
     let target = view.retain();
     let block = StackBlock::new(move || {
-        if down {
-            target.setTransform(CGAffineTransform {
-                a: 0.96,
-                b: 0.0,
-                c: 0.0,
-                d: 0.96,
-                tx: 0.0,
-                ty: 0.0,
-            });
-            target.setAlpha(0.85);
-        } else {
-            target.setTransform(CGAffineTransform {
-                a: 1.0,
-                b: 0.0,
-                c: 0.0,
-                d: 1.0,
-                tx: 0.0,
-                ty: 0.0,
-            });
-            target.setAlpha(1.0);
+        if let Some([a, b, c, d, tx, ty]) = matrix {
+            target.setTransform(CGAffineTransform { a, b, c, d, tx, ty });
+        }
+        if let Some(alpha) = alpha {
+            target.setAlpha(alpha);
         }
     });
     if down {
@@ -224,17 +240,22 @@ fn animate_press(view: &UIView, down: bool, mtm: MainThreadMarker) {
     }
 }
 
-/// Fires an impact haptic for a tapped node that opted in with `.haptic(style)`.
+/// Plays `style` with the system's own feedback generator for it.
+// The `init*` feedback-generator constructors are marked deprecated in recent SDKs in favor of
+// `UIFeedbackGenerator(view:)`, which requires a hosting view; the parameterless/style
+// constructors remain the correct choice for app-wide feedback.
 #[allow(deprecated)]
-fn fire_haptic(style: HapticStyle, mtm: MainThreadMarker) {
-    let ui_style = match style {
-        HapticStyle::Light => UIImpactFeedbackStyle::Light,
-        HapticStyle::Medium => UIImpactFeedbackStyle::Medium,
-        HapticStyle::Heavy => UIImpactFeedbackStyle::Heavy,
-        _ => UIImpactFeedbackStyle::Light,
-    };
-    let generator = UIImpactFeedbackGenerator::initWithStyle(mtm.alloc(), ui_style);
-    generator.impactOccurred();
+fn play_haptic(style: HapticStyle, mtm: MainThreadMarker) {
+    let impact = |style| UIImpactFeedbackGenerator::initWithStyle(mtm.alloc(), style).impactOccurred();
+    let notify = |kind| UINotificationFeedbackGenerator::init(mtm.alloc()).notificationOccurred(kind);
+    match style {
+        HapticStyle::Light => impact(UIImpactFeedbackStyle::Light),
+        HapticStyle::Medium => impact(UIImpactFeedbackStyle::Medium),
+        HapticStyle::Heavy => impact(UIImpactFeedbackStyle::Heavy),
+        HapticStyle::Selection => UISelectionFeedbackGenerator::init(mtm.alloc()).selectionChanged(),
+        HapticStyle::Success => notify(UINotificationFeedbackType::Success),
+        HapticStyle::Warning => notify(UINotificationFeedbackType::Warning),
+    }
 }
 
 define_class!(
@@ -256,11 +277,12 @@ define_class!(
                 && let Some(view) = recognizer.view()
             {
                 let mtm = MainThreadMarker::from(self);
-                animate_press(&view, true, mtm);
-                animate_press(&view, false, mtm);
+                let rest = pose(&view);
+                animate_press(&view, rest, true, mtm);
+                animate_press(&view, rest, false, mtm);
             }
             if let Some(style) = self.ivars().haptic.get() {
-                fire_haptic(style, MainThreadMarker::from(self));
+                play_haptic(style, MainThreadMarker::from(self));
             }
             let handler_id = self.ivars().handler_id.get();
             enqueue_event_and_flush(handler_id, EventPayload::Click);
@@ -269,23 +291,54 @@ define_class!(
         #[unsafe(method(handleTouchDown:))]
         fn handle_touch_down(&self, sender: Option<&AnyObject>) {
             if let Some(view) = sender.and_then(|s| s.downcast_ref::<UIView>()) {
-                animate_press(view, true, MainThreadMarker::from(self));
+                let rest = self.ivars().resting.get().unwrap_or_else(|| pose(view));
+                self.ivars().resting.set(Some(rest));
+                animate_press(view, rest, true, MainThreadMarker::from(self));
             }
         }
 
         #[unsafe(method(handleTouchUp:))]
         fn handle_touch_up(&self, sender: Option<&AnyObject>) {
-            if let Some(view) = sender.and_then(|s| s.downcast_ref::<UIView>()) {
-                animate_press(view, false, MainThreadMarker::from(self));
+            if let Some(view) = sender.and_then(|s| s.downcast_ref::<UIView>())
+                && let Some(rest) = self.ivars().resting.take()
+            {
+                animate_press(view, rest, false, MainThreadMarker::from(self));
             }
         }
 
         #[unsafe(method(handleRefresh:))]
         fn handle_refresh(&self, _sender: Option<&AnyObject>) {
             if let Some(style) = self.ivars().haptic.get() {
-                fire_haptic(style, MainThreadMarker::from(self));
+                play_haptic(style, MainThreadMarker::from(self));
             }
             enqueue_event_and_flush(self.ivars().handler_id.get(), EventPayload::Empty);
+        }
+
+        /// Return on a `UITextField` (`EditingDidEndOnExit`). UIKit closes the keyboard itself.
+        #[unsafe(method(handleSubmit:))]
+        fn handle_submit(&self, _sender: Option<&AnyObject>) {
+            enqueue_event_and_flush(self.ivars().handler_id.get(), EventPayload::Empty);
+        }
+
+        #[unsafe(method(handleFocusGained:))]
+        fn handle_focus_gained(&self, _sender: Option<&AnyObject>) {
+            enqueue_event_and_flush(self.ivars().handler_id.get(), EventPayload::Focus(true));
+        }
+
+        #[unsafe(method(handleFocusLost:))]
+        fn handle_focus_lost(&self, _sender: Option<&AnyObject>) {
+            enqueue_event_and_flush(self.ivars().handler_id.get(), EventPayload::Focus(false));
+        }
+
+        #[unsafe(method(handleLongPress:))]
+        fn handle_long_press(&self, sender: Option<&AnyObject>) {
+            // The recognizer also reports every move and the lift; the press is its first call.
+            let began = sender
+                .and_then(|s| s.downcast_ref::<UILongPressGestureRecognizer>())
+                .is_some_and(|press| press.state() == UIGestureRecognizerState::Began);
+            if began {
+                enqueue_event_and_flush(self.ivars().handler_id.get(), EventPayload::Empty);
+            }
         }
 
         #[unsafe(method(handleTextChanged:))]
@@ -311,6 +364,7 @@ impl ScionActionTarget {
         let this = mtm.alloc::<Self>().set_ivars(ActionTargetIvars {
             handler_id: Cell::new(handler_id),
             haptic: Cell::new(haptic),
+            resting: Cell::new(None),
         });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         unsafe { msg_send![super(this), init] }
@@ -377,6 +431,12 @@ define_class!(
                 self.emit(scroll_view);
             }
         }
+
+        /// A `scroll_to(.., animated: true)` from code has settled: as settled as a finger's scroll.
+        #[unsafe(method(scrollViewDidEndScrollingAnimation:))]
+        fn did_end_scrolling_animation(&self, scroll_view: &UIScrollView) {
+            self.emit(scroll_view);
+        }
     }
 );
 
@@ -414,7 +474,8 @@ impl ScionScrollDelegate {
         self.ivars().header_h.set(CGFloat::from(height.max(1.0)));
     }
 
-    fn emit(&self, scroll_view: &UIScrollView) {
+    /// Tells the handler where the scroll view has settled.
+    pub(crate) fn emit(&self, scroll_view: &UIScrollView) {
         let Some(handler) = self.ivars().handler_id.get() else {
             return;
         };
@@ -475,7 +536,7 @@ pub struct IosMounter {
     /// does not touch Core Animation again.
     applied_corners: RefCell<HashMap<NodeId, (f32, f32, f32)>>,
     /// `SetBackground` already applied per node (color, radius, border width, border color, card).
-    applied_backgrounds: HashMap<NodeId, (u32, u32, u32, u32, bool)>,
+    applied_backgrounds: HashMap<NodeId, (u32, u32, u32, u32)>,
     /// Parent-relative frame last set on each view, so a node that moved with its parent (same
     /// local frame) is not re-framed.
     applied_frames: RefCell<HashMap<NodeId, Frame>>,
@@ -491,21 +552,23 @@ pub struct IosMounter {
     /// ownership lives strictly in this Rust map — never captured by an ObjC completion closure.
     ghosts: HashMap<scion_core::GhostId, Retained<UIView>>,
     /// Ghosts awaiting their exit tracks to be started on the engine (drained by the host).
-    pending_ghost_exits: Vec<(scion_core::GhostId, scion_core::Preset, (f32, f32))>,
-    /// FLIP springs registered by `.layout_transition(..)`, consulted on `SetFrame`.
-    layout_transitions: HashMap<NodeId, scion_core::SpringConfig>,
-    /// Last real (pre-transform) frame applied to a `.layout_transition(..)` node, for FLIP deltas.
-    prev_frames: HashMap<NodeId, Frame>,
+    pending_ghost_exits: Vec<GhostExit>,
+    /// Opacity each node was last given, for the exit of a node already gone from the arena.
+    opacities: HashMap<NodeId, f32>,
+    /// `.layout_transition(..)` nodes and their last real (pre-transform) frames, consulted on
+    /// `SetFrame`.
+    flips: FlipTracker,
     /// Pending FLIP inversions to launch on the engine: `(node, inverted transform)`.
     pending_flips: Vec<(NodeId, scion_core::MotionTransform, scion_core::SpringConfig)>,
     /// `.on_pan_motion` nodes: the retained recognizer + its node-only target (kept alive here).
-    pan_motion: HashMap<NodeId, (objc2::rc::Retained<crate::mounter::motion::ScionPanMotionTarget>, objc2::rc::Retained<objc2_ui_kit::UIPanGestureRecognizer>)>,
+    pan_motion: HashMap<NodeId, PanMotion>,
     /// `.on_pan_motion` configs consulted when draining pan samples (axes/bounds/snap/release).
     pan_configs: HashMap<NodeId, scion_core::PanMotionConfig>,
     /// `.on_scroll_motion` bindings consulted when draining scroll samples (target/axis/maps).
     scroll_bindings: HashMap<NodeId, scion_core::ScrollMotionBinding>,
-    /// Nodes rendered as soft-shadow cards (rounded + bordered containers); value = radius.
-    cards: HashMap<NodeId, f32>,
+    /// Nodes built with [`TAG_CLIP`].
+    clipped: HashSet<NodeId>,
+    surfaces: HashMap<NodeId, surface::Surface>,
     root_container: Retained<UIView>,
     nav_controller: Option<Retained<UINavigationController>>,
     views: HashMap<NodeId, Retained<UIView>>,
@@ -513,7 +576,17 @@ pub struct IosMounter {
     /// Mirror of every op applied here, for `scion dev` in-place reloads.
     #[cfg(scion_hot)]
     pub(crate) hot: scion_ota::hot::HotSwap,
-    targets: HashMap<HandlerId, Retained<ScionActionTarget>>,
+    targets: HashMap<(NodeId, EventKind), Retained<ScionActionTarget>>,
+    /// `Submit` and `FocusChanged` targets of each `UITextField` (controls do not retain them).
+    field_targets: HashMap<(NodeId, EventKind), Retained<ScionActionTarget>>,
+    /// The state of each slider and switch, and the receiver of its moves.
+    controls: HashMap<NodeId, Retained<control::ScionControlTarget>>,
+    /// Switches the app turned in the batch being applied, and whether to on.
+    pending_switches: Vec<(Retained<UISwitch>, bool)>,
+    /// What the app says about a node to VoiceOver.
+    spoken: HashMap<NodeId, control::Spoken>,
+    /// Long press recognizers and their targets, by node.
+    long_presses: HashMap<NodeId, LongPress>,
     /// Retained scroll delegates per scroll view (UIScrollView's `delegate` is weak).
     scroll_delegates: HashMap<NodeId, Retained<ScionScrollDelegate>>,
     /// Retained native swipe-row controllers per row node.
@@ -532,16 +605,12 @@ pub struct IosMounter {
     decorations: HashMap<NodeId, motion::Decoration>,
     /// Nodes whose entrance plays after the current frame's ops.
     pending_entrances: Vec<NodeId>,
-    template_pools: HashMap<u32, Vec<Retained<UIView>>>,
-    list_slots: HashMap<NodeId, HashMap<usize, Retained<UIView>>>,
-    /// Frosted-glass dock nodes (tagged [`TAG_GLASS`]): maps the node to the `contentView`
-    /// of its backing `UIVisualEffectView`, so children mount inside the blur, not over it.
-    glass_content: HashMap<NodeId, Retained<UIView>>,
-    /// Per-glass-node `0.5pt` hairline top-border layer, re-sized on every frame change.
-    glass_hairlines: HashMap<NodeId, Retained<CALayer>>,
-    /// Glass nodes backed by the iOS 26 `UIGlassEffect` material (corners via
-    /// `UICornerConfiguration` rather than layer clipping).
-    liquid_glass: HashMap<NodeId, UIGlassEffectStyle>,
+    /// Nodes tagged [`TAG_GLASS`].
+    glass: HashMap<NodeId, Rc<glass::Glass>>,
+    /// What tells a scroll view which chrome lies over its edges.
+    edges: HashMap<NodeId, Retained<UIScrollEdgeElementContainerInteraction>>,
+    /// Those of [`Self::ghosts`], which still fade and change colour.
+    ghost_glass: HashMap<scion_core::GhostId, Rc<glass::Glass>>,
     /// In-flight shared-element morphs keyed by the flying (destination) node.
     hero_flights: HashMap<NodeId, hero::HeroFlight>,
     /// Overlay (scrim) nodes whose dismiss tap only fires on the backdrop.
@@ -564,6 +633,8 @@ pub struct IosMounter {
     rubber_bands: HashMap<NodeId, Retained<feedback::ScionRubberBandController>>,
     /// Predictive-back controllers per screen node.
     back_controllers: HashMap<NodeId, Retained<feedback::ScionPredictiveBackController>>,
+    /// Drag-down dismiss controllers per card-modal node.
+    dismiss_controllers: HashMap<NodeId, Retained<feedback::ScionDismissController>>,
     /// `Swipe` handlers (delivered by predictive back).
     swipe_handlers: HashMap<NodeId, HandlerId>,
     /// Anchored overlay surfaces: surface -> (anchor, gap).
@@ -574,9 +645,10 @@ pub struct IosMounter {
     /// Last-applied `secureTextEntry` state per `TextInput` node (tracks changes in Rust because
     /// `UITextField` forwards `isSecureTextEntry` dynamically, which fails `objc2`'s debug check).
     last_secure: HashMap<NodeId, bool>,
-    /// Active native sheet host: the content node reparented into the presented sheet, plus
-    /// the original superview and child index to restore on dismissal.
-    sheet_host: Option<SheetHost>,
+    /// What each text field is for, as its view was last told.
+    entries: HashMap<NodeId, TextEntry>,
+    /// `scion:native:*` bars and sheets, and the router's sheet.
+    native: native::Natives,
     web_views: HashMap<NodeId, Retained<ScionWebViewDelegate>>,
     /// Host views mounted into `PlatformView` containers, by node, for updates and unmount.
     platform_views: HashMap<NodeId, crate::embed::MountedPlatformView>,
@@ -584,6 +656,10 @@ pub struct IosMounter {
     scroll_axes: HashMap<NodeId, ScrollAxis>,
     /// Alerts with no label of their own, which announce their text.
     text_alerts: HashSet<NodeId>,
+    /// Modal focus change queued during `apply_ops` (`Some(Some(id))` = focus modal, `Some(None)` = dismissed).
+    pending_modal_announcement: Option<Option<NodeId>>,
+    /// Whether the app was dark when the top views were last told.
+    dark: Option<bool>,
     frames: FrameResolver,
     fonts: FontRegistry,
 }
@@ -591,26 +667,6 @@ pub struct IosMounter {
 /// Semantic `tag` convention marking a container that should mount as a frosted-glass
 /// `UIVisualEffectView` (floating dock / translucent chrome) instead of a plain `UIView`.
 pub const TAG_GLASS: &str = "scion:glass";
-
-/// Glass material named by a `scion:glass[:clear|:thin|:thick]` tag (`GlassBlur` in `scion-ui`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GlassMaterial {
-    Regular,
-    Clear,
-    Thin,
-    Thick,
-}
-
-/// Parses a glass tag; `None` for every other tag.
-pub(crate) fn glass_material(tag: &str) -> Option<GlassMaterial> {
-    match tag.strip_prefix(TAG_GLASS)? {
-        "" => Some(GlassMaterial::Regular),
-        ":clear" => Some(GlassMaterial::Clear),
-        ":thin" => Some(GlassMaterial::Thin),
-        ":thick" => Some(GlassMaterial::Thick),
-        _ => None,
-    }
-}
 
 /// Semantic `tag` convention marking the subtree hosted inside a native detented sheet
 /// when [`MutationOp::PresentSheet`] fires (drag-to-dismiss product detail).
@@ -633,24 +689,6 @@ pub const TAG_LIVE_SCROLL: &str = "scion:live-scroll";
 /// (height-animating accordion bodies reveal their content instead of spilling it).
 pub const TAG_CLIP: &str = "scion:clip";
 
-/// Records where a sheet-hosted content node came from so it can be reparented back into the
-/// base view tree (and re-hidden) when the native sheet is dismissed.
-struct SheetHost {
-    node: NodeId,
-    presenter: Retained<UIViewController>,
-}
-
-/// Clamps a corner radius so pills/capsules get true semicircular ends: a radius larger than half
-/// the shorter side renders as a pinched "football" on `CALayer`, so cap it at `min(w, h) / 2`.
-/// A zero-sized view (not yet laid out) keeps the authored radius; it is re-clamped on first frame.
-fn clamp_corner_radius(wanted: f32, width: f32, height: f32) -> f32 {
-    let shorter = width.min(height);
-    if shorter <= 0.0 {
-        return wanted;
-    }
-    wanted.min(shorter / 2.0)
-}
-
 /// Applies a corner radius with Apple's continuous ("squircle") curvature, so rounded cards,
 /// buttons and capsules match the system's own corner shape instead of a plain circular arc.
 fn set_continuous_corner(layer: &CALayer, radius: f32) {
@@ -659,27 +697,99 @@ fn set_continuous_corner(layer: &CALayer, radius: f32) {
     layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
 }
 
-/// Whether the iOS 26 Liquid Glass material (`UIGlassEffect`) exists at runtime. Older systems
-/// fall back to the `systemChromeMaterial` blur.
-fn liquid_glass_available() -> bool {
-    AnyClass::get(c"UIGlassEffect").is_some()
+/// Gives `view` the untransformed frame `rect`. `UIView.frame` is undefined while a transform is
+/// applied, so a view that is mid-motion is placed by bounds and centre instead.
+fn place(view: &UIView, rect: CGRect) {
+    // A switch keeps its own size, whatever frame it is given.
+    if view.downcast_ref::<UISwitch>().is_some() {
+        view.setCenter(CGPoint::new(
+            rect.origin.x + rect.size.width / 2.0,
+            rect.origin.y + rect.size.height / 2.0,
+        ));
+        return;
+    }
+    let t = view.transform();
+    if (t.a, t.b, t.c, t.d, t.tx, t.ty) == (1.0, 0.0, 0.0, 1.0, 0.0, 0.0) {
+        view.setFrame(rect);
+        return;
+    }
+    let anchor = view.layer().anchorPoint();
+    // A scroll view's bounds origin is its content offset.
+    view.setBounds(CGRect::new(view.bounds().origin, rect.size));
+    view.setCenter(CGPoint::new(
+        rect.origin.x + rect.size.width * anchor.x,
+        rect.origin.y + rect.size.height * anchor.y,
+    ));
+}
+
+/// An exit to start: `(ghost, exit preset, view size, node opacity)`.
+type GhostExit = (scion_core::GhostId, scion_core::Preset, (f32, f32), f32);
+
+/// A node's pan recognizer and its target.
+type PanMotion = (
+    Retained<motion::ScionPanMotionTarget>,
+    Retained<objc2_ui_kit::UIPanGestureRecognizer>,
+);
+
+/// Takes the recognizer off its view before the target goes: recognizers do not retain their
+/// targets, and an exiting view outlives its node.
+fn detach_pan((target, pan): PanMotion) {
+    if let Some(view) = pan.view() {
+        view.removeGestureRecognizer(&pan);
+    }
+    drop(target);
+}
+
+/// A node's long press recognizer and its target.
+type LongPress = (
+    Retained<ScionActionTarget>,
+    Retained<UILongPressGestureRecognizer>,
+);
+
+/// Takes the recognizer off its view before the target goes, as [`detach_pan`] does.
+fn detach_long_press((target, press): LongPress) {
+    if let Some(view) = press.view() {
+        view.removeGestureRecognizer(&press);
+    }
+    drop(target);
 }
 
 impl Drop for IosMounter {
     fn drop(&mut self) {
         // Free any ghost still mid-exit so no detached view outlives the mounter.
         self.drop_all_ghosts();
+        self.drop_natives();
+        for (_, entry) in self.pan_motion.drain() {
+            detach_pan(entry);
+        }
+        for (_, entry) in self.long_presses.drain() {
+            detach_long_press(entry);
+        }
+        let bound = self.targets.keys().chain(self.field_targets.keys()).map(|(id, _)| *id);
+        let bound: HashSet<NodeId> = bound.chain(self.controls.keys().copied()).collect();
+        for id in bound {
+            self.release_targets(id);
+        }
+        for (_, mounted) in self.platform_views.drain() {
+            crate::embed::unmount_platform_view(mounted, self.mtm);
+        }
     }
 }
 
 impl IosMounter {
     /// Mounts an interpreted frame using its viewport and an isolated runtime with no native hooks.
     pub fn apply_guest_frame(&mut self, ops: &[MutationOp], viewport: scion_core::Viewport) {
-        self.apply_ops(ops, &Runtime::with_viewport(viewport));
+        let runtime = Runtime::with_viewport(viewport);
+        self.apply_ops(ops, &runtime);
+        self.settle_native(&runtime);
     }
 
     /// Creates an [`IosMounter`] targeting `root_container` (typically `ScionRootViewController.view`).
     pub fn new(root_container: Retained<UIView>, mtm: MainThreadMarker) -> Self {
+        scion_layout::motion::set_played(true);
+        // `scion_ui` asks while the app builds, on this thread, so a mounter is made first.
+        scion_core::native::declare(&crate::native::DECLARED);
+        forget_previous_mount();
         Self {
             mtm,
             root_container,
@@ -689,14 +799,17 @@ impl IosMounter {
             #[cfg(scion_hot)]
             hot: scion_ota::hot::HotSwap::new(),
             targets: HashMap::new(),
+            field_targets: HashMap::new(),
+            controls: HashMap::new(),
+            pending_switches: Vec::new(),
+            spoken: HashMap::new(),
+            long_presses: HashMap::new(),
             scroll_delegates: HashMap::new(),
             swipe_rows: HashMap::new(),
             entered: std::collections::HashSet::new(),
             pending_entrances: Vec::new(),
             decorations: HashMap::new(),
             text_views: HashMap::new(),
-            template_pools: HashMap::new(),
-            list_slots: HashMap::new(),
             corner_radii: HashMap::new(),
             applied_corners: RefCell::new(HashMap::new()),
             applied_backgrounds: HashMap::new(),
@@ -706,16 +819,17 @@ impl IosMounter {
             exit_registry: HashMap::new(),
             ghosts: HashMap::new(),
             pending_ghost_exits: Vec::new(),
-            layout_transitions: HashMap::new(),
-            prev_frames: HashMap::new(),
+            opacities: HashMap::new(),
+            flips: FlipTracker::default(),
             pending_flips: Vec::new(),
             pan_motion: HashMap::new(),
             pan_configs: HashMap::new(),
             scroll_bindings: HashMap::new(),
-            cards: HashMap::new(),
-            glass_content: HashMap::new(),
-            glass_hairlines: HashMap::new(),
-            liquid_glass: HashMap::new(),
+            clipped: HashSet::new(),
+            surfaces: HashMap::new(),
+            glass: HashMap::new(),
+            edges: HashMap::new(),
+            ghost_glass: HashMap::new(),
             hero_flights: HashMap::new(),
             overlays: HashSet::new(),
             backdrop: backdrop::ScionBackdropDelegate::new(mtm),
@@ -727,23 +841,27 @@ impl IosMounter {
             feedback: HashMap::new(),
             rubber_bands: HashMap::new(),
             back_controllers: HashMap::new(),
+            dismiss_controllers: HashMap::new(),
             swipe_handlers: HashMap::new(),
             anchors: HashMap::new(),
             last_hidden: HashMap::new(),
             last_secure: HashMap::new(),
-            sheet_host: None,
+            entries: HashMap::new(),
+            native: native::Natives::default(),
             web_views: HashMap::new(),
             platform_views: HashMap::new(),
             multiline_views: HashMap::new(),
             scroll_axes: HashMap::new(),
             text_alerts: HashSet::new(),
+            pending_modal_announcement: None,
+            dark: None,
             frames: FrameResolver::new(),
-            fonts: FontRegistry::new(),
+            fonts: FontRegistry::shared(),
         }
     }
 
-    /// Attaches a `UINavigationController` so `PushRoute`, `PopRoute`, `PresentSheet`, and
-    /// `DismissSheet` drive genuine native iOS swipe-back navigation and bottom sheets.
+    /// Attaches the `UINavigationController` that sheets are presented on when the window has no root
+    /// controller. Nothing is ever pushed on it.
     pub fn set_navigation_controller(&mut self, nav: Retained<UINavigationController>) {
         self.nav_controller = Some(nav);
     }
@@ -785,6 +903,18 @@ impl IosMounter {
         self.views.get(&id).map(Retained::as_ref)
     }
 
+    /// The views of removed nodes that are still playing their exit.
+    #[cfg(feature = "motion-acceptance")]
+    pub(crate) fn ghost_views(&self) -> impl Iterator<Item = &UIView> {
+        self.ghosts.values().map(Retained::as_ref)
+    }
+
+    /// What the text of `id` needs in the font its view draws with.
+    #[cfg(feature = "motion-acceptance")]
+    pub(crate) fn text_detail(&self, id: NodeId) -> Option<scion_core::motion_probe::TextDetail> {
+        self.texts.detail(id, self.mtm)
+    }
+
     /// The `NodeId` whose mounted view is `view` or its nearest ancestor (tap-to-inspect).
     pub fn node_for_view(&self, view: &UIView) -> Option<NodeId> {
         let mut cursor: Option<Retained<UIView>> = Some(view.retain());
@@ -793,7 +923,7 @@ impl IosMounter {
             if let Some((&id, _)) = self.views.iter().find(|(_, mounted)| std::ptr::eq(&***mounted, ptr)) {
                 return Some(id);
             }
-            if let Some((&id, _)) = self.glass_content.iter().find(|(_, content)| std::ptr::eq(&***content, ptr)) {
+            if let Some((&id, _)) = self.glass.iter().find(|(_, glass)| std::ptr::eq(&*glass.content, ptr)) {
                 return Some(id);
             }
             cursor = v.superview();
@@ -842,6 +972,7 @@ impl IosMounter {
         let block = StackBlock::new(move || {
             let mut mounter = this_ref.borrow_mut();
             mounter.apply_ops_inner(ops, runtime, &mut frames_ref.borrow_mut(), &mut vis_ref.borrow_mut());
+            scion_core::ingress::set_applying("Flush");
             mounter.texts.flush(runtime.viewport().scale_factor);
         });
         UIView::performWithoutAnimation(&block, mtm);
@@ -853,6 +984,11 @@ impl IosMounter {
         }
         for (id, hidden, opacity, spec) in animated_visibility {
             mounter.animate_visibility(id, hidden, opacity, spec);
+        }
+        mounter.turn_switches();
+        if let Some(target) = mounter.pending_modal_announcement.take() {
+            let view = target.and_then(|id| mounter.views.get(&id).map(|v| &**v));
+            screen_changed(view);
         }
     }
 
@@ -870,12 +1006,17 @@ impl IosMounter {
             _ => None,
         }));
         for op in ops {
+            // What a callback that comes back in during this op will be reported against.
+            scion_core::ingress::set_applying(op.name());
             match op {
                 MutationOp::CreateView { id, kind } => {
                     self.create_view(*id, *kind, runtime);
                 }
                 MutationOp::DestroyView { id } => {
                     self.destroy_view(*id);
+                }
+                MutationOp::RetainGhost { id, ghost } => {
+                    self.retain_ghost(*id, *ghost);
                 }
                 MutationOp::AttachChild {
                     parent,
@@ -952,21 +1093,29 @@ impl IosMounter {
                     transition,
                 } => {
                     // Reset scroll position to the top the moment a route/tab subtree is revealed
-                    // (hidden -> visible), so switching tabs/filters always opens at (0, 0).
+                    // (hidden -> visible), so switching tabs/filters always opens at (0, 0). A
+                    // screen of a router host opens where it was left.
                     let was_hidden = self.last_hidden.insert(*id, *hidden);
+                    self.opacities.insert(*id, *opacity);
+                    let tag = runtime.get_node(*id).and_then(|n| n.tag.as_deref());
                     // A `scion:scroll-reset` container re-emits visibility whenever its owner's
                     // reset key changes (root tab / filter switch): scroll it back to (0, 0) too.
-                    let keyed_reset = !*hidden
-                        && runtime
-                            .get_node(*id)
-                            .is_some_and(|n| n.tag.as_deref() == Some(TAG_SCROLL_RESET));
+                    let keyed_reset = !*hidden && tag == Some(TAG_SCROLL_RESET);
+                    let keeps_scroll = tag.is_some_and(|tag| tag.starts_with(ROUTE_TAG));
                     if !*hidden && was_hidden == Some(true) {
                         // Re-shown (e.g. a filter brought a tile back): replay its entrance.
                         self.reset_entrance(*id);
                         self.note_entrance(*id, runtime);
                     }
-                    if keyed_reset || (!*hidden && was_hidden != Some(false)) {
+                    if keyed_reset || (!*hidden && was_hidden != Some(false) && !keeps_scroll) {
                         self.reset_scroll_offsets(*id, runtime);
+                    }
+                    if self.is_a11y_modal(*id) {
+                        if !*hidden && was_hidden != Some(false) {
+                            self.pending_modal_announcement = Some(Some(*id));
+                        } else if *hidden && was_hidden == Some(false) {
+                            self.pending_modal_announcement = Some(None);
+                        }
                     }
                     if let Some(spec) = *transition {
                         animated_visibility.push((*id, *hidden, *opacity, spec));
@@ -1013,6 +1162,13 @@ impl IosMounter {
                         view.setAccessibilityIdentifier(test_id.as_deref().map(NSString::from_str).as_deref());
                     }
                 }
+                MutationOp::SetControl { id, control } => self.set_control(*id, *control),
+                MutationOp::SetA11yState { id, state } => self.set_a11y_state(*id, state),
+                MutationOp::SetA11yTree { id, tree } => self.set_a11y_tree(*id, *tree),
+                // After the frame, with the view that is now on screen: VoiceOver starts there.
+                MutationOp::AnnounceScreen { id } => {
+                    self.pending_modal_announcement = Some(Some(*id));
+                }
                 MutationOp::SetScrollAxis { id, axis } => {
                     self.set_scroll_axis(*id, *axis);
                 }
@@ -1034,48 +1190,26 @@ impl IosMounter {
                         crate::embed::update_platform_view(mounted, params, self.mtm);
                     }
                 }
-                MutationOp::BindListTemplate {
-                    id,
-                    template_id,
-                    item_count: _,
-                } => {
-                    self.template_pools.entry(*template_id).or_default();
-                    self.list_slots.entry(*id).or_default();
+                // The rows are never in the arena, so there is nothing to mount: `cx.lazy_list` is an
+                // empty scroll view here as on every host.
+                MutationOp::BindListTemplate { .. } | MutationOp::UpdateListItem { .. } => {
+                    log_unsupported_once("the rows of `cx.lazy_list`; use `scion_ui::virtual_list`");
                 }
-                MutationOp::UpdateListItem {
-                    id,
-                    template_id,
-                    slot_index,
-                    item_index: _,
-                } => {
-                    let pool = self.template_pools.entry(*template_id).or_default();
-                    let slots = self.list_slots.entry(*id).or_default();
-                    slots.entry(*slot_index).or_insert_with(|| {
-                        pool.pop().unwrap_or_else(|| {
-                            UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO)
-                        })
-                    });
-                }
-                MutationOp::PushRoute {
-                    route_id: _,
-                    title,
-                    animated,
-                } => {
-                    self.push_route(title.as_deref(), *animated);
-                }
-                MutationOp::PopRoute { animated } => {
-                    self.pop_route(*animated);
+                // The router changes screens inside this view tree and gives these ops no view to
+                // show: a controller pushed for them would cover the app with an empty screen, and
+                // a pop could remove a screen of the app Scion is embedded in. `crate::navigation`
+                // says why UIKit draws the bars and never keeps the stack.
+                MutationOp::PushRoute { .. } | MutationOp::PopRoute { .. } => {
+                    log_unsupported_once("native route transitions (`PushRoute` / `PopRoute`)");
                 }
                 MutationOp::PresentSheet {
                     sheet_id: _,
                     detents,
                     animated,
                 } => {
-                    self.present_sheet(detents, *animated, runtime);
+                    self.open_router_sheet(detents, *animated);
                 }
-                MutationOp::DismissSheet { animated } => {
-                    self.dismiss_sheet(*animated);
-                }
+                MutationOp::DismissSheet { animated } => self.close_router_sheet(*animated),
                 MutationOp::RegisterFont {
                     family,
                     weight,
@@ -1106,7 +1240,7 @@ impl IosMounter {
                     self.set_progress(*id, *value);
                 }
                 MutationOp::PerformHaptic { style } => {
-                    self.perform_haptic(*style);
+                    play_haptic(*style, self.mtm);
                 }
                 MutationOp::SetFocus { id } => {
                     self.set_focus(*id);
@@ -1124,25 +1258,52 @@ impl IosMounter {
                     if let Some(view) = self.views.get(id) {
                         self.backdrop.install(view);
                     }
+                    self.apply_a11y_structure(*id);
                 }
-                // Image placeholders and native gesture recognizers (long-press / swipe / pan)
-                // are compile-complete on Android; the iOS recognizer-trampoline wiring is
-                // tracked as a follow-up and intentionally no-ops here.
-                MutationOp::DismissOverlay { .. }
-                | MutationOp::SetImagePlaceholder { .. } => {}
+                MutationOp::SetPlaceholder { id, text } => self.set_placeholder_text(*id, text),
+                MutationOp::SetTextInsets { id, insets } => self.texts.set_insets(*id, *insets),
+                MutationOp::SetSurface { id, surface } => self.set_surface(*id, surface),
+                MutationOp::SetImagePlaceholder { id, color_rgba } => {
+                    self.set_placeholder_color(*id, *color_rgba);
+                    if let Some(image) = self
+                        .views
+                        .get(id)
+                        .and_then(|v| v.downcast_ref::<UIImageView>())
+                    {
+                        let color = uicolor_from_rgba(*color_rgba);
+                        crate::images::set_placeholder(
+                            image,
+                            scion_core::node_id_to_u64(*id),
+                            color,
+                        );
+                    }
+                }
+                // The overlay's own nodes are hidden or destroyed by the core.
+                MutationOp::DismissOverlay { .. } => {}
             }
         }
+        self.settle_glass(ops, runtime);
+        self.settle_edges(ops, runtime);
     }
 
     fn create_view(&mut self, id: NodeId, kind: WidgetKind, runtime: &Runtime) {
-        let glass = if kind == WidgetKind::View {
-            runtime.get_node(id).and_then(|n| n.tag.as_deref()).and_then(glass_material)
-        } else {
-            None
-        };
+        let mut material = runtime.get_node(id).and_then(|n| n.tag.as_deref()).and_then(GlassMaterial::parse);
+        if material.is_some() && kind != WidgetKind::View {
+            material = None;
+            let why = "glass is the material of a plain container";
+            if scion_core::native::refuse(TAG_GLASS, why) {
+                log_unsupported_once(&format!("`{TAG_GLASS}` on a {kind:?}: {why}"));
+            }
+        }
         let view: Retained<UIView> = match kind {
-            WidgetKind::View if glass.is_some() => {
-                self.create_glass_view(id, glass.unwrap_or(GlassMaterial::Regular))
+            WidgetKind::View if let Some(material) = material => {
+                let glass = glass::Glass::new(material, is_chrome(runtime, id), self.mtm);
+                let view = glass.view.clone().into_super();
+                self.glass.insert(id, Rc::new(glass));
+                view
+            }
+            WidgetKind::View if runtime.get_node(id).is_some_and(|n| n.is_overlay) => {
+                backdrop::ScionOverlayView::new(self.mtm).into_super()
             }
             WidgetKind::Screen | WidgetKind::View => {
                 UIView::initWithFrame(self.mtm.alloc(), CGRect::ZERO)
@@ -1161,7 +1322,7 @@ impl IosMounter {
                 )
                 .multiline =>
             {
-                self.create_text_view(id, runtime)
+                self.create_text_view(id)
             }
             WidgetKind::TextInput => {
                 let field = UITextField::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
@@ -1172,16 +1333,10 @@ impl IosMounter {
                 );
                 field.setLeftView(Some(&left_pad));
                 field.setLeftViewMode(UITextFieldViewMode::Always);
-                if let Some(placeholder) =
-                    runtime.get_node(id).and_then(|n| n.placeholder.as_deref())
-                {
-                    let ns_placeholder = NSString::from_str(placeholder);
-                    field.setPlaceholder(Some(&ns_placeholder));
-                }
                 field.into_super().into_super()
             }
             WidgetKind::ScrollView | WidgetKind::LazyList => {
-                let scroll = UIScrollView::initWithFrame(self.mtm.alloc(), CGRect::ZERO);
+                let scroll = ScionScrollView::new(self.mtm);
                 // Carousels/chip strips never show a horizontal track; vertical lists keep theirs.
                 scroll.setShowsHorizontalScrollIndicator(false);
                 scroll.setScrollEnabled(true);
@@ -1204,7 +1359,7 @@ impl IosMounter {
                 {
                     self.live_scrolls.insert(id);
                 }
-                scroll.into_super()
+                scroll.into_super().into_super()
             }
             WidgetKind::MetalSurface => ScionMetalView::new(self.mtm).into_super(),
             WidgetKind::Image => {
@@ -1242,10 +1397,14 @@ impl IosMounter {
                 container.setClipsToBounds(true);
                 container
             }
+            WidgetKind::Slider => self.create_slider(id),
+            WidgetKind::Switch => self.create_switch(id),
+            WidgetKind::Spinner => self.create_spinner(),
         };
 
         if runtime.get_node(id).and_then(|n| n.tag.as_deref()) == Some(TAG_CLIP) {
             view.setClipsToBounds(true);
+            self.clipped.insert(id);
         }
 
         // Single geometry authority: disable Auto Layout constraint translation.
@@ -1256,6 +1415,7 @@ impl IosMounter {
         }
 
         if runtime.root() == Some(id) || kind == WidgetKind::Screen {
+            view.setOverrideUserInterfaceStyle(user_interface_style(runtime.viewport().dark_mode));
             self.root_container.addSubview(&view);
         }
 
@@ -1264,6 +1424,7 @@ impl IosMounter {
             runtime.invoke_native_view_hooks(id, &mut handle);
         }
 
+        self.note_request(id, runtime);
         self.applied_frames.borrow_mut().remove(&id);
         self.views.insert(id, view);
         self.kinds.insert(id, kind);
@@ -1291,7 +1452,7 @@ impl IosMounter {
     /// Registers `spring` as `node`'s FLIP layout-transition (from a drained
     /// `.layout_transition(..)` request), consulted when the node's layout rect changes.
     pub(crate) fn register_layout_transition(&mut self, node: NodeId, spring: scion_core::SpringConfig) {
-        self.layout_transitions.insert(node, spring);
+        self.flips.register(node, spring, self.frames.local_frame(node));
     }
 
     /// Attaches a native pan recognizer to `node`'s view (idempotent) and stores its config. The
@@ -1339,8 +1500,8 @@ impl IosMounter {
     }
 
     /// Takes the ghost exits queued since the last call, so the host can start their exit tracks
-    /// on the engine: `(ghost, exit preset, view size)`.
-    pub(crate) fn take_pending_ghost_exits(&mut self) -> Vec<(scion_core::GhostId, scion_core::Preset, (f32, f32))> {
+    /// on the engine.
+    pub(crate) fn take_pending_ghost_exits(&mut self) -> Vec<GhostExit> {
         std::mem::take(&mut self.pending_ghost_exits)
     }
 
@@ -1352,56 +1513,51 @@ impl IosMounter {
     /// Removes and frees a finished ghost's native view (`removeFromSuperview` + drop). A no-op if
     /// the ghost was already removed (e.g. by [`Self::drop_all_ghosts`]).
     pub(crate) fn remove_ghost(&mut self, ghost: scion_core::GhostId) {
+        self.ghost_glass.remove(&ghost);
         if let Some(view) = self.ghosts.remove(&ghost) {
             view.removeFromSuperview();
+        } else {
+            self.destroy_view(ghost.0);
         }
+    }
+
+    /// Hands the view of `id` to an exit that outlives the tree ([`MutationOp::RetainGhost`]):
+    /// everything else known about `id` is dropped, because the next tree reissues it. The view
+    /// stays where it is, deaf to touches and hidden from VoiceOver, until it is freed as `ghost`.
+    fn retain_ghost(&mut self, id: NodeId, ghost: NodeId) {
+        self.release_targets(id);
+        let view = self.views.remove(&id);
+        let platform_view = self.platform_views.remove(&id);
+        let glass = self.glass.remove(&id);
+        self.exit_registry.remove(&id);
+        self.destroy_view(id);
+        if let Some(view) = view {
+            view.endEditing(true);
+            view.setUserInteractionEnabled(false);
+            view.setAccessibilityElementsHidden(true, self.mtm);
+            self.views.insert(ghost, view);
+        }
+        if let Some(mounted) = platform_view {
+            self.platform_views.insert(ghost, mounted);
+        }
+        if let Some(glass) = glass {
+            self.glass.insert(ghost, glass);
+        }
+    }
+
+    /// The exits and layout transitions registered for the mounted tree.
+    pub(crate) fn motion_registrations(
+        &self,
+    ) -> (&HashMap<NodeId, scion_core::Preset>, &HashMap<NodeId, scion_core::SpringConfig>) {
+        (&self.exit_registry, self.flips.springs())
     }
 
     /// Tears down every remaining ghost immediately (root teardown / `Drop`): no exit plays.
     pub(crate) fn drop_all_ghosts(&mut self) {
+        self.ghost_glass.clear();
         for (_, view) in self.ghosts.drain() {
             view.removeFromSuperview();
         }
-    }
-
-    /// Builds a frosted-glass `UIVisualEffectView` (floating dock / translucent chrome) backed by
-    /// the live `systemChromeMaterial` blur, with a `0.5pt` hairline top border. Children attached
-    /// to this node are routed into the effect view's `contentView` so they sit *in* the blur.
-    fn create_glass_view(&mut self, id: NodeId, material: GlassMaterial) -> Retained<UIView> {
-        if liquid_glass_available() {
-            // iOS 26: the system Liquid Glass material draws its own edge highlight, so no
-            // hairline. Interactive glass reacts to touches with the native shimmer/scale.
-            let style = if material == GlassMaterial::Clear {
-                UIGlassEffectStyle::Clear
-            } else {
-                UIGlassEffectStyle::Regular
-            };
-            let glass = UIGlassEffect::effectWithStyle(style, self.mtm);
-            glass.setInteractive(true);
-            let view = UIVisualEffectView::initWithEffect(self.mtm.alloc(), Some(&glass));
-            self.glass_content.insert(id, view.contentView());
-            self.liquid_glass.insert(id, style);
-            return view.into_super();
-        }
-        let style = match material {
-            GlassMaterial::Regular => UIBlurEffectStyle::SystemChromeMaterial,
-            GlassMaterial::Clear => UIBlurEffectStyle::SystemUltraThinMaterial,
-            GlassMaterial::Thin => UIBlurEffectStyle::SystemThinMaterial,
-            GlassMaterial::Thick => UIBlurEffectStyle::SystemThickMaterial,
-        };
-        let effect = UIBlurEffect::effectWithStyle(style, self.mtm);
-        let blur = UIVisualEffectView::initWithEffect(self.mtm.alloc(), Some(&effect));
-        // 0.5pt top hairline, crisp on 2x/3x; sized to the live width in `apply_cg_frame`.
-        let hairline = CALayer::new();
-        let separator = uicolor_from_rgba(0x3C3C_4359);
-        // SAFETY: `separator` outlives the `CGColor()` borrow applied to the hairline layer.
-        unsafe {
-            hairline.setBackgroundColor(Some(&separator.CGColor()));
-        }
-        blur.layer().addSublayer(&hairline);
-        self.glass_hairlines.insert(id, hairline);
-        self.glass_content.insert(id, blur.contentView());
-        blur.into_super()
     }
 
     /// Resets the `contentOffset` of every scroll container inside `id`'s subtree to the top,
@@ -1429,12 +1585,48 @@ impl IosMounter {
             .map(|(id, _)| id)
     }
 
+    /// Takes the targets of `id`'s control off it and lets go of them: a control does not retain
+    /// its targets, and its view can outlive the node.
+    fn release_targets(&mut self, id: NodeId) {
+        let view = self.views.get(&id);
+        for event in [EventKind::Submit, EventKind::FocusChanged] {
+            if let Some(target) = self.field_targets.remove(&(id, event))
+                && let Some(view) = view
+            {
+                unbind_control(view, &target);
+            }
+        }
+        for event in [EventKind::Tap, EventKind::TextChanged, EventKind::Refresh] {
+            if let Some(target) = self.targets.remove(&(id, event)) {
+                if let Some(view) = view {
+                    match view.downcast_ref::<UIScrollView>().and_then(UIScrollView::refreshControl) {
+                        Some(refresh) if event == EventKind::Refresh => unbind_control(&refresh, &target),
+                        _ => unbind_control(view, &target),
+                    }
+                }
+                // The tap being handled may be what removes the node: let its action return first.
+                let _ = Retained::autorelease_ptr(target);
+            }
+        }
+        if let Some(target) = self.controls.remove(&id) {
+            if let Some(view) = view {
+                unbind_control(view, &target);
+            }
+            let _ = Retained::autorelease_ptr(target);
+        }
+    }
+
     fn destroy_view(&mut self, id: NodeId) {
-        self.layout_transitions.remove(&id);
-        self.prev_frames.remove(&id);
-        // Pan recognizer + configs/bindings are dropped with the node (the recognizer releases
-        // with its view; we only need to drop our retained references and plain-data config).
-        self.pan_motion.remove(&id);
+        self.forget_request(id);
+        let opacity = self.opacities.remove(&id).unwrap_or(1.0);
+        self.flips.remove(id);
+        if let Some(entry) = self.pan_motion.remove(&id) {
+            detach_pan(entry);
+        }
+        if let Some(entry) = self.long_presses.remove(&id) {
+            detach_long_press(entry);
+        }
+        self.release_targets(id);
         self.pan_configs.remove(&id);
         self.scroll_bindings.remove(&id);
         // Ghost-pool interception: a node with a registered `.exiting(..)` keeps its native view
@@ -1451,8 +1643,12 @@ impl IosMounter {
                         .get(&id)
                         .map_or((0.0, 0.0), |f| (f.width, f.height));
                     let ghost = scion_core::GhostId(id);
-                    self.pending_ghost_exits.push((ghost, preset, size));
+                    self.pending_ghost_exits
+                        .push((ghost, preset, size, opacity));
                     self.ghosts.insert(ghost, view);
+                    if let Some(glass) = self.glass.remove(&id) {
+                        self.ghost_glass.insert(ghost, glass);
+                    }
                 }
             }
             None => {
@@ -1466,13 +1662,14 @@ impl IosMounter {
         }
         self.texts.remove(id);
         self.applied_corners.borrow_mut().remove(&id);
+        self.corner_radii.remove(&id);
+        self.clipped.remove(&id);
+        self.surfaces.remove(&id);
         self.applied_backgrounds.remove(&id);
         self.applied_frames.borrow_mut().remove(&id);
         self.kinds.remove(&id);
-        self.list_slots.remove(&id);
-        self.glass_content.remove(&id);
-        self.glass_hairlines.remove(&id);
-        self.liquid_glass.remove(&id);
+        self.glass.remove(&id);
+        self.release_edge(id);
         self.hero_flights.remove(&id);
         self.overlays.remove(&id);
         self.text_styles.remove(&id);
@@ -1481,12 +1678,18 @@ impl IosMounter {
         self.live_scrolls.remove(&id);
         self.feedback.remove(&id);
         self.rubber_bands.remove(&id);
-        self.back_controllers.remove(&id);
+        if let Some(back) = self.back_controllers.remove(&id) {
+            back.detach();
+        }
+        if let Some(dismiss) = self.dismiss_controllers.remove(&id) {
+            dismiss.detach();
+        }
         self.swipe_handlers.remove(&id);
         self.anchors.remove(&id);
         crate::images::forget(scion_core::node_id_to_u64(id));
         self.last_hidden.remove(&id);
         self.last_secure.remove(&id);
+        self.entries.remove(&id);
         self.scroll_delegates.remove(&id);
         self.swipe_rows.remove(&id);
         self.entered.remove(&id);
@@ -1496,6 +1699,7 @@ impl IosMounter {
         self.multiline_views.remove(&id);
         self.scroll_axes.remove(&id);
         self.text_alerts.remove(&id);
+        self.spoken.remove(&id);
         self.frames.remove(id);
     }
 
@@ -1505,22 +1709,52 @@ impl IosMounter {
         self.drop_all_ghosts();
         self.exit_registry.clear();
         self.pending_ghost_exits.clear();
-        self.layout_transitions.clear();
-        self.prev_frames.clear();
+        self.flips.clear();
         self.pending_flips.clear();
-        self.pan_motion.clear();
+        for (_, entry) in self.pan_motion.drain() {
+            detach_pan(entry);
+        }
         self.pan_configs.clear();
         self.scroll_bindings.clear();
     }
 
+    /// Forgets the exits, layout transitions, pans and scroll bindings registered on the mounted
+    /// views, before a rebuild that keeps the views registers its own.
+    pub(crate) fn clear_motion_registrations(&mut self) {
+        self.exit_registry.clear();
+        self.flips.clear();
+        self.pan_configs.clear();
+        for (node, _) in self.scroll_bindings.drain() {
+            if let Some(delegate) = self.scroll_delegates.get(&node) {
+                delegate.set_motion_node(0);
+            }
+        }
+    }
+
+    /// Detaches the recognizers of nodes the rebuild did not register a pan on again.
+    pub(crate) fn drop_unregistered_pans(&mut self) {
+        let stale: Vec<NodeId> = self
+            .pan_motion
+            .keys()
+            .filter(|node| !self.pan_configs.contains_key(*node))
+            .copied()
+            .collect();
+        for node in stale {
+            if let Some(entry) = self.pan_motion.remove(&node) {
+                detach_pan(entry);
+            }
+        }
+    }
+
     fn attach_child(&mut self, parent: NodeId, child: NodeId, index: usize) {
-        // A frosted-glass dock mounts its children inside the blur's `contentView`, not over it.
-        let parent_view = self
-            .glass_content
-            .get(&parent)
-            .or_else(|| self.views.get(&parent));
-        if let (Some(parent_view), Some(child_view)) = (parent_view, self.views.get(&child)) {
-            parent_view.insertSubview_atIndex(child_view, index as isize);
+        // A view that is in a sheet goes back to its parent when the sheet has gone.
+        if let Some(child_view) = self.views.get(&child).filter(|_| self.native.sheet_of(child).is_none()) {
+            // Glass mounts its children inside the material's `contentView`, not over it.
+            if let Some(glass) = self.glass.get(&parent) {
+                glass.insert(child_view, index as isize);
+            } else if let Some(parent_view) = self.views.get(&parent) {
+                parent_view.insertSubview_atIndex(child_view, index as isize);
+            }
         }
         if let Some(local_frame) = self.frames.attach(parent, child) {
             self.apply_cg_frame(child, local_frame);
@@ -1560,54 +1794,44 @@ impl IosMounter {
     /// FLIP (First-Last-Invert-Play) for a node opted into `.layout_transition(..)`: with the new
     /// real frame already applied, invert via a `CGAffineTransform` so the view still appears at its
     /// previous rect, queue the play-back for the engine to spring back to identity, and record the
-    /// new rect. `CGAffineTransform` pivots about the layer centre, so the top-left-anchored delta
-    /// from [`scion_core::flip_delta`] is converted to a centre-anchored translation here.
+    /// new rect.
     fn detect_flip(&mut self, id: NodeId, local: Frame) {
-        let Some(&spring) = self.layout_transitions.get(&id) else {
+        let Some((old, spring)) = self.flips.moved(id, local) else {
             return;
         };
-        if let Some(&old) = self.prev_frames.get(&id) {
-            let moved = (old.x - local.x).abs() > 0.5
-                || (old.y - local.y).abs() > 0.5
-                || (old.width - local.width).abs() > 0.5
-                || (old.height - local.height).abs() > 0.5;
-            if moved {
-                let d = scion_core::flip_delta(
-                    (old.x, old.y, old.width, old.height),
-                    (local.x, local.y, local.width, local.height),
-                );
-                // Top-left → centre-anchored translation (scale is anchor-independent).
-                let inv = scion_core::MotionTransform {
-                    translate_x: d.translate_x + (old.width - local.width) * 0.5,
-                    translate_y: d.translate_y + (old.height - local.height) * 0.5,
-                    scale_x: d.scale_x,
-                    scale_y: d.scale_y,
-                    rotate_deg: 0.0,
-                    anchor_x: 0.5,
-                    anchor_y: 0.5,
-                };
-                if let Some(view) = self.views.get(&id) {
-                    view.setTransform(CGAffineTransform {
-                        a: inv.scale_x as CGFloat,
-                        b: 0.0,
-                        c: 0.0,
-                        d: inv.scale_y as CGFloat,
-                        tx: inv.translate_x as CGFloat,
-                        ty: inv.translate_y as CGFloat,
-                    });
-                }
-                self.pending_flips.push((id, inv, spring));
-            }
+        // The view may still be playing the last transition: invert from where it shows.
+        let old = (old.x, old.y, old.width, old.height);
+        let shown = self.views.get(&id).map_or(old, |view| {
+            let t = view.transform();
+            scion_core::shown_rect(old, &scion_core::MotionTransform {
+                translate_x: t.tx as f32,
+                translate_y: t.ty as f32,
+                scale_x: t.a.hypot(t.b) as f32,
+                scale_y: t.c.hypot(t.d) as f32,
+                ..scion_core::MotionTransform::default()
+            })
+        });
+        let inv = scion_core::flip_delta_centered(shown, (local.x, local.y, local.width, local.height));
+        if let Some(view) = self.views.get(&id) {
+            view.setTransform(CGAffineTransform {
+                a: inv.scale_x as CGFloat,
+                b: 0.0,
+                c: 0.0,
+                d: inv.scale_y as CGFloat,
+                tx: inv.translate_x as CGFloat,
+                ty: inv.translate_y as CGFloat,
+            });
         }
-        self.prev_frames.insert(id, local);
+        self.pending_flips.push((id, inv, spring));
     }
 
     fn apply_cg_frame(&self, id: NodeId, frame: Frame) {
-        // A sheet-hosted root fills the sheet via autoresize; don't let the base-tree layout
-        // pass yank it back to its off-screen absolute frame while it is presented.
-        if self.sheet_host.as_ref().is_some_and(|h| h.node == id) {
-            return;
-        }
+        // In a sheet the content is at the top left whatever the page does, and the router's fills it.
+        let frame = match self.native.sheet_of(id) {
+            Some(Sheet::Router) => return,
+            Some(Sheet::Request(_)) => Frame { x: 0.0, y: 0.0, ..frame },
+            None => frame,
+        };
         if let Some(view) = self.views.get(&id) {
             // A node that moved with its parent keeps its local frame: nothing to set.
             if self.applied_frames.borrow_mut().insert(id, frame) != Some(frame) {
@@ -1615,7 +1839,11 @@ impl IosMounter {
                     CGPoint::new(frame.x as CGFloat, frame.y as CGFloat),
                     CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
                 );
-                view.setFrame(rect);
+                place(view, rect);
+                self.layout_placeholder(id);
+                if let Some(spinner) = view.downcast_ref::<UIActivityIndicatorView>() {
+                    control::fit_spinner(spinner, rect.size.width.min(rect.size.height));
+                }
                 if let Some(image_view) = view.downcast_ref::<UIImageView>() {
                     crate::images::frame_changed(
                         image_view,
@@ -1624,39 +1852,8 @@ impl IosMounter {
                         frame.height as CGFloat,
                     );
                 }
-                // Keep a frosted dock's 0.5pt top hairline spanning the live width.
-                if let Some(hairline) = self.glass_hairlines.get(&id) {
-                    hairline.setFrame(CGRect::new(
-                        CGPoint::new(0.0, 0.0),
-                        CGSize::new(frame.width as CGFloat, 0.5),
-                    ));
-                }
             }
-            // True capsule: never let the radius exceed half the shorter side.
-            if let Some(&wanted) = self.corner_radii.get(&id) {
-                let clamped = clamp_corner_radius(wanted, frame.width, frame.height);
-                let is_card = self.cards.contains_key(&id);
-                let key = (clamped, if is_card { frame.width } else { 0.0 }, if is_card { frame.height } else { 0.0 });
-                if self.applied_corners.borrow().get(&id) == Some(&key) {
-                    return;
-                }
-                if !self.liquid_glass.contains_key(&id) {
-                    set_continuous_corner(&view.layer(), clamped);
-                }
-                // Keep the card shadow path in sync with the live bounds.
-                if is_card {
-                    let bounds = CGRect::new(
-                        CGPoint::new(0.0, 0.0),
-                        CGSize::new(frame.width as CGFloat, frame.height as CGFloat),
-                    );
-                    let path = objc2_ui_kit::UIBezierPath::bezierPathWithRoundedRect_cornerRadius(
-                        bounds,
-                        clamped as CGFloat,
-                    );
-                    view.layer().setShadowPath(Some(&path.CGPath()));
-                }
-                self.applied_corners.borrow_mut().insert(id, key);
-            }
+            self.fit_corners(id, None);
         }
     }
 
@@ -1670,8 +1867,12 @@ impl IosMounter {
         );
         self.applied_frames.borrow_mut().insert(id, frame);
         let duration = (spec.duration_ms as f64 / 1000.0).max(0.01);
+        let glass = self.glass.get(&id).cloned();
         let anim_block = StackBlock::new(move || {
-            view.setFrame(rect);
+            place(&view, rect);
+            if let Some(glass) = &glass {
+                glass.fit(frame.width, frame.height);
+            }
         });
         let animator = if let Some(damping) = spec.spring_damping {
             UIViewPropertyAnimator::initWithDuration_dampingRatio_animations(
@@ -1689,26 +1890,25 @@ impl IosMounter {
             )
         };
         animator.startAnimation();
+        self.fit_corners(id, Some(duration));
     }
 
     fn animate_visibility(&self, id: NodeId, hidden: bool, opacity: f32, spec: TransitionSpec) {
+        if self.native.sheet_of(id).is_some() {
+            return;
+        }
         let Some(view) = self.views.get(&id).cloned() else {
             return;
         };
         if !hidden {
             view.setHidden(false);
         }
-        let target_alpha = if hidden {
-            0.0
-        } else {
-            opacity.clamp(0.0, 1.0) as CGFloat
-        };
+        let target_alpha = if hidden { 0.0 } else { opacity };
+        let glass = self.glass.get(&id).cloned();
         let duration = (spec.duration_ms as f64 / 1000.0).max(0.01);
+        let (anim_view, anim_glass) = (view.clone(), glass.clone());
         let anim_block = StackBlock::new(move || {
-            view.setAlpha(target_alpha);
-            if hidden {
-                view.setHidden(true);
-            }
+            glass::set_opacity(&anim_view, anim_glass.as_deref(), target_alpha);
         });
         let animator = if let Some(damping) = spec.spring_damping {
             UIViewPropertyAnimator::initWithDuration_dampingRatio_animations(
@@ -1725,6 +1925,17 @@ impl IosMounter {
                 Some(&anim_block),
             )
         };
+        if hidden {
+            let done_view = view.clone();
+            let completion = block2::RcBlock::new(move |pos: UIViewAnimatingPosition| {
+                // Only hide if the fade reached its end and no later show raised alpha back up.
+                let shown = glass.as_ref().map_or_else(|| done_view.alpha(), |glass| glass.opacity().into());
+                if pos == UIViewAnimatingPosition::End && shown < 0.01 {
+                    done_view.setHidden(true);
+                }
+            });
+            animator.addCompletion(&completion);
+        }
         animator.startAnimation();
     }
 
@@ -1889,6 +2100,7 @@ impl IosMounter {
             ImageSource::Url(_) => None,
         };
         img_view.setImage(image.as_deref());
+        crate::images::refresh_placeholder(img_view, scion_core::node_id_to_u64(id));
     }
 
     fn set_accessibility(
@@ -1904,139 +2116,29 @@ impl IosMounter {
         };
         if let Some(text) = label {
             let ns_label = NSString::from_str(text);
-            view.setIsAccessibilityElement(true, self.mtm);
             view.setAccessibilityLabel(Some(&ns_label), self.mtm);
             if role == A11yRole::Alert {
                 announce(&ns_label);
             }
-        } else if role == A11yRole::Alert {
-            let text = self
-                .texts
-                .text(id)
-                .filter(|text| !text.is_empty())
-                .map(|text| NSString::from_str(&text));
-            if let Some(text) = text.filter(|_| !self.text_alerts.contains(&id)) {
-                announce(&text);
+        } else {
+            view.setAccessibilityLabel(None, self.mtm);
+            if role == A11yRole::Alert {
+                let text = self
+                    .texts
+                    .text(id)
+                    .filter(|text| !text.is_empty())
+                    .map(|text| NSString::from_str(&text));
+                if let Some(text) = text.filter(|_| !self.text_alerts.contains(&id)) {
+                    announce(&text);
+                }
+                self.text_alerts.insert(id);
             }
-            self.text_alerts.insert(id);
         }
         if label.is_some() || role != A11yRole::Alert {
             self.text_alerts.remove(&id);
         }
         view.setAccessibilityHint(hint.map(NSString::from_str).as_deref(), self.mtm);
-        // SAFETY: Reading static UIKit accessibility trait bitflags on the main thread.
-        unsafe {
-            let traits = match role {
-                A11yRole::Button | A11yRole::Tab => UIAccessibilityTraitButton,
-                A11yRole::Header => UIAccessibilityTraitHeader,
-                A11yRole::Text => UIAccessibilityTraitStaticText,
-                A11yRole::Image => UIAccessibilityTraitImage,
-                A11yRole::Link => UIAccessibilityTraitLink,
-                // No trait of their own, so keep what UIKit set. Clearing it would stop VoiceOver
-                // announcing a text field as one.
-                A11yRole::None | A11yRole::Input | A11yRole::List | A11yRole::Alert => {
-                    view.accessibilityTraits(self.mtm)
-                }
-            };
-            let traits = if disabled {
-                traits | UIAccessibilityTraitNotEnabled
-            } else {
-                traits & !UIAccessibilityTraitNotEnabled
-            };
-            view.setAccessibilityTraits(traits, self.mtm);
-        }
-    }
-
-    fn push_route(&self, title: Option<&str>, animated: bool) {
-        let Some(ref nav) = self.nav_controller else {
-            return;
-        };
-        let vc = UIViewController::new(self.mtm);
-        if let Some(t) = title {
-            let ns = NSString::from_str(t);
-            vc.setTitle(Some(&ns));
-        }
-        nav.pushViewController_animated(&vc, animated);
-    }
-
-    fn pop_route(&self, animated: bool) {
-        let Some(ref nav) = self.nav_controller else {
-            return;
-        };
-        let _ = nav.popViewControllerAnimated(animated);
-    }
-
-    /// Presents the subtree tagged [`TAG_SHEET`] as a genuine detented native sheet
-    /// (`UISheetPresentationController`) with drag-to-dismiss, a grabber, and fractional detents
-    /// (`>= 0.85` maps to the large detent, otherwise medium). The hosted content is reparented
-    /// into the sheet view and restored to the base tree on dismissal.
-    fn present_sheet(&mut self, detents: &[f32], animated: bool, runtime: &Runtime) {
-        let Some(nav) = self.nav_controller.clone() else {
-            return;
-        };
-        let sheet_vc = UIViewController::new(self.mtm);
-        sheet_vc.setModalPresentationStyle(UIModalPresentationStyle::PageSheet);
-        if let Some(sheet) = sheet_vc.sheetPresentationController() {
-            let fractions: &[f32] = if detents.is_empty() {
-                &[0.6, 0.99]
-            } else {
-                detents
-            };
-            let mut arr: Vec<Retained<UISheetPresentationControllerDetent>> =
-                Vec::with_capacity(fractions.len());
-            for d in fractions {
-                arr.push(if *d >= 0.85 {
-                    UISheetPresentationControllerDetent::largeDetent(self.mtm)
-                } else {
-                    UISheetPresentationControllerDetent::mediumDetent(self.mtm)
-                });
-            }
-            let ns_detents = NSArray::from_retained_slice(&arr);
-            sheet.setDetents(&ns_detents);
-            sheet.setPrefersGrabberVisible(true);
-            sheet.setPrefersScrollingExpandsWhenScrolledToEdge(true);
-        }
-
-        if let Some(sheet_view) = sheet_vc.view() {
-            sheet_view.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
-            // Host the tagged content subtree inside the sheet; it fills the sheet via autoresize
-            // (its own child layout stays relative, so inner frames remain correct).
-            if let Some(node) = self.find_tagged(TAG_SHEET, runtime)
-                && let Some(content) = self.views.get(&node).cloned()
-            {
-                content.setHidden(false);
-                content.setFrame(sheet_view.bounds());
-                self.applied_frames.borrow_mut().remove(&node);
-                content.setAutoresizingMask(
-                    UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
-                );
-                sheet_view.addSubview(&content);
-                self.sheet_host = Some(SheetHost {
-                    node,
-                    presenter: sheet_vc.clone(),
-                });
-            }
-        }
-        nav.presentViewController_animated_completion(&sheet_vc, animated, None);
-    }
-
-    fn dismiss_sheet(&mut self, animated: bool) {
-        let Some(ref nav) = self.nav_controller else {
-            return;
-        };
-        // Restore hosted content back into the base view tree and re-hide it; the next reactive
-        // flush re-parents/re-frames it under its real container.
-        if let Some(host) = self.sheet_host.take() {
-            self.applied_frames.borrow_mut().remove(&host.node);
-            if let Some(content) = self.views.get(&host.node).cloned() {
-                content.removeFromSuperview();
-                content.setAutoresizingMask(UIViewAutoresizing(0));
-                content.setHidden(true);
-                self.root_container.addSubview(&content);
-            }
-            let _ = host.presenter;
-        }
-        nav.dismissViewControllerAnimated_completion(animated, None);
+        self.set_a11y_role(id, role, disabled, label.is_some());
     }
 
     /// Renders `id`'s encoded spans over its last text style as an attributed string.
@@ -2052,10 +2154,11 @@ impl IosMounter {
             size: 17.0,
             weight: 400,
             color: 0x0000_00FF,
-            tabular: false,
+            traits: scion_layout::TextTraits::default(),
+            rtl: false,
         });
         let spans = scion_layout::rich::decode(encoded);
-        label.setAttributedText(Some(&crate::rich::attributed(&spans, base)));
+        crate::rich::show(&label, &spans, base);
     }
 
     fn set_text_style(
@@ -2067,39 +2170,33 @@ impl IosMounter {
         font_family: Option<&str>,
         runtime: &Runtime,
     ) {
+        if matches!(self.kinds.get(&id), Some(WidgetKind::TextInput | WidgetKind::RichTextInput)) {
+            self.set_entry(id, font_family);
+        }
         let Some(view) = self.views.get(&id) else {
             return;
         };
-        // `scion:` families are a text-traits list (tabular numerals, Dynamic Type cap, secure
-        // entry) shared with the layout engine so measurement and rendering always agree.
+        // The traits and the font are resolved as the layout engine's measurer resolves them, so
+        // measurement and rendering always agree.
         let traits = scion_layout::TextTraits::parse(font_family);
         let font_scale = traits.effective_font_scale(runtime.viewport().font_scale);
         let scaled_size = (font_size * font_scale).max(1.0) as CGFloat;
-        let ui_weight = css_weight_to_uikit_weight(weight) as CGFloat;
-        // Resolve a registered bundled font by family + weight; otherwise use the system font.
-        let font = font_family
-            .filter(|family| !scion_layout::is_text_traits(Some(family)))
-            .and_then(|family| self.fonts.resolve(family, FontWeight::from_numeric(weight)))
-            .and_then(|name| UIFont::fontWithName_size(&NSString::from_str(&name), scaled_size))
-            .unwrap_or_else(|| {
-                if traits.tabular_numerals {
-                    UIFont::monospacedDigitSystemFontOfSize_weight(scaled_size, ui_weight)
-                } else {
-                    UIFont::systemFontOfSize_weight(scaled_size, ui_weight)
-                }
-            });
+        let font = crate::fonts::font(&traits, scaled_size, weight);
+        let rtl = runtime.viewport().direction.is_rtl();
+        let setting = crate::text_layout::Setting::new(&traits, scaled_size, rtl);
         let color = uicolor_from_rgba(color_rgba);
         match self.kinds.get(&id).copied() {
             Some(WidgetKind::Text) => {
                 // Records the style; the text renders off the main thread (`async_text`).
-                self.texts.set_style(id, &font, color_rgba);
+                self.texts.set_style(id, &font, color_rgba, setting);
                 self.text_styles.insert(
                     id,
                     crate::rich::BaseStyle {
                         size: scaled_size,
                         weight,
                         color: color_rgba,
-                        tabular: traits.tabular_numerals,
+                        traits,
+                        rtl,
                     },
                 );
                 if self.rich_texts.contains_key(&id) {
@@ -2108,7 +2205,7 @@ impl IosMounter {
             }
             Some(WidgetKind::Button) => {
                 // Records the style; the title renders off the main thread (`ScionButton`).
-                self.texts.set_style(id, &font, color_rgba);
+                self.texts.set_style(id, &font, color_rgba, setting);
             }
             Some(WidgetKind::Image) => {
                 // Template images (SF Symbol icons) take the text color as their tint.
@@ -2120,12 +2217,13 @@ impl IosMounter {
                 }
             }
             Some(WidgetKind::TextInput) => {
-                if self.style_text_view(id, &font, &color) {
+                if self.style_text_view(id, &font, &color, setting.align) {
                     return;
                 }
                 if let Some(field) = view.downcast_ref::<UITextField>() {
                     field.setFont(Some(&font));
                     field.setTextColor(Some(&color));
+                    field.setTextAlignment(setting.align);
                     // Password masking rides the reactive traits channel, so a "show password"
                     // toggle flips it live without any new mutation op. Track state in Rust
                     // because `UITextField` forwards `isSecureTextEntry` dynamically.
@@ -2150,6 +2248,7 @@ impl IosMounter {
                 if let Some(text_view) = view.downcast_ref::<UITextView>() {
                     text_view.setFont(Some(&font));
                     text_view.setTextColor(Some(&color));
+                    text_view.setTextAlignment(setting.align);
                 }
             }
             _ => {}
@@ -2166,59 +2265,18 @@ impl IosMounter {
     ) {
         let wanted = corner_radius.max(0.0);
         self.corner_radii.insert(id, wanted);
-        // Frosted-glass dock: keep the live blur visible. Clip to the rounded bounds but never
-        // paint an opaque fill (that would hide the material); skip border/card-shadow styling.
-        if self.glass_content.contains_key(&id) {
-            self.cards.remove(&id);
-            if let Some(view) = self.views.get(&id) {
-                if let Some(&style) = self.liquid_glass.get(&id) {
-                    // Liquid Glass shapes itself from the corner configuration; a radius of at
-                    // least half the height is authored as a capsule (floating docks/pills).
-                    let bounds = view.bounds().size;
-                    let config = if wanted > 0.0 && wanted * 2.0 >= bounds.height as f32 {
-                        UICornerConfiguration::capsuleConfiguration()
-                    } else {
-                        UICornerConfiguration::configurationWithUniformRadius(
-                            &UICornerRadius::fixedRadius(wanted as CGFloat),
-                        )
-                    };
-                    view.setCornerConfiguration(&config);
-                    // The node's background tints the glass (at 65% so it stays translucent),
-                    // keeping labels on it as legible as the contrast audit assumes.
-                    if let Some(effect_view) = view.downcast_ref::<UIVisualEffectView>() {
-                        let glass = UIGlassEffect::effectWithStyle(style, self.mtm);
-                        glass.setInteractive(true);
-                        let alpha = (color_rgba & 0xFF) * 65 / 100;
-                        if alpha > 0 {
-                            let tint = uicolor_from_rgba((color_rgba & !0xFF) | alpha);
-                            glass.setTintColor(Some(&tint));
-                        }
-                        effect_view.setEffect(Some(&glass));
-                    }
-                } else {
-                    let bounds = view.bounds().size;
-                    let radius =
-                        clamp_corner_radius(wanted, bounds.width as f32, bounds.height as f32);
-                    set_continuous_corner(&view.layer(), radius);
-                    view.setClipsToBounds(wanted > 0.0);
-                }
-            }
+        // The material is tinted, never painted over.
+        if let Some(glass) = self.glass.get(&id) {
+            glass.set_fill(color_rgba);
+            glass.set_radius(wanted);
+            glass.set_border(border_width, border_rgba);
+            self.fit_corners(id, None);
             return;
-        }
-        // Rounded + bordered plain containers render as soft cards: a diffused shadow
-        // (opacity 0.06, radius 12, offset (0, 4)) and no bounds clipping so it can show.
-        let is_card = matches!(self.kinds.get(&id), Some(WidgetKind::View))
-            && wanted > 0.0
-            && border_width > 0.0;
-        if is_card {
-            self.cards.insert(id, wanted);
-        } else {
-            self.cards.remove(&id);
         }
         let Some(view) = self.views.get(&id) else {
             return;
         };
-        let key = (color_rgba, wanted.to_bits(), border_width.to_bits(), border_rgba, is_card);
+        let key = (color_rgba, wanted.to_bits(), border_width.to_bits(), border_rgba);
         let previous = self.applied_backgrounds.insert(id, key);
         if previous == Some(key) {
             return;
@@ -2226,6 +2284,9 @@ impl IosMounter {
         let bg_color = uicolor_from_rgba(color_rgba);
         // Sets the layer's background too.
         view.setBackgroundColor(Some(&bg_color));
+        if let Some(image) = view.downcast_ref::<UIImageView>() {
+            crate::images::background_changed(image, scion_core::node_id_to_u64(id), &bg_color);
+        }
 
         let layer = view.layer();
         let bounds = view.bounds().size;
@@ -2243,34 +2304,21 @@ impl IosMounter {
             } else {
                 layer.setBorderColor(None);
             }
-            // Shadow constants only change when a node becomes (or stops being) a card.
-            if previous.is_none_or(|(_, _, _, _, was_card)| was_card != is_card) {
-                if is_card {
-                    let shadow = uicolor_from_rgba(0x0000_00FF);
-                    layer.setShadowColor(Some(&shadow.CGColor()));
-                    layer.setShadowOpacity(0.06);
-                    layer.setShadowRadius(12.0);
-                    layer.setShadowOffset(CGSize::new(0.0, 4.0));
-                } else {
-                    layer.setShadowOpacity(0.0);
-                }
-            }
         }
-        let embeds_content = matches!(
-            self.kinds.get(&id),
-            Some(WidgetKind::PlatformView | WidgetKind::WebView)
-        );
-        // Clip rounded corners — but never a shadow-casting card — and always clip embedded
-        // native/web content to its frame.
-        view.setClipsToBounds((wanted > 0.0 && !is_card) || embeds_content);
+        self.restyle_shadow(id);
+        self.fit_corners(id, None);
     }
 
     fn set_visibility(&self, id: NodeId, hidden: bool, opacity: f32) {
+        // It must not vanish before the sheet it is in has closed; it hears of this afterwards.
+        if self.native.sheet_of(id).is_some() {
+            return;
+        }
         let Some(view) = self.views.get(&id) else {
             return;
         };
         view.setHidden(hidden);
-        view.setAlpha(opacity.clamp(0.0, 1.0) as CGFloat);
+        glass::set_opacity(view, self.glass.get(&id).map(|glass| &**glass), opacity);
     }
 
     fn bind_event(
@@ -2308,13 +2356,27 @@ impl IosMounter {
             }
             return;
         }
-        if event == EventKind::TextChanged && self.bind_text_view(id, handler_id) {
+        if event == EventKind::LongPress {
+            self.bind_long_press(id, handler_id);
+            return;
+        }
+        if event == EventKind::ValueChanged {
+            match self.controls.get(&id) {
+                Some(target) => target.bind(handler_id, haptic),
+                None => log_unsupported_once("`ValueChanged` on anything but a slider or a switch"),
+            }
+            return;
+        }
+        if self.bind_text_view(id, event, handler_id) {
             return;
         }
         if event == EventKind::Swipe {
             // Delivered by predictive back (and future native swipe recognizers).
             self.swipe_handlers.insert(id, handler_id);
             if let Some(controller) = self.back_controllers.get(&id) {
+                controller.set_handler(handler_id);
+            }
+            if let Some(controller) = self.dismiss_controllers.get(&id) {
                 controller.set_handler(handler_id);
             }
             return;
@@ -2324,15 +2386,61 @@ impl IosMounter {
             return;
         }
         if let Some(text_view) = view.downcast_ref::<UITextView>() {
-            if event == EventKind::TextChanged {
-                let delegate = ScionTextViewDelegate::new(handler_id, self.mtm);
-                // SAFETY: UIKit holds delegates weakly; `self.text_views` keeps this one alive as
-                // long as the view.
-                unsafe {
-                    text_view.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-                }
-                self.text_views.insert(id, delegate);
+            if matches!(event, EventKind::TextChanged | EventKind::FocusChanged) {
+                let mtm = self.mtm;
+                let delegate = self.text_views.entry(id).or_insert_with(|| {
+                    let delegate = ScionTextViewDelegate::new(mtm);
+                    // SAFETY: UIKit holds delegates weakly; `self.text_views` keeps this one alive
+                    // as long as the view.
+                    unsafe {
+                        text_view.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                    }
+                    delegate
+                });
+                delegate.set_handler(event, handler_id);
+            } else {
+                // Return inserts a line break here, so `Submit` in particular never fires.
+                log_unsupported_once(&format!("`{event:?}` on a multi-line text input"));
             }
+            return;
+        }
+        if matches!(event, EventKind::Submit | EventKind::FocusChanged)
+            && let Some(field) = view.downcast_ref::<UITextField>()
+        {
+            if let Some(target) = self.field_targets.get(&(id, event)) {
+                target.ivars().handler_id.set(handler_id);
+                return;
+            }
+            let target = ScionActionTarget::new(handler_id, None, self.mtm);
+            // SAFETY: `target` implements these selectors and stays in `self.field_targets` until
+            // `unbind_control` takes it off the field.
+            unsafe {
+                if event == EventKind::Submit {
+                    field.addTarget_action_forControlEvents(
+                        Some(target.as_ref()),
+                        sel!(handleSubmit:),
+                        UIControlEvents::EditingDidEndOnExit,
+                    );
+                } else {
+                    field.addTarget_action_forControlEvents(
+                        Some(target.as_ref()),
+                        sel!(handleFocusGained:),
+                        UIControlEvents::EditingDidBegin,
+                    );
+                    field.addTarget_action_forControlEvents(
+                        Some(target.as_ref()),
+                        sel!(handleFocusLost:),
+                        UIControlEvents::EditingDidEnd,
+                    );
+                }
+            }
+            self.field_targets.insert((id, event), target);
+            return;
+        }
+        if let Some(target) = self.targets.get(&(id, event)) {
+            // The action is already on the view; a second one would deliver the event twice.
+            target.ivars().handler_id.set(handler_id);
+            target.ivars().haptic.set(haptic);
             return;
         }
         let Some(control) = view.downcast_ref::<UIControl>() else {
@@ -2353,10 +2461,15 @@ impl IosMounter {
                 recognizer.setCancelsTouchesInView(false);
                 if self.overlays.contains(&id) {
                     recognizer.setDelegate(Some(ProtocolObject::from_ref(&*self.backdrop)));
+                    if let Some(overlay_view) = view.downcast_ref::<backdrop::ScionOverlayView>() {
+                        overlay_view.set_escape_handler(handler_id);
+                    }
                 }
                 view.setUserInteractionEnabled(true);
                 view.addGestureRecognizer(&recognizer);
-                self.targets.insert(handler_id, target);
+                self.targets.insert((id, event), target);
+            } else {
+                log_unsupported_once(&format!("`{event:?}` on a view"));
             }
             return;
         };
@@ -2365,7 +2478,10 @@ impl IosMounter {
         let (selector, events) = match event {
             EventKind::Tap => (sel!(handleTap:), UIControlEvents::TouchUpInside),
             EventKind::TextChanged => (sel!(handleTextChanged:), UIControlEvents::EditingChanged),
-            _ => return,
+            _ => {
+                log_unsupported_once(&format!("`{event:?}` on a control"));
+                return;
+            }
         };
 
         // SAFETY: `target` is retained in `self.targets` and implements `selector` on the main thread.
@@ -2387,7 +2503,33 @@ impl IosMounter {
                 );
             }
         }
-        self.targets.insert(handler_id, target);
+        self.targets.insert((id, event), target);
+    }
+
+    /// Delivers `LongPress` from `id`'s view, of any kind. Once the press is recognized UIKit
+    /// cancels the touch in the view and fails its other recognizers, so lifting the finger is not
+    /// also a tap. Moving first fails the press, and a pan on the same node takes the touch.
+    fn bind_long_press(&mut self, id: NodeId, handler_id: HandlerId) {
+        if let Some((target, _)) = self.long_presses.get(&id) {
+            target.ivars().handler_id.set(handler_id);
+            return;
+        }
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let target = ScionActionTarget::new(handler_id, None, self.mtm);
+        // SAFETY: `target` implements `handleLongPress:` and stays in `self.long_presses` until
+        // `detach_long_press` takes the recognizer off the view.
+        let press = unsafe {
+            UILongPressGestureRecognizer::initWithTarget_action(
+                self.mtm.alloc(),
+                Some(target.as_ref()),
+                Some(sel!(handleLongPress:)),
+            )
+        };
+        view.setUserInteractionEnabled(true);
+        view.addGestureRecognizer(&press);
+        self.long_presses.insert(id, (target, press));
     }
 
     /// GPU compositor fast path: applies a 2D affine transform (`CGAffineTransform`) + opacity to a
@@ -2418,7 +2560,10 @@ impl IosMounter {
             ty: translate_y as CGFloat,
         };
         view.setTransform(transform);
-        view.setAlpha((opacity as CGFloat).clamp(0.0, 1.0));
+        match self.glass.get(&id) {
+            Some(glass) => glass.fade_whole(opacity.clamp(0.0, 1.0)),
+            None => view.setAlpha((opacity as CGFloat).clamp(0.0, 1.0)),
+        }
     }
 
     /// Updates a `UIProgressView`'s value (`Indeterminate` shows an animating bar at ~0.5).
@@ -2434,39 +2579,6 @@ impl IosMounter {
                 ProgressValue::Indeterminate => {
                     progress.setProgress(0.5);
                 }
-            }
-        }
-    }
-
-    /// Fires native haptic feedback via the appropriate feedback generator.
-    // The `init*` feedback-generator constructors are marked deprecated in recent SDKs in favor of
-    // `UIFeedbackGenerator(view:)`, which requires a hosting view; the parameterless/style
-    // constructors remain the correct choice for app-wide feedback.
-    #[allow(deprecated)]
-    fn perform_haptic(&self, style: HapticStyle) {
-        match style {
-            HapticStyle::Light | HapticStyle::Medium | HapticStyle::Heavy => {
-                let ui_style = match style {
-                    HapticStyle::Light => UIImpactFeedbackStyle::Light,
-                    HapticStyle::Heavy => UIImpactFeedbackStyle::Heavy,
-                    _ => UIImpactFeedbackStyle::Medium,
-                };
-                let generator =
-                    UIImpactFeedbackGenerator::initWithStyle(self.mtm.alloc(), ui_style);
-                generator.impactOccurred();
-            }
-            HapticStyle::Selection => {
-                let generator = UISelectionFeedbackGenerator::init(self.mtm.alloc());
-                generator.selectionChanged();
-            }
-            HapticStyle::Success | HapticStyle::Warning => {
-                let generator = UINotificationFeedbackGenerator::init(self.mtm.alloc());
-                let kind = if matches!(style, HapticStyle::Success) {
-                    UINotificationFeedbackType::Success
-                } else {
-                    UINotificationFeedbackType::Warning
-                };
-                generator.notificationOccurred(kind);
             }
         }
     }
@@ -2496,18 +2608,7 @@ impl IosMounter {
                 ReturnKeyType::Search => UIReturnKeyType::Search,
                 ReturnKeyType::Send => UIReturnKeyType::Send,
             };
-            // UITextField answers `setReturnKeyType:` through message forwarding to a private
-            // traits object, so objc2's debug lookup of the method fails (launch-time panic)
-            // and KVC is rejected (NSUnknownKeyException). Swift's `returnKeyType = ...` is a
-            // plain forwarded objc_msgSend; do exactly that.
-            type SetInteger = unsafe extern "C-unwind" fn(*const AnyObject, objc2::runtime::Sel, isize);
-            // SAFETY: `objc_msgSend` called with the receiver, selector and one NSInteger
-            // argument matches `-[UITextField setReturnKeyType:(UIReturnKeyType)]`; the field is
-            // a live UITextField on the main thread.
-            unsafe {
-                let send: SetInteger = std::mem::transmute(objc2::ffi::objc_msgSend as *const ());
-                send(any_ref(field), sel!(setReturnKeyType:), ui_kind.0);
-            }
+            entry::set_trait(field, sel!(setReturnKeyType:), ui_kind.0);
         }
     }
 
@@ -2534,6 +2635,28 @@ impl IosMounter {
     }
 }
 
+/// Drops what the views of an earlier runtime left on this thread. It is all kept by node, and the
+/// runtime that is about to be mounted numbers its nodes from the start: an embedded screen that is opened
+/// again would take the pictures of its first opening for its own, and hear the last touches on it.
+fn forget_previous_mount() {
+    crate::images::forget_all();
+    async_text::forget_all();
+    drop(motion::drain_pan_samples());
+    drop(motion::drain_scroll_samples());
+    drop(scion_layout::motion::drain());
+    drop(scion_core::drain_requests());
+}
+
+/// Takes every action of `target` off the control `view`, before the target is released.
+fn unbind_control(view: &UIView, target: &AnyObject) {
+    if let Some(control) = view.downcast_ref::<UIControl>() {
+        // SAFETY: `target` is a live object; no action removes all of its actions.
+        unsafe {
+            control.removeTarget_action_forControlEvents(Some(target), None, UIControlEvents::AllEvents);
+        }
+    }
+}
+
 /// Has VoiceOver speak `text` now.
 fn announce(text: &NSString) {
     // SAFETY: the argument of an announcement is an `NSString`.
@@ -2543,6 +2666,22 @@ fn announce(text: &NSString) {
             Some(any_ref(text)),
         );
     }
+}
+
+/// Moves VoiceOver focus into a newly shown modal view, or resets it after dismissal.
+fn screen_changed(target: Option<&UIView>) {
+    // SAFETY: `UIAccessibilityScreenChangedNotification` accepts an optional target view.
+    unsafe {
+        UIAccessibilityPostNotification(
+            UIAccessibilityScreenChangedNotification,
+            target.map(any_ref),
+        );
+    }
+}
+
+/// The appearance an app that is `dark` has, whatever the system's is.
+fn user_interface_style(dark: bool) -> UIUserInterfaceStyle {
+    if dark { UIUserInterfaceStyle::Dark } else { UIUserInterfaceStyle::Light }
 }
 
 /// Converts a packed `0xRRGGBBAA` integer into a retained `UIColor`.

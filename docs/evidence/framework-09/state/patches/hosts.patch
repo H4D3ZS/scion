@@ -1,0 +1,111 @@
+diff --git a/crates/scion-android/src/jni_bridge.rs b/crates/scion-android/src/jni_bridge.rs
+index 891876c..14492ca 100644
+--- a/crates/scion-android/src/jni_bridge.rs
++++ b/crates/scion-android/src/jni_bridge.rs
+@@ -664,14 +664,13 @@ impl AndroidAppState {
+ 
+     /// A new viewport from Android's listeners; `true` when it changed.
+     fn apply_viewport<'local>(&mut self, env: &mut Env<'local>, next: Viewport) -> jni::errors::Result<bool> {
+-        let last = self.runtime.viewport();
++        let last = self.runtime.host_viewport();
+         if last == next {
+             return Ok(false);
+         }
+         self.runtime.set_viewport(next);
+-        // As on iOS: an app that reads `cx.dark_mode()` restyles itself, and one that took its
+-        // theme once needs the tree built again or it stays light under a dark system.
+-        if last.dark_mode != next.dark_mode && !self.runtime.watches_dark_mode() {
++        // The colors were chosen while the tree was built.
++        if self.runtime.needs_restyle() {
+             scion_layout::lifecycle::request_rebuild();
+         }
+         let redensified = last.scale_factor != next.scale_factor;
+@@ -817,7 +816,8 @@ fn flush_state_inner<'local>(env: &mut Env<'local>, state: &mut AndroidAppState)
+         // asks for the rebuild, and then the new tree shows in this flush.
+         state.events.flush_into(&mut state.runtime);
+         // Live rebuild (theme / preset switch): destroy every native view, then re-run the root
+-        // builder on a fresh runtime that keeps the viewport, waker, and task spawner.
++        // builder on the successor of the runtime, which keeps the state of the app when it is only
++        // the appearance that switched.
+         let mut replaced = false;
+         if scion_layout::lifecycle::take_rebuild_request()
+             && let Some(builder) = builder_of(&state.entry)
+@@ -825,14 +825,13 @@ fn flush_state_inner<'local>(env: &mut Env<'local>, state: &mut AndroidAppState)
+             // Collect what the mounted tree registered before the build below queues the next
+             // tree's requests under the same node ids.
+             drain_motion_requests(state);
+-            let mut fresh = Runtime::with_viewport(state.runtime.viewport());
++            let mut fresh = state.runtime.successor();
+             if let Some(waker) = state.waker.clone() {
+                 fresh.set_waker(waker);
+             }
+             fresh.set_task_spawner(Arc::new(|task: Box<dyn FnOnce() + Send>| {
+                 std::thread::spawn(task);
+             }));
+-            fresh.continue_lifecycle(&state.runtime);
+             crate::hook_bus::begin_runtime();
+             builder(&mut fresh);
+             #[cfg(scion_hot)]
+diff --git a/crates/scion-ios/src/app.rs b/crates/scion-ios/src/app.rs
+index fa4af60..0500e35 100644
+--- a/crates/scion-ios/src/app.rs
++++ b/crates/scion-ios/src/app.rs
+@@ -109,9 +109,8 @@ impl Drop for IosAppState {
+ }
+ 
+ impl IosAppState {
+-    /// Tears down every mounted view and re-runs the root builder on a fresh runtime (same
+-    /// viewport). Used for live theme switches; app state that must survive lives outside the
+-    /// runtime.
++    /// Tears down every mounted view and re-runs the root builder on the successor of the runtime,
++    /// which keeps the state of the app when it is only the appearance that switched.
+     fn rebuild(&mut self) {
+         self.rebuild_with(false);
+     }
+@@ -126,10 +125,8 @@ impl IosAppState {
+         // Collect what the mounted tree registered before the build below queues the next tree's
+         // requests under the same node ids.
+         self.drain_motion_requests();
+-        let viewport = self.runtime.viewport();
+-        let mut fresh = Runtime::with_viewport(viewport);
++        let mut fresh = self.runtime.successor();
+         fresh.set_waker(std::sync::Arc::new(IosWaker));
+-        fresh.continue_lifecycle(&self.runtime);
+         crate::hook_bus::begin_runtime();
+         builder(&mut fresh);
+         #[cfg(scion_hot)]
+@@ -547,14 +544,14 @@ impl IosAppState {
+     /// The keyboard's height, kept for every later viewport read.
+     fn apply_keyboard_height(&mut self, keyboard_height: f32) {
+         self.keyboard_height = keyboard_height;
+-        let mut vp = self.runtime.viewport();
++        let mut vp = self.runtime.host_viewport();
+         vp.keyboard_height = keyboard_height;
+         self.runtime.set_viewport(vp);
+     }
+ 
+     /// The system font scale (Dynamic Type).
+     fn apply_font_scale(&mut self, font_scale: f32) {
+-        let mut vp = self.runtime.viewport();
++        let mut vp = self.runtime.host_viewport();
+         vp.font_scale = font_scale;
+         self.runtime.set_viewport(vp);
+     }
+@@ -600,14 +597,10 @@ impl IosAppState {
+             next.width = w;
+             next.height = h;
+         }
+-        if next != self.runtime.viewport() {
+-            // An app that reads `cx.dark_mode()` (or `Theme::watch`) restyles itself. One that
+-            // took its theme once, as most do at first, needs the tree built again or it stays
+-            // light under a dark system until the next launch.
+-            let appearance_flipped =
+-                next.dark_mode != self.runtime.viewport().dark_mode && !self.runtime.watches_dark_mode();
++        if next != self.runtime.host_viewport() {
+             self.runtime.set_viewport(next);
+-            if appearance_flipped {
++            // The colors were chosen while the tree was built.
++            if self.runtime.needs_restyle() {
+                 scion_layout::lifecycle::request_rebuild();
+             }
+             self.flush_all(false);

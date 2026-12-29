@@ -15,6 +15,9 @@ default = []
 serde = ["dep:serde", "dep:serde_json"]
 # Frame telemetry, the perf HUD and the DevTools server in optimized builds (always on in debug).
 devtools = []
+# Injection, view readback and counters for `examples/motion-acceptance`. Off by default, works in
+# release, and never enabled by a shipping app.
+motion-acceptance = []
 
 [dependencies]
 slotmap.workspace = true

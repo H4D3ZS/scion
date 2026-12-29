@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use scion_core::{
-    A11yRole, Align, Dimension, HapticStyle, Insets, Justify, NodeBuilder, NodeId, ScrollAxis,
+    A11yRole, Align, Dimension, Gradient, HapticStyle, Insets, Justify, NodeBuilder, NodeId, ScrollAxis,
     Signal, UiContext,
 };
 
@@ -18,8 +18,8 @@ use crate::components::{ButtonVariant, avatar, button};
 use crate::hero::{self, Heroic};
 use crate::rich;
 use crate::icon::Icon;
-use crate::motion::{self, Kinetic, MotionKind, animated_counter, like_burst};
-use crate::theme::Theme;
+use crate::motion::{self, Kinetic, animated_counter, like_burst};
+use crate::theme::{Elevated, Elevation, Theme};
 use crate::typography::{TextStyle, Typography};
 
 /// One story in a [`story_rail`].
@@ -106,17 +106,9 @@ pub fn story_rail<'a>(
                         .width(Dimension::Px(STORY_RING))
                         .height(Dimension::Px(STORY_RING))
                         .corner_radius(STORY_RING / 2.0)
-                        .background(if gradient { theme.accent } else { theme.hairline })
-                        .id();
+                        .background(if gradient { theme.accent } else { theme.hairline });
                     if gradient {
-                        motion::play(
-                            ring,
-                            MotionKind::GradientFill {
-                                start: theme.accent,
-                                end: theme.accent_alt,
-                                angle_deg: 45.0,
-                            },
-                        );
+                        ring.gradient(Gradient::linear(45.0, [theme.accent, theme.accent_alt]));
                     }
                     if own {
                         cx.vstack(move |cx| {
@@ -750,9 +742,7 @@ fn post_card_impl<'a>(
         left: theme.l,
         right: theme.l,
     })
-    .background(theme.surface_elevated)
-    .border(theme.hairline_width, theme.hairline)
-    .corner_radius(theme.radius_card)
+    .elevated(theme, Elevation::Card)
     .width(Dimension::Percent(100.0))
     .min_width(Dimension::Px(0.0))
 }
@@ -1015,23 +1005,13 @@ pub const PROFILE_COVER_HEIGHT: f32 = 168.0;
 /// A profile cover banner (cover color washing into the theme's `accent_alt`). Pass it as the
 /// `header` of [`crate::motion::parallax_scroll_header`] for a stretchy parallax cover.
 pub fn profile_cover<'a>(cx: &'a mut UiContext<'_>, profile: &Profile, theme: Theme) -> NodeBuilder<'a> {
-    let cover = cx
-        .view(|_| {})
+    cx.view(|_| {})
         .a11y_label(format!("{} cover image", profile.name))
         .a11y_role(A11yRole::Image)
         .background(profile.cover)
+        .gradient(Gradient::linear(35.0, [profile.cover, theme.accent_alt]))
         .width(Dimension::Percent(100.0))
-        .height(Dimension::Percent(100.0));
-    let id = cover.id();
-    motion::play(
-        id,
-        MotionKind::GradientFill {
-            start: profile.cover,
-            end: theme.accent_alt,
-            angle_deg: 35.0,
-        },
-    );
-    cover
+        .height(Dimension::Percent(100.0))
 }
 
 /// A profile header: an overlapping bordered avatar, name, handle, bio, a strip of compact
@@ -1206,9 +1186,7 @@ pub fn composer_bar<'a>(
     .tag("composer-bar")
     .gap(theme.s)
     .padding(Insets::all(theme.m))
-    .background(theme.surface_elevated)
-    .border(theme.hairline_width, theme.hairline)
-    .corner_radius(theme.radius_card)
+    .elevated(theme, Elevation::Card)
     .width(Dimension::Percent(100.0))
 }
 

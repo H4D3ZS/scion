@@ -6,11 +6,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod routes;
+
+pub use routes::{LinkReport, OpenedBy, RouteCoverage, RouteReport, VerifyScope};
+
 use scion_core::{
     Align, ContainerKind, Dimension, FRAME_BUDGET_P99_MS, Frame, Insets, Justify,
     KEYBOARD_AVOIDANCE_MARGIN, LayoutDirection, LifecycleEvent, MutationOp, NodeId, Orientation, Runtime,
     ScrollAxis, SemanticsIssue, SizeClass,
-    SizeTier, Transform, Viewport, WidgetKind, keyboard_avoidance_offset, node_id_to_u64,
+    SizeTier, Transform, UiNode, Viewport, WidgetKind, keyboard_avoidance_offset, node_id_to_u64,
 };
 use scion_layout::{
     AvailableSpace, HitShape, LayoutEngine, MockTextMeasurer, ScrollSnapAlign, ScrollSnapTarget,
@@ -33,14 +37,126 @@ pub enum Tier {
     Finish,
 }
 
-/// The tier of a violation `kind`.
-#[must_use]
-pub fn tier_of(kind: &str) -> Tier {
-    match kind {
-        "touch_target_too_small" | "placeholder_copy" | "duplicated_boilerplate" => Tier::Reflex,
-        "redundant_a11y_hint" => Tier::Finish,
-        _ => Tier::Floor,
+/// One table of what an audit can find, so that a kind without a tier, a name or a place in
+/// [`ViolationKind::ALL`] does not compile.
+macro_rules! violation_kinds {
+    ($($(#[$doc:meta])* $variant:ident = $name:literal, $tier:ident;)*) => {
+        /// What `scion verify` can find.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum ViolationKind {
+            $($(#[$doc])* $variant,)*
+        }
+
+        impl ViolationKind {
+            /// Every kind there is.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),*];
+
+            /// Its name in a report.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            /// The gate tier it belongs to.
+            #[must_use]
+            pub const fn tier(self) -> Tier {
+                match self {
+                    $(Self::$variant => Tier::$tier,)*
+                }
+            }
+        }
+    };
+}
+
+violation_kinds! {
+    /// A text or a control with no area. An empty text is one too, unless [`Self::EmptyByDesign`].
+    ZeroArea = "zero_area", Floor;
+    /// A text that is empty and says that it is meant to be: it is hidden from screen readers, or it carries
+    /// a `justify:` tag. Reported and never blocking, so that a blank which only looks deliberate is seen.
+    EmptyByDesign = "empty_by_design", Finish;
+    /// Something reaches past the usable width.
+    HorizontalOverflow = "horizontal_overflow", Floor;
+    /// A control with less than 44x44pt to touch.
+    TouchTargetTooSmall = "touch_target_too_small", Reflex;
+    /// A control a screen reader cannot name.
+    MissingA11yLabel = "missing_a11y_label", Floor;
+    /// A hint that repeats the label.
+    RedundantA11yHint = "redundant_a11y_hint", Finish;
+    /// A text that needs more height than it has.
+    TextTruncation = "text_truncation", Floor;
+    /// A text too close to the colour behind it.
+    LowContrast = "low_contrast", Floor;
+    /// Copy nobody wrote for this screen.
+    PlaceholderCopy = "placeholder_copy", Reflex;
+    /// Four or more siblings that say the same.
+    DuplicatedBoilerplate = "duplicated_boilerplate", Reflex;
+    /// Siblings that lie on each other outside a `ZStack`.
+    SiblingOverlap = "sibling_overlap", Floor;
+    /// Controls that lie on each other.
+    InteractiveOverlap = "interactive_overlap", Floor;
+    /// A route was opened and the app shows another one.
+    RouteNotShown = "route_not_shown", Floor;
+    /// A route was opened and there is nothing to see on it.
+    BlankScreen = "blank_screen", Floor;
+    /// A URL that a route declares leads somewhere else.
+    DeepLinkMisroutes = "deep_link_misroutes", Floor;
+    /// A URL shows a screen behind the gate while the gate is closed.
+    DeepLinkPassesGate = "deep_link_passes_gate", Floor;
+    /// A release binary with an interpreter in it.
+    ReleaseLinksInterpreter = "release_links_interpreter", Floor;
+}
+
+impl ViolationKind {
+    /// The kind a report calls `name`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|kind| kind.as_str() == name)
     }
+}
+
+impl std::fmt::Display for ViolationKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for ViolationKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl PartialEq<str> for ViolationKind {
+    fn eq(&self, name: &str) -> bool {
+        self.as_str() == name
+    }
+}
+
+impl PartialEq<&str> for ViolationKind {
+    fn eq(&self, name: &&str) -> bool {
+        self.as_str() == *name
+    }
+}
+
+/// How a check ended. Only the first is a pass: the other five are different reasons not to have one, and
+/// none may be reported as another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VerifyOutcome {
+    /// It ran, and what it checks holds.
+    Passed,
+    /// It ran, and what it checks does not hold.
+    Failed,
+    /// It cannot exist here.
+    Unsupported,
+    /// It could have run and did not.
+    NotExecuted,
+    /// Something it needs is missing.
+    Blocked,
+    /// It ran, and the result settles nothing.
+    Inconclusive,
 }
 
 /// Tag prefix that justifies a node's Reflex findings (`.tag("justify:icon-only dense toolbar")`).
@@ -49,10 +165,14 @@ pub const JUSTIFY_TAG_PREFIX: &str = "justify:";
 /// Individual layout/visual defect detected during `scion verify`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AuditViolation {
-    /// Scenario name (e.g., `compact-375x812-light-1.5x`).
+    /// Scenario name (e.g., `compact-375x812-light-1.5x`), after the route for one that was opened
+    /// (`goal/1 on compact-375x812-light-1.5x`).
     pub scenario: String,
-    /// Defect category (`zero_area`, `clipped_bounds`, `interactive_overlap`, `text_truncation`).
-    pub kind: String,
+    /// The declared route it was found on. Left out for the launch screen of an app that has no router.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Defect category.
+    pub kind: ViolationKind,
     /// Gate tier (`floor` blocks, `reflex` blocks unless justified, `finish` never blocks).
     pub tier: Tier,
     /// A Reflex finding on a node tagged `justify:<reason>`; reported but not blocking.
@@ -67,13 +187,14 @@ pub struct AuditViolation {
 
 impl AuditViolation {
     /// Builds a violation; its tier follows `kind`, and a `justify:` tag excuses a Reflex one.
-    fn new(scenario: &str, kind: &str, node_id: u64, tag: Option<String>, message: String) -> Self {
-        let tier = tier_of(kind);
+    fn new(scenario: &str, kind: ViolationKind, node_id: u64, tag: Option<String>, message: String) -> Self {
+        let tier = kind.tier();
         let justified = tier == Tier::Reflex
             && tag.as_deref().is_some_and(|t| t.starts_with(JUSTIFY_TAG_PREFIX));
         Self {
             scenario: scenario.to_string(),
-            kind: kind.to_string(),
+            route: None,
+            kind,
             tier,
             justified,
             node_id,
@@ -142,7 +263,7 @@ pub struct ScenarioReport {
     pub scale_factor: f32,
     /// Theme (`"light"` or `"dark"`).
     pub theme: String,
-    /// Dynamic Type font scale multiplier (`1.0`, `1.5`, or `2.0`).
+    /// Dynamic Type font scale multiplier (`1.0`, `1.5`, `2.0` or `53/17`).
     pub font_scale: f32,
     /// IME keyboard height in logical points (`0.0` when hidden).
     pub keyboard_height: f32,
@@ -154,9 +275,15 @@ pub struct ScenarioReport {
     pub violation_count: usize,
 }
 
+/// What [`ParityReport`] and [`InteractionReport`] are about. Neither is given the app: they lay out scenes of
+/// their own, so they come out the same for every app this `scion` verifies.
+const ABOUT_SCION: &str = "scion itself, on built-in scenes: nothing in the app can change it";
+
 /// Summary of the preserved iOS/Android parity conformance suites (`flex`, `hit`, `snap`).
 #[derive(Clone, Debug, Serialize)]
 pub struct ParityReport {
+    /// What was tested, which is not the app.
+    pub about: &'static str,
     /// `true` when every flex, hit, and snap parity assertion passed.
     pub passed: bool,
     /// Passed flex layout cases.
@@ -178,6 +305,8 @@ pub struct ParityReport {
 /// Conformance results for form focus / keyboard avoidance and overlay portal assertions.
 #[derive(Clone, Debug, Serialize)]
 pub struct InteractionReport {
+    /// What was tested, which is not the app.
+    pub about: &'static str,
     /// `true` when both the keyboard-avoidance and overlay assertions passed.
     pub passed: bool,
     /// Whether a focused `TextInput` remains visible above the software keyboard on a compact phone.
@@ -190,35 +319,60 @@ pub struct InteractionReport {
 
 /// P99 frame-compute budget conformance across 100 simulated scroll/transform/state-mutation
 /// frames, asserting screens stay locked inside the 120–200 FPS budget.
+///
+/// This is what Scion's own work in a frame *costs*, so the budget is on the CPU time of the thread.
+/// It does not say whether a frame reaches the display in time. A device or emulator harness, which
+/// does, must judge wall-clock time: a frame of 3 ms of CPU that took 20 ms was dropped.
 #[derive(Clone, Debug, Serialize)]
 pub struct PerfReport {
     /// `true` when the P99 frame-compute time is under [`FRAME_BUDGET_P99_MS`].
     pub passed: bool,
+    /// The declared route that was measured: the slowest of those opened, when there are several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
     /// Number of simulated frames measured.
     pub frames: usize,
-    /// Measured P99 per-frame compute time in milliseconds.
+    /// Measured P99 per-frame compute time in milliseconds of CPU time (of wall-clock time where
+    /// the platform has no such clock for a thread, as on Windows).
     pub p99_frame_ms: f64,
     /// The P99 budget in milliseconds.
     pub budget_ms: f64,
+    /// Median wall-clock time of the same frames in milliseconds. Reported, never judged: far above
+    /// the CPU time, it says that the machine was overloaded or throttled.
+    pub wall_p50_ms: f64,
+    /// P95 wall-clock time in milliseconds. Reported, never judged.
+    pub wall_p95_ms: f64,
+    /// P99 wall-clock time in milliseconds. Reported, never judged.
+    pub wall_p99_ms: f64,
 }
 
 /// Complete structured JSON report emitted by `scion verify`.
 #[derive(Clone, Debug, Serialize)]
 pub struct VerifyReport {
-    /// Overall pass/fail status (`true` iff zero violations and all parity/interaction cases pass).
+    /// Overall pass/fail status: no blocking violation, every parity and interaction case passed, the frame
+    /// budget held, and every route that was to be verified was. Which screens that is about is in
+    /// [`Self::routes`].
     pub passed: bool,
+    /// Why the report does not pass, when no violation says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Audited application name.
     pub app: String,
-    /// Total viewport/theme/font-scale scenarios executed.
+    /// Total viewport/theme/font-scale scenarios executed, over every screen.
     pub total_scenarios: usize,
     /// Blocking findings across all scenarios (floor, plus reflex without a justification).
     pub total_violations: usize,
     /// Findings per tier, including the justified and finish ones that do not block.
     pub tiers: TierSummary,
-    /// Per-scenario pass/fail breakdown.
+    /// Per-scenario pass/fail breakdown of the launch screen, or of the one `--screen` asked for. The other
+    /// screens are in [`Self::routes`].
     pub scenarios: Vec<ScenarioReport>,
     /// Every finding, blocking or not (`tier` / `justified` say which).
     pub violations: Vec<AuditViolation>,
+    /// What this audit did not look at in this app, so that no findings are not taken for no faults. Left
+    /// out when there is nothing to say.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_judged: Vec<String>,
     /// Preserved cross-platform parity conformance results.
     pub parity: ParityReport,
     /// Form focus / keyboard avoidance and overlay portal conformance.
@@ -229,12 +383,21 @@ pub struct VerifyReport {
     /// when auditing an app other than the bundled one, or without the Scion source tree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dual_target_parity: Option<DualTargetReport>,
-    /// Deep-linked boot screen requested via `--screen <route>` (`None` for the default root).
+    /// Route asked for via `--screen <route>`. It records the **request** and nothing else. Whether the app
+    /// showed it is in [`Self::routes`], where it is read from the tree the app mounted.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub booted_screen: Option<String>,
+    pub requested_screen: Option<String>,
+    /// Which screens of the app this report is about, and what became of each.
+    pub routes: RouteCoverage,
 }
 
 /// Returns named viewport scenarios shared by native and interpreted verification.
+///
+/// 24 chosen ones and not every size, appearance and text size: each size is audited in light at 1.0x and in
+/// dark at an enlarged size, the narrowest and the commonest at more, and the commonest also at the largest
+/// text an iPhone has (3.1x) and from right to left. A colour does not depend on the text size, so one pass in
+/// each appearance finds a bad one; the enlarged sizes are for the layout. What that misses is a fault at one
+/// size in one appearance only, such as a layout an app builds for dark.
 pub fn device_matrix() -> Vec<(String, Viewport)> {
     struct MatrixEntry {
         label: &'static str,
@@ -321,7 +484,7 @@ pub fn device_matrix() -> Vec<(String, Viewport)> {
             font_scale: 1.5,
             keyboard_height: 0.0,
         },
-        // 4. 393×852 — iPhone Pro (Compact: light, dark, 1.5x, 2.0x, IME keyboard 336pt)
+        // 4. 393×852 — iPhone Pro (Compact: light, dark, 1.5x, 2.0x, 3.1x, IME keyboard 336pt)
         MatrixEntry {
             label: "pro-393x852",
             width: 393.0,
@@ -329,6 +492,17 @@ pub fn device_matrix() -> Vec<(String, Viewport)> {
             scale_factor: 3.0,
             safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
             dark_mode: false,
+            font_scale: 1.0,
+            keyboard_height: 0.0,
+        },
+        // Dark at the default text size: how a great many people hold their phone.
+        MatrixEntry {
+            label: "pro-393x852",
+            width: 393.0,
+            height: 852.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
+            dark_mode: true,
             font_scale: 1.0,
             keyboard_height: 0.0,
         },
@@ -350,6 +524,17 @@ pub fn device_matrix() -> Vec<(String, Viewport)> {
             safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
             dark_mode: true,
             font_scale: 2.0,
+            keyboard_height: 0.0,
+        },
+        // The largest text an iPhone has: body text of 53 points, and 17 by default.
+        MatrixEntry {
+            label: "pro-393x852",
+            width: 393.0,
+            height: 852.0,
+            scale_factor: 3.0,
+            safe_insets: Insets { top: 59.0, bottom: 34.0, left: 0.0, right: 0.0 },
+            dark_mode: false,
+            font_scale: 53.0 / 17.0,
             keyboard_height: 0.0,
         },
         MatrixEntry {
@@ -581,11 +766,13 @@ fn build_wasm_fixture(workspace: &Path) -> Result<Vec<u8>, String> {
         .map(|home| PathBuf::from(home).join(".scion/cache/wasm-fixture"))
         .unwrap_or_else(|| workspace.join("target/wasm-fixture"))
         .join(&sha256_hex(workspace.to_string_lossy().as_bytes())[..16]);
-    let output = Command::new("cargo")
+    let _lock = crate::build_lock::hold(workspace, Some(&target_dir), "scion verify (wasm guest)")?;
+    let mut cargo = Command::new("cargo");
+    cargo
         .args(["build", "--release", "--target", TARGET, "-p", "hello-lippie-wasm", "--message-format=json"])
         .current_dir(workspace)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .output()
+        .env("CARGO_TARGET_DIR", &target_dir);
+    let output = crate::build_lock::output(&mut cargo)
         .map_err(|e| format!("cannot run cargo to build the wasm guest: {e}"))?;
     if !output.status.success() {
         return Err(format!(
@@ -601,40 +788,95 @@ fn build_wasm_fixture(workspace: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-/// Runs the complete `scion verify` Universal Device Matrix audit against any `scion-core`
-/// application builder:
-/// - Universal Device Matrix (`320×568` Mini/Split View, `360×800` narrow Android, `375×667` SE,
-///   `393×852` Pro + IME `336pt`, `430×932` Pro Max, `852×393` landscape with `59pt` side cutouts,
-///   `673×841` unfolded foldable, `834×1194` & `1024×1366` tablets) across light/dark themes and
-///   accessibility font scales (`1.0x`, `1.5x`, `2.0x`)
-/// - Explicit checks for zero-area leaves, horizontal overflow past `usable_width`, interactive
-///   touch targets smaller than `44×44pt`, Dynamic Type text truncation, interactive overlap,
-///   and non-`ZStack` sibling overlap
-/// - All 42 preserved parity conformance assertions (`flex-cases.json`, `hit-cases.json`, `snap-cases.json`)
-pub fn run_verify_with_builder(
-    app_name: &str,
-    builder: impl Fn(&mut Runtime),
-) -> VerifyReport {
-    let matrix = device_matrix();
-    let mut scenarios = Vec::with_capacity(matrix.len());
-    let mut violations = Vec::new();
+/// One screen, audited over the device matrix.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScreenAudit {
+    scenarios: Vec<ScenarioReport>,
+    violations: Vec<AuditViolation>,
+    /// The routes whose screens were visible, for each scenario.
+    shown: Vec<Vec<String>>,
+    /// What was to be read on it in the first scenario.
+    shows: String,
+    /// Nodes inside sideways scrollers, whose width is not judged.
+    in_sideways_scrollers: usize,
+    /// Texts over something this cannot see through, whose contrast is not judged.
+    on_unknown_background: usize,
+    /// Texts with room and nothing in them, which do not say that they are meant to be empty.
+    empty_with_room: usize,
+}
 
-    for (scenario_name, vp) in matrix {
+impl ScreenAudit {
+    /// The routes that were visible in every scenario, if they were the same.
+    fn shown_everywhere(&self) -> Option<String> {
+        let first = self.shown.first().filter(|shown| !shown.is_empty())?;
+        self.shown.iter().all(|shown| shown == first).then(|| first.join(", "))
+    }
+}
+
+/// Lays `rt` out as it is once it has come to rest: a screen that navigates while it is built is replaced in
+/// the frame after.
+fn lay_out(rt: &mut Runtime) -> (LayoutEngine, MockTextMeasurer) {
+    const FRAMES: usize = 4;
+    for _ in 0..FRAMES {
+        if rt.flush_mutations().is_empty() {
+            break;
+        }
+    }
+    let mut layout = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+    let _ = layout.compute(rt, &mut measurer);
+    (layout, measurer)
+}
+
+/// Builds a screen for every scenario of the device matrix and audits it. `route` is the name and the id of
+/// the route it is to show; a scenario that shows another one is not audited, because what it would find is
+/// not about this route.
+fn audit_screen(build: &dyn Fn(&mut Runtime), route: Option<(&str, &str)>) -> ScreenAudit {
+    let mut audit = ScreenAudit::default();
+    for (scenario_name, vp) in device_matrix() {
         let mut rt = Runtime::with_viewport(vp);
-        builder(&mut rt);
-        let _ = rt.flush_mutations();
+        build(&mut rt);
+        let (layout, mut measurer) = lay_out(&mut rt);
+        // An app may set the viewport itself, as one with an appearance of its own does.
+        let seen_at = rt.viewport();
+        let shown = routes::shown_routes(&rt, &layout, &seen_at);
+        let scenario = route.map_or_else(|| scenario_name.clone(), |(name, _)| format!("{name} on {scenario_name}"));
 
-        let mut layout = LayoutEngine::new();
-        let mut measurer = MockTextMeasurer::new();
-        let _ = layout.compute(&mut rt, &mut measurer);
-
-        let scenario_violations =
-            audit_runtime_tree(&scenario_name, &rt, &layout, &mut measurer);
-        let violation_count = scenario_violations.iter().filter(|v| v.blocks()).count();
-        violations.extend(scenario_violations);
-
-        scenarios.push(ScenarioReport {
-            name: scenario_name,
+        let wrong_screen = route.is_some_and(|(_, id)| !shown.iter().any(|shown| shown == id));
+        let mut found = Vec::new();
+        if wrong_screen {
+            if let Some((_, id)) = route.filter(|_| !shown.is_empty()) {
+                let message = format!("`{id}` was opened and the app shows `{}`", shown.join(", "));
+                found.push(AuditViolation::new(&scenario, ViolationKind::RouteNotShown, 0, None, message));
+            }
+        } else {
+            for (id, node) in rt.nodes().filter(|(id, _)| !hidden_in_tree(&rt, *id, &seen_at)) {
+                audit.in_sideways_scrollers += usize::from(scrolls_sideways(&rt, id));
+                audit.on_unknown_background += usize::from(matches!(contrast_of(&rt, id, node, &seen_at), Some(None)));
+                let has_room = layout.frame(id).is_some_and(|frame| frame.width > 0.0 && frame.height > 0.0);
+                audit.empty_with_room += usize::from(is_empty_text(node) && has_room && !is_meant_to_be_empty(&rt, id, node));
+            }
+            found = audit_runtime_tree(&scenario, &rt, &layout, &mut measurer);
+            let judged = route.map_or(shown.clone(), |(_, id)| vec![id.to_string()]);
+            for id in judged {
+                let shows = routes::what_shows(&rt, &layout, &seen_at, &id);
+                if shows.is_empty() {
+                    let message = format!("`{id}` is open and there is nothing on it: no text, picture or control");
+                    found.push(AuditViolation::new(&scenario, ViolationKind::BlankScreen, 0, None, message));
+                }
+                if audit.scenarios.is_empty() {
+                    audit.shows.push_str(&shows);
+                }
+            }
+        }
+        for violation in &mut found {
+            violation.route = route.map(|(name, _)| name.to_string());
+        }
+        let violation_count = found.iter().filter(|v| v.blocks()).count();
+        audit.violations.append(&mut found);
+        audit.shown.push(shown);
+        audit.scenarios.push(ScenarioReport {
+            name: scenario,
             size_class: vp.size_class(),
             size_tier: vp.size_tier(),
             orientation: vp.orientation(),
@@ -646,39 +888,139 @@ pub fn run_verify_with_builder(
             font_scale: vp.font_scale,
             keyboard_height: vp.keyboard_height,
             node_count: rt.node_count(),
-            passed: violation_count == 0,
+            passed: violation_count == 0 && !wrong_screen,
             violation_count,
         });
     }
+    audit
+}
+
+/// Runs the complete `scion verify` Universal Device Matrix audit against any `scion-core`
+/// application builder:
+/// - Universal Device Matrix (`320×568` Mini/Split View, `360×800` narrow Android, `375×667` SE,
+///   `393×852` Pro + IME `336pt`, `430×932` Pro Max, `852×393` landscape with `59pt` side cutouts,
+///   `673×841` unfolded foldable, `834×1194` & `1024×1366` tablets) across light/dark themes and
+///   accessibility font scales (`1.0x`, `1.5x`, `2.0x`, and `3.1x` on the Pro)
+/// - Explicit checks for zero-area leaves, horizontal overflow past `usable_width`, interactive
+///   touch targets smaller than `44×44pt`, Dynamic Type text truncation, interactive overlap,
+///   and non-`ZStack` sibling overlap
+/// - All 42 preserved parity conformance assertions (`flex-cases.json`, `hit-cases.json`, `snap-cases.json`)
+///
+/// It does so for the launch screen and for every route the app declares
+/// ([`Route::every_route`](scion_router::Route::every_route)); [`VerifyReport::routes`] says which those were.
+pub fn run_verify_with_builder(
+    app_name: &str,
+    builder: impl Fn(&mut Runtime),
+) -> VerifyReport {
+    run_verify_scoped(app_name, builder, &VerifyScope::default(), None)
+}
+
+/// [`run_verify_with_builder`] for the screens in `scope`. `app_data` is a directory that the app keeps its data
+/// in and that holds nothing else: it is **deleted** before each route, so that every screen is seen as it is
+/// after a first launch.
+pub fn run_verify_scoped(
+    app_name: &str,
+    builder: impl Fn(&mut Runtime),
+    scope: &VerifyScope,
+    app_data: Option<&Path>,
+) -> VerifyReport {
+    let subject = routes::Subject { build: &builder, app_data };
+    subject.start_over();
+    let mut launch = (!matches!(scope, VerifyScope::Screen(_))).then(|| audit_screen(&builder, None));
+    let launch_perf = launch.is_some().then(|| run_frame_budget(&builder));
+    let opened = routes::verify_routes(
+        &subject,
+        scope,
+        launch.as_ref(),
+        launch_perf.as_ref().map(|perf| perf.p99_frame_ms),
+    );
+    let coverage = opened.coverage;
+
+    // A finding on the launch screen belongs to its route as well.
+    let launched_on = launch.as_ref().and_then(ScreenAudit::shown_everywhere);
+    let mut violations = Vec::new();
+    let mut scenarios = Vec::new();
+    let mut total_scenarios: usize = opened.audits.iter().map(|audit| audit.scenarios.len()).sum();
+    let mut in_sideways_scrollers: usize = opened.audits.iter().map(|audit| audit.in_sideways_scrollers).sum();
+    let mut on_unknown_background: usize = opened.audits.iter().map(|audit| audit.on_unknown_background).sum();
+    let mut empty_with_room: usize = opened.audits.iter().map(|audit| audit.empty_with_room).sum();
+    if let Some(launch) = &mut launch {
+        for violation in &mut launch.violations {
+            violation.route.clone_from(&launched_on);
+        }
+        violations.append(&mut launch.violations);
+        scenarios.append(&mut launch.scenarios);
+        total_scenarios += scenarios.len();
+        in_sideways_scrollers += launch.in_sideways_scrollers;
+        on_unknown_background += launch.on_unknown_background;
+        empty_with_room += launch.empty_with_room;
+    } else if let Some(asked) = opened.audits.first() {
+        scenarios.extend(asked.scenarios.iter().cloned());
+    }
+    violations.extend(opened.violations);
 
     // Floor: a release binary built for this project must link no interpreter (App Store 2.5.2).
-    if let Ok(root) = std::env::current_dir() {
-        for binary in crate::release_audit::ios_release_binaries(&root) {
-            if let Ok(found) = crate::release_audit::audit_release_binary(&binary) {
-                for pattern in found {
-                    violations.push(AuditViolation::new(
-                        "release-binary",
-                        "release_links_interpreter",
-                        0,
-                        Some(binary.display().to_string()),
-                        format!("release binary contains `{}`: {}", pattern.name, pattern.reason),
-                    ));
-                }
-            }
-        }
+    let release_violation = |node: Option<String>, message: String| {
+        AuditViolation::new("release-binary", ViolationKind::ReleaseLinksInterpreter, 0, node, message)
+    };
+    let audited = std::env::current_dir()
+        .map_err(|e| format!("cannot tell which project this is: {e}"))
+        .and_then(|root| crate::release_audit::audit_built_binaries(&root));
+    match audited {
+        Ok(binaries) => violations.extend(binaries.iter().flat_map(|binary| {
+            binary.found.iter().map(|pattern| {
+                release_violation(
+                    Some(binary.record.path.clone()),
+                    format!("release binary contains `{}`: {}", pattern.name, pattern.reason),
+                )
+            })
+        })),
+        Err(err) => violations.push(release_violation(None, err)),
     }
 
     let parity = run_parity_conformance();
     let interaction = run_interaction_conformance();
-    let perf = run_frame_budget(&builder);
+    // The slowest screen speaks for the app. Without one that was measured nothing held a budget.
+    let perf = launch_perf
+        .into_iter()
+        .chain(opened.perf)
+        .max_by(|a, b| a.p99_frame_ms.total_cmp(&b.p99_frame_ms))
+        .unwrap_or_else(PerfReport::not_measured);
     let tiers = TierSummary::of(&violations);
     let total_violations = violations.iter().filter(|v| v.blocks()).count();
-    let passed = total_violations == 0 && parity.passed && interaction.passed && perf.passed;
+    let covered = coverage.satisfies(scope);
+    let passed = total_violations == 0 && parity.passed && interaction.passed && perf.passed && covered;
+    // A violation says what is wrong by itself.
+    let error = (!covered && total_violations == 0).then(|| coverage.reason.clone()).flatten();
+
+    // Who asked for one screen knows that the others were not looked at.
+    let mut not_judged = if matches!(scope, VerifyScope::Screen(_)) { Vec::new() } else { coverage.not_judged() };
+    if in_sideways_scrollers > 0 {
+        not_judged.push(format!(
+            "horizontal overflow inside sideways scrollers: {in_sideways_scrollers} nodes over all scenarios \
+             were not checked for their width; look at them on a narrow screen"
+        ));
+    }
+    if on_unknown_background > 0 {
+        not_judged.push(format!(
+            "contrast of text with no opaque colour of its own or behind it: {on_unknown_background} texts over all \
+             scenarios, such as those on a picture, were not checked; look at them in light and in dark"
+        ));
+    }
+
+    if empty_with_room > 0 {
+        not_judged.push(format!(
+            "{empty_with_room} empty texts over all scenarios that take up room: each is a line that waits for \
+             something to say, or a value that did not arrive"
+        ));
+    }
 
     VerifyReport {
         passed,
+        error,
+        not_judged,
         app: app_name.to_string(),
-        total_scenarios: scenarios.len(),
+        total_scenarios,
         total_violations,
         tiers,
         scenarios,
@@ -687,7 +1029,11 @@ pub fn run_verify_with_builder(
         interaction,
         perf,
         dual_target_parity: None,
-        booted_screen: None,
+        requested_screen: match scope {
+            VerifyScope::Screen(id) => Some(id.clone()),
+            _ => None,
+        },
+        routes: coverage,
     }
 }
 
@@ -700,23 +1046,99 @@ pub fn resolve_initial_screen(arg: Option<&str>) -> Option<String> {
         .map(|s| s.trim_start_matches('/').to_string())
 }
 
-/// Name of the environment variable the running app reads to deep-launch into a single screen.
+/// Name of the environment variable that `scion dev --screen` launches an app with, which the app **may**
+/// read to open on that screen.
+///
+/// Nothing obliges it to, so a request on this channel is no evidence that the screen was reached. `scion
+/// verify` does not use it: it opens the routes an app declares itself and looks at what was mounted
+/// ([`VerifyReport::routes`]), and it takes the variable out of the harness's environment, so that one left
+/// over in a shell does not decide what is called the launch screen.
 pub const INITIAL_SCREEN_ENV: &str = "SCION_INITIAL_SCREEN";
 
-/// Runs the full `scion verify` audit, deep-launching directly into `screen` (e.g. a route that
-/// would otherwise sit behind login/onboarding). The audit itself is unchanged; the resolved
-/// route is recorded in the report's `booted_screen` so agents can confirm the deep launch.
+/// Verifies the bundled reference app for `screen`, or as [`run_verify_hello_lippie`] does without one.
+///
+/// That app is one screen without a router, so no route of it can be opened. Asking for one is answered
+/// with `unsupported` and does not pass.
 pub fn run_verify_hello_lippie_on_screen(screen: Option<&str>) -> VerifyReport {
-    let resolved = resolve_initial_screen(screen);
-    let mut report = run_verify_hello_lippie();
-    report.booted_screen = resolved;
-    report
+    match resolve_initial_screen(screen) {
+        Some(id) => audit_hello_lippie_scoped(&VerifyScope::Screen(id)),
+        None => run_verify_hello_lippie(),
+    }
+}
+
+/// [`audit_hello_lippie`] for the screens in `scope`.
+pub fn audit_hello_lippie_scoped(scope: &VerifyScope) -> VerifyReport {
+    let build = |rt: &mut Runtime| {
+        let _ = crate::reference_app::build_hello_lippie(rt);
+    };
+    run_verify_scoped("hello-lippie", build, scope, None)
+}
+
+/// CPU time this thread has used, in milliseconds.
+#[cfg(unix)]
+fn thread_cpu_ms() -> f64 {
+    let used = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    used.tv_sec as f64 * 1000.0 + used.tv_nsec as f64 / 1_000_000.0
+}
+
+/// Std has no such clock, so elsewhere the budget is on wall-clock time and a busy machine can fail it.
+#[cfg(not(unix))]
+fn thread_cpu_ms() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+impl PerfReport {
+    /// No screen was opened, so there is no cost to hold against the budget, and that is not a pass.
+    fn not_measured() -> Self {
+        Self {
+            passed: false,
+            route: None,
+            frames: 0,
+            p99_frame_ms: 0.0,
+            budget_ms: FRAME_BUDGET_P99_MS,
+            wall_p50_ms: 0.0,
+            wall_p95_ms: 0.0,
+            wall_p99_ms: 0.0,
+        }
+    }
+}
+
+/// Runs `frame` for each of 100 frames and holds its cost against the budget.
+pub(crate) fn measure_frames(mut frame: impl FnMut(usize)) -> PerfReport {
+    const FRAMES: usize = 100;
+    let mut cpu_ms: Vec<f64> = Vec::with_capacity(FRAMES);
+    let mut wall_ms: Vec<f64> = Vec::with_capacity(FRAMES);
+    for number in 0..FRAMES {
+        // CPU time, because the question is what the work costs. Wall-clock time also counts what the
+        // scheduler gave to other programs: with 16 of them busy, 52 of 300 runs broke the budget by
+        // it, and none used a fifth of the budget. Do not bring the wall clock back here, and do not
+        // copy this into a harness that asks whether frames are shown in time: there, the wait is
+        // the finding.
+        let (started, used) = (std::time::Instant::now(), thread_cpu_ms());
+        frame(number);
+        cpu_ms.push(thread_cpu_ms() - used);
+        wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    cpu_ms.sort_by(f64::total_cmp);
+    wall_ms.sort_by(f64::total_cmp);
+    let percentile = |sorted: &[f64], percent: usize| sorted[(FRAMES * percent).div_ceil(100) - 1];
+    let p99 = percentile(&cpu_ms, 99);
+    PerfReport {
+        passed: p99 < FRAME_BUDGET_P99_MS,
+        route: None,
+        frames: FRAMES,
+        p99_frame_ms: p99,
+        budget_ms: FRAME_BUDGET_P99_MS,
+        wall_p50_ms: percentile(&wall_ms, 50),
+        wall_p95_ms: percentile(&wall_ms, 95),
+        wall_p99_ms: percentile(&wall_ms, 99),
+    }
 }
 
 /// Simulates 100 scroll/transform/state-mutation frames and asserts the P99 per-frame compute
 /// time stays under [`FRAME_BUDGET_P99_MS`], proving the screen holds a 120–200 FPS budget.
 pub fn run_frame_budget(builder: &impl Fn(&mut Runtime)) -> PerfReport {
-    const FRAMES: usize = 100;
     let vp = keyboard_phone_viewport();
     let mut rt = Runtime::with_viewport(Viewport {
         keyboard_height: 0.0,
@@ -731,9 +1153,7 @@ pub fn run_frame_budget(builder: &impl Fn(&mut Runtime)) -> PerfReport {
     // Collect transform-animatable node ids (all nodes) for the paint-only fast path.
     let node_ids: Vec<NodeId> = rt.nodes().map(|(id, _)| id).collect();
 
-    let mut frame_ms: Vec<f64> = Vec::with_capacity(FRAMES);
-    for frame in 0..FRAMES {
-        let start = std::time::Instant::now();
+    measure_frames(|frame| {
         // Scroll/transform fast path: translate a rolling window of nodes (no layout pass).
         let phase = (frame as f32) * 0.05;
         for (i, &id) in node_ids.iter().enumerate() {
@@ -747,23 +1167,34 @@ pub fn run_frame_budget(builder: &impl Fn(&mut Runtime)) -> PerfReport {
         if frame % 10 == 0 {
             let _ = layout.compute(&mut rt, &mut measurer);
         }
-        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-        frame_ms.push(elapsed);
         debug_assert!(!ops.is_empty() || node_ids.is_empty());
+    })
+}
+
+#[cfg(all(test, unix))]
+mod frame_budget_tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_that_waits_for_the_processor_costs_nothing_and_is_still_reported() {
+        // Two, because the P99 of 100 frames is the second longest.
+        let report = measure_frames(|frame| {
+            if frame < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        assert!(report.passed && report.wall_p99_ms >= 5.0, "{report:?}");
     }
 
-    frame_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let p99_index = ((FRAMES as f64) * 0.99).ceil() as usize;
-    let p99 = frame_ms
-        .get(p99_index.saturating_sub(1))
-        .copied()
-        .unwrap_or(0.0);
-
-    PerfReport {
-        passed: p99 < FRAME_BUDGET_P99_MS,
-        frames: FRAMES,
-        p99_frame_ms: p99,
-        budget_ms: FRAME_BUDGET_P99_MS,
+    #[test]
+    fn a_frame_that_computes_for_longer_than_the_budget_fails() {
+        let report = measure_frames(|frame| {
+            let start = thread_cpu_ms();
+            while frame < 2 && thread_cpu_ms() - start < FRAME_BUDGET_P99_MS {
+                std::hint::spin_loop();
+            }
+        });
+        assert!(!report.passed && report.p99_frame_ms >= FRAME_BUDGET_P99_MS, "{report:?}");
     }
 }
 
@@ -913,12 +1344,16 @@ pub fn run_interaction_conformance() -> InteractionReport {
     };
 
     InteractionReport {
+        about: ABOUT_SCION,
         passed: keyboard_avoidance_passed && overlay_passed,
         keyboard_avoidance_passed,
         overlay_passed,
         failures,
     }
 }
+
+/// The height and width a finger needs, in points.
+const FINGER: f32 = 44.0;
 
 /// `true` when `id` or any of its ancestors is hidden for `vp`, so the node is not on screen.
 fn hidden_in_tree(rt: &Runtime, id: NodeId, vp: &Viewport) -> bool {
@@ -933,6 +1368,79 @@ fn hidden_in_tree(rt: &Runtime, id: NodeId, vp: &Viewport) -> bool {
         current = node.parent;
     }
     false
+}
+
+/// Whether an ancestor of `id` scrolls sideways, so that content past the edge of the screen can be reached.
+/// The scroller itself still has to fit.
+///
+/// This is a gap in the audit: inside such a scroller no width is judged at all, so a card that is wider than
+/// the screen, or than its page in a carousel, is not found. The report says so in `not_judged`.
+fn scrolls_sideways(rt: &Runtime, id: NodeId) -> bool {
+    let mut current = rt.get_node(id).and_then(|node| node.parent);
+    while let Some(node) = current.and_then(|id| rt.get_node(id)) {
+        if matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList)
+            && node.layout.scroll_axis != ScrollAxis::Vertical
+        {
+            return true;
+        }
+        current = node.parent;
+    }
+    false
+}
+
+/// The width and height a touch on `node` may land in. It is the frame of every control but a switch, which is
+/// lower than a finger on both systems: its host takes touches around it, up to 44 points, and a touch reaches it
+/// only inside the containers it is in. A row of 32 points has no room to give.
+///
+/// Off the edge of a scroller there is room, once it is scrolled to.
+fn touch_room(rt: &Runtime, layout: &LayoutEngine, node: &UiNode, frame: Frame) -> (f32, f32) {
+    if node.kind != WidgetKind::Switch {
+        return (frame.width, frame.height);
+    }
+    let around = |at: f32, side: f32| (at.min(at + (side - FINGER) / 2.0), (at + side).max(at + (side + FINGER) / 2.0));
+    let ((mut left, mut right), (mut top, mut bottom)) = (around(frame.x, frame.width), around(frame.y, frame.height));
+    let mut current = node.parent;
+    while let Some((id, node)) = current.and_then(|id| Some((id, rt.get_node(id)?))) {
+        if matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList) {
+            break;
+        }
+        if let Some(edge) = layout.frame(id) {
+            (left, right) = (left.max(edge.x), right.min(edge.x + edge.width));
+            (top, bottom) = (top.max(edge.y), bottom.min(edge.y + edge.height));
+        }
+        current = node.parent;
+    }
+    (right - left, bottom - top)
+}
+
+/// Whether `id` may reach under a side cutout: a plain container that no `Screen` has kept clear of it.
+///
+/// Only a `Screen` applies the insets. Around one there is nothing to apply them yet: the stage of a
+/// router, its routes and a layer for toasts are as wide as the window, or a screen could not run its
+/// own background to the edge. They show nothing themselves. Text, a picture or a control out there is
+/// still held to the insets, and so is every container inside a screen.
+fn may_cross_insets(rt: &Runtime, id: NodeId) -> bool {
+    let Some(node) = rt.get_node(id) else { return false };
+    if node.kind != WidgetKind::View || node.is_interactive() {
+        return false;
+    }
+    let mut current = node.parent;
+    while let Some(node) = current.and_then(|id| rt.get_node(id)) {
+        if node.kind == WidgetKind::Screen && !node.layout.ignore_safe_area {
+            return false;
+        }
+        current = node.parent;
+    }
+    true
+}
+
+fn is_empty_text(node: &UiNode) -> bool {
+    node.kind == WidgetKind::Text && node.text.as_deref().is_none_or(str::is_empty)
+}
+
+/// Whether the app says of an empty text that it is a blank: a screen reader passes over it, or it is justified.
+fn is_meant_to_be_empty(rt: &Runtime, id: NodeId, node: &UiNode) -> bool {
+    rt.is_a11y_hidden(id) || node.tag.as_deref().is_some_and(|tag| tag.starts_with(JUSTIFY_TAG_PREFIX))
 }
 
 fn audit_runtime_tree(
@@ -959,7 +1467,6 @@ fn audit_runtime_tree(
     } else {
         vp.width - vp.safe_insets.right
     };
-    let usable_width = (safe_right - safe_left).max(0.0);
 
     for (id, node) in rt.nodes() {
         // An inactive tab, a closed sheet or a hidden route is not on screen: skip its whole
@@ -982,16 +1489,25 @@ fn audit_runtime_tree(
                 | WidgetKind::PlatformView
         ) && (frame.width <= 0.0 || frame.height <= 0.0)
         {
-            out.push(AuditViolation::new(
-                scenario,
-                "zero_area",
-                node_id_to_u64(id),
-                node.tag.clone(),
-                format!(
-                    "{:?} has non-positive frame ({}x{})",
-                    node.kind, frame.width, frame.height
-                ),
-            ));
+            // A text with nothing in it is as wide as that, so only the app can say whether it is a blank
+            // passcode slot or a name that did not arrive. Not said means not meant. One that its container makes
+            // wide has an area and does not come here: it is counted in `not_judged`.
+            let empty = is_empty_text(node);
+            let meant = is_meant_to_be_empty(rt, id, node);
+            let (kind, message) = if empty && meant {
+                (ViolationKind::EmptyByDesign, "Text is empty, and is declared to be".to_string())
+            } else if empty {
+                (
+                    ViolationKind::ZeroArea,
+                    "Text is empty and nothing says it is meant to be: hide a decorative blank from screen readers \
+                     (`.a11y_hidden(true)`), and do not build a text that has nothing to show"
+                        .to_string(),
+                )
+            } else {
+                let size = format!("({}x{})", frame.width, frame.height);
+                (ViolationKind::ZeroArea, format!("{:?} has non-positive frame {size}", node.kind))
+            };
+            out.push(AuditViolation::new(scenario, kind, node_id_to_u64(id), node.tag.clone(), message));
         }
 
         // 2. Horizontal overflow check against viewport & usable_width safe bounds.
@@ -999,7 +1515,7 @@ fn audit_runtime_tree(
             if frame.x < -0.5 || frame.x + frame.width > vp.width + 0.5 {
                 out.push(AuditViolation::new(
                     scenario,
-                    "horizontal_overflow",
+                    ViolationKind::HorizontalOverflow,
                     node_id_to_u64(id),
                     node.tag.clone(),
                     format!(
@@ -1010,13 +1526,13 @@ fn audit_runtime_tree(
                     ),
                 ));
             }
-        } else if frame.x < safe_left - 0.5
-            || frame.x + frame.width > safe_right + 0.5
-            || frame.width > usable_width + 0.5
+        } else if let (left, right) = if may_cross_insets(rt, id) { (0.0, vp.width) } else { (safe_left, safe_right) }
+            && (frame.x < left - 0.5 || frame.x + frame.width > right + 0.5)
+            && !scrolls_sideways(rt, id)
         {
             out.push(AuditViolation::new(
                 scenario,
-                "horizontal_overflow",
+                ViolationKind::HorizontalOverflow,
                 node_id_to_u64(id),
                 node.tag.clone(),
                 format!(
@@ -1025,38 +1541,38 @@ fn audit_runtime_tree(
                     frame.x,
                     frame.x + frame.width,
                     frame.width,
-                    safe_left,
-                    safe_right,
-                    usable_width
+                    left,
+                    right,
+                    right - left
                 ),
             ));
         }
 
         // 3. Minimum 44x44pt interactive touch target check.
-        if node.is_interactive()
-            && (frame.width + 0.5 < 44.0 || frame.height + 0.5 < 44.0)
-        {
+        let (across, down) = touch_room(rt, layout, node, frame);
+        if node.is_interactive() && (across + 0.5 < FINGER || down + 0.5 < FINGER) {
             out.push(AuditViolation::new(
                 scenario,
-                "touch_target_too_small",
+                ViolationKind::TouchTargetTooSmall,
                 node_id_to_u64(id),
                 node.tag.clone(),
-                format!(
-                    "{:?} touch target {:.1}x{:.1}pt is smaller than accessible 44x44pt minimum",
-                    node.kind, frame.width, frame.height
-                ),
+                format!("{:?} touch target {across:.1}x{down:.1}pt is smaller than accessible 44x44pt minimum", node.kind),
             ));
         }
 
-        // 3b. Accessibility semantics (VoiceOver / TalkBack).
-        if let Err(issue) = node.semantics().validate(node.is_interactive()) {
+        // 3b. Accessibility semantics (VoiceOver / TalkBack). Decorative subtrees and children
+        // absorbed into an `A11yTree::Group` are not announced on their own.
+        if !rt.is_a11y_hidden(id)
+            && !rt.is_inside_a11y_group(id)
+            && let Err(issue) = rt.node_semantics(id).validate(node.is_interactive())
+        {
             let (kind, message) = match issue {
                 SemanticsIssue::MissingLabel => (
-                    "missing_a11y_label",
+                    ViolationKind::MissingA11yLabel,
                     "interactive control is missing an accessible label (.a11y_label(...))",
                 ),
                 SemanticsIssue::HintRepeatsLabel => (
-                    "redundant_a11y_hint",
+                    ViolationKind::RedundantA11yHint,
                     "accessibility hint repeats the label, so it is read twice",
                 ),
             };
@@ -1091,7 +1607,7 @@ fn audit_runtime_tree(
                     if frame.height + 0.5 < needed_h {
                         out.push(AuditViolation::new(
                             scenario,
-                            "text_truncation",
+                            ViolationKind::TextTruncation,
                             node_id_to_u64(id),
                             node.tag.clone(),
                             format!(
@@ -1104,29 +1620,20 @@ fn audit_runtime_tree(
 
         // 4b. Floor: text contrast against the nearest opaque background (WCAG AA: 4.5:1, or
         // 3:1 for large text), the way a reviewer with a contrast checker reads the screen.
-        if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
-            && let Some(ref text) = node.text
-            && !text.trim().is_empty()
-            && let Some(background) = opaque_background(rt, id)
+        if let (Some(text), Some(Some(contrast))) = (&node.text, contrast_of(rt, id, node, &vp))
+            && contrast.ratio + 0.05 < contrast.minimum
         {
-            let style = node.resolved_text_style(&vp);
-            if style.color_rgba & 0xFF == 0xFF && node.resolved_visibility(&vp).opacity >= 0.99 {
-                let large = style.font_size >= 18.0 || (style.font_size >= 14.0 && style.weight >= 700);
-                let minimum = if large { 3.0 } else { 4.5 };
-                let ratio = scion_ui::theme::contrast_ratio(style.color_rgba, background);
-                if ratio + 0.05 < minimum {
-                    out.push(AuditViolation::new(
-                        scenario,
-                        "low_contrast",
-                        node_id_to_u64(id),
-                        node.tag.clone(),
-                        format!(
-                            "{:?} text '{}' is {ratio:.2}:1 against its background (#{:08X} on #{:08X}); WCAG AA needs {minimum}:1",
-                            node.kind, text, style.color_rgba, background
-                        ),
-                    ));
-                }
-            }
+            let Contrast { ratio, minimum, text_rgba, background_rgba } = contrast;
+            out.push(AuditViolation::new(
+                scenario,
+                ViolationKind::LowContrast,
+                node_id_to_u64(id),
+                node.tag.clone(),
+                format!(
+                    "{:?} text '{}' is {ratio:.2}:1 against its background (#{text_rgba:08X} on #{background_rgba:08X}); WCAG AA needs {minimum}:1",
+                    node.kind, text
+                ),
+            ));
         }
 
         // 4c. Reflex: generic placeholder copy an agent left in.
@@ -1135,7 +1642,7 @@ fn audit_runtime_tree(
         {
             out.push(AuditViolation::new(
                 scenario,
-                "placeholder_copy",
+                ViolationKind::PlaceholderCopy,
                 node_id_to_u64(id),
                 node.tag.clone(),
                 format!("{:?} text '{}' is placeholder copy (`{tell}`): say what the screen shows", node.kind, text),
@@ -1146,6 +1653,10 @@ fn audit_runtime_tree(
         if node.children.len() >= 4 {
             let mut signatures: HashMap<String, usize> = HashMap::new();
             for &child in &node.children {
+                // A `VirtualList` keeps hidden spare rows, which show no copy of their own.
+                if rt.get_node(child).is_some_and(|n| n.resolved_visibility(&vp).hidden) {
+                    continue;
+                }
                 let signature = subtree_text(rt, child);
                 if !signature.is_empty() {
                     *signatures.entry(signature).or_insert(0) += 1;
@@ -1154,7 +1665,7 @@ fn audit_runtime_tree(
             if let Some((signature, count)) = signatures.iter().find(|(_, count)| **count >= 4) {
                 out.push(AuditViolation::new(
                     scenario,
-                    "duplicated_boilerplate",
+                    ViolationKind::DuplicatedBoilerplate,
                     node_id_to_u64(id),
                     node.tag.clone(),
                     format!("{count} children of this {:?} are identical ('{signature}'): render real data or one example", node.kind),
@@ -1185,7 +1696,7 @@ fn audit_runtime_tree(
                     if frames_overlap(fa, fb) {
                         out.push(AuditViolation::new(
                 scenario,
-                "sibling_overlap",
+                ViolationKind::SiblingOverlap,
                 node_id_to_u64(id_a),
                 tag_a.clone(),
                 format!(
@@ -1222,7 +1733,7 @@ fn audit_runtime_tree(
             if frames_overlap(fa, fb) {
                 out.push(AuditViolation::new(
                 scenario,
-                "interactive_overlap",
+                ViolationKind::InteractiveOverlap,
                 node_id_to_u64(id_a),
                 tag_a.clone(),
                 format!(
@@ -1241,17 +1752,64 @@ fn audit_runtime_tree(
     out
 }
 
-/// The fill of the nearest ancestor (or the node itself) with an opaque background.
-fn opaque_background(rt: &Runtime, id: NodeId) -> Option<u32> {
+/// How readable a text is where it is hardest to read.
+struct Contrast {
+    ratio: f32,
+    minimum: f32,
+    text_rgba: u32,
+    background_rgba: u32,
+}
+
+/// The contrast of the words on `node`: `None` when it has none, `Some(None)` when what is behind them, or
+/// how much of it shows through them, is not known here.
+fn contrast_of(rt: &Runtime, id: NodeId, node: &UiNode, vp: &Viewport) -> Option<Option<Contrast>> {
+    if !matches!(node.kind, WidgetKind::Text | WidgetKind::Button) || node.text.as_deref()?.trim().is_empty() {
+        return None;
+    }
+    let style = node.resolved_text_style(vp);
+    if style.color_rgba & 0xFF != 0xFF || node.resolved_visibility(vp).opacity < 0.99 {
+        return Some(None);
+    }
+    let large = style.font_size >= 18.0 || (style.font_size >= 14.0 && style.weight >= 700);
+    let worst = opaque_backgrounds(rt, id)
+        .into_iter()
+        .map(|background| (scion_ui::theme::contrast_ratio(style.color_rgba, background), background))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    Some(worst.map(|(ratio, background_rgba)| Contrast {
+        ratio,
+        minimum: if large { 3.0 } else { 4.5 },
+        text_rgba: style.color_rgba,
+        background_rgba,
+    }))
+}
+
+/// The colours behind `id`: the fill of the nearest ancestor (or the node itself) with an opaque
+/// background, or what a gradient shows where the node lies. Empty when that is not known, as over
+/// a translucent gradient, which is a scrim for a picture this cannot see.
+fn opaque_backgrounds(rt: &Runtime, id: NodeId) -> Vec<u32> {
     let mut cursor = Some(id);
-    while let Some(current) = cursor {
-        let node = rt.get_node(current)?;
-        if node.background.color_rgba & 0xFF == 0xFF {
-            return Some(node.background.color_rgba);
+    let (mut x, mut y) = (0.0, 0.0);
+    let size = rt.get_node(id).and_then(|node| node.frame).unwrap_or_default();
+    while let Some(node) = cursor.and_then(|current| rt.get_node(current)) {
+        let frame = node.frame.unwrap_or_default();
+        if let Some(gradient) = node.surface.as_ref().and_then(|surface| surface.gradient.as_ref()) {
+            let mut colors = Vec::with_capacity(15);
+            for across in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                for down in [0.0, 0.5, 1.0] {
+                    let (px, py) = (x + size.width * across, y + size.height * down);
+                    colors.push(gradient.color_at(frame.width, frame.height, px, py));
+                }
+            }
+            return if colors.iter().all(|color| color & 0xFF == 0xFF) { colors } else { Vec::new() };
         }
+        if node.background.color_rgba & 0xFF == 0xFF {
+            return vec![node.background.color_rgba];
+        }
+        x += frame.x;
+        y += frame.y;
         cursor = node.parent;
     }
-    None
+    Vec::new()
 }
 
 /// Phrases that mark copy nobody wrote for this screen.
@@ -1507,6 +2065,7 @@ pub fn run_parity_conformance() -> ParityReport {
         && snap_passed == snap_total;
 
     ParityReport {
+        about: ABOUT_SCION,
         passed,
         flex_passed,
         flex_total,
@@ -1699,8 +2258,76 @@ fn verify_flex_case(case: &FlexCase, failures: &mut Vec<String>) -> bool {
     true
 }
 
-/// Where `scion verify` keeps the harness it builds for a user project.
+/// Where an app keeps its data, when it is not on a phone.
+const APP_DATA_ENV: &str = "SCION_APP_DATA_DIR";
+/// Names that directory to the harness, which may then delete it.
+const APP_DATA_ARG: &str = "--app-data";
+
+/// The whole of a harness that `scion verify` generates: verifies `builder` as its arguments say, prints the
+/// report as one line of JSON, and returns the exit code.
+pub fn run_harness(app_name: &str, builder: impl Fn(&mut Runtime)) -> i32 {
+    let (mut scope, mut app_data) = (VerifyScope::default(), None);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--all-screens" => scope = VerifyScope::AllScreens,
+            "--screen" => scope = args.next().map_or(scope, VerifyScope::Screen),
+            APP_DATA_ARG => app_data = args.next().map(PathBuf::from),
+            other => {
+                eprintln!("unexpected argument `{other}`");
+                return 2;
+            }
+        }
+    }
+    let report = run_verify_scoped(app_name, builder, &scope, app_data.as_deref());
+    match serde_json::to_string(&report) {
+        Ok(json) => println!("{json}"),
+        Err(err) => {
+            eprintln!("the report cannot be written: {err}");
+            return 2;
+        }
+    }
+    i32::from(!report.passed)
+}
+
+/// Where `scion verify` keeps, in a user project, the versions its harness was resolved to.
 pub const PROJECT_HARNESS_DIR: &str = "target/scion-verify";
+
+/// A directory for a generated harness, which no other `scion verify` uses until this is dropped.
+///
+/// Cargo names the intermediates of a project outside Git after its path. A harness inside each
+/// project therefore built Scion again for every one and left the result behind. These few
+/// directories are used again instead: as many as there have been runs at the same time.
+struct HarnessSlot {
+    dir: PathBuf,
+    /// Held through [`FileLock`], which unlocks when dropped. Closing the file is not enough: a
+    /// child another thread is starting shares the open file until its `exec`, so the lock would
+    /// outlive this slot and send the next run to a fresh directory for nothing.
+    _lock: crate::build_lock::FileLock,
+}
+
+impl HarnessSlot {
+    fn take(root: &Path) -> std::io::Result<Self> {
+        fs::create_dir_all(root)?;
+        let mut number = 0;
+        loop {
+            let lock = fs::File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(root.join(format!("{number}.lock")))?;
+            match crate::build_lock::FileLock::try_exclusive(lock) {
+                Ok(lock) => {
+                    let dir = root.join(number.to_string());
+                    fs::create_dir_all(dir.join("src"))?;
+                    return Ok(Self { dir, _lock: lock });
+                }
+                Err(fs::TryLockError::WouldBlock) => number += 1,
+                Err(fs::TryLockError::Error(err)) => return Err(err),
+            }
+        }
+    }
+}
 
 /// Whether `root` is the Scion framework checkout itself, where `scion verify` audits the
 /// reference app (`examples/hello-lippie`) instead of a user project.
@@ -1708,15 +2335,53 @@ pub fn is_framework_checkout(root: &Path) -> bool {
     root.join("crates/scion-cli/Cargo.toml").is_file() && root.join("examples/hello-lippie").is_dir()
 }
 
+/// The Scion checkout that an app is verified with: the one it compiles, given the `path` of its dependency on
+/// Scion. `asked`, the value of `SCION_SRC`, may not name another one, and decides for an app without a path.
+fn checkout_of(dependency: Option<&str>, asked: Option<&str>) -> Result<PathBuf, String> {
+    use crate::scaffold::ScionSource;
+    let local = |dir: &Path| match ScionSource::local_checkout(dir)? {
+        ScionSource::LocalPath(path) => Ok(path),
+        ScionSource::GitTag { .. } => Err("not a local checkout".to_string()),
+    };
+    let asked = asked.map(|dir| local(Path::new(dir)).map_err(|e| format!("SCION_SRC: {e}"))).transpose()?;
+    // `<checkout>/crates/<crate>`.
+    let compiled = dependency.and_then(|dir| Path::new(dir).ancestors().nth(2)).map(local).transpose()?;
+    match (compiled, asked) {
+        (Some(compiled), Some(asked)) if compiled != asked => Err(format!(
+            "the app compiles the Scion checkout {}, but SCION_SRC is {}: change the dependency or SCION_SRC, \
+             so that the app is verified with the framework it runs on",
+            compiled.display(),
+            asked.display()
+        )),
+        (Some(checkout), _) | (None, Some(checkout)) => Ok(checkout),
+        (None, None) => match ScionSource::built_from() {
+            Ok(ScionSource::LocalPath(path)) => Ok(path),
+            Ok(ScionSource::GitTag { .. }) => Err("this scion was not built from a local checkout".to_string()),
+            Err(e) => Err(format!("scion verify needs the Scion checkout this scion was built from: {e}")),
+        },
+    }
+}
+
 /// Runs the full audit against the user project at `root`: the root package's `build_app`
 /// (re-exported from its library crate) is mounted on every device-matrix scenario through a
-/// small harness crate generated under [`PROJECT_HARNESS_DIR`], which depends on the project and
-/// on the Scion checkout the project builds against. Returns the harness's JSON report.
+/// small harness crate generated in `~/.scion/cache/verify`, which depends on the project and on the
+/// Scion checkout the project builds against. Its `Cargo.lock` is kept in the workspace, under
+/// [`PROJECT_HARNESS_DIR`], so that a later run resolves to the same versions. Returns the harness's JSON
+/// report, where `framework` is that checkout.
 ///
 /// # Errors
-/// When the project has no library target, does not depend on Scion, or the harness fails to
-/// build or run.
+/// When the project has no library target, does not depend on Scion or on another checkout than `SCION_SRC`
+/// names, or the harness fails to build or run.
 pub fn run_verify_project(root: &Path, screen: Option<&str>) -> Result<serde_json::Value, String> {
+    let scope = resolve_initial_screen(screen).map_or_else(VerifyScope::default, VerifyScope::Screen);
+    run_verify_project_scoped(root, &scope)
+}
+
+/// [`run_verify_project`] for the screens in `scope`.
+///
+/// # Errors
+/// As [`run_verify_project`].
+pub fn run_verify_project_scoped(root: &Path, scope: &VerifyScope) -> Result<serde_json::Value, String> {
     let out = Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .current_dir(root)
@@ -1747,23 +2412,27 @@ pub fn run_verify_project(root: &Path, screen: Option<&str>) -> Result<serde_jso
         .and_then(|t| t["name"].as_str())
         .ok_or_else(|| format!("package `{package}` has no library target exposing `build_app`"))?
         .replace('-', "_");
-    let depends_on_scion = app["dependencies"]
+    let scion = app["dependencies"]
         .as_array()
         .into_iter()
         .flatten()
-        .any(|d| matches!(d["name"].as_str(), Some("scion" | "scion-framework" | "scion-ui")));
-    if !depends_on_scion {
-        return Err(format!("package `{package}` does not depend on `scion`"));
-    }
-    let checkout = crate::scaffold::ScionSource::built_from()
-        .map(|source| match source {
-            crate::scaffold::ScionSource::LocalPath(path) => path,
-            crate::scaffold::ScionSource::GitTag { .. } => PathBuf::new(),
-        })
-        .map_err(|e| format!("scion verify needs the Scion checkout this scion was built from: {e}"))?;
+        .find(|d| matches!(d["name"].as_str(), Some("scion" | "scion-framework" | "scion-ui")))
+        .ok_or_else(|| format!("package `{package}` does not depend on `scion`"))?;
+    let asked = std::env::var("SCION_SRC").ok().filter(|dir| !dir.is_empty());
+    let checkout = checkout_of(scion["path"].as_str(), asked.as_deref())?;
 
-    let harness = root.join(PROJECT_HARNESS_DIR);
-    fs::create_dir_all(harness.join("src")).map_err(|e| format!("{}: {e}", harness.display()))?;
+    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    let workspace = meta["workspace_root"].as_str().and_then(|dir| Path::new(dir).canonicalize().ok());
+    // Only the `target` of a workspace is ignored by Git, not one inside a member.
+    let kept_in = match workspace {
+        Some(workspace) if workspace != root => workspace.join(PROJECT_HARNESS_DIR).join(&package),
+        _ => root.join(PROJECT_HARNESS_DIR),
+    };
+    let slots = crate::storage::reclaim::harness_dir();
+    let slot = HarnessSlot::take(&slots).map_err(|e| format!("{}: {e}", slots.display()))?;
+    let harness = &slot.dir;
+    // Before anything is written: a build that outlived its `scion` can still be reading it.
+    let _slot_lock = crate::build_lock::hold_directory(harness, "scion verify")?;
     let manifest = format!(
         r#"# Generated by `scion verify`: mounts `{package}::build_app` on the device matrix.
 [package]
@@ -1775,9 +2444,8 @@ publish = false
 [workspace]
 
 [dependencies]
-{package} = {{ path = "../.." }}
+{package} = {{ path = {:?} }}
 scion-cli = {{ path = {:?} }}
-serde_json = "1"
 
 [profile.dev]
 debug = 0
@@ -1785,17 +2453,13 @@ debug = 0
 [profile.dev.package."*"]
 opt-level = 1
 "#,
+        root.display().to_string(),
         checkout.join("crates").join("scion-cli").display().to_string()
     );
     let main = format!(
         r#"//! Generated by `scion verify`.
 fn main() {{
-    let mut report = scion_cli::verify::run_verify_with_builder({package:?}, {lib}::build_app);
-    report.booted_screen = scion_cli::verify::resolve_initial_screen(
-        std::env::var(scion_cli::verify::INITIAL_SCREEN_ENV).ok().as_deref(),
-    );
-    println!("{{}}", serde_json::to_string(&report).expect("verify report serializes"));
-    std::process::exit(if report.passed {{ 0 }} else {{ 1 }});
+    std::process::exit(scion_cli::verify::run_harness({package:?}, {lib}::build_app));
 }}
 "#
     );
@@ -1806,14 +2470,38 @@ fn main() {{
         }
     }
 
+    let (resolved, kept) = (harness.join("Cargo.lock"), kept_in.join("Cargo.lock"));
+    // Another project's versions must not leak into this one.
+    if fs::copy(&kept, &resolved).is_err() {
+        let _ = fs::remove_file(&resolved);
+    }
+
+    let _lock = crate::build_lock::hold(harness, None, "scion verify")?;
     let mut cmd = Command::new("cargo");
     cmd.args(["run", "--quiet", "--manifest-path"])
         .arg(harness.join("Cargo.toml"))
-        .current_dir(root);
-    if let Some(screen) = resolve_initial_screen(screen) {
-        cmd.env(INITIAL_SCREEN_ENV, screen);
+        .arg("--")
+        .args(match scope {
+            VerifyScope::Declared => Vec::new(),
+            VerifyScope::AllScreens => vec!["--all-screens"],
+            VerifyScope::Screen(id) => vec!["--screen", id],
+        })
+        .env_remove(INITIAL_SCREEN_ENV)
+        .current_dir(&root);
+    // An app that is verified starts from nothing, and never touches what one run by hand has saved.
+    // The harness deletes this directory, so a directory somebody chose is left to them.
+    if std::env::var_os(APP_DATA_ENV).is_none() {
+        let app_data = harness.join("app-data");
+        cmd.arg(APP_DATA_ARG).arg(&app_data).env(APP_DATA_ENV, &app_data);
     }
-    let out = cmd.output().map_err(|e| format!("cannot run the verify harness: {e}"))?;
+    let out = crate::build_lock::output(&mut cmd).map_err(|e| format!("cannot run the verify harness: {e}"))?;
+    if let Some(dir) = kept.parent().filter(|dir| fs::create_dir_all(dir).is_ok()) {
+        // Two runs for one project may end together, so the file is replaced as a whole.
+        let partial = dir.join(format!("Cargo.lock.{}", std::process::id()));
+        if fs::copy(&resolved, &partial).and_then(|_| fs::rename(&partial, &kept)).is_err() {
+            let _ = fs::remove_file(&partial);
+        }
+    }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let report = stdout
         .lines()
@@ -1821,10 +2509,73 @@ fn main() {{
         .find(|l| l.starts_with('{'))
         .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok());
     match report {
-        Some(report) => Ok(report),
+        Some(mut report) => {
+            report["framework"] = checkout.display().to_string().into();
+            Ok(report)
+        }
         None => Err(format!(
             "the verify harness for `{package}` did not produce a report:\n{}",
             String::from_utf8_lossy(&out.stderr).trim()
         )),
+    }
+}
+
+#[cfg(test)]
+mod harness_slot_tests {
+    use super::*;
+
+    #[test]
+    fn runs_at_the_same_time_get_their_own_harness_and_later_ones_reuse_it() {
+        let root = std::env::temp_dir().join(format!("scion-harness-slot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let first = HarnessSlot::take(&root).unwrap();
+        let second = HarnessSlot::take(&root).unwrap();
+        assert_ne!(first.dir, second.dir);
+        let reused = first.dir.clone();
+
+        // A child another thread is starting holds a copy of the open file until its `exec`, which
+        // is what used to keep the slot taken after its holder was gone. Hold one here, so this
+        // needs no luck: dropping the slot unlocks the open file itself, so the copy does not keep
+        // it. This asserted on the next attempt only after retrying for five seconds, which passed
+        // whether or not the lock was released properly.
+        let as_a_starting_child = first._lock.inherited();
+        drop(first);
+        assert_eq!(
+            HarnessSlot::take(&root).unwrap().dir,
+            reused,
+            "the slot is free the moment its holder is dropped, even while a starting child shares \
+             the open file"
+        );
+        drop(as_a_starting_child);
+
+        drop(second);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+    use scion_core::Gradient;
+
+    #[test]
+    fn text_is_judged_by_the_part_of_a_gradient_behind_it() {
+        let behind = |top: u32, y: f32| {
+            let mut rt = Runtime::new();
+            let (mut card, mut label) = (NodeId::default(), NodeId::default());
+            rt.build(|cx| {
+                card = cx
+                    .vstack(|cx| label = cx.text("Total").id())
+                    .background(0xFFFF_FFFF)
+                    .gradient(Gradient::linear(90.0, [top, 0x0000_00FF]))
+                    .id();
+            });
+            rt.set_frame(card, Frame { x: 9.0, y: 90.0, width: 200.0, height: 100.0 });
+            rt.set_frame(label, Frame { x: 0.0, y, width: 200.0, height: 10.0 });
+            opaque_backgrounds(&rt, label).into_iter().max()
+        };
+        assert_eq!(behind(0xFFFF_FFFF, 0.0), Some(0xFFFF_FFFF));
+        assert_eq!(behind(0xFFFF_FFFF, 90.0), Some(0x1A1A_1AFF));
+        assert_eq!(behind(0xFFFF_FF00, 0.0), None, "a scrim lies over something unseen");
     }
 }

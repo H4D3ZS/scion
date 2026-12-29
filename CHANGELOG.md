@@ -2,6 +2,57 @@
 
 All notable changes to Project Scion. This project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Networking, storage and offline work (`scion-net`, `scion-platform`)
+- **Breaking**: `NetError` can no longer be printed with `{}` and is no `std::error::Error`. `?` took it into a
+  `Failure` as *failed*, a timeout too, and what failed may be sent again: `load_with_retry` repeated a request
+  nobody knew the fate of. `?` now gives a `Failure` of the same state, `.text()` prints it, and
+  `.outcome(method)` says more where the method is known.
+- **Breaking**: `NetError::Unreachable` is new, so a `match` on `NetError` needs an arm for it. There was never a
+  connection and nothing was sent. `NetError::Transport` now means that the request may have arrived.
+- **Breaking**: a guest imports `host_storage` and the bridge has a tag for `Unreachable`, so the ABI fingerprint
+  changed. Guests and hosts have to be built from the same version.
+- `scion::net::Client` talks to one server: a deadline, one connection for identical reads, and retries only after
+  a clear no. A timeout and a lost connection are `Failure::Inconclusive` and are never sent again by the framework.
+- `Debug` of requests, responses, bridge messages and push tokens leaves out header values, queries, bodies and tokens.
+- `storage::sync::Replica` keeps changes that wait for a server in the app's own document.
+- An app in a browser keeps its files in `localStorage`.
+- `secure::Vault` tells a secret that stayed on another phone from one that was never stored. Android apps are packaged
+  with backup rules that leave out what a new phone cannot decrypt.
+
+### Motion (`scion-core`, `scion-layout`, `scion-ui`, `scion-wasm-abi`)
+- **Breaking**: `.shared_element`, `.keyboard_docked`, `UiNode::{shared_element, keyboard_docked}`,
+  `SharedElementDelta`, `shared_element_delta` and `keyboard_docked_offset` are gone. No host ever read
+  them. `docs/MIGRATION.md` says what to use.
+- **Breaking**: `ScrollMotionBinding` has two more fields; build it with `ScrollMotionBinding::new`.
+- `.follows(source, channel, stops)` moves a view along with whatever moves another one.
+- `keyframe_track` with a curve or a spring for every stop, and `background_keyframes`.
+- A part of a `sequence`, `parallel` or `stagger` keeps its repeats and its completion callback. Both
+  were dropped. Parts that move the same property are all played again when the composition repeats, and
+  one with a start of its own no longer ends the ones before it.
+- A scroll container drives every target bound to it, not only the last.
+- Reduced motion: a parallax header still shows its title bar, scrolling from code jumps, and
+  `ScrollMotionBinding::decorative` leaves out movement that is only for looks.
+- The web plays rolling numbers and the parallax of a header.
+- Under reduced motion an entrance (`.entering(..)`, `.entrance_stagger(..)`) fades in where it is over
+  150 ms. It landed at once, and on iOS `.entrance_stagger(..)` still travelled.
+- Android tells `scion_layout::motion` about *Remove animations* before the first screen is built and while
+  the app is in front, so route changes, effects and the parallax follow it.
+- iOS and Android stop a platform effect on a view that a drag or a scroll takes over. The iOS skeleton
+  stands still under Reduce Motion.
+- Plugin catalogue: Lottie and Rive have a view and calls with types, and are pinned at 6.7.1 and 11.17.2.
+
+### OTA security (`scion-ota`, `scion-cli`)
+- **Breaking**: patch manifests are format 2, and format 1 is refused. The signature now covers the app,
+  the channel, the minimum native version, the payload size and an expiry date. Set `[app] bundle_id` and
+  `[ota] min_native_version` in `scion.toml` and sign patches again.
+- **Breaking**: `configure_patch` and `OtaManager::new` take the trusted keys and an `AppIdentity`, whose
+  native version is the oldest patch the app refuses. Keys can be rotated and revoked.
+- A patch is installed atomically, and the versions and the time a device has seen are kept across starts.
+- The ABI fingerprint covers every tag of the network bridge.
+- `docs/OTA_SECURITY.md` has the threats, the controls, the criteria with their tests, and what is not solved.
+
 ## [0.3.0] — 2026-12-09 — Open-Core Framework Freeze
 
 The first open-core release: a frozen, audited, dual-licensed (`MIT OR Apache-2.0`) framework

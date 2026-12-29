@@ -1,8 +1,7 @@
 # cargo-deny policy for Scion Framework (MIT OR Apache-2.0)
 
 [graph]
-all-features = false
-no-default-features = false
+all-features = true
 
 [licenses]
 version = 2
@@ -20,22 +19,33 @@ allow = [
     "Unlicense",
     "BSL-1.0",
     "CDLA-Permissive-2.0",
-    # OSI-approved permissive license used by `minicbor` (via `apple-codesign`)
-    "BlueOak-1.0.0",
-    # Required by `apple-codesign` (pure-Rust iOS signing in `crates/scion-ios-deploy`)
+    # `scion-codesign` and the crates it signs with. Copyleft per file: it reaches those files only.
     "MPL-2.0",
 ]
+
+# A crate of this workspace that is never published has the licence of the repository whether or not its manifest
+# repeats it. The one that does not is `examples/plugin-probe/.scion/plugins/scion-plugin-device-power`: it is
+# what `scion plugin add` writes, byte for byte, and a generated crate in somebody's app must not be handed a
+# licence. Everything that comes from a registry is still held to the list above.
+[licenses.private]
+ignore = true
 
 [bans]
 multiple-versions = "allow"
 wildcards = "allow"
 
+# The one list of accepted advisories. `.cargo/audit.toml` repeats the ids, because `cargo audit` reads
+# no other file, and `scripts/check-advisories.py` fails when the two differ. An entry reads
+#     { id = "RUSTSEC-2026-0001", reason = "why it is acceptable; expires 2026-12-31" }
+# and needs the owner's approval and a section in docs/DEPENDENCY_ADVISORIES.md.
 [advisories]
 version = 2
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no known defect, host tools only; approved by the owner 2026-12-24, see docs/DEPENDENCY_ADVISORIES.md; expires 2027-06-30" },
+]
 
 [sources]
-unknown-registry = "warn"
-unknown-git = "warn"
+unknown-registry = "deny"
+unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []

@@ -1,0 +1,30 @@
+diff --git a/examples/scion-finance/src/store.rs b/examples/scion-finance/src/store.rs
+index 94d3129..76d488a 100644
+--- a/examples/scion-finance/src/store.rs
++++ b/examples/scion-finance/src/store.rs
+@@ -56,10 +56,6 @@ impl Store {
+     /// [`Self::storage_fault`] and the alerts say so.
+     #[must_use]
+     pub fn load(cx: &UiContext<'_>, today: Day) -> Self {
+-        // A `wasm32` guest has no disk, so there is nothing to find and nothing to warn about.
+-        if cfg!(target_family = "wasm") {
+-            return Self::in_memory(cx, today);
+-        }
+         Self::at(cx, today, storage::app_data_path(""))
+     }
+ 
+diff --git a/examples/scion-travel/src/store.rs b/examples/scion-travel/src/store.rs
+index ae3e5b1..03a9b61 100644
+--- a/examples/scion-travel/src/store.rs
++++ b/examples/scion-travel/src/store.rs
+@@ -53,10 +53,6 @@ impl Store {
+     /// [`Self::storage_fault`] and the alerts say so.
+     #[must_use]
+     pub fn load(cx: &UiContext<'_>, today: Day) -> Self {
+-        // A `wasm32` guest has no disk, so there is nothing to find and nothing to warn about.
+-        if cfg!(target_family = "wasm") {
+-            return Self::in_memory(cx, today);
+-        }
+         Self::at(cx, today, storage::app_data_path(""))
+     }
+ 

@@ -1,0 +1,12 @@
+diff --git a/crates/scion-android/src/jni_bridge.rs b/crates/scion-android/src/jni_bridge.rs
+index bb07ab3..dceafaf 100644
+--- a/crates/scion-android/src/jni_bridge.rs
++++ b/crates/scion-android/src/jni_bridge.rs
+@@ -1379,6 +1379,7 @@ fn layout_direction(rtl: jboolean) -> LayoutDirection {
+ 
+ /// Delivers an activity lifecycle change ([`LifecycleEvent::code`]) to Rust and flushes the
+ /// resulting diff.
++#[cfg(feature = "ota")]
+ #[unsafe(no_mangle)]
+ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLifecycle<'caller>(
+     mut unowned_env: EnvUnowned<'caller>,

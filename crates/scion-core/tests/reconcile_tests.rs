@@ -128,3 +128,85 @@ fn off_screen_content_restyles_over_later_frames() {
     assert_eq!(total, 120, "every row restyles exactly once");
     assert!(frames > 2, "spread over {frames} frames");
 }
+
+#[test]
+fn on_appear_runs_for_an_adopted_tree() {
+    use std::{cell::Cell, rc::Rc};
+    let count = Rc::new(Cell::new(0));
+    let make = |rt: &mut Runtime| {
+        let c = Rc::clone(&count);
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.text("Loading");
+            })
+            .on_appear(move || c.set(c.get() + 1));
+        });
+    };
+    let mut old = Runtime::new();
+    make(&mut old);
+    let _ = old.flush_mutations();
+    assert_eq!(count.get(), 1);
+
+    let mut fresh = Runtime::new();
+    make(&mut fresh);
+    assert!(fresh.adopt_mounted_from(&old));
+    let _ = fresh.flush_mutations();
+    assert_eq!(count.get(), 2, "the fresh screen loads its data");
+}
+
+#[test]
+fn focus_order_survives_an_adopted_rebuild() {
+    let make = |rt: &mut Runtime| {
+        rt.build(|cx| {
+            let text = cx.create_signal(String::new());
+            let mut id = scion_core::NodeId::default();
+            cx.screen(|cx| id = cx.text_input(text).id());
+            id
+        })
+    };
+    let mut old = Runtime::new();
+    make(&mut old);
+    let _ = old.flush_mutations();
+    let mut fresh = Runtime::new();
+    let input = make(&mut fresh);
+    assert!(fresh.adopt_mounted_from(&old));
+    let _ = fresh.flush_mutations();
+    assert_eq!(fresh.focus_next(), Some(input));
+}
+
+#[test]
+fn focused_input_stays_focused_after_an_adopted_rebuild() {
+    let make = |rt: &mut Runtime| {
+        rt.build(|cx| {
+            let text = cx.create_signal(String::new());
+            cx.text_input(text).id()
+        })
+    };
+    let mut old = Runtime::new();
+    let input = make(&mut old);
+    let _ = old.flush_mutations();
+    old.focus(input);
+    let mut fresh = Runtime::new();
+    make(&mut fresh);
+    assert!(fresh.adopt_mounted_from(&old));
+    assert_eq!(fresh.focused_node(), Some(input));
+}
+
+#[test]
+fn a_changed_placeholder_remounts() {
+    let make = |rt: &mut Runtime, hint: &str| {
+        rt.build(|cx| {
+            let text = cx.create_signal(String::new());
+            cx.text_input(text).placeholder(hint);
+        });
+    };
+    let mut old = Runtime::new();
+    make(&mut old, "Name");
+    let _ = old.flush_mutations();
+    let mut fresh = Runtime::new();
+    make(&mut fresh, "Nombre");
+    assert!(
+        !fresh.adopt_mounted_from(&old),
+        "the placeholder is sent only when a field mounts"
+    );
+}

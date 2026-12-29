@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use scion_core::{
     A11yRole, Align, Dimension, EventKind, EventPayload, HapticStyle, Insets, Justify,
-    LayoutStyle, NodeBuilder, ScrollAxis, Signal, SpringSpec, UiContext,
+    LayoutStyle, NodeBuilder, ScrollAxis, Signal, UiContext,
 };
 use scion_layout::GridColumns;
 
@@ -16,8 +16,8 @@ use crate::controls::{CalendarDate, day_chip};
 use crate::hero::{self, Heroic};
 use crate::icon::Icon;
 use crate::rich::sale_price;
-use crate::theme::Theme;
-use crate::motion::Spring;
+use crate::theme::{Elevated, Elevation, Theme};
+use crate::motion::{Kinetic, Spring, scroll_to_x};
 use crate::typography::{TextStyle, Typography};
 
 /// Semantic tag for a paged (snap-per-page) horizontal scroller.
@@ -148,7 +148,7 @@ fn listing_card_impl<'a>(
                 .align_items(Align::Center)
                 .width(Dimension::Px(theme.min_hit))
                 .height(Dimension::Px(theme.min_hit))
-                .spring(SpringSpec::snappy())
+                .interactive_press()
                 .haptic(HapticStyle::Light)
                 .on_tap(move || favorite.update(|f| *f = !*f));
             })
@@ -258,7 +258,7 @@ fn listing_card_impl<'a>(
             .width(Dimension::Px(theme.min_hit))
             .height(Dimension::Px(theme.min_hit))
             .flex_shrink(0.0)
-            .spring(SpringSpec::snappy())
+            .interactive_press()
             .haptic(HapticStyle::Medium)
             .on_tap(on_add);
         })
@@ -268,9 +268,7 @@ fn listing_card_impl<'a>(
     .tag("listing-card")
     .gap(theme.s)
     .padding(Insets::all(theme.s))
-    .background(theme.surface_elevated)
-    .border(theme.hairline_width, theme.hairline)
-    .corner_radius(theme.radius_card)
+    .elevated(theme, Elevation::Card)
     .width(Dimension::Percent(100.0))
     .min_width(Dimension::Px(0.0))
 }
@@ -338,83 +336,96 @@ pub fn hero_carousel<'a>(
     let count = slides.len();
     let page = page_width.max(1.0);
     cx.vstack(move |cx| {
-        cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
-            for (i, slide) in slides.into_iter().enumerate() {
-                let ink = ink_on(slide.fill);
-                let cta = on_cta.clone();
-                let cta_label = slide.cta.clone();
-                cx.zstack(move |cx| {
-                    cx.vstack(move |cx| {
-                        Icon::system(slide.symbol.clone(), 120.0, (ink & 0xFFFF_FF00) | 0x2E)
-                            .mount(cx);
+        let scroller_id = cx
+            .scroll_view(ScrollAxis::Horizontal, move |cx| {
+                for (i, slide) in slides.into_iter().enumerate() {
+                    let ink = ink_on(slide.fill);
+                    let cta = on_cta.clone();
+                    let cta_label = slide.cta.clone();
+                    cx.zstack(move |cx| {
+                        cx.vstack(move |cx| {
+                            Icon::system(slide.symbol.clone(), 120.0, (ink & 0xFFFF_FF00) | 0x2E)
+                                .mount(cx);
+                        })
+                        .justify_content(Justify::Center)
+                        .align_items(Align::End)
+                        .padding(Insets::symmetric(0.0, theme.l))
+                        .width(Dimension::Percent(100.0))
+                        .height(Dimension::Percent(100.0));
+                        cx.vstack(move |cx| {
+                            cx.text(slide.eyebrow)
+                                .text_style(TextStyle::caption(theme).weight(800).color(ink));
+                            cx.text(slide.title)
+                                .text_style(TextStyle::headline(theme).color(ink))
+                                .max_width(Dimension::Percent(70.0));
+                            cx.view(|_| {}).flex_grow(1.0);
+                            cx.button(cta_label.clone())
+                                .a11y_label(cta_label)
+                                .font_size(theme.meta)
+                                .font_weight(700)
+                                .text_color(slide.fill)
+                                .background(ink)
+                                .corner_radius(theme.radius_pill)
+                                .min_height(theme.min_hit)
+                                .padding(Insets::symmetric(theme.s, theme.l))
+                                .align_self(Align::Start)
+                                .haptic(HapticStyle::Medium)
+                                .on_tap(move || cta(i));
+                        })
+                        .gap(theme.xs)
+                        .padding(Insets::all(theme.l))
+                        .width(Dimension::Percent(100.0))
+                        .height(Dimension::Percent(100.0));
                     })
-                    .justify_content(Justify::Center)
-                    .align_items(Align::End)
-                    .padding(Insets::symmetric(0.0, theme.l))
+                    .background(slide.fill)
+                    .corner_radius(theme.radius_card)
                     .width(Dimension::Percent(100.0))
-                    .height(Dimension::Percent(100.0));
-                    cx.vstack(move |cx| {
-                        cx.text(slide.eyebrow)
-                            .text_style(TextStyle::caption(theme).weight(800).color(ink));
-                        cx.text(slide.title)
-                            .text_style(TextStyle::headline(theme).color(ink))
-                            .max_width(Dimension::Percent(70.0));
-                        cx.view(|_| {}).flex_grow(1.0);
-                        cx.button(cta_label.clone())
-                            .a11y_label(cta_label)
-                            .font_size(theme.meta)
-                            .font_weight(700)
-                            .text_color(slide.fill)
-                            .background(ink)
-                            .corner_radius(theme.radius_pill)
-                            .min_height(theme.min_hit)
-                            .padding(Insets::symmetric(theme.s, theme.l))
-                            .align_self(Align::Start)
-                            .spring(SpringSpec::snappy())
-                            .haptic(HapticStyle::Medium)
-                            .on_tap(move || cta(i));
-                    })
-                    .gap(theme.xs)
-                    .padding(Insets::all(theme.l))
-                    .width(Dimension::Percent(100.0))
-                    .height(Dimension::Percent(100.0));
-                })
-                .background(slide.fill)
-                .corner_radius(theme.radius_card)
-                .width(Dimension::Percent(100.0))
-                .height(Dimension::Px(HERO_HEIGHT))
-                .flex_shrink(0.0);
-            }
-        })
-        .tag(PAGED_TAG)
-        .a11y_label(format!("Featured, {count} slides"))
-        .width(Dimension::Percent(100.0))
-        .height(Dimension::Px(HERO_HEIGHT))
-        .on_event(EventKind::Scroll, move |payload| {
-            if let EventPayload::Scroll { x, .. } = payload {
-                let i = ((x / page).round().max(0.0) as usize).min(count.saturating_sub(1));
-                active.set_if_changed(i);
-            }
-        });
+                    .height(Dimension::Px(HERO_HEIGHT))
+                    .flex_shrink(0.0);
+                }
+            })
+            .tag(PAGED_TAG)
+            .a11y_label(format!("Featured, {count} slides"))
+            .width(Dimension::Percent(100.0))
+            .height(Dimension::Px(HERO_HEIGHT))
+            .on_event(EventKind::Scroll, move |payload| {
+                if let EventPayload::Scroll { x, .. } = payload {
+                    let i = ((x / page).round().max(0.0) as usize).min(count.saturating_sub(1));
+                    active.set_if_changed(i);
+                }
+            })
+            .id();
         cx.hstack(move |cx| {
             for i in 0..count {
-                cx.view(|_| {})
-                    .layout(indicator_layout(i == 0))
-                    .corner_radius(3.0)
-                    .background(theme.hairline)
-                    .transition(Spring::tactile().transition())
-                    .reactive(move |patch| {
-                        let on = active.get() == i;
-                        patch.set_layout(indicator_layout(on));
-                        patch.set_background_color(if on { theme.ink } else { theme.hairline });
-                    });
+                cx.vstack(move |cx| {
+                    cx.view(|_| {})
+                        .layout(indicator_layout(i == 0))
+                        .corner_radius(3.0)
+                        .background(theme.hairline)
+                        .transition(Spring::tactile().transition())
+                        .reactive(move |patch| {
+                            let on = active.get() == i;
+                            patch.set_layout(indicator_layout(on));
+                            patch.set_background_color(if on { theme.ink } else { theme.hairline });
+                        });
+                })
+                .a11y_label(format!("Slide {} of {}", i + 1, count))
+                .a11y_role(A11yRole::Button)
+                .min_width(Dimension::Px(theme.min_hit))
+                .min_height(theme.min_hit)
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .haptic(HapticStyle::Light)
+                .on_tap(move || {
+                    active.set(i);
+                    scroll_to_x(scroller_id, i as f32 * page, true);
+                });
             }
         })
         .tag("hero-indicators")
         .justify_content(Justify::Center)
         .align_items(Align::Center)
-        .gap(6.0)
-        .height(Dimension::Px(12.0))
+        .gap(2.0)
         .width(Dimension::Percent(100.0));
     })
     .tag("hero-carousel")
@@ -455,7 +466,6 @@ pub fn filter_chip_rail<'a>(
                 .min_height(theme.min_hit)
                 .padding(Insets::symmetric(theme.s, theme.l))
                 .flex_shrink(0.0)
-                .spring(SpringSpec::snappy())
                 .haptic(HapticStyle::Selection)
                 .reactive(move |patch| {
                     let (bg, ink) = filter_chip_colors(theme, selected.get() == i);
@@ -548,9 +558,7 @@ pub fn price_breakdown_card<'a>(
     .tag("price-breakdown")
     .gap(theme.m)
     .padding(Insets::all(theme.l))
-    .background(theme.surface_elevated)
-    .border(theme.hairline_width, theme.hairline)
-    .corner_radius(theme.radius_card)
+    .elevated(theme, Elevation::Card)
     .width(Dimension::Percent(100.0))
 }
 
@@ -770,9 +778,7 @@ pub fn review_summary<'a>(cx: &'a mut UiContext<'_>, stats: ReviewStats, theme: 
     .align_items(Align::Center)
     .gap(theme.l)
     .padding(Insets::all(theme.l))
-    .background(theme.surface_elevated)
-    .border(theme.hairline_width, theme.hairline)
-    .corner_radius(theme.radius_card)
+    .elevated(theme, Elevation::Card)
     .width(Dimension::Percent(100.0))
 }
 
@@ -878,7 +884,6 @@ pub fn booking_slot_picker<'a>(
                         .padding(Insets::symmetric(theme.s, theme.xs))
                         .corner_radius(theme.radius_pill.min(12.0))
                         .haptic(HapticStyle::Selection)
-                        .spring(SpringSpec::snappy())
                         .reactive(move |patch| {
                             let on = selected.get() == Some(i);
                             patch.set_background(scion_core::BackgroundStyle {

@@ -1,21 +1,22 @@
 //! `scion mcp` — JSON-RPC 2.0 stdio Model Context Protocol (MCP) server driving a live
 //! headless `scion-core` + `scion-layout` runtime for Codex, Claude Code, and ACP clients.
 
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 use scion_core::{
-    EventKind, EventPayload, Insets, NodeId, Runtime, SwipeDirection, Viewport, node_id_from_u64,
-    node_id_to_u64,
+    EventKind, EventPayload, Insets, NodeId, Runtime, SwipeDirection, UiNode, Viewport, node_id_from_u64, node_id_to_u64,
 };
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 use serde_json::{Value, json};
 
-use crate::check::{run_check, run_check_strict};
+use crate::check::{run_check, run_check_strict, run_check_strict_read_only};
+use crate::{compact, redact};
 use crate::verify::{
     is_framework_checkout, run_verify_hello_lippie, run_verify_hello_lippie_on_screen,
     run_verify_project,
 };
+use crate::{context_native, context_scope, intelligence, task_context};
 use crate::workspace::Workspace;
 
 /// Returns `true` if `host` is a loopback address (`127.0.0.1`, `::1`, or `localhost`).
@@ -30,6 +31,36 @@ pub fn is_loopback_host(host: &str) -> bool {
             .unwrap_or(false)
 }
 
+/// Why a request to a server without a token is refused: any web page can reach a loopback port, so
+/// only what a page cannot send is accepted.
+fn browser_request(head: &str) -> Option<&'static str> {
+    let header = |wanted: &str| {
+        head.lines().skip(1).find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim().eq_ignore_ascii_case(wanted).then(|| value.trim())
+        })
+    };
+    if header("origin").is_some() {
+        return Some("requests from web pages (with an Origin header) are not accepted");
+    }
+    // A page whose own name resolves to this machine still sends that name.
+    let local = |host: &str| {
+        let name = match host.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or_default(),
+            None => host.split(':').next().unwrap_or_default(),
+        };
+        is_loopback_host(name)
+    };
+    if !header("host").is_some_and(local) {
+        return Some("the Host header must name this machine's loopback address");
+    }
+    let json = |value: &str| value.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/json");
+    if !header("content-type").is_some_and(json) {
+        return Some("the Content-Type must be application/json");
+    }
+    None
+}
+
 /// Live headless Project Scion MCP server handling JSON-RPC 2.0 requests (`initialize`,
 /// `tools/list`, `tools/call`) against a `Runtime` + `LayoutEngine`.
 pub struct McpServer {
@@ -39,6 +70,8 @@ pub struct McpServer {
     /// Project the workspace tools (`search`, `patch_apply`, `scion_check`, `scion_verify`)
     /// operate on; `None` leaves only the live-runtime tools available.
     workspace: Option<Workspace>,
+    /// What no answer may repeat: the passwords and tokens in this process's environment.
+    secrets: Vec<String>,
 }
 
 impl Default for McpServer {
@@ -84,6 +117,7 @@ impl McpServer {
             layout,
             measurer,
             workspace: None,
+            secrets: redact::environment_secrets(),
         }
     }
 
@@ -103,11 +137,10 @@ impl McpServer {
 
     /// Runs the blocking JSON-RPC 2.0 line-delimited stdio loop until EOF.
     pub fn run_stdio(&mut self) -> Result<(), String> {
-        let stdin = std::io::stdin();
         let stdout = std::io::stdout();
         let mut out = stdout.lock();
 
-        for line in stdin.lock().lines() {
+        for line in crate::build_lock::cancellable_requests() {
             let line = line.map_err(|e| format!("stdin read error: {e}"))?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -138,7 +171,8 @@ impl McpServer {
     ///
     /// When `required_token` is `Some`, every request must carry a matching
     /// `Authorization: Bearer <token>` header or it is rejected with `401 Unauthorized`. A
-    /// non-loopback `host` must always pass a token (see [`is_loopback_host`]). Blocks forever,
+    /// non-loopback `host` must always pass a token (see [`is_loopback_host`]). Without one, requests
+    /// that a web page could have made are rejected with `403 Forbidden`. Blocks forever,
     /// handling one connection at a time (dev server; not for production traffic).
     pub fn serve_http(
         &mut self,
@@ -156,6 +190,7 @@ impl McpServer {
             let Some(raw) = read_http_request(&mut stream) else {
                 continue;
             };
+            let _watch = crate::build_lock::DisconnectWatch::new(&stream);
             let response = self.handle_http_request(&raw, required_token.as_deref());
             let _ = stream.write_all(&response);
             let _ = stream.flush();
@@ -188,6 +223,9 @@ impl McpServer {
                 let body = r#"{"error":"unauthorized","message":"missing or invalid Authorization: Bearer <SCION_MCP_TOKEN>"}"#;
                 return http_response(401, "Unauthorized", body, true);
             }
+        } else if let Some(reason) = browser_request(head) {
+            let body = json!({ "error": "forbidden", "message": reason }).to_string();
+            return http_response(403, "Forbidden", &body, false);
         }
 
         let req: Value = match serde_json::from_str(body.trim()) {
@@ -245,7 +283,7 @@ impl McpServer {
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "tools": tool_definitions()
+                    "tools": all_tool_definitions(self.workspace.as_ref().is_some_and(Workspace::is_read_only))
                 }
             })),
             "tools/call" => {
@@ -257,10 +295,14 @@ impl McpServer {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
+                let before = self.tree_before_event(name, &args);
                 match self.dispatch_tool(name, &args) {
-                    Ok(payload) => {
-                        let text = serde_json::to_string_pretty(&payload)
-                            .unwrap_or_else(|_| payload.to_string());
+                    Ok(mut payload) => {
+                        if let Some(before) = before {
+                            payload = compact::changes_only(&before, payload);
+                        }
+                        redact::hide_known(&mut payload, &self.secrets);
+                        let text = payload.to_string();
                         Some(json!({
                             "jsonrpc": "2.0",
                             "id": id,
@@ -271,14 +313,18 @@ impl McpServer {
                             }
                         }))
                     }
-                    Err(err) => Some(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{ "type": "text", "text": err }],
-                            "isError": true
-                        }
-                    })),
+                    Err(err) => {
+                        let mut text = Value::String(err);
+                        redact::hide_known(&mut text, &self.secrets);
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": text }],
+                                "isError": true
+                            }
+                        }))
+                    }
                 }
             }
             _ => Some(json!({
@@ -292,9 +338,18 @@ impl McpServer {
         }
     }
 
+    /// The tree to compare against, for an event tool called without `tree: true`.
+    fn tree_before_event(&self, name: &str, args: &Value) -> Option<Value> {
+        let event = matches!(
+            name,
+            "tap_node" | "type_text" | "focus_node" | "submit_input" | "long_press_node" | "swipe_node" | "trigger_refresh"
+        );
+        (event && args.get("tree").and_then(Value::as_bool) != Some(true)).then(|| self.tool_inspect_tree())
+    }
+
     fn dispatch_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "inspect_tree" => Ok(self.tool_inspect_tree()),
+            "inspect_tree" => Ok(compact::drop_empty(self.tool_inspect_tree())),
             "get_signals" => Ok(self.tool_get_signals()),
             "get_stores" => Ok(self.tool_get_stores()),
             "get_viewport" => Ok(self.tool_get_viewport()),
@@ -309,8 +364,13 @@ impl McpServer {
             "trigger_refresh" => self.tool_trigger_refresh(args),
             "run_verify" => {
                 let report = run_verify_hello_lippie();
-                serde_json::to_value(report).map_err(|e| e.to_string())
+                let full = serde_json::to_value(report).map_err(|e| e.to_string())?;
+                let wants_full = args.get("full").and_then(Value::as_bool) == Some(true);
+                Ok(if wants_full { full } else { compact_verify_report(full) })
             }
+            "scion_api" => crate::api::mcp_tool(args),
+            "scion_native" => context_native::report(args.get("query").and_then(Value::as_str)),
+            "scion_layer" => context_scope::report(self.workspace()?, args.get("path").and_then(Value::as_str)),
             "search" => self.tool_search(args),
             "patch_apply" => self.tool_patch_apply(args),
             "scion_check" => self.tool_scion_check(args),
@@ -319,6 +379,10 @@ impl McpServer {
             "scion_ios_devices" => tool_scion_ios_devices(),
             "scion_ios_doctor" => tool_scion_ios_doctor(),
             "scion_ios_deploy" => self.tool_scion_ios_deploy(args),
+            task_context::TOOL => task_context::call(args, self.workspace.as_ref().map(Workspace::root)),
+            name if intelligence::handles(name) => {
+                intelligence::call(name, args, self.workspace.as_ref())
+            }
             other => Err(format!("unknown MCP tool '{other}'")),
         }
     }
@@ -404,7 +468,8 @@ impl McpServer {
             "tag": node.tag,
             "parent_id": node.parent.map(node_id_to_u64),
             "children": node.children.iter().copied().map(node_id_to_u64).collect::<Vec<_>>(),
-            "text": node.text,
+            "text": node.shown_text(),
+            "value": node.control.map(|control| control.value),
             "hidden": node.visibility.hidden,
             "opacity": node.visibility.opacity,
             "events": events,
@@ -422,7 +487,7 @@ impl McpServer {
             .runtime
             .nodes()
             .filter_map(|(id, node)| {
-                node.text.as_ref().map(|t| {
+                node.shown_text().map(|t| {
                     json!({
                         "node_id": node_id_to_u64(id),
                         "tag": node.tag,
@@ -444,20 +509,27 @@ impl McpServer {
 
     fn tool_get_stores(&self) -> Value {
         #[cfg(debug_assertions)]
-        let (stores, history) = (
-            self.runtime.store_snapshots(),
-            self.runtime.store_history(),
-        );
+        let shown = {
+            let (mut stores, mut history) = (self.runtime.store_snapshots(), self.runtime.store_history());
+            for store in &mut stores {
+                store.state_debug = redact::mask_debug(&store.state_debug);
+            }
+            for step in &mut history {
+                step.event_debug = redact::mask_debug(&step.event_debug);
+                step.state_debug = redact::mask_debug(&step.state_debug);
+            }
+            Some((json!(stores), json!(history)))
+        };
         #[cfg(not(debug_assertions))]
-        let (stores, history): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+        let shown = None;
 
-        json!({
+        let mut out = json!({
             "store_count": self.runtime.store_count(),
             "clock_now_ms": self.runtime.clock().now_ms(),
             "pending_timers": self.runtime.clock().pending_count(),
-            "stores": stores,
-            "history": history
-        })
+        });
+        add_stores(&mut out, shown);
+        out
     }
 
     fn tool_get_viewport(&self) -> Value {
@@ -524,17 +596,16 @@ impl McpServer {
 
     fn tool_tap_node(&mut self, args: &Value) -> Result<Value, String> {
         let id = self.resolve_target_node(args)?;
-        let handler_id = self
-            .runtime
-            .get_node(id)
-            .and_then(|n| n.event_handlers.get(&EventKind::Tap).copied())
-            .ok_or_else(|| format!("node {} has no Tap handler bound", node_id_to_u64(id)))?;
-
-        let dispatched = self.runtime.dispatch_event(handler_id, EventPayload::Click);
+        if !self.runtime.tap(id) {
+            return Err(format!(
+                "node {} has no Tap handler bound and is not a switch that is enabled",
+                node_id_to_u64(id)
+            ));
+        }
         let mutation_count = self.flush_runtime_and_layout();
         Ok(json!({
             "node_id": node_id_to_u64(id),
-            "dispatched": dispatched,
+            "dispatched": true,
             "mutation_count": mutation_count,
             "tree": self.tool_inspect_tree()
         }))
@@ -545,27 +616,18 @@ impl McpServer {
         let text = args
             .get("text")
             .and_then(Value::as_str)
-            .ok_or("type_text requires string `text`")?
-            .to_string();
-        let handler_id = self
-            .runtime
-            .get_node(id)
-            .and_then(|n| n.event_handlers.get(&EventKind::TextChanged).copied())
-            .ok_or_else(|| {
-                format!(
-                    "node {} has no TextChanged handler bound",
-                    node_id_to_u64(id)
-                )
-            })?;
-
-        let dispatched = self
-            .runtime
-            .dispatch_event(handler_id, EventPayload::Text(text.clone()));
+            .ok_or("type_text requires string `text`")?;
+        if !self.runtime.enter_text(id, text) {
+            return Err(format!(
+                "node {} has no TextChanged handler bound, and is not a slider that takes this text",
+                node_id_to_u64(id)
+            ));
+        }
         let mutation_count = self.flush_runtime_and_layout();
         Ok(json!({
             "node_id": node_id_to_u64(id),
-            "text": text,
-            "dispatched": dispatched,
+            "text": self.runtime.get_node(id).and_then(UiNode::shown_text),
+            "dispatched": true,
             "mutation_count": mutation_count,
             "tree": self.tool_inspect_tree()
         }))
@@ -688,7 +750,11 @@ impl McpServer {
         let max_results = args
             .get("max_results")
             .and_then(Value::as_u64)
-            .map(|n| n as usize);
+            .map_or(DEFAULT_SEARCH_RESULTS, |n| n as usize);
+        let max_results = Some(max_results);
+        if let Some(key) = extensions.iter().flatten().find(|extension| redact::is_key_file(extension)) {
+            return Err(format!("search does not open .{key} files: they hold a key and nothing else"));
+        }
         let report = ws.search(query, path, extensions.as_deref(), max_results)?;
         serde_json::to_value(report).map_err(|e| e.to_string())
     }
@@ -712,7 +778,15 @@ impl McpServer {
         let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(true);
         // `cargo check` can take minutes on a cold tree; static rules are the default.
         let cargo = args.get("cargo").and_then(Value::as_bool).unwrap_or(false);
-        let report = if strict {
+        if cargo && ws.is_read_only() {
+            return Err(
+                "workspace is read-only: scion_check with `cargo` runs its build scripts"
+                    .to_string(),
+            );
+        }
+        let report = if strict && ws.is_read_only() {
+            run_check_strict_read_only(ws.root())
+        } else if strict {
             run_check_strict(ws.root(), cargo)
         } else {
             run_check(ws.root(), cargo)
@@ -746,10 +820,20 @@ impl McpServer {
         let full = if is_framework_checkout(ws.root()) {
             serde_json::to_value(run_verify_hello_lippie_on_screen(screen))
                 .map_err(|e| e.to_string())?
+        } else if ws.is_read_only() {
+            return Err("workspace is read-only: scion_verify runs the app".to_string());
         } else {
             run_verify_project(ws.root(), screen)?
         };
-        Ok(compact_verify_report(full))
+        let mut compact = compact_verify_report(full);
+        if compact["passed"] == false {
+            let found = crate::diagnose::retrieve(&compact.to_string(), Some(ws.root()));
+            if !found.is_empty() {
+                compact["diagnoses"] = serde_json::to_value(&found.report.diagnoses).unwrap_or_default();
+                compact["knowledge_cards"] = serde_json::to_value(&found.knowledge).unwrap_or_default();
+            }
+        }
+        Ok(compact)
     }
 
     fn tool_scion_ios_deploy(&self, args: &Value) -> Result<Value, String> {
@@ -852,12 +936,27 @@ impl McpServer {
             stop_on: None,
             launch_args: Vec::new(),
             launch_env: Vec::new(),
-            json: true,
+            // stdout is the protocol here; the summary is the tool's result.
+            json: false,
         };
 
         let summary = crate::ios_deploy::run_deploy_ios(&opts)?;
         serde_json::to_value(summary).map_err(|e| e.to_string())
     }
+}
+
+/// Puts the snapshots of the stores and their history into the answer of `get_stores`, or why there are none.
+/// An empty list would say that no store exists or that nothing has happened.
+fn add_stores(out: &mut Value, shown: Option<(Value, Value)>) {
+    if shown.is_none() {
+        out["status"] = json!("unsupported");
+        out["reason"] = json!(
+            "this `scion` is a release build, and those hold no snapshots or history of stores; a debug build of the CLI does"
+        );
+    }
+    let (stores, history) = shown.unwrap_or_default();
+    out["stores"] = stores;
+    out["history"] = history;
 }
 
 fn validate_safe_package_name(pkg: &str) -> Result<(), String> {
@@ -884,7 +983,7 @@ fn tool_scion_ios_doctor() -> Result<Value, String> {
 
 /// Keeps a verify report small enough for a tool result: failing scenarios in full, passing
 /// ones as names only.
-fn compact_verify_report(mut full: Value) -> Value {
+pub fn compact_verify_report(mut full: Value) -> Value {
     let Some(obj) = full.as_object_mut() else {
         return full;
     };
@@ -898,6 +997,10 @@ fn compact_verify_report(mut full: Value) -> Value {
             .collect();
         obj.insert("failed_scenarios".to_string(), Value::Array(failed));
         obj.insert("passed_scenarios".to_string(), Value::Array(passed_names));
+    }
+    // A verified route is named in `routes.verified`; only the others need their details.
+    if let Some(details) = obj.get_mut("routes").and_then(|routes| routes.get_mut("details")).and_then(Value::as_array_mut) {
+        details.retain(|route| route["outcome"] != "passed");
     }
     full
 }
@@ -916,13 +1019,20 @@ fn tool_scion_imports(args: &Value) -> Value {
             .map(|(i, l)| json!({ "line": i + 1, "text": l.trim() }))
             .collect()
     };
-    json!({
+    let mut out = json!({
         "source": "ai/imports.rs",
         "one_import": "use scion::prelude::*;",
         "query": query,
-        "matches": matches,
-        "imports": IMPORTS,
-    })
+    });
+    if query.is_empty() {
+        out["imports"] = json!(IMPORTS);
+    } else {
+        if matches.is_empty() {
+            out["nearest"] = json!(crate::api::nearest_names(query, 5));
+        }
+        out["matches"] = json!(matches);
+    }
+    out
 }
 
 /// Reads one HTTP/1.1 request (headers + `Content-Length` body) from `stream`.
@@ -997,31 +1107,50 @@ fn bytes_eq_ct(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Hits `search` returns unless `max_results` asks for more; `truncated` says there are more.
+const DEFAULT_SEARCH_RESULTS: usize = 50;
+
+/// Tools a read-only server refuses outright are not listed: an agent reads this list in every
+/// request, and a refused tool is only context spent.
+const WRITING_TOOLS: &[&str] = &["patch_apply", "scion_verify", "scion_ios_deploy"];
+
+fn all_tool_definitions(read_only: bool) -> Value {
+    let mut tools = tool_definitions();
+    if let Some(list) = tools.as_array_mut() {
+        list.push(task_context::tool_definition());
+        list.extend(intelligence::tool_definitions());
+        if read_only {
+            list.retain(|t| !WRITING_TOOLS.contains(&t["name"].as_str().unwrap_or_default()));
+        }
+    }
+    tools
+}
+
 fn tool_definitions() -> Value {
     json!([
         {
             "name": "inspect_tree",
-            "description": "Inspect the live Scion UI arena with NodeIds, WidgetKinds, tags, text, visibility, and DPI-snapped frames.",
+            "description": "The nodes of the built-in reference app, which every UI tool drives (never your project): id, kind, tag, text, visibility, snapped frame.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "get_signals",
-            "description": "Read reactive signal count, dirty NodeIds, VirtualClock timestamp, and current text node values.",
+            "description": "Signal count, dirty nodes, virtual clock and text node values.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "get_stores",
-            "description": "Inspect registered BLoC Stores, current debug state snapshots, and recent event transition history (debug builds).",
+            "description": "Registered stores, their state and recent events (debug builds).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "get_viewport",
-            "description": "Read the current responsive Viewport (width, height, scale_factor, font_scale, dark_mode, safe_insets, keyboard_height).",
+            "description": "The viewport: size, scale, font scale, dark mode, insets, keyboard.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "set_viewport",
-            "description": "Resize the Viewport or toggle dark_mode / font_scale / keyboard_height and immediately recompute taffy layout.",
+            "description": "Change the viewport and lay out again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1036,7 +1165,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "advance_clock",
-            "description": "Fast-forward VirtualClock by `ms` milliseconds in 0ms wall time, firing scheduled timers and debouncers deterministically.",
+            "description": "Move the virtual clock on by `ms`, firing timers and debouncers, without waiting.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1047,7 +1176,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "tap_node",
-            "description": "Dispatch a native Tap event to a node by `node_id`, `tag`, or (`x`, `y`) hit-test coordinates and flush reactive + layout diffs.",
+            "description": "Tap a node (or turn a switch) by `node_id`, `tag`, or (`x`, `y`) hit-test coordinates and flush reactive + layout diffs. Returns the `changed` nodes; pass `tree: true` for the whole tree (every event tool accepts it).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1060,7 +1189,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "type_text",
-            "description": "Dispatch a TextChanged event to a TextInput node by `node_id` or `tag` and flush reactive + layout diffs.",
+            "description": "Set the text of a TextInput, or a slider to the number in `text`, by `node_id` or `tag`, and flush diffs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1073,7 +1202,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "focus_node",
-            "description": "Move native input focus to a TextInput node by `node_id` or `tag`, emitting SetFocus and delivering any FocusChanged handler, then flush diffs.",
+            "description": "Focus a TextInput by `node_id` or `tag`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1084,7 +1213,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "submit_input",
-            "description": "Dispatch a keyboard Submit / return-key event to a TextInput node by `node_id` or `tag` and flush diffs.",
+            "description": "Press return in a TextInput, by `node_id` or `tag`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1095,7 +1224,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "long_press_node",
-            "description": "Dispatch a LongPress gesture to a node by `node_id` or `tag` and flush diffs.",
+            "description": "Long-press a node by `node_id` or `tag`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1106,7 +1235,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "swipe_node",
-            "description": "Dispatch a directional Swipe gesture (`direction`: left|right|up|down) to a node by `node_id` or `tag` and flush diffs.",
+            "description": "Swipe a node by `node_id` or `tag`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1119,7 +1248,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "trigger_refresh",
-            "description": "Trigger pull-to-refresh on a ScrollView / LazyList node by `node_id` or `tag` and flush diffs.",
+            "description": "Pull to refresh a scroller, by `node_id` or `tag`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1130,12 +1259,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "run_verify",
-            "description": "Run the autonomous multi-viewport (375pt/680pt/834pt, light/dark, 1.0x/1.5x font_scale) and 42-case parity conformance audit.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            "description": "Audit the reference app over every viewport, theme and font scale. Passing scenarios come back by name; `full` returns them whole.",
+            "inputSchema": { "type": "object", "properties": { "full": { "type": "boolean" } }, "additionalProperties": false }
         },
         {
             "name": "search",
-            "description": "Read-only substring search over the project's text files (rs, toml, md, json, java, kt, swift, ...). Paths are root-relative; `target/`, `.git/` and symlinks are never read. Returns `{path, line, text}` hits (max 200).",
+            "description": "Substring search over the project's text files, without `target/`, `.git/` and symlinks. Returns `{path, line, text}` hits, credentials masked before matching; `truncated` means there are more than `max_results` (default 50).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1150,7 +1279,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "patch_apply",
-            "description": "Apply a unified diff (`--- a/path` / `+++ b/path`, `/dev/null` for create or delete) to the project atomically: all hunks are validated against the files first, writes are temp+rename, paths are confined to the root (no `..`, no absolute paths, no symlink escapes). Refused when the server runs with --read-only.",
+            "description": "Apply a unified diff (`--- a/path` / `+++ b/path`, `/dev/null` for create or delete) to the project atomically: nothing is written unless every hunk applies. Paths are root-relative, not in `.git` or `.cargo`. Refused under --read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "diff": { "type": "string" } },
@@ -1160,7 +1289,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "scion_check",
-            "description": "Run `scion check` on the project root and return compact JSON diagnostics (code, file, message) plus the gate receipt. `strict` (default true) enables the release rules; `cargo` (default false) also runs `cargo check`.",
+            "description": "Run `scion check` on the project root and return compact JSON diagnostics (code, file, message) plus the gate receipt. `strict` (default true) enables the release rules; `cargo` (default false) also runs `cargo check`, which is refused under --read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1172,7 +1301,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "scion_verify",
-            "description": "Run `scion verify` for the project root (the app's `build_app`; the reference app inside the framework checkout) and return the tiered report with failing scenarios in full and passing scenarios by name.",
+            "description": "Run `scion verify` for the project root (the app's `build_app`; the reference app inside the framework checkout) and return the tiered report with failing scenarios in full and passing scenarios by name. Runs the app, so it is refused under --read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "screen": { "type": "string" } },
@@ -1180,8 +1309,40 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "scion_api",
+            "description": "Look up the framework API before writing code. `search` lists items matching all words of `query`; `show` returns one item's signature, docs, source line, example and iOS/Android/Web support; `platforms` reports what each platform lacks (`query` narrows it). A name that does not exist is an error listing the nearest real names.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["search", "show", "platforms"] },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "scion_native",
+            "description": "What a widget, component or `scion:` tag really is on iOS, Android and the web, read from the hosts' code: the view class, or whether the host mounts it natively, and what is drawn if not. `query`: any of those names, or a platform class; omit it for an overview.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "query": { "type": "string" } },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "scion_layer",
+            "description": "Where a file or crate of your project belongs: its architecture layer, what it may and does depend on, and who uses it. `path`: a file (it need not exist yet), directory or crate name; omit it for every layer and the dependencies that break the rule.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "scion_imports",
-            "description": "Return the compile-verified Scion import map (every name resolves), optionally filtered by `query` substring, so generated code imports the right symbols.",
+            "description": "Return the compile-verified Scion import map (every name resolves), or only the lines containing `query`, so generated code imports the right symbols.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "query": { "type": "string" } },
@@ -1190,35 +1351,54 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "scion_ios_devices",
-            "description": "Read-only discovery of all available iOS targets across physical USB/Wi-Fi devices (usbmuxd), macOS Xcode Simulators (simctl), and virtual iPhones (vphone).",
+            "description": "List the iOS targets: USB and Wi-Fi devices and Simulators. Virtual iPhones are blocked.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "scion_ios_doctor",
-            "description": "Read-only Phonycode iOS toolchain and target provider health check (imported iPhoneOS.sdk, aarch64-apple-ios Rust target, clang/lld, and usbmuxd/simctl/vphone provider status).",
+            "description": "Whether an iOS build can run here, or what blocks it: iPhoneOS.sdk, Rust target, clang/lld, and what finds devices.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "scion_ios_deploy",
-            "description": "Build, sign, install, and optionally launch an iOS app onto a physical device, Simulator, or vphone target. Refused under --read-only; all file paths (`app_path`, `p12_path`, `profile_path`, `out_ipa`) are strictly workspace-relative and symlink-confined. `--release` always requires `.p12` + `.mobileprovision` and enforces App Store Guideline 2.5.2.",
+            "description": "Build and sign (on a Mac only), install and launch an iOS app on a device or Simulator. Refused under --read-only; paths are workspace-relative.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "package": { "type": "string", "description": "Cargo binary package name to compile for aarch64-apple-ios." },
-                    "app_path": { "type": "string", "description": "Workspace-relative path to an existing .app bundle or .ipa archive." },
-                    "p12_path": { "type": "string", "description": "Workspace-relative path to a PKCS#12 developer signing identity (.p12)." },
-                    "profile_path": { "type": "string", "description": "Workspace-relative path to an embedded.mobileprovision profile." },
-                    "out_ipa": { "type": "string", "description": "Optional workspace-relative output path for the packaged .ipa." },
-                    "target": { "type": "string", "description": "Target selector: device ID, name, or kind (`usb`, `wifi`, `sim`, `vphone`)." },
-                    "bundle_id": { "type": "string", "description": "Optional CFBundleIdentifier override." },
-                    "release": { "type": "boolean", "description": "Enable release mode (requires .p12 + .mobileprovision and enforces 2.5.2 audit; forbidden on vphone)." },
-                    "sign_only": { "type": "boolean", "description": "Sign (and optionally package .ipa) without installing or launching." },
-                    "launch": { "type": "boolean", "description": "Launch the app after installing (default true unless sign_only)." },
-                    "phonycode": { "type": "boolean", "description": "Force Xcode-free Phonycode clang/lld cross-build mode." },
-                    "min_ios": { "type": "string", "description": "Optional minimum iOS deployment target override (defaults to 16.0)." }
+                    "package": { "type": "string", "description": "Cargo binary package to build for aarch64-apple-ios." },
+                    "app_path": { "type": "string", "description": "An existing .app or .ipa instead of building." },
+                    "p12_path": { "type": "string", "description": "PKCS#12 signing identity." },
+                    "profile_path": { "type": "string", "description": ".mobileprovision profile." },
+                    "out_ipa": { "type": "string", "description": "Where to write the .ipa." },
+                    "target": { "type": "string", "description": "Device id, name or kind: usb, wifi, sim." },
+                    "bundle_id": { "type": "string" },
+                    "release": { "type": "boolean", "description": "Needs p12_path and profile_path; runs the 2.5.2 audit." },
+                    "sign_only": { "type": "boolean", "description": "Sign without installing or launching." },
+                    "launch": { "type": "boolean", "description": "Default true unless sign_only." },
+                    "phonycode": { "type": "boolean", "description": "clang/lld build without Xcode's, on a Mac." },
+                    "min_ios": { "type": "string", "description": "Default 16.0." }
                 },
                 "additionalProperties": false
             }
         }
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A test build has the snapshots, so the answer of a release build is made here from its parts.
+    #[test]
+    fn a_build_without_snapshots_says_so_and_shows_no_empty_list() {
+        let mut out = json!({ "store_count": 2 });
+        add_stores(&mut out, None);
+        assert_eq!(out["status"], "unsupported", "{out}");
+        assert!(out["reason"].as_str().is_some_and(|why| why.contains("release build")), "{out}");
+        assert!(out["stores"].is_null() && out["history"].is_null(), "{out}");
+
+        let mut out = json!({ "store_count": 0 });
+        add_stores(&mut out, Some((json!([]), json!([]))));
+        assert_eq!(out, json!({ "store_count": 0, "stores": [], "history": [] }), "here an empty list is the answer");
+    }
 }

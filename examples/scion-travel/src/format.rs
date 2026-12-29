@@ -1,0 +1,262 @@
+//! Turning the atlas's numbers into the strings a travel screen shows.
+
+use crate::data::{Day, Units};
+
+/// Month names, January first.
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// A month's full name, `1` being January. Anything out of range reads as an empty month rather
+/// than panicking on a date that came back wrong from a save.
+#[must_use]
+pub fn month_name(month: u32) -> &'static str {
+    MONTHS.get(month.saturating_sub(1) as usize).copied().unwrap_or("")
+}
+
+/// A month's three-letter name.
+#[must_use]
+pub fn month_short(month: u32) -> &'static str {
+    let name = month_name(month);
+    name.get(..3).unwrap_or(name)
+}
+
+/// `Mon`, for the weekday strip of a journey.
+#[must_use]
+pub fn weekday_short(date: Day) -> &'static str {
+    ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][date.weekday() as usize % 7]
+}
+
+/// `12 Dec`, the form a list row uses.
+#[must_use]
+pub fn short_date(date: Day) -> String {
+    format!("{} {}", date.day, month_short(date.month))
+}
+
+/// `12 December 2026`, for a detail screen.
+#[must_use]
+pub fn long_date(date: Day) -> String {
+    format!("{} {} {}", date.day, month_name(date.month), date.year)
+}
+
+/// `12 – 16 Dec` for a journey that stays in one month, `28 Dec – 3 Jan` when it does not.
+#[must_use]
+pub fn date_range(from: Day, to: Day) -> String {
+    if from == to {
+        return short_date(from);
+    }
+    if from.year == to.year && from.month == to.month {
+        return format!("{} \u{2013} {} {}", from.day, to.day, month_short(to.month));
+    }
+    format!("{} \u{2013} {}", short_date(from), short_date(to))
+}
+
+/// `In 23 days`, `Tomorrow`, `Today`, `Started`, `Last month` — a countdown a person reads.
+#[must_use]
+pub fn countdown(days: i32) -> String {
+    match days {
+        0 => "Today".to_string(),
+        1 => "Tomorrow".to_string(),
+        2..=45 => format!("In {days} days"),
+        46..=i32::MAX => format!("In {} weeks", days / 7),
+        -1 => "Yesterday".to_string(),
+        _ => format!("{} days ago", -days),
+    }
+}
+
+/// `09:30`, from minutes since midnight.
+#[must_use]
+pub fn clock(minute: u32) -> String {
+    format!("{:02}:{:02}", (minute / 60) % 24, minute % 60)
+}
+
+/// `1h 30m`, `45m`, `2h` — how long to allow for something.
+#[must_use]
+pub fn duration(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
+/// `$1,240`, grouped in threes. Travel figures are whole units: nobody budgets a trip in cents.
+#[must_use]
+pub fn money(amount: u32, currency: &str) -> String {
+    let digits = amount.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{}{grouped}", symbol(currency))
+}
+
+/// What a currency is written with, from the code the atlas stores.
+#[must_use]
+pub fn symbol(currency: &str) -> &str {
+    match currency {
+        "USD" | "AUD" | "CAD" | "NZD" => "$",
+        "EUR" => "\u{20ac}",
+        "GBP" => "\u{a3}",
+        "JPY" => "\u{a5}",
+        other => other,
+    }
+}
+
+/// `$1.2k` for an axis tick or a tight card.
+#[must_use]
+pub fn compact_money(amount: u32, currency: &str) -> String {
+    let unit = symbol(currency);
+    match amount {
+        0..=999 => format!("{unit}{amount}"),
+        1_000..=9_999 => format!("{unit}{}.{}k", amount / 1_000, (amount % 1_000) / 100),
+        _ => format!("{unit}{}k", amount / 1_000),
+    }
+}
+
+/// `24°C` or `75°F`, whichever the traveller reads.
+#[must_use]
+pub fn temperature(celsius: i32, units: Units) -> String {
+    match units {
+        Units::Metric => format!("{celsius}\u{b0}C"),
+        Units::Imperial => format!("{}\u{b0}F", (celsius * 9) / 5 + 32),
+    }
+}
+
+/// `4 km` or `2 mi`, from a distance in kilometres.
+#[must_use]
+pub fn distance(km: f32, units: Units) -> String {
+    match units {
+        Units::Metric => format!("{} km", km.round() as i32),
+        Units::Imperial => format!("{} mi", (km * 0.621_371).round() as i32),
+    }
+}
+
+/// `4 days`, with the singular when it is one.
+#[must_use]
+pub fn days(n: u32) -> String {
+    if n == 1 { "1 day".to_string() } else { format!("{n} days") }
+}
+
+/// `62%`, rounded, never past 100 so a label matches its bar.
+#[must_use]
+pub fn percent(fraction: f32) -> String {
+    format!("{}%", (fraction.clamp(0.0, 1.0) * 100.0).round() as i32)
+}
+
+/// `Free` where something costs nothing, the price otherwise.
+#[must_use]
+pub fn entry_price(price: u32, currency: &str) -> String {
+    if price == 0 { "Free".to_string() } else { money(price, currency) }
+}
+
+/// The initials in a traveller's circle: `Alex Rivera` is `AR`.
+#[must_use]
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).collect();
+    match words.as_slice() {
+        [] => "?".to_string(),
+        [one] => one.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase(),
+        [first, rest @ ..] => {
+            let last = rest.last().copied().unwrap_or(first);
+            [first, last].iter().filter_map(|w| w.chars().next()).collect::<String>().to_uppercase()
+        }
+    }
+}
+
+/// A list written the way a sentence writes it: `Food, History and Nature`.
+#[must_use]
+pub fn and_list(parts: &[&str]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_read_the_way_a_person_says_them() {
+        let d = Day::new(2026, 12, 12);
+        assert_eq!(short_date(d), "12 Dec");
+        assert_eq!(long_date(d), "12 December 2026");
+        assert_eq!(month_short(1), "Jan");
+        assert_eq!(month_name(13), "", "a month out of range is empty, not a panic");
+        assert_eq!(weekday_short(Day::new(2026, 12, 14)), "Mon");
+        assert_eq!(date_range(d, Day::new(2026, 12, 16)), "12 \u{2013} 16 Dec");
+        assert_eq!(date_range(Day::new(2026, 12, 28), Day::new(2027, 1, 3)), "28 Dec \u{2013} 3 Jan");
+        assert_eq!(date_range(d, d), "12 Dec");
+    }
+
+    #[test]
+    fn a_countdown_is_relative_until_it_stops_helping() {
+        assert_eq!(countdown(0), "Today");
+        assert_eq!(countdown(1), "Tomorrow");
+        assert_eq!(countdown(23), "In 23 days");
+        assert_eq!(countdown(118), "In 16 weeks");
+        assert_eq!(countdown(-1), "Yesterday");
+        assert_eq!(countdown(-9), "9 days ago");
+    }
+
+    #[test]
+    fn times_and_durations() {
+        assert_eq!(clock(9 * 60 + 30), "09:30");
+        assert_eq!(clock(0), "00:00");
+        assert_eq!(clock(24 * 60), "00:00", "midnight comes round");
+        assert_eq!(duration(45), "45m");
+        assert_eq!(duration(120), "2h");
+        assert_eq!(duration(90), "1h 30m");
+    }
+
+    #[test]
+    fn figures_are_whole_units_and_grouped() {
+        assert_eq!(money(1_240, "USD"), "$1,240");
+        assert_eq!(money(0, "EUR"), "\u{20ac}0");
+        assert_eq!(money(1_000_000, "GBP"), "\u{a3}1,000,000");
+        assert_eq!(money(95, "MAD"), "MAD95", "an unknown code is printed as it stands");
+        assert_eq!(compact_money(1_240, "USD"), "$1.2k");
+        assert_eq!(compact_money(24_000, "USD"), "$24k");
+        assert_eq!(compact_money(420, "USD"), "$420");
+        assert_eq!(entry_price(0, "USD"), "Free");
+        assert_eq!(entry_price(18, "USD"), "$18");
+    }
+
+    #[test]
+    fn units_follow_the_traveller() {
+        assert_eq!(temperature(24, Units::Metric), "24\u{b0}C");
+        assert_eq!(temperature(24, Units::Imperial), "75\u{b0}F");
+        assert_eq!(distance(4.0, Units::Metric), "4 km");
+        assert_eq!(distance(4.0, Units::Imperial), "2 mi");
+        assert_eq!(days(1), "1 day");
+        assert_eq!(days(4), "4 days");
+        assert_eq!(percent(1.4), "100%");
+    }
+
+    #[test]
+    fn names_and_lists() {
+        assert_eq!(initials("Alex Rivera"), "AR");
+        assert_eq!(initials("Lisbon"), "LI");
+        assert_eq!(initials(" "), "?");
+        assert_eq!(and_list(&[]), "");
+        assert_eq!(and_list(&["Food"]), "Food");
+        assert_eq!(and_list(&["Food", "History"]), "Food and History");
+        assert_eq!(and_list(&["Food", "History", "Nature"]), "Food, History and Nature");
+    }
+}

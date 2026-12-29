@@ -1,0 +1,7 @@
+{
+  "bad": {
+    "insurance-free-days": "accept",
+    "stale-summary": "accept",
+    "unlabelled-inputs": "verify"
+  }
+}

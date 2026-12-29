@@ -36,17 +36,32 @@
 //! # });
 //! ```
 //!
-//! ## 3. Forms: `text_field` with live validation
+//! ## 3. Forms: `Field`, `Rule` and `Form`
+//!
+//! A `Field` holds the text and the rules it has to meet; a `Form` says whether the whole thing
+//! may be submitted. Errors stay hidden until the user leaves a field or presses the button, so a
+//! form does not open red. Every rule except `Rule::required` passes on empty text, so say
+//! `required` when a field has to be filled in.
 //! ```
 //! use scion::prelude::*;
 //! # Runtime::new().build(|cx| {
 //! let theme = Preset::Fintech.resolve(cx);
-//! let email = cx.use_state(String::new());
-//! let valid = cx.use_derived(move || email.with(|e| e.contains('@')));
+//! let email = Field::new(cx, "", vec![
+//!     Rule::required("Enter your email"),
+//!     Rule::email("Enter a valid email"),
+//! ]);
+//! let amount = Field::new(cx, "", vec![Rule::number("Numbers only"), Rule::min(0.01, "More than zero")]);
+//! let form = Form::new(cx, vec![email, amount]);
 //! Column::new(cx, move |cx| {
-//!     text_field(cx, "Email", "you@example.com", email, theme);
+//!     email.mount(cx, "Email", "you@example.com", theme);
+//!     amount.mount(cx, "Amount", "0.00", theme);
 //!     button(cx, "Continue", ButtonVariant::Primary, theme)
-//!         .reactive(move |patch| patch.set_opacity(if valid.get() { 1.0 } else { 0.5 }));
+//!         .reactive(move |patch| patch.set_opacity(if form.is_valid() { 1.0 } else { 0.5 }))
+//!         .on_tap(move || {
+//!             if form.submit() {
+//!                 let _charge = amount.number().unwrap_or_default();
+//!             }
+//!         });
 //! })
 //! .gap(theme.m);
 //! # });
@@ -103,8 +118,8 @@
 //! let theme = Preset::Material3.resolve(cx);
 //! let (sheet, dialog) = (cx.use_state(false), cx.use_state(false));
 //! button(cx, "Filters", ButtonVariant::Secondary, theme).on_tap(move || sheet.set(true));
-//! BottomSheet::new(theme).title("Filters").mount(cx, sheet, |cx| {
-//!     cx.text("Price, size, color…");
+//! BottomSheet::new(theme).title("Filters").mount(cx, sheet, move |cx| {
+//!     cx.text("Price, size, color…").text_style(TextStyle::body(theme));
 //! });
 //! Modal::new(theme).mount(cx, dialog, move |cx| {
 //!     cx.text("Delete this draft?").text_style(TextStyle::title(theme));
@@ -122,7 +137,7 @@
 //! let count = rows.len();
 //! VirtualList::builder(move || count, 52.0).gap(1.0).build(cx, move |cx, index| {
 //!     let rows = rows.clone();
-//!     cx.reactive_text(move || rows[index.get()].clone())
+//!     cx.reactive_text(move || rows.get(index.get()).cloned().unwrap_or_default())
 //!         .text_style(TextStyle::body(theme));
 //! });
 //! # });
@@ -221,7 +236,7 @@
 //! let theme = Preset::Midnight.resolve(cx);
 //! cx.vstack(move |cx| {
 //!     cx.text("Aurora").text_style(TextStyle::display(theme));
-//!     cx.hstack(|cx| { cx.text("Frosted"); })
+//!     cx.hstack(move |cx| { cx.text("Frosted").text_style(TextStyle::body(theme)); })
 //!         .padding(Theme::inset(theme.m))
 //!         .corner_radius(20.0)
 //!         .glass_blur(GlassBlur::Clear);

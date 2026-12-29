@@ -1,0 +1,12 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0599]: no method named `archive` found for struct `Note` in the current scope
+ --> examples/app_type_method.rs:2:54
+  |
+1 | struct Note { title: String }
+  | ----------- method `archive` not found for this struct
+2 | fn main() { let n = Note { title: String::new() }; n.archive(); let _ = n.title; }
+  |                                                      ^^^^^^^ method not found in `Note`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `field-notes` (example "app_type_method") due to 1 previous error
+exit: 101

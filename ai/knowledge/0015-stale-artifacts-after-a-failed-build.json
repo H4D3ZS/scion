@@ -1,0 +1,88 @@
+{
+  "area": [
+    "build",
+    "android",
+    "release",
+    "tooling"
+  ],
+  "evidence": [
+    {
+      "contents": "the check before the build",
+      "path": "scripts/package-android-apk.sh"
+    },
+    {
+      "contents": "the failed compile followed by the signed package",
+      "path": "~/.scion/evidence/stability-04-2026-12/rsi/java-import-ph6.log"
+    }
+  ],
+  "id": "0015-stale-artifacts-after-a-failed-build",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A signed package at the end of the log means the build before it succeeded.",
+      "correction": "The runner compile had failed. The package held the `classes.dex` of the previous runner."
+    }
+  ],
+  "known_limitations": [
+    "No test compiles the Java sources, so a missing import is found only when the runner is built."
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "iOS Simulator and Android emulator; no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "ship_tests::a_runner_older_than_its_sources_is_refused_until_it_is_rebuilt",
+    "ship_tests::scion_sdk_lockfile_pins_verifies_and_detects_runner_tampering",
+    "runner_contract_tests::packaging_refuses_a_runner_that_is_not_current"
+  ],
+  "remediations": [
+    {
+      "change": "Added `import java.util.Map;` (e8eafc7).",
+      "label": "import",
+      "order": 1,
+      "verification": "The next runner build changed `classes.dex` and `scion.lock`, and the packaged APK had a different SHA-256."
+    },
+    {
+      "change": "`scripts/package-android-apk.sh` compares the sources and `classes.dex` with `scion.lock` before it builds, and refuses if either differs. The digest is computed in one file, `scripts/android-runner-digest.sh`.",
+      "label": "check when packaging",
+      "order": 2,
+      "verification": "The test edits a source and then the dex, and both are refused."
+    }
+  ],
+  "reproduction": {
+    "packaging-trusts-any-dex": [
+      "Break a Java source in `templates/android-runner/src`.",
+      "Run `scripts/build-android-runner.sh`; it fails.",
+      "Run `scripts/package-android-apk.sh`; it packed the old `classes.dex`, and now refuses."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "exit-status-ignored",
+      "statement": "A build script outside the repository called the runner build and then the packaging, and did not check that the first had succeeded.",
+      "trigger": "Any failure in an earlier step whose output already exists from a previous run.",
+      "verified_by": "The log of the run: javac reports 1 error, packaging reports success, and the git status in it lists changed Java sources but no changed `classes.dex`, `ScionActivity.aar` or `scion.lock`."
+    },
+    {
+      "id": "packaging-trusts-any-dex",
+      "statement": "`scripts/package-android-apk.sh` built the runner only when `classes.dex` was missing. It did not compare the file with the Java sources.",
+      "trigger": "Java sources newer than the dex.",
+      "verified_by": "Reading the script. Its only check is that the file exists."
+    },
+    {
+      "id": "missing-java-import",
+      "statement": "`ScionViewMounter.java` used `Map.Entry` without importing `java.util.Map`.",
+      "verified_by": "The compile error names the line, and it is gone with the import (e8eafc7)."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "`ScionViewMounter.java:260: error: package Map does not exist`, followed in the same log by `Signed APK ready`.",
+    "A change to the Java runner has no effect in a freshly built APK."
+  ],
+  "title": "The Android runner failed to compile and the pipeline went on to sign packages with the old one",
+  "version": "1.1.0"
+}

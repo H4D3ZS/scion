@@ -1,0 +1,22 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0433]: cannot find `widgets` in `scion`
+ --> examples/hallucinated_module.rs:1:28
+  |
+1 | fn main() { let _ = scion::widgets::Button::new("Save"); }
+  |                            ^^^^^^^ could not find `widgets` in `scion`
+  |
+help: there is an enum variant `scion::prelude::A11yRole::Button` and 3 others; try using the variant's enum
+  |
+1 - fn main() { let _ = scion::widgets::Button::new("Save"); }
+1 + fn main() { let _ = scion::prelude::A11yRole::new("Save"); }
+  |
+1 - fn main() { let _ = scion::widgets::Button::new("Save"); }
+1 + fn main() { let _ = scion::prelude::SemanticsRole::new("Save"); }
+  |
+1 - fn main() { let _ = scion::widgets::Button::new("Save"); }
+1 + fn main() { let _ = scion::prelude::WidgetKind::new("Save"); }
+  |
+
+For more information about this error, try `rustc --explain E0433`.
+error: could not compile `field-notes` (example "hallucinated_module") due to 1 previous error
+exit: 101

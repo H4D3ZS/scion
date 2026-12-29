@@ -3,8 +3,14 @@
 //! transport (system TLS, HTTP/2 and HTTP/3) instead. On `wasm32` (OTA guests) there are no
 //! sockets: the host app's transport serves the guest.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
+
+use scion_core::secrets::public_url;
 
 use crate::{ChunkSink, Done, NetError, Request, Transport};
 #[cfg(not(target_arch = "wasm32"))]
@@ -16,59 +22,146 @@ pub struct HostTransport;
 
 impl Transport for HostTransport {
     fn start(&self, request: Request, on_chunk: Option<ChunkSink>, done: Done) -> Box<dyn FnOnce() + Send> {
-        let cancelled = Arc::new(AtomicBool::new(false));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let flag = Arc::clone(&cancelled);
+            let line = Arc::new(Line::default());
+            let ours = Arc::clone(&line);
             std::thread::spawn(move || {
-                let result = run(&request, on_chunk, &flag);
-                if !flag.load(Ordering::Relaxed) {
+                let result = run(&request, on_chunk, &ours);
+                // The server sees the end of the connection now, not when the app lets go of the answer.
+                ours.state().stream = None;
+                if !ours.is_cut() {
                     done(result);
                 }
             });
+            Box::new(move || line.cut())
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (request, on_chunk);
             done(Err(NetError::Unsupported("no host transport inside a wasm guest".into())));
+            Box::new(|| {})
         }
-        Box::new(move || cancelled.store(true, Ordering::Relaxed))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn websocket(&self, url: &str, events: ws::EventSink) -> Result<Box<dyn ws::Socket>, NetError> {
+        self.open_websocket(url, &[], events)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_websocket(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        events: ws::EventSink,
+    ) -> Result<Box<dyn ws::Socket>, NetError> {
         let http = url
             .strip_prefix("ws://")
             .map(|rest| format!("http://{rest}"))
-            .ok_or_else(|| NetError::Unsupported(format!("{url}: the host transport speaks plain ws:// only")))?;
+            .ok_or_else(|| NetError::Unsupported(format!("{}: the host transport speaks plain ws:// only", public_url(url))))?;
         let (authority, path) = split_url(&http)?;
-        Ok(Box::new(websocket::HostSocket::connect(authority, path, events)))
+        check_headers(headers)?;
+        Ok(Box::new(websocket::HostSocket::connect(
+            authority,
+            path,
+            headers.to_vec(),
+            events,
+        )))
     }
+}
+
+/// The connection of one request, so that cancelling can close it. A thread that waits for a server wakes up
+/// only then.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Line(Mutex<State>);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct State {
+    cut: bool,
+    stream: Option<TcpStream>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Line {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn cut(&self) {
+        let mut state = self.state();
+        state.cut = true;
+        if let Some(stream) = state.stream.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn is_cut(&self) -> bool {
+        self.state().cut
+    }
+
+    /// Takes a new connection, unless the request was cancelled while it was being made.
+    fn hold(&self, stream: &TcpStream) -> Result<(), NetError> {
+        let mut state = self.state();
+        if state.cut {
+            return Err(NetError::Cancelled);
+        }
+        state.stream = Some(stream.try_clone().map_err(map_io)?);
+        Ok(())
+    }
+}
+
+/// Connects to `authority`, and gives up on every wait after `timeout`.
+#[cfg(not(target_arch = "wasm32"))]
+fn dial(authority: &str, timeout: Duration) -> Result<TcpStream, NetError> {
+    let addr = authority
+        .to_socket_addrs()
+        .map_err(|e| NetError::Unreachable(e.to_string()))?
+        .next()
+        .ok_or_else(|| NetError::Unreachable(format!("{authority}: no address")))?;
+    let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| match map_io(e) {
+        NetError::Transport(why) => NetError::Unreachable(why),
+        other => other,
+    })?;
+    stream.set_read_timeout(Some(timeout)).map_err(map_io)?;
+    stream.set_write_timeout(Some(timeout)).map_err(map_io)?;
+    Ok(stream)
 }
 
 /// Splits `http://host:port/path` into (`host:port`, `/path`).
 pub fn split_url(url: &str) -> Result<(String, String), NetError> {
     let rest = url
         .strip_prefix("http://")
-        .ok_or_else(|| NetError::Unsupported(format!("{url}: the host transport speaks plain http:// only")))?;
+        .ok_or_else(|| NetError::Unsupported(format!("{}: the host transport speaks plain http:// only", public_url(url))))?;
     let (authority, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(a, p)| (a, format!("/{p}")));
     let authority = if authority.contains(':') { authority.to_string() } else { format!("{authority}:80") };
     Ok((authority, path))
 }
 
+/// Refuses headers with a line break, which would add lines of their own to the request. The message
+/// leaves out the header, whose value may be a secret.
+pub(crate) fn check_headers(headers: &[(String, String)]) -> Result<(), NetError> {
+    if headers
+        .iter()
+        .any(|(name, value)| [name, value].iter().any(|text| text.contains(['\r', '\n'])))
+    {
+        return Err(NetError::Unsupported(
+            "a header name or value contains a line break".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-fn run(request: &Request, mut on_chunk: Option<ChunkSink>, cancelled: &AtomicBool) -> Result<Response, NetError> {
+fn run(request: &Request, mut on_chunk: Option<ChunkSink>, line: &Line) -> Result<Response, NetError> {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpStream, ToSocketAddrs};
 
     let (authority, path) = split_url(&request.url)?;
-    let addr = authority
-        .to_socket_addrs()
-        .map_err(|e| NetError::Transport(e.to_string()))?
-        .next()
-        .ok_or_else(|| NetError::Transport(format!("{authority}: no address")))?;
-    let mut stream = TcpStream::connect_timeout(&addr, request.timeout).map_err(map_io)?;
-    stream.set_read_timeout(Some(request.timeout)).map_err(map_io)?;
+    check_headers(&request.headers)?;
+    let mut stream = dial(&authority, request.timeout)?;
+    line.hold(&stream)?;
     let host = authority.trim_end_matches(":80");
     let mut head = format!("{} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n", request.method.as_str(), request.body.len());
     for (name, value) in &request.headers {
@@ -78,14 +171,14 @@ fn run(request: &Request, mut on_chunk: Option<ChunkSink>, cancelled: &AtomicBoo
     stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&request.body)).map_err(map_io)?;
 
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).map_err(map_io)?;
-    let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| NetError::Transport(format!("bad status line {line:?}")))?;
+    let mut text = String::new();
+    reader.read_line(&mut text).map_err(map_io)?;
+    let status = text.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| NetError::Transport(format!("bad status line {text:?}")))?;
     let mut headers = Vec::new();
     loop {
-        line.clear();
-        reader.read_line(&mut line).map_err(map_io)?;
-        let l = line.trim_end();
+        text.clear();
+        reader.read_line(&mut text).map_err(map_io)?;
+        let l = text.trim_end();
         if l.is_empty() {
             break;
         }
@@ -96,37 +189,38 @@ fn run(request: &Request, mut on_chunk: Option<ChunkSink>, cancelled: &AtomicBoo
     let header = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
     let chunked = header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked"));
     let mut body = Vec::new();
-    let mut deliver = |bytes: &[u8], body: &mut Vec<u8>| match on_chunk.as_mut() {
-        Some(sink) => sink(bytes),
-        None => body.extend_from_slice(bytes),
+    let mut deliver = |bytes: &[u8], body: &mut Vec<u8>| {
+        match on_chunk.as_mut() {
+            _ if line.is_cut() => return Err(NetError::Cancelled),
+            Some(sink) => sink(bytes),
+            None => body.extend_from_slice(bytes),
+        }
+        Ok(())
     };
     if chunked {
         loop {
-            line.clear();
-            reader.read_line(&mut line).map_err(map_io)?;
-            let size = usize::from_str_radix(line.trim().split(';').next().unwrap_or("0"), 16).map_err(|e| NetError::Transport(e.to_string()))?;
+            text.clear();
+            reader.read_line(&mut text).map_err(map_io)?;
+            let size = usize::from_str_radix(text.trim().split(';').next().unwrap_or("0"), 16).map_err(|e| NetError::Transport(e.to_string()))?;
             if size == 0 {
                 break;
             }
             let mut chunk = vec![0u8; size + 2];
             reader.read_exact(&mut chunk).map_err(map_io)?;
-            deliver(&chunk[..size], &mut body);
-            if cancelled.load(Ordering::Relaxed) {
-                return Err(NetError::Cancelled);
-            }
+            deliver(&chunk[..size], &mut body)?;
         }
     } else if let Some(len) = header("content-length").and_then(|v| v.parse::<usize>().ok()) {
         let mut buf = vec![0u8; len];
         reader.read_exact(&mut buf).map_err(map_io)?;
-        deliver(&buf, &mut body);
+        deliver(&buf, &mut body)?;
     } else {
         let mut buf = [0u8; 4096];
         loop {
             let n = reader.read(&mut buf).map_err(map_io)?;
-            if n == 0 || cancelled.load(Ordering::Relaxed) {
+            if n == 0 {
                 break;
             }
-            deliver(&buf[..n], &mut body);
+            deliver(&buf[..n], &mut body)?;
         }
     }
     Ok(Response { status, headers, body })
@@ -146,11 +240,16 @@ mod websocket {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{Shutdown, TcpStream};
     use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
 
     use crate::ws::{EventSink, Message, Socket, SocketEvent};
 
+    /// How long the server may take to answer the handshake.
+    const HANDSHAKE: Duration = Duration::from_secs(30);
+
     enum Conn {
-        Connecting(Vec<Message>),
+        /// The connection once there is one, and what to send when it is open.
+        Connecting(Option<TcpStream>, Vec<Message>),
         Open(TcpStream),
         Closed,
     }
@@ -160,12 +259,20 @@ mod websocket {
     }
 
     impl HostSocket {
-        pub(super) fn connect(authority: String, path: String, mut events: EventSink) -> Self {
-            let conn = Arc::new(Mutex::new(Conn::Connecting(Vec::new())));
+        pub(super) fn connect(
+            authority: String,
+            path: String,
+            headers: Vec<(String, String)>,
+            mut events: EventSink,
+        ) -> Self {
+            let conn = Arc::new(Mutex::new(Conn::Connecting(None, Vec::new())));
             let shared = Arc::clone(&conn);
             std::thread::spawn(move || {
-                let reason = match handshake(&authority, &path, &shared) {
-                    Ok(reader) => read_loop(reader, &shared, &mut events),
+                let reason = match handshake(&authority, &path, &headers, &shared) {
+                    Ok(reader) => {
+                        events(SocketEvent::Opened);
+                        read_loop(reader, &shared, &mut events)
+                    }
                     Err(e) => Some(e),
                 };
                 let was_open = !matches!(std::mem::replace(&mut *shared.lock().unwrap_or_else(PoisonError::into_inner), Conn::Closed), Conn::Closed);
@@ -177,13 +284,27 @@ mod websocket {
         }
     }
 
-    fn handshake(authority: &str, path: &str, conn: &Mutex<Conn>) -> Result<BufReader<TcpStream>, String> {
-        let mut stream = TcpStream::connect(authority).map_err(|e| e.to_string())?;
+    fn handshake(
+        authority: &str,
+        path: &str,
+        headers: &[(String, String)],
+        conn: &Mutex<Conn>,
+    ) -> Result<BufReader<TcpStream>, String> {
+        let mut stream = super::dial(authority, HANDSHAKE).map_err(|e| e.text())?;
+        // From here on closing the socket ends the wait for the server.
+        match &mut *conn.lock().unwrap_or_else(PoisonError::into_inner) {
+            Conn::Connecting(waiting, _) => *waiting = Some(stream.try_clone().map_err(|e| e.to_string())?),
+            Conn::Open(_) | Conn::Closed => return Err("closed".into()),
+        }
         let host = authority.trim_end_matches(":80");
+        let mut extra = String::new();
+        for (name, value) in headers {
+            extra.push_str(&format!("{name}: {value}\r\n"));
+        }
         write!(
             stream,
             "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Key: c2Npb24tbmV0LWhvc3Qtd3M=\r\nSec-WebSocket-Version: 13\r\n\r\n"
+             Sec-WebSocket-Key: c2Npb24tbmV0LWhvc3Qtd3M=\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n"
         )
         .map_err(|e| e.to_string())?;
         let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
@@ -198,8 +319,10 @@ mod websocket {
                 break;
             }
         }
+        // An open socket may stay silent for as long as it likes.
+        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
         let mut c = conn.lock().unwrap_or_else(PoisonError::into_inner);
-        let Conn::Connecting(queued) = std::mem::replace(&mut *c, Conn::Open(stream.try_clone().map_err(|e| e.to_string())?)) else {
+        let Conn::Connecting(_, queued) = std::mem::replace(&mut *c, Conn::Open(stream.try_clone().map_err(|e| e.to_string())?)) else {
             // Closed before the handshake finished.
             let _ = stream.shutdown(Shutdown::Both);
             *c = Conn::Closed;
@@ -317,7 +440,7 @@ mod websocket {
     impl Socket for HostSocket {
         fn send(&self, message: Message) {
             match &mut *self.conn.lock().unwrap_or_else(PoisonError::into_inner) {
-                Conn::Connecting(queue) => queue.push(message),
+                Conn::Connecting(_, queue) => queue.push(message),
                 Conn::Open(stream) => {
                     let _ = send_frame(stream, &message);
                 }
@@ -327,9 +450,15 @@ mod websocket {
 
         fn close(&self) {
             let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Conn::Open(stream) = &mut *conn {
-                let _ = write_frame(stream, 0x8, &1000u16.to_be_bytes());
-                let _ = stream.shutdown(Shutdown::Both);
+            match &mut *conn {
+                Conn::Open(stream) => {
+                    let _ = write_frame(stream, 0x8, &1000u16.to_be_bytes());
+                    let _ = stream.shutdown(Shutdown::Both);
+                }
+                Conn::Connecting(Some(stream), _) => {
+                    let _ = stream.shutdown(Shutdown::Both);
+                }
+                Conn::Connecting(None, _) | Conn::Closed => {}
             }
             *conn = Conn::Closed;
         }

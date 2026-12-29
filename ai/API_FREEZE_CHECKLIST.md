@@ -3,7 +3,7 @@
 **Status: FROZEN for dataset generation (2026-12-11, branch `feat/day1-p0-and-api-freeze`).**
 Every item under "Before freeze" is either resolved in code or explicitly accepted below; the
 stable tables, `ai/imports.rs` (prelude and nested-path blocks) and the 16 recipes of
-`skills/scion/SKILL.md` (`ai/SKILL.md` links to it) compile with warnings denied. Changing a
+`skills/scion/` (`ai/SKILL.md` is the same text as one file) compile with warnings denied. Changing a
 frozen name after generation invalidates the trajectories that used it: re-run
 `tools/scion-dataset/generate_traces.py` instead of patching samples.
 
@@ -35,10 +35,10 @@ negative training signal.
 | Layout (taffy) | `padding(Insets)`, `padding_all`, `padding_start/end`, `margin`, `margin_start/end`, `gap`, `width/height/min_*/max_*(impl Into<Dimension>)` (`Dimension::{Auto, Px, Percent}`, `From<f32>`), `width_pct`, `height_pct`, `aspect_ratio`, `flex_grow`, `flex_shrink`, `flex_wrap(bool)`, `wrap()`, `align_items(Align)`, `align_self`, `justify_content(Justify)`, `layout(LayoutStyle)` |
 | Responsive | `on_compact`, `on_medium`, `on_expanded`, `on_compact_narrow`, `on_landscape`, `on_portrait`, `responsive_rule`, `fluid_font/padding/gap(min, vw%, max)`, `ignore_safe_area`, `avoid_keyboard(KeyboardBehavior)` |
 | Style | `background(u32)`, `corner_radius`, `border(w, rgba)`, `text_color`, `font_size`, `font_weight`, `font_family`, `opacity`, `hidden`, `placeholder`, `placeholder_color`, `content_mode`, `min_lines`, `return_key_type` |
-| Events | `on_tap`, `on_long_press`, `on_text_changed`, `on_submit`, `on_swipe`, `on_pan`, `on_refresh` + `refreshing(Signal<bool>)`, `on_appear`, `on_dispose`, `on_navigation`, `on_event` |
-| Reactivity | `reactive(|patch: &mut NodePatch| ..)` with `set_hidden`, `set_opacity`, `set_text`, `set_text_color`, `set_background_color`, `set_font_size`, `set_a11y_label`, `set_a11y_disabled`, ... |
+| Events | `on_tap`, `on_long_press`, `on_text_changed`, `on_submit`, `on_swipe` (system back gesture only), `on_pan` (hears the drag of a node with `on_pan_motion`, which is what moves it), `on_refresh` + `refreshing(Signal<bool>)` (iOS only), `on_appear`, `on_dispose`, `on_navigation`, `on_event` |
+| Reactivity | `reactive(|patch: &mut NodePatch| ..)` with `set_hidden`, `set_opacity`, `set_text`, `set_text_color`, `set_background_color`, `set_font_size`, `set_a11y_label`, `set_a11y_disabled`, `content_size()` (read), ... |
 | Accessibility | `a11y_label`, `a11y_role(A11yRole)`, `a11y_hint`, `semantics(SemanticsNode)` |
-| Misc | `tag`, `id()`, `transition(TransitionSpec)`, `transform`, `shared_element`, `haptic`, `keyboard_docked`, `with_native_view` |
+| Misc | `tag`, `id()`, `transition(TransitionSpec)`, `transform`, `haptic`, `with_native_view` |
 
 ### State
 
@@ -70,7 +70,8 @@ negative training signal.
 | `Response { status, headers, body }`, `.ok()`, `.header(name)`, `.text()`, `.json::<T>()` | |
 | `sse(Request) -> SseStream`, `stream.next().await -> Option<Result<SseEvent, NetError>>` | `SseEvent { event, data, id }`. |
 | `ws::connect(url) -> Result<WebSocket, NetError>`, `send_text`, `send_binary`, `next().await -> Option<Result<ws::Message, NetError>>` | Closed when dropped. |
-| `NetError::{Unsupported, Transport, Timeout, Cancelled, Decode}` | |
+| `NetError::{Unsupported, Transport, Timeout, Cancelled, Decode, Unreachable}` | `Unreachable` added 2026-12-29 with the owner's approval: nothing was sent. A `match` on `NetError` needs an arm for it. **Changed 2026-12-30, by the coordinator, for the owner to confirm:** `NetError` no longer implements `Display` or `std::error::Error`; `.text()` prints it, `.outcome(method)` and `?` turn it into a `Failure` of the same state. With `Display`, `?` made a timeout a `Failed`, and `load_with_retry` sent the request again. |
+| `Client::new(base)`, `.get(path)` and the other methods, `.set_header(name, value)`, `.json::<T>(Request)`, `.send(Request)` | Answers with `Failure`, and knows the method: an unreadable answer to a read is `Failed`, to a write `Inconclusive`. `?` on a `NetError` keeps its state too, read as for a write. |
 
 ## Fixed on this branch
 
@@ -99,7 +100,7 @@ Regression test: `verify_skips_hidden_subtrees_and_honors_the_display_type_cap`
 ## Before freeze: resolved on this branch
 
 1. **`scion verify` audits the user project.** `scion verify` in an app directory builds a
-   harness crate under `target/scion-verify/` against the root package's `build_app` and prints
+   harness crate in `~/.scion/cache/verify` against the root package's `build_app` and prints
    the same JSON report; `--reference` (or running inside the framework checkout) audits
    hello-lippie. `run_verify_with_builder` is unchanged for `tools/scion-dataset`.
    Test: `scaffold_passes_scion_check_strict_and_scion_verify` (opt-in, slow).
@@ -119,7 +120,9 @@ Regression test: `verify_skips_hidden_subtrees_and_honors_the_display_type_cap`
 5. **`cx.use_query::<T>()`** creates a query inside the build (recipe 11).
 6. **One list API for apps:** `VirtualList::builder` / `VirtualGrid::builder`. The
    `virtual_list` / `virtual_grid` functions left the prelude (still at `scion::virtualize`);
-   `cx.lazy_list` stays a core primitive the builders compile to (SCION011 still names it).
+   `cx.lazy_list` is **deprecated**: no host ever ran its row builder, so such a list was always
+   empty. `virtual_list` / `VirtualList::builder` do not compile to it; they keep their own ring of
+   recycled cells. SCION011 still names it, which is a defect in the rule.
 7. **Canonical widget form:** free functions `name(cx, .., theme)`; a `Name::new(..)` builder
    exists only for optional settings (`BottomSheet::title`, `StatusBanner::title`,
    `StatTile::caption`) and ends in `.mount(cx, ..)`. The scaffold and the skill both say so;

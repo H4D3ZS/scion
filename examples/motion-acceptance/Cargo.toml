@@ -1,0 +1,29 @@
+[package]
+name = "motion-acceptance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Runs the same 18 motion scenarios on iOS, Android and Web and reports each as one JSON line."
+
+[lib]
+name = "motion_acceptance"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "motion-acceptance"
+path = "src/main.rs"
+
+[features]
+# The scenarios and the platform hooks they need. Without it the app is one line of text and no
+# platform crate contains any instrumentation.
+acceptance = ["dep:serde_json", "scion-core/motion-acceptance", "scion-ui/motion-acceptance", "scion-wasm-abi/motion-acceptance"]
+
+[dependencies]
+scion-ui.workspace = true
+scion-core.workspace = true
+serde_json = { workspace = true, optional = true }
+scion-wasm-abi = { workspace = true, features = ["guest-exports"] }
+
+[dev-dependencies]
+scion-layout.workspace = true

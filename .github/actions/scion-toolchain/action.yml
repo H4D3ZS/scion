@@ -17,6 +17,9 @@ runs:
   steps:
     - name: Install the stable toolchain from rust-lang.org
       shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
       run: |
         set -euo pipefail
         if ! command -v rustup >/dev/null 2>&1; then
@@ -26,11 +29,11 @@ runs:
         fi
         rustup toolchain install stable --profile minimal
         rustup default stable
-        if [ -n "${{ inputs.components }}" ]; then rustup component add ${{ inputs.components }}; fi
-        if [ -n "${{ inputs.targets }}" ]; then rustup target add ${{ inputs.targets }}; fi
+        if [ -n "$COMPONENTS" ]; then rustup component add $COMPONENTS; fi
+        if [ -n "$TARGETS" ]; then rustup target add $TARGETS; fi
         rustc --version && cargo --version
     - name: Cache cargo registry and build output
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           ~/.cargo/registry/index

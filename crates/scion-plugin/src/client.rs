@@ -1,9 +1,10 @@
-//! The `PluginClient` seam between Safe Rust plugin APIs and native adapters, the registry platform
-//! hosts link adapters into, and a deterministic mock.
+//! The blocking `PluginClient` seam between Safe Rust plugin APIs and native adapters, the registry that
+//! tests and in-process adapters are linked into, and a deterministic mock.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
+use scion_platform::plugin_bridge::{Contract, NativeFailure, Outcome, Plugin};
 use serde_json::{Value, json};
 
 use crate::PluginError;
@@ -37,13 +38,19 @@ pub trait PluginClient: Send + Sync + 'static {
 
 type Registry = RwLock<HashMap<String, Arc<dyn PluginClient>>>;
 
+/// The plugin that needs no adapter: both hosts bring the Keychain and the Keystore.
+pub(crate) const BUILT_IN: &str = "secure-storage";
+
 fn registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(Registry::default)
+    REGISTRY.get_or_init(|| {
+        let built_in: Arc<dyn PluginClient> = Arc::new(SecureStorageClient);
+        RwLock::new(HashMap::from([(BUILT_IN.to_string(), built_in)]))
+    })
 }
 
-/// Registers the native adapter for plugin `slug`, replacing any earlier one. Platform hosts call
-/// this once at startup.
+/// Registers an in-process adapter for plugin `slug`, replacing any earlier one. It comes before the one
+/// on the native side of the bridge, which needs no registration.
 pub fn link(slug: impl Into<String>, client: Arc<dyn PluginClient>) {
     registry()
         .write()
@@ -61,10 +68,67 @@ pub fn linked(slug: &str) -> Result<Arc<dyn PluginClient>, PluginError> {
         .ok_or_else(|| PluginError::NotLinked(slug.to_string()))
 }
 
+/// Returns the adapter for the plugin of `contract`: the one [`link`] registered, or the native half that
+/// is in this build.
+///
+/// # Errors
+/// [`PluginError::NotLinked`] when there is none, [`PluginError::NotPassed`] when there is one that cannot
+/// be used here.
+pub fn linked_to(contract: &'static Contract) -> Result<Arc<dyn PluginClient>, PluginError> {
+    if let Ok(client) = linked(contract.plugin) {
+        return Ok(client);
+    }
+    let plugin = Plugin::connect(contract);
+    match plugin.support().adapter() {
+        Ok(()) => Ok(Arc::new(NativeClient(plugin))),
+        Err(failure) if matches!(failure.code.as_str(), "no_host" | "adapter_missing") => {
+            Err(PluginError::NotLinked(contract.plugin.to_string()))
+        }
+        Err(failure) => Err(failure.into()),
+    }
+}
+
+/// The native half of a plugin as a blocking [`PluginClient`].
+struct NativeClient(Plugin);
+
+impl NativeClient {
+    /// The main thread cannot wait: a native answer may need it. Nothing is sent.
+    fn may_wait(&self) -> Result<(), PluginError> {
+        if self.0.must_not_wait() {
+            let why = "this plugin blocks; call it from a background task (`Effect::task`)";
+            return Err(NativeFailure::new(Outcome::NotExecuted, "main_thread", why).into());
+        }
+        Ok(())
+    }
+}
+
+impl PluginClient for NativeClient {
+    fn call(&self, method: &str, args: &Value) -> Result<Value, PluginError> {
+        self.may_wait()?;
+        Ok(self.0.call(method, args).wait()?)
+    }
+
+    fn stream(
+        &self,
+        method: &str,
+        args: &Value,
+        on_event: &mut dyn FnMut(Value) -> StreamControl,
+    ) -> Result<(), PluginError> {
+        self.may_wait()?;
+        let mut events = self.0.listen(method, args, Ok);
+        while let Some(event) = events.wait_next() {
+            if on_event(event?) == StreamControl::Stop {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Deterministic [`PluginClient`] with scripted responses that records every invocation.
 ///
-/// An unscripted `call` returns `{"ok": true, "method": "<method>"}`; an unscripted `stream` ends
-/// without events.
+/// What nobody scripted ends as [`Outcome::NotExecuted`] with the code `unscripted`. It does not pass: a
+/// purchase that a test forgot about must not look like one that worked.
 #[derive(Default)]
 pub struct MockPluginClient {
     responses: HashMap<String, Result<Value, PluginError>>,
@@ -117,7 +181,7 @@ impl PluginClient for MockPluginClient {
         self.record(method, args);
         match self.responses.get(method) {
             Some(result) => result.clone(),
-            None => Ok(json!({ "ok": true, "method": method })),
+            None => Err(unscripted(method)),
         }
     }
 
@@ -131,7 +195,8 @@ impl PluginClient for MockPluginClient {
         if let Some(Err(error)) = self.responses.get(method) {
             return Err(error.clone());
         }
-        for event in self.events.get(method).into_iter().flatten() {
+        let events = self.events.get(method).ok_or_else(|| unscripted(method))?;
+        for event in events {
             if on_event(event.clone()) == StreamControl::Stop {
                 break;
             }
@@ -140,9 +205,58 @@ impl PluginClient for MockPluginClient {
     }
 }
 
+fn unscripted(method: &str) -> PluginError {
+    NativeFailure::new(Outcome::NotExecuted, "unscripted", format!("the test says nothing about `{method}`")).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Method, ScriptedNative};
+
+    static CONTRACT: Contract = Contract {
+        plugin: "unit-test-bridged",
+        platforms: &["ios"],
+        methods: &[Method::new("pay call"), Method::new("watch stream")],
+        permissions: &[],
+        hooks: &[],
+        views: &[],
+    };
+
+    #[test]
+    fn an_unscripted_call_or_stream_does_not_pass() {
+        let mock = MockPluginClient::new();
+        let call = mock.call("purchase", &json!({})).unwrap_err();
+        assert_eq!(call.outcome(), Outcome::NotExecuted, "{call:?}");
+        assert_eq!(mock.stream("watch", &json!({}), &mut |_| StreamControl::Continue).unwrap_err().outcome(), Outcome::NotExecuted);
+        assert_eq!(mock.recorded_calls().len(), 2);
+    }
+
+    #[test]
+    fn an_untyped_plugin_reaches_the_bridge_and_keeps_the_outcome() {
+        assert_eq!(linked_to(&CONTRACT).err(), Some(PluginError::NotLinked("unit-test-bridged".into())));
+
+        let unsure = NativeFailure::new(Outcome::Inconclusive, "pending", "ask a parent");
+        let native = ScriptedNative::new().refuses("pay", unsure.clone()).streams("watch", vec![json!(1), json!(2)]);
+        let (plugin, native) = native.connect(&CONTRACT);
+        let client = NativeClient(plugin);
+        let error = client.call("pay", &json!({ "sku": "pro" })).unwrap_err();
+        assert_eq!(error, PluginError::NotPassed(unsure));
+        assert!(!error.is_transient(), "nobody may repeat a purchase by itself");
+        let mut seen = Vec::new();
+        client
+            .stream("watch", &json!({}), &mut |event| {
+                seen.push(event);
+                StreamControl::Continue
+            })
+            .unwrap();
+        assert_eq!(seen, [json!(1), json!(2)]);
+        assert_eq!(native.calls().len(), 2);
+        assert_eq!(client.call("refund", &json!({})).unwrap_err().outcome(), Outcome::Unsupported);
+
+        link("unit-test-bridged", Arc::new(MockPluginClient::new()));
+        assert!(linked_to(&CONTRACT).is_ok(), "an adapter of the test's own comes first");
+    }
 
     #[test]
     fn registry_links_and_reports_missing_adapters() {
@@ -184,13 +298,13 @@ mod tests {
 ///
 /// Methods: `set {"key", "value_base64"}` -> `{"ok": true}`; `get {"key"}` ->
 /// `{"value_base64": "..."}` or `{"value_base64": null}`; `delete {"key"}` -> `{"ok": true}`.
-/// Platform hosts link it as `"secure-storage"` with [`link_secure_storage`].
+/// It answers to `"secure-storage"` in every app.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SecureStorageClient;
 
-/// Registers [`SecureStorageClient`] under the slug `secure-storage`.
+/// Registers [`SecureStorageClient`] under the slug `secure-storage` again, after a test put its own there.
 pub fn link_secure_storage() {
-    link("secure-storage", Arc::new(SecureStorageClient));
+    link(BUILT_IN, Arc::new(SecureStorageClient));
 }
 
 impl SecureStorageClient {
@@ -288,7 +402,7 @@ mod secure_storage_tests {
 
     #[test]
     fn secure_storage_round_trips_through_the_plugin_contract() {
-        let client = SecureStorageClient;
+        let client = linked("secure-storage").expect("it is built in");
         let value = base64::encode("tok\u{e9}n".as_bytes());
         assert_eq!(client.call("set", &json!({ "key": "session", "value_base64": value })), Ok(json!({ "ok": true })));
         let read = client.call("get", &json!({ "key": "session" })).unwrap();
@@ -300,6 +414,13 @@ mod secure_storage_tests {
         assert!(matches!(client.call("rotate", &json!({ "key": "k" })), Err(PluginError::Native { .. })));
         link_secure_storage();
         assert!(linked("secure-storage").is_ok());
+
+        // The catalog named three other methods, and every call of the generated crate failed.
+        let catalog = crate::PluginCatalog::builtin().unwrap();
+        for operation in &catalog.get("secure-storage").unwrap().operations {
+            let error = client.call(&operation.name, &json!({ "key": "k", "value_base64": "" })).err();
+            assert_eq!(error, None, "{}", operation.name);
+        }
     }
 
     #[test]

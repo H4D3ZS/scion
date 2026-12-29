@@ -1,0 +1,145 @@
+{
+  "area": [
+    "agentic",
+    "compose",
+    "intelligence"
+  ],
+  "evidence": [
+    {
+      "contents": "the contract, and what is covered per operation",
+      "path": "docs/SEMANTIC_COMPOSE_CONTRACT.md"
+    },
+    {
+      "contents": "reads, writes and boundaries of custom Rust",
+      "path": "crates/scion-cli/src/semantic/source.rs"
+    },
+    {
+      "contents": "the verifier's report and suites, unchanged",
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-06/independent/"
+    },
+    {
+      "contents": "the same suites with the corrected generator, and all changed places",
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-06/independent-fixed/"
+    },
+    {
+      "contents": "the 16 differences and what each was",
+      "path": "docs/AGENTIC_06_REPORT.md"
+    }
+  ],
+  "id": "0040-typed-plans-against-a-written-contract",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "1,307,042 equal texts show that the generator is right.",
+      "correction": "The interpreter had the generator's author. One written from the contract alone found 16 differences, none of them in the values that typed operations show, except one stale read."
+    },
+    {
+      "assumption": "Every difference the verifier reports is a fault of the generator.",
+      "correction": "Nine were generator defects, four were missing checks, three were gaps or contradictions of the contract. Two rows it marked as guards that match no code were wrong patterns."
+    },
+    {
+      "assumption": "A declared type on custom Rust is a promise that needs no enforcement.",
+      "correction": "It chose how the value was used while the compiler chose another type: 26 of 65 wrong types compiled."
+    }
+  ],
+  "known_limitations": [
+    "The checks of custom Rust read text. A change made by a function that is not given the state is not seen, and a wrong declared type is found by the compiler, not by Scion.",
+    "What custom Rust does is not verified. It is an escape hatch.",
+    "`haptic` is replaced by nothing in the comparison, so its behaviour is not compared.",
+    "2,246 of 5,139 changed places went unnoticed. The ones that were read make no difference for their input; the rest were not checked one by one.",
+    "The interpreter needs a built application workspace, so it is not part of `cargo test`."
+  ],
+  "negative_results": [],
+  "recorded": "2026-12-27",
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM, 228 GiB disk",
+    "scion": "plans with schema_version 2, after 3bfadc4"
+  },
+  "regression_coverage": [
+    "semantic::tests::custom_rust_cannot_read_a_derived_that_is_no_longer_current",
+    "semantic::tests::custom_rust_is_held_to_its_declared_type",
+    "semantic::tests::custom_rust_keeps_its_comments_and_statements",
+    "semantic::tests::custom_rust_that_cannot_be_placed_or_judged_is_refused",
+    "semantic::tests::a_first_value_in_rust_stands_alone",
+    "semantic::tests::a_wide_literal_takes_the_type_of_what_it_meets",
+    "semantic::tests::conditions_and_positions_take_every_type_the_contract_names",
+    "semantic::tests::a_grid_item_can_use_what_does_not_follow_the_item",
+    "semantic::tests::a_field_holds_an_input_and_a_stepper_starts_within_its_limits",
+    "semantic::source::tests::texts_and_comments_are_not_code",
+    "semantic::source::tests::what_cannot_stand_in_generated_code_is_found",
+    "semantic::source::tests::a_use_is_a_read_a_write_or_not_known",
+    "semantic::source::tests::a_name_given_to_something_else_is_not_the_signal",
+    "semantic::source::tests::a_read_is_current_until_the_write_before_it",
+    "semantic::source::tests::the_source_keeps_its_text_where_it_is_placed",
+    "semantic::source::tests::a_value_is_what_the_last_statement_gives",
+    "semantic::source::tests::statements_and_plain_writes_are_told_apart"
+  ],
+  "remediations": [
+    {
+      "change": "It is written as `{ let value: T = ..; value }`, so a wrong type is a compile error and never another value. Source that cannot stand inside generated code is refused (P506), and so is a value that changes state (P507).",
+      "label": "give custom Rust a boundary",
+      "order": 1,
+      "verification": "All 65 wrong-type placements fail to compile or are refused; 28,165 texts of right ones agree."
+    },
+    {
+      "change": "`semantic/source.rs` reads the tokens in order and reports P708. Where it cannot tell, in a loop or a stored closure or when the state is given away, it assumes the worst.",
+      "label": "follow reads and writes into custom Rust",
+      "order": 2,
+      "verification": "The three stale forms are refused, and their correct neighbours accepted."
+    },
+    {
+      "change": "Whole numbers take the type of what they meet; conditions and positions accept every type the contract names.",
+      "label": "take the type from the neighbours",
+      "order": 3,
+      "verification": "The refused plans build and agree with the interpreter."
+    },
+    {
+      "change": "The stepper rule that both allowed and refused an initial value outside its limits now refuses it. Two limits were written down. No rule was changed to make a wrong result right.",
+      "label": "settle the contract first",
+      "order": 4,
+      "verification": "All 16 minimal plans now give what the contract says."
+    }
+  ],
+  "reproduction": {
+    "custom-rust-pasted-without-a-boundary": [
+      "Compose at 3bfadc4 `{\"rust\": \"1 << aa.get()\", \"type\": \"i64\"}` with `aa` an `i32` of 31: the screen shows -2147483648."
+    ],
+    "literals-typed-before-their-neighbours": [
+      "Compose at 3bfadc4 `{\"add\": [\"big\", 3000000000]}` with `big` an `i64`: P701."
+    ],
+    "stale-derived-through-custom-rust": [
+      "Compose at 3bfadc4 an `increment` of `num`, then custom Rust that copies a derived of `num`: accepted, and the copy is one tap behind."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "custom-rust-pasted-without-a-boundary",
+      "statement": "Custom Rust was pasted into an expression. Its declared type was not written down, a trailing comment swallowed the closing bracket, and an operator next to it bound differently.",
+      "trigger": "Custom Rust with a wrong or inferred type, a comment at its end, or a weak operator.",
+      "verified_by": "The verifier's minimal plans, before and after the change."
+    },
+    {
+      "id": "stale-derived-through-custom-rust",
+      "statement": "The check for a derived read after its input changed looked at typed actions only, not at reads and writes inside custom Rust.",
+      "trigger": "A handler that changes a state and then reads a derived of it, with either step in custom Rust.",
+      "verified_by": "The tap copies the old value; now P708."
+    },
+    {
+      "id": "literals-typed-before-their-neighbours",
+      "statement": "A whole number, or an `if` of whole numbers, was fitted to `i32` before the types it meets were known. Lists of constants, options of texts and unsigned positions were left out of conditions and `select`.",
+      "trigger": "`add`, `less`, `max` or `keep_max` with a number beyond `i32`; `is_empty` of a constant; `equals` of two `Option<String>`; `select` with `u8`, `u32` or `u64`.",
+      "verified_by": "Plans the contract accepts were refused with P701; now accepted, built and compared."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "Faults of the generator and of its checks for `schema_version: 2` plans. The frozen benchmark candidate still has them; a failure of this kind there counts as the generator's, not the model's.",
+  "severity": "medium",
+  "status": "resolved",
+  "symptoms": [
+    "`scion compose` accepts custom Rust that declares `i64` and shows an overflowed `i32`, or `u8` and shows 260.",
+    "After a tap, a state holds the value a derived had before the tap.",
+    "An accepted plan does not build: custom Rust that ends in a comment, a comparison as the condition of `message_if`, a shift inside `add`.",
+    "A plan is refused with P701 for a whole number beyond `i32` next to an `i64` or `u64`."
+  ],
+  "title": "A verifier that saw only the contract found faults at the edges of typed plans, most of them around custom Rust",
+  "version": "1.0.0"
+}

@@ -2,16 +2,22 @@
 //! with the same fingerprint can share one signed shell.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use scion_wasm_abi::native_abi_fingerprint;
 
+use crate::app_assets;
+use crate::build_cache::cargo_configs;
+use crate::paths::{find_android_sdk, latest_subdir};
 use crate::plugin::{PluginManifest, discover_app_plugins, sha256_file, sha256_path_recursive};
 use crate::release::ReleaseSettings;
 use crate::scion_toml::ScionToml;
-use crate::ship::{ShipOptions, ShipPlatform, generate_ios_privacy_manifest_for};
+use crate::ship::{
+    ShipOptions, ShipPlatform, generate_ios_privacy_manifest_for,
+};
 
 /// The labelled inputs of a fingerprint. Order and repetition do not matter.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,10 +42,13 @@ impl FingerprintInputs {
         scion_ota::sha256_hex(&message)
     }
 
-    /// Adds every setting of a `scion.toml`.
+    /// Adds every setting of a `scion.toml` except the version and build number, which a cached shell
+    /// can be given.
     pub fn add_settings(&mut self, config: &ScionToml) {
         for setting in config.settings() {
-            self.add("scion.toml", setting);
+            if !setting.starts_with("app.version = ") && !setting.starts_with("app.build = ") {
+                self.add("scion.toml", setting);
+            }
         }
     }
 
@@ -52,6 +61,35 @@ impl FingerprintInputs {
             plugin.android.activities.sort();
             let json = serde_json::to_string(&plugin).unwrap_or_default();
             self.add(format!("plugin:{}", plugin.name), json);
+        }
+    }
+
+    /// Adds what `rustc -vV` prints, and what `env` holds that changes a build: compiler flags,
+    /// Cargo profile and target settings, and another compiler, linker or C toolchain.
+    pub fn add_toolchain(
+        &mut self,
+        rustc: String,
+        env: impl IntoIterator<Item = (OsString, OsString)>,
+    ) {
+        self.add("rustc", rustc);
+        let prefixes = [
+            "RUSTC",
+            "CARGO_PROFILE_",
+            "CARGO_BUILD_RUSTC",
+            "CARGO_TARGET_",
+            "CC",
+            "CFLAGS",
+            "CXX",
+            "AR_",
+        ];
+        for (name, value) in env {
+            let name = name.to_string_lossy();
+            let changes_build = name.ends_with("RUSTFLAGS")
+                || (prefixes.iter().any(|prefix| name.starts_with(prefix))
+                    && name != "CARGO_TARGET_DIR");
+            if changes_build {
+                self.add(format!("env:{name}"), value.to_string_lossy());
+            }
         }
     }
 
@@ -93,32 +131,67 @@ pub fn collect_inputs(
     let root = &opts.project_root;
     let mut inputs = FingerprintInputs::default();
     // Resolving the crates can create or update `Cargo.lock`, so it comes before reading it.
-    let crates = local_crates(root, &opts.package)
-        .unwrap_or_else(|| BTreeMap::from([(opts.package.clone(), root.clone())]));
+    let (workspace, crates) = local_crates(root, &opts.package).unwrap_or_else(|| {
+        (
+            workspace_root(root),
+            BTreeMap::from([(opts.package.clone(), root.clone())]),
+        )
+    });
     inputs.add("scion", env!("CARGO_PKG_VERSION"));
     inputs.add("abi", native_abi_fingerprint());
+    let rustc = Command::new("rustc")
+        .arg("-vV")
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .ok_or("cannot tell which compiler builds the app: `rustc -vV` failed")?;
+    inputs.add_toolchain(
+        String::from_utf8_lossy(&rustc.stdout).into_owned(),
+        std::env::vars_os(),
+    );
     inputs.add("package", &opts.package);
     inputs.add("bundle-id", opts.resolved_bundle_id());
-    inputs.add("local-ai", opts.with_local_ai.to_string());
     inputs.add("guest", settings.has_guest.to_string());
     inputs.add_settings(&ScionToml::load(root)?);
 
     let plugins = discover_app_plugins(root, &opts.package)?;
     inputs.add_plugins(&plugins);
-    inputs.add("PrivacyInfo.xcprivacy", generate_ios_privacy_manifest_for(&plugins));
-    if let Ok(lock) = fs::read_to_string(root.join("Cargo.lock")) {
+    inputs.add(
+        "PrivacyInfo.xcprivacy",
+        generate_ios_privacy_manifest_for(&plugins),
+    );
+    if let Ok(lock) = fs::read_to_string(workspace.join("Cargo.lock")) {
         inputs.add_cargo_lock(&lock);
+    }
+    // Profiles, patches and compiler flags, none of which are in the app's own crate.
+    let manifest = workspace.join("Cargo.toml");
+    if manifest.is_file() {
+        inputs.add("workspace-manifest", sha256_file(&manifest)?);
+    }
+    for (index, (_, config)) in cargo_configs(root, &|key| std::env::var_os(key))
+        .iter()
+        .enumerate()
+    {
+        inputs.add(
+            format!("cargo-config:{index}"),
+            scion_ota::sha256_hex(config.as_bytes()),
+        );
+    }
+    if let Some(icon) = &opts.icon {
+        inputs.add("icon", sha256_file(icon)?);
     }
     inputs.add("signing", signing_identity(opts, settings)?);
 
     match opts.platform {
         ShipPlatform::Ios => {
+            // Its SDK and linker. Elsewhere than on a Mac there is none.
+            if let Ok(xcode) = Command::new("xcodebuild").arg("-version").output() {
+                inputs.add("xcode", String::from_utf8_lossy(&xcode.stdout));
+            }
             for path in &settings.xcframeworks {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 inputs.add(format!("xcframework:{name}"), sha256_path_recursive(path)?);
-            }
-            if let Some(icon) = &settings.icon {
-                inputs.add("icon", sha256_file(icon)?);
             }
         }
         ShipPlatform::Android => {
@@ -126,9 +199,17 @@ pub fn collect_inputs(
             for abi in &opts.android_abis {
                 inputs.add("abi-filter", abi);
             }
-            let dex = root.join("templates/android-runner/classes.dex");
-            if dex.is_file() {
-                inputs.add("android-runner", sha256_file(&dex)?);
+            // Its path names the version.
+            if let Some(ndk) = find_android_sdk().and_then(|sdk| latest_subdir(&sdk.join("ndk"))) {
+                inputs.add("ndk", ndk.to_string_lossy());
+            }
+            inputs.add("android-runner", crate::android_package::runner_dex_sha256(root)?);
+            // They are in the shell whether or not a guest brings the app's code.
+            for (dir, plugin) in crate::plugin::app_plugin_crates(root, &opts.package)? {
+                let adapter = dir.join("native/android");
+                if adapter.is_dir() {
+                    inputs.add(format!("android-adapter:{}", plugin.name), sha256_path_recursive(&adapter)?);
+                }
             }
         }
     }
@@ -137,8 +218,10 @@ pub fn collect_inputs(
         for (name, dir) in &crates {
             add_files(&mut inputs, name, dir, dir);
         }
-        let assets = root.join("assets");
-        add_files(&mut inputs, "assets", &assets, &assets);
+    }
+    // A guest replaces the app's code in the shell, not its assets.
+    for name in app_assets::list(root)? {
+        inputs.add(format!("asset:{name}"), sha256_file(&root.join(&name))?);
     }
     Ok(inputs)
 }
@@ -171,21 +254,24 @@ fn signing_identity(opts: &ShipOptions, settings: &ReleaseSettings) -> Result<St
     })
 }
 
-/// Build output, and what shipping itself writes into a project.
-const NOT_SOURCES: [&str; 5] = ["target", "node_modules", "dist", "scion-abi.lock", "Cargo.lock"];
+/// Build output, what shipping itself writes and the settings, which are an input of their own, at the
+/// top of a crate. Deeper down these are ordinary names, such as that of a `target` module.
+const NOT_SOURCES: [&str; 5] = ["target", "dist", "scion-abi.lock", "Cargo.lock", "scion.toml"];
 
 fn add_files(inputs: &mut FingerprintInputs, label: &str, root: &Path, dir: &Path) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with('.') || NOT_SOURCES.contains(&name.as_ref()) {
+        if name.starts_with('.')
+            || name == "node_modules"
+            || (dir == root && NOT_SOURCES.contains(&name.as_ref())) {
             continue;
         }
         let path = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            // A nested crate is an input of its own if the app uses it.
-            if !path.join("Cargo.toml").is_file() {
+            // A nested crate is an input of its own if the app uses it. Cargo tags its build output.
+            if !path.join("Cargo.toml").is_file() && !path.join("CACHEDIR.TAG").is_file() {
                 add_files(inputs, label, root, &path);
             }
         } else if path.is_file()
@@ -197,9 +283,24 @@ fn add_files(inputs: &mut FingerprintInputs, label: &str, root: &Path, dir: &Pat
     }
 }
 
-/// Directories of `package` and the path dependencies it reaches, by crate name. `None` when Cargo
-/// cannot resolve the project offline.
-fn local_crates(root: &Path, package: &str) -> Option<BTreeMap<String, PathBuf>> {
+/// The nearest directory from `root` up whose manifest has a `[workspace]`, or `root` itself.
+fn workspace_root(root: &Path) -> PathBuf {
+    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    root.ancestors()
+        .find(|dir| {
+            fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|manifest| {
+                manifest
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("[workspace"))
+            })
+        })
+        .unwrap_or(&root)
+        .to_path_buf()
+}
+
+/// The workspace root, and the directories of `package` and the path dependencies it reaches, by
+/// crate name. `None` when Cargo cannot resolve the project offline.
+fn local_crates(root: &Path, package: &str) -> Option<(PathBuf, BTreeMap<String, PathBuf>)> {
     let output = Command::new("cargo")
         .args(["metadata", "--offline", "--format-version", "1"])
         .current_dir(root)
@@ -233,5 +334,5 @@ fn local_crates(root: &Path, package: &str) -> Option<BTreeMap<String, PathBuf>>
                 .filter_map(|dep| dep.as_str()),
         );
     }
-    Some(found)
+    Some((PathBuf::from(metadata["workspace_root"].as_str()?), found))
 }

@@ -7,6 +7,8 @@
 //!   so tests and `scion mcp` execute asynchronous business flows deterministically in `0ms`.
 //! - `store.select(...)` tracks slice equality (`PartialEq`) and marks **only** `NodeId`s
 //!   subscribed to changed slices dirty.
+//! - A store created while a [`keyed`](crate::UiContext::keyed) child is built, such as a routed
+//!   screen, ends with it; an event that arrives after that is dropped.
 //! - Debug transition history is strictly gated behind `#[cfg(debug_assertions)]` for zero
 //!   overhead in `--release` binaries.
 
@@ -14,7 +16,7 @@ use std::any::{Any, TypeId, type_name};
 use std::cell::RefCell;
 #[cfg(debug_assertions)]
 use std::collections::VecDeque;
-use std::collections::{HashMap, VecDeque as Queue};
+use std::collections::{HashMap, HashSet, VecDeque as Queue};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -25,6 +27,9 @@ use slotmap::SlotMap;
 
 use crate::clock::VirtualClock;
 use crate::id::{SignalId, StoreId, TimerId, store_id_to_u64};
+use crate::scope::HookKind;
+#[cfg(debug_assertions)]
+use crate::secrets::mask_debug;
 use crate::signal::{Signal, SignalStore, SignalStoreExt};
 
 #[cfg(debug_assertions)]
@@ -580,7 +585,8 @@ pub struct StoreDebugSnapshot {
     pub store_name: String,
     /// Number of active fine-grained [`Selector`] subscriptions on this store.
     pub selector_count: usize,
-    /// `Debug`-formatted representation of the current state.
+    /// `Debug`-formatted representation of the current state, without the values that are named after a
+    /// secret or look like one.
     pub state_debug: String,
 }
 
@@ -595,9 +601,10 @@ pub struct StoreTransitionRecord {
     pub store_id: u64,
     /// Rust type name of the [`Bloc`] implementation.
     pub store_name: String,
-    /// `Debug`-formatted representation of the dispatched event.
+    /// `Debug`-formatted representation of the dispatched event, masked like [`Self::state_debug`].
     pub event_debug: String,
-    /// `Debug`-formatted representation of the resulting state.
+    /// `Debug`-formatted representation of the resulting state, masked like
+    /// [`StoreDebugSnapshot::state_debug`].
     pub state_debug: String,
 }
 
@@ -612,6 +619,21 @@ pub(crate) struct ClockHub {
     pub(crate) frame_callbacks: HashMap<TimerId, Box<dyn FnMut(u64) -> bool>>,
 }
 
+impl ClockHub {
+    /// Takes out everything that repeats. The builder of the next tree starts it again, and a second
+    /// one next to it would never end.
+    #[must_use]
+    pub(crate) fn take_repeating(&mut self) -> Vec<Box<dyn Any>> {
+        let mut dropped: Vec<Box<dyn Any>> = Vec::new();
+        for id in self.clock.repeating() {
+            self.clock.cancel_timer(id);
+            dropped.extend(self.callbacks.remove(&id).map(|callback| Box::new(callback) as Box<dyn Any>));
+            dropped.extend(self.frame_callbacks.remove(&id).map(|callback| Box::new(callback) as Box<dyn Any>));
+        }
+        dropped
+    }
+}
+
 type SelectorUpdater = Box<dyn Fn(&dyn Any, &Rc<RefCell<SignalStore>>) -> bool>;
 #[cfg(debug_assertions)]
 type AnyFormatter = Box<dyn Fn(&dyn Any) -> String>;
@@ -619,7 +641,8 @@ type AnyFormatter = Box<dyn Fn(&dyn Any) -> String>;
 struct StoreEntry {
     name: &'static str,
     state: Option<Box<dyn Any>>,
-    selectors: Vec<SelectorUpdater>,
+    /// Each selected slice: the signal that holds it and what brings it up to date.
+    selectors: Vec<(SignalId, SelectorUpdater)>,
     #[cfg(debug_assertions)]
     state_formatter: Option<AnyFormatter>,
     #[cfg(debug_assertions)]
@@ -629,7 +652,8 @@ struct StoreEntry {
 /// Type-erased BLoC store arena owned by [`crate::Runtime`].
 pub(crate) struct StoreRegistry {
     slots: SlotMap<StoreId, StoreEntry>,
-    by_type: HashMap<TypeId, StoreId>,
+    /// The stores of each type, in the order they were created.
+    by_type: HashMap<TypeId, Vec<StoreId>>,
     observers: Vec<Box<dyn StoreObserver>>,
     signals: Rc<RefCell<SignalStore>>,
     clock_hub: Rc<RefCell<ClockHub>>,
@@ -684,7 +708,18 @@ impl StoreRegistry {
             .unwrap_or(0)
     }
 
+    /// The store that the running hook made in the tree before this one.
+    fn kept_store<B: Bloc>(&mut self) -> Option<Store<B>> {
+        let scope = self.signals.borrow().hook_scope();
+        let id = std::iter::from_fn(|| scope.kept_store(TypeId::of::<B>())).find(|id| self.slots.contains_key(*id))?;
+        self.note_created::<B>(id);
+        Some(Store::from_id(id))
+    }
+
     pub(crate) fn create_store<B: Bloc>(&mut self, initial_state: B::State) -> Store<B> {
+        if let Some(kept) = self.kept_store::<B>() {
+            return kept;
+        }
         let id = self.slots.insert(StoreEntry {
             name: type_name::<B>(),
             state: Some(Box::new(initial_state)),
@@ -694,8 +729,48 @@ impl StoreRegistry {
             #[cfg(debug_assertions)]
             event_formatter: None,
         });
-        self.by_type.insert(TypeId::of::<B>(), id);
+        self.note_created::<B>(id);
         Store::from_id(id)
+    }
+
+    /// Makes `id` the store [`Self::try_use_store`] finds, and gives it to the open scope.
+    fn note_created<B: Bloc>(&mut self, id: StoreId) {
+        let of_type = self.by_type.entry(TypeId::of::<B>()).or_default();
+        of_type.retain(|other| *other != id);
+        of_type.push(id);
+        let signals = self.signals.borrow();
+        signals.hook_scope().made_store(TypeId::of::<B>(), id);
+        if let Some(scope) = signals.scope() {
+            scope.own_store(id);
+        }
+    }
+
+    /// Takes out the stores and the selectors of `signals` that a closed screen owned. A store of
+    /// the same type that was there before is the one `use_store` finds again. The caller drops the
+    /// result once the registry is free: a state may hold something that dispatches.
+    #[must_use]
+    pub(crate) fn dispose(&mut self, stores: &[StoreId], signals: &[SignalId]) -> Vec<Box<dyn Any>> {
+        let mut dropped: Vec<Box<dyn Any>> = Vec::new();
+        for entry in stores.iter().filter_map(|id| self.slots.remove(*id)) {
+            dropped.extend(entry.state);
+            dropped.push(Box::new(entry.selectors));
+        }
+        if !dropped.is_empty() {
+            for created in self.by_type.values_mut() {
+                created.retain(|id| self.slots.contains_key(*id));
+            }
+        }
+        if !signals.is_empty() {
+            let gone: HashSet<SignalId> = signals.iter().copied().collect();
+            for entry in self.slots.values_mut() {
+                let (over, live) = std::mem::take(&mut entry.selectors).into_iter().partition::<Vec<_>, _>(|(id, _)| gone.contains(id));
+                entry.selectors = live;
+                if !over.is_empty() {
+                    dropped.push(Box::new(over));
+                }
+            }
+        }
+        dropped
     }
 
     pub(crate) fn create_debug_store<B>(&mut self, initial_state: B::State) -> Store<B>
@@ -704,6 +779,9 @@ impl StoreRegistry {
         B::State: fmt::Debug,
         B::Event: fmt::Debug,
     {
+        if let Some(kept) = self.kept_store::<B>() {
+            return kept;
+        }
         let id = self.slots.insert(StoreEntry {
             name: type_name::<B>(),
             state: Some(Box::new(initial_state)),
@@ -721,17 +799,23 @@ impl StoreRegistry {
                     .unwrap_or_else(|| "<unavailable>".to_string())
             })),
         });
-        self.by_type.insert(TypeId::of::<B>(), id);
+        self.note_created::<B>(id);
         Store::from_id(id)
     }
 
     pub(crate) fn try_use_store<B: Bloc>(&self) -> Option<Store<B>> {
-        let id = *self.by_type.get(&TypeId::of::<B>())?;
+        let id = *self.by_type.get(&TypeId::of::<B>())?.last()?;
         self.slots.contains_key(id).then(|| Store::from_id(id))
     }
 
     pub(crate) fn add_observer(&mut self, observer: impl StoreObserver) {
         self.observers.push(Box::new(observer));
+    }
+
+    /// Takes the observers out, for a builder that adds them again.
+    #[must_use]
+    pub(crate) fn take_observers(&mut self) -> Vec<Box<dyn StoreObserver>> {
+        std::mem::take(&mut self.observers)
     }
 
     #[inline]
@@ -745,7 +829,7 @@ impl StoreRegistry {
             .iter()
             .map(|(id, entry)| {
                 let state_debug = match (&entry.state, &entry.state_formatter) {
-                    (Some(state), Some(fmt_fn)) => fmt_fn(state.as_ref()),
+                    (Some(state), Some(fmt_fn)) => mask_debug(&fmt_fn(state.as_ref())),
                     (Some(_), None) => format!("<{}>", entry.name),
                     (None, _) => "<reducing>".to_string(),
                 };
@@ -761,7 +845,13 @@ impl StoreRegistry {
 
     #[cfg(debug_assertions)]
     pub(crate) fn debug_history(&self) -> Vec<StoreTransitionRecord> {
-        self.history.iter().cloned().collect()
+        // Masked when someone asks and not at each event, which has to stay cheap.
+        let masked = |record: &StoreTransitionRecord| StoreTransitionRecord {
+            event_debug: mask_debug(&record.event_debug),
+            state_debug: mask_debug(&record.state_debug),
+            ..record.clone()
+        };
+        self.history.iter().map(masked).collect()
     }
 
     #[cfg(debug_assertions)]
@@ -803,6 +893,19 @@ fn with_active_store_registry<R>(f: impl FnOnce(&Rc<RefCell<StoreRegistry>>) -> 
         .with(|cell| cell.borrow().as_ref().and_then(Weak::upgrade))
         .expect("Store accessed outside of a live scion_core::Runtime");
     f(&registry)
+}
+
+/// The clock of the active runtime.
+pub(crate) fn active_clock_hub() -> Rc<RefCell<ClockHub>> {
+    with_active_store_registry(|registry| Rc::clone(&registry.borrow().clock_hub))
+}
+
+/// Asks the host for a flush, if there is a host.
+pub(crate) fn wake_main() {
+    let waker = with_active_store_registry(|registry| registry.borrow().waker());
+    if let Some(waker) = waker {
+        waker.wake();
+    }
 }
 
 /// RAII guard guaranteeing extracted store state is put back even if `Bloc::reduce` panics.
@@ -861,7 +964,7 @@ pub(crate) fn replace_state_on_registry<B: Bloc>(
     if let Some(entry) = reg.slots.get(id)
         && let Some(state) = entry.state.as_ref()
     {
-        for updater in &entry.selectors {
+        for (_, updater) in &entry.selectors {
             updater(state.as_ref(), &reg.signals);
         }
     }
@@ -887,7 +990,13 @@ pub(crate) fn select_on_registry<B: Bloc, T: PartialEq + Clone + 'static>(
         (Rc::clone(&reg.signals), selector(state))
     };
 
-    let signal = signals.create(initial_slice);
+    let (signal, unused) = signals.hook(HookKind::Slice, initial_slice);
+    if let Some(slice) = unused {
+        signals.set_if_changed(signal, slice);
+        for entry in registry.borrow_mut().slots.values_mut() {
+            entry.selectors.retain(|(id, _)| *id != signal.id());
+        }
+    }
     let updater: SelectorUpdater = Box::new(move |any_state, signal_store| {
         if let Some(state) = any_state.downcast_ref::<B::State>() {
             let next = selector(state);
@@ -903,7 +1012,7 @@ pub(crate) fn select_on_registry<B: Bloc, T: PartialEq + Clone + 'static>(
         .get_mut(id)
         .expect("Store missing during selector registration")
         .selectors
-        .push(updater);
+        .push((signal.id(), updater));
 
     Selector::from_signal(signal)
 }
@@ -924,12 +1033,9 @@ pub(crate) fn dispatch_on_registry<B: Bloc>(
             "exceeded {MAX_SYNC_EFFECT_STEPS} chained synchronous Store effects (possible infinite Effect::emit loop)"
         );
 
-        let store_name = {
-            let reg = registry.borrow();
-            reg.slots
-                .get(id)
-                .expect("attempted to dispatch to a disposed or unknown Store")
-                .name
+        // A late event (a delay, a background task) finds the screen that owned the store closed.
+        let Some(store_name) = registry.borrow().slots.get(id).map(|entry| entry.name) else {
+            return;
         };
 
         #[cfg(debug_assertions)]
@@ -991,7 +1097,7 @@ pub(crate) fn dispatch_on_registry<B: Bloc>(
                 .expect("Store state restored after reduce")
                 .as_ref();
             let mut changed = 0usize;
-            for updater in &entry.selectors {
+            for (_, updater) in &entry.selectors {
                 if updater(state_ref, &signals) {
                     changed += 1;
                 }

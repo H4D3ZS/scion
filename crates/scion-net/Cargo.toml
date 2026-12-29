@@ -15,9 +15,12 @@ default = ["json"]
 json = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
+scion-core.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde.workspace = true
-scion-core.workspace = true
+serde_json.workspace = true
+# By its path alone: it is published after this crate, and `cargo publish` looks for one that has a version.
+scion-platform = { path = "../scion-platform" }

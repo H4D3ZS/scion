@@ -1,0 +1,13 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0499]: cannot borrow `*cx` as mutable more than once at a time
+ --> examples/borrow_e0499.rs:3:76
+  |
+3 | fn build(rt: &mut Runtime) { rt.build(|cx| { let a = cx.text("a"); let b = cx.text("b"); a.id(); b.id(); }); }
+  |                                                      --                    ^^            - first borrow later used here
+  |                                                      |                     |
+  |                                                      |                     second mutable borrow occurs here
+  |                                                      first mutable borrow occurs here
+
+For more information about this error, try `rustc --explain E0499`.
+error: could not compile `field-notes` (example "borrow_e0499") due to 1 previous error
+exit: 101

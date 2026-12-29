@@ -7,7 +7,7 @@
 //! [`QR_SCANNER_SLOT`] preview and `drain_scanned_qr` keep working unchanged.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use super::SdkError;
 pub use crate::qr::QR_SCANNER_SLOT;
@@ -58,15 +58,27 @@ pub trait CameraController: Send + Sync {
     fn set_zoom(&self, factor: f32);
 }
 
-type Provider = Box<dyn CameraController>;
+type Provider = Arc<dyn CameraController>;
 
 fn registry() -> &'static Mutex<Option<Provider>> {
     static PROVIDER: OnceLock<Mutex<Option<Provider>>> = OnceLock::new();
     PROVIDER.get_or_init(|| Mutex::new(None))
 }
 
-fn with_backend<R>(f: impl FnOnce(&dyn CameraController) -> R, unavailable: impl FnOnce() -> R) -> R {
-    match registry().lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+/// The installed backend. The lock is released before it is called, because a backend may run a
+/// callback at once and that callback may use this module again.
+fn backend() -> Option<Provider> {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+fn with_backend<R>(
+    f: impl FnOnce(&dyn CameraController) -> R,
+    unavailable: impl FnOnce() -> R,
+) -> R {
+    match backend() {
         Some(p) => f(p.as_ref()),
         None => unavailable(),
     }
@@ -74,13 +86,12 @@ fn with_backend<R>(f: impl FnOnce(&dyn CameraController) -> R, unavailable: impl
 
 /// Installs the native camera backend (host only; apps never call this).
 pub fn install(controller: impl CameraController + 'static) {
-    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(controller));
+    *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(controller));
 }
 
 /// Captures a still photo. Without a backend, `callback` fires with [`SdkError::Unavailable`].
 pub fn capture_photo(callback: CaptureCallback) {
-    let guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-    match guard.as_ref() {
+    match backend() {
         Some(c) => c.capture_photo(callback),
         None => callback(Err(SdkError::Unavailable("no camera backend installed".into()))),
     }
@@ -100,8 +111,7 @@ pub fn start_recording() -> Result<(), SdkError> {
 /// Stops recording, delivering the clip. Without a backend, `callback` fires with
 /// [`SdkError::Unavailable`].
 pub fn stop_recording(callback: CaptureCallback) {
-    let guard = registry().lock().unwrap_or_else(PoisonError::into_inner);
-    match guard.as_ref() {
+    match backend() {
         Some(c) => c.stop_recording(callback),
         None => callback(Err(SdkError::Unavailable("no camera backend installed".into()))),
     }
@@ -127,8 +137,48 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    static GUARD: Mutex<()> = Mutex::new(());
+
+    /// Fails every capture before returning, as the native backends do without a camera.
+    struct NoCamera;
+    impl CameraController for NoCamera {
+        fn capture_photo(&self, callback: CaptureCallback) {
+            callback(Err(SdkError::Failed("no camera".into())));
+        }
+        fn start_recording(&self) -> Result<(), SdkError> {
+            Ok(())
+        }
+        fn stop_recording(&self, callback: CaptureCallback) {
+            callback(Err(SdkError::Failed("not recording".into())));
+        }
+        fn toggle_torch(&self, _on: bool) {}
+        fn switch_camera(&self, _facing: CameraFacing) {}
+        fn set_zoom(&self, _factor: f32) {}
+    }
+
+    #[test]
+    fn a_callback_may_call_the_camera_again() {
+        let _g = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        install(NoCamera);
+        let (tx, rx) = mpsc::channel();
+        // On its own thread, so that a deadlock fails the test instead of hanging it.
+        std::thread::spawn(move || {
+            capture_photo(Box::new(move |first| {
+                assert!(first.is_err());
+                toggle_torch(false);
+                stop_recording(Box::new(move |second| tx.send(second).unwrap()));
+            }));
+        });
+        let second = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the callback deadlocked");
+        assert!(matches!(second, Err(SdkError::Failed(_))));
+        *registry().lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     #[test]
     fn no_backend_capture_errors_cleanly() {
+        let _g = GUARD.lock().unwrap_or_else(PoisonError::into_inner);
         let (tx, rx) = mpsc::channel();
         capture_photo(Box::new(move |r| tx.send(r).unwrap()));
         assert!(matches!(rx.recv().unwrap(), Err(SdkError::Unavailable(_))));

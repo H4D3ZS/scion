@@ -1,0 +1,7 @@
+[plugins.device-power]
+crate = "scion-plugin-device-power"
+tier = "B"
+path = ".scion/plugins/scion-plugin-device-power"
+
+[ota.allowed_plugins]
+device-power = true

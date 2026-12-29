@@ -10,7 +10,7 @@ const href = (p: string) => `${base}${p}`;
 
 <SiteLayout
   title="Scion Framework — Direct-Runtime Native Mobile UI in 100% Safe Rust"
-  description="Scion Framework drives authentic UIKit and Android Views directly from Safe Rust. 0 dropped frames on 2018 iPhone XR, 10-15 MB RAM, 941 KB zero-Gradle Android APK, pure-Rust iOS deploy."
+  description="Scion Framework drives authentic UIKit and Android Views directly from Safe Rust, with a 941 KB zero-Gradle Android APK and pure-Rust iOS deploy."
   activeNav="home"
 >
   <!-- Hero -->
@@ -58,20 +58,20 @@ const href = (p: string) => `${base}${p}`;
           0 / 0 / 0
         </div>
         <p class="mt-2 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
-          Dropped frames across 3 runs on 2018 iPhone XR (ties Flutter 0/0/0; React Native 2/7/5).
+          Missed main-thread display intervals in 3 runs on a 2018 iPhone XR (Flutter 0/0/0, React Native 2/7/5). Raster and JS threads are not measured.
         </p>
       </div>
 
       <div class="scion-card p-5">
         <div class="flex items-center justify-between">
           <span class="text-xs font-medium" style="color: var(--scion-ink-muted);">iOS Memory Footprint</span>
-          <span class="scion-pill scion-pill-verified">6–9× lower</span>
+          <span class="scion-pill scion-pill-verified">phys_footprint</span>
         </div>
         <div class="scion-mono mt-3 text-3xl font-bold tracking-tight" style="color: var(--scion-ink);">
           10–15 MB
         </div>
         <p class="mt-2 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
-          iPhone XR <code class="scion-mono">phys_footprint</code> on list, theme &amp; hero vs. ~95 MB Flutter RSS.
+          iPhone XR <code class="scion-mono">phys_footprint</code> on list, theme &amp; hero. Flutter reports RSS, a different measure, so there is no comparison.
         </p>
       </div>
 
@@ -91,13 +91,13 @@ const href = (p: string) => `${base}${p}`;
       <div class="scion-card p-5">
         <div class="flex items-center justify-between">
           <span class="text-xs font-medium" style="color: var(--scion-ink-muted);">Pure-Rust iOS Deploy</span>
-          <span class="scion-pill scion-pill-verified">macOS · Linux · Win</span>
+          <span class="scion-pill">macOS</span>
         </div>
         <div class="scion-mono mt-3 text-3xl font-bold tracking-tight" style="color: var(--scion-ink);">
           0 Xcode
         </div>
         <p class="mt-2 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
-          Sign (<code class="scion-mono">apple-codesign</code>), install &amp; stream logs (<code class="scion-mono">idevice</code>) with zero Keychain lockouts, plus <code class="scion-mono">phonycode</code> &amp; external <code class="scion-mono">vphone</code>.
+          Sign (<code class="scion-mono">apple-codesign</code>), install &amp; stream logs (<code class="scion-mono">idevice</code>) with zero Keychain lockouts, plus the Xcode-free <code class="scion-mono">phonycode</code> build driver on a Mac.
         </p>
       </div>
     </div>
@@ -186,9 +186,9 @@ const href = (p: string) => `${base}${p}`;
       style="background: var(--scion-surface-2);"
     >
       <div>
-        <div class="text-sm font-semibold">Xcode-Free Cross-Platform iOS: <code class="scion-mono">scion phonycode</code> &amp; External <code class="scion-mono">vphone</code></div>
+        <div class="text-sm font-semibold">Xcode-Free iOS Builds on a Mac: <code class="scion-mono">scion phonycode</code></div>
         <p class="mt-1 mb-0 text-xs leading-relaxed" style="color: var(--scion-ink-muted);">
-          Import your own external <code class="scion-mono">iPhoneOS.sdk</code> (<code class="scion-mono">scion sdk import-ios</code>) to cross-compile <code class="scion-mono">aarch64-apple-ios</code> via <code class="scion-mono">clang</code> + <code class="scion-mono">lld</code> on Linux, Windows, or macOS, and target physical iPhones, Simulators, or an external <code class="scion-mono">vphone</code> VM. Scion never bundles Apple SDKs, firmware, or private sideloading tools.
+          Register this Mac's <code class="scion-mono">iPhoneOS.sdk</code> (<code class="scion-mono">scion sdk import-ios</code>) to build <code class="scion-mono">aarch64-apple-ios</code> via <code class="scion-mono">clang</code> + <code class="scion-mono">lld</code> and target physical iPhones or Simulators. Building for iOS off a Mac and running on a virtual iPhone are blocked pending legal review; Scion never bundles Apple SDKs, firmware, or private sideloading tools.
         </p>
       </div>
       <a href={href('/guides/phonycode-vphone/')} class="scion-btn-secondary shrink-0 text-xs">

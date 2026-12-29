@@ -1,0 +1,67 @@
+{
+  "area": [
+    "android",
+    "tooling"
+  ],
+  "evidence": [
+    {
+      "contents": "the lookup",
+      "path": "crates/scion-cli/src/paths.rs"
+    }
+  ],
+  "id": "0020-jdk-that-does-not-start",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A Scion build or the Android toolchain crashed Java.",
+      "correction": "`java -version` alone crashes, in an empty directory."
+    }
+  ],
+  "known_limitations": [
+    "Why the arm64 JDKs crash on that host is not proven. Its code signing enforcement was switched off in the boot arguments, which is a plausible cause."
+  ],
+  "negative_results": [
+    {
+      "finding": "17 and 26 from two vendors fail in the same way.",
+      "subject": "Another arm64 JDK version"
+    }
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "Android 16 emulator (software rendering); no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "paths::tests::a_jdk_that_crashes_is_passed_over"
+  ],
+  "remediations": [
+    {
+      "change": "`find_jdk_tool` passes over a JDK whose `java -version` fails and tries the others that are installed. `scion doctor` lists the ones that do not start.",
+      "label": "ask first",
+      "order": 1,
+      "verification": "A unit test with a `java` that kills itself, and `scion doctor` on the reference host without `JAVA_HOME`."
+    }
+  ],
+  "reproduction": {
+    "broken-jdk": [
+      "Run `java -XX:ErrorFile=/dev/null -version` with the suspected JDK. A crash report holds the environment, so do not commit or send one."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "broken-jdk",
+      "statement": "Scion took the first JDK it found and never asked whether it runs. On the reference host every arm64 JDK crashes while the virtual machine starts; the x86_64 ones work.",
+      "trigger": "`JAVA_HOME` unset, or set to such a JDK.",
+      "verified_by": "20 starts each of Zulu 26, Homebrew 17 and Homebrew 26 (arm64): none worked. 20 each of Temurin 17 and 21 (x86_64): all worked."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "`hs_err_pid*.log` appears in the project, with SIGBUS in `CodeHeap::allocate`.",
+    "keytool, jarsigner, javac or bundletool is killed by a signal, and `java -version` crashes too."
+  ],
+  "title": "An installed JDK crashed before running any Java code, and Android packaging failed with it",
+  "version": "1.0.0"
+}

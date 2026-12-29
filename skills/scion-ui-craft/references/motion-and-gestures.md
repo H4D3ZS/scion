@@ -1,7 +1,7 @@
 # Motion & Gestures (Scion UI Craft reference)
 
 Read when adding a transition, spring, pan gesture, hero transition, or haptic.
-All motion must hold the 120–200 FPS budget (`scion verify` P99 < 2.0 ms).
+Keep host compute under 2.0 ms (`scion verify` P99). This is not a frame rate; 120 Hz is unmeasured.
 
 ## The fast path: paint-only transforms
 `rt.set_transform(node, Transform { translate_x, translate_y, scale_x, scale_y,
@@ -18,45 +18,63 @@ forces a layout pass and blows the budget. Animate transform + opacity only.
 ```rust
 SpringSpec { mass: 1.0, stiffness: 220.0, damping: 26.0, initial_velocity: 0.0 }
 // helpers: SpringSpec::snappy(), .with_velocity(v), .angular_frequency(), .damping_ratio()
-node.spring(spec);
+animate(node).translate_x(0.0).spring(SpringConfig::from_spec(spec)).play();
 ```
 A grabbed/retargeted spring keeps its instantaneous velocity, so a fling that is
 caught and redirected feels continuous instead of snapping to zero.
 
-## Pan gestures with deterministic axis lock
+## Pan gestures
 ```rust
-node.on_pan(|ev: PanEvent| match ev {
-    PanEvent::Began => { /* grab */ }
-    PanEvent::Changed { dx, dy, vx, vy } => { /* drive SetTransform */ }
-    PanEvent::Ended { vx, vy } => { /* hand off to a SpringSpec with .with_velocity(vx) */ }
-});
+node.on_pan_motion(PanMotionConfig::new(axis).bounds_x(..).snap_x(vec![..]));
+```
+This works on iOS, Android and the web: one engine handles rubber-banding, snapping and
+the release. `.on_pan` moves nothing: it tells you about the drag of a node that also has
+`.on_pan_motion(..)`, from the touch to the release, so that a sheet can close itself.
+
+When something else has to move with the drag, let it follow the dragged node. It stays in
+step under the finger and on the spring afterwards:
+```rust
+cx.view(|_| {}).follows(sheet, Channel::TranslateY,
+    vec![ScrollStop::new(Channel::Opacity, vec![0.0, 400.0], vec![1.0, 0.0])]);
 ```
 Use `lock_pan_axis(dx, dy, slop) -> PanAxis::{Horizontal, Vertical, Undecided}`
 so a horizontal carousel nested in a vertical list never steals vertical drags.
 
 ### Swipe-to-remove (cart line) pattern
-1. `on_pan` Changed → `set_transform` translate_x of the line (paint-only).
-2. Past threshold on Ended → animate off-screen with a velocity-seeded spring,
-   then dispatch the remove event; keep an Undo affordance for 5 s (VirtualClock).
-3. Below threshold → spring back to translate_x = 0.
+1. `on_pan_motion` with a rest position and an off-screen snap position.
+2. Also give a visible remove button: it dispatches the remove event.
+   Keep an Undo affordance for 5 s (VirtualClock).
 
 ## Shared-element hero transitions
-Put `.shared_element("product-42")` on the source thumbnail and the destination
-hero image. Compute the delta with `shared_element_delta(src_frame, src_radius,
-dst_frame, dst_radius) -> SharedElementDelta { translate_x, translate_y, scale_x,
-scale_y, corner_radius_delta }` and drive it with a spring. Tags must match
-exactly across the two screens.
+Put `.hero("product-42")` on the source thumbnail and `.hero("detail")` on the
+destination image, two different keys. Right after the change that reveals the
+destination, call `hero::morph("product-42", "detail")`; swap the keys on the way
+back. The host flies position, scale and corner radius, and a flight interrupted
+half way turns round from where it is. On the web only position and scale fly.
 
-## Keyboard-docked bars
-`.keyboard_docked()` + `keyboard_docked_offset(keyboard_height, safe_bottom_inset)`
-tracks the IME curve at 120 Hz — no `KeyboardAvoidingView`-style hacks.
+## Bars above the keyboard
+Lay the bar out at the bottom of the screen and put
+`.avoid_keyboard(KeyboardBehavior::PadBottom)` on the screen: it pads its bottom by
+the keyboard's height, and the bar goes up with it.
 
 ## Haptics (sparingly)
 `.haptic(HapticStyle::{Light, Medium, Heavy, Selection, Success, Warning})` or
-`rt.perform_haptic(style)`. Fire on commit moments only (add to cart, pay
+`rt.perform_haptic(style)`. `.haptic` fires on tap. Both work on iOS and
+Android, not the web. Fire on commit moments only (add to cart, pay
 success, pull-to-refresh trigger) — never on every scroll tick.
 
 ## Entrance stagger & shimmer
 `.entrance_stagger(index, delay_ms)` for list-item entrances; `cx.shimmer()`
-(`WidgetKind::Shimmer`, zero per-frame CPU) for loading skeletons that match the
+(`WidgetKind::Shimmer`, animated on iOS and Android, still on the web) for loading skeletons that match the
 real card geometry.
+
+## Scroll-linked movement
+`.on_scroll_motion(ScrollMotionBinding::new(target, axis, stops))` on the scroll container, once for
+each target. Add `.decorative()` to the binding when the screen works without the movement (a parallax,
+a zooming picture): people who asked for reduced motion then do not get it. Leave it out for a bar that
+is held in place by moving it.
+
+## Reduced motion
+Springs, exits and effects already land at once. An entrance fades in where it is, without travelling,
+and the fades of `animate(..)` stay. What is left for you is `.decorative()` above, and `scion::motion::reduced_motion()` before you start
+something that repeats for ever.

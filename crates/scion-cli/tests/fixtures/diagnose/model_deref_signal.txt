@@ -1,0 +1,20 @@
+error[E0614]: type `i32` cannot be dereferenced
+  --> crates/features/home/src/screens/home.rs:17:16
+   |
+17 |             if *score.get() > *best.get() {
+   |                ^^^^^^^^^^^^ can't be dereferenced
+
+error[E0599]: no method named `on_press` found for struct `scion::prelude::NodeBuilder<'a>` in the current scope
+  --> crates/features/home/src/screens/home.rs:23:14
+   |
+21 | /         button(cx, "Lose", ButtonVariant::Secondary, theme)
+22 | |             .test_id("lose")
+23 | |             .on_press(move || score.set(0));
+   | |_____________-^^^^^^^^
+   |
+help: there is a method `on_long_press` with a similar name
+   |
+23 |             .on_long_press(move || score.set(0));
+   |                 +++++
+
+error: could not compile `feature-home` (lib) due to 3 previous errors

@@ -1,0 +1,95 @@
+diff --git a/crates/scion-ios/src/embed.rs b/crates/scion-ios/src/embed.rs
+index 4b5d3b6..f237301 100644
+--- a/crates/scion-ios/src/embed.rs
++++ b/crates/scion-ios/src/embed.rs
+@@ -14,11 +14,11 @@ use std::rc::Rc;
+ use block2::Block;
+ use objc2::rc::{Allocated, Retained};
+ use objc2::runtime::AnyObject;
+-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send};
++use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
+ use objc2_core_foundation::CGRect;
+ use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
+ use objc2_ui_kit::{
+-    UIButton, UIScrollView, UIScrollViewDelegate, UITextField, UITextView, UITextViewDelegate, UIView,
++    UIScrollView, UIScrollViewDelegate, UITextView, UITextViewDelegate, UIView,
+     UIViewAutoresizing,
+ };
+ use scion_core::{
+@@ -114,8 +114,16 @@ pub(crate) fn mount_platform_view(
+     view.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
+     container.addSubview(&view);
+     if gestures == GestureOwnership::HostFirst {
+-        // Read by `ScionScrollView` for each touch.
+         container.setExclusiveTouch(true);
++        let mut ancestor = container.superview();
++        while let Some(current) = ancestor {
++            if let Some(scroll) = current.downcast_ref::<UIScrollView>() {
++                scroll.setCanCancelContentTouches(false);
++                scroll.setDelaysContentTouches(false);
++                break;
++            }
++            ancestor = current.superview();
++        }
+     }
+     Some(MountedPlatformView { slot: slot.name().to_string(), view })
+ }
+@@ -133,13 +141,8 @@ define_class!(
+         /// field would not scroll. A slider still keeps its touch, and so does a host-first view.
+         #[unsafe(method(touchesShouldCancelInContentView:))]
+         fn touches_should_cancel(&self, view: &UIView) -> bool {
+-            let host_first = std::iter::successors(Some(view.retain()), |v| v.superview())
+-                .any(|v| v.isExclusiveTouch());
+-            let tappable = view.downcast_ref::<UIButton>().is_some()
+-                || view.downcast_ref::<UITextField>().is_some();
+             // SAFETY: `UIScrollView` implements this method with this signature.
+-            !host_first
+-                && (tappable || unsafe { msg_send![super(self), touchesShouldCancelInContentView: view] })
++            unsafe { msg_send![super(self), touchesShouldCancelInContentView: view] }
+         }
+     }
+ );
+diff --git a/templates/android-runner/src/dev/scion/runner/ScionViewMounter.java b/templates/android-runner/src/dev/scion/runner/ScionViewMounter.java
+index ec57714..c22ae7a 100644
+--- a/templates/android-runner/src/dev/scion/runner/ScionViewMounter.java
++++ b/templates/android-runner/src/dev/scion/runner/ScionViewMounter.java
+@@ -2732,8 +2732,6 @@ public final class ScionViewMounter {
+         boolean backdrop;
+         /** Leaving content: touches fall through to what is behind it. */
+         boolean ghost;
+-        /** Holds a native view that keeps every touch that begins on it. */
+-        boolean hostFirst;
+         /** Holds a control of {@link ScionNative}, which fills it. */
+         boolean holdsControl;
+         /** Tagged {@link ScionChrome#CLIP}: the parents around it clip nothing, so it clips itself. */
+@@ -2793,11 +2791,7 @@ public final class ScionViewMounter {
+             if (ghost) {
+                 return false;
+             }
+-            // Asked before the native view gets the touch: one that handles it never calls back here.
+-            if (hostFirst && e.getActionMasked() == MotionEvent.ACTION_DOWN && getParent() != null) {
+-                getParent().requestDisallowInterceptTouchEvent(true);
+-            }
+-            return super.dispatchTouchEvent(e) || hostFirst;
++            return super.dispatchTouchEvent(e);
+         }
+ 
+         @Override
+@@ -3522,8 +3516,15 @@ public final class ScionViewMounter {
+                         new FrameLayout.LayoutParams(
+                                 ViewGroup.LayoutParams.MATCH_PARENT,
+                                 ViewGroup.LayoutParams.MATCH_PARENT));
+-        if (container instanceof ScionFrameLayout) {
+-            ((ScionFrameLayout) container).hostFirst = gestures == 1;
++        if (gestures == 1) {
++            container.setOnTouchListener(
++                    (v, event) -> {
++                        if (event.getActionMasked() == MotionEvent.ACTION_DOWN
++                                && v.getParent() != null) {
++                            v.getParent().requestDisallowInterceptTouchEvent(true);
++                        }
++                        return false;
++                    });
+         }
+         platformViews.put(id, new Object[] {slot, view});
+     }

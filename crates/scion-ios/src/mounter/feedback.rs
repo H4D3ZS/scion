@@ -9,7 +9,8 @@
 //! - [`ScionRubberBandController`] drags a view along one axis with the shared
 //!   [`rubber_band`] resistance and springs it home carrying the real release velocity.
 //! - [`ScionPredictiveBackController`] drives the leading-edge back gesture: the screen scales
-//!   `1.0 -> 0.90` and rounds its corners with progress, and commits past the threshold.
+//!   `1.0 -> 0.90` and rounds its corners with progress, and commits past the threshold. The top
+//!   screen of a stack follows the finger instead, and the one beneath slides in under it.
 //! - Anchored overlays are positioned against the anchor's live window rect every frame.
 
 use std::cell::{Cell, RefCell};
@@ -26,22 +27,24 @@ use objc2_quartz_core::{
 };
 use objc2_ui_kit::{
     UIControl, UIEvent, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
-    UIPanGestureRecognizer, UIRectEdge, UIScreenEdgePanGestureRecognizer, UISpringTimingParameters,
-    UITouch, UIView, UIViewAnimating, UIViewPropertyAnimator,
+    UINavigationController, UIPanGestureRecognizer, UIRectEdge, UIScreenEdgePanGestureRecognizer, UIScrollView,
+    UISpringTimingParameters, UITouch, UIView, UIViewAnimating, UIViewPropertyAnimator,
 };
-use scion_core::{EventPayload, HandlerId, NodeId, SwipeDirection};
+use scion_core::{EventPayload, HandlerId, NodeId, PanEvent, SwipeDirection};
 use scion_layout::motion::{
-    FeedbackStyle, PREDICTIVE_BACK_COMMIT, PRESS_SCALE, Spring, place_anchored, predictive_back,
-    rubber_band,
+    FeedbackStyle, MODAL_BEHIND_SCALE, PREDICTIVE_BACK_COMMIT, PRESS_SCALE, Spring, place_anchored,
+    predictive_back, rubber_band, sheet_dismiss, sheet_dismiss_commits, stack_back,
+    stack_back_commits,
 };
 
-use super::{IosMounter, any_ref, number_array, uicolor_from_rgba};
+use super::{IosMounter, any_ref, number_array, pose, uicolor_from_rgba};
 use crate::app::enqueue_event_and_flush;
+use crate::common::Pose;
 
 const IDENTITY: CGAffineTransform = CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 };
 
-fn scaled(s: CGFloat) -> CGAffineTransform {
-    CGAffineTransform { a: s, b: 0.0, c: 0.0, d: s, tx: 0.0, ty: 0.0 }
+fn affine([a, b, c, d, tx, ty]: [f64; 6]) -> CGAffineTransform {
+    CGAffineTransform { a, b, c, d, tx, ty }
 }
 
 /// Springs `body` on `spring`, launching with `velocity` (path-lengths per second).
@@ -112,7 +115,8 @@ pub(super) struct FeedbackIvars {
     style: Cell<FeedbackStyle>,
     color: Cell<u32>,
     active: RefCell<Option<Retained<CALayer>>>,
-    pressed: Cell<bool>,
+    /// Pose of the view before it was compressed, while it is.
+    resting: Cell<Option<Pose>>,
 }
 
 define_class!(
@@ -172,7 +176,7 @@ impl ScionFeedbackRecognizer {
             style: Cell::new(style),
             color: Cell::new(color),
             active: RefCell::new(None),
-            pressed: Cell::new(false),
+            resting: Cell::new(None),
         });
         // SAFETY: `init` is `UIGestureRecognizer`'s plain initializer (no target/action).
         let recognizer: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -197,6 +201,7 @@ impl ScionFeedbackRecognizer {
         clip.setFrame(bounds);
         clip.setMasksToBounds(true);
         clip.setCornerRadius(host.cornerRadius());
+        clip.setMaskedCorners(host.maskedCorners());
         // SAFETY: immutable QuartzCore constant.
         clip.setCornerCurve(unsafe { kCACornerCurveContinuous });
         let (w, h) = (bounds.size.width, bounds.size.height);
@@ -233,10 +238,17 @@ impl ScionFeedbackRecognizer {
                 // Controls run their own press animation; plain tappable views compress here.
                 if view.downcast_ref::<UIControl>().is_none() {
                     let target = view.retain();
-                    spring_with_velocity(Spring::snappy(), 0.0, MainThreadMarker::from(self), move || {
-                        target.setTransform(scaled(CGFloat::from(PRESS_SCALE)));
-                    });
-                    self.ivars().pressed.set(true);
+                    let rest = pose(view);
+                    let pressed = affine(rest.scaled(f64::from(PRESS_SCALE)).matrix);
+                    spring_with_velocity(
+                        Spring::brisk(),
+                        0.0,
+                        MainThreadMarker::from(self),
+                        move || {
+                            target.setTransform(pressed);
+                        },
+                    );
+                    ivars.resting.set(Some(rest));
                 }
             }
         }
@@ -246,12 +258,18 @@ impl ScionFeedbackRecognizer {
 
     fn release(&self) {
         let ivars = self.ivars();
-        if ivars.pressed.replace(false)
+        if let Some(rest) = ivars.resting.take()
             && let Some(view) = self.view()
+            && let Some(matrix) = rest.unscaled(f64::from(PRESS_SCALE), pose(&view))
         {
-            spring_with_velocity(Spring::spatial(), 0.0, MainThreadMarker::from(self), move || {
-                view.setTransform(IDENTITY);
-            });
+            spring_with_velocity(
+                Spring::spatial(),
+                0.0,
+                MainThreadMarker::from(self),
+                move || {
+                    view.setTransform(affine(matrix));
+                },
+            );
         }
         let Some(layer) = ivars.active.borrow_mut().take() else {
             return;
@@ -273,6 +291,8 @@ pub(super) struct RubberIvars {
     horizontal: Cell<bool>,
     limit: Cell<CGFloat>,
     spring: Cell<Spring>,
+    /// The view's own offset along the axis, from before the drag.
+    resting: Cell<CGFloat>,
 }
 
 define_class!(
@@ -307,27 +327,52 @@ define_class!(
             let limit = ivars.limit.get().max(1.0);
             let t = pan.translationInView(view.superview().as_deref());
             let raw = if horizontal { t.x } else { t.y };
+            // The drag moves the view along its axis and leaves the rest of its transform alone.
+            let mut tf = view.transform();
+            if pan.state() == UIGestureRecognizerState::Began {
+                // Re-grabbing a settling rubber band catches its live presentation offset.
+                let layer = view.layer();
+                if layer.animationKeys().is_some_and(|keys| keys.count() > 0) {
+                    // SAFETY: `presentationLayer` is read on the main thread.
+                    let live = unsafe { layer.presentationLayer() }
+                        .map_or(tf, |p| p.affineTransform());
+                    layer.removeAllAnimations();
+                    tf = live;
+                    view.setTransform(tf);
+                } else {
+                    ivars.resting.set(if horizontal { tf.tx } else { tf.ty });
+                }
+            }
+            let offset = if horizontal { &mut tf.tx } else { &mut tf.ty };
+            let rest = ivars.resting.get();
             match pan.state() {
                 UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
-                    let d = if raw.abs() <= limit {
-                        raw
+                    let base = if pan.state() == UIGestureRecognizerState::Began { *offset - rest } else { 0.0 };
+                    let combined = raw + base;
+                    let d = if combined.abs() <= limit {
+                        combined
                     } else {
-                        (limit + CGFloat::from(rubber_band((raw.abs() - limit) as f32, limit as f32))).copysign(raw)
+                        (limit + CGFloat::from(rubber_band((combined.abs() - limit) as f32, limit as f32))).copysign(combined)
                     };
-                    let mut tf = IDENTITY;
-                    if horizontal { tf.tx = d } else { tf.ty = d }
+                    *offset = rest + d;
                     view.setTransform(tf);
                 }
                 UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled => {
-                    let current = if horizontal { view.transform().tx } else { view.transform().ty };
+                    let cancelled = pan.state() == UIGestureRecognizerState::Cancelled;
+                    let current = *offset - rest;
+                    *offset = rest;
                     // Coalesced-touch velocity (every digitizer sample), else UIKit's estimate.
-                    let v = super::velocity::release_velocity(&view)
-                        .unwrap_or_else(|| pan.velocityInView(view.superview().as_deref()));
-                    let speed = if horizontal { v.x } else { v.y };
+                    let speed = if cancelled {
+                        0.0
+                    } else {
+                        let v = super::velocity::release_velocity(&view)
+                            .unwrap_or_else(|| pan.velocityInView(view.superview().as_deref()));
+                        if horizontal { v.x } else { v.y }
+                    };
                     // Velocity toward home, in path-lengths per second.
                     let launch = if current.abs() > 1.0 { -speed / current } else { 0.0 };
                     let mtm = MainThreadMarker::from(self);
-                    spring_with_velocity(ivars.spring.get(), launch, mtm, move || view.setTransform(IDENTITY));
+                    spring_with_velocity(ivars.spring.get(), launch, mtm, move || view.setTransform(tf));
                 }
                 _ => {}
             }
@@ -341,6 +386,7 @@ impl ScionRubberBandController {
             horizontal: Cell::new(horizontal),
             limit: Cell::new(CGFloat::from(limit)),
             spring: Cell::new(spring),
+            resting: Cell::new(0.0),
         });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         let controller: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -359,7 +405,14 @@ impl ScionRubberBandController {
 /// Predictive-back state.
 pub(super) struct BackIvars {
     handler: Cell<Option<HandlerId>>,
-    clipped: Cell<bool>,
+    /// Pose of the screen before the gesture, during one.
+    resting: Cell<Option<Pose>>,
+    edge: RefCell<Option<Retained<UIScreenEdgePanGestureRecognizer>>>,
+    /// Whether the screen is the top of a stack, and the screen it would go back to.
+    stacked: Cell<bool>,
+    beneath: RefCell<Option<Retained<UIView>>>,
+    /// How fast the finger that let the screen go was moving, until an animation takes it over.
+    release: Cell<Option<CGFloat>>,
 }
 
 define_class!(
@@ -372,12 +425,28 @@ define_class!(
 
     unsafe impl NSObjectProtocol for ScionPredictiveBackController {}
 
+    unsafe impl UIGestureRecognizerDelegate for ScionPredictiveBackController {
+        /// A navigation controller around Scion, which in an embedded app is the host's, has a back
+        /// gesture at the same edge. While there is a screen of Scion's to go back to, it waits for this
+        /// one: otherwise one swipe could leave the app's screen instead of the router's. At the root this
+        /// recognizer is off, and the host's goes ahead.
+        #[unsafe(method(gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:))]
+        fn goes_first(&self, _edge: &UIGestureRecognizer, other: &UIGestureRecognizer) -> Bool {
+            let around = other.view().and_then(|view| view.nextResponder());
+            Bool::new(around.is_some_and(|around| around.downcast_ref::<UINavigationController>().is_some()))
+        }
+    }
+
     impl ScionPredictiveBackController {
         #[unsafe(method(handleEdge:))]
         fn handle_edge(&self, pan: &UIScreenEdgePanGestureRecognizer) {
             let Some(view) = pan.view() else {
                 return;
             };
+            if self.ivars().stacked.get() {
+                self.slide(pan, &view);
+                return;
+            }
             let width = view.bounds().size.width.max(1.0);
             let tx = pan.translationInView(view.superview().as_deref()).x.max(0.0);
             // Full progress at 45% of the width, as on Android.
@@ -385,12 +454,14 @@ define_class!(
             let ivars = self.ivars();
             match pan.state() {
                 UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
-                    if !ivars.clipped.replace(true) {
+                    let rest = ivars.resting.get().unwrap_or_else(|| {
                         view.setClipsToBounds(true);
-                    }
+                        pose(&view)
+                    });
+                    ivars.resting.set(Some(rest));
                     let (scale, radius) = predictive_back(progress);
-                    let mut tf = scaled(CGFloat::from(scale));
-                    tf.tx = CGFloat::from(progress) * 16.0;
+                    let mut tf = affine(rest.scaled(f64::from(scale)).matrix);
+                    tf.tx += CGFloat::from(progress) * 16.0;
                     view.setTransform(tf);
                     view.layer().setCornerRadius(CGFloat::from(radius));
                     // SAFETY: immutable QuartzCore constant.
@@ -402,11 +473,11 @@ define_class!(
                     let flung = vx > 700.0;
                     let commit = pan.state() == UIGestureRecognizerState::Ended
                         && (progress >= PREDICTIVE_BACK_COMMIT || flung);
-                    ivars.clipped.set(false);
+                    let rest = affine(ivars.resting.take().unwrap_or_else(|| pose(&view)).matrix);
                     let target = view.clone();
                     let spring = if commit { Spring::effects() } else { Spring::spatial() };
                     spring_with_velocity(spring, 0.0, MainThreadMarker::from(self), move || {
-                        target.setTransform(IDENTITY);
+                        target.setTransform(rest);
                         target.layer().setCornerRadius(0.0);
                     });
                     view.setClipsToBounds(false);
@@ -421,8 +492,19 @@ define_class!(
 );
 
 impl ScionPredictiveBackController {
-    pub(super) fn attach(view: &UIView, handler: Option<HandlerId>, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(BackIvars { handler: Cell::new(handler), clipped: Cell::new(false) });
+    pub(super) fn attach(
+        view: &UIView,
+        handler: Option<HandlerId>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(BackIvars {
+            handler: Cell::new(handler),
+            resting: Cell::new(None),
+            edge: RefCell::new(None),
+            stacked: Cell::new(false),
+            beneath: RefCell::new(None),
+            release: Cell::new(None),
+        });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         let controller: Retained<Self> = unsafe { msg_send![super(this), init] };
         // SAFETY: `controller` implements `handleEdge:` and is retained by the mounter.
@@ -434,14 +516,268 @@ impl ScionPredictiveBackController {
             )
         };
         edge.setEdges(UIRectEdge::Left);
+        edge.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
         view.setUserInteractionEnabled(true);
         view.addGestureRecognizer(&edge);
         super::velocity::install(view, mtm);
+        controller.ivars().edge.replace(Some(edge));
         controller
     }
 
     pub(super) fn set_handler(&self, handler: HandlerId) {
         self.ivars().handler.set(Some(handler));
+    }
+
+    /// Makes the screen the top of a stack that goes back to `beneath`.
+    pub(super) fn stack_over(&self, beneath: Option<Retained<UIView>>) {
+        self.ivars().stacked.set(true);
+        self.ivars().beneath.replace(beneath);
+    }
+
+    /// Switches the gesture off or on. Switching it off cancels one that is running.
+    pub(super) fn set_enabled(&self, enabled: bool) {
+        // Not under the borrow: a cancelled recognizer may call back at once.
+        let edge = self.ivars().edge.borrow().clone();
+        if let Some(edge) = edge {
+            edge.setEnabled(enabled);
+        }
+    }
+
+    /// Takes the recognizer off its view: it does not keep its target alive.
+    pub(super) fn detach(&self) {
+        let edge = self.ivars().edge.take();
+        if let Some(edge) = edge
+            && let Some(view) = edge.view()
+        {
+            view.removeGestureRecognizer(&edge);
+        }
+        self.ivars().beneath.take();
+    }
+
+    /// The speed the finger let the screen go with, for the animation that moves it on.
+    pub(super) fn take_release(&self) -> Option<CGFloat> {
+        self.ivars().release.take()
+    }
+
+    fn tell(&self, payload: EventPayload) {
+        if let Some(handler) = self.ivars().handler.get() {
+            enqueue_event_and_flush(handler, payload);
+        }
+    }
+
+    /// The gesture on the top screen of a stack. The handler shows the screen beneath when the
+    /// gesture starts, and what it does at the end moves both on; if it does nothing (the app
+    /// stayed, or the gesture was given up) they spring back.
+    fn slide(&self, pan: &UIScreenEdgePanGestureRecognizer, view: &UIView) {
+        let ivars = self.ivars();
+        let width = view.bounds().size.width.max(1.0) as f32;
+        let dx = pan.translationInView(view.superview().as_deref()).x as f32;
+        let (top, under) = stack_back(dx, width);
+        let at = |x: f32| CGAffineTransform { tx: CGFloat::from(x), ..IDENTITY };
+        match pan.state() {
+            UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
+                if ivars.resting.get().is_none() {
+                    ivars.resting.set(Some(pose(view)));
+                    self.tell(EventPayload::Pan(PanEvent::Began));
+                }
+                view.setTransform(at(top));
+                if let Some(beneath) = &*ivars.beneath.borrow() {
+                    beneath.setTransform(at(under));
+                }
+            }
+            // A recognizer that was switched off reports once more.
+            UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled if ivars.resting.take().is_some() => {
+                let velocity = super::velocity::release_velocity(view)
+                    .map_or_else(|| pan.velocityInView(view.superview().as_deref()).x, |v| v.x);
+                let back = pan.state() == UIGestureRecognizerState::Ended
+                    && stack_back_commits(top, velocity as f32, width);
+                ivars.release.set(back.then_some(velocity));
+                self.tell(if back {
+                    EventPayload::Swipe(SwipeDirection::Right)
+                } else {
+                    EventPayload::Pan(PanEvent::Ended { vx: 0.0, vy: 0.0 })
+                });
+                ivars.release.set(None);
+                if pose(view).matrix == [1.0, 0.0, 0.0, 1.0, f64::from(top), 0.0] {
+                    let (view, beneath) = (view.retain(), ivars.beneath.borrow().clone());
+                    let (_, covered) = stack_back(0.0, width);
+                    spring_with_velocity(Spring::effects(), 0.0, MainThreadMarker::from(self), move || {
+                        view.setTransform(IDENTITY);
+                        if let Some(beneath) = &beneath {
+                            beneath.setTransform(at(covered));
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Card-modal dismiss state.
+pub(super) struct DismissIvars {
+    handler: Cell<Option<HandlerId>>,
+    /// Whether a drag is running, so the end of one is told apart from a stray report.
+    dragging: Cell<bool>,
+    pan: RefCell<Option<Retained<UIPanGestureRecognizer>>>,
+    /// The screen the card was presented over.
+    beneath: RefCell<Option<Retained<UIView>>>,
+}
+
+/// Whether the content under `point` can still be scrolled up, in which case the finger scrolls it
+/// instead of taking the card with it — what a sheet does in UIKit.
+fn scrolled_away_from_top(card: &UIView, point: CGPoint) -> bool {
+    let mut node = card.hitTest_withEvent(point, None);
+    while let Some(view) = node {
+        if let Some(scroll) = view.downcast_ref::<UIScrollView>() {
+            let top = -scroll.adjustedContentInset().top;
+            if scroll.contentOffset().y > top + 0.5 {
+                return true;
+            }
+        }
+        if std::ptr::eq(Retained::as_ptr(&view), card) {
+            return false;
+        }
+        node = view.superview();
+    }
+    false
+}
+
+define_class!(
+    /// Drag-down dismissal for a card modal (see module docs).
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionDismissController"]
+    #[ivars = DismissIvars]
+    pub(super) struct ScionDismissController;
+
+    unsafe impl NSObjectProtocol for ScionDismissController {}
+
+    unsafe impl UIGestureRecognizerDelegate for ScionDismissController {
+        /// Only a downward drag that no scroll view under the finger wants takes the card.
+        #[unsafe(method(gestureRecognizerShouldBegin:))]
+        fn should_begin(&self, recognizer: &UIGestureRecognizer) -> Bool {
+            let (Some(pan), Some(view)) = (recognizer.downcast_ref::<UIPanGestureRecognizer>(), recognizer.view())
+            else {
+                return Bool::NO;
+            };
+            let moved = pan.translationInView(Some(&view));
+            let down = moved.y > 0.0 && moved.y.abs() > moved.x.abs();
+            Bool::new(down && !scrolled_away_from_top(&view, pan.locationInView(Some(&view))))
+        }
+
+        /// The card's own content keeps working while the card is being pulled down.
+        #[unsafe(method(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:))]
+        fn simultaneous(&self, _a: &UIGestureRecognizer, _b: &UIGestureRecognizer) -> Bool {
+            Bool::YES
+        }
+    }
+
+    impl ScionDismissController {
+        #[unsafe(method(handleCard:))]
+        fn handle_card(&self, pan: &UIPanGestureRecognizer) {
+            let Some(view) = pan.view() else {
+                return;
+            };
+            let ivars = self.ivars();
+            let height = view.bounds().size.height.max(1.0) as f32;
+            let dy = pan.translationInView(view.superview().as_deref()).y as f32;
+            let (offset, behind) = sheet_dismiss(dy, height);
+            let down = |y: f32| CGAffineTransform { ty: CGFloat::from(y), ..IDENTITY };
+            let smaller = |s: f32| CGAffineTransform { a: CGFloat::from(s), d: CGFloat::from(s), ..IDENTITY };
+            match pan.state() {
+                UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
+                    if !ivars.dragging.replace(true) {
+                        self.tell(EventPayload::Pan(PanEvent::Began));
+                    }
+                    view.setTransform(down(offset));
+                    if let Some(beneath) = &*ivars.beneath.borrow() {
+                        beneath.setTransform(smaller(behind));
+                    }
+                }
+                // A recognizer that was switched off reports once more.
+                UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled if ivars.dragging.replace(false) => {
+                    let velocity = super::velocity::release_velocity(&view)
+                        .map_or_else(|| pan.velocityInView(view.superview().as_deref()).y, |v| v.y);
+                    let gone = pan.state() == UIGestureRecognizerState::Ended
+                        && sheet_dismiss_commits(offset, velocity as f32, height);
+                    self.tell(if gone {
+                        EventPayload::Swipe(SwipeDirection::Down)
+                    } else {
+                        EventPayload::Pan(PanEvent::Ended { vx: 0.0, vy: 0.0 })
+                    });
+                    // Nothing moved the card on: it goes home, and the screen behind is covered again.
+                    if pose(&view).matrix == [1.0, 0.0, 0.0, 1.0, 0.0, f64::from(offset)] {
+                        let (card, beneath) = (view.retain(), ivars.beneath.borrow().clone());
+                        spring_with_velocity(Spring::effects(), 0.0, MainThreadMarker::from(self), move || {
+                            card.setTransform(IDENTITY);
+                            if let Some(beneath) = &beneath {
+                                beneath.setTransform(smaller(MODAL_BEHIND_SCALE));
+                            }
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+);
+
+impl ScionDismissController {
+    pub(super) fn attach(view: &UIView, handler: Option<HandlerId>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(DismissIvars {
+            handler: Cell::new(handler),
+            dragging: Cell::new(false),
+            pan: RefCell::new(None),
+            beneath: RefCell::new(None),
+        });
+        // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
+        let controller: Retained<Self> = unsafe { msg_send![super(this), init] };
+        // SAFETY: `controller` implements `handleCard:` and is retained by the mounter.
+        let pan = unsafe {
+            UIPanGestureRecognizer::initWithTarget_action(mtm.alloc(), Some(controller.as_ref()), Some(sel!(handleCard:)))
+        };
+        pan.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
+        view.setUserInteractionEnabled(true);
+        view.addGestureRecognizer(&pan);
+        super::velocity::install(view, mtm);
+        controller.ivars().pan.replace(Some(pan));
+        controller
+    }
+
+    pub(super) fn set_handler(&self, handler: HandlerId) {
+        self.ivars().handler.set(Some(handler));
+    }
+
+    /// Names the screen the card was presented over, which grows back as the card leaves.
+    pub(super) fn over(&self, beneath: Option<Retained<UIView>>) {
+        self.ivars().beneath.replace(beneath);
+    }
+
+    /// Switches the gesture off or on. Switching it off cancels one that is running.
+    pub(super) fn set_enabled(&self, enabled: bool) {
+        // Not under the borrow: a cancelled recognizer may call back at once.
+        let pan = self.ivars().pan.borrow().clone();
+        if let Some(pan) = pan {
+            pan.setEnabled(enabled);
+        }
+    }
+
+    /// Takes the recognizer off its view: it does not keep its target alive.
+    pub(super) fn detach(&self) {
+        let pan = self.ivars().pan.take();
+        if let Some(pan) = pan
+            && let Some(view) = pan.view()
+        {
+            view.removeGestureRecognizer(&pan);
+        }
+        self.ivars().beneath.take();
+    }
+
+    fn tell(&self, payload: EventPayload) {
+        if let Some(handler) = self.ivars().handler.get() {
+            enqueue_event_and_flush(handler, payload);
+        }
     }
 }
 

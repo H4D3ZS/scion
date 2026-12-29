@@ -40,8 +40,10 @@ pub use control::{
 };
 #[cfg(any(debug_assertions, feature = "devtools"))]
 pub use frame::{
-    JankDetail, Stage, StageTimer, add_stage, commit_vsync, jank_detail, jank_frames, op_kind,
-    record_dirty_roots, record_hw_metrics, record_ops, record_span, route_name, set_route,
+    JankDetail, Stage, StageTimer, add_stage, commit_vsync, jank_detail, jank_frames,
+    mark_first_frame, mark_process_start, note_input, note_input_at, op_kind, record_cpu, record_dirty_roots,
+    record_hw_metrics, record_ops, record_span, route_name, set_route, startup_ms,
+    take_input_latency_us,
 };
 #[cfg(any(debug_assertions, feature = "devtools"))]
 pub use ring::{FRAMES, RING_FRAMES, TelemetryRing};

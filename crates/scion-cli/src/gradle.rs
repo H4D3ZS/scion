@@ -5,10 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::android_adapters::{self, Archives};
 use crate::paths::{find_android_sdk, find_tool_in_path};
 use crate::plugin::{PluginManifest, discover_app_plugins};
 use crate::release::{copy_guest, run_logged};
-use crate::ship::{AndroidFormat, ShipOptions, android_manifest, apply_jdk_env};
+use crate::ship::{AndroidFormat, ShipOptions, TempDirGuard, android_manifest, apply_jdk_env};
 use crate::store_audit::{MIN_ANDROID_SDK, MIN_ANDROID_TARGET_SDK};
 use crate::xcode::{cached_plugin_archive, write_file};
 
@@ -49,16 +50,31 @@ pub fn write_project(
         gradle_manifest(&android_manifest(opts, &plugins)).as_bytes(),
     )?;
 
+    let res = dir.join("src/main/res");
+    // The resources of a splash the app no longer has must not stay.
+    let _ = fs::remove_dir_all(&res);
+    crate::app_icon::write_android_resources(&res, &crate::app_icon::source(opts)?, opts.splash)?;
+
     let name = opts.package.replace('-', "_");
     for (abi, path) in libs {
         copy(path, &dir.join(format!("src/main/jniLibs/{abi}/lib{name}.so")))?;
     }
-    copy_runner(&dir.join("libs/scion-runner.jar"), &opts.project_root)?;
+    copy_runner(&dir.join("libs/scion-runner.jar"), &crate::android_package::runner_aar(&opts.project_root)?)?;
+    let mut adapters = android_adapters::find(&opts.project_root, &opts.package, Archives::Linked)?;
+    let work = TempDirGuard::new("android_adapters")?;
+    adapters.jar(find_android_sdk(), &opts.project_root, work.path(), &dir.join("libs/scion-adapters.jar"))?;
+    for note in &adapters.notes {
+        eprintln!("[scion ship] {note}");
+    }
     for (plugin, aar) in plugin_aars(&plugins)? {
         copy(&aar, &dir.join(format!("libs/{plugin}.aar")))?;
     }
+    let assets = dir.join("src/main/assets");
+    // An asset the app no longer has must not stay.
+    let _ = fs::remove_dir_all(&assets);
+    crate::app_assets::copy_to(&opts.project_root, &assets)?;
     if let Some(guest) = &opts.guest_dir {
-        copy_guest(guest, &dir.join("src/main/assets"))?;
+        copy_guest(guest, &assets)?;
     }
     Ok(())
 }
@@ -108,12 +124,11 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
     fs::copy(from, to).map_err(fail).map(|_| ())
 }
 
-/// Extracts the runner's classes. Its `.aar` as a whole would bring a demo app's manifest along.
-fn copy_runner(jar: &Path, project_root: &Path) -> Result<(), String> {
-    let aar = project_root.join("templates/android-runner/ScionActivity.aar");
+/// Extracts the classes of the runner `aar`. As a whole it would bring its manifest along.
+pub(crate) fn copy_runner(jar: &Path, aar: &Path) -> Result<(), String> {
     let output = Command::new("unzip")
         .arg("-p")
-        .arg(&aar)
+        .arg(aar)
         .arg("classes.jar")
         .output()
         .map_err(|e| format!("failed to run unzip: {e}"))?;

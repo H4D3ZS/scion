@@ -137,7 +137,7 @@ fn contacts(cx: &mut UiContext<'_>, names: Vec<String>) {
         .gap(1.0)
         .build(cx, move |cx, index| {
             let names = names.clone();
-            cx.reactive_text(move || names[index.get()].clone());
+            cx.reactive_text(move || names.get(index.get()).cloned().unwrap_or_default());
         });
 }
 ```
@@ -222,8 +222,9 @@ fn home(cx: &mut UiContext<'_>, theme: Theme) {
 }
 ```
 
-Pushes and pops drive the native stack (`UINavigationController`, Android predictive back), so swipe
-back and system transitions work without extra code.
+The router holds the stack; it does not draw it. Build the screen from `router.select_current()` and
+show a back button. `router.flush_to_runtime(&mut rt)` only tells the host that the route changed: it
+does not put your screen in a `UINavigationController`, so do not expect native push transitions.
 
 ## Modals and bottom sheets
 
@@ -233,8 +234,8 @@ use scion::prelude::*;
 fn sheets(cx: &mut UiContext<'_>, theme: Theme) {
     let (filters, confirm) = (cx.use_state(false), cx.use_state(false));
     button(cx, "Filters", ButtonVariant::Secondary, theme).on_tap(move || filters.set(true));
-    BottomSheet::new(theme).title("Filters").mount(cx, filters, |cx| {
-        cx.text("Price, size, color");
+    BottomSheet::new(theme).title("Filters").mount(cx, filters, move |cx| {
+        cx.text("Price, size, color").text_style(TextStyle::body(theme));
     });
     Modal::new(theme).mount(cx, confirm, move |cx| {
         cx.text("Discard changes?").text_style(TextStyle::title(theme));
@@ -242,6 +243,17 @@ fn sheets(cx: &mut UiContext<'_>, theme: Theme) {
     });
 }
 ```
+
+## Removed: `.shared_element` and `.keyboard_docked`
+
+Both compiled and did nothing: no host read what they stored.
+
+| Was | Use |
+| --- | --- |
+| `.shared_element("photo")` on both ends | `.hero("photo")` and `.hero("detail")`, then `hero::morph("photo", "detail")` after the change that reveals the second one |
+| `shared_element_delta(..)` | `scion_core::flip_delta_centered(from, to)`, which is what the engine flies with |
+| `.keyboard_docked()` on a bar | `.avoid_keyboard(KeyboardBehavior::PadBottom)` on the screen, with the bar at its bottom |
+| `keyboard_docked_offset(keyboard, safe_bottom)` | `(keyboard - safe_bottom).max(0.0)` |
 
 ## Where to go next
 

@@ -1,0 +1,726 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Common cryptography primitives.
+
+use {
+    crate::AppleCodesignError,
+    bytes::Bytes,
+    der::{asn1, Decode, Document, Encode, SecretDocument},
+    p256::elliptic_curve::sec1::ToSec1Point,
+    pkcs1::RsaPrivateKey,
+    pkcs8::{EncodePrivateKey, ObjectIdentifier, PrivateKeyInfo},
+    ring::signature::{Ed25519KeyPair, KeyPair},
+    signature::Signer,
+    spki::AlgorithmIdentifier,
+    std::{
+        borrow::Cow,
+        cmp::Ordering,
+        fmt::{Display, Formatter},
+        path::Path,
+    },
+    x509_certificate::{
+        CapturedX509Certificate, DigestAlgorithm, EcdsaCurve, InMemorySigningKeyPair, KeyAlgorithm,
+        KeyInfoSigner, Sign, Signature, SignatureAlgorithm, X509CertificateError,
+    },
+    zeroize::Zeroizing,
+};
+
+const OID_RSA_ENCRYPTION: ObjectIdentifier = pkcs1::ALGORITHM_OID;
+const OID_EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+const OID_EC_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+const OID_ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
+
+/// A private key that can sign.
+pub trait PrivateKey: KeyInfoSigner {
+    fn as_key_info_signer(&self) -> &dyn KeyInfoSigner;
+}
+
+fn key_to_signing_pair(
+    kind: &str,
+    key: &impl EncodePrivateKey,
+) -> Result<InMemorySigningKeyPair, AppleCodesignError> {
+    let der = key.to_pkcs8_der().map_err(|e| {
+        AppleCodesignError::CertificateGeneric(format!("error converting {kind} key to DER: {e}"))
+    })?;
+
+    Ok(InMemorySigningKeyPair::from_pkcs8_der(der.as_bytes())?)
+}
+
+/// An RSA private key: its PKCS#1 DER, and the parts callers ask for.
+#[derive(Clone, Debug)]
+pub struct InMemoryRsaKey {
+    private_key: SecretDocument,
+    public_key: Bytes,
+    prime1: Zeroizing<Vec<u8>>,
+    prime2: Zeroizing<Vec<u8>>,
+}
+
+impl InMemoryRsaKey {
+    /// Construct a new instance from DER data, validating DER in process.
+    fn from_der(der_data: &[u8]) -> Result<Self, der::Error> {
+        let key = RsaPrivateKey::from_der(der_data)?;
+
+        Ok(Self {
+            public_key: key.public_key().to_der()?.into(),
+            prime1: Zeroizing::new(key.prime1.as_bytes().to_vec()),
+            prime2: Zeroizing::new(key.prime2.as_bytes().to_vec()),
+            private_key: Document::from_der(der_data)?.into_secret(),
+        })
+    }
+}
+
+impl EncodePrivateKey for InMemoryRsaKey {
+    fn to_pkcs8_der(&self) -> pkcs8::Result<SecretDocument> {
+        // We don't need to store the public key because it can always be
+        // derived from the private key for RSA keys.
+        let raw = PrivateKeyInfo::new(pkcs1::ALGORITHM_ID, self.private_key.as_bytes()).to_der()?;
+
+        Ok(Document::from_der(&raw)?.into_secret())
+    }
+}
+
+/// An ECDSA private key on the NIST P-256 curve.
+#[derive(Clone, Debug)]
+pub struct InMemoryEcdsaKey {
+    secret_key: p256::SecretKey,
+}
+
+impl InMemoryEcdsaKey {
+    /// The `p256` crate derives the public key, which exported keys may leave out.
+    fn from_sec1_der(der_data: &[u8]) -> Result<Self, pkcs8::Error> {
+        let secret_key =
+            p256::SecretKey::from_sec1_der(der_data).map_err(|_| pkcs8::Error::KeyMalformed)?;
+
+        Ok(Self { secret_key })
+    }
+}
+
+impl EncodePrivateKey for InMemoryEcdsaKey {
+    fn to_pkcs8_der(&self) -> pkcs8::Result<SecretDocument> {
+        // The curve goes in the PKCS#8 algorithm only, as `openssl` and Keychain Access write it.
+        // `SecretKey::to_sec1_der` would repeat it inside the key.
+        let scalar = Zeroizing::new(self.secret_key.to_bytes().to_vec());
+        let point = self.secret_key.public_key().to_sec1_point(false);
+        let private_key = Zeroizing::new(yasna::construct_der(|writer| {
+            writer.write_sequence(|writer| {
+                writer.next().write_u8(1);
+                writer.next().write_bytes(&scalar);
+                writer
+                    .next()
+                    .write_tagged(yasna::Tag::context(1), |writer| {
+                        writer.write_bitvec_bytes(point.as_bytes(), point.as_bytes().len() * 8);
+                    });
+            });
+        }));
+
+        PrivateKeyInfo {
+            algorithm: AlgorithmIdentifier {
+                oid: OID_EC_PUBLIC_KEY,
+                parameters: Some(asn1::AnyRef::from(&OID_EC_P256)),
+            },
+            private_key: &private_key,
+            public_key: None,
+        }
+        .try_into()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InMemoryEd25519Key {
+    private_key: Zeroizing<Vec<u8>>,
+}
+
+impl EncodePrivateKey for InMemoryEd25519Key {
+    fn to_pkcs8_der(&self) -> pkcs8::Result<SecretDocument> {
+        let algorithm = AlgorithmIdentifier {
+            oid: OID_ED25519,
+            parameters: None,
+        };
+
+        let key_ref: &[u8] = self.private_key.as_ref();
+        let value = Zeroizing::new(asn1::OctetString::new(key_ref)?.to_der()?);
+
+        let mut pki = PrivateKeyInfo::new(algorithm, value.as_ref());
+
+        let public_key =
+            if let Ok(key) = Ed25519KeyPair::from_seed_unchecked(self.private_key.as_ref()) {
+                Bytes::copy_from_slice(key.public_key().as_ref())
+            } else {
+                Bytes::new()
+            };
+
+        pki.public_key = Some(public_key.as_ref());
+
+        pki.try_into()
+    }
+}
+
+/// Holds a private key in memory.
+#[derive(Clone, Debug)]
+pub enum InMemoryPrivateKey {
+    /// ECDSA private key using Nist P256 curve.
+    EcdsaP256(InMemoryEcdsaKey),
+    /// ED25519 private key.
+    Ed25519(InMemoryEd25519Key),
+    /// RSA private key.
+    Rsa(InMemoryRsaKey),
+}
+
+impl<'a> TryFrom<PrivateKeyInfo<'a>> for InMemoryPrivateKey {
+    type Error = pkcs8::Error;
+
+    fn try_from(value: PrivateKeyInfo<'a>) -> Result<Self, Self::Error> {
+        match value.algorithm.oid {
+            OID_RSA_ENCRYPTION => Ok(Self::Rsa(InMemoryRsaKey::from_der(value.private_key)?)),
+            OID_EC_PUBLIC_KEY => {
+                if value.algorithm.parameters_oid()? != OID_EC_P256 {
+                    return Err(pkcs8::Error::ParametersMalformed);
+                }
+
+                Ok(Self::EcdsaP256(InMemoryEcdsaKey::from_sec1_der(
+                    value.private_key,
+                )?))
+            }
+            OID_ED25519 => {
+                // The seed is wrapped in an OCTET STRING of its own.
+                let seed = asn1::OctetStringRef::from_der(value.private_key)?;
+
+                Ok(Self::Ed25519(InMemoryEd25519Key {
+                    private_key: Zeroizing::new(seed.as_bytes().to_vec()),
+                }))
+            }
+            _ => Err(pkcs8::Error::KeyMalformed),
+        }
+    }
+}
+
+impl TryFrom<InMemoryPrivateKey> for InMemorySigningKeyPair {
+    type Error = AppleCodesignError;
+
+    fn try_from(key: InMemoryPrivateKey) -> Result<Self, Self::Error> {
+        match key {
+            InMemoryPrivateKey::Rsa(key) => key_to_signing_pair("RSA", &key),
+            InMemoryPrivateKey::EcdsaP256(key) => key_to_signing_pair("ECDSA", &key),
+            InMemoryPrivateKey::Ed25519(key) => key_to_signing_pair("ED25519", &key),
+        }
+    }
+}
+
+impl EncodePrivateKey for InMemoryPrivateKey {
+    fn to_pkcs8_der(&self) -> pkcs8::Result<SecretDocument> {
+        match self {
+            Self::EcdsaP256(key) => key.to_pkcs8_der(),
+            Self::Ed25519(key) => key.to_pkcs8_der(),
+            Self::Rsa(key) => key.to_pkcs8_der(),
+        }
+    }
+}
+
+impl Signer<Signature> for InMemoryPrivateKey {
+    fn try_sign(&self, msg: &[u8]) -> Result<Signature, signature::Error> {
+        let key_pair = InMemorySigningKeyPair::try_from(self.clone())
+            .map_err(signature::Error::from_source)?;
+
+        key_pair.try_sign(msg)
+    }
+}
+
+impl Sign for InMemoryPrivateKey {
+    fn sign(&self, message: &[u8]) -> Result<(Vec<u8>, SignatureAlgorithm), X509CertificateError> {
+        let algorithm = self.signature_algorithm()?;
+
+        Ok((self.try_sign(message)?.into(), algorithm))
+    }
+
+    fn key_algorithm(&self) -> Option<KeyAlgorithm> {
+        Some(match self {
+            Self::EcdsaP256(_) => KeyAlgorithm::Ecdsa(EcdsaCurve::Secp256r1),
+            Self::Ed25519(_) => KeyAlgorithm::Ed25519,
+            Self::Rsa(_) => KeyAlgorithm::Rsa,
+        })
+    }
+
+    fn public_key_data(&self) -> Bytes {
+        match self {
+            Self::EcdsaP256(key) => {
+                Bytes::copy_from_slice(key.secret_key.public_key().to_sec1_point(false).as_bytes())
+            }
+            Self::Ed25519(key) => {
+                if let Ok(key) = Ed25519KeyPair::from_seed_unchecked(key.private_key.as_ref()) {
+                    Bytes::copy_from_slice(key.public_key().as_ref())
+                } else {
+                    Bytes::new()
+                }
+            }
+            Self::Rsa(key) => key.public_key.clone(),
+        }
+    }
+
+    fn signature_algorithm(&self) -> Result<SignatureAlgorithm, X509CertificateError> {
+        Ok(match self {
+            Self::EcdsaP256(_) => SignatureAlgorithm::EcdsaSha256,
+            Self::Ed25519(_) => SignatureAlgorithm::Ed25519,
+            Self::Rsa(_) => SignatureAlgorithm::RsaSha256,
+        })
+    }
+
+    fn private_key_data(&self) -> Option<Zeroizing<Vec<u8>>> {
+        match self {
+            Self::EcdsaP256(key) => Some(Zeroizing::new(key.secret_key.to_bytes().to_vec())),
+            Self::Ed25519(key) => Some(Zeroizing::new((*key.private_key).clone())),
+            Self::Rsa(key) => Some(Zeroizing::new(key.private_key.as_bytes().to_vec())),
+        }
+    }
+
+    fn rsa_primes(
+        &self,
+    ) -> Result<Option<(Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>)>, X509CertificateError> {
+        if let Self::Rsa(key) = self {
+            Ok(Some((key.prime1.clone(), key.prime2.clone())))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+impl KeyInfoSigner for InMemoryPrivateKey {}
+
+impl PrivateKey for InMemoryPrivateKey {
+    fn as_key_info_signer(&self) -> &dyn KeyInfoSigner {
+        self
+    }
+}
+
+impl InMemoryPrivateKey {
+    /// Construct an instance by parsing PKCS#1 DER data.
+    pub fn from_pkcs1_der(data: impl AsRef<[u8]>) -> Result<Self, AppleCodesignError> {
+        let key = InMemoryRsaKey::from_der(data.as_ref()).map_err(|e| {
+            AppleCodesignError::CertificateGeneric(format!("when parsing PKCS#1 data: {e}"))
+        })?;
+
+        Ok(Self::Rsa(key))
+    }
+
+    /// Construct an instance by parsing PKCS#8 DER data.
+    pub fn from_pkcs8_der(data: impl AsRef<[u8]>) -> Result<Self, AppleCodesignError> {
+        let pki = PrivateKeyInfo::try_from(data.as_ref()).map_err(|e| {
+            AppleCodesignError::CertificateGeneric(format!("when parsing PKCS#8 data: {e}"))
+        })?;
+
+        pki.try_into().map_err(|e| {
+            AppleCodesignError::CertificateGeneric(format!(
+                "when converting parsed PKCS#8 to a private key: {e}"
+            ))
+        })
+    }
+}
+
+/// Represents a digest type encountered in code signature data structures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
+pub enum DigestType {
+    None,
+    Sha1,
+    #[default]
+    Sha256,
+    Sha256Truncated,
+    Sha384,
+    Sha512,
+    Unknown(u8),
+}
+
+impl TryFrom<DigestType> for DigestAlgorithm {
+    type Error = AppleCodesignError;
+
+    fn try_from(value: DigestType) -> Result<DigestAlgorithm, Self::Error> {
+        match value {
+            DigestType::Sha1 => Ok(DigestAlgorithm::Sha1),
+            DigestType::Sha256 => Ok(DigestAlgorithm::Sha256),
+            DigestType::Sha256Truncated => Ok(DigestAlgorithm::Sha256),
+            DigestType::Sha384 => Ok(DigestAlgorithm::Sha384),
+            DigestType::Sha512 => Ok(DigestAlgorithm::Sha512),
+            DigestType::Unknown(_) => Err(AppleCodesignError::DigestUnknownAlgorithm),
+            DigestType::None => Err(AppleCodesignError::DigestUnsupportedAlgorithm),
+        }
+    }
+}
+
+impl PartialOrd for DigestType {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DigestType {
+    fn cmp(&self, other: &Self) -> Ordering {
+        u8::from(*self).cmp(&u8::from(*other))
+    }
+}
+
+impl Display for DigestType {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DigestType::None => f.write_str("none"),
+            DigestType::Sha1 => f.write_str("sha1"),
+            DigestType::Sha256 => f.write_str("sha256"),
+            DigestType::Sha256Truncated => f.write_str("sha256-truncated"),
+            DigestType::Sha384 => f.write_str("sha384"),
+            DigestType::Sha512 => f.write_str("sha512"),
+            DigestType::Unknown(v) => f.write_fmt(format_args!("unknown: {v}")),
+        }
+    }
+}
+
+impl TryFrom<&str> for DigestType {
+    type Error = AppleCodesignError;
+
+    fn try_from(s: &str) -> Result<Self, Self::Error> {
+        match s {
+            "none" => Ok(Self::None),
+            "sha1" => Ok(Self::Sha1),
+            "sha256" => Ok(Self::Sha256),
+            "sha256-truncated" => Ok(Self::Sha256Truncated),
+            "sha384" => Ok(Self::Sha384),
+            "sha512" => Ok(Self::Sha512),
+            _ => Err(AppleCodesignError::DigestUnknownAlgorithm),
+        }
+    }
+}
+
+impl DigestType {
+    /// Obtain the size of hashes for this hash type.
+    pub fn hash_len(&self) -> Result<usize, AppleCodesignError> {
+        Ok(self.digest_data(&[])?.len())
+    }
+
+    /// Obtain a hasher for this digest type.
+    pub fn as_hasher(&self) -> Result<ring::digest::Context, AppleCodesignError> {
+        match self {
+            Self::None => Err(AppleCodesignError::DigestUnknownAlgorithm),
+            Self::Sha1 => Ok(ring::digest::Context::new(
+                &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+            )),
+            Self::Sha256 | Self::Sha256Truncated => {
+                Ok(ring::digest::Context::new(&ring::digest::SHA256))
+            }
+            Self::Sha384 => Ok(ring::digest::Context::new(&ring::digest::SHA384)),
+            Self::Sha512 => Ok(ring::digest::Context::new(&ring::digest::SHA512)),
+            Self::Unknown(_) => Err(AppleCodesignError::DigestUnknownAlgorithm),
+        }
+    }
+
+    /// Digest data given the configured hasher.
+    pub fn digest_data(&self, data: &[u8]) -> Result<Vec<u8>, AppleCodesignError> {
+        let mut hasher = self.as_hasher()?;
+
+        hasher.update(data);
+        let mut hash = hasher.finish().as_ref().to_vec();
+
+        if matches!(self, Self::Sha256Truncated) {
+            hash.truncate(20);
+        }
+
+        Ok(hash)
+    }
+}
+
+pub struct Digest<'a> {
+    pub data: Cow<'a, [u8]>,
+}
+
+impl<'a> Digest<'a> {
+    /// Whether this is the null hash (all 0s).
+    pub fn is_null(&self) -> bool {
+        self.data.iter().all(|b| *b == 0)
+    }
+
+    pub fn to_vec(&self) -> Vec<u8> {
+        self.data.to_vec()
+    }
+
+    pub fn to_owned(&self) -> Digest<'static> {
+        Digest {
+            data: Cow::Owned(self.data.clone().into_owned()),
+        }
+    }
+
+    pub fn as_hex(&self) -> String {
+        hex::encode(&self.data)
+    }
+}
+
+impl<'a> std::fmt::Debug for Digest<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&hex::encode(&self.data))
+    }
+}
+
+impl<'a> From<Vec<u8>> for Digest<'a> {
+    fn from(v: Vec<u8>) -> Self {
+        Self { data: v.into() }
+    }
+}
+
+/// Holds multiple computed digests for content.
+pub struct MultiDigest {
+    pub sha1: Digest<'static>,
+    pub sha256: Digest<'static>,
+}
+
+impl MultiDigest {
+    /// Compute the multi digests for any stream reader.
+    ///
+    /// This will read the stream until EOF.
+    pub fn from_reader(mut reader: impl std::io::Read) -> Result<Self, AppleCodesignError> {
+        let mut sha1 = DigestType::Sha1.as_hasher()?;
+        let mut sha256 = DigestType::Sha256.as_hasher()?;
+
+        let mut buffer = [0u8; 16384];
+
+        loop {
+            let read = reader.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+
+            sha1.update(&buffer[0..read]);
+            sha256.update(&buffer[0..read]);
+        }
+
+        let sha1 = sha1.finish().as_ref().to_vec();
+        let sha256 = sha256.finish().as_ref().to_vec();
+
+        Ok(Self {
+            sha1: sha1.into(),
+            sha256: sha256.into(),
+        })
+    }
+
+    /// Compute the multi digest of a filesystem path.
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, AppleCodesignError> {
+        let fh = std::fs::File::open(path.as_ref())?;
+        Self::from_reader(fh)
+    }
+}
+
+fn bmp_string(s: &str) -> Vec<u8> {
+    let utf16: Vec<u16> = s.encode_utf16().collect();
+
+    let mut bytes = Vec::with_capacity(utf16.len() * 2 + 2);
+    for c in utf16 {
+        bytes.push((c / 256) as u8);
+        bytes.push((c % 256) as u8);
+    }
+    bytes.push(0x00);
+    bytes.push(0x00);
+
+    bytes
+}
+
+/// Parse PFX data into a key pair.
+///
+/// PFX data is commonly encountered in `.p12` files, such as those created
+/// when exporting certificates from Apple's `Keychain Access` application.
+///
+/// The contents of the PFX file require a password to decrypt. However, if
+/// no password was provided to create the PFX data, this password may be the
+/// empty string.
+pub fn parse_pfx_data(
+    data: &[u8],
+    password: &str,
+) -> Result<(CapturedX509Certificate, InMemoryPrivateKey), AppleCodesignError> {
+    let pfx = p12::PFX::parse(data).map_err(|e| {
+        AppleCodesignError::PfxParseError(format!("data does not appear to be PFX: {e:?}"))
+    })?;
+
+    if !pfx.verify_mac(password) {
+        return Err(AppleCodesignError::PfxBadPassword);
+    }
+
+    // Apple's certificate export format consists of regular data content info
+    // with inner ContentInfo components holding the key and certificate.
+    let data = match pfx.auth_safe {
+        p12::ContentInfo::Data(data) => data,
+        _ => {
+            return Err(AppleCodesignError::PfxParseError(
+                "unexpected PFX content info".to_string(),
+            ));
+        }
+    };
+
+    let content_infos = yasna::parse_der(&data, |reader| {
+        reader.collect_sequence_of(p12::ContentInfo::parse)
+    })
+    .map_err(|e| {
+        AppleCodesignError::PfxParseError(format!("failed parsing inner ContentInfo: {e:?}"))
+    })?;
+
+    let bmp_password = bmp_string(password);
+
+    let mut certificate = None;
+    let mut signing_key = None;
+
+    for content in content_infos {
+        let bags_data = match content {
+            p12::ContentInfo::Data(inner) => inner,
+            p12::ContentInfo::EncryptedData(encrypted) => {
+                encrypted.data(&bmp_password).ok_or_else(|| {
+                    AppleCodesignError::PfxParseError(
+                        "failed decrypting inner EncryptedData".to_string(),
+                    )
+                })?
+            }
+            p12::ContentInfo::OtherContext(_) => {
+                return Err(AppleCodesignError::PfxParseError(
+                    "unexpected OtherContent content in inner PFX data".to_string(),
+                ));
+            }
+        };
+
+        let bags = yasna::parse_ber(&bags_data, |reader| {
+            reader.collect_sequence_of(p12::SafeBag::parse)
+        })
+        .map_err(|e| {
+            AppleCodesignError::PfxParseError(format!(
+                "failed parsing SafeBag within inner Data: {e:?}"
+            ))
+        })?;
+
+        for bag in bags {
+            match bag.bag {
+                p12::SafeBagKind::CertBag(cert_bag) => match cert_bag {
+                    p12::CertBag::X509(cert_data) => {
+                        certificate = Some(CapturedX509Certificate::from_der(cert_data)?);
+                    }
+                    p12::CertBag::SDSI(_) => {
+                        return Err(AppleCodesignError::PfxParseError(
+                            "unexpected SDSI certificate data".to_string(),
+                        ));
+                    }
+                },
+                p12::SafeBagKind::Pkcs8ShroudedKeyBag(key_bag) => {
+                    let decrypted = key_bag.decrypt(&bmp_password).ok_or_else(|| {
+                        AppleCodesignError::PfxParseError(
+                            "error decrypting PKCS8 shrouded key bag; is the password correct?"
+                                .to_string(),
+                        )
+                    })?;
+
+                    signing_key = Some(InMemoryPrivateKey::from_pkcs8_der(decrypted)?);
+                }
+                p12::SafeBagKind::OtherBagKind(_) => {
+                    return Err(AppleCodesignError::PfxParseError(
+                        "unexpected bag type in inner PFX content".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    match (certificate, signing_key) {
+        (Some(certificate), Some(signing_key)) => Ok((certificate, signing_key)),
+        (None, Some(_)) => Err(AppleCodesignError::PfxParseError(
+            "failed to find x509 certificate in PFX data".to_string(),
+        )),
+        (_, None) => Err(AppleCodesignError::PfxParseError(
+            "failed to find signing key in PFX data".to_string(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use {
+        super::*,
+        ring::signature::{EcdsaKeyPair, KeyPair, RsaKeyPair},
+        x509_certificate::Sign,
+    };
+
+    const RSA_2048_PKCS8_DER: &[u8] = include_bytes!("testdata/rsa-2048.pk8");
+    const ED25519_PKCS8_DER: &[u8] = include_bytes!("testdata/ed25519.pk8");
+    const SECP256_PKCS8_DER: &[u8] = include_bytes!("testdata/secp256r1.pk8");
+
+    #[test]
+    fn parse_keychain_p12_export() {
+        let data = include_bytes!("apple-codesign-testuser.p12");
+
+        let err = parse_pfx_data(data, "bad-password").unwrap_err();
+        assert!(matches!(err, AppleCodesignError::PfxBadPassword));
+
+        parse_pfx_data(data, "password123").unwrap();
+    }
+
+    #[test]
+    fn rsa_key_operations() -> Result<(), AppleCodesignError> {
+        let ring_key = RsaKeyPair::from_pkcs8(RSA_2048_PKCS8_DER).unwrap();
+        let ring_public_key_data = ring_key.public_key().as_ref();
+
+        let pki = PrivateKeyInfo::from_der(RSA_2048_PKCS8_DER).unwrap();
+        let key = InMemoryPrivateKey::try_from(pki).unwrap();
+
+        assert_eq!(key.to_pkcs8_der().unwrap().as_bytes(), RSA_2048_PKCS8_DER);
+
+        let our_key = InMemorySigningKeyPair::try_from(key)?;
+        let our_public_key = our_key.public_key_data();
+
+        assert_eq!(our_public_key.as_ref(), ring_public_key_data);
+
+        InMemoryPrivateKey::from_pkcs8_der(RSA_2048_PKCS8_DER)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn ed25519_key_operations() -> Result<(), AppleCodesignError> {
+        let pki = PrivateKeyInfo::from_der(ED25519_PKCS8_DER).unwrap();
+        let seed = &pki.private_key[2..];
+        let key = InMemoryPrivateKey::try_from(pki).unwrap();
+
+        assert!(
+            InMemorySigningKeyPair::from_pkcs8_der(ED25519_PKCS8_DER).is_err(),
+            "stored key doesn't have public key, which ring rejects loading"
+        );
+
+        // But out PKCS#8 export includes it so it can round trip.
+        InMemorySigningKeyPair::from_pkcs8_der(key.to_pkcs8_der().unwrap().as_bytes()).unwrap();
+
+        let our_key = InMemorySigningKeyPair::try_from(key)?;
+        let our_public_key = our_key.public_key_data();
+
+        let ring_key = Ed25519KeyPair::from_seed_unchecked(seed).unwrap();
+        let ring_public_key_data = ring_key.public_key().as_ref();
+
+        assert_eq!(our_public_key.as_ref(), ring_public_key_data);
+
+        InMemoryPrivateKey::from_pkcs8_der(ED25519_PKCS8_DER)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn ecdsa_key_operations_secp256() -> Result<(), AppleCodesignError> {
+        let ring_key = EcdsaKeyPair::from_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+            SECP256_PKCS8_DER,
+            &ring::rand::SystemRandom::new(),
+        )
+        .unwrap();
+        let ring_public_key_data = ring_key.public_key().as_ref();
+
+        let pki = PrivateKeyInfo::from_der(SECP256_PKCS8_DER).unwrap();
+        let key = InMemoryPrivateKey::try_from(pki).unwrap();
+
+        assert_eq!(key.to_pkcs8_der().unwrap().as_bytes(), SECP256_PKCS8_DER);
+
+        InMemorySigningKeyPair::from_pkcs8_der(SECP256_PKCS8_DER)?;
+        let our_key = InMemorySigningKeyPair::try_from(key)?;
+        let our_public_key = our_key.public_key_data();
+
+        assert_eq!(our_public_key.as_ref(), ring_public_key_data);
+
+        InMemoryPrivateKey::from_pkcs8_der(SECP256_PKCS8_DER)?;
+
+        Ok(())
+    }
+}

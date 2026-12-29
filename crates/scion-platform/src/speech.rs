@@ -1,5 +1,5 @@
-//! Native voice dictation bridge (`SFSpeechRecognizer` on iOS, `SpeechRecognizer` on Android)
-//! with graceful fallback when microphone or speech permissions are denied.
+//! Voice dictation interface. Not implemented on iOS or Android yet: neither platform has a
+//! recognizer behind it, so starting a session returns [`PlatformError::Unavailable`].
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -30,7 +30,7 @@ pub enum DictationEvent {
     Error(PlatformError),
 }
 
-/// Cross-platform voice dictation backend (`SFSpeechRecognizer` / Android `SpeechRecognizer`).
+/// Cross-platform voice dictation backend. Scion has no working one yet; [`install`] adds one.
 pub trait VoiceDictation: Send {
     /// Current OS speech + microphone permission status.
     fn permission_status(&self) -> PermissionStatus;
@@ -60,7 +60,8 @@ fn factory() -> &'static Mutex<Option<Factory>> {
     FACTORY.get_or_init(|| Mutex::new(None))
 }
 
-/// Installs the platform voice dictation backend (`scion-ios` / `scion-android`).
+/// Installs a voice dictation backend. The one `scion-ios` installs only reads the
+/// permission and cannot start; `scion-android` installs none.
 pub fn install(open_fn: impl Fn() -> BoxedVoiceDictation + Send + Sync + 'static) {
     *factory().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(open_fn));
 }

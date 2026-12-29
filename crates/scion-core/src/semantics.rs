@@ -21,18 +21,20 @@ pub enum SemanticsRole {
     List,
     /// Important message announced as soon as it appears.
     Alert,
+    /// On/off switch.
+    Switch,
+    /// Checkbox.
+    Checkbox,
+    /// One of a group of radio buttons.
+    Radio,
+    /// Slider.
+    Slider,
 }
 
 impl SemanticsRole {
     /// The role implied by a widget kind when the app sets none.
     pub const fn implied_by(kind: WidgetKind) -> Option<Self> {
-        match kind {
-            WidgetKind::Button => Some(Self::Button),
-            WidgetKind::TextInput | WidgetKind::RichTextInput => Some(Self::TextInput),
-            WidgetKind::Image => Some(Self::Image),
-            WidgetKind::LazyList => Some(Self::List),
-            _ => None,
-        }
+        kind.component().role
     }
 
     /// Converts a wire-level [`A11yRole`], returning `None` for roles with no semantic equivalent.
@@ -44,6 +46,10 @@ impl SemanticsRole {
             A11yRole::Image => Some(Self::Image),
             A11yRole::List => Some(Self::List),
             A11yRole::Alert => Some(Self::Alert),
+            A11yRole::Switch => Some(Self::Switch),
+            A11yRole::Checkbox => Some(Self::Checkbox),
+            A11yRole::Radio => Some(Self::Radio),
+            A11yRole::Slider => Some(Self::Slider),
             A11yRole::None | A11yRole::Text => None,
         }
     }
@@ -58,6 +64,10 @@ impl From<SemanticsRole> for A11yRole {
             SemanticsRole::Image => Self::Image,
             SemanticsRole::List => Self::List,
             SemanticsRole::Alert => Self::Alert,
+            SemanticsRole::Switch => Self::Switch,
+            SemanticsRole::Checkbox => Self::Checkbox,
+            SemanticsRole::Radio => Self::Radio,
+            SemanticsRole::Slider => Self::Slider,
         }
     }
 }
@@ -147,13 +157,8 @@ impl UiNode {
     ///
     /// Overlay backdrops are excluded: their tap handler only dismisses what is above them.
     pub fn is_interactive(&self) -> bool {
-        matches!(
-            self.kind,
-            WidgetKind::Button
-                | WidgetKind::TextInput
-                | WidgetKind::RichTextInput
-                | WidgetKind::WebView
-        ) || (!self.is_overlay
+        self.kind.component().interactive
+            || (!self.is_overlay
             && [EventKind::Tap, EventKind::LongPress]
                 .iter()
                 .any(|event| self.event_handlers.contains_key(event)))

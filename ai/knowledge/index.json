@@ -8,8 +8,533 @@
       "version": "1.0.0",
       "recorded": "2026-12-22",
       "status": "resolved",
-      "area": ["build", "storage", "tooling"],
-      "summary": "The Cargo fork's automatic build.gc deleted cross-target artifacts during ordinary builds; disabling it exposed unbounded incremental-cache growth, which an ownership-aware `scion storage` lifecycle now bounds. Includes the verified clippy/test artifact race and the negative sccache result."
+      "area": [
+        "build",
+        "storage",
+        "tooling"
+      ],
+      "summary": "The Cargo fork's automatic build.gc deleted cross-target artifacts during ordinary builds; disabling it exposed unbounded incremental-cache growth, which an ownership-aware `scion storage` lifecycle now bounds. Includes the negative sccache result. Its clippy/test race explanation is superseded by 0003."
+    },
+    {
+      "id": "0002-cross-platform-motion-runtime",
+      "file": "0002-cross-platform-motion-runtime.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-22",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "motion",
+        "android",
+        "web",
+        "wasm-abi"
+      ],
+      "summary": "Bringing the shared motion engine to Android gestures and the browser. Four verified defects: the Android gesture registries were write-only, the web loader omitted the host_net import so no prelude-built guest could link, the Wasm guest silently ignored request_rebuild, and a rebuild's exit ghosts could destroy nodes whose generational ids the fresh runtime had reissued. Includes browser runtime measurements and the platforms that could not be verified."
+    },
+    {
+      "id": "0003-atomic-build-coordination",
+      "file": "0003-atomic-build-coordination.json",
+      "version": "1.1.1",
+      "recorded": "2026-12-22",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "build",
+        "tooling",
+        "mcp",
+        "storage"
+      ],
+      "summary": "Test binaries vanished before execution because another project's build ran the Cargo fork's build.gc, not because clippy overlapped the tests (never reproduced). Scion now turns that cleanup off for its builds and holds one atomic lock across every build and cleanup, exposed as `scion build-lock`. Raw cargo and IDEs stay unprotected."
+    },
+    {
+      "id": "0004-toolchain-portability",
+      "file": "0004-toolchain-portability.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-22",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "build",
+        "tooling",
+        "doctor",
+        "scaffold"
+      ],
+      "summary": "The whole workspace builds on upstream Cargo and on the huacnlee fork, with measurements. The fork ignores CARGO_TARGET_DIR, replaces the rustup proxy and runs its GC in projects created on upstream; Scion now handles or reports each. Includes fork provenance, what cannot be verified, and the untested platforms."
+    },
+    {
+      "id": "0005-exit-transitions",
+      "file": "0005-exit-transitions.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-22",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "motion",
+        "ios",
+        "android",
+        "web",
+        "wasm-abi"
+      ],
+      "summary": "Exits never played because only a rebuild removes nodes and a rebuild reissues their ids. ExitPool now hands departing views to reserved ids and places them back into the new tree until their exit ends. Also fixes entrances replaying on rebuild and the web loader dropping the initial reduced-motion preference. Verified in a browser, the iOS Simulator and an Android emulator; no phone run."
+    },
+    {
+      "id": "0006-motion-frame-allocations",
+      "file": "0006-motion-frame-allocations.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-22",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "motion",
+        "performance",
+        "android",
+        "web"
+      ],
+      "summary": "The motion host allocated once per animation frame and once or more per dragged node per frame. It now reuses its buffers, held at 0 by a counting-allocator test. Host evidence only; no device speed claim."
+    },
+    {
+      "id": "0007-agent-workflow",
+      "file": "0007-agent-workflow.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-22",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "cli",
+        "docs",
+        "reactivity"
+      ],
+      "summary": "An app built from the CLI alone exposed missing API discovery, oversized MCP replies and two reactivity bugs. Adds `scion api`, short event replies, additive `.reactive(..)` and a `with` that holds no borrow. Headless evidence only; no agent had run the benchmark when this was recorded; docs/STABILITY_03_1_REPORT.md has the later comparison."
+    },
+    {
+      "id": "0008-gesture-edges-on-suspend",
+      "file": "0008-gesture-edges-on-suspend.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-22",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "motion",
+        "ios",
+        "android",
+        "web"
+      ],
+      "summary": "All hosts dropped a queued drag release on suspend, stranding a card between detents. Starts, releases and scroll offsets now survive. Also: acceptance checks that count frames fail on slow screens. Host tests, an Android emulator and the iOS Simulator."
+    },
+    {
+      "id": "0009-first-ios-acceptance-run",
+      "file": "0009-first-ios-acceptance-run.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-23",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "motion",
+        "ios",
+        "android",
+        "web"
+      ],
+      "summary": "The first iOS Simulator run found that a node's first layout change never animated, and that motion after a pause started about four frames in (also on Android and Web). Both fixed; all 18 scenarios now pass on the simulator, an Android emulator and Chrome. No phone run."
+    },
+    {
+      "id": "0010-motion-resting-pose",
+      "file": "0010-motion-resting-pose.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-23",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "motion",
+        "ios",
+        "android",
+        "web"
+      ],
+      "summary": "Layout moves and exits ignored where a dragged view rests, a release could be overwritten by an older drag in the same frame, and the web decoder misread two ops. Found by review while 18 of 18 scenarios passed; fixed with unit tests. No phone run."
+    },
+    {
+      "id": "0011-release-evidence-names-its-binary",
+      "file": "0011-release-evidence-names-its-binary.json",
+      "version": "1.1.0",
+      "recorded": "2026-12-23",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "release",
+        "security",
+        "ios",
+        "android"
+      ],
+      "summary": "The release gate could pass on a binary older than the source and did not look for the DevTools server. Audits now read the finished package, record SHA-256, count a binary only when Cargo confirms that the current source builds it, and refuse an interpreter everywhere. A clean scan is not store approval."
+    },
+    {
+      "id": "0012-acceptance-judged-hidden-text",
+      "file": "0012-acceptance-judged-hidden-text.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-23",
+      "status": "resolved",
+      "area": [
+        "testing",
+        "benchmarks",
+        "agent-workflow"
+      ],
+      "summary": "The signup-form benchmark check counted text hidden from the user and failed one correct app of 72. It now judges visible text only, a hidden-text solution must pass the self-test, and every saved session was scored again."
+    },
+    {
+      "id": "0013-scale-change-invalidation",
+      "file": "0013-scale-change-invalidation.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "android",
+        "ios",
+        "layout",
+        "reactivity"
+      ],
+      "summary": "After the system text size changed while the app ran, layout grew but text kept its old size until the app was restarted."
+    },
+    {
+      "id": "0014-touch-ownership-per-touch",
+      "file": "0014-touch-ownership-per-touch.json",
+      "version": "1.0.1",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "ios",
+        "android",
+        "gestures"
+      ],
+      "summary": "On iOS a page that holds a host-first platform view does not scroll at all."
+    },
+    {
+      "id": "0015-stale-artifacts-after-a-failed-build",
+      "file": "0015-stale-artifacts-after-a-failed-build.json",
+      "version": "1.1.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "build",
+        "android",
+        "release",
+        "tooling"
+      ],
+      "summary": "`ScionViewMounter.java:260: error: package Map does not exist`, followed in the same log by `Signed APK ready`."
+    },
+    {
+      "id": "0016-rebuild-lost-the-tap",
+      "file": "0016-rebuild-lost-the-tap.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "runtime",
+        "android",
+        "ios",
+        "gestures"
+      ],
+      "summary": "A tap handler calls `request_rebuild()` and nothing changes on screen until the next touch."
+    },
+    {
+      "id": "0017-scrolled-content-drawn-outside",
+      "file": "0017-scrolled-content-drawn-outside.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "android",
+        "layout",
+        "rendering"
+      ],
+      "summary": "Rows of a scrolled list show through the title bar above it."
+    },
+    {
+      "id": "0018-advisory-exemptions",
+      "file": "0018-advisory-exemptions.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "security",
+        "dependencies",
+        "tooling"
+      ],
+      "summary": "`cargo audit` passes while `cargo deny check` fails."
+    },
+    {
+      "id": "0019-agent-token-cost",
+      "file": "0019-agent-token-cost.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "agents",
+        "documentation",
+        "tooling"
+      ],
+      "summary": "Shortening the guide or command output changes the bill much less than expected."
+    },
+    {
+      "id": "0020-jdk-that-does-not-start",
+      "file": "0020-jdk-that-does-not-start.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "android",
+        "tooling"
+      ],
+      "summary": "`hs_err_pid*.log` appears in the project, with SIGBUS in `CodeHeap::allocate`."
+    },
+    {
+      "id": "0021-ota-power-cut",
+      "file": "0021-ota-power-cut.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "ota",
+        "security",
+        "storage"
+      ],
+      "summary": "A patch update is safe against a killed process but its state file may be old, missing or torn after power loss."
+    },
+    {
+      "id": "0022-ignored-files-in-a-worktree",
+      "file": "0022-ignored-files-in-a-worktree.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved",
+      "area": [
+        "git",
+        "tooling",
+        "evidence"
+      ],
+      "summary": "A commit builds in one checkout and fails in a fresh one with a missing `include_bytes!` file."
+    },
+    {
+      "id": "0023-security-controls-without-a-test",
+      "file": "0023-security-controls-without-a-test.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "ota",
+        "security",
+        "testing"
+      ],
+      "summary": "A security check in the updater can be removed and every test still passes."
+    },
+    {
+      "id": "0024-signing-recorder-never-ran",
+      "file": "0024-signing-recorder-never-ran.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "signing",
+        "testing",
+        "evidence"
+      ],
+      "summary": "The recorder in `crates/scion-codesign/tests/recording` does not compile: `couldn't read src/before/../../../signing/cases.rs`."
+    },
+    {
+      "id": "0025-benchmark-refused-correct-apps",
+      "file": "0025-benchmark-refused-correct-apps.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "agents",
+        "testing"
+      ],
+      "summary": "All five arms of the benchmark fail the same task at the acceptance test."
+    },
+    {
+      "id": "0026-units-of-earlier-sources",
+      "file": "0026-units-of-earlier-sources.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "build",
+        "storage",
+        "tooling"
+      ],
+      "summary": "The build directory of a workspace grows with every edit, here by 187 to 267 MB for one line, while the project does not."
+    },
+    {
+      "id": "0027-layout-engine-in-every-program",
+      "file": "0027-layout-engine-in-every-program.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-24",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "build",
+        "storage",
+        "layout"
+      ],
+      "summary": "A clean debug build of all tests writes 5 GB."
+    },
+    {
+      "id": "0028-ios-dark-mode-missed-during-flush",
+      "file": "0028-ios-dark-mode-missed-during-flush.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-25",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "ios",
+        "viewport",
+        "acceptance"
+      ],
+      "summary": "The real-input driver on the iOS Simulator fails `dark mode comes and goes without a trace` and `many changes in a row leave nothing behind`: the viewport never says dark within 25 s."
+    },
+    {
+      "id": "0029-input-inside-a-flush",
+      "file": "0029-input-inside-a-flush.json",
+      "version": "1.1.0",
+      "recorded": "2026-12-25",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "android",
+        "ios",
+        "input",
+        "acceptance"
+      ],
+      "summary": "An Android release app aborts (`Fatal signal 6`, `RefCell already borrowed`) when it scrolls a view from code without animation and that view has a scroll handler."
+    },
+    {
+      "id": "0030-ios-scroll-from-code-unreported",
+      "file": "0030-ios-scroll-from-code-unreported.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-25",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "ios",
+        "input",
+        "parity"
+      ],
+      "summary": "On iOS a scroll view scrolled from code moves, but its `EventKind::Scroll` handler is not called; on Android it is."
+    },
+    {
+      "id": "0031-one-ingress-for-native-callbacks",
+      "file": "0031-one-ingress-for-native-callbacks.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-25",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "ios",
+        "android",
+        "input",
+        "architecture"
+      ],
+      "summary": "Three different answers to a callback during a flush across the iOS and Android hosts, two of which lost or crashed on real input."
+    },
+    {
+      "id": "0032-dangling-cfg-dropped-a-jni-export",
+      "file": "0032-dangling-cfg-dropped-a-jni-export.json",
+      "version": "1.0.1",
+      "recorded": "2026-12-25",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "android",
+        "build",
+        "jni",
+        "refactoring"
+      ],
+      "summary": "An Android build of any app without the `ota` feature dies at its first layout with `UnsatisfiedLinkError: No implementation found for nativeOnLifecycle`; the gallery, which has `ota`, runs."
+    },
+    {
+      "id": "0033-scion-dev-without-a-network",
+      "file": "0033-scion-dev-without-a-network.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-25",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "cli",
+        "dev-loop",
+        "offline"
+      ],
+      "summary": "`scion dev` on a new app without a network stops after about 30 s with `cargo metadata failed: unable to update registry crates-io`."
+    },
+    {
+      "id": "0034-local-model-failure-mechanisms",
+      "file": "0034-local-model-failure-mechanisms.json",
+      "version": "1.0.1",
+      "recorded": "2026-12-25",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "agentic",
+        "intelligence",
+        "cli"
+      ],
+      "summary": "Qwen2.5-Coder-7B wrote no buildable Scion app in 24 attempts under four guidance conditions; the 21 compiler outputs show three code habits (`*signal.get()`, `cx` inside closures, invented handler/component names and arities). `scion compose` renders screens from validated operations: the five failed tasks pass all gates."
+    },
+    {
+      "id": "0035-doctest-out-dir-missing",
+      "file": "0035-doctest-out-dir-missing.json",
+      "version": "1.2.0",
+      "recorded": "2026-12-26",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "build",
+        "storage",
+        "build-lock"
+      ],
+      "summary": "A unit test that builds this workspace through Scion triggers Scion's hourly cleanup, which removes units the surrounding `cargo test` still needs, so rustdoc finds no OUT_DIR. Reproduced, fixed and covered by a test. That the failures of 2026-12-26 and 2026-12-28 had this cause is inferred; the earlier suspicion of Cargo is superseded."
+    },
+    {
+      "id": "0036-benchmark-closure-two-models",
+      "file": "0036-benchmark-closure-two-models.json",
+      "version": "1.1.0",
+      "recorded": "2026-12-26",
+      "status": "resolved-with-known-limitations",
+      "area": [
+        "agentic",
+        "benchmark",
+        "intelligence"
+      ],
+      "summary": "Frozen 6ce44e2 benchmark: Qwen 7B 1/44 accepted (0/22 whole-file); remote 27B 10/44 (plans 9/22, whole-file 1/22; known 7/10, unseen 2/12); one grammar schema, with a defect of ours, gave 4/22; raw Rust expressions stopped 22 of 52 failed plans; the first grading misrouted rendered plans and was redone as grader v2. Decision: hybrid interface."
+    },
+    {
+      "id": "0037-typed-plans-that-did-not-compile",
+      "file": "0037-typed-plans-that-did-not-compile.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-27",
+      "status": "resolved",
+      "area": [
+        "agentic",
+        "compose",
+        "intelligence"
+      ],
+      "summary": "The generator for typed plans wrote numbers without a type where Rust cannot infer one (E0689), passed on an f32 division as f64 and let a negative position through. Fixed; three regression tests and a sweep of 2,177 accepted combinations that compile and run."
+    },
+    {
+      "id": "0038-typed-plans-checked-by-an-oracle",
+      "file": "0038-typed-plans-checked-by-an-oracle.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-27",
+      "status": "resolved",
+      "area": [
+        "agentic",
+        "compose",
+        "intelligence"
+      ],
+      "summary": "An interpreter written from the documentation, compared with the built screen over random typed plans, found five more generator faults: bare numbers and empty lists in a derived without a type, operand order choosing f32, an f32 literal out of range, and $item outside a grid. Fixed; 60 fresh seeds agree."
+    },
+    {
+      "id": "0039-storage-exhausted-by-changed-builds",
+      "file": "0039-storage-exhausted-by-changed-builds.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-27",
+      "status": "resolved",
+      "area": [
+        "build",
+        "storage",
+        "agentic"
+      ],
+      "summary": "A verifier's 3,959 builds of changed sources filled the disk, 12.8 MiB each, because Cargo keyed output by content and the 10 GiB floor was only an instruction. Recovered 50 GiB; `scion storage guard` now refuses or ends a command, and the harness cannot build without it."
+    },
+    {
+      "id": "0040-typed-plans-against-a-written-contract",
+      "file": "0040-typed-plans-against-a-written-contract.json",
+      "version": "1.0.0",
+      "recorded": "2026-12-27",
+      "status": "resolved",
+      "area": [
+        "agentic",
+        "compose",
+        "intelligence"
+      ],
+      "summary": "An interpreter written from the contract alone found 16 differences: 9 generator defects, 4 missing checks, 3 contract gaps. Custom Rust now carries its declared type and is checked for stale reads; wide whole numbers take the type they meet. All 16 settled, 17 regression tests."
     }
   ]
 }

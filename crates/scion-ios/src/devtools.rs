@@ -28,6 +28,7 @@ use objc2_ui_kit::{
 use scion_core::devtools::{self, FRAMES, FrameHealth, FrameStats};
 use scion_core::{NodeId, Runtime};
 
+use crate::footprint::{cpu_permille, cpu_time_us, phys_footprint_bytes};
 use crate::mounter::{IosMounter, uicolor_from_rgba};
 
 const HUD_SIZE: CGSize = CGSize { width: 232.0, height: 84.0 };
@@ -36,24 +37,6 @@ const SPARK_W: CGFloat = 212.0;
 const SPARK_H: CGFloat = 22.0;
 /// HUD text refresh interval: fast enough to read, slow enough not to perturb what it measures.
 const HUD_REFRESH_S: f64 = 0.25;
-
-/// Physical memory footprint of this process (`task_vm_info.phys_footprint`), `0` if unavailable.
-#[must_use]
-pub fn phys_footprint_bytes() -> u64 {
-    const TASK_VM_INFO: i32 = 22;
-    // Large enough for every revision of `task_vm_info`; the kernel fills what it knows.
-    let mut info = [0u64; 64];
-    let mut count: u32 = (std::mem::size_of_val(&info) / 4) as u32;
-    unsafe extern "C" {
-        static mach_task_self_: u32;
-        fn task_info(task: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
-    }
-    // SAFETY: `info` is a writable buffer of `count` natural_t words; `mach_task_self_` is the
-    // process's task port, initialized by libSystem before `main`.
-    let kr = unsafe { task_info(mach_task_self_, TASK_VM_INFO, info.as_mut_ptr().cast(), &mut count) };
-    // `phys_footprint` sits at byte offset 144 (word 18) in every revision that has it.
-    if kr == 0 && count as usize * 4 >= 152 { info[18] } else { 0 }
-}
 
 pub(crate) struct GestureIvars {
     /// Set by the actions, consumed by [`IosDevtools::after_vsync`] (the actions cannot borrow
@@ -139,6 +122,8 @@ pub(crate) struct IosDevtools {
     last_tick_s: f64,
     last_hud_s: f64,
     rss: u64,
+    /// CPU time at the last sample, and when that was, for `cpu_permille`.
+    cpu: (u64, f64),
     ticks: u32,
     /// `scion dev` build / trap banner.
     #[cfg(scion_hot)]
@@ -188,6 +173,7 @@ impl IosDevtools {
             last_tick_s: 0.0,
             last_hud_s: 0.0,
             rss: 0,
+            cpu: (0, 0.0),
             ticks: 0,
             #[cfg(scion_hot)]
             banner: None,
@@ -257,6 +243,12 @@ impl IosDevtools {
             self.rss = phys_footprint_bytes();
         }
         self.ticks = self.ticks.wrapping_add(1);
+        // CPU over this vsync interval, across every thread of the process.
+        let (previous_cpu_us, previous_at_s) = self.cpu;
+        let cpu_us = cpu_time_us();
+        let wall_us = ((timestamp_s - previous_at_s).max(0.0) * 1e6) as u64;
+        devtools::record_cpu(cpu_permille(previous_cpu_us, cpu_us, wall_us));
+        self.cpu = (cpu_us, timestamp_s);
         devtools::commit_vsync((timestamp_s * 1e6) as u64, budget_us, dt_us, self.rss);
     }
 

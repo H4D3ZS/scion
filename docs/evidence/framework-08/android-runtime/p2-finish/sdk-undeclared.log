@@ -1,0 +1,75 @@
+=== stage undeclared at 2026-12-29T06:53:57Z (emulator)
+Android/sdk_phone64_arm64/emu64a:16/BE2A.250530.026.D1/13818094:userdebug/test-keys
+Serving...
+All files should be loaded. Notifying the device.
+Performing Incremental Install
+Success
+Install command complete in 1950 ms
+installed apk sha256 c0f4fae5893f1f3845ffed443ccb3ba69305db35da555f41cc1612c65082cde5
+installed so sha256  8b484ebbbbe23c0338d9333d8b97b6099578b42e24536744d5677f379d0e900b
+installed dex sha256 09d359fe362ce47cdc4fb81ca918799d8e570e54fdaf30b8e0338ed7177f8f6b
+android_dex_sha256 = "09d359fe362ce47cdc4fb81ca918799d8e570e54fdaf30b8e0338ed7177f8f6b"
+Starting: Intent { cmp=com.scion.android_contract_probe/dev.scion.runner.ScionActivity }
+Status: ok
+Activity: com.scion.android_contract_probe/dev.scion.runner.ScionActivity
+--- permissions
+        android.permission.CAMERA: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+      android.permission.CAMERA
+      android.permission.INTERNET
+      android.permission.INTERNET: granted=true
+      android.permission.RECORD_AUDIO
+--- before the tap
+  Recent vibrations:
+    TOUCH:
+      12-29 14:51:23.587 |   effect |             finished | duration:   232ms | start: 14:51:23.678 | end: 14:51:23.819 | scale:     NONE (adaptive=1.00) | flags:    0 | usage: TOUCH | com.scion.android_contract_probe (uid=10158, deviceId=0) | reason: null | played: Step=35ms(amplitude=1.00) | original: null
+      12-29 14:52:19.534 |   effect |             finished | duration:    57ms | start: 14:52:19.542 | end: 14:52:19.591 | scale:     NONE (adaptive=1.00) | flags:    0 | usage: TOUCH | com.scion.android_contract_probe (uid=10158, deviceId=0) | reason: null | played: Step=35ms(amplitude=1.00) | original: null
+    
+  
+  
+  Aggregated vibration history:
+no posted notification
+--- tap
+bound before: bound text="probe" rich="rich" num=50.0 toggle=true submits=0
+uiautomator gave no probe tree, asking again: ERROR: null root node returned by UiTestAutomationBridge.
+uiautomator gave no probe tree, asking again: ERROR: null root node returned by UiTestAutomationBridge.
+passed: tapped probe.btn.sdk at 815,533 -> bound text="probe" rich="rich" num=50.0 toggle=true submits=0
+uiautomator gave no probe tree, asking again: ERROR: null root node returned by UiTestAutomationBridge.
+stage=sdk-undeclared a11y-nodes=29 views=37
+probe.readout.viewport: vp w=392.73 h=850.91 s=2.75 fs=1.00 dark=1 top=49.5 bot=48.0 left=0.0 right=0.0 kb=0.0 rtl=0
+probe.readout.sdk: clip=roundtrip | dev=Android/unknown/Android SDK built for arm64 os=16 phys=false loc=en-US | batt=1.00 | net=NetworkStatus { is_connected: false, kind: None, is_expensive: false, is_constrained: false } | haptic=sent | keep_awake=sent | push_perm=Denied | notify=Ok(()) | hooks=1
+probe.readout.store: store: read kept-across-restart
+probe.readout.bound: bound text="probe" rich="rich" num=50.0 toggle=true submits=0
+wrote /Users/dev/Desktop/scion/docs/evidence/framework-08/android-runtime/p2-finish/sdk-undeclared-report.json
+--- after the tap
+  Recent vibrations:
+    TOUCH:
+      12-29 14:51:23.587 |   effect |             finished | duration:   232ms | start: 14:51:23.678 | end: 14:51:23.819 | scale:     NONE (adaptive=1.00) | flags:    0 | usage: TOUCH | com.scion.android_contract_probe (uid=10158, deviceId=0) | reason: null | played: Step=35ms(amplitude=1.00) | original: null
+      12-29 14:52:19.534 |   effect |             finished | duration:    57ms | start: 14:52:19.542 | end: 14:52:19.591 | scale:     NONE (adaptive=1.00) | flags:    0 | usage: TOUCH | com.scion.android_contract_probe (uid=10158, deviceId=0) | reason: null | played: Step=35ms(amplitude=1.00) | original: null
+    
+  
+  
+  Aggregated vibration history:
+no posted notification
+Active default network: 112
+--- logcat
+12-29 14:54:31.319 29957 29957 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-29 14:54:31.347 29957 29957 I AndroidRuntime: Using default boot image
+12-29 14:54:31.347 29957 29957 I AndroidRuntime: Leaving lock profiling enabled
+12-29 14:54:31.834 29957 29957 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-29 14:54:33.237 29957 29957 D AndroidRuntime: Shutting down VM
+12-29 14:54:37.626 29988 29988 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-29 14:54:37.645 29988 29988 I AndroidRuntime: Using default boot image
+12-29 14:54:37.645 29988 29988 I AndroidRuntime: Leaving lock profiling enabled
+12-29 14:54:38.530 29988 29988 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-29 14:54:41.861 29988 29988 D AndroidRuntime: Shutting down VM
+12-29 14:54:44.003 30022 30022 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-29 14:54:44.015 30022 30022 I AndroidRuntime: Using default boot image
+12-29 14:54:44.015 30022 30022 I AndroidRuntime: Leaving lock profiling enabled
+12-29 14:54:45.041 30022 30022 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-29 14:54:47.519 30022 30022 D AndroidRuntime: Shutting down VM
+12-29 14:54:51.890 30055 30055 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-29 14:54:52.037 30055 30055 I AndroidRuntime: Using default boot image
+12-29 14:54:52.037 30055 30055 I AndroidRuntime: Leaving lock profiling enabled
+12-29 14:54:52.467 30055 30055 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-29 14:54:55.682 30055 30055 D AndroidRuntime: Shutting down VM

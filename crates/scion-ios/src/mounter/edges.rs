@@ -1,0 +1,68 @@
+//! Scroll-edge effects: tells each scroll view which bars and which Liquid Glass lie over its edges.
+//! The system then fades the content under them, as it does by itself only for the bars of a
+//! navigation or tab bar controller. New in iOS 26; before it, a bar's own background does this.
+
+use objc2::runtime::{AnyClass, ProtocolObject};
+use objc2_ui_kit::{UIRectEdge, UIScrollEdgeElementContainerInteraction, UIScrollView};
+use scion_core::{MutationOp, NodeId, Runtime};
+
+use super::IosMounter;
+use crate::edges::{Edge, scroller_under};
+
+/// Whether applying `op` can change what lies over what.
+fn moves_edges(op: &MutationOp) -> bool {
+    matches!(
+        op,
+        MutationOp::SetFrame { .. }
+            | MutationOp::SetVisibility { .. }
+            | MutationOp::AttachChild { .. }
+            | MutationOp::DetachChild { .. }
+            | MutationOp::DestroyView { .. }
+    )
+}
+
+impl IosMounter {
+    pub(super) fn settle_edges(&mut self, ops: &[MutationOp], runtime: &Runtime) {
+        if !ops.iter().any(moves_edges) || AnyClass::get(c"UIScrollEdgeElementContainerInteraction").is_none() {
+            return;
+        }
+        let glass = self.glass.iter().filter(|(_, glass)| glass.is_liquid()).map(|(id, _)| *id);
+        let chrome: Vec<NodeId> = glass.chain(self.native.bars()).collect();
+        for id in chrome {
+            let Some(view) = self.views.get(&id) else { continue };
+            let under = scroller_under(runtime, id).and_then(|(scroller, edge)| {
+                Some((self.views.get(&scroller)?.downcast_ref::<UIScrollView>()?, edge))
+            });
+            let Some((scroller, edge)) = under else {
+                self.release_edge(id);
+                continue;
+            };
+            let edge = match edge {
+                Edge::Top => UIRectEdge::Top,
+                Edge::Bottom => UIRectEdge::Bottom,
+            };
+            let interaction = self.edges.entry(id).or_insert_with(|| {
+                let interaction = UIScrollEdgeElementContainerInteraction::new(self.mtm);
+                view.addInteraction(ProtocolObject::from_ref(&*interaction));
+                interaction
+            });
+            // UIKit holds the scroll view weakly, so one that was made again has to be named again.
+            if interaction.scrollView().as_deref() != Some(scroller) {
+                interaction.setScrollView(Some(scroller));
+            }
+            if interaction.edge() != edge {
+                interaction.setEdge(edge);
+            }
+        }
+    }
+
+    /// The chrome `id` lies over nothing now, or is gone.
+    pub(super) fn release_edge(&mut self, id: NodeId) {
+        if let Some(interaction) = self.edges.remove(&id) {
+            interaction.setScrollView(None);
+            if let Some(view) = self.views.get(&id) {
+                view.removeInteraction(ProtocolObject::from_ref(&*interaction));
+            }
+        }
+    }
+}

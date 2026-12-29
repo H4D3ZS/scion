@@ -1,0 +1,18 @@
+error[E0505]: cannot move out of `cx` because it is borrowed
+  --> crates/features/home/src/screens/home.rs:25:21
+   |
+13 |     cx.screen(move |cx| {
+   |                     -- binding `cx` declared here
+...
+23 |         button(cx, "Submit", ButtonVariant::Primary, theme)
+   |                -- borrow of `*cx` occurs here
+24 |             .reactive(move |patch| patch.set_opacity(if valid.get() { 1.0 } else { 0.5 }))
+25 |             .on_tap(move || {
+   |              ------ ^^^^^^^ move out of `cx` occurs here
+   |              |
+   |              borrow later used by call
+26 |                 if valid.get_untracked() {
+27 |                     cx.text(format!("Welcome, {}!", name.get().trim()))
+   |                     -- move occurs due to use in closure
+
+error: could not compile `feature-home` (lib) due to 3 previous errors

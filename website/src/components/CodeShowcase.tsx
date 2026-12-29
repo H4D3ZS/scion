@@ -91,7 +91,7 @@ export default function CheckoutScreen() {
     key: 'flutter',
     label: 'Flutter (Dart)',
     file: 'lib/main.dart',
-    runtime: 'Dart AOT + Impeller/Skia Canvas (~15 MB APK, ~95 MB iOS RSS)',
+    runtime: 'Dart AOT + Impeller/Skia Canvas (~15 MB APK)',
     summary:
       'Re-implements widgets, text layout, and scroll physics inside its own Skia/Impeller graphics engine (~10 MB Flutter.framework alone on iOS).',
     code: `import 'package:flutter/material.dart';

@@ -6,10 +6,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use scion_core::{EventKind, EventPayload, Insets, MutationOp, Viewport, WidgetKind};
 use scion_layout::MockTextMeasurer;
 use scion_ota::{
-    OtaBootOutcome, OtaError, OtaManager, format_rust_public_key_const, generate_keypair,
-    sign_patch, verify_patch_manifest,
+    AppIdentity, OtaBootOutcome, OtaError, OtaManager, OtaSession, PatchTarget, TrustedKeys,
+    format_rust_public_key_const, generate_keypair, sign_patch, unix_now, verify_patch_manifest,
 };
 use scion_wasm_abi::{ABI_VERSION, native_abi_fingerprint};
+
+const APP: &str = "com.example.app";
+
+fn target() -> PatchTarget {
+    PatchTarget::new(APP, "production", "0.0.0")
+}
+
+/// Version `native` of the app that [`target`] is for.
+fn app(native: &str) -> AppIdentity {
+    AppIdentity::new(APP, "production", native)
+}
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -116,45 +127,64 @@ fn ed25519_signature_hash_abi_version_and_fingerprint_verification() {
     assert!(rust_const.contains("pub const SCION_OTA_PUBLIC_KEY: [u8; 32]"));
 
     let payload = b"\x00asm\x01\x00\x00\x00mock-payload";
-    let manifest = sign_patch(&secret, "1.0.1", payload);
+    let manifest = sign_patch(&secret, &target(), "1.0.1", payload);
     let fp = native_abi_fingerprint();
 
+    let verify = |key: [u8; 32], manifest: &_, payload: &[u8], fp: &str| {
+        verify_patch_manifest(
+            &TrustedKeys::new(key),
+            &app("1.0.0"),
+            unix_now(),
+            manifest,
+            payload,
+            fp,
+        )
+    };
+
     // 1. Valid signature + hash + fingerprint passes.
-    assert_eq!(verify_patch_manifest(&public, &manifest, payload, &fp), Ok(()));
+    assert_eq!(verify(public, &manifest, payload, &fp), Ok(()));
 
     // 2. Tampered `.wasm` bytes rejected with HashMismatch.
     let mut tampered_bytes = payload.to_vec();
     tampered_bytes[0] ^= 0xFF;
     assert!(matches!(
-        verify_patch_manifest(&public, &manifest, &tampered_bytes, &fp),
+        verify(public, &manifest, &tampered_bytes, &fp),
         Err(OtaError::HashMismatch { .. })
     ));
 
-    // 3. Wrong public key / forged signature rejected with InvalidSignature.
+    // 3. A key the app does not trust, or a forged signature, is rejected.
     let (_other_sec, other_pub) = generate_keypair().expect("second keypair");
     assert_eq!(
-        verify_patch_manifest(&other_pub, &manifest, payload, &fp),
+        verify(other_pub, &manifest, payload, &fp),
+        Err(OtaError::UnknownKey(manifest.key_id.clone()))
+    );
+    // Claiming to be signed by the trusted key does not help.
+    let mut claimed = manifest.clone();
+    claimed.key_id = scion_ota::key_id(&other_pub);
+    assert_eq!(
+        verify(other_pub, &claimed, payload, &fp),
         Err(OtaError::InvalidSignature)
     );
 
     let mut bad_sig_manifest = manifest.clone();
     bad_sig_manifest.ed25519_sig = "00".repeat(64);
     assert_eq!(
-        verify_patch_manifest(&public, &bad_sig_manifest, payload, &fp),
+        verify(public, &bad_sig_manifest, payload, &fp),
         Err(OtaError::InvalidSignature)
     );
 
     // 4. Native ABI fingerprint mismatch rejected before touching `wasmi`.
     assert!(matches!(
-        verify_patch_manifest(&public, &manifest, payload, "different-native-abi-fingerprint"),
+        verify(public, &manifest, payload, "different-native-abi-fingerprint"),
         Err(OtaError::NativeAbiFingerprintMismatch { .. })
     ));
 
-    // 5. ABI version mismatch rejected cleanly.
+    // 5. ABI version mismatch rejected cleanly, even when genuinely signed.
     let mut bad_abi_manifest = manifest;
     bad_abi_manifest.abi_version = ABI_VERSION + 1;
+    bad_abi_manifest.sign(&secret);
     assert_eq!(
-        verify_patch_manifest(&public, &bad_abi_manifest, payload, &fp),
+        verify(public, &bad_abi_manifest, payload, &fp),
         Err(OtaError::AbiVersionMismatch {
             expected: ABI_VERSION,
             actual: ABI_VERSION + 1,
@@ -166,7 +196,7 @@ fn ed25519_signature_hash_abi_version_and_fingerprint_verification() {
 fn boot_crash_rollback_quarantines_trapping_wasm_and_falls_back_to_native() {
     let tmp = unique_temp_dir("rollback");
     let (secret, public) = generate_keypair().expect("keypair");
-    let manager = OtaManager::new(&tmp, public);
+    let manager = OtaManager::new(&tmp, public, app("1.0.0-0"));
 
     // A valid WAT module exporting the Scion ABI whose `scion_init` traps (`unreachable`).
     let trapping_wat = format!(
@@ -187,7 +217,7 @@ fn boot_crash_rollback_quarantines_trapping_wasm_and_falls_back_to_native() {
     );
     let binary = wat::parse_str(trapping_wat).unwrap();
     let trapping_bytes = binary.as_slice();
-    let manifest = sign_patch(&secret, "1.0.2-bad", trapping_bytes);
+    let manifest = sign_patch(&secret, &target(), "1.0.2-bad", trapping_bytes);
 
     let fallback_sentinel = vec![MutationOp::PopRoute { animated: false }];
     let outcome = manager.boot_and_mount(
@@ -252,12 +282,12 @@ fn real_compiled_wasm32_hello_lippie_executes_in_wasmi_and_handles_tap_event() {
     );
 
     let (secret, public) = generate_keypair().expect("keypair");
-    let manifest = sign_patch(&secret, "0.1.1", &wasm_bytes);
+    let manifest = sign_patch(&secret, &target(), "0.1.1", &wasm_bytes);
     // This fixture is an UNOPTIMIZED debug build (~37 MiB); its interpreted `scion_init` executes
     // far more bytecode than a release `opt-level="z"` patch, so grant generous fuel + memory. The
     // tight default `OtaLimits` (5M fuel / 16 MiB) targets small per-frame release dispatches and is
     // exercised by the dedicated fuel/memory exhaustion tests above.
-    let manager = OtaManager::new(&tmp, public).with_limits(scion_ota::OtaLimits {
+    let manager = OtaManager::new(&tmp, public, app("0.0.0")).with_limits(scion_ota::OtaLimits {
         fuel_per_dispatch: 2_000_000_000,
         memory_pages: 1024,
         max_ops_per_frame: 100_000,
@@ -392,11 +422,10 @@ fn anti_downgrade_rejects_patches_at_or_below_the_floor_even_when_validly_signed
     let (secret, public) = generate_keypair().expect("keypair");
 
     // Native base version is 2.0.0; a validly-signed 1.5.0 patch must be rejected as a downgrade.
-    let manager = OtaManager::new(&tmp, public).with_base_version("2.0.0");
-    assert_eq!(manager.downgrade_floor(), "2.0.0");
+    let manager = OtaManager::new(&tmp, public, app("2.0.0"));
 
     let wasm = b"\x00asm\x01\x00\x00\x00payload".to_vec();
-    let old_manifest = sign_patch(&secret, "1.5.0", &wasm);
+    let old_manifest = sign_patch(&secret, &target(), "1.5.0", &wasm);
     let outcome = manager.boot_and_mount(
         &old_manifest,
         &wasm,
@@ -413,7 +442,7 @@ fn anti_downgrade_rejects_patches_at_or_below_the_floor_even_when_validly_signed
         OtaBootOutcome::OtaActive { .. } => panic!("downgrade must never boot"),
     }
     // Equal version is also rejected (strict monotonic increase required).
-    let equal_manifest = sign_patch(&secret, "2.0.0", &wasm);
+    let equal_manifest = sign_patch(&secret, &target(), "2.0.0", &wasm);
     match manager.boot_and_mount(
         &equal_manifest,
         &wasm,
@@ -429,10 +458,22 @@ fn anti_downgrade_rejects_patches_at_or_below_the_floor_even_when_validly_signed
         OtaBootOutcome::OtaActive { .. } => panic!("equal version must never boot"),
     }
 
-    // A persisted higher installed version raises the floor above the static base_version.
-    fs::write(manager.installed_version_path(), "3.1.0").unwrap();
-    assert_eq!(manager.downgrade_floor(), "3.1.0");
-    let between = sign_patch(&secret, "2.5.0", &wasm);
+    // A higher version this device has run raises the floor above the native version, even though
+    // it failed to start.
+    let newer = b"\x00asm\x01\x00\x00\x00newer".to_vec();
+    let outcome = manager.boot_and_mount(
+        &sign_patch(&secret, &target(), "2.6.0", &newer),
+        &newer,
+        phone_viewport(),
+        Box::new(MockTextMeasurer::new()),
+        |_ops| Ok(()),
+        |_vp| Vec::new(),
+    );
+    assert!(matches!(
+        outcome,
+        OtaBootOutcome::NativeFallback { reason: OtaError::WasmTrap(_), .. }
+    ));
+    let between = sign_patch(&secret, &target(), "2.5.0", &wasm);
     match manager.boot_and_mount(
         &between,
         &wasm,
@@ -456,13 +497,13 @@ fn wasmi_fuel_exhaustion_traps_and_rolls_back_to_native() {
     let tmp = unique_temp_dir("fuel");
     let (secret, public) = generate_keypair().expect("keypair");
     // Tight fuel budget so the infinite loop trips the meter immediately.
-    let manager = OtaManager::new(&tmp, public).with_limits(scion_ota::OtaLimits {
+    let manager = OtaManager::new(&tmp, public, app("1.0.0-0")).with_limits(scion_ota::OtaLimits {
         fuel_per_dispatch: 50_000,
         memory_pages: 256,
         max_ops_per_frame: 10_000,
     });
     let wasm = infinite_loop_wat();
-    let manifest = sign_patch(&secret, "1.0.0", &wasm);
+    let manifest = sign_patch(&secret, &target(), "1.0.0", &wasm);
 
     let outcome = manager.boot_and_mount(
         &manifest,
@@ -491,7 +532,7 @@ fn wasmi_memory_cap_rejects_oversized_guest_and_rolls_back() {
     let tmp = unique_temp_dir("memcap");
     let (secret, public) = generate_keypair().expect("keypair");
     // 1-page (64 KiB) cap; the guest declares a 4-page minimum memory -> instantiation denied.
-    let manager = OtaManager::new(&tmp, public).with_limits(scion_ota::OtaLimits {
+    let manager = OtaManager::new(&tmp, public, app("1.0.0-0")).with_limits(scion_ota::OtaLimits {
         fuel_per_dispatch: 5_000_000,
         memory_pages: 1,
         max_ops_per_frame: 10_000,
@@ -511,7 +552,7 @@ fn wasmi_memory_cap_rejects_oversized_guest_and_rolls_back() {
         "#
     ))
     .unwrap();
-    let manifest = sign_patch(&secret, "1.0.0", &wasm);
+    let manifest = sign_patch(&secret, &target(), "1.0.0", &wasm);
 
     let outcome = manager.boot_and_mount(
         &manifest,
@@ -527,4 +568,46 @@ fn wasmi_memory_cap_rejects_oversized_guest_and_rolls_back() {
     );
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+/// A guest whose clock has one timer: it waits from a tap until 50 ms have gone by.
+#[test]
+fn a_guest_with_a_waiting_timer_asks_the_host_for_frames() {
+    let wasm = |signal: &str| {
+        wat::parse_str(format!(
+            r#"(module
+                (memory (export "memory") 1)
+                (global $left (mut i64) (i64.const 0))
+                (func (export "scion_abi_version") (result i32) (i32.const {ABI_VERSION}))
+                (func (export "scion_alloc") (param i32) (result i32) (i32.const 64))
+                (func (export "scion_free") (param i32 i32))
+                (func (export "scion_init") (param i32 i32) (result i64) (i64.const 0))
+                (func (export "scion_dispatch_event") (param i32 i32) (result i64)
+                    (global.set $left (i64.const 50)) (i64.const 0))
+                (func (export "scion_advance_clock") (param i64) (result i64)
+                    (global.set $left (i64.sub (global.get $left) (local.get 0))) (i64.const 0))
+                (func (export "scion_on_viewport") (param i32 i32) (result i64) (i64.const 0))
+                {signal})"#
+        ))
+        .unwrap()
+    };
+    let start = |wasm: &[u8]| {
+        let mut session = OtaSession::instantiate(wasm, Box::new(MockTextMeasurer::new())).unwrap();
+        session.init(&phone_viewport()).unwrap();
+        session
+    };
+    let mut session = start(&wasm(
+        r#"(func (export "scion_clock_pending") (result i32) (i64.gt_s (global.get $left) (i64.const 0)))"#,
+    ));
+    assert!(!session.clock_pending(), "an idle guest costs no frames");
+    session.dispatch_event(1, EventPayload::Click).unwrap();
+    assert!(session.clock_pending());
+    session.advance_clock(16).unwrap();
+    assert!(session.clock_pending());
+    session.advance_clock(34).unwrap();
+    assert!(!session.clock_pending(), "the timer fired: frames stop");
+
+    let mut older = start(&wasm(""));
+    older.dispatch_event(1, EventPayload::Click).unwrap();
+    assert!(!older.clock_pending());
 }

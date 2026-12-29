@@ -1,6 +1,8 @@
 //! Flat `SlotMap<NodeId, UiNode>` runtime, concrete `NodeBuilder<'_>`, event dispatch,
 //! native view escape hatch hooks, and minimal-delta `MutationOp` emission.
 
+mod keyed;
+
 use std::any::Any;
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,10 +15,13 @@ use slotmap::SlotMap;
 use crate::clock::VirtualClock;
 use crate::embed::{GestureOwnership, NativeViewSlot, NavigationEvent, PlatformViewState, WebViewConfig, intersect};
 use crate::focus::FocusManager;
-use crate::id::{HandlerId, NodeId, SignalId, TimerId};
-use crate::lifecycle::{LifecycleEvent, StateSnapshot};
+use crate::id::{HandlerId, NodeId, NodeMap, SignalId, StoreId, TimerId};
+use crate::lifecycle::{LaunchReason, LifecycleEvent, StateSnapshot};
 use crate::media::{ImageFetcher, ImageLoader};
 use crate::media::Rgba;
+use crate::component::{Binding, Hosts, Property};
+use crate::control::{A11yState, A11yTree, ControlStyle};
+use crate::motion::PlayId;
 use crate::mutation::{
     A11yRole, ContentMode, EventKind, EventPayload, FontAsset, HapticStyle, ImageSource,
     IntoFontWeight, MutationOp, PanEvent, ProgressValue, ReturnKeyType, SpringSpec, SwipeDirection,
@@ -29,8 +34,11 @@ use crate::node::{
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
     ResolvedTextStyle, UiNode, VisibilityStyle,
 };
+use crate::scope::{Ended, HookKind, Scope};
 use crate::semantics::SemanticsNode;
-use crate::signal::{Signal, SignalStore, SignalStoreExt, enter_store, install_default_store};
+use crate::signal::{
+    Signal, SignalStore, SignalStoreExt, active_scope, enter_scope, enter_store, install_default_store,
+};
 #[cfg(debug_assertions)]
 use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
 use crate::store::{
@@ -38,20 +46,30 @@ use crate::store::{
     TaskHandle, TaskSpawner, enter_store_registry, install_default_store_registry,
     replace_state_on_registry, with_state_on_registry,
 };
-use crate::viewport::{FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
+use crate::surface::{Corners, Gradient, Shadow, SurfaceStyle};
+use crate::viewport::{Appearance, FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
 
 type ReactiveUpdater = Box<dyn Fn(&mut NodePatch<'_>)>;
 type EventCallback = Box<dyn Fn(EventPayload)>;
 type OnAppearHook = Box<dyn Fn()>;
 type NativeViewHook = Box<dyn Fn(&mut dyn Any)>;
 type LifecycleHandler = Box<dyn Fn(LifecycleEvent)>;
+type LaunchHandler = Box<dyn Fn(&LaunchReason)>;
 type SnapshotSink = Box<dyn Fn(StateSnapshot)>;
 type DisposeHook = Box<dyn FnOnce()>;
 type LazyItemBuilder = Box<dyn Fn(&mut UiContext<'_>, usize) -> NodeId>;
 
+/// What a native event runs, and where it came from.
+struct Handler {
+    node: NodeId,
+    event: EventKind,
+    run: EventCallback,
+}
+
 /// A store whose state survives process death through a [`StateSnapshot`].
 struct PersistedStore {
     key: String,
+    store: StoreId,
     encode: Box<dyn Fn() -> String>,
     restore: Box<dyn Fn(&str) -> bool>,
 }
@@ -61,16 +79,22 @@ struct PersistedStore {
 struct MountedSnapshot {
     text: Option<String>,
     image: Option<(ImageSource, ContentMode)>,
+    placeholder_color: Option<Rgba>,
     a11y_label: Option<String>,
     a11y_role: A11yRole,
     a11y_hint: Option<String>,
     a11y_disabled: bool,
+    a11y_state: A11yState,
+    a11y_tree: A11yTree,
     test_id: Option<String>,
     web_view: Option<WebViewConfig>,
     platform_params: String,
     lazy_template: Option<(u32, usize)>,
     text_style: ResolvedTextStyle,
+    /// `Viewport::font_scale` and `Viewport::scale_factor` when the platform last applied this node.
+    scales: (f32, f32),
     background: BackgroundStyle,
+    surface: Option<Box<SurfaceStyle>>,
     visibility: VisibilityStyle,
     frame: Option<Frame>,
     content_size: Option<Size>,
@@ -79,6 +103,7 @@ struct MountedSnapshot {
     return_key_type: Option<ReturnKeyType>,
     transform: Option<Transform>,
     progress: Option<ProgressValue>,
+    control: Option<ControlStyle>,
 }
 
 /// Core Project Scion UI runtime owning the flat `SlotMap<NodeId, UiNode>` arena,
@@ -92,11 +117,19 @@ pub struct Runtime {
     viewport: Viewport,
     theme_style: ThemeStyle,
     clock_hub: Rc<RefCell<ClockHub>>,
-    reactive_updaters: HashMap<NodeId, ReactiveUpdater>,
-    event_handlers: HashMap<HandlerId, EventCallback>,
+    reactive_updaters: NodeMap<ReactiveUpdater>,
+    event_handlers: HashMap<HandlerId, Handler>,
+    /// The signal each text input writes typed text to, whatever `on_text_changed` the app adds.
+    text_bindings: NodeMap<Signal<String>>,
+    /// The slider or switch each `ValueChanged` handler belongs to.
+    control_handlers: HashMap<HandlerId, NodeId>,
     native_view_hooks: HashMap<NodeId, Vec<NativeViewHook>>,
     lazy_item_builders: HashMap<NodeId, LazyItemBuilder>,
-    mounted: HashMap<NodeId, MountedSnapshot>,
+    /// The containers whose children follow a list ([`UiContext::keyed`]).
+    keyed: NodeMap<Box<dyn keyed::KeyedChildren>>,
+    /// Set when a keyed container built a child: the running flush mounts it.
+    children_added: bool,
+    mounted: NodeMap<MountedSnapshot>,
     /// Set by [`Runtime::adopt_mounted_from`]: the next flush diffs every visible node.
     full_diff_pending: bool,
     /// Hidden subtrees whose diff is deferred until they are shown.
@@ -108,17 +141,37 @@ pub struct Runtime {
     pending_structural_ops: Vec<MutationOp>,
     next_handler_id: HandlerId,
     layout_dirty: bool,
+    /// Typeface of text that names none, as a font family or traits list.
+    default_font: Option<String>,
+    font_generation: u32,
     focus: FocusManager,
     image_loader: Option<ImageLoader>,
     on_appear_hooks: HashMap<NodeId, OnAppearHook>,
     dispose_hooks: HashMap<NodeId, Vec<DisposeHook>>,
     lifecycle_state: Option<LifecycleEvent>,
-    lifecycle_handlers: Vec<LifecycleHandler>,
+    /// Each with the scope it was registered in, which it ends with.
+    lifecycle_handlers: Vec<(Option<Scope>, LifecycleHandler)>,
+    launch: LaunchReason,
+    /// Each with the scope it was registered in, which it ends with.
+    launch_handlers: Vec<(Option<Scope>, LaunchHandler)>,
+    /// What [`UiContext::own`] was given outside any container.
+    owned: Vec<Box<dyn std::any::Any>>,
     persisted_stores: Vec<PersistedStore>,
     snapshot_sink: Option<SnapshotSink>,
     /// Keyed signals and extras captured across hot reloads (`scion dev`).
     #[cfg(any(debug_assertions, feature = "devtools"))]
     hot: RefCell<crate::hot::HotRegistry>,
+    /// What to run when a play is over (see [`on_play_end`]).
+    play_ends: HashMap<PlayId, PlayEnd>,
+    /// The nodes whose reactive closure read [`NodePatch::viewport`] when it last ran.
+    viewport_readers: BTreeSet<NodeId>,
+    appearance: Appearance,
+    /// What the host says, which `viewport.dark_mode` is not while the app keeps its own appearance.
+    system_is_dark: bool,
+    needs_restyle: bool,
+    /// Whether this tree is built over the state of another ([`Self::successor`]), until its first
+    /// flush disposes what it did not take over.
+    takes_over: bool,
 }
 
 impl Default for Runtime {
@@ -142,6 +195,16 @@ impl Runtime {
             Rc::clone(&signals),
             Rc::clone(&clock_hub),
         )));
+        Self::over(signals, stores, clock_hub, viewport)
+    }
+
+    /// An empty tree over this state.
+    fn over(
+        signals: Rc<RefCell<SignalStore>>,
+        stores: Rc<RefCell<StoreRegistry>>,
+        clock_hub: Rc<RefCell<ClockHub>>,
+        viewport: Viewport,
+    ) -> Self {
         install_default_store(&signals);
         install_default_store_registry(&stores);
         Self {
@@ -152,11 +215,15 @@ impl Runtime {
             viewport,
             theme_style: ThemeStyle::Unified,
             clock_hub,
-            reactive_updaters: HashMap::new(),
+            reactive_updaters: NodeMap::default(),
             event_handlers: HashMap::new(),
+            text_bindings: NodeMap::default(),
+            control_handlers: HashMap::default(),
             native_view_hooks: HashMap::new(),
             lazy_item_builders: HashMap::new(),
-            mounted: HashMap::new(),
+            keyed: NodeMap::default(),
+            children_added: false,
+            mounted: NodeMap::default(),
             full_diff_pending: false,
             deferred_diff: std::collections::HashSet::new(),
             offscreen_restyle: std::collections::VecDeque::new(),
@@ -164,17 +231,104 @@ impl Runtime {
             pending_structural_ops: Vec::new(),
             next_handler_id: 0,
             layout_dirty: true,
+            default_font: None,
+            font_generation: 0,
             focus: FocusManager::new(),
             image_loader: None,
             on_appear_hooks: HashMap::new(),
             dispose_hooks: HashMap::new(),
             lifecycle_state: None,
             lifecycle_handlers: Vec::new(),
+            launch: LaunchReason::User,
+            launch_handlers: Vec::new(),
+            owned: Vec::new(),
             persisted_stores: Vec::new(),
             snapshot_sink: None,
             #[cfg(any(debug_assertions, feature = "devtools"))]
             hot: RefCell::new(crate::hot::HotRegistry::default()),
+            play_ends: HashMap::new(),
+            viewport_readers: BTreeSet::new(),
+            appearance: Appearance::System,
+            system_is_dark: viewport.dark_mode,
+            needs_restyle: false,
+            takes_over: false,
         }
+    }
+
+    /// The runtime a host builds this tree again in, with the viewport of this one. Run the app's
+    /// builder in it, then call [`Self::adopt_mounted_from`] with this one, which is of no other use
+    /// any more.
+    ///
+    /// When it is only the look that changed ([`Self::needs_restyle`]) the new tree is built over the
+    /// state of this one. Every `use_state` and `create_store` of the builder, and of each open
+    /// screen, returns the signal or store it returned the first time, with the value it has now: the
+    /// route, a half-filled form, what was loaded. What is derived or selected is worked out again,
+    /// and what the new tree does not ask for is disposed. Tasks, repeating timers, frame loops, store
+    /// observers and what was given to [`UiContext::own`] end, since the builder starts them again. A
+    /// [`Query`](crate::Query) that was waiting says
+    /// [`Failure::Inconclusive`](crate::Failure::Inconclusive) unless the builder loads it again.
+    ///
+    /// Otherwise the app asked to start over (`request_rebuild`), and the new runtime is empty. Either
+    /// way it knows what the platform told this one: the lifecycle state and why the app was opened.
+    ///
+    /// ```
+    /// use scion_core::{Runtime, Viewport};
+    /// let app = |rt: &mut Runtime| {
+    ///     rt.build(|cx| {
+    ///         let dark = cx.viewport().dark_mode;
+    ///         let name = cx.use_state(String::new());
+    ///         cx.text_input(name).text_color(if dark { 0xFFFF_FFFF } else { 0x0000_00FF });
+    ///         name
+    ///     })
+    /// };
+    /// let mut rt = Runtime::new();
+    /// let name = app(&mut rt);
+    /// rt.flush_mutations();
+    /// name.set("Ada".into());
+    ///
+    /// rt.set_viewport(Viewport { dark_mode: true, ..rt.viewport() });
+    /// assert!(rt.needs_restyle());
+    /// let mut dark = rt.successor();
+    /// assert_eq!(app(&mut dark), name, "the same signal");
+    /// assert!(dark.adopt_mounted_from(&rt), "in the views that are there");
+    /// assert_eq!(name.get_untracked(), "Ada");
+    /// ```
+    #[must_use]
+    pub fn successor(&mut self) -> Self {
+        let viewport = self.host_viewport();
+        let mut next = if std::mem::take(&mut self.needs_restyle) {
+            self.hand_over(viewport)
+        } else {
+            Self::with_viewport(viewport)
+        };
+        // The app goes on, so the platform does not say these again.
+        next.lifecycle_state = self.lifecycle_state;
+        next.launch = self.launch.clone();
+        next
+    }
+
+    /// Ends what the builder starts again, and offers it the rest.
+    fn hand_over(&mut self, viewport: Viewport) -> Self {
+        // What the old tree asked for and no flush has picked up yet.
+        self.install_requested_frame_loops();
+        {
+            let _sig_guard = enter_store(&self.signals);
+            let _store_guard = enter_store_registry(&self.stores);
+            // First, as in `end_scope`. And before the builder: a subscription that says "over" when
+            // it is dropped would say it of the one that took its place.
+            let root = self.signals.borrow().root_scope();
+            drop((root.take_kept(), std::mem::take(&mut self.owned), std::mem::take(&mut self.dispose_hooks)));
+            self.executor.cancel_all();
+            let repeating = self.clock_hub.borrow_mut().take_repeating();
+            drop(repeating);
+            let observers = self.stores.borrow_mut().take_observers();
+            drop(observers);
+        }
+        self.signals.borrow_mut().begin_again();
+        let mut next =
+            Self::over(Rc::clone(&self.signals), Rc::clone(&self.stores), Rc::clone(&self.clock_hub), viewport);
+        next.takes_over = true;
+        next
     }
 
     /// Runs `f` with this runtime's signal and store registries bound as the active thread-local
@@ -244,11 +398,12 @@ impl Runtime {
         store: Store<B>,
         map: impl Fn(LifecycleEvent) -> Option<B::Event> + 'static,
     ) {
-        self.lifecycle_handlers.push(Box::new(move |event| {
+        let handler: LifecycleHandler = Box::new(move |event| {
             if let Some(event) = map(event) {
                 store.dispatch(event);
             }
-        }));
+        });
+        self.lifecycle_handlers.push((self.scope(), handler));
     }
 
     /// The last foreground, inactive or background event received, or `None` before the first.
@@ -273,7 +428,8 @@ impl Runtime {
         }
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
-        for handler in &self.lifecycle_handlers {
+        for (scope, handler) in &self.lifecycle_handlers {
+            let _scope = scope.as_ref().map(enter_scope);
             handler(event);
         }
         if event == LifecycleEvent::Background
@@ -284,8 +440,59 @@ impl Runtime {
         true
     }
 
+    /// Why the app was last opened. While the app is being built this is what the tree is built for.
+    #[inline]
+    pub fn launch_reason(&self) -> &LaunchReason {
+        &self.launch
+    }
+
+    /// Runs `handler` each time the app is opened, after it was built: for the opening it was built
+    /// for and for every later one, such as a tapped notification. A link in it has its own way to
+    /// the router, so this is for what the router cannot do: a payload to act on, a tap to count.
+    ///
+    /// ```
+    /// use std::{cell::Cell, rc::Rc};
+    /// use scion_core::{LaunchReason, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let taps = Rc::new(Cell::new(0));
+    /// let counted = Rc::clone(&taps);
+    /// rt.on_launch(move |reason| {
+    ///     if let LaunchReason::Notification { .. } = reason {
+    ///         counted.set(counted.get() + 1);
+    ///     }
+    /// });
+    /// rt.dispatch_launch(LaunchReason::User); // the platform host calls this
+    /// assert_eq!(taps.get(), 0);
+    /// ```
+    pub fn on_launch(&mut self, handler: impl Fn(&LaunchReason) + 'static) {
+        self.launch_handlers.push((self.scope(), Box::new(handler)));
+    }
+
+    /// Records `reason` for [`Self::launch_reason`] and tells nobody. A platform host calls it
+    /// before the app is built.
+    pub fn set_launch_reason(&mut self, reason: LaunchReason) {
+        self.launch = reason;
+    }
+
+    /// Delivers one opening of the app from the platform host. Unlike a lifecycle event a repeat
+    /// is delivered again: the user did it twice. Returns `true` when a handler ran, so that the
+    /// host flushes what it changed.
+    pub fn dispatch_launch(&mut self, reason: LaunchReason) -> bool {
+        self.launch = reason;
+        let _sig_guard = enter_store(&self.signals);
+        let _store_guard = enter_store_registry(&self.stores);
+        for (scope, handler) in &self.launch_handlers {
+            let _scope = scope.as_ref().map(enter_scope);
+            handler(&self.launch);
+        }
+        !self.launch_handlers.is_empty()
+    }
+
     /// Includes `store` in [`Self::snapshot_state`] under `key`. `decode` returns `None` for state
     /// it cannot read, such as state saved by an older version of the app.
+    ///
+    /// A store of a [`UiContext::keyed`] child, such as a routed screen, is in the snapshot for as
+    /// long as the child is there.
     ///
     /// Snapshots are written to disk unencrypted. Keep tokens and passwords in `SecureStorage`.
     pub fn persist_store<B: Bloc>(
@@ -301,6 +508,7 @@ impl Runtime {
         let load_registry = Rc::clone(&self.stores);
         self.persisted_stores.push(PersistedStore {
             key,
+            store: store.id(),
             encode: Box::new(move || {
                 with_state_on_registry::<B, _>(&save_registry, store.id(), &encode)
             }),
@@ -323,7 +531,13 @@ impl Runtime {
 
     /// Restores every [`Self::persist_store`] store that `snapshot` covers and whose state still
     /// decodes, updating the nodes that read it. Returns the number restored.
+    ///
+    /// Called in the app's builder it does nothing when the tree is built over the state of another
+    /// ([`Self::successor`]), which is newer than any snapshot.
     pub fn restore_state(&mut self, snapshot: &StateSnapshot) -> usize {
+        if self.is_restyling() {
+            return 0;
+        }
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
         self.persisted_stores
@@ -504,13 +718,27 @@ impl Runtime {
     }
 
     /// Registers a bundled custom [`FontAsset`], emitting [`MutationOp::RegisterFont`] on the next
-    /// flush so every platform resolves `.font_family(...)` to identical glyph metrics.
+    /// flush so `.font_family(...)` resolves to it on every platform.
     pub fn register_font(&mut self, font: FontAsset) {
+        self.font_generation += 1;
+        self.layout_dirty = true;
         self.pending_structural_ops.push(MutationOp::RegisterFont {
             family: font.family,
             weight: font.weight,
             bytes: font.bytes,
         });
+    }
+
+    /// Counts the fonts registered so far: text measured before a font arrived is measured again.
+    #[must_use]
+    pub const fn font_generation(&self) -> u32 {
+        self.font_generation
+    }
+
+    /// Sets the typeface of every text, button and input created after this call that does not name
+    /// its own with [`NodeBuilder::font_family`]. Call it first thing in the app's builder.
+    pub fn set_default_font(&mut self, family: impl Into<String>) {
+        self.default_font = crate::text_traits::set(None, "font", &family.into());
     }
 
     /// Registers the platform [`MainThreadWaker`] that schedules [`Self::drain_inbox`] on the UI
@@ -531,6 +759,24 @@ impl Runtime {
     /// Clears any registered background-task spawner, restoring inline task execution.
     pub fn clear_task_spawner(&self) {
         self.stores.borrow_mut().set_task_spawner(None);
+    }
+
+    /// Returns a thread-safe callback that posts a UI-thread closure into this runtime's async
+    /// inbox and wakes the main loop. Useful for OS callbacks (such as incoming deep links) whose
+    /// payload is `Send` even when a store's full event type is not.
+    #[must_use]
+    pub fn ui_poster(&self) -> UiPoster {
+        let reg = self.stores.borrow();
+        let inbox = reg.inbox();
+        let waker = reg.waker();
+        Arc::new(move |job: Box<dyn FnOnce() + Send>| {
+            if let Ok(mut queue) = inbox.lock() {
+                queue.push(job);
+            }
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        })
     }
 
     /// Returns a `Send + Sync` [`TaskHandle`] bound to `store` for dispatching events into it
@@ -606,14 +852,15 @@ impl Runtime {
     }
 
     /// The hot-reload component key for signals created under `scope`: the nearest ancestor with
-    /// a user tag (framework tags start with `scion:`), or [`crate::hot::APP_COMPONENT`]. `None`
-    /// when `scope` was removed (its signals belong to unmounted content).
+    /// a user tag (framework tags start with `scion:`) or a [`ROUTE_TAG`], or
+    /// [`crate::hot::APP_COMPONENT`]. `None` when `scope` was removed (its signals belong to
+    /// unmounted content).
     #[cfg(any(debug_assertions, feature = "devtools"))]
     fn hot_component(&self, scope: Option<NodeId>) -> Option<String> {
         let mut cur = scope;
         while let Some(id) = cur {
             let node = self.nodes.get(id)?;
-            if let Some(tag) = node.tag.as_deref().filter(|t| !t.starts_with("scion:")) {
+            if let Some(tag) = node.tag.as_deref().filter(|t| !t.starts_with("scion:") || t.starts_with(ROUTE_TAG)) {
                 return Some(tag.to_string());
             }
             cur = node.parent;
@@ -693,6 +940,9 @@ impl Runtime {
             self.cancel_timer(id);
         }
         FRAME_LOOPS.with(|l| l.borrow_mut().clear());
+        ONE_SHOTS.with(|l| l.borrow_mut().clear());
+        PLAY_ENDS.with(|ends| ends.borrow_mut().clear());
+        self.play_ends.clear();
         cancelled
     }
 
@@ -752,18 +1002,72 @@ impl Runtime {
         self.viewport
     }
 
+    /// The viewport as the platform host last reported it. It differs from [`Self::viewport`] in
+    /// `dark_mode` while the app keeps its own appearance ([`Self::set_appearance`]). A host compares
+    /// with this one, and changes this one when it reports a part, such as the keyboard.
+    #[must_use]
+    pub const fn host_viewport(&self) -> Viewport {
+        Viewport { dark_mode: self.system_is_dark, ..self.viewport }
+    }
+
+    /// Shows the app light or dark whatever the system does, or as the system does again. Call it
+    /// first thing in the app's builder, with what the user chose; everything built after it sees the
+    /// result in [`UiContext::viewport`].
+    ///
+    /// Writing `dark_mode` into [`Self::set_viewport`] instead looks the same at first. The next
+    /// viewport the host reports, for a rotation or the keyboard, then undoes it.
+    ///
+    /// ```
+    /// use scion_core::{Appearance, Runtime, Viewport};
+    /// let mut rt = Runtime::with_viewport(Viewport { dark_mode: true, ..Viewport::default() });
+    /// rt.set_appearance(Appearance::Light);
+    /// assert!(!rt.viewport().dark_mode);
+    /// // The host reports the keyboard, and that the system is still dark.
+    /// rt.set_viewport(Viewport { dark_mode: true, keyboard_height: 300.0, ..rt.viewport() });
+    /// assert!(!rt.viewport().dark_mode);
+    /// assert_eq!(rt.viewport().keyboard_height, 300.0);
+    /// ```
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+        self.set_viewport(self.host_viewport());
+    }
+
+    /// Whether the appearance switched since this tree was built. Its colors were chosen while it was
+    /// built, so the host builds it again, over [`Self::successor`].
+    #[must_use]
+    pub const fn needs_restyle(&self) -> bool {
+        self.needs_restyle
+    }
+
+    /// Whether the app's builder runs because the appearance switched, over the state the app already
+    /// has ([`Self::successor`]). What it would read from disk is older. [`Self::restore_state`] does
+    /// nothing then; anything else that puts back what was saved asks this first.
+    #[must_use]
+    pub const fn is_restyling(&self) -> bool {
+        self.takes_over
+    }
+
     /// Updates the [`Viewport`] state (e.g., on OS rotation, keyboard frame change,
-    /// Dynamic Type change, or dark mode switch), marks layout dirty, and marks all
-    /// viewport-responsive nodes (`FluidValue`, `AdaptiveStack`, `ResponsiveRule`) dirty.
+    /// Dynamic Type change, or dark mode switch), marks layout dirty, and marks every node dirty that
+    /// depends on it: `FluidValue`, `AdaptiveStack`, `ResponsiveRule`, and a `.reactive(..)` closure
+    /// that reads [`NodePatch::viewport`].
     pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.system_is_dark = viewport.dark_mode;
+        let viewport = Viewport { dark_mode: self.appearance.is_dark(viewport.dark_mode), ..viewport };
         if self.viewport != viewport {
+            let font_rescaled = self.viewport.font_scale != viewport.font_scale;
+            let redensified = self.viewport.scale_factor != viewport.scale_factor;
+            self.needs_restyle |= self.root.is_some() && self.viewport.dark_mode != viewport.dark_mode;
             self.viewport = viewport;
             self.layout_dirty = true;
             let mut store = self.signals.borrow_mut();
             for (id, node) in self.nodes.iter() {
-                if node.is_viewport_responsive() {
+                if node.is_viewport_responsive() || (font_rescaled && node.is_text_bearing()) || redensified {
                     store.mark_node_dirty(id);
                 }
+            }
+            for id in &self.viewport_readers {
+                store.mark_node_dirty(*id);
             }
         }
     }
@@ -848,7 +1152,7 @@ impl Runtime {
     /// Spawns `future` on the UI thread, owned by no view (cancel with [`Self::cancel_task`]).
     /// It first runs on the next flush, then whenever its waker fires.
     pub fn spawn_local(&mut self, future: impl std::future::Future<Output = ()> + 'static) -> crate::TaskId {
-        self.executor.spawn(None, Box::pin(future))
+        self.executor.spawn(None, None, Box::pin(future))
     }
 
     /// Cancels (drops) a spawned task; returns whether it was still running.
@@ -867,6 +1171,39 @@ impl Runtime {
         for callback in loops {
             self.schedule_frame_loop(callback);
         }
+        let ones = ONE_SHOTS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        for (delay_ms, scope, callback) in ones {
+            if scope.as_ref().is_some_and(|scope| !scope.is_live()) {
+                continue;
+            }
+            let id = self.schedule_after(delay_ms, callback);
+            if let Some(scope) = scope {
+                let hub = self.clock_hub.borrow();
+                scope.own_timer(id, |timer| hub.clock.has_timer(timer));
+            }
+        }
+    }
+
+    fn install_requested_play_ends(&mut self) {
+        self.play_ends.extend(PLAY_ENDS.with(|ends| std::mem::take(&mut *ends.borrow_mut())));
+    }
+
+    /// Runs what the app registered for the plays a host's engine reports as over (see
+    /// [`MotionEngine::take_ended`](crate::MotionEngine::take_ended)). `true` when anything ran,
+    /// so that the host flushes what it changed.
+    pub fn end_plays(&mut self, ended: Vec<(PlayId, bool)>) -> bool {
+        if ended.is_empty() {
+            return false;
+        }
+        self.install_requested_play_ends();
+        let mut ran = false;
+        for (id, finished) in ended {
+            if let Some(callback) = self.play_ends.remove(&id) {
+                self.enter(|| callback(finished));
+                ran = true;
+            }
+        }
+        ran
     }
 
     /// Schedules (or resets) a debounced callback keyed by `key`.
@@ -895,6 +1232,7 @@ impl Runtime {
     /// store effects) inside this runtime's reactive context and returning the fired [`TimerId`]s
     /// in deterministic chronological order.
     pub fn advance_clock(&mut self, ms: u64) -> Vec<TimerId> {
+        self.install_requested_frame_loops();
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
         let target_ms = self.clock_hub.borrow().clock.now_ms().saturating_add(ms);
@@ -915,6 +1253,8 @@ impl Runtime {
                 } else if hub.clock.has_timer(id) {
                     hub.frame_callbacks.insert(id, cb);
                 }
+                drop(hub);
+                self.install_requested_frame_loops();
                 continue;
             }
             let cb_opt = self.clock_hub.borrow_mut().callbacks.remove(&id);
@@ -923,6 +1263,7 @@ impl Runtime {
                 if is_repeating && self.clock_hub.borrow().clock.has_timer(id) {
                     self.clock_hub.borrow_mut().callbacks.insert(id, cb);
                 }
+                self.install_requested_frame_loops();
             }
         }
 
@@ -983,6 +1324,7 @@ impl Runtime {
     }
 
     /// Emits a [`MutationOp::UpdateListItem`] recycling hint for a pooled `LazyList` slot.
+    #[deprecated(note = "it recycles rows of `lazy_list`, which shows nothing; use `scion_ui::virtual_list`")]
     pub fn update_list_item(&mut self, list_id: NodeId, slot_index: usize, item_index: usize) {
         if let Some(node) = self.nodes.get(list_id)
             && node.kind == WidgetKind::LazyList {
@@ -1133,6 +1475,7 @@ impl Runtime {
         let was_overlay = if let Some(removed) = self.nodes.remove(id) {
             for handler_id in removed.event_handlers.values() {
                 self.event_handlers.remove(handler_id);
+                self.control_handlers.remove(handler_id);
             }
             removed.is_overlay
         } else {
@@ -1141,11 +1484,19 @@ impl Runtime {
 
         self.signals.borrow_mut().remove_node(id);
         self.reactive_updaters.remove(&id);
+        self.viewport_readers.remove(&id);
+        self.text_bindings.remove(&id);
         self.native_view_hooks.remove(&id);
         self.lazy_item_builders.remove(&id);
         self.focus.remove(id);
+        self.on_appear_hooks.remove(&id);
         for hook in self.dispose_hooks.remove(&id).unwrap_or_default() {
             self.enter(hook);
+        }
+        if let Some(keyed) = self.keyed.remove(&id) {
+            for scope in keyed.scopes() {
+                self.end_scope(&scope);
+            }
         }
         if let Some(loader) = self.image_loader.as_mut() {
             loader.unmount(id);
@@ -1161,26 +1512,153 @@ impl Runtime {
         }
     }
 
+    /// The scope that what is created now belongs to.
+    fn scope(&self) -> Option<Scope> {
+        self.signals.borrow().scope()
+    }
+
+    /// Disposes what `scope` owns, once its nodes are gone.
+    fn end_scope(&mut self, scope: &Scope) {
+        // A child that is open went with its nodes. One that waits to be asked for again has none.
+        for child in scope.remaining_children() {
+            self.end_scope(&child);
+        }
+        let Ended { signals, stores, timers, kept } = scope.end();
+        // First: what is dropped here may still write the signals of the child.
+        self.enter(|| drop(kept));
+        self.executor.cancel_ended();
+        for timer in timers {
+            self.cancel_timer(timer);
+        }
+        self.lifecycle_handlers.retain(|(scope, _)| scope.as_ref().is_none_or(Scope::is_live));
+        self.launch_handlers.retain(|(scope, _)| scope.as_ref().is_none_or(Scope::is_live));
+        // By store, not by scope: a screen may persist a store of the app.
+        self.persisted_stores.retain(|entry| !stores.contains(&entry.store));
+        self.dispose_owned(&stores, &signals);
+    }
+
+    fn dispose_owned(&mut self, stores: &[StoreId], signals: &[SignalId]) {
+        let states = self.stores.borrow_mut().dispose(stores, signals);
+        drop(states);
+        self.signals.dispose_ids(signals);
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        self.hot.borrow_mut().forget(signals);
+    }
+
+    /// Disposes what the hooks of `scope` made in the tree before this one and did not ask for again.
+    fn dispose_leftovers(&mut self, scope: &Scope) {
+        let (signals, stores) = scope.leftovers();
+        self.dispose_owned(&stores, &signals);
+    }
+
     /// Dispatches a native OS event (e.g., iOS `UIButton` tap or Android `EditText` change)
     /// into its registered Rust callback inside this runtime's reactive context.
     ///
-    /// Returns `true` if `handler_id` was found and invoked.
+    /// Returns `true` if `handler_id` was found and invoked. What a user does inside an
+    /// [inert](NodeBuilder::inert) node is not delivered.
     pub fn dispatch_event(&mut self, handler_id: HandlerId, payload: EventPayload) -> bool {
         #[cfg(any(debug_assertions, feature = "devtools"))]
         crate::devtools::frame::note_event(&payload);
-        let Some(callback) = self.event_handlers.remove(&handler_id) else {
+        if self.event_handlers.get(&handler_id).is_some_and(|handler| self.is_ignored(handler)) {
+            return false;
+        }
+        let Some(handler) = self.event_handlers.remove(&handler_id) else {
             return false;
         };
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
-        callback(payload);
-        self.event_handlers.insert(handler_id, callback);
+        // The control already shows what the user chose. An app that keeps another value (a switch
+        // it refuses to turn) differs from that, so the next flush puts the control back.
+        if let EventPayload::Value(value) = payload
+            && let Some(&id) = self.control_handlers.get(&handler_id)
+            && let Some(control) = self.mounted.get_mut(&id).and_then(|snapshot| snapshot.control.as_mut())
+        {
+            control.value = value;
+            self.signals.borrow_mut().mark_node_dirty(id);
+        }
+        (handler.run)(payload);
+        self.event_handlers.insert(handler_id, handler);
         true
     }
 
+    /// Tells the `.on_pan(..)` of the dragged view about a sample that also goes to the motion engine.
+    /// `false` when the view has none. A drag the system took away ends without a velocity: nobody let
+    /// go of it.
+    pub fn dispatch_pan(&mut self, sample: &crate::motion::PanSample) -> bool {
+        use crate::motion::PanPhase;
+        let event = match sample.phase {
+            PanPhase::Began => PanEvent::Began,
+            PanPhase::Changed => PanEvent::Changed { dx: sample.tx, dy: sample.ty, vx: sample.vx, vy: sample.vy },
+            PanPhase::Ended => PanEvent::Ended { vx: sample.vx, vy: sample.vy },
+            PanPhase::Cancelled => PanEvent::Ended { vx: 0.0, vy: 0.0 },
+        };
+        self.send(sample.node, EventKind::Pan, EventPayload::Pan(event))
+    }
+
+    /// Whether `handler` answers to something a user did inside an inert node. What the platform
+    /// reports by itself (focus lost, a scroll that settled, a page that loaded) still arrives.
+    fn is_ignored(&self, handler: &Handler) -> bool {
+        let acted = matches!(
+            handler.event,
+            EventKind::Tap
+                | EventKind::LongPress
+                | EventKind::Swipe
+                | EventKind::Pan
+                | EventKind::Submit
+                | EventKind::ValueChanged
+        );
+        acted && std::iter::successors(self.nodes.get(handler.node), |node| self.nodes.get(node.parent?)).any(|node| node.inert)
+    }
+
+    /// Sends `payload` to what `id` has bound to `event`. `false` when that is nothing.
+    fn send(&mut self, id: NodeId, event: EventKind, payload: EventPayload) -> bool {
+        let handler = self.nodes.get(id).and_then(|node| node.event_handlers.get(&event)).copied();
+        handler.is_some_and(|handler| self.dispatch_event(handler, payload))
+    }
+
+    /// Does what a finger's tap on `id` does: runs its `on_tap`, or turns a switch. `false` when the
+    /// node takes no taps or is a disabled switch. For tests and agents; the hosts send their own
+    /// events.
+    ///
+    /// ```
+    /// use scion_core::Runtime;
+    /// let mut rt = Runtime::new();
+    /// let on = rt.create_signal(false);
+    /// let wifi = rt.build(|cx| cx.switch(on).id());
+    /// # rt.flush_mutations();
+    /// assert!(rt.tap(wifi));
+    /// assert!(rt.enter(|| on.get_untracked()));
+    /// ```
+    pub fn tap(&mut self, id: NodeId) -> bool {
+        match self.nodes.get(id).and_then(|node| node.control) {
+            Some(control) if !control.enabled => false,
+            Some(control) if self.nodes[id].kind.component().binds == Some(Binding::Toggle) => {
+                let turned = f32::from(u8::from(!control.is_on()));
+                self.send(id, EventKind::ValueChanged, EventPayload::Value(turned))
+            }
+            _ => self.send(id, EventKind::Tap, EventPayload::Click),
+        }
+    }
+
+    /// Replaces the text of the field `id`, or moves a slider to the number `text` says, as far as
+    /// its range and steps let it. `false` when the node is neither, is a disabled slider, or
+    /// `text` is not a number.
+    pub fn enter_text(&mut self, id: NodeId, text: &str) -> bool {
+        match self.nodes.get(id).and_then(|node| node.control) {
+            Some(control) => {
+                let value = text.trim().parse().ok().filter(|value: &f32| value.is_finite());
+                value.filter(|_| control.enabled && self.nodes[id].kind.component().binds == Some(Binding::Number)).is_some_and(|value| {
+                    self.send(id, EventKind::ValueChanged, EventPayload::Value(control.snap(value)))
+                })
+            }
+            None => self.send(id, EventKind::TextChanged, EventPayload::Text(text.to_owned())),
+        }
+    }
+
     /// Invokes all `.with_native_view(|view| ...)` post-mount escape hatch callbacks registered
-    /// on `id`, passing the platform's opaque view handle (`&mut UIView` on iOS, `&mut JObject`
-    /// on Android). Returns the number of hooks invoked.
+    /// on `id`, passing the platform's opaque view handle: `Retained<UIView>` on iOS, and
+    /// `Global<JObject<'static>>` on Android -- a global reference, because the hook may outlive
+    /// the JNI call that mounted the view. Returns the number of hooks invoked.
     pub fn invoke_native_view_hooks(&self, id: NodeId, native_view: &mut dyn Any) -> usize {
         let Some(hooks) = self.native_view_hooks.get(&id) else {
             return 0;
@@ -1204,24 +1682,47 @@ impl Runtime {
     /// required to synchronize native OS views with Rust state.
     pub fn flush_mutations(&mut self) -> Vec<MutationOp> {
         self.install_requested_frame_loops();
+        self.install_requested_play_ends();
         let _sig_guard = enter_store(&self.signals);
         let _store_guard = enter_store_registry(&self.stores);
+        if std::mem::take(&mut self.takes_over) {
+            let root = self.signals.borrow().root_scope();
+            self.dispose_leftovers(&root);
+        }
         // Woken `async` tasks run first, so what they write lands in this flush.
+        let spawned = self.signals.borrow_mut().take_spawned();
+        for (scope, future) in spawned {
+            if scope.as_ref().is_none_or(Scope::is_live) {
+                self.executor.spawn(None, scope, future);
+            }
+        }
         let main = self.stores.borrow().waker();
         self.executor.poll_ready(main);
+        self.install_requested_frame_loops();
+        // Focus requests wait for the mounts below: a host cannot focus a view it has not created.
+        let is_focus = |op: &MutationOp| matches!(op, MutationOp::SetFocus { .. });
         let mut ops = std::mem::take(&mut self.pending_structural_ops);
+        let mut focus_ops = Vec::new();
+        if ops.iter().any(is_focus) {
+            (focus_ops, ops) = ops.into_iter().partition(is_focus);
+        }
+        let focus_asked = !focus_ops.is_empty();
 
         // 1. Mount any newly created nodes in top-down tree order (parents before children).
         let mount_order = self.collect_unmounted_in_tree_order();
         for id in mount_order {
             self.emit_mount_ops(id, &mut ops);
         }
+        ops.extend(focus_ops);
 
         // 1b. After an adopted rebuild, diff every visible node against what is mounted; hidden
         // subtrees (inactive tabs, closed sheets) wait until they are shown.
         let switch_frame = std::mem::take(&mut self.full_diff_pending);
         if switch_frame && let Some(root) = self.root {
             self.diff_subtree(root, &mut ops);
+        }
+        if switch_frame {
+            self.run_on_appear_hooks();
         }
         // 1c. Then a bounded slice of the off-screen backlog per frame, so a theme switch never
         // restyles (and re-rasterizes) a whole long page in one frame.
@@ -1243,6 +1744,8 @@ impl Runtime {
                     continue;
                 }
                 self.re_evaluate_reactive_node(id);
+                // What a keyed container took out or moved.
+                ops.append(&mut self.pending_structural_ops);
                 self.emit_diff_ops(id, &mut ops);
                 if !self.deferred_diff.is_empty()
                     && self.nodes.get(id).is_some_and(|n| !n.visibility.hidden)
@@ -1251,9 +1754,221 @@ impl Runtime {
                     self.diff_subtree(id, &mut ops);
                 }
             }
+            if std::mem::take(&mut self.children_added) {
+                for id in self.collect_unmounted_in_tree_order() {
+                    self.emit_mount_ops(id, &mut ops);
+                }
+            }
         }
 
+        // 3. Recompute synthesized labels for any mounted `A11yTree::Group` whose descendants
+        // changed text, visibility, accessibility metadata, or children during this flush.
+        if !ops.is_empty() {
+            self.refresh_affected_a11y_groups(&mut ops);
+        }
+
+        // Focus asked for in the same frame is newer than the request to put the keyboard away.
+        if self.signals.borrow_mut().take_blur_request() && !focus_asked {
+            ops.push(MutationOp::SetFocus { id: self.focus.blur() });
+        }
+        // Last, so a screen reader starts reading the screen as this frame leaves it.
+        let announced = self.signals.borrow_mut().take_screen_announcement();
+        if let Some(id) = announced
+            && self.nodes.contains_key(id)
+        {
+            ops.push(MutationOp::AnnounceScreen { id });
+        }
+        self.install_requested_frame_loops();
+        self.install_requested_play_ends();
         ops
+    }
+
+    /// Returns the spoken accessibility label for `id`: explicit `.a11y_label(..)` first, or for
+    /// [`A11yTree::Group`] containers without one, the joined visible non-hidden descendant text.
+    #[must_use]
+    pub fn effective_a11y_label(&self, id: NodeId) -> Option<String> {
+        let node = self.nodes.get(id)?;
+        if node.a11y_tree == A11yTree::Hidden {
+            return None;
+        }
+        if node.a11y_label.is_some() {
+            return node.a11y_label.clone();
+        }
+        if node.a11y_tree != A11yTree::Group {
+            return None;
+        }
+        let mut parts = Vec::new();
+        self.collect_group_labels(id, &mut parts);
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
+        }
+    }
+
+    fn collect_group_labels(&self, parent: NodeId, out: &mut Vec<String>) {
+        let Some(node) = self.nodes.get(parent) else {
+            return;
+        };
+        for &child_id in &node.children {
+            let Some(child) = self.nodes.get(child_id) else {
+                continue;
+            };
+            if child.a11y_tree == A11yTree::Hidden || child.resolved_visibility(&self.viewport).hidden {
+                continue;
+            }
+            if let Some(ref label) = child.a11y_label {
+                let trimmed = label.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                    continue;
+                }
+            }
+            if matches!(child.kind, WidgetKind::Text | WidgetKind::Button)
+                && let Some(ref text) = child.text
+            {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                    continue;
+                }
+            }
+            self.collect_group_labels(child_id, out);
+        }
+    }
+
+    /// Returns `true` if `id` or any ancestor is marked [`A11yTree::Hidden`].
+    #[must_use]
+    pub fn is_a11y_hidden(&self, id: NodeId) -> bool {
+        let mut cur = Some(id);
+        while let Some(nid) = cur {
+            let Some(node) = self.nodes.get(nid) else {
+                break;
+            };
+            if node.a11y_tree == A11yTree::Hidden {
+                return true;
+            }
+            cur = node.parent;
+        }
+        false
+    }
+
+    /// Returns `true` if any strict ancestor of `id` is marked [`A11yTree::Group`].
+    #[must_use]
+    pub fn is_inside_a11y_group(&self, id: NodeId) -> bool {
+        let mut cur = self.nodes.get(id).and_then(|n| n.parent);
+        while let Some(nid) = cur {
+            let Some(node) = self.nodes.get(nid) else {
+                break;
+            };
+            if node.a11y_tree == A11yTree::Group {
+                return true;
+            }
+            cur = node.parent;
+        }
+        false
+    }
+
+    /// The semantics `id` exposes, including synthesized labels for [`A11yTree::Group`] nodes.
+    #[must_use]
+    pub fn node_semantics(&self, id: NodeId) -> SemanticsNode {
+        let Some(node) = self.nodes.get(id) else {
+            return SemanticsNode::default();
+        };
+        let mut sem = node.semantics();
+        if sem.label.is_none() {
+            sem.label = self.effective_a11y_label(id);
+        }
+        sem
+    }
+
+    fn refresh_affected_a11y_groups(&mut self, ops: &mut Vec<MutationOp>) {
+        let mut groups: Vec<NodeId> = Vec::new();
+        for op in ops.iter() {
+            let candidate = match op {
+                MutationOp::SetText { id, .. }
+                | MutationOp::SetVisibility { id, .. }
+                | MutationOp::SetAccessibility { id, .. }
+                | MutationOp::SetA11yTree { id, .. } => Some(*id),
+                MutationOp::AttachChild { parent, .. }
+                | MutationOp::DetachChild { parent, .. } => Some(*parent),
+                _ => None,
+            };
+            let Some(mut cur) = candidate else {
+                continue;
+            };
+            // Include `cur` itself when it is the parent of an attach/detach, plus all ancestors.
+            let include_self = matches!(
+                op,
+                MutationOp::AttachChild { .. } | MutationOp::DetachChild { .. }
+            );
+            if !include_self {
+                let Some(parent) = self.nodes.get(cur).and_then(|n| n.parent) else {
+                    continue;
+                };
+                cur = parent;
+            }
+            let mut cursor = Some(cur);
+            while let Some(nid) = cursor {
+                let Some(node) = self.nodes.get(nid) else {
+                    break;
+                };
+                if node.a11y_tree == A11yTree::Group
+                    && node.a11y_label.is_none()
+                    && self.mounted.contains_key(&nid)
+                    && !groups.contains(&nid)
+                {
+                    groups.push(nid);
+                }
+                cursor = node.parent;
+            }
+        }
+        for gid in groups {
+            let eff = self.effective_a11y_label(gid);
+            let Some(node) = self.nodes.get(gid) else {
+                continue;
+            };
+            let role = node.a11y_role;
+            let hint = node.a11y_hint.clone();
+            let disabled = node.a11y_disabled;
+            let test_id = node.test_id.clone();
+            if let Some(snapshot) = self.mounted.get_mut(&gid)
+                && snapshot.a11y_label != eff
+            {
+                ops.push(MutationOp::SetAccessibility {
+                    id: gid,
+                    label: eff.clone(),
+                    role,
+                    hint,
+                    disabled,
+                    test_id,
+                });
+                snapshot.a11y_label = eff;
+            }
+        }
+    }
+
+    /// Runs the `on_appear` hooks of an adopted tree, parents first. Its views are already mounted,
+    /// so `emit_mount_ops` never runs them.
+    fn run_on_appear_hooks(&mut self) {
+        if self.on_appear_hooks.is_empty() {
+            return;
+        }
+        let detached: BTreeSet<NodeId> = self
+            .nodes
+            .iter()
+            .filter(|(id, node)| node.parent.is_none() && Some(*id) != self.root)
+            .map(|(id, _)| id)
+            .collect();
+        let mut stack: Vec<NodeId> = detached.into_iter().rev().chain(self.root).collect();
+        while let Some(id) = stack.pop() {
+            if let Some(node) = self.nodes.get(id) {
+                stack.extend(node.children.iter().rev().copied());
+            }
+            if let Some(hook) = self.on_appear_hooks.remove(&id) {
+                hook();
+            }
+        }
     }
 
     fn collect_unmounted_in_tree_order(&self) -> Vec<NodeId> {
@@ -1374,6 +2089,9 @@ impl Runtime {
 
         if matches!(node.kind, WidgetKind::TextInput | WidgetKind::RichTextInput) {
             self.focus.register(id);
+            if let Some(ref text) = node.placeholder {
+                ops.push(MutationOp::SetPlaceholder { id, text: text.clone() });
+            }
             if let Some(kind) = node.return_key_type {
                 ops.push(MutationOp::SetReturnKeyType { id, kind });
             }
@@ -1399,6 +2117,10 @@ impl Runtime {
             ops.push(MutationOp::SetProgress { id, value });
         }
 
+        if let Some(control) = node.control {
+            ops.push(MutationOp::SetControl { id, control });
+        }
+
         if let Some(transform) = node.transform {
             ops.push(MutationOp::SetTransform {
                 id,
@@ -1411,7 +2133,8 @@ impl Runtime {
             });
         }
 
-        if node.a11y_label.is_some()
+        let eff_a11y_label = self.effective_a11y_label(id);
+        if eff_a11y_label.is_some()
             || node.a11y_role != A11yRole::None
             || node.a11y_hint.is_some()
             || node.a11y_disabled
@@ -1419,12 +2142,20 @@ impl Runtime {
         {
             ops.push(MutationOp::SetAccessibility {
                 id,
-                label: node.a11y_label.clone(),
+                label: eff_a11y_label.clone(),
                 role: node.a11y_role,
                 hint: node.a11y_hint.clone(),
                 disabled: node.a11y_disabled,
                 test_id: node.test_id.clone(),
             });
+        }
+
+        if node.a11y_state != A11yState::default() {
+            ops.push(MutationOp::SetA11yState { id, state: node.a11y_state.clone() });
+        }
+
+        if node.a11y_tree != A11yTree::Auto {
+            ops.push(MutationOp::SetA11yTree { id, tree: node.a11y_tree });
         }
 
         let lazy_template = if node.kind == WidgetKind::LazyList {
@@ -1460,6 +2191,10 @@ impl Runtime {
                 border_width: node.background.border_width,
                 border_rgba: node.background.border_rgba,
             });
+        }
+
+        if let Some(surface) = &node.surface {
+            ops.push(MutationOp::SetSurface { id, surface: surface.clone() });
         }
 
         let resolved_visibility = node.resolved_visibility(&self.viewport);
@@ -1504,16 +2239,21 @@ impl Runtime {
             MountedSnapshot {
                 text: node.text,
                 image: node.image,
-                a11y_label: node.a11y_label,
+                placeholder_color: node.placeholder_color,
+                a11y_label: eff_a11y_label,
                 a11y_role: node.a11y_role,
                 a11y_hint: node.a11y_hint,
                 a11y_disabled: node.a11y_disabled,
+                a11y_state: node.a11y_state,
+                a11y_tree: node.a11y_tree,
                 test_id: node.test_id,
                 web_view: node.web_view,
                 platform_params: node.platform_params,
                 lazy_template,
                 text_style: resolved_text_style,
+                scales: (self.viewport.font_scale, self.viewport.scale_factor),
                 background: node.background,
+                surface: node.surface,
                 visibility: resolved_visibility,
                 frame: node.frame,
                 content_size: node.content_size,
@@ -1522,6 +2262,7 @@ impl Runtime {
                 return_key_type: node.return_key_type,
                 transform: node.transform,
                 progress: node.progress,
+                control: node.control,
             },
         );
 
@@ -1531,26 +2272,38 @@ impl Runtime {
     }
 
     fn re_evaluate_reactive_node(&mut self, id: NodeId) {
-        let Some(updater) = self.reactive_updaters.remove(&id) else {
+        let updater = self.reactive_updaters.remove(&id);
+        let keyed = self.keyed.remove(&id);
+        if updater.is_none() && keyed.is_none() {
             return;
-        };
+        }
 
         self.signals.borrow_mut().clear_node_subscriptions(id);
-        let layout_changed = {
-            let _tracking = self.signals.push_tracking(id);
-            if let Some(node) = self.nodes.get_mut(id) {
-                let mut patch = NodePatch::new(node);
-                updater(&mut patch);
-                patch.layout_changed()
+        if let Some(updater) = updater {
+            let (layout_changed, reads_viewport) = {
+                let _tracking = self.signals.push_tracking(id);
+                if let Some(node) = self.nodes.get_mut(id) {
+                    let mut patch = NodePatch::new(node, self.viewport);
+                    updater(&mut patch);
+                    (patch.layout_changed(), patch.reads_viewport())
+                } else {
+                    (false, false)
+                }
+            };
+            if reads_viewport {
+                self.viewport_readers.insert(id);
             } else {
-                false
+                self.viewport_readers.remove(&id);
             }
-        };
-
-        if layout_changed {
-            self.layout_dirty = true;
+            if layout_changed {
+                self.layout_dirty = true;
+            }
+            self.reactive_updaters.insert(id, updater);
         }
-        self.reactive_updaters.insert(id, updater);
+        if let Some(mut keyed) = keyed {
+            keyed.sync(self, id);
+            self.keyed.insert(id, keyed);
+        }
     }
 
     /// Diffs `id` and its visible descendants against their mounted snapshots, deferring hidden
@@ -1624,6 +2377,9 @@ impl Runtime {
                 || n.web_view != o.web_view
                 || n.platform_slot != o.platform_slot
                 || n.layout.scroll_axis != o.layout.scroll_axis
+                // Sent only when the view mounts.
+                || n.placeholder != o.placeholder
+                || n.platform_gestures != o.platform_gestures
             {
                 return false;
             }
@@ -1634,11 +2390,16 @@ impl Runtime {
                 && n.responsive_rules == o.responsive_rules
                 && n.visibility.hidden == o.visibility.hidden
                 && strip(&n.text_style) == strip(&o.text_style)
+                && n.min_lines == o.min_lines
                 && n.background.border_width == o.background.border_width;
         }
         self.mounted = old.mounted.clone();
-        let frames: Vec<(NodeId, Option<Frame>, Option<Size>)> =
-            old.nodes.iter().map(|(id, o)| (id, o.frame, o.content_size)).collect();
+        self.focus.adopt(&old.focus);
+        let frames: Vec<(NodeId, Option<Frame>, Option<Size>)> = old
+            .nodes
+            .iter()
+            .map(|(id, o)| (id, o.frame, o.content_size))
+            .collect();
         for (id, frame, content) in frames {
             if let Some(n) = self.nodes.get_mut(id) {
                 n.frame = frame;
@@ -1651,6 +2412,10 @@ impl Runtime {
     }
 
     fn emit_diff_ops(&mut self, id: NodeId, ops: &mut Vec<MutationOp>) {
+        if !self.mounted.contains_key(&id) {
+            return;
+        }
+        let eff_a11y_label = self.effective_a11y_label(id);
         let Some(node) = self.nodes.get(id) else {
             return;
         };
@@ -1679,7 +2444,14 @@ impl Runtime {
             snapshot.image = node.image.clone();
         }
 
-        if node.a11y_label != snapshot.a11y_label
+        if node.placeholder_color != snapshot.placeholder_color {
+            if let Some(color) = node.placeholder_color {
+                ops.push(MutationOp::SetImagePlaceholder { id, color_rgba: color.to_u32() });
+            }
+            snapshot.placeholder_color = node.placeholder_color;
+        }
+
+        if eff_a11y_label != snapshot.a11y_label
             || node.a11y_role != snapshot.a11y_role
             || node.a11y_hint != snapshot.a11y_hint
             || node.a11y_disabled != snapshot.a11y_disabled
@@ -1687,17 +2459,27 @@ impl Runtime {
         {
             ops.push(MutationOp::SetAccessibility {
                 id,
-                label: node.a11y_label.clone(),
+                label: eff_a11y_label.clone(),
                 role: node.a11y_role,
                 hint: node.a11y_hint.clone(),
                 disabled: node.a11y_disabled,
                 test_id: node.test_id.clone(),
             });
             snapshot.test_id = node.test_id.clone();
-            snapshot.a11y_label = node.a11y_label.clone();
+            snapshot.a11y_label = eff_a11y_label;
             snapshot.a11y_role = node.a11y_role;
             snapshot.a11y_hint = node.a11y_hint.clone();
             snapshot.a11y_disabled = node.a11y_disabled;
+        }
+
+        if node.a11y_state != snapshot.a11y_state {
+            ops.push(MutationOp::SetA11yState { id, state: node.a11y_state.clone() });
+            snapshot.a11y_state.clone_from(&node.a11y_state);
+        }
+
+        if node.a11y_tree != snapshot.a11y_tree {
+            ops.push(MutationOp::SetA11yTree { id, tree: node.a11y_tree });
+            snapshot.a11y_tree = node.a11y_tree;
         }
 
         if node.web_view != snapshot.web_view {
@@ -1750,7 +2532,12 @@ impl Runtime {
             snapshot.return_key_type = node.return_key_type;
         }
 
-        if node.transform != snapshot.transform {
+        // The platform multiplies sizes by these scales when it applies an op, so a new scale needs
+        // the op again. `scion-layout` does the same for frames.
+        let scales = (self.viewport.font_scale, self.viewport.scale_factor);
+        let redensified = snapshot.scales.1 != scales.1;
+
+        if redensified || node.transform != snapshot.transform {
             if let Some(transform) = node.transform {
                 ops.push(MutationOp::SetTransform {
                     id,
@@ -1772,8 +2559,17 @@ impl Runtime {
             snapshot.progress = node.progress;
         }
 
+        if node.control != snapshot.control {
+            if let Some(control) = node.control {
+                ops.push(MutationOp::SetControl { id, control });
+            }
+            snapshot.control = node.control;
+        }
+
         let resolved_text_style = node.resolved_text_style(&self.viewport);
-        if resolved_text_style != snapshot.text_style {
+        // As at mount: a node with nothing of its own is left with the native look.
+        let has_text_style = node.is_text_bearing() || resolved_text_style != ResolvedTextStyle::default();
+        if (snapshot.scales != scales && has_text_style) || resolved_text_style != snapshot.text_style {
             ops.push(MutationOp::SetTextStyle {
                 id,
                 font_size: resolved_text_style.font_size,
@@ -1784,7 +2580,7 @@ impl Runtime {
             snapshot.text_style = resolved_text_style;
         }
 
-        if node.background != snapshot.background {
+        if (redensified && node.background != BackgroundStyle::default()) || node.background != snapshot.background {
             ops.push(MutationOp::SetBackground {
                 id,
                 color_rgba: node.background.color_rgba,
@@ -1793,6 +2589,11 @@ impl Runtime {
                 border_rgba: node.background.border_rgba,
             });
             snapshot.background = node.background;
+        }
+
+        if (redensified && node.surface.is_some()) || node.surface != snapshot.surface {
+            ops.push(MutationOp::SetSurface { id, surface: node.surface.clone().unwrap_or_default() });
+            snapshot.surface.clone_from(&node.surface);
         }
 
         let resolved_visibility = node.resolved_visibility(&self.viewport);
@@ -1831,6 +2632,8 @@ impl Runtime {
             snapshot.content_size = node.content_size;
         }
 
+        snapshot.scales = scales;
+
         for (&event, &handler_id) in &node.event_handlers {
             if snapshot.event_handlers.get(&event) != Some(&handler_id) {
                 ops.push(MutationOp::BindEvent {
@@ -1847,6 +2650,12 @@ impl Runtime {
         let id = self
             .nodes
             .insert_with_key(|id| UiNode::new(id, kind, parent));
+        if self.default_font.is_some()
+            && matches!(kind, WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput | WidgetKind::RichTextInput)
+            && let Some(node) = self.nodes.get_mut(id)
+        {
+            node.text_style.font_family.clone_from(&self.default_font);
+        }
         if let Some(parent_id) = parent {
             if let Some(parent_node) = self.nodes.get_mut(parent_id) {
                 parent_node.children.push(id);
@@ -1865,12 +2674,52 @@ impl Runtime {
 }
 
 type FrameLoop = Box<dyn FnMut(u64) -> bool>;
+type PlayEnd = Box<dyn FnOnce(bool)>;
 
 /// Nodes restyled per frame from the off-screen backlog of a reconciled rebuild.
 pub const RESTYLE_NODES_PER_FRAME: usize = 48;
 
+/// Thread-safe callback that posts a UI-thread closure into a [`Runtime`]'s async inbox.
+pub type UiPoster = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+type OneShot = (u64, Option<Scope>, Box<dyn FnMut()>);
+
 thread_local! {
     static FRAME_LOOPS: RefCell<Vec<FrameLoop>> = const { RefCell::new(Vec::new()) };
+    static ONE_SHOTS: RefCell<Vec<OneShot>> = const { RefCell::new(Vec::new()) };
+    static PLAY_ENDS: RefCell<Vec<(PlayId, PlayEnd)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Schedules a one-shot callback on the [`VirtualClock`] after `delay_ms` from anywhere on the UI
+/// thread (an event handler, a reactive patch, or a screen transition). Installed on the next
+/// flush; does zero per-frame work while waiting, and is cancelled if the [`UiContext::keyed`]
+/// child that started it ends first.
+pub fn after_ms(delay_ms: u64, callback: impl FnOnce() + 'static) {
+    let scope = active_scope();
+    let owner = scope.clone();
+    let mut callback = Some(callback);
+    let run = move || {
+        if let Some(cb) = callback.take() {
+            let _scope = scope.as_ref().map(enter_scope);
+            cb();
+        }
+    };
+    ONE_SHOTS.with(|l| l.borrow_mut().push((delay_ms, owner, Box::new(run))));
+}
+
+/// Runs `callback` once the play `id` is over, with whether it ran to its end. Call it from
+/// anywhere on the UI thread before the play starts. A rebuild of the screen drops it, and so does
+/// the end of the [`UiContext::keyed`] child that asked.
+pub fn on_play_end(id: PlayId, callback: impl FnOnce(bool) + 'static) {
+    let scope = active_scope();
+    let run = move |finished| {
+        if scope.as_ref().is_some_and(|scope| !scope.is_live()) {
+            return;
+        }
+        let _scope = scope.as_ref().map(enter_scope);
+        callback(finished);
+    };
+    PLAY_ENDS.with(|ends| ends.borrow_mut().push((id, Box::new(run))));
 }
 
 /// Starts a per-frame loop from anywhere on the UI thread (an `on_tap` handler, an effect):
@@ -1893,12 +2742,27 @@ thread_local! {
 /// assert_eq!(frames.get(), 3);
 /// assert_eq!(rt.clock().pending_count(), 0, "the display can idle again");
 /// ```
-pub fn frame_loop(callback: impl FnMut(u64) -> bool + 'static) {
-    FRAME_LOOPS.with(|l| l.borrow_mut().push(Box::new(callback)));
+///
+/// A loop started from inside a [`UiContext::keyed`] child, such as a routed screen, ends with it.
+pub fn frame_loop(mut callback: impl FnMut(u64) -> bool + 'static) {
+    let scope = active_scope();
+    let run = move |now| {
+        if scope.as_ref().is_some_and(|scope| !scope.is_live()) {
+            return false;
+        }
+        let _scope = scope.as_ref().map(enter_scope);
+        callback(now)
+    };
+    FRAME_LOOPS.with(|l| l.borrow_mut().push(Box::new(run)));
 }
 
 /// Tag on the hidden nodes backing [`UiContext::use_derived`] and [`UiContext::use_effect`].
 pub const HOOK_TAG: &str = "scion:hook";
+
+/// Start of the tag on the container of a routed screen; the route's id follows. A screen that is
+/// shown again is where it was left: the iOS mounter puts the scroll views of any other revealed
+/// subtree back to the top, but not of these. Hot reload keys the state of each screen by it.
+pub const ROUTE_TAG: &str = "scion:route:";
 
 /// Scoped UI builder context used inside [`Runtime::build`] and container closures.
 ///
@@ -1909,7 +2773,11 @@ pub struct UiContext<'a> {
 }
 
 impl<'a> UiContext<'a> {
-    /// Returns the current [`Viewport`] state for responsive UI decisions.
+    /// The [`Viewport`] while this is built. It is read once: a size or padding computed from it stays
+    /// when the window changes. What has to follow the keyboard, a rotation or the text size reads
+    /// [`NodePatch::viewport`] in a `.reactive(..)` closure, or uses `.on_compact(..)` and the fluid
+    /// values. Light and dark need neither: the tree is built again when they switch
+    /// ([`Runtime::successor`]).
     #[inline]
     pub fn viewport(&self) -> Viewport {
         self.runtime.viewport()
@@ -1998,8 +2866,46 @@ impl<'a> UiContext<'a> {
     /// assert_eq!(greeting.get_untracked(), "Hello");
     /// ```
     pub fn spawn(&mut self, future: impl std::future::Future<Output = ()> + 'static) -> crate::TaskId {
-        let owner = self.current_parent;
-        self.runtime.executor.spawn(owner, Box::pin(future))
+        let (owner, scope) = (self.current_parent, self.runtime.scope());
+        let id = self.runtime.executor.spawn(owner, scope, Box::pin(future));
+        // A keyed child is built in a flush that has already started its tasks, so ask for another one.
+        crate::store::wake_main();
+        id
+    }
+
+    /// Keeps `value` until the enclosing container is removed, or the [`Self::keyed`] child it is
+    /// called in, and drops it then. Give it the subscriptions a screen makes with the device
+    /// (`sdk::network::on_change`, `sdk::location::watch_position`), which last until they are
+    /// dropped, so that they end with the screen.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use scion_core::{ContainerKind, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let subscription = Rc::new(());
+    /// let held = Rc::downgrade(&subscription);
+    /// let open = rt.build(|cx| {
+    ///     let open = cx.use_state(vec![subscription]);
+    ///     cx.keyed(ContainerKind::VStack, move || open.with(|o| (0..o.len()).collect()), move |cx, _: &usize| {
+    ///         cx.own(open.with(|o| Rc::clone(&o[0])));
+    ///         cx.text("screen")
+    ///     });
+    ///     open
+    /// });
+    /// open.set(Vec::new());
+    /// rt.flush_mutations();
+    /// assert!(held.upgrade().is_none());
+    /// ```
+    pub fn own(&mut self, value: impl std::any::Any) {
+        let value: Box<dyn std::any::Any> = Box::new(value);
+        match (self.current_parent, self.runtime.scope()) {
+            // Directly in a keyed child: the container is not the child's and outlives it.
+            (parent, Some(scope)) if parent == scope.container() => scope.keep(value),
+            (Some(parent), _) => {
+                self.runtime.dispose_hooks.entry(parent).or_default().push(Box::new(move || drop(value)));
+            }
+            (None, _) => self.runtime.owned.push(value),
+        }
     }
 
     /// React's `useState` / Flutter's `setState` field: a `Copy` [`Signal<T>`] owned by the
@@ -2017,6 +2923,13 @@ impl<'a> UiContext<'a> {
     /// ```
     pub fn use_state<T: 'static>(&mut self, initial: T) -> Signal<T> {
         self.runtime.create_keyed_signal(self.current_parent, initial)
+    }
+
+    /// Returns a thread-safe callback that posts work onto this runtime's UI-thread inbox and
+    /// wakes the main loop (see [`Runtime::ui_poster`]).
+    #[must_use]
+    pub fn ui_poster(&self) -> UiPoster {
+        self.runtime.ui_poster()
     }
 
     /// React's `useMemo` / a Flutter computed getter: a signal holding `compute()`, recomputed
@@ -2038,7 +2951,10 @@ impl<'a> UiContext<'a> {
         &mut self,
         compute: impl Fn() -> T + 'static,
     ) -> Signal<T> {
-        let derived = self.runtime.signals.create(compute());
+        let (derived, unused) = self.runtime.signals.hook(HookKind::Derived, compute());
+        if let Some(value) = unused {
+            derived.set_if_changed(value);
+        }
         self.hook_node(move || {
             derived.set_if_changed(compute());
         });
@@ -2196,6 +3112,7 @@ impl<'a> UiContext<'a> {
             node.layout.container = ContainerKind::ZStack;
             node.is_overlay = true;
             node.overlay_dismiss_on_backdrop = dismiss_on_backdrop;
+            node.a11y_tree = A11yTree::Modal;
         }
         self.with_parent(id, children);
         let builder = NodeBuilder {
@@ -2223,6 +3140,54 @@ impl<'a> UiContext<'a> {
             runtime: self.runtime,
             id,
         }
+    }
+
+    fn control(&mut self, kind: WidgetKind, control: ControlStyle) -> NodeBuilder<'_> {
+        let id = self.runtime.alloc_node(kind, self.current_parent);
+        if let Some(node) = self.runtime.nodes.get_mut(id) {
+            node.control = Some(control);
+        }
+        NodeBuilder {
+            runtime: self.runtime,
+            id,
+        }
+    }
+
+    /// Creates a native [`WidgetKind::Slider`] over `range`, bound both ways to `value`. It fills
+    /// the width it is given; name it with [`NodeBuilder::a11y_label`].
+    ///
+    /// ```
+    /// use scion_core::{EventPayload, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let volume = rt.create_signal(30.0);
+    /// let slider = rt.build(|cx| cx.slider(volume, 0.0..=100.0).step(10.0).a11y_label("Volume").id());
+    /// # rt.flush_mutations();
+    /// # let handler = rt.get_node(slider).unwrap().event_handlers[&scion_core::EventKind::ValueChanged];
+    /// // What the host sends when the user drags the thumb:
+    /// rt.dispatch_event(handler, EventPayload::Value(70.0));
+    /// assert_eq!(rt.enter(|| volume.get_untracked()), 70.0);
+    /// ```
+    pub fn slider(&mut self, value: Signal<f32>, range: std::ops::RangeInclusive<f32>) -> NodeBuilder<'_> {
+        self.control(WidgetKind::Slider, ControlStyle::slider(range))
+            .reactive(move |patch| patch.set_control_value(value.get()))
+            .on_value_changed(move |new| {
+                value.set_if_changed(new);
+            })
+    }
+
+    /// Creates a native [`WidgetKind::Switch`] bound both ways to `on`. Name it with
+    /// [`NodeBuilder::a11y_label`].
+    pub fn switch(&mut self, on: Signal<bool>) -> NodeBuilder<'_> {
+        self.control(WidgetKind::Switch, ControlStyle::default())
+            .reactive(move |patch| patch.set_control_value(f32::from(u8::from(on.get()))))
+            .on_value_changed(move |new| {
+                on.set_if_changed(new >= 0.5);
+            })
+    }
+
+    /// Creates a native [`WidgetKind::Spinner`]: work of unknown length is going on.
+    pub fn spinner(&mut self) -> NodeBuilder<'_> {
+        self.control(WidgetKind::Spinner, ControlStyle::default())
     }
 
     /// Creates a GPU [`WidgetKind::Shimmer`] skeleton placeholder (animated entirely on the
@@ -2295,7 +3260,10 @@ impl<'a> UiContext<'a> {
     /// Reading `binding` keeps the native input text synchronized when Rust updates the signal,
     /// and native `TextChanged` events write back into `binding`.
     pub fn text_input(&mut self, binding: Signal<String>) -> NodeBuilder<'_> {
-        let id = self.runtime.alloc_node(WidgetKind::TextInput, self.current_parent);
+        let id = self
+            .runtime
+            .alloc_node(WidgetKind::TextInput, self.current_parent);
+        self.runtime.text_bindings.insert(id, binding);
         NodeBuilder {
             runtime: self.runtime,
             id,
@@ -2303,9 +3271,7 @@ impl<'a> UiContext<'a> {
         .reactive(move |patch| {
             patch.set_text(binding.get());
         })
-        .on_text_changed(move |next| {
-            binding.set_if_changed(next);
-        })
+        .on_text_changed(|_| {})
     }
 
     /// Creates a multi-line [`WidgetKind::RichTextInput`] with two-way [`Signal<String>`] binding.
@@ -2314,6 +3280,7 @@ impl<'a> UiContext<'a> {
         let id = self
             .runtime
             .alloc_node(WidgetKind::RichTextInput, self.current_parent);
+        self.runtime.text_bindings.insert(id, binding);
         NodeBuilder {
             runtime: self.runtime,
             id,
@@ -2322,9 +3289,7 @@ impl<'a> UiContext<'a> {
         .reactive(move |patch| {
             patch.set_text(binding.get());
         })
-        .on_text_changed(move |next| {
-            binding.set_if_changed(next);
-        })
+        .on_text_changed(|_| {})
     }
 
     /// Creates a sandboxed [`WidgetKind::WebView`] that loads only what `config` allows. Give it a
@@ -2398,16 +3363,30 @@ impl<'a> UiContext<'a> {
         self.runtime.on_lifecycle(store, map);
     }
 
+    /// Why the app was last opened (see [`Runtime::launch_reason`]).
+    #[must_use]
+    pub fn launch_reason(&self) -> &LaunchReason {
+        self.runtime.launch_reason()
+    }
+
+    /// Runs `handler` each time the app is opened (see [`Runtime::on_launch`]).
+    pub fn on_launch(&mut self, handler: impl Fn(&LaunchReason) + 'static) {
+        self.runtime.on_launch(handler);
+    }
+
     /// Creates a virtualized [`WidgetKind::LazyList`] backed by an item count and item builder.
+    #[deprecated(note = "no host builds its rows, so nothing is shown; use `scion_ui::virtual_list`")]
     pub fn lazy_list(
         &mut self,
         item_count: usize,
         item_builder: impl Fn(&mut UiContext<'_>, usize) -> NodeId + 'static,
     ) -> NodeBuilder<'_> {
+        #[allow(deprecated)]
         self.lazy_list_templated(0, item_count, item_builder)
     }
 
     /// Creates a virtualized [`WidgetKind::LazyList`] with an explicit native reuse pool `template_id`.
+    #[deprecated(note = "no host builds its rows, so nothing is shown; use `scion_ui::virtual_list`")]
     pub fn lazy_list_templated(
         &mut self,
         template_id: u32,
@@ -2420,9 +3399,12 @@ impl<'a> UiContext<'a> {
             node.lazy_template_id = Some(template_id);
             node.layout.scroll_axis = ScrollAxis::Vertical;
         }
-        self.runtime
-            .lazy_item_builders
-            .insert(id, Box::new(item_builder));
+        let scope = self.runtime.scope();
+        let build = move |cx: &mut UiContext<'_>, index: usize| {
+            let _scope = scope.as_ref().map(enter_scope);
+            item_builder(cx, index)
+        };
+        self.runtime.lazy_item_builders.insert(id, Box::new(build));
         NodeBuilder {
             runtime: self.runtime,
             id,
@@ -2493,9 +3475,45 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Assigns a semantic inspection tag for `scion mcp` and `scion verify`.
+    ///
+    /// A node carries **one** tag. A second call replaces the first, which is how an author loses a
+    /// `scion:` tag without being told: `.tag(GLASS).tag("home-dock")` keeps `"home-dock"`, mounts a
+    /// plain view, and leaves `native::refused()` empty, so nothing anywhere reports the glass that
+    /// was asked for and never arrived. Replacing a `scion:` tag therefore panics in debug builds.
+    /// To label a node that already requests something from the host, put the label on a parent or a
+    /// child.
+    #[track_caller]
     pub fn tag(self, tag: impl Into<String>) -> Self {
+        let tag = tag.into();
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.tag = Some(tag.into());
+            debug_assert!(
+                !matches!(&node.tag, Some(old) if *old != tag && old.starts_with("scion:")),
+                "this node already asks the host for `{}`, and tagging it `{tag}` throws that away \
+                 silently -- the host mounts a plain view and nothing reports the difference. A node \
+                 carries one tag: label a parent or a child instead.",
+                node.tag.as_deref().unwrap_or_default()
+            );
+            // The hosts refuse a component or a glass on the wrong node themselves, and say so.
+            let refused = tag.starts_with("scion:native:") || tag.starts_with(crate::native::GLASS);
+            debug_assert!(
+                refused || node.kind.component().may_ask(&tag),
+                "`{tag}` asks a host for something it looks for on another kind of node, so on a {:?} it is \
+                 a plain name and nothing happens. `scion_core::component` has the requests of each kind.",
+                node.kind
+            );
+            node.tag = Some(tag);
+        }
+        self
+    }
+
+    /// Records the caller as the place this node was given its entrance or exit
+    /// (see [`UiNode::motion_site`]). The first one recorded wins.
+    #[track_caller]
+    #[doc(hidden)]
+    pub fn mark_motion_site(self) -> Self {
+        let site = std::panic::Location::caller();
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.motion_site.get_or_insert(site);
         }
         self
     }
@@ -2537,6 +3555,23 @@ impl<'a> NodeBuilder<'a> {
     /// Sets margin on the edge where reading ends (right in LTR, left in RTL).
     pub fn margin_end(self, value: f32) -> Self {
         self.edit_layout(|layout| layout.margin_logical.end = Some(value))
+    }
+
+    /// Panics in debug builds when no host honours `property` on a node of this kind (its row in
+    /// [`crate::component`]). The call would compile and do nothing, which from outside looks like a
+    /// host that is broken.
+    #[track_caller]
+    fn takes(&self, property: Property) {
+        if cfg!(debug_assertions)
+            && let Some(node) = self.runtime.nodes.get(self.id)
+        {
+            let row = node.kind.component();
+            assert!(
+                row.takes(property) != Hosts::NONE,
+                "no host honours {property:?} on a {}, so this call does nothing",
+                row.name,
+            );
+        }
     }
 
     fn edit_layout(self, edit: impl FnOnce(&mut LayoutStyle)) -> Self {
@@ -2805,7 +3840,9 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Sets placeholder text on a [`WidgetKind::TextInput`] node.
+    #[track_caller]
     pub fn placeholder(self, placeholder: impl Into<String>) -> Self {
+        self.takes(Property::Placeholder);
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.placeholder = Some(placeholder.into());
         }
@@ -2831,13 +3868,48 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
-    /// Sets the registered custom font family name resolved via [`Runtime::register_font`].
+    /// Sets the typeface: a family registered with [`Runtime::register_font`], one installed on the
+    /// device, or a system design (`"rounded"`, `"serif"`, `"monospace"`, `"system"`).
     ///
-    /// All three platforms resolve the same family to identical glyph metrics (CoreText on iOS,
-    /// `Typeface` on Android, `@font-face` on Web).
+    /// Text is measured and drawn with the same font on every platform; a family nobody knows shows
+    /// the system font.
     pub fn font_family(self, family: impl Into<String>) -> Self {
+        let family = family.into();
+        self.edit_font_family(|existing| {
+            if family.starts_with(crate::TEXT_TRAITS_PREFIX) {
+                crate::text_traits::restyle(existing, Some(family))
+            } else {
+                crate::text_traits::set(existing, "font", &family)
+            }
+        })
+    }
+
+    /// Sets the line height as a multiple of the font size (`1.4` for reading text, `1.1` for large
+    /// titles). Without it, lines are as tall as the font asks for.
+    pub fn line_height(self, multiple: f32) -> Self {
+        self.edit_font_family(|existing| crate::text_traits::set(existing, "lh", &multiple.to_string()))
+    }
+
+    /// Sets the extra space between letters in ems (`-0.02` tightens a large title, `0.08` opens up
+    /// small capitals), so it grows with the font.
+    pub fn letter_spacing(self, em: f32) -> Self {
+        self.edit_font_family(|existing| crate::text_traits::set(existing, "ls", &em.to_string()))
+    }
+
+    /// Aligns the text inside its frame. It shows when the frame is wider than the text.
+    pub fn text_align(self, align: crate::TextAlign) -> Self {
+        self.edit_font_family(|existing| crate::text_traits::set(existing, "align", align.name()))
+    }
+
+    /// Limits the text to `lines` lines, ending in an ellipsis; `0` shows every line.
+    pub fn max_lines(self, lines: u16) -> Self {
+        self.edit_font_family(|existing| crate::text_traits::set(existing, "lines", &lines.to_string()))
+    }
+
+    fn edit_font_family(self, edit: impl FnOnce(Option<&str>) -> Option<String>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.text_style.font_family = Some(family.into());
+            node.text_style.font_family = edit(node.text_style.font_family.as_deref());
+            node.note_masking();
             self.runtime.layout_dirty = true;
         }
         self
@@ -2876,11 +3948,73 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
+    /// Casts a drop shadow. A node with one does not clip its children to its rounded corners, so
+    /// that the shadow shows.
+    pub fn shadow(self, shadow: Shadow) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.surface.get_or_insert_default().shadow = Some(shadow);
+        }
+        self
+    }
+
+    /// Paints `gradient` over the background color, under the border and the children.
+    pub fn gradient(self, gradient: Gradient) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.surface.get_or_insert_default().gradient = Some(gradient);
+        }
+        self
+    }
+
+    /// Chooses the corners [`Self::corner_radius`] applies to (`Corners::TOP` for a sheet).
+    ///
+    /// Children are clipped to the chosen corners, except on Android when they are three, or two
+    /// that face each other across the box.
+    pub fn corners(self, corners: Corners) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.surface.get_or_insert_default().corners = corners;
+        }
+        self
+    }
+
     /// Sets hidden visibility state.
     pub fn hidden(self, hidden: bool) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.visibility.hidden = hidden;
             self.runtime.layout_dirty = true;
+        }
+        self
+    }
+
+    /// Takes this node and everything inside it out of use: taps, long presses, swipes and submits
+    /// do nothing while `inert` is `true`. It is for content that is covered or on its way out, so
+    /// that a second tap does not count twice. Looks and accessibility stay as they are; to show a
+    /// control as unavailable, use `a11y_disabled` and its disabled style.
+    ///
+    /// ```
+    /// use scion_core::{EventKind, EventPayload, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let (closing, taps) = rt.build(|cx| {
+    ///     let (closing, taps) = (cx.use_state(false), cx.use_state(0));
+    ///     cx.vstack(|cx| {
+    ///         cx.button("Buy").on_tap(move || {
+    ///             taps.update(|n| *n += 1);
+    ///             closing.set(true);
+    ///         });
+    ///     })
+    ///     .reactive(move |patch| patch.set_inert(closing.get()));
+    ///     (closing, taps)
+    /// });
+    /// let buy = rt.nodes().find_map(|(_, n)| n.event_handlers.get(&EventKind::Tap).copied()).unwrap();
+    /// for _ in 0..2 {
+    ///     rt.dispatch_event(buy, EventPayload::Click);
+    ///     rt.flush_mutations();
+    /// }
+    /// assert_eq!(taps.get_untracked(), 1);
+    /// # assert!(closing.get_untracked());
+    /// ```
+    pub fn inert(self, inert: bool) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.inert = inert;
         }
         self
     }
@@ -2894,7 +4028,9 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Sets [`ContentMode`] (`Cover`, `Contain`, `Fill`) on a [`WidgetKind::Image`] node.
+    #[track_caller]
     pub fn content_mode(self, mode: ContentMode) -> Self {
+        self.takes(Property::Image);
         if let Some(node) = self.runtime.nodes.get_mut(self.id)
             && let Some((_, ref mut current)) = node.image {
                 *current = mode;
@@ -2904,7 +4040,9 @@ impl<'a> NodeBuilder<'a> {
 
     /// Sets the placeholder fill shown on a [`WidgetKind::Image`] while a remote URL loads or
     /// after it fails. Accepts a raw `u32` (`0xRRGGBBAA`) or an [`Rgba`].
+    #[track_caller]
     pub fn placeholder_color(self, color: impl Into<Rgba>) -> Self {
+        self.takes(Property::PlaceholderColor);
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.placeholder_color = Some(color.into());
         }
@@ -2912,6 +4050,7 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Sets the bundled fallback asset shown on a [`WidgetKind::Image`] when a remote URL fails.
+    #[deprecated(note = "no host reads it; use `placeholder_color`, or put a bundled image behind the remote one")]
     pub fn fallback_asset(self, asset: impl Into<String>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.fallback_asset = Some(asset.into());
@@ -2920,11 +4059,60 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Sets the native keyboard return-key action on a [`WidgetKind::TextInput`].
+    #[track_caller]
     pub fn return_key_type(self, kind: ReturnKeyType) -> Self {
+        self.takes(Property::ReturnKey);
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.return_key_type = Some(kind);
         }
         self
+    }
+
+    /// Chooses the keyboard a text field opens with. Without it, the one that fits
+    /// [`Self::content_type`].
+    ///
+    /// It asks for keys, and checks nothing: a hardware keyboard and a paste can enter anything.
+    #[track_caller]
+    pub fn keyboard(self, keyboard: crate::Keyboard) -> Self {
+        self.takes(Property::Entry);
+        self.edit_font_family(|existing| crate::text_traits::set_keyboard(existing, keyboard))
+    }
+
+    /// Says what a text field asks for, so that the system can offer to fill it in, and picks the
+    /// keyboard that fits.
+    ///
+    /// ```
+    /// use scion_core::{Keyboard, Runtime, TextContent};
+    /// let mut rt = Runtime::new();
+    /// rt.build(|cx| {
+    ///     let (email, password) = (cx.use_state(String::new()), cx.use_state(String::new()));
+    ///     cx.vstack(|cx| {
+    ///         cx.text_input(email).content_type(TextContent::Username).keyboard(Keyboard::Email);
+    ///         cx.text_input(password).font_family("scion:secure").content_type(TextContent::Password);
+    ///     });
+    /// });
+    /// ```
+    #[track_caller]
+    pub fn content_type(self, content: crate::TextContent) -> Self {
+        self.takes(Property::Entry);
+        self.edit_font_family(|existing| crate::text_traits::set_content(existing, content))
+    }
+
+    /// Chooses which letters the keyboard makes capital by itself. Without it, those that fit
+    /// [`Self::content_type`] and [`Self::keyboard`]: names get theirs, an address for mail does not, and
+    /// prose starts each sentence with one.
+    #[track_caller]
+    pub fn capitals(self, capitals: crate::Capitals) -> Self {
+        self.takes(Property::Entry);
+        self.edit_font_family(|existing| crate::text_traits::set_capitals(existing, capitals))
+    }
+
+    /// Chooses whether the keyboard corrects words, marks unknown ones and curls quotes. Without it, it
+    /// does so in prose only. Turn it off for a code or a handle, which it would change and remember.
+    #[track_caller]
+    pub fn autocorrect(self, corrects: bool) -> Self {
+        self.takes(Property::Entry);
+        self.edit_font_family(|existing| crate::text_traits::set_corrects(existing, corrects))
     }
 
     /// Attaches a declarative 120fps OS-thread [`TransitionSpec`] to frame and visibility updates.
@@ -2949,6 +4137,56 @@ impl<'a> NodeBuilder<'a> {
             node.a11y_role = role;
         }
         self
+    }
+
+    /// Sets what assistive technology says about the node's state. For a state that changes, use
+    /// [`NodePatch::set_a11y_state`] in `.reactive(..)`.
+    ///
+    /// ```
+    /// use scion_core::{A11yRole, A11yState, Runtime};
+    /// let mut rt = Runtime::new();
+    /// let agreed = rt.create_signal(false);
+    /// rt.build(|cx| {
+    ///     cx.hstack(|cx| { cx.text("I agree"); })
+    ///         .on_tap(move || agreed.update(|on| *on = !*on))
+    ///         .a11y_role(A11yRole::Checkbox)
+    ///         .a11y_label("I agree")
+    ///         .reactive(move |patch| patch.set_a11y_state(A11yState::checked(agreed.get())))
+    ///         .id()
+    /// });
+    /// ```
+    pub fn a11y_state(self, state: A11yState) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.a11y_state = state;
+        }
+        self
+    }
+
+    /// Sets how assistive technology navigates this node and its children (`Auto`, `Group`,
+    /// `Modal`, or `Hidden`).
+    pub fn a11y_tree(self, tree: A11yTree) -> Self {
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.a11y_tree = tree;
+        }
+        self
+    }
+
+    /// Groups this node and its descendants into one single assistive-technology item (such as a
+    /// settings row with title, subtitle and chevron). Without `.a11y_label(..)`, visible
+    /// non-hidden child text is joined in tree order.
+    pub fn a11y_group(self) -> Self {
+        self.a11y_tree(A11yTree::Group)
+    }
+
+    /// Marks this container as modal: traps VoiceOver, TalkBack and web screen readers inside
+    /// while visible, hides siblings behind it, and keeps its children navigable.
+    pub fn a11y_modal(self) -> Self {
+        self.a11y_tree(A11yTree::Modal)
+    }
+
+    /// Marks decorative content as silent to assistive technology (along with its descendants).
+    pub fn a11y_hidden(self, hidden: bool) -> Self {
+        self.a11y_tree(if hidden { A11yTree::Hidden } else { A11yTree::Auto })
     }
 
     /// Sets the spoken accessibility hint, describing what activating the node does.
@@ -3002,6 +4240,7 @@ impl<'a> NodeBuilder<'a> {
 
     /// Binds a navigation callback to a [`WidgetKind::WebView`], including the OAuth and 3-D Secure
     /// callbacks its policy intercepts.
+    #[track_caller]
     pub fn on_navigation(self, callback: impl Fn(NavigationEvent) + 'static) -> Self {
         self.on_event(EventKind::Navigation, move |payload| {
             if let EventPayload::Navigation(event) = payload {
@@ -3021,6 +4260,7 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Overrides the native item reuse pool `template_id` on a [`WidgetKind::LazyList`] node.
+    #[deprecated(note = "it configures `lazy_list`, which shows nothing; use `scion_ui::virtual_list`")]
     pub fn template_id(self, template_id: u32) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.lazy_template_id = Some(template_id);
@@ -3028,12 +4268,16 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
-    /// Binds a tap (`TouchUpInside` / `OnClick`) callback to this node.
+    /// Binds a tap (`TouchUpInside` / `OnClick`) callback to this node. It replaces an earlier one,
+    /// including the one a widget such as `toggle_switch` or `checkbox` sets for itself.
     pub fn on_tap(self, callback: impl Fn() + 'static) -> Self {
         self.on_event(EventKind::Tap, move |_| callback())
     }
 
-    /// Binds a text-changed callback (`EditingChanged` / `TextWatcher`) to this node.
+    /// Binds a text-changed callback (`EditingChanged` / `TextWatcher`) to this node. The signal
+    /// bound to a text input already holds the new text when this runs, so a filter may write it
+    /// again; a second call replaces only the first callback.
+    #[track_caller]
     pub fn on_text_changed(self, callback: impl Fn(String) + 'static) -> Self {
         self.on_event(EventKind::TextChanged, move |payload| {
             if let EventPayload::Text(text) = payload {
@@ -3042,7 +4286,65 @@ impl<'a> NodeBuilder<'a> {
         })
     }
 
+    /// Binds a focus callback to a [`WidgetKind::TextInput`]: `true` when the field takes the
+    /// keyboard (`EditingDidBegin` / `onFocusChange`), `false` when it gives it up. Validating a
+    /// field when the user leaves it, rather than on every keystroke, is what this is for.
+    #[track_caller]
+    pub fn on_focus_changed(self, callback: impl Fn(bool) + 'static) -> Self {
+        self.on_event(EventKind::FocusChanged, move |payload| {
+            if let EventPayload::Focus(focused) = payload {
+                callback(focused);
+            }
+        })
+    }
+
+    /// Runs `callback` with a slider's new value while the user moves it, or with `1.0` / `0.0` when
+    /// they turn a switch on or off. It replaces the binding `slider` and `switch` come with, so
+    /// write the signal yourself.
+    #[track_caller]
+    pub fn on_value_changed(self, callback: impl Fn(f32) + 'static) -> Self {
+        self.on_event(EventKind::ValueChanged, move |payload| {
+            if let EventPayload::Value(value) = payload {
+                callback(value);
+            }
+        })
+    }
+
+    /// The gap between the values a slider can take. The default, `0.0`, is any value.
+    #[track_caller]
+    pub fn step(self, step: f32) -> Self {
+        self.with_control(|control| {
+            control.step = if step.is_finite() { step.max(0.0) } else { 0.0 };
+            control.value = control.snap(control.value);
+        })
+    }
+
+    /// Whether a slider or switch can be used.
+    #[track_caller]
+    pub fn control_enabled(self, enabled: bool) -> Self {
+        self.with_control(|control| control.enabled = enabled)
+    }
+
+    /// Colors a slider, switch or spinner: `active` for the filled or on part, `track` for the
+    /// rest, `thumb` for the knob. Packed `0xRRGGBBAA`; `0` leaves the platform's own.
+    #[track_caller]
+    pub fn control_colors(self, active: u32, track: u32, thumb: u32) -> Self {
+        self.with_control(|control| {
+            (control.active_rgba, control.track_rgba, control.thumb_rgba) = (active, track, thumb);
+        })
+    }
+
+    #[track_caller]
+    fn with_control(self, change: impl FnOnce(&mut ControlStyle)) -> Self {
+        self.takes(Property::Control);
+        if let Some(control) = self.runtime.nodes.get_mut(self.id).and_then(|node| node.control.as_mut()) {
+            change(control);
+        }
+        self
+    }
+
     /// Binds a keyboard submit / return-key callback (`Submit`) to a [`WidgetKind::TextInput`].
+    #[track_caller]
     pub fn on_submit(self, callback: impl Fn() + 'static) -> Self {
         self.on_event(EventKind::Submit, move |_| callback())
     }
@@ -3052,7 +4354,9 @@ impl<'a> NodeBuilder<'a> {
         self.on_event(EventKind::LongPress, move |_| callback())
     }
 
-    /// Binds a directional swipe gesture callback (`UISwipeGestureRecognizer` / touch detector).
+    /// Binds a directional swipe callback. Hosts send it only for the system back gesture, not for
+    /// a swipe on this node; use [`Self::on_pan_motion`] for that.
+    #[deprecated(note = "hosts send it only for the system back gesture; use `on_pan_motion`, and `on_pan` for where it ends")]
     pub fn on_swipe(self, callback: impl Fn(SwipeDirection) + 'static) -> Self {
         self.on_event(EventKind::Swipe, move |payload| {
             if let EventPayload::Swipe(direction) = payload {
@@ -3061,22 +4365,26 @@ impl<'a> NodeBuilder<'a> {
         })
     }
 
-    /// Binds a pull-to-refresh callback on a `ScrollView` / `LazyList` (`UIRefreshControl` /
-    /// swipe-refresh). Pair with [`Self::refreshing`] to drive the native spinner state.
+    /// Binds a pull-to-refresh callback on a `ScrollView` / `LazyList` (`UIRefreshControl`,
+    /// iOS only). Pair with [`Self::refreshing`] to drive the native spinner state.
+    #[track_caller]
     pub fn on_refresh(self, callback: impl Fn() + 'static) -> Self {
         self.on_event(EventKind::Refresh, move |_| callback())
     }
 
     /// Reactively binds the pull-to-refresh spinner state to a `Signal<bool>`, emitting
     /// [`MutationOp::SetRefreshing`] whenever it changes.
+    #[track_caller]
     pub fn refreshing(self, refreshing: Signal<bool>) -> Self {
+        self.takes(Property::Refreshing);
         self.reactive(move |patch| {
             patch.set_refreshing(refreshing.get());
         })
     }
 
-    /// Binds an interactive pan gesture callback delivering [`PanEvent`] phases with cumulative
-    /// translation and velocity (for swipeable cards, rubber-band drawers, interactive sheets).
+    /// Hears about the drag of a node that has `.on_pan_motion(..)` as well, which is what moves it:
+    /// [`PanEvent`] phases with cumulative translation and velocity, for a sheet that closes when it is
+    /// let go far enough down. Without `.on_pan_motion(..)` nothing watches the node for a drag.
     pub fn on_pan(self, callback: impl Fn(PanEvent) + 'static) -> Self {
         self.on_event(EventKind::Pan, move |payload| {
             if let EventPayload::Pan(event) = payload {
@@ -3093,26 +4401,15 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
-    /// Attaches an interruptible, velocity-retaining [`SpringSpec`] to this node's animations.
+    /// Records a [`SpringSpec`] on this node, which no host plays anything with.
+    ///
+    /// Every motion names its own spring. In `scion_ui`, a press is `.interactive_press()` or
+    /// `.touch_feedback(theme)`, a move of the layout is `.layout_transition(spring)`, and anything
+    /// else is `animate(node).spring(spring)`.
+    #[deprecated(note = "no host reads it; use `interactive_press`, `layout_transition(spring)` or `animate(node).spring(spring)`")]
     pub fn spring(self, spec: SpringSpec) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.spring = Some(spec);
-        }
-        self
-    }
-
-    /// Tags this node as a shared element for hero transitions matched across routes / sheets.
-    pub fn shared_element(self, tag: impl Into<String>) -> Self {
-        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.shared_element = Some(tag.into());
-        }
-        self
-    }
-
-    /// Docks this container to the top of the software keyboard, tracking the IME animation curve.
-    pub fn keyboard_docked(self) -> Self {
-        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
-            node.keyboard_docked = true;
         }
         self
     }
@@ -3125,7 +4422,8 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
-    /// Fires native [`HapticStyle`] feedback when this node is tapped.
+    /// Fires native [`HapticStyle`] feedback when this node is tapped, or when a switch turns or a
+    /// slider moves from one [`step`](Self::step) to the next.
     pub fn haptic(self, style: impl Into<HapticStyle>) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.haptic = Some(style.into());
@@ -3136,21 +4434,55 @@ impl<'a> NodeBuilder<'a> {
     /// Registers a lifecycle callback fired once, inside the reactive context, the first time this
     /// node is mounted to native views (typically on a `Screen` to kick off data loads).
     pub fn on_appear(self, callback: impl Fn() + 'static) -> Self {
-        self.runtime
-            .on_appear_hooks
-            .insert(self.id, Box::new(callback));
+        let scope = self.runtime.scope();
+        let hook = move || {
+            let _scope = scope.as_ref().map(enter_scope);
+            callback();
+        };
+        self.runtime.on_appear_hooks.insert(self.id, Box::new(hook));
         self
     }
 
     /// Binds a typed native event callback for `event` and records its [`HandlerId`].
+    ///
+    /// Panics in debug builds when no host raises `event` from a node of this kind: the callback would
+    /// never run, which looks exactly like a user who never did the thing. A component that wraps its
+    /// own input has to offer its own callback.
+    #[track_caller]
     pub fn on_event(self, event: EventKind, callback: impl Fn(EventPayload) + 'static) -> Self {
+        if cfg!(debug_assertions)
+            && let Some(node) = self.runtime.nodes.get(self.id)
+        {
+            let row = node.kind.component();
+            assert!(
+                row.raises(event) != Hosts::NONE,
+                "no host raises {event:?} from a {}, so this callback can never run",
+                row.name,
+            );
+        }
         let handler_id = self.runtime.alloc_handler_id();
-        self.runtime
-            .event_handlers
-            .insert(handler_id, Box::new(callback));
+        let scope = self.runtime.scope();
+        let callback = move |payload| {
+            let _scope = scope.as_ref().map(enter_scope);
+            callback(payload);
+        };
+        let callback: EventCallback = match self.runtime.text_bindings.get(&self.id).copied() {
+            Some(binding) if event == EventKind::TextChanged => Box::new(move |payload| {
+                if let EventPayload::Text(text) = &payload {
+                    binding.set_if_changed(text.clone());
+                }
+                callback(payload);
+            }),
+            _ => Box::new(callback),
+        };
+        self.runtime.event_handlers.insert(handler_id, Handler { node: self.id, event, run: callback });
+        if event == EventKind::ValueChanged {
+            self.runtime.control_handlers.insert(handler_id, self.id);
+        }
         if let Some(node) = self.runtime.nodes.get_mut(self.id)
             && let Some(previous) = node.event_handlers.insert(event, handler_id) {
                 self.runtime.event_handlers.remove(&previous);
+                self.runtime.control_handlers.remove(&previous);
             }
         self
     }
@@ -3161,8 +4493,22 @@ impl<'a> NodeBuilder<'a> {
     /// Whenever any [`Signal`] read during `updater` is mutated, **only** this [`NodeId`]
     /// (and other subscribers of that signal) will be marked dirty and re-evaluated on the
     /// next [`Runtime::flush_mutations`] pass.
+    ///
+    /// A node may have several: each call adds to the ones before it, including the binding of
+    /// `reactive_text` and `text_input`, and runs after them.
     pub fn reactive(self, updater: impl Fn(&mut NodePatch<'_>) + 'static) -> Self {
-        let boxed: ReactiveUpdater = Box::new(updater);
+        let scope = self.runtime.scope();
+        let updater = move |patch: &mut NodePatch<'_>| {
+            let _scope = scope.as_ref().map(enter_scope);
+            updater(patch);
+        };
+        let boxed: ReactiveUpdater = match self.runtime.reactive_updaters.remove(&self.id) {
+            Some(earlier) => Box::new(move |patch| {
+                earlier(patch);
+                updater(patch);
+            }),
+            None => Box::new(updater),
+        };
         self.runtime.reactive_updaters.insert(self.id, boxed);
         self.runtime.re_evaluate_reactive_node(self.id);
         self
@@ -3179,8 +4525,10 @@ impl<'a> NodeBuilder<'a> {
     }
 
     /// Raw OS View Escape Hatch: registers a post-mount callback receiving the underlying
-    /// platform view handle (`&mut UIView` on iOS, `&mut JObject` on Android) so developers
-    /// can embed MapKit, camera previews, or custom SDKs without waiting for wrapper crates.
+    /// platform view handle -- `Retained<UIView>` on iOS, `Global<JObject<'static>>` on Android --
+    /// so developers can embed MapKit, camera previews, or custom SDKs without waiting for wrapper
+    /// crates. Downcast the `&mut dyn Any` to the host's type; the Android handle is a global
+    /// reference rather than a borrowed `JObject`, since the hook may outlive the mounting JNI call.
     pub fn with_native_view(self, hook: impl Fn(&mut dyn Any) + 'static) -> Self {
         self.runtime
             .native_view_hooks
@@ -3190,3 +4538,22 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 }
+
+/// Builders no host acts on say so at compile time. Each comes twice: refused where a deprecation is
+/// an error, and compiling where it is let through, so nothing else can be what refused it. To give
+/// one of them a meaning, make a host act on it, then replace its pair with a test of that.
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// # scion_core::Runtime::new().build(|cx| {
+/// cx.view(|_| {}).spring(scion_core::SpringSpec::snappy());
+/// # });
+/// ```
+/// ```
+/// #![allow(deprecated)]
+/// # scion_core::Runtime::new().build(|cx| {
+/// cx.view(|_| {}).spring(scion_core::SpringSpec::snappy());
+/// # });
+/// ```
+#[cfg(doctest)]
+struct BuildersNoHostActsOn;

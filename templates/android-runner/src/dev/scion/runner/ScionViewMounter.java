@@ -25,16 +25,16 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.view.ViewOutlineProvider;
+import android.view.ViewPropertyAnimator;
 import android.graphics.Rect;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.SystemClock;
 import android.os.Build;
+import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Layout;
-import android.text.StaticLayout;
-import android.text.TextPaint;
 import android.text.TextWatcher;
 import android.util.Base64;
 import android.util.Log;
@@ -47,6 +47,8 @@ import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.AnimationUtils;
 import android.view.animation.DecelerateInterpolator;
@@ -69,6 +71,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -76,17 +79,20 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Objects;
 
 /**
  * Unpacks Project Scion's direct-{@link ByteBuffer} binary frame directly onto authentic Android
  * views in one single JNI call per frame, skipping unchanged frames/properties and supporting
  * native {@link ImageView}, 120fps {@code ViewPropertyAnimator} transitions, TalkBack
- * accessibility labels, {@code LazyList} template view pooling, native sheet overlays, and
- * {@link StaticLayout} text measurement.
+ * accessibility labels, {@code LazyList} template view pooling, and
+ * text measurement ({@link ScionText}).
  */
 public final class ScionViewMounter {
     private static final int OP_CREATE_VIEW = 1;
@@ -122,8 +128,48 @@ public final class ScionViewMounter {
     private static final int OP_LOAD_WEB_VIEW = 31;
     private static final int OP_BIND_PLATFORM_VIEW = 32;
     private static final int OP_UPDATE_PLATFORM_VIEW = 33;
+    private static final int OP_RETAIN_GHOST = 34;
+    private static final int OP_SET_PLACEHOLDER = 35;
+    private static final int OP_SET_TEXT_INSETS = 36;
+    private static final int OP_SET_SURFACE = 37;
+    private static final int OP_SET_CONTROL = 38;
+    private static final int OP_SET_A11Y_STATE = 39;
+    private static final int OP_SET_A11Y_TREE = 40;
+    private static final int OP_ANNOUNCE_SCREEN = 41;
+    private static final int A11Y_TREE_AUTO = 0;
+    private static final int A11Y_TREE_GROUP = 1;
+    private static final int A11Y_TREE_MODAL = 2;
+    private static final int A11Y_TREE_HIDDEN = 3;
     /** Non-mutation kinetic motion records (see scion-android OP_MOTION); 64+ never collides. */
     private static final int OP_MOTION = 64;
+    /** A new view's semantic tag, right behind its {@link #OP_CREATE_VIEW}. */
+    private static final int OP_SET_TAG = 65;
+    /** What a {@code scion:native:*} node shows (see {@link ScionNative}). */
+    private static final int OP_NATIVE = 66;
+
+    // --- scion_android::motion_wire protocol (one Choreographer frame of Rust physics) ---
+    /** {@code "SCNM"} little-endian, the motion frame magic. */
+    private static final int MOTION_MAGIC =
+            ('S') | ('C' << 8) | ('N' << 16) | ('M' << 24);
+    /** Motion protocol version this decoder speaks. */
+    private static final int MOTION_VERSION = 1;
+    /** Fixed motion header size in bytes. */
+    private static final int MOTION_HEADER_BYTES = 16;
+    /** Fixed per-node motion record size in bytes. */
+    private static final int MOTION_FRAME_BYTES = 44;
+    /** Fixed per-ghost motion record size in bytes. */
+    private static final int MOTION_GHOST_BYTES = 8;
+    private static final int MOTION_CH_TRANSLATE_X = 1;
+    private static final int MOTION_CH_TRANSLATE_Y = 1 << 1;
+    private static final int MOTION_CH_SCALE_X = 1 << 2;
+    private static final int MOTION_CH_SCALE_Y = 1 << 3;
+    private static final int MOTION_CH_ROTATE = 1 << 4;
+    private static final int MOTION_CH_OPACITY = 1 << 5;
+    private static final int MOTION_CH_CORNER_RADIUS = 1 << 6;
+    private static final int MOTION_CH_COLOR = 1 << 7;
+
+    /** The null node id: attaching to it puts a view in {@link #rootContainer}. */
+    private static final long ROOT_PARENT = 0x1FFFFFFFFL;
 
     private static final int KIND_SCREEN = 0;
     private static final int KIND_VIEW = 1;
@@ -135,16 +181,27 @@ public final class ScionViewMounter {
     private static final int KIND_METAL_SURFACE = 7;
     private static final int KIND_IMAGE = 8;
     private static final int KIND_PROGRESS_BAR = 9;
+    private static final int KIND_SHIMMER = 10;
     private static final int KIND_WEB_VIEW = 11;
     private static final int KIND_RICH_TEXT_INPUT = 12;
     private static final int KIND_PLATFORM_VIEW = 13;
+    private static final int KIND_SLIDER = 14;
+    private static final int KIND_SWITCH = 15;
+    private static final int KIND_SPINNER = 16;
 
     private static final int ROLE_BUTTON = 1;
     private static final int ROLE_HEADER = 2;
+    private static final int ROLE_TEXT = 3;
     private static final int ROLE_IMAGE = 4;
     private static final int ROLE_INPUT = 5;
+    private static final int ROLE_LINK = 6;
+    private static final int ROLE_TAB = 7;
     private static final int ROLE_LIST = 8;
     private static final int ROLE_ALERT = 9;
+    private static final int ROLE_SWITCH = 10;
+    private static final int ROLE_CHECKBOX = 11;
+    private static final int ROLE_RADIO = 12;
+    private static final int ROLE_SLIDER = 13;
 
     private static final int AXIS_HORIZONTAL = 1;
 
@@ -161,11 +218,13 @@ public final class ScionViewMounter {
 
     private static final int EVENT_TAP = 0;
     private static final int EVENT_TEXT_CHANGED = 1;
+    private static final int EVENT_FOCUS_CHANGED = 2;
     private static final int EVENT_SCROLL = 3;
     private static final int EVENT_SUBMIT = 4;
     private static final int EVENT_SWIPE = 6;
     private static final int EVENT_LONG_PRESS = 5;
     private static final int EVENT_NAVIGATION = 9;
+    private static final int EVENT_VALUE_CHANGED = 10;
 
     private static final String TAG = "Scion";
     private static final String BLANK_PAGE = "about:blank";
@@ -176,27 +235,37 @@ public final class ScionViewMounter {
     private final HashMap<Long, View> views = new HashMap<>();
     private final HashMap<Long, ViewGroup> childHosts = new HashMap<>();
     private final HashMap<Long, TextWatcher> textWatchers = new HashMap<>();
-    private final HashMap<Integer, ArrayDeque<View>> templatePools = new HashMap<>();
-    private final HashMap<Long, HashMap<Integer, View>> boundListSlots = new HashMap<>();
     private final ArrayDeque<String> routeStack = new ArrayDeque<>();
     private final HashMap<Long, WebView> webViews = new HashMap<>();
     /** Host views inside platform-view containers: node id -> (slot, view). */
     private final HashMap<Long, Object[]> platformViews = new HashMap<>();
     private final HashMap<Long, Long> navigationHandlers = new HashMap<>();
     private final HashMap<Long, Integer> imagePlaceholders = new HashMap<>();
-    private final HashMap<String, Typeface> fonts = new HashMap<>();
+    private final ScionText texts;
     /** Flat binary ByteBuffer decoder and persistent string intern cache. */
     private final ScionWireDecoder wireDecoder = new ScionWireDecoder();
     private final HashMap<Long, AppliedTextStyle> appliedTextStyles = new HashMap<>();
     private final HashMap<Long, AppliedBackground> appliedBackgrounds = new HashMap<>();
     private final HashMap<Long, AppliedAccessibility> appliedAccessibility = new HashMap<>();
-    private final TextPaint measurePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
     private final HashMap<Long, Animator[]> pulses = new HashMap<>();
+    /** Nodes whose visibility fade is still running. */
+    private final java.util.HashSet<Long> fading = new java.util.HashSet<>();
     private final HashMap<Long, Float> cornerRadii = new HashMap<>();
     /** In-flight shared-element morphs keyed by the flying (destination) node. */
     private final HashMap<Long, HeroFlight> heroFlights = new HashMap<>();
+    /** Scroll containers whose offset is reported to the Rust motion engine. */
+    private final HashSet<Long> motionScrolls = new HashSet<>();
+    /** Containers already carrying an {@code OnScrollChangeListener} that funnels through
+     * {@link #dispatchScroll}, so a motion binding never clobbers an event or parallax listener. */
+    private final HashSet<Long> scrollListening = new HashSet<>();
 
-    private FrameLayout activeSheetOverlay = null;
+    /** Semantic tags the mounter acts on (see {@link ScionChrome}), by node. */
+    private final HashMap<Long, String> tags = new HashMap<>();
+    /** Nodes tagged {@link ScionChrome#GLASS}, with the background their author gave them. */
+    private final HashMap<Long, Glass> glass = new HashMap<>();
+
+    private final ScionNative natives;
+
     private float density;
     private float fontScale;
     private boolean rtl = false;
@@ -205,13 +274,43 @@ public final class ScionViewMounter {
     public ScionViewMounter(
             ScionHost activity, FrameLayout rootContainer, float density, float fontScale) {
         this.activity = activity;
+        this.texts = new ScionText(activity);
         this.rootContainer = rootContainer;
+        this.natives = new ScionNative(activity, this, rootContainer);
+        childHosts.put(ROOT_PARENT, rootContainer);
         this.density = Math.max(density, 1f);
         this.fontScale = fontScale > 0f ? fontScale : 1f;
     }
 
+    /** Views whose background an effect drew: the background Rust sends again must not replace it. */
+    private final HashSet<Long> effectBackgrounds = new HashSet<>();
+    /** Nodes marked {@link #A11Y_TREE_MODAL} whose visibility traps TalkBack inside them. */
+    private final HashSet<Long> modalIds = new HashSet<>();
+    /** Saved importance for siblings hidden behind an active modal overlay. */
+    private final HashMap<View, Integer> modalSuppressedImportance = new HashMap<>();
+    /** Saved importance for children hidden inside an {@link #A11Y_TREE_GROUP} container. */
+    private final HashMap<View, Integer> groupSuppressedImportance = new HashMap<>();
+
+    /** Call once Rust has answered the metrics given to {@link #updateMetrics}. */
+    void metricsApplied() {
+        effectBackgrounds.clear();
+        // Night mode moves the colour of glass that has none of its own, and Rust has nothing to resend.
+        for (Map.Entry<Long, Glass> entry : glass.entrySet()) {
+            Glass own = entry.getValue();
+            setBackground(entry.getKey(), own.colorRgba, own.radiusDp, own.borderDp, own.borderRgba);
+        }
+    }
+
     public void updateMetrics(float density, float fontScale, boolean rtl) {
         float nextDensity = Math.max(density, 1f);
+        if (Math.abs(this.density - nextDensity) > 1e-4f) {
+            for (Map.Entry<Long, View> entry : views.entrySet()) {
+                ScionControls.rescale(entry.getValue(), nextDensity);
+                if (entry.getValue().getBackground() != null && !appliedBackgrounds.containsKey(entry.getKey())) {
+                    effectBackgrounds.add(entry.getKey());
+                }
+            }
+        }
         float nextFontScale = fontScale > 0f ? fontScale : 1f;
         if (Math.abs(this.density - nextDensity) > 1e-4f
                 || Math.abs(this.fontScale - nextFontScale) > 1e-4f) {
@@ -224,10 +323,17 @@ public final class ScionViewMounter {
     }
 
     private static final class AppliedTextStyle {
+        /** As Rust sent it, to apply again once its font arrives. */
+        float fontSize;
+        int weight;
+        int colorRgba;
+        String family;
+
         float sizeDp;
         int colorArgb;
         Typeface typeface;
-        boolean tnum;
+        ScionText.Traits traits;
+        int lineHeightPx;
     }
 
     private static final class AppliedBackground {
@@ -237,12 +343,29 @@ public final class ScionViewMounter {
         int borderArgb;
     }
 
-    private static final class AppliedAccessibility {
+    /** The background a glass node was given, before {@link ScionChrome#glassFill}. */
+    private static final class Glass {
+        int colorRgba;
+        float radiusDp;
+        float borderDp;
+        int borderRgba;
+        /** Its author gave it a shadow, which stands instead of ours. */
+        boolean shadowed;
+    }
+
+    /** What Rust said about a view to accessibility services, and the delegate that tells them. */
+    private static final class AppliedAccessibility extends View.AccessibilityDelegate {
         String label;
         int roleCode;
         String hint;
         boolean disabled;
         String testId;
+        String resourceName;
+        /** {@code A11yState::flags}: checked, selected and expanded, two bits each. */
+        int state;
+        String value;
+        /** {@code A11yTree::code}: auto, group, modal or hidden. */
+        int tree = A11Y_TREE_AUTO;
 
         boolean matches(String label, int roleCode, String hint, boolean disabled, String testId) {
             return this.roleCode == roleCode
@@ -251,16 +374,87 @@ public final class ScionViewMounter {
                     && Objects.equals(this.hint, hint)
                     && Objects.equals(this.testId, testId);
         }
+
+        /** 0 when Rust did not say, 1 for no and 2 for yes. */
+        private int said(int shift) {
+            return state >> shift & 3;
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(host, info);
+            if (resourceName != null) {
+                info.setViewIdResourceName(resourceName);
+            }
+            String className = accessibilityClass(roleCode);
+            if (className != null) {
+                info.setClassName(className);
+            }
+            if (disabled) {
+                info.setEnabled(false);
+            }
+            if (said(0) != 0) {
+                info.setCheckable(true);
+                info.setChecked(said(0) == 2);
+            }
+            if (said(2) != 0) {
+                info.setSelected(said(2) == 2);
+            }
+            if (said(4) != 0) {
+                // TalkBack says "collapsed" or "expanded" from which of the two is on offer.
+                info.addAction(
+                        said(4) == 2
+                                ? AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE
+                                : AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND);
+            }
+            if (hint == null) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                info.setHintText(hint);
+            }
+            if (host.isClickable()) {
+                // TalkBack reads this as "double tap to <hint>".
+                info.addAction(
+                        new AccessibilityNodeInfo.AccessibilityAction(
+                                AccessibilityNodeInfo.ACTION_CLICK, hint));
+            }
+        }
+
+        @Override
+        public void onInitializeAccessibilityEvent(View host, AccessibilityEvent event) {
+            super.onInitializeAccessibilityEvent(host, event);
+            if (said(0) != 0) {
+                event.setChecked(said(0) == 2);
+            }
+        }
+
+        @Override
+        public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
+            boolean toggles =
+                    action == AccessibilityNodeInfo.ACTION_EXPAND
+                            || action == AccessibilityNodeInfo.ACTION_COLLAPSE;
+            if (toggles && said(4) != 0) {
+                return host.performClick();
+            }
+            return super.performAccessibilityAction(host, action, arguments);
+        }
     }
 
     /** Releases the views that outlive their activity unless told to stop. */
     void release() {
+        natives.release();
         for (Long id : new ArrayList<>(views.keySet())) {
             destroyView(id);
         }
     }
 
-    /** Handles Android system back gesture/button by dismissing active sheets or popping routes. */
+    /** Whether pressing or swiping Back stays inside the app (false lets Android preview home). */
+    public boolean canHandleBack() {
+        return predictiveBackView() != null || !routeStack.isEmpty();
+    }
+
+    /** Handles Android system back gesture/button by popping routes. */
     public boolean handleBackPress() {
         // A visible predictive-back screen commits by delivering its Swipe handler.
         View back = predictiveBackView();
@@ -271,10 +465,6 @@ public final class ScionViewMounter {
                 activity.dispatchSwipe(handler, 1);
                 return true;
             }
-        }
-        if (activeSheetOverlay != null) {
-            dismissSheet(true);
-            return true;
         }
         if (!routeStack.isEmpty()) {
             popRoute(true);
@@ -362,6 +552,206 @@ public final class ScionViewMounter {
         return best;
     }
 
+    /**
+     * Applies one {@code Choreographer} frame of Rust-computed motion
+     * ({@code scion_android::motion_wire}): fixed-stride per-node records read straight out of the
+     * direct {@link ByteBuffer}, with no intermediate arrays and one JNI crossing per frame rather
+     * than one per animated property.
+     *
+     * <p>Only the channels flagged in each record's mask are touched; every other property keeps
+     * its last-applied value, because the Rust engine owns a layer's transform only while a track
+     * on that channel is live. Values arrive pre-converted (colors already {@code ColorInt}), so
+     * this method does no arithmetic on frame data beyond the density scale that turns Scion's
+     * device-independent points into Android pixels.
+     */
+    public void applyMotion(ByteBuffer buffer, int length) {
+        if (length < MOTION_HEADER_BYTES) {
+            return;
+        }
+        // Duplicate so the caller's byte order / position / limit are untouched.
+        ByteBuffer view = buffer.duplicate();
+        view.order(ByteOrder.LITTLE_ENDIAN);
+        view.position(0);
+
+        int magic = view.getInt();
+        if (magic != MOTION_MAGIC) {
+            Log.e(TAG, "dropping motion frame: bad magic " + Integer.toHexString(magic));
+            return;
+        }
+        int versionAndFlags = view.getInt();
+        int version = versionAndFlags & 0xFFFF;
+        if (version != MOTION_VERSION) {
+            Log.e(TAG, "dropping motion frame: unsupported version " + version);
+            return;
+        }
+        long frameCountL = view.getInt() & 0xFFFFFFFFL;
+        long ghostCountL = view.getInt() & 0xFFFFFFFFL;
+        long needed =
+                (long) MOTION_HEADER_BYTES
+                        + frameCountL * MOTION_FRAME_BYTES
+                        + ghostCountL * MOTION_GHOST_BYTES;
+        if (needed > length) {
+            Log.e(TAG, "dropping truncated motion frame: needs " + needed + ", has " + length);
+            return;
+        }
+        int frameCount = (int) frameCountL;
+        int ghostCount = (int) ghostCountL;
+
+        for (int i = 0; i < frameCount; i++) {
+            long id = unpackId(view.getInt(), view.getInt());
+            int changed = view.getInt();
+            float translateX = view.getFloat();
+            float translateY = view.getFloat();
+            float scaleX = view.getFloat();
+            float scaleY = view.getFloat();
+            float rotateDeg = view.getFloat();
+            float opacity = view.getFloat();
+            float cornerRadius = view.getFloat();
+            // Canonical 0xRRGGBBAA on the wire, like every other colour Rust sends.
+            int colorArgb = rgbaToArgb(view.getInt());
+            View target = views.get(id);
+            if (target == null) {
+                continue;
+            }
+            if ((changed & MOTION_CH_TRANSLATE_X) != 0) {
+                target.setTranslationX(translateX * density);
+            }
+            if ((changed & MOTION_CH_TRANSLATE_Y) != 0) {
+                target.setTranslationY(translateY * density);
+            }
+            if ((changed & MOTION_CH_SCALE_X) != 0) {
+                target.setScaleX(scaleX);
+            }
+            if ((changed & MOTION_CH_SCALE_Y) != 0) {
+                target.setScaleY(scaleY);
+            }
+            if ((changed & MOTION_CH_ROTATE) != 0) {
+                target.setRotation(rotateDeg);
+            }
+            if ((changed & MOTION_CH_OPACITY) != 0) {
+                target.setAlpha(Math.max(0f, Math.min(1f, opacity)));
+            }
+            if ((changed & (MOTION_CH_CORNER_RADIUS | MOTION_CH_COLOR)) != 0) {
+                applyMotionBackground(id, target, changed, cornerRadius, colorArgb);
+            }
+        }
+
+        for (int i = 0; i < ghostCount; i++) {
+            releaseGhost(unpackId(view.getInt(), view.getInt()));
+        }
+    }
+
+    /**
+     * Animates corner radius and background color by mutating the view's existing
+     * {@link GradientDrawable} in place, so a per-frame color or radius track allocates nothing.
+     * Falls back to a plain background color when the view has no gradient background to mutate.
+     */
+    private void applyMotionBackground(
+            long id, View target, int changed, float cornerRadius, int colorArgb) {
+        android.graphics.drawable.Drawable current = target.getBackground();
+        if (!(current instanceof GradientDrawable)) {
+            if ((changed & MOTION_CH_COLOR) != 0) {
+                target.setBackgroundColor(colorArgb);
+            }
+            return;
+        }
+        GradientDrawable drawable = (GradientDrawable) current;
+        if (glass.containsKey(id)) {
+            colorArgb = glassFill(id, colorArgb);
+        }
+        if ((changed & MOTION_CH_COLOR) != 0) {
+            drawable.setColor(colorArgb);
+        }
+        if ((changed & MOTION_CH_CORNER_RADIUS) != 0) {
+            drawable.setCornerRadius(cornerRadius * density);
+            clipToCorners(target, cornerRadius);
+            cornerRadii.put(id, cornerRadius);
+        }
+        // Keep the background cache honest so the next structural SetBackground does not skip a
+        // write believing the drawable still holds the pre-animation values.
+        AppliedBackground cached = appliedBackgrounds.get(id);
+        if (cached != null) {
+            if ((changed & MOTION_CH_COLOR) != 0) {
+                cached.fillArgb = colorArgb;
+            }
+            if ((changed & MOTION_CH_CORNER_RADIUS) != 0) {
+                cached.cornerRadiusDp = cornerRadius;
+            }
+        }
+    }
+
+    /**
+     * Hands {@code id}'s view to an exit that outlives the tree: everything else known about
+     * {@code id} is dropped, because the next tree reissues it. The view stays where it is, deaf
+     * to touches and hidden from TalkBack, until {@link #releaseGhost} frees it as {@code ghost}.
+     */
+    private void retainGhost(long id, long ghost) {
+        View view = views.remove(id);
+        WebView web = webViews.remove(id);
+        Object[] platformView = platformViews.remove(id);
+        TextWatcher watcher = textWatchers.get(id);
+        destroyView(id);
+        if (view == null) {
+            return;
+        }
+        view.animate().cancel();
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        view.setOnTouchListener(null);
+        view.setOnScrollChangeListener(null);
+        if (view instanceof TextView) {
+            if (watcher != null) {
+                ((TextView) view).removeTextChangedListener(watcher);
+            }
+            ((TextView) view).setOnEditorActionListener(null);
+        }
+        view.setOnFocusChangeListener(null);
+        view.clearFocus();
+        view.setFocusable(false);
+        view.setOnClickListener(null);
+        view.setOnLongClickListener(null);
+        view.setClickable(false);
+        view.setLongClickable(false);
+        if (view instanceof ScionFrameLayout) {
+            ((ScionFrameLayout) view).ghost = true;
+        } else if (view instanceof VerticalScroll) {
+            ((VerticalScroll) view).ghost = true;
+        } else if (view instanceof HorizontalScroll) {
+            ((HorizontalScroll) view).ghost = true;
+        }
+        ScionControls.silence(view);
+        views.put(ghost, view);
+        if (web != null) {
+            // Its navigation policy left with the node, so it may not go anywhere either.
+            web.stopLoading();
+            web.getSettings().setJavaScriptEnabled(false);
+            webViews.put(ghost, web);
+        }
+        if (platformView != null) {
+            platformViews.put(ghost, platformView);
+        }
+    }
+
+    /**
+     * Releases a ghost whose exit animation finished, removing its view for real.
+     *
+     * <p>A node leaving the Rust tree with an exit preset is never sent as {@code DestroyView}: its
+     * view stays in {@link #views} while the engine animates it, and is destroyed here, once.
+     */
+    void releaseGhost(long id) {
+        View view = views.get(id);
+        if (view == null) {
+            return;
+        }
+        // Reset the properties the engine drove so a recycled view never inherits a ghost's pose.
+        view.setTranslationX(0f);
+        view.setTranslationY(0f);
+        view.setScaleX(1f);
+        view.setScaleY(1f);
+        view.setRotation(0f);
+        view.setAlpha(1f);
+        destroyView(id);
+    }
+
     private static long unpackId(int hi, int lo) {
         return (((long) hi) << 32) | (lo & 0xFFFFFFFFL);
     }
@@ -372,14 +762,6 @@ public final class ScionViewMounter {
 
     private int dpToPx(float dp) {
         return Math.round(dp * density);
-    }
-
-    private static Typeface typefaceForWeight(int weight) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            int clamped = Math.max(100, Math.min(900, weight));
-            return Typeface.create(Typeface.DEFAULT, clamped, false);
-        }
-        return weight >= 600 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
     }
 
     private static String safeString(String[] strings, int index) {
@@ -429,39 +811,8 @@ public final class ScionViewMounter {
 
     /** Native text leaf measurement called by Rust's {@code AndroidTextMeasurer}. */
     public long measureText(
-            String text, float scaledFontSizeSp, int weight, float maxWidthDp) {
-        String sample = (text == null || text.isEmpty()) ? " " : text;
-        measurePaint.setTextSize(Math.max(1f, scaledFontSizeSp) * density);
-        measurePaint.setTypeface(typefaceForWeight(weight));
-
-        int widthLimitPx;
-        if (maxWidthDp >= 0f && Float.isFinite(maxWidthDp)) {
-            widthLimitPx = Math.max(1, (int) Math.ceil(maxWidthDp * density));
-        } else {
-            widthLimitPx = Math.max(1, (int) Math.ceil(Layout.getDesiredWidth(sample, measurePaint)));
-        }
-
-        StaticLayout layout =
-                StaticLayout.Builder.obtain(sample, 0, sample.length(), measurePaint, widthLimitPx)
-                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                        .setIncludePad(false)
-                        .build();
-
-        float maxLinePx = 0f;
-        int lineCount = layout.getLineCount();
-        for (int i = 0; i < lineCount; i++) {
-            maxLinePx = Math.max(maxLinePx, layout.getLineWidth(i));
-        }
-
-        float widthDp = (text == null || text.isEmpty()) ? 0f : (float) Math.ceil(maxLinePx / density);
-        if (maxWidthDp >= 0f && Float.isFinite(maxWidthDp)) {
-            widthDp = Math.min(widthDp, maxWidthDp);
-        }
-        float heightDp = (float) Math.ceil(layout.getHeight() / density);
-
-        long wBits = Float.floatToRawIntBits(Math.max(0f, widthDp)) & 0xFFFFFFFFL;
-        long hBits = Float.floatToRawIntBits(Math.max(0f, heightDp)) & 0xFFFFFFFFL;
-        return (wBits << 32) | hBits;
+            String text, float scaledFontSizeDp, int weight, float maxWidthDp, String family) {
+        return texts.measure(text, scaledFontSizeDp, weight, maxWidthDp, family, density);
     }
 
     /**
@@ -494,6 +845,50 @@ public final class ScionViewMounter {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     int kind = opcodes[oi++];
                     createView(id, kind);
+                    break;
+                }
+                case OP_SET_TAG: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    setTag(id, safeString(strings, opcodes[oi++]));
+                    break;
+                }
+                case OP_NATIVE: {
+                    ScionNative.Request request = new ScionNative.Request();
+                    request.id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    request.component = opcodes[oi++];
+                    request.flags = opcodes[oi++];
+                    request.open = opcodes[oi++];
+                    request.openHandler = unpackId(opcodes[oi++], opcodes[oi++]);
+                    request.valueHandler = unpackId(opcodes[oi++], opcodes[oi++]);
+                    request.tintArgb = rgbaToArgb(opcodes[oi++]);
+                    request.tag = safeString(strings, opcodes[oi++]);
+                    request.label = optString(strings, opcodes[oi++]);
+                    request.hint = optString(strings, opcodes[oi++]);
+                    request.title = optString(strings, opcodes[oi++]);
+                    request.message = optString(strings, opcodes[oi++]);
+                    request.anchor = unpackId(opcodes[oi++], opcodes[oi++]);
+                    request.items = new ScionNative.Item[opcodes[oi++]];
+                    for (int i = 0; i < request.items.length; i++) {
+                        ScionNative.Item item = new ScionNative.Item();
+                        item.label = safeString(strings, opcodes[oi++]);
+                        item.spoken = safeString(strings, opcodes[oi++]);
+                        item.symbol = optString(strings, opcodes[oi++]);
+                        item.flags = opcodes[oi++];
+                        item.tap = unpackId(opcodes[oi++], opcodes[oi++]);
+                        request.items[i] = item;
+                    }
+                    if ((request.flags & ScionNative.FLAG_VALUE) != 0) {
+                        request.value = floats[fi++];
+                        request.min = floats[fi++];
+                        request.max = floats[fi++];
+                        fi++; // step: every picker here moves by one
+                    }
+                    natives.apply(request);
+                    View asked = views.get(request.id);
+                    if (natives.holds(request.id) && asked instanceof ScionFrameLayout) {
+                        ((ScionFrameLayout) asked).holdsControl = true;
+                        makeRoom(asked);
+                    }
                     break;
                 }
                 case OP_DESTROY_VIEW: {
@@ -601,18 +996,12 @@ public final class ScionViewMounter {
                     break;
                 }
                 case OP_BIND_LIST_TEMPLATE: {
-                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    int templateId = opcodes[oi++];
-                    int itemCount = opcodes[oi++];
-                    bindListTemplate(id, templateId, itemCount);
+                    oi += 4; // node id, template, item count
+                    Log.w(TAG, "a lazy_list is empty on every host: use virtual_list");
                     break;
                 }
                 case OP_UPDATE_LIST_ITEM: {
-                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
-                    int templateId = opcodes[oi++];
-                    int slotIndex = opcodes[oi++];
-                    int itemIndex = opcodes[oi++];
-                    updateListItem(id, templateId, slotIndex, itemIndex);
+                    oi += 5; // Of a list whose rows no host has; see OP_BIND_LIST_TEMPLATE.
                     break;
                 }
                 case OP_PUSH_ROUTE: {
@@ -630,22 +1019,17 @@ public final class ScionViewMounter {
                     break;
                 }
                 case OP_PRESENT_SHEET: {
+                    // The op names a sheet but carries no content or handler, so a native card
+                    // would be empty and its dismissal unknown to the router. Rust owns the sheet.
                     String sheetId = safeString(strings, opcodes[oi++]);
-                    boolean animated = opcodes[oi++] != 0;
-                    int detentCount = opcodes[oi++];
-                    float primaryDetent = 0.55f;
-                    for (int d = 0; d < detentCount; d++) {
-                        float val = floats[fi++];
-                        if (d == 0) {
-                            primaryDetent = val;
-                        }
-                    }
-                    presentSheet(sheetId, primaryDetent, animated);
+                    oi++; // animated
+                    fi += opcodes[oi++]; // detents
+                    Log.d(TAG, "no native sheet for \"" + sheetId
+                            + "\": render it from the router's active sheet");
                     break;
                 }
                 case OP_DISMISS_SHEET: {
-                    boolean animated = opcodes[oi++] != 0;
-                    dismissSheet(animated);
+                    oi++; // Nothing native to dismiss; see OP_PRESENT_SHEET.
                     break;
                 }
                 case OP_REGISTER_FONT: {
@@ -653,7 +1037,7 @@ public final class ScionViewMounter {
                     int weightCode = opcodes[oi++];
                     int blobIndex = opcodes[oi++];
                     if (blobIndex >= 0 && blobIndex < frame.blobCount) {
-                        registerFont(family, weightCode, blobs[blobIndex]);
+                        registerFont(family, 400 + weightCode * 100, blobs[blobIndex]);
                     }
                     break;
                 }
@@ -661,7 +1045,9 @@ public final class ScionViewMounter {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     int color = rgbaToArgb(opcodes[oi++]);
                     View view = views.get(id);
-                    if (view != null) {
+                    if (view instanceof EditText) {
+                        ((EditText) view).setHintTextColor(color);
+                    } else if (view != null) {
                         imagePlaceholders.put(id, color);
                         appliedBackgrounds.remove(id);
                         view.setBackgroundColor(color);
@@ -685,6 +1071,7 @@ public final class ScionViewMounter {
                 case OP_SET_REFRESHING: {
                     // Pull to refresh needs androidx, which this runner does not bundle.
                     oi += 3;
+                    Log.d(TAG, "set_refreshing ignored: no pull-to-refresh control on Android");
                     break;
                 }
                 case OP_PRESENT_OVERLAY: {
@@ -762,6 +1149,116 @@ public final class ScionViewMounter {
                     updatePlatformView(id, safeString(strings, opcodes[oi++]));
                     break;
                 }
+                case OP_RETAIN_GHOST: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    long ghost = unpackId(opcodes[oi++], opcodes[oi++]);
+                    retainGhost(id, ghost);
+                    break;
+                }
+                case OP_SET_PLACEHOLDER: {
+                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    String text = optString(strings, opcodes[oi++]);
+                    if (view instanceof EditText) {
+                        ((EditText) view).setHint(text);
+                    }
+                    break;
+                }
+                case OP_SET_TEXT_INSETS: {
+                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    // Rounded down, so that they never take a pixel the text was measured to need.
+                    int top = (int) (floats[fi++] * density);
+                    int bottom = (int) (floats[fi++] * density);
+                    int left = (int) (floats[fi++] * density);
+                    int right = (int) (floats[fi++] * density);
+                    if (view != null) {
+                        view.setPadding(left, top, right, bottom);
+                    }
+                    break;
+                }
+                case OP_SET_SURFACE: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    View view = views.get(id);
+                    int corners = opcodes[oi++];
+                    boolean hasShadow = opcodes[oi++] != 0;
+                    int stops = opcodes[oi++];
+                    int shadow = 0;
+                    float x = 0f;
+                    float y = 0f;
+                    float blur = 0f;
+                    float spread = 0f;
+                    if (hasShadow) {
+                        shadow = rgbaToArgb(opcodes[oi++]);
+                        x = floats[fi++] * density;
+                        y = floats[fi++] * density;
+                        blur = floats[fi++] * density;
+                        spread = floats[fi++] * density;
+                    }
+                    boolean radial = false;
+                    float[] at = null;
+                    int[] colors = null;
+                    float[] positions = null;
+                    if (stops > 0) {
+                        radial = opcodes[oi++] == 1;
+                        at = new float[radial ? 3 : 1];
+                        for (int i = 0; i < at.length; i++) {
+                            at[i] = floats[fi++];
+                        }
+                        colors = new int[stops];
+                        positions = new float[stops];
+                        for (int i = 0; i < stops; i++) {
+                            colors[i] = rgbaToArgb(opcodes[oi++]);
+                            positions[i] = floats[fi++];
+                        }
+                    }
+                    // A shader effect is painted over whatever its node asks for.
+                    if (view == null || view.getBackground() instanceof ShaderDrawable) {
+                        break;
+                    }
+                    ScionSurface surface = surfaceOf(id, view);
+                    surface.setCorners(corners);
+                    surface.setShadow(mayCastShadow(id, view) ? shadow : 0, x, y, blur, spread);
+                    surface.setGradient(radial, at, colors, positions);
+                    if (glass.containsKey(id)) {
+                        glass.get(id).shadowed = hasShadow;
+                        raiseGlass(id, view);
+                    }
+                    Float radius = cornerRadii.get(id);
+                    clipToCorners(view, radius != null ? radius : 0f);
+                    view.invalidateOutline();
+                    break;
+                }
+                case OP_SET_CONTROL: {
+                    View view = views.get(unpackId(opcodes[oi++], opcodes[oi++]));
+                    boolean enabled = opcodes[oi++] != 0;
+                    int active = rgbaToArgb(opcodes[oi++]);
+                    int track = rgbaToArgb(opcodes[oi++]);
+                    int thumb = rgbaToArgb(opcodes[oi++]);
+                    float value = floats[fi++];
+                    float min = floats[fi++];
+                    float max = floats[fi++];
+                    float step = floats[fi++];
+                    if (view != null) {
+                        ScionControls.apply(
+                                view, enabled, active, track, thumb, value, min, max, step);
+                    }
+                    break;
+                }
+                case OP_SET_A11Y_STATE: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    int state = opcodes[oi++];
+                    setAccessibilityState(id, state, optString(strings, opcodes[oi++]));
+                    break;
+                }
+                case OP_SET_A11Y_TREE: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    setAccessibilityTree(id, opcodes[oi++]);
+                    break;
+                }
+                case OP_ANNOUNCE_SCREEN: {
+                    long id = unpackId(opcodes[oi++], opcodes[oi++]);
+                    announceScreen(id);
+                    break;
+                }
                 case OP_MOTION: {
                     long id = unpackId(opcodes[oi++], opcodes[oi++]);
                     int kind = opcodes[oi++];
@@ -791,6 +1288,10 @@ public final class ScionViewMounter {
             // After layout lands this frame's frames, so anchors measure their final positions.
             rootContainer.post(this::fitAnchors);
         }
+        activity.syncBackCallback();
+        if (!rootContainer.isAttachedToWindow()) {
+            rootContainer.post(activity::syncBackCallback);
+        }
     }
 
     private void createView(long id, int kind) {
@@ -813,14 +1314,14 @@ public final class ScionViewMounter {
                 break;
             }
             case KIND_TEXT: {
-                TextView tv = new TextView(activity);
-                tv.setIncludeFontPadding(false);
-                view = tv;
+                view = new TextView(activity);
                 break;
             }
             case KIND_BUTTON: {
                 Button btn = new Button(activity);
                 btn.setAllCaps(false);
+                // The theme's grey slab: a button looks as its node says, as on iOS.
+                btn.setBackground(null);
                 btn.setGravity(Gravity.CENTER);
                 btn.setPadding(0, 0, 0, 0);
                 btn.setMinWidth(0);
@@ -856,11 +1357,26 @@ public final class ScionViewMounter {
                 break;
             }
             case KIND_PROGRESS_BAR: {
-                ProgressBar bar =
-                        new ProgressBar(
-                                activity, null, android.R.attr.progressBarStyleHorizontal);
+                ProgressBar bar = new Bar(activity);
                 bar.setMax(PROGRESS_MAX);
                 view = bar;
+                break;
+            }
+            case KIND_SHIMMER: {
+                FrameLayout shimmer = new FrameLayout(activity);
+                childHosts.put(id, shimmer);
+                // Only the foreground pulses: SetVisibility and the motion engine own view alpha.
+                android.graphics.drawable.ColorDrawable tint =
+                        new android.graphics.drawable.ColorDrawable(Color.GRAY);
+                tint.setAlpha(24);
+                shimmer.setForeground(tint);
+                ObjectAnimator glow = ObjectAnimator.ofInt(tint, "alpha", 24, 80);
+                glow.setDuration(700);
+                glow.setRepeatCount(ValueAnimator.INFINITE);
+                glow.setRepeatMode(ValueAnimator.REVERSE);
+                glow.start();
+                pulses.put(id, new Animator[] {glow});
+                view = shimmer;
                 break;
             }
             case KIND_WEB_VIEW: {
@@ -882,7 +1398,19 @@ public final class ScionViewMounter {
                 break;
             }
             case KIND_PLATFORM_VIEW: {
-                view = new FrameLayout(activity);
+                view = new ScionFrameLayout(activity);
+                break;
+            }
+            case KIND_SLIDER: {
+                view = ScionControls.slider(activity, density);
+                break;
+            }
+            case KIND_SWITCH: {
+                view = ScionControls.toggle(activity, density);
+                break;
+            }
+            case KIND_SPINNER: {
+                view = ScionControls.spinner(activity);
                 break;
             }
             case KIND_METAL_SURFACE: {
@@ -902,11 +1430,36 @@ public final class ScionViewMounter {
                 break;
             }
         }
-        if (rtl && view instanceof TextView) {
-            // The root is pinned left-to-right for positioning, so text opts back in.
+        if (view instanceof TextView) {
+            ScionText.prepare((TextView) view);
+        }
+        if (rtl && (view instanceof TextView || view instanceof SeekBar)) {
+            // The root is pinned left-to-right for positioning, so text and sliders opt back in.
             view.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         }
         views.put(id, view);
+    }
+
+    /**
+     * Makes the view just created what its tag asks for. A tag is known only here: Rust sends it
+     * behind the view's creation, before anything styles or frames the view.
+     */
+    private void setTag(long id, String tag) {
+        View view = views.get(id);
+        if (view == null) {
+            return;
+        }
+        tags.put(id, tag);
+        if (!(view instanceof ScionFrameLayout)) {
+            return;
+        }
+        if (ScionChrome.CLIP.equals(tag)) {
+            ((ScionFrameLayout) view).clip = true;
+        } else if (ScionChrome.glassAlpha(tag) != 0) {
+            glass.put(id, new Glass());
+            // Rust sends no background for a node without one, and glass is never nothing.
+            setBackground(id, 0, 0f, 0f, 0);
+        }
     }
 
     private void performHaptic(int code) {
@@ -929,6 +1482,14 @@ public final class ScionViewMounter {
     }
 
     /** Plays one kinetic motion record (see scion-android OP_MOTION). */
+    /**
+     * The view's shared animator without the start delay an earlier entrance left on it: a view has
+     * one {@code ViewPropertyAnimator} for life, and it keeps every setting between uses.
+     */
+    private static ViewPropertyAnimator animate(View v) {
+        return v.animate().setStartDelay(0);
+    }
+
     private void playMotion(long id, int kind, long aux, long aux2, float[] f, int[] raw, float[] tail) {
         final View v = views.get(id);
         if (v == null) {
@@ -939,9 +1500,9 @@ public final class ScionViewMounter {
                 final float peak = f[0];
                 pace(v, 430);
                 v.animate().cancel();
-                v.animate().scaleX(peak).scaleY(peak).setDuration(130)
+                animate(v).scaleX(peak).scaleY(peak).setDuration(130)
                         .setInterpolator(new DecelerateInterpolator())
-                        .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(300)
+                        .withEndAction(() -> animate(v).scaleX(1f).scaleY(1f).setDuration(300)
                                 .setInterpolator(new OvershootInterpolator(2.2f)).start())
                         .start();
                 break;
@@ -951,7 +1512,7 @@ public final class ScionViewMounter {
                 v.setTranslationY(f[0] > 0.5f ? h * 0.6f : -h * 0.6f);
                 v.setAlpha(0f);
                 pace(v, 280);
-                v.animate().translationY(0f).alpha(1f).setDuration(280)
+                animate(v).translationY(0f).alpha(1f).setDuration(280)
                         .setInterpolator(new DecelerateInterpolator()).start();
                 break;
             }
@@ -988,13 +1549,22 @@ public final class ScionViewMounter {
                 break;
             }
             case 6: { // animate transform
-                pace(v, (long) (Math.max(0.05f, f[5]) * 1000f));
                 v.animate().cancel();
-                v.animate().translationX(f[0] * density).translationY(f[1] * density)
-                        .scaleX(f[2]).scaleY(f[2]).rotation((float) Math.toDegrees(f[3]))
-                        .alpha(Math.max(0f, Math.min(1f, f[4])))
-                        .setDuration((long) (Math.max(0.05f, f[5]) * 1000f))
-                        .setInterpolator(springInterpolator(f[6])).start();
+                if (f[5] <= 0f) {
+                    v.setTranslationX(f[0] * density);
+                    v.setTranslationY(f[1] * density);
+                    v.setScaleX(f[2]);
+                    v.setScaleY(f[2]);
+                    v.setRotation((float) Math.toDegrees(f[3]));
+                    v.setAlpha(Math.max(0f, Math.min(1f, f[4])));
+                } else {
+                    pace(v, (long) (Math.max(0.05f, f[5]) * 1000f));
+                    animate(v).translationX(f[0] * density).translationY(f[1] * density)
+                            .scaleX(f[2]).scaleY(f[2]).rotation((float) Math.toDegrees(f[3]))
+                            .alpha(Math.max(0f, Math.min(1f, f[4])))
+                            .setDuration((long) (Math.max(0.05f, f[5]) * 1000f))
+                            .setInterpolator(springInterpolator(f[6])).start();
+                }
                 break;
             }
             case 7: { // entrance
@@ -1004,7 +1574,7 @@ public final class ScionViewMounter {
                 v.setScaleX(f[2]);
                 v.setScaleY(f[2]);
                 pace(v, (long) f[0] + (long) (Math.max(0.05f, f[3]) * 1000f));
-                v.animate().alpha(target).translationY(0f).scaleX(1f).scaleY(1f)
+                animate(v).alpha(target).translationY(0f).scaleX(1f).scaleY(1f)
                         .setStartDelay((long) f[0])
                         .setDuration((long) (Math.max(0.05f, f[3]) * 1000f))
                         .setInterpolator(springInterpolator(f[4])).start();
@@ -1023,6 +1593,7 @@ public final class ScionViewMounter {
                 final float hPx = Math.max(1f, f[0] * density);
                 if (v instanceof ScrollView && header != null && Build.VERSION.SDK_INT >= 23) {
                     final long scrollId = id;
+                    scrollListening.add(id);
                     v.setOnScrollChangeListener((sv, x, y, ox, oy) -> {
                         dispatchScroll(scrollId, x, y);
                         header.setTranslationY(y * 0.45f);
@@ -1035,22 +1606,8 @@ public final class ScionViewMounter {
                 break;
             }
             case 10: { // gradient fill
-                int[] colors = {rgbaToArgb(raw[0]), rgbaToArgb(raw[1])};
-                GradientDrawable.Orientation[] dirs = {
-                    GradientDrawable.Orientation.LEFT_RIGHT, GradientDrawable.Orientation.TL_BR,
-                    GradientDrawable.Orientation.TOP_BOTTOM, GradientDrawable.Orientation.TR_BL,
-                    GradientDrawable.Orientation.RIGHT_LEFT, GradientDrawable.Orientation.BR_TL,
-                    GradientDrawable.Orientation.BOTTOM_TOP, GradientDrawable.Orientation.BL_TR
-                };
-                int octant = Math.floorMod(Math.round(f[0] / 45f), 8);
-                GradientDrawable g = new GradientDrawable(dirs[octant], colors);
-                Float radius = cornerRadii.get(id);
-                if (radius != null && radius > 0f) {
-                    g.setCornerRadius(radius * density);
-                }
-                appliedBackgrounds.remove(id);
-                v.setBackground(g);
-                v.setClipToOutline(radius != null && radius > 0f);
+                surfaceOf(id, v).setGradient(false, new float[] {f[0]},
+                        new int[] {rgbaToArgb(raw[0]), rgbaToArgb(raw[1])}, new float[] {0f, 1f});
                 break;
             }
             case 11: { // vector path (sparkline)
@@ -1093,6 +1650,15 @@ public final class ScionViewMounter {
                 predictiveBackId = id;
                 break;
             }
+            case 20: { // end back gesture
+                if (predictiveBackId == id) {
+                    predictiveBackId = 0;
+                }
+                break;
+            }
+            case 22: { // card dismiss gesture: a UIKit idiom; here the system back gesture dismisses
+                break;
+            }
             case 19: { // scroll to: f[0] = y (dp), f[1] = animated
                 if (v instanceof android.widget.ScrollView) {
                     android.widget.ScrollView scroll = (android.widget.ScrollView) v;
@@ -1101,6 +1667,18 @@ public final class ScionViewMounter {
                         scroll.smoothScrollTo(scroll.getScrollX(), y);
                     } else {
                         scroll.scrollTo(scroll.getScrollX(), y);
+                    }
+                }
+                break;
+            }
+            case 21: { // scroll to x: f[0] = x (dp), f[1] = animated
+                if (v instanceof HorizontalScrollView) {
+                    HorizontalScrollView scroll = (HorizontalScrollView) v;
+                    int x = Math.round(f[0] * density);
+                    if (f[1] > 0.5f) {
+                        scroll.smoothScrollTo(x, scroll.getScrollY());
+                    } else {
+                        scroll.scrollTo(x, scroll.getScrollY());
                     }
                 }
                 break;
@@ -1332,7 +1910,11 @@ public final class ScionViewMounter {
         if (style == 0) {
             GradientDrawable mask = new GradientDrawable();
             mask.setColor(Color.WHITE);
-            mask.setCornerRadius(radiusPx);
+            if (v.getBackground() instanceof ScionSurface) {
+                mask.setCornerRadii(((ScionSurface) v.getBackground()).cornerRadii(radiusPx));
+            } else {
+                mask.setCornerRadius(radiusPx);
+            }
             v.setForeground(new android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(argb), null, mask));
         } else {
@@ -1388,7 +1970,7 @@ public final class ScionViewMounter {
             pressed = now;
             Callback cb = getCallback();
             if (style == 1 && cb instanceof View) {
-                ((View) cb).animate().scaleX(now ? 0.97f : 1f).scaleY(now ? 0.97f : 1f)
+                animate((View) cb).scaleX(now ? 0.97f : 1f).scaleY(now ? 0.97f : 1f)
                         .setDuration(now ? 120 : 260).setInterpolator(springInterpolator(now ? 1f : 0.8f)).start();
             }
             if (anim != null) {
@@ -1453,13 +2035,20 @@ public final class ScionViewMounter {
     /** One-axis drag with asymptotic resistance past `limitPx`; springs home with velocity. */
     private void attachRubberBand(View v, boolean horizontal, float limitPx, float response, float damping) {
         final float[] start = new float[2];
+        final float[] baseOffset = new float[1];
+        final ValueAnimator[] homeAnim = new ValueAnimator[1];
         final ScionVelocity tracker = new ScionVelocity();
         v.setOnTouchListener((view, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    if (homeAnim[0] != null) {
+                        homeAnim[0].cancel();
+                        homeAnim[0] = null;
+                    }
+                    view.animate().cancel();
                     start[0] = e.getRawX();
                     start[1] = e.getRawY();
-                    view.animate().cancel();
+                    baseOffset[0] = horizontal ? view.getTranslationX() : view.getTranslationY();
                     tracker.reset();
                     tracker.addMovement(e, true);
                     pace(view, 1000);
@@ -1468,7 +2057,7 @@ public final class ScionViewMounter {
                     // Every batched digitizer sample, not just the latest.
                     tracker.addMovement(e, true);
                     pace(view, 250);
-                    float raw = horizontal ? e.getRawX() - start[0] : e.getRawY() - start[1];
+                    float raw = baseOffset[0] + (horizontal ? e.getRawX() - start[0] : e.getRawY() - start[1]);
                     float d = Math.abs(raw) <= limitPx ? raw
                             : Math.copySign(limitPx + rubberBand(Math.abs(raw) - limitPx, limitPx), raw);
                     if (horizontal) {
@@ -1481,11 +2070,12 @@ public final class ScionViewMounter {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     float current = horizontal ? view.getTranslationX() : view.getTranslationY();
-                    if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                    boolean cancelled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
+                    if (!cancelled) {
                         tracker.addMovement(e, true);
                     }
                     float[] v2 = tracker.velocity();
-                    float velocity = horizontal ? v2[0] : v2[1];
+                    float velocity = cancelled ? 0f : (horizontal ? v2[0] : v2[1]);
                     final float launch = Math.abs(current) > 1f ? -velocity / current : 0f;
                     final float settle = HeroFlight.settle(response, damping);
                     ValueAnimator home = ValueAnimator.ofFloat(0f, 1f);
@@ -1499,6 +2089,7 @@ public final class ScionViewMounter {
                             view.setTranslationY(current * (1f - p));
                         }
                     });
+                    homeAnim[0] = home;
                     pace(view, (long) (settle * 1000f));
                     home.start();
                     return true;
@@ -1548,7 +2139,7 @@ public final class ScionViewMounter {
     }
 
     private void resetPredictiveBack(View v, boolean committed) {
-        v.animate().scaleX(1f).scaleY(1f).translationX(0f)
+        animate(v).scaleX(1f).scaleY(1f).translationX(0f)
                 .setDuration(committed ? 200 : 380).setInterpolator(springInterpolator(committed ? 1f : 0.8f))
                 .withEndAction(() -> {
                     v.setClipToOutline(false);
@@ -2032,6 +2623,7 @@ public final class ScionViewMounter {
         float startTranslation;
         boolean dragging;
         boolean pastDetent;
+        ValueAnimator releaseAnim;
         final ScionVelocity velocity = new ScionVelocity();
 
         SwipeTracker(View content, float reveal) {
@@ -2043,6 +2635,10 @@ public final class ScionViewMounter {
         boolean intercept(ViewGroup row, MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    if (releaseAnim != null) {
+                        releaseAnim.cancel();
+                        releaseAnim = null;
+                    }
                     downX = e.getX();
                     downY = e.getY();
                     startTranslation = content.getTranslationX();
@@ -2108,6 +2704,7 @@ public final class ScionViewMounter {
                     release.setDuration((long) (settle * 1000f));
                     release.setInterpolator(p -> 1f - HeroFlight.state(response, zeta, launch, p * settle)[0]);
                     release.addUpdateListener(a -> content.setTranslationX(from + distance * (float) a.getAnimatedValue()));
+                    releaseAnim = release;
                     pace(content, (long) (settle * 1000f));
                     release.start();
                     dragging = false;
@@ -2119,6 +2716,13 @@ public final class ScionViewMounter {
         }
     }
 
+    /** The horizontal {@link ProgressBar}, whose colours are a node's text and background colours. */
+    private static final class Bar extends ProgressBar {
+        Bar(Context context) {
+            super(context, null, android.R.attr.progressBarStyleHorizontal);
+        }
+    }
+
     /** Container that can host a native swipe-row gesture. */
     private final class ScionFrameLayout extends FrameLayout {
         SwipeTracker swipe;
@@ -2126,11 +2730,74 @@ public final class ScionViewMounter {
         ShaderDrawable ripple;
         /** Overlay scrim: its tap only dismisses when the touch-down landed on the backdrop. */
         boolean backdrop;
+        /** Leaving content: touches fall through to what is behind it. */
+        boolean ghost;
+        /** Holds a native view that keeps every touch that begins on it. */
+        boolean hostFirst;
+        /** Holds a control of {@link ScionNative}, which fills it. */
+        boolean holdsControl;
+        /** Tagged {@link ScionChrome#CLIP}: the parents around it clip nothing, so it clips itself. */
+        boolean clip;
+        private ValueAnimator reveal;
         float downX;
         float downY;
 
         ScionFrameLayout(android.content.Context context) {
             super(context);
+        }
+
+        @Override
+        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            super.onSizeChanged(width, height, oldWidth, oldHeight);
+            if (clip && reveal == null) {
+                keepInside(this, width, height);
+            }
+        }
+
+        /**
+         * Uncovers a clipping container from {@code from} to its new {@code height}. The frame itself
+         * is already the new one, and the views below it slide there: with the same time and curve,
+         * the edge of what shows stays on top of them.
+         */
+        void reveal(int width, int from, int height, long ms, TimeInterpolator curve) {
+            if (reveal != null) {
+                Rect shown = getClipBounds();
+                from = shown != null ? shown.bottom : from;
+                reveal.cancel();
+            }
+            keepInside(this, width, from);
+            ValueAnimator edge = ValueAnimator.ofInt(from, height);
+            edge.setDuration(ms);
+            edge.setInterpolator(curve);
+            edge.addUpdateListener(a -> keepInside(this, width, (int) a.getAnimatedValue()));
+            edge.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator done) {
+                    reveal = null;
+                    keepInside(ScionFrameLayout.this, width, height);
+                }
+            });
+            reveal = edge;
+            edge.start();
+        }
+
+        /** A fading view drawn through a layer of its own size would lose its shadow meanwhile. */
+        @Override
+        public boolean hasOverlappingRendering() {
+            Drawable background = getBackground();
+            return !(background instanceof ScionSurface && ((ScionSurface) background).hasShadow());
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent e) {
+            if (ghost) {
+                return false;
+            }
+            // Asked before the native view gets the touch: one that handles it never calls back here.
+            if (hostFirst && e.getActionMasked() == MotionEvent.ACTION_DOWN && getParent() != null) {
+                getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            return super.dispatchTouchEvent(e) || hostFirst;
         }
 
         @Override
@@ -2162,7 +2829,15 @@ public final class ScionViewMounter {
         appliedTextStyles.remove(id);
         appliedBackgrounds.remove(id);
         appliedAccessibility.remove(id);
+        boolean wasModal = modalIds.remove(id);
+        if (view != null) {
+            modalSuppressedImportance.remove(view);
+            groupSuppressedImportance.remove(view);
+        }
         cornerRadii.remove(id);
+        tags.remove(id);
+        glass.remove(id);
+        natives.forget(id);
         swipeHandlers.remove(id);
         anchors.remove(id);
         anchorGaps.remove(id);
@@ -2170,8 +2845,17 @@ public final class ScionViewMounter {
             predictiveBackId = 0;
         }
         wantedImages.remove(id);
+        symbols.remove(id);
+        fading.remove(id);
         imageTokens.remove(id);
         scrollHandlers.remove(id);
+        // Gesture bindings die with the view; Rust re-binds if a recycled node wants one again.
+        motionScrolls.remove(id);
+        scrollListening.remove(id);
+        if (view != null) {
+            view.animate().cancel();
+            view.setOnTouchListener(null);
+        }
         HeroFlight flight = heroFlights.remove(id);
         if (flight != null && flight.animator != null) {
             flight.animator.cancel();
@@ -2181,9 +2865,11 @@ public final class ScionViewMounter {
         WebView web = webViews.remove(id);
         childHosts.remove(id);
         textWatchers.remove(id);
-        boundListSlots.remove(id);
         if (view != null && view.getParent() instanceof ViewGroup) {
             ((ViewGroup) view.getParent()).removeView(view);
+        }
+        if (wasModal) {
+            syncModals();
         }
         if (web != null) {
             web.stopLoading();
@@ -2210,6 +2896,14 @@ public final class ScionViewMounter {
             child.setLayoutParams(new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.START));
         }
         host.addView(child, clampedIndex);
+        makeRoom(child);
+        AppliedAccessibility parentA11y = appliedAccessibility.get(parentId);
+        if (parentA11y != null && parentA11y.tree == A11Y_TREE_GROUP) {
+            suppressGroupChild(child, true);
+        }
+        if (modalIds.contains(childId)) {
+            syncModals();
+        }
     }
 
     private void detachChild(long parentId, long childId) {
@@ -2217,6 +2911,10 @@ public final class ScionViewMounter {
         View child = views.get(childId);
         if (host != null && child != null && child.getParent() == host) {
             host.removeView(child);
+            suppressGroupChild(child, false);
+            if (modalIds.contains(childId)) {
+                syncModals();
+            }
         }
     }
 
@@ -2238,11 +2936,13 @@ public final class ScionViewMounter {
         int xPx = dpToPx(xDp);
         int yPx = dpToPx(yDp);
         if (view instanceof ImageView) {
+            keepImageInsideItsFrame((ImageView) view, wPx, hPx);
             imageFrameChanged(id, (ImageView) view, wPx, hPx);
         }
 
         int prevX = 0;
         int prevY = 0;
+        int prevH = 0;
         boolean hadPrev = false;
         FrameLayout.LayoutParams lp = null;
         if (view.getLayoutParams() instanceof FrameLayout.LayoutParams) {
@@ -2256,6 +2956,7 @@ public final class ScionViewMounter {
             }
             prevX = lp.leftMargin;
             prevY = lp.topMargin;
+            prevH = lp.height;
             hadPrev = lp.width > 0 || lp.height > 0;
             lp.width = wPx;
             lp.height = hPx;
@@ -2269,19 +2970,38 @@ public final class ScionViewMounter {
         }
         view.setLayoutParams(lp);
 
-        if (transitionMode != 0 && durationMs > 0 && hadPrev && (prevX != xPx || prevY != yPx)) {
+        if (transitionMode == 0 || durationMs <= 0 || !hadPrev) {
+            return;
+        }
+        TimeInterpolator curve =
+                transitionMode == 2
+                        ? new OvershootInterpolator(Math.max(0.2f, 1.4f - damping))
+                        : new DecelerateInterpolator();
+        if (prevH != hPx && view instanceof ScionFrameLayout && ((ScionFrameLayout) view).clip) {
+            ((ScionFrameLayout) view).reveal(wPx, prevH, hPx, durationMs, curve);
+        }
+        if (prevX != xPx || prevY != yPx) {
             view.animate().cancel();
             view.setTranslationX(prevX - xPx);
             view.setTranslationY(prevY - yPx);
-            view.animate()
+            animate(view)
                     .translationX(0f)
                     .translationY(0f)
                     .setDuration(durationMs)
-                    .setInterpolator(
-                            transitionMode == 2
-                                    ? new OvershootInterpolator(Math.max(0.2f, 1.4f - damping))
-                                    : new DecelerateInterpolator())
+                    .setInterpolator(curve)
                     .start();
+        }
+    }
+
+    /** Whether {@code view} is a control that may be lower than a finger. */
+    private static boolean isSmall(View view) {
+        return view instanceof ScionFrameLayout ? ((ScionFrameLayout) view).holdsControl : ScionControls.isSwitch(view);
+    }
+
+    /** Lets a finger beside {@code view} hit it. Its frame stays the one Rust gave it. */
+    private static void makeRoom(View view) {
+        if (isSmall(view) && view.getParent() instanceof ViewGroup) {
+            ScionTouchRoom.make((ViewGroup) view.getParent(), ScionViewMounter::isSmall);
         }
     }
 
@@ -2332,116 +3052,155 @@ public final class ScionViewMounter {
         if (handler != null) {
             activity.dispatchScroll(handler, xPx / density, yPx / density);
         }
+        if (motionScrolls.contains(id)) {
+            activity.dispatchScrollMotion(id, xPx / density, yPx / density);
+        }
     }
 
     /**
-     * Decodes scion_layout::rich spans ("\u0001attrs\u0002text" per span) into a Spannable over
-     * the TextView's base style: w(weight) c(RRGGBBAA) s(scale) x(strike) u(underline)
-     * t(tabular) l(link, rest of attrs). Linked spans deliver a Started navigation event with
-     * their target to the node's navigation handler.
+     * Attaches a drag recognizer whose only job is to report samples to the Rust motion engine.
+     *
+     * <p>It reads touch slop and velocity from the platform, converts both to logical points, and
+     * forwards them. It never moves the view, never decides whether a flick opened something, and
+     * holds no physics: the engine writes the resulting translation back through
+     * {@link #applyMotion}. {@code axis} is 0 (X), 1 (Y) or 2 (both), and is used only to decide
+     * which direction claims the gesture from a scrolling ancestor.
      */
-    private CharSequence richSpans(final long id, String encoded) {
-        android.text.SpannableStringBuilder out = new android.text.SpannableStringBuilder();
-        boolean hasLinks = false;
-        for (String chunk : encoded.split("\u0001")) {
-            if (chunk.isEmpty()) {
-                continue;
-            }
-            int sep = chunk.indexOf('\u0002');
-            String attrs = sep >= 0 ? chunk.substring(0, sep) : "";
-            String body = sep >= 0 ? chunk.substring(sep + 1) : chunk;
-            int start = out.length();
-            out.append(body);
-            int end = out.length();
-            if (end == start) {
-                continue;
-            }
-            int flags = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
-            String rest = attrs;
-            while (!rest.isEmpty()) {
-                if (rest.charAt(0) == 'l') {
-                    final String url = rest.substring(1);
-                    hasLinks = true;
-                    out.setSpan(new android.text.style.ClickableSpan() {
-                        @Override
-                        public void onClick(View widget) {
-                            Long handler = navigationHandlers.get(id);
-                            if (handler != null) {
-                                activity.dispatchNavigation(handler, 0, url);
-                            }
-                        }
-
-                        @Override
-                        public void updateDrawState(TextPaint ds) {
-                            // Keep the span's own color / underline (set by sibling spans).
-                        }
-                    }, start, end, flags);
-                    break;
-                }
-                int semi = rest.indexOf(';');
-                String item = semi >= 0 ? rest.substring(0, semi) : rest;
-                rest = semi >= 0 ? rest.substring(semi + 1) : "";
-                if (item.isEmpty()) {
-                    continue;
-                }
-                String value = item.substring(1);
-                try {
-                    switch (item.charAt(0)) {
-                        case 'w': {
-                            int w = Integer.parseInt(value);
-                            if (Build.VERSION.SDK_INT >= 28) {
-                                out.setSpan(new android.text.style.TypefaceSpan(
-                                        Typeface.create(Typeface.DEFAULT, Math.max(1, Math.min(1000, w)), false)),
-                                        start, end, flags);
-                            } else if (w >= 600) {
-                                out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, end, flags);
-                            }
-                            break;
-                        }
-                        case 'c':
-                            out.setSpan(new android.text.style.ForegroundColorSpan(
-                                    rgbaToArgb((int) Long.parseLong(value, 16))), start, end, flags);
-                            break;
-                        case 's':
-                            out.setSpan(new android.text.style.RelativeSizeSpan(Float.parseFloat(value)),
-                                    start, end, flags);
-                            break;
-                        case 'x':
-                            out.setSpan(new android.text.style.StrikethroughSpan(), start, end, flags);
-                            break;
-                        case 'u':
-                            out.setSpan(new android.text.style.UnderlineSpan(), start, end, flags);
-                            break;
-                        case 't':
-                            out.setSpan(new TabularSpan(), start, end, flags);
-                            break;
-                        default:
-                            break;
-                    }
-                } catch (NumberFormatException ignored) {
-                    // Malformed attribute: render the span unstyled.
-                }
-            }
-        }
+    void bindPanMotion(final long id, final int axis) {
         View view = views.get(id);
-        if (hasLinks && view instanceof TextView) {
-            ((TextView) view).setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
-            ((TextView) view).setHighlightColor(Color.TRANSPARENT);
+        if (view == null) {
+            return;
         }
-        return out;
+        view.setOnTouchListener(new MotionPanTracker(id, axis));
     }
 
-    /** Tabular (fixed-width) numerals for one span. */
-    private static final class TabularSpan extends android.text.style.MetricAffectingSpan {
-        @Override
-        public void updateMeasureState(TextPaint paint) {
-            paint.setFontFeatureSettings("tnum");
+    /**
+     * Watches a scroll container's offset for a {@code .on_scroll_motion(..)} binding. Re-uses the
+     * listener an event handler or parallax header already installed when there is one, because a
+     * {@code View} holds exactly one {@code OnScrollChangeListener}.
+     */
+    void bindScrollMotion(final long id) {
+        motionScrolls.add(id);
+        View view = views.get(id);
+        if (view == null || Build.VERSION.SDK_INT < 23 || !scrollListening.add(id)) {
+            return;
+        }
+        view.setOnScrollChangeListener((v, x, y, ox, oy) -> dispatchScroll(id, x, y));
+    }
+
+    /**
+     * Pure reporter for one node's drag. Tracks the gesture far enough to know when it started and
+     * how fast it ended, in logical points, and forwards each phase to Rust. Until the drag starts
+     * the view handles the touch too, so a tap or a long press still reaches its listeners.
+     */
+    private final class MotionPanTracker implements View.OnTouchListener {
+        private final long id;
+        private final int axis;
+        private final int slop;
+        private final ScionVelocity velocity = new ScionVelocity();
+        private float downX;
+        private float downY;
+        private boolean dragging;
+
+        MotionPanTracker(long id, int axis) {
+            this.id = id;
+            this.axis = axis;
+            this.slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        }
+
+        private void report(int phase, float dxPx, float dyPx, float vxPx, float vyPx) {
+            activity.dispatchPanMotion(
+                    id, phase, dxPx / density, dyPx / density, vxPx / density, vyPx / density);
         }
 
         @Override
-        public void updateDrawState(TextPaint paint) {
-            paint.setFontFeatureSettings("tnum");
+        public boolean onTouch(View v, MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getRawX();
+                    downY = e.getRawY();
+                    dragging = false;
+                    velocity.reset();
+                    velocity.addMovement(e, false);
+                    // Claim the touch so ACTION_MOVE still arrives; the gesture only becomes a
+                    // drag once it clears slop.
+                    v.onTouchEvent(e);
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    velocity.addMovement(e, false);
+                    float dx = e.getRawX() - downX;
+                    float dy = e.getRawY() - downY;
+                    if (!dragging) {
+                        boolean past =
+                                axis == 0
+                                        ? Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)
+                                        : axis == 1
+                                                ? Math.abs(dy) > slop && Math.abs(dy) > Math.abs(dx)
+                                                : Math.abs(dx) > slop || Math.abs(dy) > slop;
+                        if (!past) {
+                            v.onTouchEvent(e);
+                            return true;
+                        }
+                        dragging = true;
+                        // A drag is neither a tap nor a long press.
+                        MotionEvent cancel = MotionEvent.obtain(e);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        v.onTouchEvent(cancel);
+                        cancel.recycle();
+                        if (v.getParent() != null) {
+                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        // Began carries no translation: the engine reads it as "catch this view".
+                        report(0, 0f, 0f, 0f, 0f);
+                    }
+                    pace(v, 250);
+                    report(1, dx, dy, 0f, 0f);
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    boolean cancelled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
+                    if (!cancelled) {
+                        velocity.addMovement(e, false);
+                    }
+                    if (dragging) {
+                        float[] vel = cancelled ? new float[] {0f, 0f} : velocity.velocity();
+                        report(
+                                cancelled ? 3 : 2,
+                                e.getRawX() - downX,
+                                e.getRawY() - downY,
+                                vel[0],
+                                vel[1]);
+                    } else {
+                        v.onTouchEvent(e);
+                    }
+                    dragging = false;
+                    return true;
+                }
+                default:
+                    return dragging;
+            }
         }
+    }
+
+    /** What the text or button {@code id} shows for {@code text}; tapped links reach its navigation handler. */
+    private void showText(long id, TextView tv, String text) {
+        AppliedTextStyle style = appliedTextStyles.get(id);
+        ScionText.Traits traits = style != null ? style.traits : texts.traits(null);
+        CharSequence content = texts.content(text, traits, style != null ? style.lineHeightPx : 0, url -> {
+            Long handler = navigationHandlers.get(id);
+            if (handler != null) {
+                activity.dispatchNavigation(handler, 0, url);
+            }
+        });
+        if (content instanceof android.text.Spanned) {
+            android.text.Spanned spanned = (android.text.Spanned) content;
+            if (spanned.getSpans(0, spanned.length(), android.text.style.ClickableSpan.class).length > 0) {
+                tv.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+                tv.setHighlightColor(Color.TRANSPARENT);
+            }
+        }
+        tv.setText(content);
     }
 
     private void setText(long id, String text) {
@@ -2450,24 +3209,24 @@ public final class ScionViewMounter {
             return;
         }
         TextView tv = (TextView) view;
-        if (!(tv instanceof EditText) && text.startsWith("\u0001")) {
-            if (!text.equals(richTexts.get(id))) {
-                richTexts.put(id, text);
-                tv.setText(richSpans(id, text));
+        if (!(tv instanceof EditText)) {
+            boolean rich = ScionText.isRich(text);
+            String previous = rich ? richTexts.put(id, text) : richTexts.remove(id);
+            boolean shown = rich
+                    ? text.equals(previous)
+                    : previous == null && text.contentEquals(tv.getText());
+            if (!shown) {
+                showText(id, tv, text);
             }
             return;
         }
-        richTexts.remove(id);
-        CharSequence current = tv.getText();
-        if (current != null && current.toString().equals(text)) {
+        if (text.contentEquals(tv.getText())) {
             return;
         }
         updatingTextFromRust = true;
         try {
             tv.setText(text);
-            if (tv instanceof EditText) {
-                ((EditText) tv).setSelection(text.length());
-            }
+            ((EditText) tv).setSelection(tv.length());
         } finally {
             updatingTextFromRust = false;
         }
@@ -2476,98 +3235,118 @@ public final class ScionViewMounter {
     private void setTextStyle(
             long id, float fontSize, int weight, int colorRgba, String family) {
         View view = views.get(id);
+        if (view instanceof ImageView) {
+            symbol(id).style(rgbaToArgb(colorRgba), weight);
+            return;
+        }
+        if (view instanceof Bar && (colorRgba & 0xFF) != 0) {
+            ((ProgressBar) view).setProgressTintList(
+                    android.content.res.ColorStateList.valueOf(rgbaToArgb(colorRgba)));
+            return;
+        }
         if (!(view instanceof TextView)) {
             return;
         }
         TextView tv = (TextView) view;
-        // `scion:` families are a text-traits list shared with scion-layout:
-        // tnum (tabular numerals), cap=<x> (Dynamic Type cap), secure (password masking).
-        boolean tnum = false;
-        boolean secure = false;
-        float cap = -1f;
-        if (family != null && family.startsWith("scion:")) {
-            for (String raw : family.substring(6).split(",")) {
-                String t = raw.trim();
-                if (t.equals("tnum")) {
-                    tnum = true;
-                } else if (t.equals("secure")) {
-                    secure = true;
-                } else if (t.startsWith("cap=")) {
-                    try {
-                        cap = Float.parseFloat(t.substring(4));
-                    } catch (NumberFormatException ignored) {
-                        cap = -1f;
-                    }
-                }
-            }
-        }
-        float scale = cap >= 1f ? Math.min(fontScale, cap) : fontScale;
+        ScionText.Traits traits = texts.traits(family);
+        boolean secure = traits.secure;
+        boolean multiline = traits.multiline;
         if (tv instanceof EditText) {
             int password = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
             int current = tv.getInputType();
+            if (secure != (current == password)) {
+                // Changing to or from a password field also changes its typeface.
+                appliedTextStyles.remove(id);
+            }
             if (secure && current != password) {
                 tv.setInputType(password);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    tv.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
+                }
             } else if (!secure && current == password) {
-                tv.setInputType(InputType.TYPE_CLASS_TEXT);
+                // Shown, and a password all the same: the keyboard must not suggest or learn it.
+                tv.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+            }
+            if (multiline && !secure
+                    && (tv.getInputType() & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) {
+                // This input type also turns single-line mode off.
+                tv.setInputType(
+                        InputType.TYPE_CLASS_TEXT
+                                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                tv.setGravity(Gravity.TOP | Gravity.START);
+                int padV = dpToPx(8f);
+                tv.setPadding(tv.getPaddingLeft(), padV, tv.getPaddingRight(), padV);
             }
         }
-        float scaledSizeDp = Math.max(1f, fontSize * scale);
+        float sizeDp = Math.max(1f, fontSize * traits.fontScale(fontScale));
         int argb = rgbaToArgb(colorRgba);
-        Typeface font = family == null ? null : fonts.get(fontKey(family, weight));
-        Typeface targetTypeface = font != null ? font : typefaceForWeight(weight);
+        Typeface typeface = texts.typeface(traits.family, weight);
+        // A text field keeps the font's own spacing, as on iOS.
+        int lineHeightPx = tv instanceof EditText ? 0 : traits.lineHeightPx(sizeDp * density);
 
-        AppliedTextStyle cached = appliedTextStyles.get(id);
-        if (cached == null) {
-            cached = new AppliedTextStyle();
-            cached.sizeDp = scaledSizeDp;
-            cached.colorArgb = argb;
-            cached.typeface = targetTypeface;
-            cached.tnum = tnum;
-            appliedTextStyles.put(id, cached);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, scaledSizeDp);
+        AppliedTextStyle applied = appliedTextStyles.get(id);
+        boolean fresh = applied == null;
+        if (fresh) {
+            applied = new AppliedTextStyle();
+            appliedTextStyles.put(id, applied);
+        }
+        applied.fontSize = fontSize;
+        applied.weight = weight;
+        applied.colorRgba = colorRgba;
+        applied.family = family;
+        if (fresh || Math.abs(applied.sizeDp - sizeDp) > 1e-4f) {
+            applied.sizeDp = sizeDp;
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeDp);
+        }
+        if (fresh || applied.colorArgb != argb) {
+            applied.colorArgb = argb;
             tv.setTextColor(argb);
-            tv.setTypeface(targetTypeface);
-            tv.setFontFeatureSettings(tnum ? "tnum" : null);
+        }
+        boolean newTypeface = fresh || !Objects.equals(applied.typeface, typeface);
+        if (newTypeface) {
+            applied.typeface = typeface;
+            tv.setTypeface(typeface);
+        }
+        if (fresh || applied.traits != traits) {
+            applied.traits = traits;
+            tv.setFontFeatureSettings(traits.features());
+            if (tv instanceof EditText) {
+                tv.setGravity(traits.align | (tv.getGravity() & Gravity.VERTICAL_GRAVITY_MASK));
+            } else {
+                tv.setLetterSpacing(traits.letterSpacing);
+                tv.setMaxLines(traits.maxLines > 0 ? traits.maxLines : Integer.MAX_VALUE);
+                tv.setEllipsize(traits.maxLines > 0 ? android.text.TextUtils.TruncateAt.END : null);
+                if (!(tv instanceof Button)) {
+                    tv.setGravity(traits.align | Gravity.TOP);
+                }
+            }
+        }
+        String rich = richTexts.get(id);
+        boolean respaced = applied.lineHeightPx != lineHeightPx;
+        applied.lineHeightPx = lineHeightPx;
+        // The weights inside rich text and the line height are spans over the text itself.
+        if (respaced || (rich != null && newTypeface)) {
+            showText(id, tv, rich != null ? rich : tv.getText().toString());
+        }
+    }
+
+    /** Also called by Rust before layout, so that the frame's text is measured in its own font. */
+    public void registerFont(String family, int weight, byte[] bytes) {
+        if (!texts.register(family, weight, bytes)) {
             return;
         }
-        if (Math.abs(cached.sizeDp - scaledSizeDp) > 1e-4f) {
-            cached.sizeDp = scaledSizeDp;
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, scaledSizeDp);
-        }
-        if (cached.colorArgb != argb) {
-            cached.colorArgb = argb;
-            tv.setTextColor(argb);
-        }
-        if (!Objects.equals(cached.typeface, targetTypeface)) {
-            cached.typeface = targetTypeface;
-            tv.setTypeface(targetTypeface);
-        }
-        if (cached.tnum != tnum) {
-            cached.tnum = tnum;
-            tv.setFontFeatureSettings(tnum ? "tnum" : null);
+        for (Map.Entry<Long, AppliedTextStyle> entry : new ArrayList<>(appliedTextStyles.entrySet())) {
+            AppliedTextStyle style = entry.getValue();
+            if (family.equals(style.traits.family)) {
+                setTextStyle(entry.getKey(), style.fontSize, style.weight, style.colorRgba, style.family);
+            }
         }
     }
 
-    private static String fontKey(String family, int weight) {
-        int bucket = weight >= 700 ? 700 : weight >= 600 ? 600 : weight >= 500 ? 500 : 400;
-        return family + "/" + bucket;
-    }
-
-    private void registerFont(String family, int weightCode, byte[] bytes) {
-        File file = null;
-        try {
-            file = File.createTempFile("scion-font", ".ttf", activity.getCacheDir());
-            try (FileOutputStream out = new FileOutputStream(file)) {
-                out.write(bytes);
-            }
-            fonts.put(fontKey(family, 400 + weightCode * 100), Typeface.createFromFile(file));
-        } catch (IOException | RuntimeException e) {
-            Log.w(TAG, "cannot load font " + family, e);
-        } finally {
-            if (file != null) {
-                file.delete();
-            }
-        }
+    /** Takes focus and the keyboard away, before a window opens over the page. */
+    void dropFocus() {
+        setFocus(null);
     }
 
     private void setFocus(View view) {
@@ -2590,7 +3369,9 @@ public final class ScionViewMounter {
         if (axis != AXIS_HORIZONTAL) {
             return;
         }
-        HorizontalScrollView scroll = new HorizontalScrollView(activity);
+        HorizontalScroll scroll = new HorizontalScroll(activity);
+        scroll.paged = ScionChrome.PAGED.equals(tags.get(id));
+        scroll.fromRight = rtl;
         FrameLayout content = new FrameLayout(activity);
         content.setClipChildren(false);
         scroll.addView(
@@ -2607,11 +3388,26 @@ public final class ScionViewMounter {
      * scion_core::ScrollAxisLock}.
      */
     private static final class VerticalScroll extends ScrollView {
+        /** See {@link ScionFrameLayout#ghost}. */
+        boolean ghost;
         private float downX;
         private float downY;
 
         VerticalScroll(Context context) {
             super(context);
+            // Off by default, and then a scroll view around this one takes every drag.
+            setNestedScrollingEnabled(true);
+        }
+
+        @Override
+        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            super.onSizeChanged(width, height, oldWidth, oldHeight);
+            keepInside(this, width, height);
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent event) {
+            return !ghost && super.dispatchTouchEvent(event);
         }
 
         @Override
@@ -2628,10 +3424,89 @@ public final class ScionViewMounter {
     }
 
     /**
+     * Cuts off what scrolls out of {@code scroller}, as iOS and browsers do. The views around it do not
+     * clip their children, so that shadows show.
+     */
+    private static void keepInside(View scroller, int width, int height) {
+        scroller.setClipBounds(new Rect(0, 0, width, height));
+    }
+
+    /** Horizontal scroll view that touches pass through once it is leaving and snaps when paged. */
+    private static final class HorizontalScroll extends HorizontalScrollView {
+        /** See {@link ScionFrameLayout#ghost}. */
+        boolean ghost;
+        /** Tagged {@link ScionChrome#PAGED}: comes to rest on whole slides. */
+        boolean paged;
+        /** Right-to-left content starts at its right edge. */
+        boolean fromRight;
+        private boolean flung;
+
+        HorizontalScroll(Context context) {
+            super(context);
+        }
+
+        /** Settles on the slide {@code direction} leads to, or on the nearest one for 0. */
+        private void snap(int direction) {
+            if (!(getChildAt(0) instanceof ViewGroup)) {
+                return;
+            }
+            ViewGroup content = (ViewGroup) getChildAt(0);
+            int end = Math.max(0, content.getWidth() - getWidth());
+            int[] slides = new int[content.getChildCount()];
+            for (int i = 0; i < slides.length; i++) {
+                View slide = content.getChildAt(i);
+                slides[i] = fromRight ? content.getWidth() - slide.getRight() : slide.getLeft();
+            }
+            java.util.Arrays.sort(slides);
+            int from = fromRight ? end - getScrollX() : getScrollX();
+            int rest = ScionChrome.restingOffset(from, fromRight ? -direction : direction, getWidth(), end, slides);
+            smoothScrollTo(fromRight ? end - rest : rest, 0);
+        }
+
+        @Override
+        public void fling(int velocityX) {
+            if (paged && getWidth() > 0) {
+                flung = true;
+                snap(Math.abs(velocityX) > 400 ? (velocityX > 0 ? 1 : -1) : 0);
+                return;
+            }
+            super.fling(velocityX);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (paged) {
+                int action = ev.getActionMasked();
+                boolean handled = super.onTouchEvent(ev);
+                if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && !flung) {
+                    post(() -> snap(0));
+                }
+                return handled;
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        @Override
+        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            super.onSizeChanged(width, height, oldWidth, oldHeight);
+            keepInside(this, width, height);
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                // Here and not in onTouchEvent: a slide that takes taps gets the touch-down.
+                flung = false;
+            }
+            return !ghost && super.dispatchTouchEvent(event);
+        }
+    }
+
+    /**
      * Mounts the host view registered for {@code slot} into the node's container: it fills the
      * container (which clips to the frame Rust set and sits in z-order where the node sits).
-     * With host-first gestures ({@code gestures == 1}) a touch that begins on it asks every
-     * ancestor not to intercept, so a pan on a live map never scrolls the page.
+     * With host-first gestures ({@code gestures == 1}) a touch that begins on it stays with
+     * it, so a pan on a live map never scrolls the page.
      */
     private void bindPlatformView(long id, String slot, String params, int gestures) {
         unmountPlatformView(id);
@@ -2647,15 +3522,8 @@ public final class ScionViewMounter {
                         new FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT));
-        if (gestures == 1) {
-            container.setOnTouchListener(
-                    (v, event) -> {
-                        if (event.getActionMasked() == MotionEvent.ACTION_DOWN
-                                && v.getParent() != null) {
-                            v.getParent().requestDisallowInterceptTouchEvent(true);
-                        }
-                        return false;
-                    });
+        if (container instanceof ScionFrameLayout) {
+            ((ScionFrameLayout) container).hostFirst = gestures == 1;
         }
         platformViews.put(id, new Object[] {slot, view});
     }
@@ -2819,18 +3687,49 @@ public final class ScionViewMounter {
         if (view == null) {
             return;
         }
+        if (view instanceof Bar) {
+            // The bar's own track, in its own shape, and not a box behind it.
+            ((Bar) view).setProgressBackgroundTintList(
+                    (colorRgba & 0xFF) == 0
+                            ? null
+                            : android.content.res.ColorStateList.valueOf(rgbaToArgb(colorRgba)));
+            return;
+        }
         cornerRadii.put(id, cornerRadiusDp);
+        Glass own = glass.get(id);
+        if (own != null) {
+            own.colorRgba = colorRgba;
+            own.radiusDp = cornerRadiusDp;
+            own.borderDp = borderWidthDp;
+            own.borderRgba = borderRgba;
+        }
+        if (effectBackgrounds.remove(id)) {
+            if (view.getBackground() instanceof GradientDrawable) {
+                ((GradientDrawable) view.getBackground()).setCornerRadius(cornerRadiusDp * density);
+            }
+            return;
+        }
         int fill = rgbaToArgb(colorRgba);
         if (Color.alpha(fill) == 0 && imagePlaceholders.containsKey(id)) {
             fill = imagePlaceholders.get(id);
         }
         int borderArgb = borderWidthDp > 0f ? rgbaToArgb(borderRgba) : 0;
         boolean clip = cornerRadiusDp > 0f;
+        if (own != null) {
+            fill = glassFill(id, fill);
+            if (clip && borderWidthDp <= 0f) {
+                // Rounded glass clips its content, so it cannot cast a shadow: a hairline sets it apart.
+                borderWidthDp = 1f / density;
+                borderArgb = ScionChrome.isDark(fill) ? 0x24FFFFFF : 0x14000000;
+            }
+        }
 
         AppliedBackground cached = appliedBackgrounds.get(id);
         android.graphics.drawable.Drawable currentBg = view.getBackground();
-        boolean canReuse = cached != null && currentBg instanceof GradientDrawable;
+        boolean canReuse = currentBg instanceof ScionSurface
+                || (cached != null && currentBg instanceof GradientDrawable);
         if (canReuse
+                && cached != null
                 && cached.fillArgb == fill
                 && Math.abs(cached.cornerRadiusDp - cornerRadiusDp) < 1e-4f
                 && Math.abs(cached.borderWidthDp - borderWidthDp) < 1e-4f
@@ -2864,9 +3763,91 @@ public final class ScionViewMounter {
             }
             view.setBackground(drawable);
         }
+        if (own != null) {
+            raiseGlass(id, view);
+        }
+        clipToCorners(view, cornerRadiusDp);
+    }
+
+    /** What a glass node is filled with instead of {@code authoredArgb}. */
+    private int glassFill(long id, int authoredArgb) {
+        return ScionChrome.glassFill(tags.get(id), authoredArgb, neutralSurface(), prefersContrast());
+    }
+
+    /**
+     * The surface of a glass node that names no colour. From API 31 it is the wallpaper's neutral, as
+     * in the system's own bars. Dynamic colour goes no further than this: a node that has a colour
+     * keeps it, because its text was chosen to be read on it.
+     */
+    private int neutralSurface() {
+        boolean night = ScionHost.isDarkMode(activity.getResources().getConfiguration());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return activity.getColor(
+                    night ? android.R.color.system_neutral1_900 : android.R.color.system_neutral1_50);
+        }
+        return night ? ScionChrome.NEUTRAL_DARK : ScionChrome.NEUTRAL_LIGHT;
+    }
+
+    /** Whether the user raised the system's contrast (API 34), which translucency works against. */
+    private boolean prefersContrast() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return false;
+        }
+        android.app.UiModeManager modes =
+                (android.app.UiModeManager) activity.getSystemService(Context.UI_MODE_SERVICE);
+        return modes != null && modes.getContrast() > 0f;
+    }
+
+    /**
+     * Lifts an edge-to-edge glass bar off the page with a soft shadow all around. It is the surface's
+     * own shadow, not {@link View#setElevation}: elevation would also draw the bar over siblings that
+     * come after it, such as a toast, and shows its shadow through a translucent fill.
+     */
+    private void raiseGlass(long id, View view) {
+        Glass own = glass.get(id);
+        if (own.shadowed || !mayCastShadow(id, view)) {
+            return;
+        }
+        boolean bar = own.radiusDp <= 0f;
+        if (bar || view.getBackground() instanceof ScionSurface) {
+            surfaceOf(id, view).setShadow(bar ? 0x29000000 : 0, 0f, 0f, 8f * density, 0f);
+        }
+    }
+
+    /** Clips to rounded corners, unless the view casts a shadow, which clipping would cut off. */
+    private static void clipToCorners(View view, float radius) {
+        Drawable background = view.getBackground();
+        boolean clip = radius > 0f
+                && !(background instanceof ScionSurface && ((ScionSurface) background).hasShadow());
         if (view.getClipToOutline() != clip) {
             view.setClipToOutline(clip);
         }
+    }
+
+    /** The view's background as a surface, replacing a plain one by its equal. */
+    private ScionSurface surfaceOf(long id, View view) {
+        if (view.getBackground() instanceof ScionSurface) {
+            return (ScionSurface) view.getBackground();
+        }
+        ScionSurface surface = new ScionSurface();
+        AppliedBackground applied = appliedBackgrounds.get(id);
+        if (applied == null) {
+            applied = new AppliedBackground();
+            appliedBackgrounds.put(id, applied);
+        }
+        surface.setColor(applied.fillArgb);
+        surface.setCornerRadius(applied.cornerRadiusDp * density);
+        if (applied.borderWidthDp > 0f) {
+            surface.setStroke(Math.max(1, dpToPx(applied.borderWidthDp)), applied.borderArgb);
+        }
+        view.setBackground(surface);
+        return surface;
+    }
+
+    /** Whether the view may draw a shadow outside its bounds; one that holds its content by clipping cannot. */
+    private boolean mayCastShadow(long id, View view) {
+        return view instanceof TextView
+                || (view instanceof ScionFrameLayout && childHosts.get(id) == view);
     }
 
     private void setVisibility(
@@ -2880,13 +3861,28 @@ public final class ScionViewMounter {
         if (view == null) {
             return;
         }
+        boolean isModal = modalIds.contains(id);
+        boolean wasVisible = view.getVisibility() == View.VISIBLE;
         float clampedAlpha = Math.max(0f, Math.min(1f, opacity));
+        if (!hidden && ScionChrome.SCROLL_RESET.equals(tags.get(id))) {
+            scrollToStart(view);
+            if (clampedAlpha > 0.999f) {
+                // Rust re-sends visibility by moving the opacity to 0.9999 and back. Applied, it would
+                // have the whole scroller drawn through a layer.
+                clampedAlpha = 1f;
+            }
+        }
         if (transitionMode != 0 && durationMs > 0) {
             if (!hidden) {
                 view.setVisibility(View.VISIBLE);
+                if (isModal && !wasVisible) {
+                    syncModals();
+                    announceModal(view);
+                }
             }
             view.animate().cancel();
-            view.animate()
+            fading.add(id);
+            animate(view)
                     .alpha(hidden ? 0f : clampedAlpha)
                     .setDuration(durationMs)
                     .setInterpolator(
@@ -2895,20 +3891,66 @@ public final class ScionViewMounter {
                                     : new DecelerateInterpolator())
                     .withEndAction(
                             () -> {
+                                fading.remove(id);
                                 if (hidden) {
                                     view.setVisibility(View.INVISIBLE);
+                                    if (isModal) {
+                                        syncModals();
+                                    }
                                 }
                             })
                     .start();
         } else {
+            if (fading.remove(id)) {
+                // A fade still running would hide the view, or move its alpha, after this.
+                view.animate().cancel();
+            }
             int nextVis = hidden ? View.INVISIBLE : View.VISIBLE;
             if (view.getVisibility() != nextVis) {
                 view.setVisibility(nextVis);
+                if (isModal) {
+                    syncModals();
+                    if (!hidden) {
+                        announceModal(view);
+                    }
+                }
             }
             if (Math.abs(view.getAlpha() - clampedAlpha) > 1e-4f) {
                 view.setAlpha(clampedAlpha);
             }
         }
+    }
+
+    /**
+     * Puts {@code view} and every scroller inside it back at the start, ending a fling that would
+     * carry it on from there.
+     */
+    private void scrollToStart(View view) {
+        if (view instanceof ScrollView) {
+            view.scrollTo(0, 0);
+            ((ScrollView) view).smoothScrollBy(0, 0);
+        } else if (view instanceof HorizontalScrollView) {
+            HorizontalScrollView scroll = (HorizontalScrollView) view;
+            View content = scroll.getChildAt(0);
+            scroll.scrollTo(rtl && content != null ? Math.max(0, content.getWidth() - scroll.getWidth()) : 0, 0);
+            scroll.smoothScrollBy(0, 0);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                scrollToStart(group.getChildAt(i));
+            }
+        }
+    }
+
+    /** The symbol an image view shows, or would show: its colour may arrive before its name. */
+    private ScionSymbol symbol(long id) {
+        ScionSymbol symbol = symbols.get(id);
+        if (symbol == null) {
+            symbol = new ScionSymbol();
+            symbols.put(id, symbol);
+        }
+        return symbol;
     }
 
     private void setImage(long id, int srcKind, String payload, int contentMode) {
@@ -2924,6 +3966,10 @@ public final class ScionViewMounter {
         } else {
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
         }
+        ViewGroup.LayoutParams sized = img.getLayoutParams();
+        if (sized != null) {
+            keepImageInsideItsFrame(img, sized.width, sized.height);
+        }
 
         if ((srcKind == 0 || srcKind == 2) && !payload.isEmpty()) {
             // Encoded bytes and URLs: off-main decode, downsampled to this node's frame.
@@ -2936,6 +3982,14 @@ public final class ScionViewMounter {
             return;
         }
         wantedImages.remove(id);
+        if (srcKind == 1 && payload.startsWith("sf:")) {
+            ScionSymbol symbol = symbol(id);
+            if (!symbol.show(payload.substring(3))) {
+                Log.w(TAG, "no drawing for the system symbol \"" + payload + "\"");
+            }
+            img.setImageDrawable(symbol);
+            return;
+        }
         if (srcKind == 1 && !payload.isEmpty()) {
             try (InputStream is = activity.getAssets().open(payload)) {
                 Bitmap bmp = BitmapFactory.decodeStream(is);
@@ -2973,6 +4027,7 @@ public final class ScionViewMounter {
     }
 
     private final HashMap<Long, WantedImage> wantedImages = new HashMap<>();
+    private final HashMap<Long, ScionSymbol> symbols = new HashMap<>();
     private final HashMap<Long, Long> imageTokens = new HashMap<>();
     private long nextImageToken;
     private boolean prunedImageDisk;
@@ -2987,6 +4042,23 @@ public final class ScionViewMounter {
             };
 
     /** Starts the load once the view has a frame; re-requests if it grew by more than 10%. */
+    /**
+     * Clips a cropping image to its own frame.
+     *
+     * <p>{@link ImageView.ScaleType#CENTER_CROP} scales the bitmap until it fills both sides and
+     * paints whatever is left over outside the view: the view itself does not clip, and the groups
+     * around it deliberately do not clip their children either, so that shadows show. Inside a
+     * paged carousel that puts each slide's picture over the slide before it. Only the cropping
+     * mode can overflow, so only it is clipped, and a picture keeps any shadow its frame casts.
+     */
+    private static void keepImageInsideItsFrame(ImageView view, int wPx, int hPx) {
+        if (view.getScaleType() == ImageView.ScaleType.CENTER_CROP && wPx > 0 && hPx > 0) {
+            view.setClipBounds(new Rect(0, 0, wPx, hPx));
+        } else {
+            view.setClipBounds(null);
+        }
+    }
+
     private void imageFrameChanged(long id, ImageView view, int wPx, int hPx) {
         WantedImage wanted = wantedImages.get(id);
         if (wanted == null || wPx < 1 || hPx < 1) {
@@ -3037,7 +4109,7 @@ public final class ScionViewMounter {
                 if (target != null && bmp != null) {
                     target.setAlpha(0f);
                     target.setImageBitmap(bmp);
-                    target.animate().alpha(1f).setDuration(220).start();
+                    animate(target).alpha(1f).setDuration(220).start();
                 }
             });
         });
@@ -3179,6 +4251,14 @@ public final class ScionViewMounter {
                 return "android.widget.EditText";
             case ROLE_LIST:
                 return "android.widget.ListView";
+            case ROLE_SWITCH:
+                return "android.widget.Switch";
+            case ROLE_CHECKBOX:
+                return "android.widget.CheckBox";
+            case ROLE_RADIO:
+                return "android.widget.RadioButton";
+            case ROLE_SLIDER:
+                return "android.widget.SeekBar";
             default:
                 return null;
         }
@@ -3190,27 +4270,20 @@ public final class ScionViewMounter {
         if (view == null) {
             return;
         }
-        AppliedAccessibility cached = appliedAccessibility.get(id);
-        if (cached != null && cached.matches(label, roleCode, hint, disabled, testId)) {
+        AppliedAccessibility applied = accessibilityOf(id, view);
+        if (applied.matches(label, roleCode, hint, disabled, testId)) {
             return;
         }
-        if (cached == null) {
-            cached = new AppliedAccessibility();
-            appliedAccessibility.put(id, cached);
-        }
-        cached.label = label;
-        cached.roleCode = roleCode;
-        cached.hint = hint;
-        cached.disabled = disabled;
-        cached.testId = testId;
-        if (label != null) {
-            view.setContentDescription(label);
-            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        }
+        applied.label = label;
+        applied.roleCode = roleCode;
+        applied.hint = hint;
+        applied.disabled = disabled;
+        applied.testId = testId;
+        describe(view, applied);
         // UI tests find the view by its test id: Espresso `withTagValue`, and
-        // `resource-id` for UiAutomator / Maestro (`<package>:id/<testId>`) through the node
-        // info below. The spoken label stays what `contentDescription` says.
-        final String resourceName = testId == null ? null : activity.getPackageName() + ":id/" + testId;
+        // `resource-id` for UiAutomator / Maestro (`<package>:id/<testId>`) through its
+        // delegate. The spoken label stays what `contentDescription` says.
+        applied.resourceName = testId == null ? null : activity.getPackageName() + ":id/" + testId;
         if (testId != null) {
             view.setTag(testId);
         }
@@ -3221,59 +4294,216 @@ public final class ScionViewMounter {
                 roleCode == ROLE_ALERT
                         ? View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
                         : View.ACCESSIBILITY_LIVE_REGION_NONE);
-        view.setAccessibilityDelegate(
-                new View.AccessibilityDelegate() {
-                    @Override
-                    public void onInitializeAccessibilityNodeInfo(
-                            View host, AccessibilityNodeInfo info) {
-                        super.onInitializeAccessibilityNodeInfo(host, info);
-                        if (resourceName != null) {
-                            info.setViewIdResourceName(resourceName);
-                        }
-                        String className = accessibilityClass(roleCode);
-                        if (className != null) {
-                            info.setClassName(className);
-                        }
-                        if (disabled) {
-                            info.setEnabled(false);
-                        }
-                        if (hint == null) {
-                            return;
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            info.setHintText(hint);
-                        }
-                        if (host.isClickable()) {
-                            // TalkBack reads this as "double tap to <hint>".
-                            info.addAction(
-                                    new AccessibilityNodeInfo.AccessibilityAction(
-                                            AccessibilityNodeInfo.ACTION_CLICK, hint));
-                        }
-                    }
-                });
     }
 
-    private void bindListTemplate(long id, int templateId, int itemCount) {
-        templatePools.computeIfAbsent(templateId, k -> new ArrayDeque<>());
-        boundListSlots.computeIfAbsent(id, k -> new HashMap<>());
-        View host = childHosts.get(id);
-        if (host != null) {
-            host.setTag(Integer.valueOf(itemCount));
+    private AppliedAccessibility accessibilityOf(long id, View view) {
+        AppliedAccessibility applied = appliedAccessibility.get(id);
+        if (applied == null) {
+            applied = new AppliedAccessibility();
+            appliedAccessibility.put(id, applied);
+            view.setAccessibilityDelegate(applied);
         }
+        return applied;
     }
 
-    private void updateListItem(long id, int templateId, int slotIndex, int itemIndex) {
-        HashMap<Integer, View> slots = boundListSlots.computeIfAbsent(id, k -> new HashMap<>());
-        ArrayDeque<View> pool = templatePools.computeIfAbsent(templateId, k -> new ArrayDeque<>());
-        View slotView = slots.get(slotIndex);
-        if (slotView == null) {
-            slotView = pool.pollFirst();
-            if (slotView == null) {
-                slotView = new FrameLayout(activity);
+    private static boolean isAtomicRole(int roleCode) {
+        return roleCode == ROLE_BUTTON
+                || roleCode == ROLE_HEADER
+                || roleCode == ROLE_TEXT
+                || roleCode == ROLE_IMAGE
+                || roleCode == ROLE_LINK
+                || roleCode == ROLE_TAB
+                || roleCode == ROLE_SWITCH
+                || roleCode == ROLE_CHECKBOX
+                || roleCode == ROLE_RADIO
+                || roleCode == ROLE_SLIDER;
+    }
+
+    /** What is read out for {@code view}: its label, and its value where there is no other place for it. */
+    private void describe(View view, AppliedAccessibility applied) {
+        if (applied.tree == A11Y_TREE_HIDDEN) {
+            if (view instanceof ViewGroup) {
+                syncGroupChildren((ViewGroup) view, false);
             }
-            slots.put(slotIndex, slotView);
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            return;
         }
-        slotView.setTag(Integer.valueOf(itemIndex));
+        boolean navigableContainer =
+                applied.tree == A11Y_TREE_MODAL
+                        || (view instanceof ViewGroup
+                                && applied.tree != A11Y_TREE_GROUP
+                                && !isAtomicRole(applied.roleCode));
+        if (navigableContainer) {
+            if (view instanceof ViewGroup) {
+                syncGroupChildren((ViewGroup) view, false);
+            }
+            if (view.getContentDescription() != null) {
+                view.setContentDescription(null);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                view.setAccessibilityPaneTitle(
+                        applied.tree == A11Y_TREE_MODAL || applied.roleCode == ROLE_ALERT
+                                ? applied.label
+                                : null);
+                view.setScreenReaderFocusable(false);
+            }
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            return;
+        }
+        String spoken = applied.label;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.setStateDescription(applied.value);
+        } else if (applied.value != null) {
+            spoken = spoken == null ? applied.value : spoken + ", " + applied.value;
+        }
+        if (!Objects.equals(view.getContentDescription(), spoken)) {
+            view.setContentDescription(spoken);
+        }
+        if (applied.tree == A11Y_TREE_GROUP) {
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                view.setScreenReaderFocusable(true);
+            }
+            if (view instanceof ViewGroup) {
+                syncGroupChildren((ViewGroup) view, true);
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                view.setScreenReaderFocusable(false);
+            }
+            if (view instanceof ViewGroup) {
+                syncGroupChildren((ViewGroup) view, false);
+            }
+            if (spoken != null || applied.state != 0) {
+                view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            } else {
+                view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            }
+        }
+    }
+
+    private void setAccessibilityTree(long id, int tree) {
+        View view = views.get(id);
+        if (view == null) {
+            return;
+        }
+        AppliedAccessibility applied = accessibilityOf(id, view);
+        boolean wasModal = applied.tree == A11Y_TREE_MODAL;
+        applied.tree = tree;
+        if (tree == A11Y_TREE_MODAL) {
+            modalIds.add(id);
+        } else {
+            modalIds.remove(id);
+        }
+        describe(view, applied);
+        if (tree == A11Y_TREE_MODAL || wasModal) {
+            syncModals();
+            if (tree == A11Y_TREE_MODAL && !wasModal && view.getVisibility() == View.VISIBLE) {
+                announceModal(view);
+            }
+        }
+    }
+
+    private void suppressGroupChild(View child, boolean hide) {
+        if (hide) {
+            if (!groupSuppressedImportance.containsKey(child)) {
+                groupSuppressedImportance.put(child, child.getImportantForAccessibility());
+            }
+            child.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        } else {
+            Integer prev = groupSuppressedImportance.remove(child);
+            if (prev != null) {
+                child.setImportantForAccessibility(prev);
+            }
+        }
+    }
+
+    private void syncGroupChildren(ViewGroup group, boolean hide) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            suppressGroupChild(group.getChildAt(i), hide);
+        }
+    }
+
+    /** Hides non-modal siblings from TalkBack while any {@link #A11Y_TREE_MODAL} view is visible. */
+    private void syncModals() {
+        for (Map.Entry<View, Integer> entry : modalSuppressedImportance.entrySet()) {
+            entry.getKey().setImportantForAccessibility(entry.getValue());
+        }
+        modalSuppressedImportance.clear();
+        View topModal = null;
+        for (Long id : modalIds) {
+            View candidate = views.get(id);
+            if (candidate != null
+                    && candidate.getVisibility() == View.VISIBLE
+                    && candidate.getParent() instanceof ViewGroup) {
+                topModal = candidate;
+            }
+        }
+        if (topModal == null) {
+            return;
+        }
+        View branch = topModal;
+        while (branch != null && branch != rootContainer && branch.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) branch.getParent();
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View sibling = parent.getChildAt(i);
+                if (sibling != branch && !modalSuppressedImportance.containsKey(sibling)) {
+                    modalSuppressedImportance.put(sibling, sibling.getImportantForAccessibility());
+                    sibling.setImportantForAccessibility(
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                }
+            }
+            branch = parent;
+        }
+    }
+
+    private void announceModal(View view) {
+        AccessibilityManager services =
+                (AccessibilityManager) activity.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (services != null && services.isEnabled() && view.isAttachedToWindow()) {
+            view.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
+        }
+    }
+
+    /**
+     * Tells a screen reader that the screen changed and that reading starts again at this view.
+     * TalkBack moves its place to the start of the window the event comes from.
+     */
+    private void announceScreen(long id) {
+        View view = views.get(id);
+        if (view == null) {
+            return;
+        }
+        AccessibilityManager services =
+                (AccessibilityManager) activity.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (services == null || !services.isEnabled() || !view.isAttachedToWindow()) {
+            return;
+        }
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        view.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
+        view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+    }
+
+    private void setAccessibilityState(long id, int state, String value) {
+        View view = views.get(id);
+        if (view == null) {
+            return;
+        }
+        AppliedAccessibility applied = accessibilityOf(id, view);
+        boolean changed = applied.state != state;
+        applied.state = state;
+        applied.value = value;
+        describe(view, applied);
+        AccessibilityManager services =
+                (AccessibilityManager) activity.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (changed && services.isEnabled() && view.isAttachedToWindow()) {
+            AccessibilityEvent event =
+                    AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION);
+            }
+            view.sendAccessibilityEventUnchecked(event);
+        }
     }
 
     private void pushRoute(String routeId, String title, boolean animated) {
@@ -3283,8 +4513,7 @@ public final class ScionViewMounter {
         }
         if (animated && rootContainer.getWidth() > 0) {
             rootContainer.setTranslationX(rootContainer.getWidth() * 0.08f);
-            rootContainer
-                    .animate()
+            animate(rootContainer)
                     .translationX(0f)
                     .setDuration(220)
                     .setInterpolator(new DecelerateInterpolator())
@@ -3298,67 +4527,11 @@ public final class ScionViewMounter {
         }
         if (animated && rootContainer.getWidth() > 0) {
             rootContainer.setTranslationX(-rootContainer.getWidth() * 0.06f);
-            rootContainer
-                    .animate()
+            animate(rootContainer)
                     .translationX(0f)
                     .setDuration(200)
                     .setInterpolator(new DecelerateInterpolator())
                     .start();
-        }
-    }
-
-    private void presentSheet(String sheetId, float detentFraction, boolean animated) {
-        dismissSheet(false);
-        FrameLayout overlay = new FrameLayout(activity);
-        overlay.setBackgroundColor(Color.argb(110, 0, 0, 0));
-        overlay.setTag(sheetId);
-        overlay.setOnClickListener(v -> dismissSheet(true));
-
-        int sheetHeightPx =
-                Math.max(
-                        dpToPx(240f),
-                        Math.round(rootContainer.getHeight() * Math.max(0.25f, Math.min(0.95f, detentFraction))));
-        FrameLayout card = new FrameLayout(activity);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
-        float r = dpToPx(20f);
-        bg.setCornerRadii(new float[] {r, r, r, r, 0f, 0f, 0f, 0f});
-        card.setBackground(bg);
-
-        FrameLayout.LayoutParams cardLp =
-                new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, sheetHeightPx, Gravity.BOTTOM);
-        overlay.addView(card, cardLp);
-        rootContainer.addView(
-                overlay,
-                new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        activeSheetOverlay = overlay;
-
-        if (animated) {
-            card.setTranslationY(sheetHeightPx);
-            card.animate()
-                    .translationY(0f)
-                    .setDuration(260)
-                    .setInterpolator(new DecelerateInterpolator())
-                    .start();
-        }
-    }
-
-    private void dismissSheet(boolean animated) {
-        if (activeSheetOverlay == null) {
-            return;
-        }
-        final FrameLayout overlay = activeSheetOverlay;
-        activeSheetOverlay = null;
-        if (animated) {
-            overlay.animate()
-                    .alpha(0f)
-                    .setDuration(180)
-                    .withEndAction(() -> rootContainer.removeView(overlay))
-                    .start();
-        } else {
-            rootContainer.removeView(overlay);
         }
     }
 
@@ -3409,6 +4582,7 @@ public final class ScionViewMounter {
             // Every scroll change (recyclers rebind as rows cross the window), in dp. A parallax
             // header attached later shares this listener via `scrollHandlers`.
             scrollHandlers.put(id, handlerId);
+            scrollListening.add(id);
             view.setOnScrollChangeListener((v, x, y, ox, oy) -> dispatchScroll(id, x, y));
         } else if (eventKind == EVENT_SWIPE) {
             // Delivered by predictive back (handleBackPress) for the bound screen.
@@ -3419,8 +4593,18 @@ public final class ScionViewMounter {
                         activity.dispatchSimple(handlerId);
                         return true;
                     });
+        } else if (eventKind == EVENT_FOCUS_CHANGED) {
+            // Posted: SetFocus moves focus while Rust is still applying the frame, and Rust cannot
+            // be entered again until that frame returns.
+            view.setOnFocusChangeListener((v, focused) -> rootContainer.post(() -> {
+                if (views.get(id) == v) {
+                    activity.dispatchFocus(handlerId, focused);
+                }
+            }));
         } else if (eventKind == EVENT_NAVIGATION) {
             navigationHandlers.put(id, handlerId);
+        } else if (eventKind == EVENT_VALUE_CHANGED) {
+            ScionControls.listen(view, value -> activity.dispatchValue(handlerId, value));
         } else if (eventKind == EVENT_SUBMIT && view instanceof EditText) {
             ((EditText) view)
                     .setOnEditorActionListener(
@@ -3456,6 +4640,10 @@ public final class ScionViewMounter {
                     };
             edit.addTextChangedListener(watcher);
             textWatchers.put(id, watcher);
+        } else {
+            // Refresh needs androidx, and pans reach Rust through the motion bindings.
+            Log.d(TAG, "event kind " + eventKind + " is not delivered on Android for "
+                    + view.getClass().getSimpleName());
         }
     }
 }

@@ -16,15 +16,18 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use scion_core::{Align, Dimension, NodeId, Runtime};
+use scion_router::{Route, Router};
 
 use crate::blocks::social::{Lightbox, MediaTile, media_collage_with_lightbox, media_lightbox};
 use crate::chrome::{GlassBlur, NativeChrome};
 use crate::components::{ButtonVariant, button, card};
 use crate::ergonomics::VirtualList;
 use crate::motion::scroll_to;
+use crate::motion_compose::animate;
 use crate::perf::ScionPerfOverlay;
 use crate::presets::Preset;
 use crate::responsive::{PageScaffold, ResponsiveGrid};
+use crate::router_host::RouterHost;
 use crate::shader::{Shaded, Shader};
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
@@ -47,6 +50,14 @@ pub enum Scenario {
     HeroMorph,
     /// Glass and live-shader cards under continuous scrolling.
     GlassShaderScroll,
+    /// One card animating by itself, forever: the floor of animation cost.
+    MotionSingle,
+    /// [`MOTION_SWARM`] cards animating at once on separate springs.
+    MotionSwarm,
+    /// A scrolled list with animations running and a value changing every frame.
+    ScrollMotionState,
+    /// Screens pushed and popped with animated transitions over a list being scrolled.
+    NavigationChurn,
 }
 
 thread_local! {
@@ -58,7 +69,16 @@ thread_local! {
 
 impl Scenario {
     /// Every scenario.
-    pub const ALL: [Self; 4] = [Self::VirtualList1000, Self::ThemeRebuild, Self::HeroMorph, Self::GlassShaderScroll];
+    pub const ALL: [Self; 8] = [
+        Self::VirtualList1000,
+        Self::ThemeRebuild,
+        Self::HeroMorph,
+        Self::GlassShaderScroll,
+        Self::MotionSingle,
+        Self::MotionSwarm,
+        Self::ScrollMotionState,
+        Self::NavigationChurn,
+    ];
 
     /// CLI / environment name.
     #[must_use]
@@ -68,6 +88,10 @@ impl Scenario {
             Self::ThemeRebuild => "theme_rebuild",
             Self::HeroMorph => "hero_morph",
             Self::GlassShaderScroll => "glass_shader_scroll",
+            Self::MotionSingle => "motion_single",
+            Self::MotionSwarm => "motion_swarm",
+            Self::ScrollMotionState => "scroll_motion_state",
+            Self::NavigationChurn => "navigation_churn",
         }
     }
 
@@ -104,6 +128,19 @@ impl Scenario {
                 mount_hero(rt);
                 None
             }
+            Self::MotionSingle => {
+                mount_motion(rt, 1);
+                None
+            }
+            Self::MotionSwarm => {
+                mount_motion(rt, MOTION_SWARM);
+                None
+            }
+            Self::ScrollMotionState => mount_scroll_motion_state(rt),
+            Self::NavigationChurn => {
+                mount_navigation_churn(rt);
+                None
+            }
         }
     }
 }
@@ -122,6 +159,28 @@ pub fn mount_from_env(rt: &mut Runtime) -> bool {
 
 const ROW: f32 = 64.0;
 const GAP: f32 = 1.0;
+/// Cards animating at once in `motion_swarm`.
+pub const MOTION_SWARM: usize = 48;
+/// Rows on each screen of `navigation_churn`.
+const NAV_ROWS: usize = 300;
+
+/// The screens `navigation_churn` pushes and pops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BenchRoute {
+    /// Screen at this depth in the stack.
+    Screen(usize),
+}
+
+impl Route for BenchRoute {
+    fn route_id(&self) -> String {
+        let Self::Screen(depth) = self;
+        format!("screen-{depth}")
+    }
+
+    fn from_route_id(id: &str) -> Option<Self> {
+        id.strip_prefix("screen-").and_then(|d| d.parse().ok()).map(Self::Screen)
+    }
+}
 
 fn mount_scroll(rt: &mut Runtime, rows: usize, glass: bool) -> Option<NodeId> {
     let vp = rt.viewport();
@@ -174,6 +233,176 @@ fn mount_scroll(rt: &mut Runtime, rows: usize, glass: bool) -> Option<NodeId> {
         scroll_to(list, y, false);
     });
     Some(list)
+}
+
+/// Drives `list` up and down its own length forever, as a finger would.
+fn drive_scroll(rt: &mut Runtime, list: NodeId, max: f32) {
+    let max = max.max(1.0);
+    let start = Rc::new(Cell::new(None::<u64>));
+    rt.schedule_frame(move |now_ms| {
+        let t0 = *start.get().get_or_insert(now_ms);
+        start.set(Some(t0));
+        let travelled = SCROLL_SPEED_PT_S * (now_ms - t0) as f32 / 1000.0;
+        // Ping-pong between top and bottom.
+        let lap = travelled % (2.0 * max);
+        let y = if lap <= max { lap } else { 2.0 * max - lap };
+        scroll_to(list, y, false);
+    });
+}
+
+/// One card per `motion_single`, [`MOTION_SWARM`] per `motion_swarm`: each on its own spring, so
+/// the swarm is that many simultaneous animations rather than one wide timeline.
+fn mount_motion(rt: &mut Runtime, cards: usize) {
+    let theme = Theme::preset(Preset::Midnight, rt.viewport().dark_mode);
+    let mut ids = Vec::with_capacity(cards);
+    rt.build(|cx| {
+        PageScaffold::new(theme).mount(cx, |cx| {
+            cx.text(if cards == 1 { "One spring" } else { "Springs at once" }).text_style(TextStyle::display(theme));
+            ResponsiveGrid::with_min_width(84.0).gap(theme.m).mount(cx, |cx| {
+                for _ in 0..cards {
+                    let card = cx
+                        .view(|_| {})
+                        .height(Dimension::Px(72.0))
+                        .corner_radius(20.0)
+                        .background(theme.accent)
+                        .id();
+                    ids.push(card);
+                }
+            });
+        });
+    });
+    for (index, card) in ids.into_iter().enumerate() {
+        animate(card)
+            .translate_y(-24.0)
+            .scale(1.08)
+            .opacity(0.55)
+            .duration_bounce(0.8, 0.35)
+            .delay_ms(index as u32 * 40)
+            .repeat_forever()
+            .auto_reverse()
+            .play();
+    }
+}
+
+/// A list being scrolled while chips animate and a value changes every frame: the three kinds of
+/// per-frame work at once, which is what an app actually does.
+fn mount_scroll_motion_state(rt: &mut Runtime) -> Option<NodeId> {
+    let vp = rt.viewport();
+    let theme = Theme::preset(Preset::Midnight, vp.dark_mode);
+    let height = vp.height;
+    let rows = 600;
+    let mut chips = Vec::with_capacity(8);
+    let (list, ticker) = rt.build(|cx| {
+        let ticker = cx.use_state(0u64);
+        let mut list = None;
+        PageScaffold::new(theme).mount(cx, |cx| {
+            cx.reactive_text(move || format!("Live {}", ticker.get())).text_style(TextStyle::display(theme));
+            cx.hstack(|cx| {
+                for _ in 0..8 {
+                    chips.push(
+                        cx.view(|_| {})
+                            .width(Dimension::Px(36.0))
+                            .height(Dimension::Px(36.0))
+                            .corner_radius(18.0)
+                            .background(theme.accent)
+                            .id(),
+                    );
+                }
+            })
+            .gap(theme.s);
+            list = Some(
+                VirtualList::builder(move || rows, ROW)
+                    .gap(GAP)
+                    .viewport_height(height)
+                    .build(cx, move |cx, index| {
+                        cx.hstack(move |cx| {
+                            cx.reactive_text(move || format!("Item {}", index.get() + 1))
+                                .text_style(TextStyle::body(theme))
+                                .flex_grow(1.0);
+                            cx.reactive_text(move || format!("{}%", (index.get() * 13) % 100))
+                                .text_style(TextStyle::label(theme).tabular());
+                        })
+                        .align_items(Align::Center)
+                        .gap(theme.m)
+                        .padding(Theme::inset(theme.s))
+                        .height(Dimension::Px(ROW))
+                        .width(Dimension::Percent(100.0));
+                    })
+                    .id(),
+            );
+        });
+        (list, ticker)
+    });
+    for (index, chip) in chips.into_iter().enumerate() {
+        animate(chip)
+            .scale(1.35)
+            .opacity(0.4)
+            .duration_bounce(0.5, 0.2)
+            .delay_ms(index as u32 * 60)
+            .repeat_forever()
+            .auto_reverse()
+            .play();
+    }
+    let list = list?;
+    drive_scroll(rt, list, rows as f32 * (ROW + GAP) - height);
+    // A value that changes every frame, so reactive text re-evaluates while the rest runs.
+    rt.schedule_frame(move |now_ms| ticker.set(now_ms / 16));
+    Some(list)
+}
+
+/// Screens pushed and popped with animated transitions, each over a list the scenario keeps
+/// scrolling: a transition always overlaps live scrolling, never an idle screen.
+fn mount_navigation_churn(rt: &mut Runtime) {
+    let vp = rt.viewport();
+    let theme = Theme::preset(Preset::Midnight, vp.dark_mode);
+    let height = vp.height;
+    // The list of whichever screen is on top, recorded as that screen builds.
+    let top_list = Rc::new(Cell::new(None::<NodeId>));
+    let build_list = Rc::clone(&top_list);
+    let router = rt.build(move |cx| {
+        let router = Router::create(cx, BenchRoute::Screen(0));
+        RouterHost::new(router).mount(cx, move |cx, route| {
+            let BenchRoute::Screen(depth) = *route;
+            let list = build_list.clone();
+            PageScaffold::new(theme).mount(cx, move |cx| {
+                cx.text(format!("Screen {depth}")).text_style(TextStyle::display(theme));
+                let id = VirtualList::builder(|| NAV_ROWS, ROW)
+                    .gap(GAP)
+                    .viewport_height(height)
+                    .build(cx, move |cx, index| {
+                        cx.reactive_text(move || format!("Row {}", index.get() + 1))
+                            .text_style(TextStyle::body(theme))
+                            .padding(Theme::inset(theme.s))
+                            .height(Dimension::Px(ROW))
+                            .width(Dimension::Percent(100.0));
+                    })
+                    .id();
+                list.set(Some(id));
+            });
+        });
+        router
+    });
+    let max = (NAV_ROWS as f32 * (ROW + GAP) - height).max(1.0);
+    let scroll_from = Rc::clone(&top_list);
+    let start = Rc::new(Cell::new(None::<u64>));
+    rt.schedule_frame(move |now_ms| {
+        let Some(list) = scroll_from.get() else { return };
+        let t0 = *start.get().get_or_insert(now_ms);
+        start.set(Some(t0));
+        let lap = SCROLL_SPEED_PT_S * (now_ms - t0) as f32 / 1000.0 % (2.0 * max);
+        scroll_to(list, if lap <= max { lap } else { 2.0 * max - lap }, false);
+    });
+    let depth = Rc::new(Cell::new(0usize));
+    rt.schedule_interval(500, move || {
+        // Three deep, then back out one screen at a time: pushes and pops in equal measure.
+        if depth.get() >= 3 {
+            depth.set(depth.get() - 1);
+            router.pop();
+        } else {
+            depth.set(depth.get() + 1);
+            router.push(BenchRoute::Screen(depth.get()));
+        }
+    });
 }
 
 fn mount_theme_rebuild(rt: &mut Runtime) {
@@ -314,6 +543,74 @@ mod report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use scion_core::WidgetKind;
+
+    #[test]
+    fn every_scenario_has_a_name_that_parses_back() {
+        for scenario in Scenario::ALL {
+            assert_eq!(Scenario::parse(scenario.name()), Some(scenario), "{}", scenario.name());
+        }
+        assert_eq!(Scenario::parse("warp_speed"), None);
+    }
+
+    #[test]
+    fn the_motion_scenarios_start_one_animation_per_card() {
+        let _ = scion_core::motion::drain_requests();
+        let mut rt = Runtime::with_viewport(scion_core::Viewport { width: 402.0, height: 874.0, ..Default::default() });
+        Scenario::MotionSingle.mount(&mut rt);
+        let plays = |requests: Vec<scion_core::MotionRequest>| {
+            requests.into_iter().filter(|r| matches!(r, scion_core::MotionRequest::Play(_))).count()
+        };
+        assert_eq!(plays(scion_core::motion::drain_requests()), 1);
+
+        let mut rt = Runtime::with_viewport(scion_core::Viewport { width: 402.0, height: 874.0, ..Default::default() });
+        Scenario::MotionSwarm.mount(&mut rt);
+        assert_eq!(plays(scion_core::motion::drain_requests()), MOTION_SWARM, "one spring per card, all at once");
+    }
+
+    #[test]
+    fn scrolling_with_motion_and_state_does_all_three_every_frame() {
+        let _ = scion_core::motion::drain_requests();
+        let _ = scion_layout::motion::drain();
+        let mut rt = Runtime::with_viewport(scion_core::Viewport { width: 402.0, height: 874.0, ..Default::default() });
+        let list = Scenario::ScrollMotionState.mount(&mut rt).expect("the scrolled list");
+        assert!(
+            scion_core::motion::drain_requests().iter().filter(|r| matches!(r, scion_core::MotionRequest::Play(_))).count() >= 8,
+            "the chips animate while the list scrolls"
+        );
+        rt.flush_mutations();
+        let before = rt.flush_mutations().len();
+        rt.advance_clock(100);
+        let scrolls = scion_layout::motion::drain();
+        assert!(
+            scrolls.iter().any(|c| matches!(c.kind, scion_layout::motion::MotionKind::ScrollTo { .. } if c.node == list)),
+            "the frame driver scrolled the list: {scrolls:?}"
+        );
+        // The ticker changed, so the next flush has work to do.
+        assert!(!rt.flush_mutations().is_empty() || before > 0);
+    }
+
+    #[test]
+    fn navigation_churn_pushes_and_pops_without_leaving_screens_behind() {
+        let _ = scion_layout::motion::drain();
+        let mut rt = Runtime::with_viewport(scion_core::Viewport { width: 402.0, height: 874.0, ..Default::default() });
+        Scenario::NavigationChurn.mount(&mut rt);
+        rt.flush_mutations();
+        // Scroll containers per mounted screen (the scaffold's and the list's).
+        let scrollers = |rt: &Runtime| rt.nodes().filter(|(_, n)| n.kind == WidgetKind::ScrollView).count();
+        let per_screen = scrollers(&rt);
+        // Eight half-second steps: three pushes in, back out, and in again.
+        for _ in 0..8 {
+            rt.advance_clock(500);
+            rt.flush_mutations();
+        }
+        assert!(
+            scrollers(&rt) <= per_screen * 3,
+            "the stack never grows past its three screens ({} scroll containers, {per_screen} per screen)",
+            scrollers(&rt)
+        );
+    }
 
     // The report module (and the frame ring it reads) only exists in debug / `devtools` builds.
     #[cfg(any(debug_assertions, feature = "devtools"))]

@@ -1,0 +1,10 @@
+{
+  "bad": {
+    "redo-after-change": "accept",
+    "refused-seat-in-history": "accept",
+    "small-seats": "verify"
+  },
+  "good": [
+    "reducer"
+  ]
+}

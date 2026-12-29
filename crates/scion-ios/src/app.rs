@@ -11,13 +11,15 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, 
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{
     NSData, NSDictionary, NSError, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString,
+    NSUserActivity,
 };
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIColor,
-    UINavigationController, UIScene, UISceneConfiguration, UISceneConnectionOptions,
-    UISceneDelegate, UISceneSession, UITraitCollection, UIView, UIViewController, UIWindow,
-    UIOpenURLContext, UIWindowScene, UIWindowSceneDelegate,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate,
+    UIApplicationLaunchOptionsKey, UIColor, UINavigationController, UIOpenURLContext, UIScene,
+    UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
+    UIStatusBarStyle, UITraitCollection, UIView, UIViewController, UIWindow, UIWindowScene,
+    UIWindowSceneDelegate,
 };
 use scion_core::{EventPayload, HandlerId, LifecycleEvent, Runtime};
 use scion_layout::{GlyphRunCache, LayoutEngine};
@@ -26,6 +28,10 @@ use crate::common::EventQueue;
 use crate::measure::IosTextMeasurer;
 use crate::mounter::IosMounter;
 use crate::observers::{ScionNotificationObserver, read_viewport_from_window};
+use scion_core::ingress::{HostCell, Ingress, IngressSink};
+
+#[cfg(feature = "motion-acceptance")]
+mod probe;
 
 #[cfg(debug_assertions)]
 fn log_to_ios_console(message: &str) {
@@ -38,6 +44,21 @@ fn log_to_ios_console(message: &str) {
     unsafe {
         NSLog(&fmt, &*body);
     }
+}
+
+/// Says once per process, in debug builds, that iOS does nothing for `what`.
+pub(crate) fn log_unsupported_once(what: &str) {
+    #[cfg(debug_assertions)]
+    {
+        thread_local! {
+            static LOGGED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+        }
+        if LOGGED.with(|logged| logged.borrow_mut().insert(what.to_owned())) {
+            log_to_ios_console(&format!("[scion] not supported on iOS, ignored: {what}"));
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = what;
 }
 
 pub(crate) type AppBuilder = std::rc::Rc<dyn Fn(&mut Runtime)>;
@@ -62,6 +83,10 @@ struct IosAppState {
     motion_engine: scion_core::MotionEngine,
     /// Adaptive clock feeding clamped `dt` to [`Self::motion_engine`]; reset across idle pauses.
     motion_clock: scion_core::MotionClock,
+    /// Exits that outlive a rebuild of the tree they were declared in.
+    exits: scion_core::ExitPool,
+    /// Whether the tree was replaced since the last flush, so its motion must be posed on mount.
+    replaced: bool,
     /// Retained ProMotion-paced vsync run loop; kept alive for the app's lifetime.
     _display_link: Option<Retained<CADisplayLink>>,
     _display_target: Option<Retained<ScionDisplayLinkTarget>>,
@@ -74,10 +99,18 @@ struct IosAppState {
     devtools: crate::devtools::IosDevtools,
 }
 
+impl Drop for IosAppState {
+    fn drop(&mut self) {
+        // The run loop retains the link until it is invalidated.
+        if let Some(link) = &self._display_link {
+            link.invalidate();
+        }
+    }
+}
+
 impl IosAppState {
-    /// Tears down every mounted view and re-runs the root builder on a fresh runtime (same
-    /// viewport). Used for live theme switches; app state that must survive lives outside the
-    /// runtime.
+    /// Tears down every mounted view and re-runs the root builder on the successor of the runtime,
+    /// which keeps the state of the app when it is only the appearance that switched.
     fn rebuild(&mut self) {
         self.rebuild_with(false);
     }
@@ -89,9 +122,12 @@ impl IosAppState {
         let Some(builder) = self.builder.clone() else {
             return;
         };
-        let viewport = self.runtime.viewport();
-        let mut fresh = Runtime::with_viewport(viewport);
-        fresh.set_waker(std::sync::Arc::new(IosWaker));
+        // Collect what the mounted tree registered before the build below queues the next tree's
+        // requests under the same node ids.
+        self.drain_motion_requests();
+        let mut fresh = self.runtime.successor();
+        run_tasks_in_background(&fresh);
+        crate::hook_bus::begin_runtime();
         builder(&mut fresh);
         #[cfg(scion_hot)]
         if preserve {
@@ -105,19 +141,23 @@ impl IosAppState {
             scion_layout::motion::retain_restyles();
             self.runtime = fresh;
             self.events = EventQueue::new();
+            // The mounted views keep only what the new build registered on them.
+            self.mounter.clear_motion_registrations();
+            self.drain_motion_requests();
+            self.mounter.drop_unregistered_pans();
             return;
         }
-        // A full teardown replaces the whole tree: clear motion state first so the destroy batch
-        // below does not spawn spurious exit ghosts, and reset the engine to idle.
+        // The tree is replaced: exiting views are handed over under ids the new tree cannot
+        // reissue, the rest are destroyed, and what was registered for the old ids is dropped.
+        let (exits, transitions) = self.mounter.motion_registrations();
+        let teardown = self.exits.begin(&self.runtime, &fresh, exits, transitions, &mut self.motion_engine);
         self.mounter.clear_motion_state();
-        self.motion_engine.clear();
-        self.motion_clock.reset();
-        let destroy: Vec<scion_core::MutationOp> = self
-            .runtime
-            .nodes()
-            .map(|(id, _)| scion_core::MutationOp::DestroyView { id })
-            .collect();
-        self.mounter.apply_ops(&destroy, &self.runtime);
+        drop(crate::mounter::motion::drain_pan_samples());
+        drop(crate::mounter::motion::drain_scroll_samples());
+        self.mounter.apply_ops(&teardown, &self.runtime);
+        // Events the old views raised name handlers whose ids the new tree reissues.
+        APP_STATE.with(|cell| cell.ingress(Ingress::forget_tree_input));
+        self.replaced = true;
         // The new tree's motions (entrances, shaders) were queued by the build above.
         let queued = scion_layout::motion::drain();
         self.mounter.forget_tracking();
@@ -128,6 +168,13 @@ impl IosAppState {
     }
 
     fn flush_all(&mut self, log_tap_timing: bool) {
+        // What a callback that comes back in is reported against; ops and motions name themselves.
+        scion_core::ingress::set_applying("Flush");
+        self.flush_all_inner(log_tap_timing);
+        scion_core::ingress::set_applying("");
+    }
+
+    fn flush_all_inner(&mut self, log_tap_timing: bool) {
         #[cfg(debug_assertions)]
         let t_start = Instant::now();
         // `scion dev` messages are applied here, between frames.
@@ -159,10 +206,13 @@ impl IosAppState {
         }
         #[cfg(any(debug_assertions, feature = "devtools"))]
         let state_timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::RustState);
+        // Events go to the tree they came from, before a rebuild replaces it. One of them may be what
+        // asks for the rebuild, and then the new tree shows in this flush.
+        self.events.flush_into(&mut self.runtime);
         if scion_layout::lifecycle::take_rebuild_request() {
             self.rebuild();
         }
-        self.events.flush_into(&mut self.runtime);
+        follow_appearance(self.runtime.viewport().dark_mode);
         // Deliver any background-task completions (async catalog/order loads) queued in the
         // thread-safe inbox before computing the frame, so their results land in this same flush
         // — parity with the Android bridge, which drains before every batch.
@@ -177,6 +227,7 @@ impl IosAppState {
         let layout_timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::TaffyLayout);
 
         if self.runtime.is_layout_dirty() || !ops.is_empty() {
+            scion_layout::register_fonts(&ops, &mut self.glyphs.wrap(&mut self.measurer));
             self.glyphs
                 .set_font_scale(self.runtime.viewport().font_scale);
             let layout_ops = self
@@ -193,11 +244,35 @@ impl IosAppState {
         let mount_timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::NativeMount);
 
         if !ops.is_empty() {
+            self.motion_engine.reconcile(&mut ops);
             self.mounter.apply_ops(&ops, &self.runtime);
+            // Nothing may go on moving a view that is gone: an endless motion would keep the display
+            // link running for good. One that plays its exit finishes what it is doing.
+            for op in &ops {
+                if let scion_core::MutationOp::DestroyView { id } = op
+                    && !self.mounter.plays_exit(*id)
+                {
+                    self.motion_engine.stop_node(*id);
+                }
+            }
+        }
+        if std::mem::take(&mut self.replaced) {
+            self.place_motion();
         }
         // Kinetic motion (pops, rolls, entrances, swipe / parallax attachments) plays after the
         // frame's ops, outside the animation-disabled mount transaction.
-        self.mounter.apply_motions(&self.runtime);
+        self.mounter.apply_motions(&self.runtime, &mut self.motion_engine);
+        // With input still waiting (a swipe that closed a sheet, a tab), another flush follows, and only
+        // then does the arena have the app's answer to it.
+        if !APP_STATE.with(HostCell::pending) {
+            self.mounter.settle_native(&self.runtime);
+        }
+        // Pose what this flush started in the same commit: waiting for the next vsync would show an
+        // entrance at its end pose, or a moved view at its new place, for one frame.
+        self.drain_motion_requests();
+        if !self.motion_engine.is_idle() {
+            self.step_motion(0.0);
+        }
         #[cfg(any(debug_assertions, feature = "devtools"))]
         {
             let _ = mount_timer.stop();
@@ -247,16 +322,35 @@ impl IosAppState {
             self.motion_clock.reset();
         } else {
             let dt = self.motion_clock.tick(target_s);
-            let batch = self.motion_engine.step(dt);
-            self.mounter.apply_motion_batch(batch);
-            // Free any ghost whose exit animation finished this tick.
-            for ghost in self.motion_engine.take_completed_exits() {
-                self.mounter.remove_ghost(ghost);
-            }
+            self.step_motion(dt);
         }
+        #[cfg(feature = "motion-acceptance")]
+        scion_core::motion_probe::count(|c| c.loop_frames += 1);
         #[cfg(any(debug_assertions, feature = "devtools"))]
         self.devtools.after_vsync(&self.runtime, &self.mounter, timestamp_s);
         self.pace();
+    }
+
+    /// Steps the engine by `dt` seconds, writes the result to the views and frees every ghost whose
+    /// exit finished.
+    fn step_motion(&mut self, dt: f32) {
+        #[cfg(feature = "motion-acceptance")]
+        let started = std::time::Instant::now();
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::MotionStep);
+        let batch = self.motion_engine.step(dt);
+        self.mounter.apply_motion_batch(batch);
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        timer.stop();
+        #[cfg(feature = "motion-acceptance")]
+        probe::record_batch(batch, started.elapsed());
+        let settled = self.motion_engine.take_completed_exits();
+        for ghost in self.exits.release(settled, &mut self.motion_engine) {
+            self.mounter.remove_ghost(ghost);
+        }
+        if self.runtime.end_plays(self.motion_engine.take_ended()) {
+            self.flush_all(false);
+        }
     }
 
     /// What the display link must do now: tick at the panel maximum while timers, async work,
@@ -264,13 +358,20 @@ impl IosAppState {
     fn demand(&self) -> scion_core::display::Demand {
         use scion_core::display::Demand;
         let input_recent = objc2_quartz_core::CACurrentMediaTime() - self.last_input_s < INPUT_GRACE_S;
-        let deferred = DEFERRED_EVENTS.with(|d| !d.borrow().is_empty());
+        let deferred = APP_STATE.with(HostCell::pending);
+        #[cfg(feature = "ota")]
+        if self.guest.as_ref().is_some_and(scion_ota::OtaSession::clock_pending) {
+            return Demand::Interactive;
+        }
         if self.runtime.clock().pending_count() > 0
             || self.runtime.pending_tasks() > 0
             || self.runtime.pending_restyles() > 0
+            || scion_layout::lifecycle::rebuild_requested()
             || deferred
             || input_recent
             || !self.motion_engine.is_idle()
+            || scion_core::pending_requests() > 0
+            || crate::mounter::motion::has_gesture_samples()
         {
             return Demand::Interactive;
         }
@@ -287,8 +388,10 @@ impl IosAppState {
         if let Some(link) = &self._display_link {
             let running = crate::pacing::apply(link, demand);
             if !running {
-                // Resume measures intervals from the next tick, not across the pause.
+                // Resume measures intervals from the next tick, not across the pause. The frame
+                // that settles the last motion pauses the link, so no idle tick resets its clock.
                 self.frame_clock.reset();
+                self.motion_clock.reset();
             }
         }
     }
@@ -304,12 +407,23 @@ impl IosAppState {
         self.pace();
     }
 
+    /// Puts the motion a replaced tree carried over onto the views just mounted: ghosts into their
+    /// new parents, then every live track at its current value, so nothing shows at rest for a
+    /// frame before the display link steps it.
+    fn place_motion(&mut self) {
+        let placed = self.exits.finish(&self.runtime, &mut self.motion_engine);
+        self.mounter.apply_ops(&placed, &self.runtime);
+        self.drain_motion_requests();
+        self.mounter.apply_motion_batch(&self.motion_engine.snapshot());
+    }
+
     /// Drains the thread-local [`scion_core::MotionRequest`] queue produced by the
     /// `.entering`/`.exiting`/`.layout_transition` builder modifiers and starts engine tracks.
     ///
     /// Entrances play exactly once per (re-)mount: only nodes whose view was created this flush
-    /// (reported by [`IosMounter::take_newly_created`]) start. Exit ghost-pool and FLIP layout
-    /// transitions are not yet wired on iOS (tracked for Turn-2 continuation) and are dropped here.
+    /// (reported by [`IosMounter::take_newly_created`]) start. Exits and layout transitions are
+    /// registered with the mounter until the tree is replaced or the node moves, and those it
+    /// recorded while applying the flush start here too.
     fn drain_motion_requests(&mut self) {
         let newly = self.mounter.take_newly_created();
         for req in scion_core::drain_requests() {
@@ -319,19 +433,8 @@ impl IosAppState {
                     if !newly.contains(&node) {
                         continue;
                     }
-                    let (w, h) = self.mounter.node_size(node).unwrap_or((0.0, 0.0));
-                    let plan = preset.resolve(w, h);
-                    for track in &plan.tracks {
-                        self.motion_engine.start_scalar(
-                            node,
-                            track.channel,
-                            track.from,
-                            0.0,
-                            track.to,
-                            plan.driver.clone(),
-                            plan.priority,
-                        );
-                    }
+                    let size = self.mounter.node_size(node).unwrap_or((0.0, 0.0));
+                    self.motion_engine.enter(node, &preset, size);
                 }
                 // Register the exit / FLIP policy; the mounter consults it at destroy / SetFrame.
                 scion_core::MotionRequest::Exit { node, preset } => self.mounter.register_exit(node, preset),
@@ -341,11 +444,20 @@ impl IosAppState {
                 // Attach the native pan recognizer / arm the scroll delegate.
                 scion_core::MotionRequest::PanMotion { node, config } => self.mounter.attach_pan_motion(node, config),
                 scion_core::MotionRequest::ScrollMotion { node, binding } => self.mounter.register_scroll_motion(node, binding),
+                scion_core::MotionRequest::Play(play) => {
+                    for node in play.nodes() {
+                        let mounter = &self.mounter;
+                        self.motion_engine.take_back(node, |id| mounter.halt_platform_motion(id));
+                    }
+                    self.motion_engine.play(play);
+                }
+                scion_core::MotionRequest::Cancel(id) => self.motion_engine.cancel(id),
+                scion_core::MotionRequest::Finish(id) => self.motion_engine.finish(id),
             }
         }
         // Start exit tracks for ghosts the mounter rescued from this flush's teardown.
-        for (ghost, preset, (w, h)) in self.mounter.take_pending_ghost_exits() {
-            let plan = preset.resolve(w, h);
+        for (ghost, preset, (w, h), opacity) in self.mounter.take_pending_ghost_exits() {
+            let plan = preset.resolve(w, h).with_opacity(opacity);
             for track in &plan.tracks {
                 self.motion_engine.start_exit(
                     ghost,
@@ -360,11 +472,7 @@ impl IosAppState {
         }
         // Launch FLIP play-backs: spring every inverted channel back to identity.
         for (node, inv, spring) in self.mounter.take_pending_flips() {
-            let driver = scion_core::Driver::Spring(spring);
-            self.motion_engine.start_scalar(node, scion_core::Channel::TranslateX, inv.translate_x, 0.0, 0.0, driver.clone(), scion_core::MotionPriority::HighImpact);
-            self.motion_engine.start_scalar(node, scion_core::Channel::TranslateY, inv.translate_y, 0.0, 0.0, driver.clone(), scion_core::MotionPriority::HighImpact);
-            self.motion_engine.start_scalar(node, scion_core::Channel::ScaleX, inv.scale_x, 0.0, 1.0, driver.clone(), scion_core::MotionPriority::HighImpact);
-            self.motion_engine.start_scalar(node, scion_core::Channel::ScaleY, inv.scale_y, 0.0, 1.0, driver, scion_core::MotionPriority::HighImpact);
+            self.motion_engine.start_flip(node, inv, spring);
         }
     }
 
@@ -373,73 +481,25 @@ impl IosAppState {
     /// immediate, touch-down interrupts in-flight springs, release hands off to spring/decay, and
     /// a scroll offset drives its binding's derived channels. Called on the display-link tick.
     fn drain_gesture_motion(&mut self) {
-        use scion_core::{Channel, Driver, MotionPriority};
-
-        // Rubber-band resistance past a configured bound (points).
-        fn rubber(offset: f32, bounds: Option<(f32, f32)>) -> f32 {
-            match bounds {
-                Some((min, max)) => {
-                    if offset < min {
-                        min + (offset - min) * 0.55
-                    } else if offset > max {
-                        max + (offset - max) * 0.55
-                    } else {
-                        offset
-                    }
-                }
-                None => offset,
-            }
-        }
-        // Nearest snap detent to `from`, if any.
-        fn nearest(from: f32, snaps: &[f32]) -> Option<f32> {
-            snaps
-                .iter()
-                .copied()
-                .min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()))
-        }
-
+        // Whether an `.on_pan(..)` heard of a drag, which may have changed anything.
+        let mut told = false;
         for s in crate::mounter::motion::drain_pan_samples() {
             let node = scion_core::node_id_from_u64(s.node);
             let Some(cfg) = self.mounter.pan_config(node) else {
                 continue;
             };
-            let mut axis = Vec::new();
-            if cfg.axis.has_x() {
-                axis.push((Channel::TranslateX, s.tx, s.vx, cfg.bounds_x, cfg.snap_x.clone()));
-            }
-            if cfg.axis.has_y() {
-                axis.push((Channel::TranslateY, s.ty, s.vy, cfg.bounds_y, cfg.snap_y.clone()));
-            }
-            for (channel, translation, velocity, bounds, snaps) in axis {
-                match s.phase {
-                    crate::mounter::motion::PanPhase::Began => {
-                        // Catch a moving card mid-flight: cancel any in-flight spring/decay.
-                        self.motion_engine.stop_channel(node, channel);
-                    }
-                    crate::mounter::motion::PanPhase::Changed => {
-                        self.motion_engine.set_channel_immediate(node, channel, rubber(translation, bounds));
-                    }
-                    crate::mounter::motion::PanPhase::Ended => {
-                        let from = rubber(translation, bounds);
-                        let driver = match cfg.release {
-                            scion_core::ReleasePhysics::Decay(decel) => {
-                                let mut d = scion_core::Decay::new(velocity);
-                                d.deceleration = decel;
-                                if let Some((min, max)) = bounds {
-                                    d = d.clamped(min, max);
-                                }
-                                Driver::Decay(d)
-                            }
-                            scion_core::ReleasePhysics::Spring(spring) => Driver::Spring(spring.with_velocity(velocity)),
-                        };
-                        let to = match cfg.release {
-                            scion_core::ReleasePhysics::Spring(_) => nearest(from, &snaps).unwrap_or(0.0),
-                            scion_core::ReleasePhysics::Decay(_) => from,
-                        };
-                        self.motion_engine.start_scalar(node, channel, from, velocity, to, driver, MotionPriority::HighImpact);
-                    }
-                }
-            }
+            let phase = match s.phase {
+                crate::mounter::motion::PanPhase::Began => scion_core::PanPhase::Began,
+                crate::mounter::motion::PanPhase::Changed => scion_core::PanPhase::Changed,
+                crate::mounter::motion::PanPhase::Ended => scion_core::PanPhase::Ended,
+                crate::mounter::motion::PanPhase::Cancelled => scion_core::PanPhase::Cancelled,
+            };
+            let sample = scion_core::PanSample { node, phase, tx: s.tx, ty: s.ty, vx: s.vx, vy: s.vy };
+            // An effect the platform is still playing would go on over the finger.
+            let mounter = &self.mounter;
+            self.motion_engine.take_back(node, |id| mounter.halt_platform_motion(id));
+            self.motion_engine.apply_pan_sample(sample, &cfg);
+            told |= self.runtime.dispatch_pan(&sample);
         }
 
         for s in crate::mounter::motion::drain_scroll_samples() {
@@ -447,27 +507,29 @@ impl IosAppState {
             let Some(binding) = self.mounter.scroll_binding(node) else {
                 continue;
             };
-            let offset = match binding.axis {
-                scion_core::ScrollAxis::Horizontal => s.x,
-                scion_core::ScrollAxis::Vertical | scion_core::ScrollAxis::Both => s.y,
-            };
-            for map in &binding.maps {
-                self.motion_engine.set_channel_immediate(binding.target, map.channel, map.resolve(offset));
+            for one in binding.each() {
+                let mounter = &self.mounter;
+                self.motion_engine.take_back(one.target, |id| mounter.halt_platform_motion(id));
             }
+            self.motion_engine.apply_scroll_offset(&binding, s.x, s.y);
+        }
+        if told {
+            self.flush_all(false);
         }
     }
 
     fn advance_vsync(&mut self, presented_s: f64) {
-        let deferred = DEFERRED_EVENTS.with(|d| std::mem::take(&mut *d.borrow_mut()));
-        if !deferred.is_empty() {
-            for (handler, payload) in deferred {
-                self.events.push(handler, payload);
-            }
-            self.flush_all(false);
-        }
         let dt_ms = self.frame_clock.advance((presented_s * 1e9) as u64);
         #[cfg(feature = "ota")]
-        if self.guest.is_some() {
+        if let Some(guest) = self.guest.as_mut() {
+            if dt_ms > 0
+                && guest.clock_pending()
+                && let Ok(ops) = guest.advance_clock(dt_ms)
+                && !ops.is_empty()
+            {
+                let viewport = self.runtime.viewport();
+                self.mounter.apply_guest_frame(&ops, viewport);
+            }
             return;
         }
         // Async completions (product/order loads) render within one frame of arriving, instead of
@@ -475,7 +537,7 @@ impl IosAppState {
         if self.runtime.pending_tasks() > 0 {
             self.flush_all(false);
         }
-        if self.runtime.pending_restyles() > 0 {
+        if self.runtime.pending_restyles() > 0 || scion_layout::lifecycle::rebuild_requested() {
             self.flush_all(false);
         }
         if self.runtime.clock().pending_count() == 0 || dt_ms == 0 {
@@ -485,6 +547,47 @@ impl IosAppState {
         if !fired.is_empty() || self.runtime.is_layout_dirty() {
             self.flush_all(false);
         }
+    }
+
+    /// The keyboard's height, kept for every later viewport read.
+    fn apply_keyboard_height(&mut self, keyboard_height: f32) {
+        self.keyboard_height = keyboard_height;
+        let mut vp = self.runtime.host_viewport();
+        vp.keyboard_height = keyboard_height;
+        self.runtime.set_viewport(vp);
+    }
+
+    /// The system font scale (Dynamic Type).
+    fn apply_font_scale(&mut self, font_scale: f32) {
+        let mut vp = self.runtime.host_viewport();
+        vp.font_scale = font_scale;
+        self.runtime.set_viewport(vp);
+    }
+
+    /// An application lifecycle event; `true` when the runtime wants a flush.
+    fn apply_lifecycle(&mut self, event: LifecycleEvent) -> bool {
+        if event == LifecycleEvent::LowMemory {
+            self.glyphs.clear();
+        }
+        // No frames run in the background: measure from the first one back.
+        if event == LifecycleEvent::Background {
+            self.motion_clock.reset();
+            crate::mounter::motion::keep_drag_edges();
+        }
+        #[cfg(feature = "ota")]
+        if let Some(guest) = self.guest.as_mut() {
+            if let Ok(ops) = guest.on_lifecycle(event) {
+                let viewport = self.runtime.viewport();
+                self.mounter.apply_guest_frame(&ops, viewport);
+            }
+            return false;
+        }
+        // The app first, then the plugins, and neither for a repeat.
+        let told = self.runtime.dispatch_lifecycle(event);
+        if told {
+            scion_platform::plugin_bridge::lifecycle(event);
+        }
+        told
     }
 
     fn sync_viewport_and_flush(
@@ -502,8 +605,17 @@ impl IosAppState {
             next.width = w;
             next.height = h;
         }
-        if next != self.runtime.viewport() {
+        #[cfg(feature = "motion-acceptance")]
+        if let Some((w, h)) = probe::viewport_override() {
+            next.width = w;
+            next.height = h;
+        }
+        if next != self.runtime.host_viewport() {
             self.runtime.set_viewport(next);
+            // The colors were chosen while the tree was built.
+            if self.runtime.needs_restyle() {
+                scion_layout::lifecycle::request_rebuild();
+            }
             self.flush_all(false);
         }
     }
@@ -619,45 +731,162 @@ impl IosAppState {
     }
 }
 
+/// Who shows the runtime that is running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The app's own window.
+    Window,
+    /// The embedding controller with this number.
+    Controller(u64),
+}
+
 thread_local! {
+    static SHOWN: std::cell::Cell<Shown> = const { std::cell::Cell::new(Shown::Window) };
     static PENDING_BUILDER: RefCell<Option<AppBuilder>> = const { RefCell::new(None) };
     static SCENE_WINDOW: RefCell<Option<Retained<UIWindow>>> = const { RefCell::new(None) };
-    static APP_STATE: RefCell<Option<IosAppState>> = const { RefCell::new(None) };
-    /// Native events raised while a flush holds [`APP_STATE`] (a programmatic `setContentOffset`
-    /// calling `scrollViewDidScroll:` synchronously, for one); replayed on the next vsync.
-    static DEFERRED_EVENTS: RefCell<Vec<(HandlerId, EventPayload)>> = const { RefCell::new(Vec::new()) };
+    /// The app state, and the input that waits while a flush holds it (`scion_core::ingress`).
+    static APP_STATE: HostCell<IosAppState> = const { HostCell::new() };
+    /// Status bar style and whether it is hidden, once the app has set them.
+    static STATUS_BAR: std::cell::Cell<Option<(UIStatusBarStyle, bool)>> = const { std::cell::Cell::new(None) };
+    /// Whether the app that is shown is dark, once there is one. UIKit can ask while a flush holds the state.
+    static APP_IS_DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` on the app state and then delivers what native callbacks left while it ran. `false`
+/// when a flush holds the state: the caller leaves its input with [`leave`] instead.
+fn with_state(f: impl FnOnce(&mut IosAppState)) -> bool {
+    APP_STATE.with(|cell| cell.with(&mut (), |state, ()| f(state)).is_ok_and(|ran| ran.is_some()))
+}
+
+/// Leaves input for the state; the flush that holds it delivers it before it returns. Debug builds
+/// say what came in and during which native mutation, so a re-entry has a name in the console.
+fn leave(what: &'static str, f: impl FnOnce(&mut Ingress)) {
+    #[cfg(debug_assertions)]
+    log_to_ios_console(&format!("[scion] {what} arrived during a flush (applying {}); delivered after it", scion_core::ingress::applying()));
+    let _ = what;
+    APP_STATE.with(|cell| cell.ingress(f));
+}
+
+impl IngressSink<()> for IosAppState {
+    type Error = std::convert::Infallible;
+
+    /// Delivers in this order: settings (keyboard, font scale, reduced motion), the viewport,
+    /// lifecycle changes, handler events; then one flush. A trait or display change re-reads the
+    /// panel afterwards.
+    fn absorb(&mut self, (): &mut (), pending: &mut Ingress) -> Result<(), Self::Error> {
+        let mtm = MainThreadMarker::new().expect("the ingress is delivered on the main thread");
+        let mut flush = false;
+        if let Some(height) = pending.take_keyboard_height() {
+            self.apply_keyboard_height(height);
+            flush = true;
+        }
+        if let Some(scale) = pending.take_font_scale() {
+            self.apply_font_scale(scale);
+            flush = true;
+        }
+        if let Some(reduced) = pending.take_reduce_motion() {
+            self.motion_engine.set_system_reduce_motion(reduced);
+        }
+        let traits = pending.take_traits();
+        if let Some(request) = pending.take_viewport() {
+            self.sync_viewport_and_flush(mtm, request.override_size);
+        } else if traits {
+            self.sync_viewport_and_flush(mtm, None);
+        }
+        for event in pending.drain_lifecycle() {
+            flush |= self.apply_lifecycle(event);
+        }
+        for (handler, payload) in pending.drain_events() {
+            self.events.push(handler, payload);
+            flush = true;
+        }
+        // Scroll-linked samples go through the mounter's own queues on iOS; none arrive here.
+        drop(pending.drain_scroll_samples());
+        if flush {
+            self.flush_all(false);
+        }
+        if traits || pending.take_display() {
+            self.refresh_display(mtm);
+        }
+        let dropped = pending.take_dropped_events();
+        #[cfg(debug_assertions)]
+        if dropped > 0 {
+            log_to_ios_console(&format!("[scion] {dropped} events arrived faster than a flush could take them and were dropped"));
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = dropped;
+        Ok(())
+    }
+}
+
+/// What Scion's view controllers answer UIKit about the status bar; `None` until the app sets it.
+pub(crate) fn status_bar() -> Option<(UIStatusBarStyle, bool)> {
+    STATUS_BAR.with(std::cell::Cell::get)
+}
+
+/// The style of the status bar: what the app set, and otherwise what is legible on it. An app can be dark on
+/// a light phone ([`Runtime::set_appearance`]), and UIKit's own answer goes with the phone. `None` until an
+/// app is shown.
+pub(crate) fn status_bar_style() -> Option<UIStatusBarStyle> {
+    let chosen = status_bar().map(|(style, _)| style).filter(|style| *style != UIStatusBarStyle::Default);
+    let legible = |dark| if dark { UIStatusBarStyle::LightContent } else { UIStatusBarStyle::DarkContent };
+    chosen.or_else(|| APP_IS_DARK.with(std::cell::Cell::get).map(legible))
+}
+
+/// Says whether the app that is shown is dark.
+fn follow_appearance(dark: bool) {
+    if APP_IS_DARK.with(|cell| cell.replace(Some(dark))) != Some(dark) {
+        ask_for_status_bar();
+    }
+}
+
+/// Sets what [`status_bar`] answers and has UIKit ask again.
+#[cfg(feature = "sdk-system-ui")]
+pub(crate) fn set_status_bar(style: UIStatusBarStyle, hidden: bool) {
+    STATUS_BAR.with(|cell| cell.set(Some((style, hidden))));
+    ask_for_status_bar();
+}
+
+/// Has UIKit ask the controllers about the status bar again. That waits for the next main queue turn:
+/// hiding the bar changes the safe area, which a flush in progress would miss.
+fn ask_for_status_bar() {
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        // An embedded screen has no scene window of ours: it is in the host's.
+        #[allow(deprecated)]
+        let window = SCENE_WINDOW
+            .with(|cell| cell.borrow().clone())
+            .or_else(|| UIApplication::sharedApplication(mtm).keyWindow());
+        if let Some(root) = window.and_then(|window| window.rootViewController()) {
+            root.setNeedsStatusBarAppearanceUpdate();
+        }
+    });
 }
 
 /// Queues a native UIKit control event and triggers an immediate synchronous 0-tick
 /// reactive + layout + UIKit flush on the main thread.
 pub(crate) fn enqueue_event_and_flush(handler_id: HandlerId, payload: EventPayload) {
     scion_core::crash::guard_mut("enqueue_event_and_flush", || (), || {
-
-        APP_STATE.with(|cell| match cell.try_borrow_mut() {
-            Ok(mut guard) => {
-                if let Some(state) = guard.as_mut() {
-                    state.last_input_s = objc2_quartz_core::CACurrentMediaTime();
-                    state.events.push(handler_id, payload);
-                    state.flush_all(true);
-                }
-            }
-            // Raised from inside a flush: keep it for the next vsync instead of dropping it.
-            Err(_) => DEFERRED_EVENTS.with(|d| d.borrow_mut().push((handler_id, payload))),
+        let mut payload = Some(payload);
+        let ran = with_state(|state| {
+            state.last_input_s = objc2_quartz_core::CACurrentMediaTime();
+            state.events.push(handler_id, payload.take().expect("pushed once"));
+            state.flush_all(true);
         });
+        // Raised from inside a flush (`setContentOffset:` calling `scrollViewDidScroll:`): the flush
+        // delivers it before it returns.
+        if !ran && let Some(payload) = payload {
+            leave("an event", |ingress| ingress.push_event(handler_id, payload));
+        }
     });
 }
 
 /// Pumps the reactive virtual clock once per `CADisplayLink` vsync (ProMotion-paced).
 pub(crate) fn pump_display_link(timestamp_s: f64, target_s: f64) {
     scion_core::crash::guard_mut("pump_display_link", || (), || {
-
-        APP_STATE.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut()
-                && let Some(state) = guard.as_mut()
-            {
-                state.on_vsync(timestamp_s, target_s);
-            }
-        });
+        with_state(|state| state.on_vsync(timestamp_s, target_s));
     });
 }
 
@@ -673,29 +902,35 @@ impl scion_core::MainThreadWaker for IosWaker {
     fn wake(&self) {
         dispatch2::DispatchQueue::main().exec_async(|| {
             scion_core::crash::guard_mut("IosWaker::wake", || (), || {
-                APP_STATE.with(|cell| {
-                    if let Ok(mut guard) = cell.try_borrow_mut()
-                        && let Some(state) = guard.as_mut()
-                    {
-                        state.flush_all(false);
-                    }
-                });
+                // Busy means a flush is running, which takes the completion itself.
+                with_state(|state| state.flush_all(false));
             });
         });
     }
+}
+
+/// Gives each `Effect::task` a thread of its own, as on Android, and has what it sends back wake the main
+/// queue. Without a spawner a task runs where it was started, which here is the main thread: the app stands
+/// still until the task is done, and a plugin refuses to be waited for there.
+fn run_tasks_in_background(runtime: &Runtime) {
+    runtime.set_waker(std::sync::Arc::new(IosWaker));
+    runtime.set_task_spawner(std::sync::Arc::new(|task: Box<dyn FnOnce() + Send>| {
+        std::thread::spawn(task);
+    }));
+}
+
+/// Flushes on the next turn of the main queue, for a callback that may come from inside a flush.
+pub(crate) fn flush_soon() {
+    scion_core::MainThreadWaker::wake(&IosWaker);
 }
 
 /// Low Power Mode, screen or trait change: re-read the display and re-pace.
 pub(crate) fn handle_display_change() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     scion_core::crash::guard_mut("handle_display_change", || (), || {
-        APP_STATE.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut()
-                && let Some(state) = guard.as_mut()
-            {
-                state.refresh_display(mtm);
-            }
-        });
+        if !with_state(|state| state.refresh_display(mtm)) {
+            leave("a display change", Ingress::note_display);
+        }
     });
 }
 
@@ -703,11 +938,7 @@ pub(crate) fn handle_display_change() {
 #[cfg(any(debug_assertions, feature = "devtools"))]
 fn handle_shake() {
     APP_STATE.with(|cell| {
-        if let Ok(guard) = cell.try_borrow()
-            && let Some(state) = guard.as_ref()
-        {
-            state.devtools.shake();
-        }
+        let _ = cell.read(|state| state.devtools.shake());
     });
 }
 
@@ -763,62 +994,65 @@ fn install_display_link(
 /// Updates live `Viewport.keyboard_height` from `UIKeyboardWillChangeFrameNotification` and flushes.
 pub(crate) fn handle_keyboard_height_change(keyboard_height: f32) {
     scion_core::crash::guard_mut("handle_keyboard_height_change", || (), || {
-
-        APP_STATE.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut()
-                && let Some(state) = guard.as_mut()
-            {
-                state.keyboard_height = keyboard_height;
-                let mut vp = state.runtime.viewport();
-                vp.keyboard_height = keyboard_height;
-                state.runtime.set_viewport(vp);
-                state.flush_all(false);
-            }
+        #[cfg(debug_assertions)]
+        log_to_ios_console(&format!("[scion] keyboard height {keyboard_height} (busy: {})", APP_STATE.with(HostCell::is_busy)));
+        let ran = with_state(|state| {
+            state.apply_keyboard_height(keyboard_height);
+            state.flush_all(false);
         });
+        if !ran {
+            leave("the keyboard height", |ingress| ingress.set_keyboard_height(keyboard_height));
+        }
     });
 }
 
 /// Updates live `Viewport.font_scale` from `UIContentSizeCategoryDidChangeNotification` and flushes.
 pub(crate) fn handle_content_size_change(font_scale: f32) {
     scion_core::crash::guard_mut("handle_content_size_change", || (), || {
-
-        APP_STATE.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut()
-                && let Some(state) = guard.as_mut()
-            {
-                let mut vp = state.runtime.viewport();
-                vp.font_scale = font_scale;
-                state.runtime.set_viewport(vp);
-                state.flush_all(false);
-            }
+        let ran = with_state(|state| {
+            state.apply_font_scale(font_scale);
+            state.flush_all(false);
         });
+        if !ran {
+            leave("the font scale", |ingress| ingress.set_font_scale(font_scale));
+        }
+    });
+}
+
+/// Restarts a paused display link after a recognizer queued a sample, which only a frame drains.
+pub(crate) fn wake_motion() {
+    // Busy means a flush is running, and it paces the link itself when it ends.
+    with_state(IosAppState::pace);
+}
+
+/// The OS "Reduce Motion" setting changed while the app was running.
+pub(crate) fn handle_reduce_motion_change(reduced: bool) {
+    scion_core::crash::guard_mut("handle_reduce_motion_change", || (), || {
+        scion_layout::motion::set_reduced_motion(reduced);
+        if !with_state(|state| state.motion_engine.set_system_reduce_motion(reduced)) {
+            leave("the reduced-motion switch", |ingress| ingress.set_reduce_motion(reduced));
+        }
+    });
+}
+
+/// Reduce Transparency was turned on or off. Only glass follows it, and the app is not told.
+pub(crate) fn handle_reduce_transparency_change() {
+    scion_core::crash::guard_mut("handle_reduce_transparency_change", || (), || {
+        with_state(|state| state.mounter.refresh_glass());
     });
 }
 
 /// Delivers an application lifecycle event to the runtime and flushes.
 pub(crate) fn handle_lifecycle(event: LifecycleEvent) {
     scion_core::crash::guard_mut("handle_lifecycle", || (), || {
-
-        APP_STATE.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut()
-                && let Some(state) = guard.as_mut()
-            {
-                if event == LifecycleEvent::LowMemory {
-                    state.glyphs.clear();
-                }
-                #[cfg(feature = "ota")]
-                if let Some(guest) = state.guest.as_mut() {
-                    if let Ok(ops) = guest.on_lifecycle(event) {
-                        let viewport = state.runtime.viewport();
-                        state.mounter.apply_guest_frame(&ops, viewport);
-                    }
-                    return;
-                }
-                if state.runtime.dispatch_lifecycle(event) {
-                    state.flush_all(false);
-                }
+        let ran = with_state(|state| {
+            if state.apply_lifecycle(event) {
+                state.flush_all(false);
             }
         });
+        if !ran {
+            leave("a lifecycle event", |ingress| ingress.push_lifecycle(event));
+        }
     });
 }
 
@@ -827,13 +1061,27 @@ pub(crate) fn handle_view_controller_viewport_change(
     override_size: Option<(f32, f32)>,
 ) {
     scion_core::crash::guard_mut("handle_view_controller_viewport_change", || (), || {
-        APP_STATE.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut()
-                && let Some(state) = guard.as_mut()
-            {
-                state.sync_viewport_and_flush(mtm, override_size);
-            }
+        // UIKit lays out from inside a flush (a sheet, a trait pass, `layoutIfNeeded`): the flush
+        // reads the viewport again before it returns, with the size a rotation announced.
+        if !with_state(|state| state.sync_viewport_and_flush(mtm, override_size)) {
+            leave("a viewport change", |ingress| ingress.request_viewport(override_size));
+        }
+    });
+}
+
+/// The root controller has new traits: light or dark, a size class, another screen.
+pub(crate) fn handle_trait_change(mtm: MainThreadMarker) {
+    scion_core::crash::guard_mut("handle_trait_change", || (), || {
+        let ran = with_state(|state| {
+            state.sync_viewport_and_flush(mtm, None);
+            // A new screen or trait environment can change the panel's refresh ceiling.
+            state.refresh_display(mtm);
         });
+        // UIKit propagates traits from inside a flush: the flush looks again before it returns, or
+        // the app would keep the old appearance.
+        if !ran {
+            leave("a trait change", Ingress::note_traits);
+        }
     });
 }
 
@@ -891,9 +1139,26 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), traitCollectionDidChange: previous];
             }
-            handle_view_controller_viewport_change(MainThreadMarker::from(self), None);
-            // A new screen or trait environment can change the panel's refresh ceiling.
-            handle_display_change();
+            handle_trait_change(MainThreadMarker::from(self));
+        }
+
+        /// The style last set with `scion::system_ui`, else the one that is legible on the app.
+        #[unsafe(method(preferredStatusBarStyle))]
+        fn preferred_status_bar_style(&self) -> UIStatusBarStyle {
+            match status_bar_style() {
+                Some(style) => style,
+                // SAFETY: forwarding to the superclass on the main thread.
+                None => unsafe { msg_send![super(self), preferredStatusBarStyle] },
+            }
+        }
+
+        #[unsafe(method(prefersStatusBarHidden))]
+        fn prefers_status_bar_hidden(&self) -> bool {
+            match status_bar() {
+                Some((_, hidden)) => hidden,
+                // SAFETY: forwarding to the superclass on the main thread.
+                None => unsafe { msg_send![super(self), prefersStatusBarHidden] },
+            }
         }
 
         /// Debug builds take first responder so shake reaches this controller (text fields
@@ -911,8 +1176,14 @@ define_class!(
             }
             #[cfg(any(debug_assertions, feature = "devtools"))]
             {
-                // SAFETY: plain UIResponder message on the main thread.
-                let _: bool = unsafe { msg_send![self, becomeFirstResponder] };
+                // An input focused from the build is editing already; taking the responder from it
+                // would dismiss its keyboard (seen on the Simulator). Shake reaches the controller
+                // through the responder chain once the field resigns.
+                let editing = APP_STATE.with(|cell| cell.read(|state| state.runtime.focused_node().is_some())).ok().flatten().unwrap_or(false);
+                if !editing {
+                    // SAFETY: plain UIResponder message on the main thread.
+                    let _: bool = unsafe { msg_send![self, becomeFirstResponder] };
+                }
             }
         }
 
@@ -938,14 +1209,62 @@ impl ScionRootViewController {
     }
 }
 
-/// Fires [`crate::hook_bus::OPEN_URL`] for every URL in a scene's open-URL context set (runtime
-/// opens and cold-launch deep links alike).
-fn fire_open_url_contexts(contexts: &NSSet<UIOpenURLContext>) {
-    for context in contexts.to_vec() {
-        if let Some(url) = context.URL().absoluteString() {
-            crate::hook_bus::fire(crate::hook_bus::OPEN_URL, &url.to_string());
+define_class!(
+    /// `UINavigationController` around [`ScionRootViewController`] that leaves the status bar to it.
+    #[unsafe(super(UINavigationController))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionNavigationController"]
+    struct ScionNavigationController;
+
+    impl ScionNavigationController {
+        #[unsafe(method_id(childViewControllerForStatusBarStyle))]
+        fn child_for_status_bar_style(&self) -> Option<Retained<UIViewController>> {
+            self.topViewController()
+        }
+
+        #[unsafe(method_id(childViewControllerForStatusBarHidden))]
+        fn child_for_status_bar_hidden(&self) -> Option<Retained<UIViewController>> {
+            self.topViewController()
         }
     }
+);
+
+impl ScionNavigationController {
+    fn with_root(root: &UIViewController, mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: an initializer `UINavigationController` declares; this subclass has `()` ivars.
+        unsafe { msg_send![mtm.alloc::<Self>(), initWithRootViewController: root] }
+    }
+}
+
+/// Gives the openings that wait to the runtime, and their links to [`crate::hook_bus::OPEN_URL`], which
+/// the router listens to: a link and a tapped notification take the same way in.
+pub(crate) fn deliver_launches() {
+    scion_core::crash::guard_mut("deliver_launches", || (), || {
+        let mut links = Vec::new();
+        let ran = with_state(|state| {
+            let mut heard = false;
+            for reason in crate::launch::take() {
+                links.extend(reason.link().map(str::to_owned));
+                scion_platform::plugin_bridge::launched(&reason);
+                heard |= state.runtime.dispatch_launch(reason);
+            }
+            if heard {
+                state.flush_all(false);
+            }
+        });
+        if !ran {
+            // From inside a flush. They wait until it is over.
+            if runtime_booted() {
+                dispatch2::DispatchQueue::main().exec_async(deliver_launches);
+            }
+            return;
+        }
+        #[cfg(feature = "sdk-push")]
+        crate::sdk::push::deliver_taps();
+        for link in links {
+            crate::hook_bus::fire(crate::hook_bus::OPEN_URL, &link);
+        }
+    });
 }
 
 define_class!(
@@ -967,25 +1286,25 @@ define_class!(
             connection_options: &UISceneConnectionOptions,
         ) {
             let mtm = MainThreadMarker::from(self);
+            // First, so that the app is built for what it was opened with.
+            crate::launch::arrive_connection(connection_options);
             if let Some(window_scene) = scene.downcast_ref::<UIWindowScene>() {
                 let window = bootstrap_window_for_scene(window_scene, mtm);
                 SCENE_WINDOW.with(|cell| {
                     *cell.borrow_mut() = Some(window);
                 });
+                deliver_launches();
             }
-            // Cold-launch deep links arrive through the connection options, not `scene:openURLContexts:`.
-            //
-            // `-[UISceneConnectionOptions URLContexts]` returns `nil` on a normal (non-URL) home-screen
-            // launch, but the objc2-ui-kit 0.3.2 generated accessor models it as non-null and panics on
-            // that `nil` (→ `std::terminate` → SIGABRT before the first frame). Read it nullably via a
-            // raw `msg_send!` so a normal launch skips it and only an actual URL launch fires.
-            // SAFETY: `URLContexts` is a valid nullary selector on `UISceneConnectionOptions`; the
-            // nullable `Option<Retained<_>>` return correctly models its documented `nil`.
-            let url_contexts: Option<Retained<NSSet<UIOpenURLContext>>> =
-                unsafe { msg_send![connection_options, URLContexts] };
-            if let Some(url_contexts) = url_contexts {
-                fire_open_url_contexts(&url_contexts);
-            }
+        }
+
+        /// iOS took the scene away to free memory. It connects a new one when the user comes back,
+        /// so what this one held is given back now. Its state was saved when it left the screen.
+        #[unsafe(method(sceneDidDisconnect:))]
+        fn scene_did_disconnect(&self, _scene: &UIScene) {
+            // Kept until the borrow is over: UIKit may ask for the window while it goes.
+            let window = SCENE_WINDOW.with(|cell| cell.borrow_mut().take());
+            release_runtime(Shown::Window);
+            drop(window);
         }
 
         #[unsafe(method(sceneDidBecomeActive:))]
@@ -1007,7 +1326,13 @@ define_class!(
 
         #[unsafe(method(scene:openURLContexts:))]
         fn scene_open_url_contexts(&self, _scene: &UIScene, url_contexts: &NSSet<UIOpenURLContext>) {
-            fire_open_url_contexts(url_contexts);
+            crate::launch::arrive_urls(url_contexts);
+        }
+
+        /// A universal link while the app runs.
+        #[unsafe(method(scene:continueUserActivity:))]
+        fn scene_continue_user_activity(&self, _scene: &UIScene, activity: &NSUserActivity) {
+            crate::launch::arrive_activity(activity);
         }
     }
 
@@ -1037,6 +1362,22 @@ define_class!(
     unsafe impl NSObjectProtocol for ScionAppDelegate {}
 
     unsafe impl UIApplicationDelegate for ScionAppDelegate {
+        /// What has to be in place before the launch is over, once per process and before any scene:
+        /// the notification delegate, or a tap that launches the app may be missed, and the handlers
+        /// of background tasks, which iOS may be starting the process for.
+        #[unsafe(method(application:willFinishLaunchingWithOptions:))]
+        fn application_will_finish_launching_with_options(
+            &self,
+            _application: &UIApplication,
+            _launch_options: Option<&NSDictionary<UIApplicationLaunchOptionsKey, AnyObject>>,
+        ) -> bool {
+            #[cfg(feature = "sdk-push")]
+            crate::sdk::push::install();
+            #[cfg(feature = "background")]
+            crate::background::install();
+            true
+        }
+
         #[unsafe(method(application:didFinishLaunchingWithOptions:))]
         fn application_did_finish_launching_with_options(
             &self,
@@ -1110,7 +1451,7 @@ fn bootstrap_window_for_scene(
 ) -> Retained<UIWindow> {
     let window = UIWindow::initWithWindowScene(mtm.alloc(), window_scene);
     let root_vc = ScionRootViewController::new(mtm);
-    let nav_vc = UINavigationController::initWithRootViewController(mtm.alloc(), root_vc.as_ref());
+    let nav_vc = ScionNavigationController::with_root(root_vc.as_ref(), mtm).into_super();
     nav_vc.setNavigationBarHidden(true);
 
     let root_view: Retained<UIView> = root_vc
@@ -1121,35 +1462,98 @@ fn bootstrap_window_for_scene(
     window.setRootViewController(Some(nav_vc.as_ref()));
     window.makeKeyAndVisible();
 
-    let builder = PENDING_BUILDER.with(|cell| cell.borrow_mut().take());
+    // Kept for the next connection: iOS may disconnect a backgrounded scene and connect a new one
+    // in the same process.
+    let builder = PENDING_BUILDER.with(|cell| cell.borrow().clone());
+    // A new scene replaces the state; what waited was for the old one.
+    let previous = APP_STATE.with(|cell| cell.uninstall().ok().flatten());
+    drop(previous);
+    SHOWN.with(|shown| shown.set(Shown::Window));
     let state = boot_state(window.clone(), root_view, Some(nav_vc), builder, mtm);
     APP_STATE.with(|cell| {
-        *cell.borrow_mut() = Some(state);
+        drop(cell.install(state));
     });
+    #[cfg(feature = "motion-acceptance")]
+    probe::start(mtm);
 
     window
 }
 
-/// Whether a Scion runtime already runs in this process (one per process: the app's, or the
-/// first embedded `ScionViewController`'s).
+/// Whether a Scion runtime already runs in this process (one per process: the app's, or that of the
+/// embedded `ScionViewController` on screen).
 pub(crate) fn runtime_booted() -> bool {
-    APP_STATE.with(|cell| cell.borrow().is_some())
+    APP_STATE.with(HostCell::is_installed)
 }
 
-/// Boots the runtime for `builder` into `root_view` (inside `window`), with `nav` for pushes and
-/// sheets, and installs it as the process's runtime. Used by the app bootstrap and by an
-/// embedding [`crate::brownfield::ScionViewController`].
+/// Whether the embedding controller `number` may boot the runtime into its view now.
+pub(crate) fn embed_slot(number: u64) -> crate::common::EmbedSlot {
+    // `Err` while a flush holds the state: whoever has it is showing it.
+    let visible = APP_STATE
+        .with(|cell| cell.read(|state| state.root_view.window().is_some()))
+        .unwrap_or(Some(true));
+    let owner = match SHOWN.with(std::cell::Cell::get) {
+        Shown::Window => None,
+        Shown::Controller(owner) => Some(owner),
+    };
+    crate::common::embed_slot(number, visible.map(|visible| (owner, visible)))
+}
+
+/// Ends the runtime that `shown` shows, with everything it started, and empties its view. Another
+/// one is left alone.
+fn release_runtime(shown: Shown) {
+    if SHOWN.with(std::cell::Cell::get) != shown {
+        return;
+    }
+    match APP_STATE.with(HostCell::uninstall) {
+        Ok(Some(state)) => {
+            crate::hook_bus::begin_runtime();
+            for view in state.root_view.subviews().to_vec() {
+                view.removeFromSuperview();
+            }
+        }
+        Ok(None) => {}
+        // A flush holds it: after the flush.
+        Err(_) => dispatch2::DispatchQueue::main().exec_async(move || release_runtime(shown)),
+    }
+}
+
+/// The embedding controller `number` is gone.
+pub(crate) fn release_embedded(number: u64) {
+    release_runtime(Shown::Controller(number));
+}
+
+/// Boots the runtime for `builder` into `root_view` (inside `window`), with `nav` for
+/// sheets, and installs it as the process's runtime, for the embedding
+/// [`crate::brownfield::ScionViewController`] with this `number`. It takes the place of one that is no
+/// longer on screen.
 pub(crate) fn boot_embedded(
+    number: u64,
     window: Retained<UIWindow>,
     root_view: Retained<UIView>,
     nav: Option<Retained<UINavigationController>>,
     builder: AppBuilder,
     mtm: MainThreadMarker,
 ) {
+    release_runtime(SHOWN.with(std::cell::Cell::get));
+    SHOWN.with(|shown| shown.set(Shown::Controller(number)));
     let state = boot_state(window, root_view, nav, Some(builder), mtm);
+    // There is no app delegate of ours to hear that the host app left the screen.
+    state._observer.watch_app_state();
     APP_STATE.with(|cell| {
-        *cell.borrow_mut() = Some(state);
+        drop(cell.install(state));
     });
+    deliver_launches();
+    #[cfg(feature = "motion-acceptance")]
+    probe::start(mtm);
+}
+
+/// The host app of an embedded screen came to the front or left it. The screen comes to the front
+/// only when it is the one that is shown.
+pub(crate) fn handle_host_app_state(event: LifecycleEvent) {
+    let visible = APP_STATE.with(|cell| cell.read(|state| state.root_view.window().is_some()));
+    if event != LifecycleEvent::Foreground || visible != Ok(Some(false)) {
+        handle_lifecycle(event);
+    }
 }
 
 /// Creates the runtime, layout engine, mounter and display link for `root_view` and runs the
@@ -1164,11 +1568,37 @@ fn boot_state(
     // Before any app or OTA guest code can start a request or read a secret.
     crate::net::install();
     crate::secure_storage::KeychainStorage::install();
+    crate::embed::plugins::install();
     scion_core::crash::install_panic_hook();
-    #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker"))]
+    #[cfg(any(
+        feature = "sdk-permissions",
+        feature = "sdk-push",
+        feature = "sdk-haptics",
+        feature = "sdk-filesystem",
+        feature = "sdk-clipboard",
+        feature = "sdk-device",
+        feature = "sdk-network",
+        feature = "sdk-biometrics",
+        feature = "sdk-location",
+        feature = "sdk-share",
+        feature = "sdk-system-ui",
+        feature = "sdk-document-picker",
+        feature = "sdk-camera",
+        feature = "sdk-photos",
+        feature = "sdk-media-library",
+        feature = "sdk-audio",
+        feature = "sdk-video",
+        feature = "sdk-browser",
+        feature = "voice"
+    ))]
     crate::sdk::install_all();
     let viewport = read_viewport_from_window(&window, &root_view, 0.0, mtm);
     let mut runtime = Runtime::with_viewport(viewport);
+    let embedded = SHOWN.with(std::cell::Cell::get) != Shown::Window;
+    runtime.set_launch_reason(crate::launch::begin(embedded));
+    // Before the builder, which can start a task: one takes both along when it starts.
+    run_tasks_in_background(&runtime);
+    crate::hook_bus::begin_runtime();
 
     let layout = LayoutEngine::new();
     let measurer = IosTextMeasurer::new(mtm);
@@ -1208,6 +1638,8 @@ fn boot_state(
         frame_clock: scion_core::display::FrameClock::new(),
         motion_engine: scion_core::MotionEngine::new(),
         motion_clock: scion_core::MotionClock::new(),
+        exits: scion_core::ExitPool::default(),
+        replaced: false,
         _display_link: Some(display_link),
         _display_target: Some(display_target),
         builder,
@@ -1215,7 +1647,6 @@ fn boot_state(
         #[cfg(any(debug_assertions, feature = "devtools"))]
         devtools: crate::devtools::IosDevtools::install(window.clone(), mtm),
     };
-    state.runtime.set_waker(std::sync::Arc::new(IosWaker));
     // Mirror the OS "Reduce Motion" setting into the physics engine (collapses to instant settles).
     state.motion_engine.set_system_reduce_motion(UIAccessibilityIsReduceMotionEnabled());
     #[cfg(scion_hot)]
@@ -1237,6 +1668,10 @@ fn boot_state(
 ///
 /// This function never returns on iOS.
 pub fn run_ios_app(builder: impl Fn(&mut Runtime) + 'static) -> ! {
+    // The earliest moment the framework runs: `devtools::startup_ms` measures from here to the
+    // first frame. What `dyld` and UIKit did before this is not ours to time.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    scion_core::devtools::mark_process_start();
     let mtm = MainThreadMarker::new().expect("run_ios_app must be called on the iOS main thread");
     // Ensure both delegate classes are registered with the Objective-C runtime before launch.
     let _ = ScionSceneDelegate::class();

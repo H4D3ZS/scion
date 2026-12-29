@@ -50,9 +50,10 @@ fi
 
 RESULTS="$WORK/results.jsonl"
 : > "$RESULTS"
+missing=0  # Scenarios without a result. The table is still printed, and the run still fails.
 for framework in $FRAMEWORKS; do
   if [[ $framework == react-native ]]; then
-    RESULTS="$RESULTS" SCENARIOS="${SCENARIOS[*]}" "$TOOLS/rn_simulator.sh" "$SECONDS_MEASURED"
+    RESULTS="$RESULTS" SCENARIOS="${SCENARIOS[*]}" "$TOOLS/rn_simulator.sh" "$SECONDS_MEASURED" || missing=$((missing + 1))
     continue
   fi
   id=$SCION_ID
@@ -79,9 +80,10 @@ for framework in $FRAMEWORKS; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     xcrun simctl terminate booted "$id" >/dev/null 2>&1 || true
-    python3 -I "$TOOLS/merge_frames.py" "$framework" "$scenario" "$log" >> "$RESULTS" || echo "      no result (see $log)"
+    python3 -I "$TOOLS/merge_frames.py" --on simulator "$framework" "$scenario" "$log" >> "$RESULTS" || { echo "      no result (see $log)"; missing=$((missing + 1)); }
   done
 done
 
 python3 -I "$TOOLS/table.py" "$RESULTS"
 echo "raw results: $RESULTS"
+[[ $missing == 0 ]] || { echo "error: $missing scenario(s) gave no result" >&2; exit 1; }

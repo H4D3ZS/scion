@@ -69,6 +69,87 @@ impl Harness {
         }
     }
 
+    /// Taps the first visible node that carries `text` itself, whatever its role: a button says
+    /// its label in its own text, not in an accessibility name.
+    pub fn tap_text(&mut self, text: &str) -> bool {
+        let target = self
+            .rt
+            .nodes()
+            .find(|(id, n)| {
+                n.event_handlers.contains_key(&EventKind::Tap)
+                    && !self.hidden(*id)
+                    && (n.text.as_deref() == Some(text)
+                        || n.children.iter().any(|c| {
+                            self.rt.get_node(*c).and_then(|k| k.text.clone()).as_deref() == Some(text)
+                        }))
+            })
+            .and_then(|(_, n)| n.event_handlers.get(&EventKind::Tap).copied());
+        match target {
+            Some(handler) => {
+                self.rt.dispatch_event(handler, EventPayload::Click);
+                self.relayout();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Replaces the text of the visible field named `field` (its accessibility name, which
+    /// `Field::mount` sets from the label) and settles the tree.
+    pub fn enter(&mut self, field: &str, text: &str) -> bool {
+        let target = self.rt.nodes().find(|(id, n)| {
+            n.kind == WidgetKind::TextInput
+                && !self.hidden(*id)
+                && (n.a11y_label.as_deref() == Some(field) || n.placeholder.as_deref() == Some(field))
+        });
+        match target.map(|(id, _)| id) {
+            Some(id) => {
+                let entered = self.rt.enter_text(id, text);
+                self.relayout();
+                entered
+            }
+            None => false,
+        }
+    }
+
+    /// Moves focus off the field named `field`, which is when a field checks itself.
+    pub fn leave(&mut self, field: &str) -> bool {
+        let target = self
+            .rt
+            .nodes()
+            .find(|(id, n)| {
+                n.kind == WidgetKind::TextInput && !self.hidden(*id) && n.a11y_label.as_deref() == Some(field)
+            })
+            .and_then(|(_, n)| n.event_handlers.get(&EventKind::FocusChanged).copied());
+        match target {
+            Some(handler) => {
+                self.rt.dispatch_event(handler, EventPayload::Focus(false));
+                self.relayout();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Every visible piece of text, with rich-text spans flattened.
+    pub fn texts(&self) -> Vec<String> {
+        self.rt
+            .nodes()
+            .filter(|(id, n)| !self.hidden(*id) && n.text.is_some())
+            .map(|(_, n)| {
+                scion_layout::rich::decode(n.text.as_deref().unwrap_or_default())
+                    .iter()
+                    .map(|s| s.text.clone())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    /// Whether any visible text contains `needle`.
+    pub fn shows(&self, needle: &str) -> bool {
+        self.texts().iter().any(|t| t.contains(needle))
+    }
+
     pub fn relayout(&mut self) {
         let _ = self.rt.flush_mutations();
         let _ = self.layout.compute(&mut self.rt, &mut self.measurer);
@@ -148,6 +229,15 @@ impl Harness {
     pub fn audit(&self, what: &str) -> Vec<String> {
         let vp = self.rt.viewport();
         let mut out = Vec::new();
+        // 0. System symbols that do not exist draw nothing at all, on every platform, and the
+        //    tile looks merely empty. `scion check` only sees the names written at the call site.
+        for (_, n) in self.rt.nodes() {
+            let Some((ImageSource::Asset(asset), _)) = &n.image else { continue };
+            let Some(symbol) = asset.strip_prefix(scion_ui::icon::SYSTEM_SYMBOL_PREFIX) else { continue };
+            if !scion::scion_core::has_symbol(symbol) {
+                out.push(format!("{what}: unknown system symbol `{symbol}`, which draws nothing"));
+            }
+        }
         for (id, n) in self.rt.nodes() {
             if self.hidden(id) {
                 continue;
@@ -187,7 +277,10 @@ impl Harness {
                             .and_then(|k| k.text.clone())
                             .is_some_and(|t| !t.trim().is_empty())
                     });
-                if !named {
+                // A node hidden from the accessibility tree is never announced, so it cannot be
+                // an unnamed control; it is still checked for size above, because a sighted
+                // finger still lands on it.
+                if !named && !self.rt.is_a11y_hidden(id) {
                     out.push(format!("{what}: unnamed control :: {}", self.label(id)));
                 }
             }

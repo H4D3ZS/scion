@@ -1,0 +1,287 @@
+{
+  "schema_version": 1,
+  "id": "0004-toolchain-portability",
+  "version": "1.0.0",
+  "title": "Building Scion on upstream Cargo and on the huacnlee/cargo fork: verified parity, provenance, and four configuration defects",
+  "recorded": "2026-12-22",
+  "status": "resolved-with-known-limitations",
+  "severity": "medium",
+  "area": [
+    "build",
+    "tooling",
+    "doctor",
+    "scaffold"
+  ],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "jobs": "CARGO_BUILD_JOBS=4",
+    "upstream_cargo": "1.98.1 (797e8a9bc 2026-08-05)",
+    "fork_cargo": "1.102.0 (6ac1245fa 2026-12-14) (huacnlee/cargo 0.103.0-3)",
+    "rustc": "1.98.1 (48a229cea 2026-09-01) for both",
+    "load": "shared with other build work, load average 4 to 8 during the reported runs"
+  },
+  "symptoms": [
+    "The documented upstream fallback had only been exercised with a scaffolded app, never with the whole workspace.",
+    "On the fork, Scion looked for artifacts in the directory it had put in `CARGO_TARGET_DIR`, while the fork had built somewhere else.",
+    "A project created on an upstream host has no `[build.gc]` guard, so the fork's GC ran in it.",
+    "A missing rustc wrapper or an empty `CARGO_TARGET_DIR` failed every build without `scion doctor` mentioning it."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Setting `CARGO_TARGET_DIR` controls where any Cargo builds.",
+      "correction": "The fork ignores it, `--target-dir` and `build.target-dir`, with a warning. Ask `cargo metadata` instead."
+    },
+    {
+      "assumption": "The fork's extra configuration keys are undocumented.",
+      "correction": "They are in its README and `config.schema.json`."
+    },
+    {
+      "assumption": "6ac1245fa is an upstream commit.",
+      "correction": "It is the fork's own merge commit; the upstream base is 494d68c2a, a development snapshot of master rather than a release."
+    },
+    {
+      "assumption": "Edition 2024 sets the minimum toolchain (1.85).",
+      "correction": "`notify` 9.0.0 requires rustc 1.91, so the workspace does."
+    },
+    {
+      "assumption": "A shared dependency store makes the fork faster.",
+      "correction": "Not from cold in one workspace: it fully compiles dependencies even for `check`, and all six steps took 576 s against 489 s. Sharing between projects was not measured."
+    },
+    {
+      "assumption": "Sampling every cargo process on the machine shows which Cargo a build used.",
+      "correction": "Other work on the host shows up too. The sampler was restricted to the build's own descendants and the affected runs were repeated."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "fork-ignores-target-dir",
+      "statement": "The fork uses fixed output directories, so a directory chosen by Scion is not where the artifacts are.",
+      "verified_by": "`cargo metadata` and real builds under both Cargos with CARGO_TARGET_DIR set."
+    },
+    {
+      "id": "gc-guard-tied-to-creation-host",
+      "statement": "The `[build.gc]` guard is written when a project is created, but whether it is needed depends on the Cargo that builds it.",
+      "verified_by": "An upstream-created project built on the fork with an aggressive GC setting: a bare `cargo check` removed 177 build units (979.5 MiB)."
+    },
+    {
+      "id": "proxy-replaced",
+      "statement": "The fork's installer puts its binary where the rustup proxy belongs, so `cargo +toolchain` and `rust-toolchain.toml` select rustc but not Cargo.",
+      "verified_by": "Sandboxed CARGO_HOME/RUSTUP_HOME with rustup 1.29.1, local toolchains and a local update server."
+    },
+    {
+      "id": "xcode-phase-assumed-target-dir",
+      "statement": "The generated Xcode Run Script copied the app library from an assumed directory.",
+      "verified_by": "A test runs the generated script against a stub cargo that reports another directory (mocked cargo; no Xcode build was run)."
+    }
+  ],
+  "reproduction": {
+    "fork-ignores-target-dir": [
+      "With the fork active, run `CARGO_TARGET_DIR=/tmp/x cargo metadata --no-deps --format-version 1`.",
+      "`target_directory` is `<workspace>/target`, and a warning says the variable is ignored."
+    ],
+    "gc-guard-tied-to-creation-host": [
+      "Create a project with `scion new` while upstream Cargo is active.",
+      "Build it with the fork, with `CARGO_BUILD_GC_FREQUENCY=always CARGO_BUILD_GC_MAX_UNUSED=\"0 seconds\"`.",
+      "Build again with a bare `cargo check`: the fork prints `Cleaned … stale build units`."
+    ],
+    "proxy-replaced": [
+      "Put the fork at `$CARGO_HOME/bin/cargo`.",
+      "`cargo +<toolchain> -V` prints the fork's version, while `rustup which cargo` prints the toolchain's path."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "stable doctor checks",
+      "change": "`crates/scion-cli/src/toolchain.rs` adds build:cargo, build:cargo-version, build:rustc-version, build:cargo-proxy, build:cargo-self-update, build:target-dir, build:rustc-wrapper and build:sccache next to the existing build:gc, each with a remedy.",
+      "verification": "Unit tests over injected facts; two `scion doctor --json` runs on the reference host were byte-identical."
+    },
+    {
+      "order": 2,
+      "label": "artifact directory comes from Cargo",
+      "change": "`ScionCargoRunner` and the Xcode phase use the directory reported by `cargo metadata` on the fork.",
+      "verification": "Unit tests, plus builds of scaffolded projects with the real `scion` binary."
+    },
+    {
+      "order": 3,
+      "label": "GC off per build",
+      "change": "`ScionCargoRunner` sets `CARGO_BUILD_GC_ENABLED=false` on the fork unless the user set it. Upstream never sees it.",
+      "verification": "In the reproduction above, `scion check` deleted nothing."
+    },
+    {
+      "order": 4,
+      "label": "warning-free new project",
+      "change": "The scaffolded home crate no longer declares an unused `design-tokens` dependency.",
+      "verification": "Assertion in cli_tests; the fork had printed the warning on a fresh build."
+    }
+  ],
+  "benchmark_methodology": {
+    "principles": [
+      "Each Cargo gets its own CARGO_HOME and an empty artifact store; the registry is already downloaded.",
+      "Steps run in the same order. Only the first is fully cold.",
+      "Peak RSS is the largest single process, from `/usr/bin/time -l`. Disk is the change in free space."
+    ],
+    "corrections_applied": [
+      "The first fork pass was discarded because a scaffold test had used the same CARGO_HOME.",
+      "The upstream check and build were repeated from cold after the process sampler was fixed. The other upstream steps, and the final store size, are from the first pass."
+    ],
+    "caveat": "One run per step on a shared machine. An earlier upstream `build` took 269 s under a load of up to 12, against 194 s in the reported run."
+  },
+  "measurements": {
+    "check --workspace --all-targets": {
+      "upstream": {
+        "wall_s": 144,
+        "user_cpu_s": 517,
+        "peak_process_rss_mib": 576,
+        "disk_delta_mib": 809
+      },
+      "fork": {
+        "wall_s": 331,
+        "user_cpu_s": 1170,
+        "peak_process_rss_mib": 691,
+        "disk_delta_mib": 1259
+      }
+    },
+    "build -p scion-cli": {
+      "upstream": {
+        "wall_s": 194,
+        "user_cpu_s": 710,
+        "peak_process_rss_mib": 756,
+        "disk_delta_mib": 1520
+      },
+      "fork": {
+        "wall_s": 80,
+        "user_cpu_s": 256,
+        "peak_process_rss_mib": 667,
+        "disk_delta_mib": 1014
+      }
+    },
+    "test -p scion-core -p scion-layout": {
+      "upstream": {
+        "wall_s": 34,
+        "user_cpu_s": 104,
+        "peak_process_rss_mib": 568,
+        "disk_delta_mib": 656
+      },
+      "fork": {
+        "wall_s": 29,
+        "user_cpu_s": 93,
+        "peak_process_rss_mib": 540,
+        "disk_delta_mib": 648
+      },
+      "tests": "243 passed, 0 failed on both"
+    },
+    "check -p scion-ios --target aarch64-apple-ios": {
+      "upstream": {
+        "wall_s": 40,
+        "user_cpu_s": 84,
+        "peak_process_rss_mib": 1460,
+        "disk_delta_mib": 295
+      },
+      "fork": {
+        "wall_s": 55,
+        "user_cpu_s": 147,
+        "peak_process_rss_mib": 1471,
+        "disk_delta_mib": 558
+      }
+    },
+    "check -p scion-android --target aarch64-linux-android": {
+      "upstream": {
+        "wall_s": 33,
+        "user_cpu_s": 110,
+        "peak_process_rss_mib": 313,
+        "disk_delta_mib": 73
+      },
+      "fork": {
+        "wall_s": 37,
+        "user_cpu_s": 123,
+        "peak_process_rss_mib": 364,
+        "disk_delta_mib": 128
+      }
+    },
+    "check -p scion-web -p scion-wasm-abi --target wasm32-unknown-unknown": {
+      "upstream": {
+        "wall_s": 43,
+        "user_cpu_s": 132,
+        "peak_process_rss_mib": 598,
+        "disk_delta_mib": 107
+      },
+      "fork": {
+        "wall_s": 43,
+        "user_cpu_s": 141,
+        "peak_process_rss_mib": 635,
+        "disk_delta_mib": 156
+      }
+    },
+    "total": {
+      "upstream": {
+        "wall_s": 489,
+        "user_cpu_s": 1657,
+        "store_mib": 3640
+      },
+      "fork": {
+        "wall_s": 576,
+        "user_cpu_s": 1930,
+        "store_mib": 3738
+      }
+    }
+  },
+  "negative_results": [
+    {
+      "subject": "Proving the fork's binary was built from its source",
+      "finding": "Not possible from what is published.",
+      "why": "The installed binary matches the release asset byte for byte, but there is no attestation, the signature is ad hoc, and the checksums are in the same mutable release.",
+      "policy": "Upstream Cargo is the default; the fork is optional."
+    },
+    {
+      "subject": "Always writing the `[build.gc]` guard",
+      "finding": "Rejected.",
+      "why": "Upstream warns about the unknown key on every command.",
+      "policy": "Write it only on the fork, and cover the other case per build and in `scion doctor`."
+    },
+    {
+      "subject": "sccache on by default",
+      "finding": "Stays off.",
+      "why": "Activation works (0 compile requests by default, 7 with the opt-in, no more after unsetting it, real sccache 0.22.0), but entry 0001 found no benefit and this pass did not measure one."
+    }
+  ],
+  "regression_coverage": [
+    "toolchain::tests::upstream_through_the_proxy_is_healthy_and_ids_never_vary",
+    "toolchain::tests::a_missing_or_outdated_toolchain_fails",
+    "toolchain::tests::the_fork_needs_an_upstream_fallback_and_reports_its_side_effects",
+    "toolchain::tests::hostile_target_directories_are_told_apart",
+    "toolchain::tests::a_configured_wrapper_must_exist",
+    "build_cache::tests::the_fork_builds_into_the_directory_cargo_reports",
+    "doctor::build_health_tests::only_the_fork_needs_the_gc_guard",
+    "storage::tests::the_closest_gc_setting_wins_and_the_environment_beats_all",
+    "xcode::tests::the_run_script_copies_the_library_from_where_cargo_built_it",
+    "cli_tests::scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check"
+  ],
+  "known_limitations": [
+    "Nothing here was run on Linux, Windows or an Intel Mac.",
+    "The cross targets were checked, not linked or run on a device. The scion-cli tests ran on the fork only.",
+    "Rust 1.91 itself was not run; 1.93.1 passed and a 1.89 nightly was refused.",
+    "The fork's patches were listed, not reviewed. Its launchd job and uninstaller were read, not exercised.",
+    "A bare `cargo` on the fork still runs the GC in a project without the guard. Builds started by scion-cli turn it off.",
+    "Atomic build coordination was out of scope; see 0003-atomic-build-coordination."
+  ],
+  "evidence": [
+    {
+      "path": "docs/BUILD_TOOLCHAIN.md",
+      "contents": "requirements, doctor checks, provenance, rustup behaviour, parity table and closure table"
+    },
+    {
+      "path": "crates/scion-cli/src/toolchain.rs",
+      "contents": "the checks and their tests"
+    },
+    {
+      "path": "crates/scion-cli/src/build_cache.rs",
+      "contents": "the runner policy for each Cargo"
+    },
+    {
+      "path": "crates/scion-cli/src/xcode.rs",
+      "contents": "the Run Script and the test that executes it"
+    }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It confers no permission to re-run the work, weaken a gate, or treat the untested platforms above as verified."
+}

@@ -1,0 +1,11 @@
+{
+  "bad": {
+    "saves-every-keystroke": "accept",
+    "fixed-rhythm": "accept",
+    "forgets-on-restart": "accept",
+    "unlabelled-field": "verify"
+  },
+  "good": [
+    "effect-and-frames"
+  ]
+}

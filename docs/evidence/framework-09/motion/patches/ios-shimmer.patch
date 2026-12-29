@@ -1,0 +1,24 @@
+diff --git a/crates/scion-ios/src/mounter.rs b/crates/scion-ios/src/mounter.rs
+index 1ef5c17..a8d7780 100644
+--- a/crates/scion-ios/src/mounter.rs
++++ b/crates/scion-ios/src/mounter.rs
+@@ -36,7 +36,7 @@ use objc2_quartz_core::{
+ };
+ use objc2_ui_kit::{
+     NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
+-    UIAccessibilityIdentification, UIAccessibilityPostNotification,
++    UIAccessibilityIdentification, UIAccessibilityIsReduceMotionEnabled, UIAccessibilityPostNotification,
+     UIAccessibilityScreenChangedNotification, UIActivityIndicatorView,
+     UIColor, UIControl, UIControlEvents, UIEdgeInsets, UIGestureRecognizerState, UIImage,
+     UIImageView, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel,
+@@ -146,6 +146,10 @@ impl ScionShimmerView {
+         gradient.setStartPoint(CGPoint::new(0.0, 0.5));
+         gradient.setEndPoint(CGPoint::new(1.0, 0.5));
+ 
++        // A sweep that never ends is what Reduce Motion asks to be spared. The skeleton stays.
++        if UIAccessibilityIsReduceMotionEnabled() {
++            return;
++        }
+         let from = number_array(&[-1.0, -0.5, 0.0]);
+         let to = number_array(&[1.0, 1.5, 2.0]);
+         let key = NSString::from_str("locations");

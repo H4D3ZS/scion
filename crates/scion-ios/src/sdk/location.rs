@@ -8,7 +8,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, define_class, msg_send};
 use objc2_core_location::{
-    CLAuthorizationStatus, CLLocation, CLLocationManager, CLLocationManagerDelegate,
+    CLAuthorizationStatus, CLLocation, CLLocationManager, CLLocationManagerDelegate, kCLLocationAccuracyBest,
+    kCLLocationAccuracyHundredMeters,
 };
 use objc2_foundation::{NSArray, NSError};
 use scion_platform::sdk::location::{
@@ -18,7 +19,8 @@ use scion_platform::sdk::PermissionStatus;
 
 struct LocState {
     one_shot: Option<PositionCallback>,
-    watchers: Vec<(u64, WatchCallback)>,
+    /// Token, whether the watcher asked for the best accuracy, and whom to tell.
+    watchers: Vec<(u64, bool, WatchCallback)>,
     next_token: u64,
     watching: bool,
 }
@@ -51,10 +53,18 @@ fn location_from(cl: &CLLocation) -> Location {
     }
 }
 
+/// One manager serves everybody, so it is as precise as the most demanding of them asked.
+fn set_accuracy(manager: &CLLocationManager, precise: bool) {
+    // SAFETY: a property of the live manager, set to one of the framework's own constants.
+    unsafe {
+        manager.setDesiredAccuracy(if precise { kCLLocationAccuracyBest } else { kCLLocationAccuracyHundredMeters });
+    }
+}
+
 fn deliver(location: Location) {
     let (one_shot, watchers) = {
         let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
-        (st.one_shot.take(), st.watchers.iter().map(|(_, cb)| Arc::clone(cb)).collect::<Vec<_>>())
+        (st.one_shot.take(), st.watchers.iter().map(|(_, _, cb)| Arc::clone(cb)).collect::<Vec<_>>())
     };
     if let Some(cb) = one_shot {
         cb(Ok(location));
@@ -129,22 +139,26 @@ impl LocationProvider for IosLocation {
         }
     }
 
-    fn current_position(&self, _options: LocationOptions, callback: PositionCallback) {
+    fn current_position(&self, options: LocationOptions, callback: PositionCallback) {
         let Some(m) = manager() else {
             callback(Err(SdkError::Unavailable("location manager unavailable (main thread only)".into())));
             return;
         };
-        state().lock().unwrap_or_else(PoisonError::into_inner).one_shot = Some(callback);
+        let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
+        st.one_shot = Some(callback);
+        set_accuracy(&m, options.high_accuracy || st.watchers.iter().any(|(_, precise, _)| *precise));
+        drop(st);
         // SAFETY: one-shot request; the delegate delivers exactly one fix or an error.
         unsafe { m.requestLocation() };
     }
 
-    fn watch_position(&self, _options: LocationOptions, callback: WatchCallback) -> u64 {
+    fn watch_position(&self, options: LocationOptions, callback: WatchCallback) -> u64 {
         let Some(m) = manager() else { return 0 };
         let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
         let token = st.next_token;
         st.next_token += 1;
-        st.watchers.push((token, callback));
+        st.watchers.push((token, options.high_accuracy, callback));
+        set_accuracy(&m, st.watchers.iter().any(|(_, precise, _)| *precise));
         if !st.watching {
             st.watching = true;
             // SAFETY: begins continuous updates on the shared manager.
@@ -156,7 +170,10 @@ impl LocationProvider for IosLocation {
     fn stop(&self, token: u64) {
         let Some(m) = manager() else { return };
         let mut st = state().lock().unwrap_or_else(PoisonError::into_inner);
-        st.watchers.retain(|(t, _)| *t != token);
+        st.watchers.retain(|(t, ..)| *t != token);
+        if !st.watchers.is_empty() {
+            set_accuracy(&m, st.watchers.iter().any(|(_, precise, _)| *precise));
+        }
         if st.watchers.is_empty() && st.watching {
             st.watching = false;
             // SAFETY: stops continuous updates.
@@ -167,7 +184,10 @@ impl LocationProvider for IosLocation {
 
 /// Creates the shared manager + delegate on the main thread and installs the provider.
 pub fn install() {
-    if let Some(mtm) = MainThreadMarker::new() {
+    // A scene that connects again keeps the manager that running watches and requests belong to.
+    if let Some(mtm) = MainThreadMarker::new()
+        && MANAGER.with(|c| c.borrow().is_none())
+    {
         // SAFETY: CLLocationManager/delegate creation on the main thread; both are retained for
         // the process lifetime in thread-locals.
         unsafe {

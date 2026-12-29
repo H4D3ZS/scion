@@ -15,9 +15,12 @@ default = []
 # Enables `extern "C"` Wasm guest exports (`scion_abi_version`, `scion_alloc`, `scion_free`,
 # `scion_init`, `scion_dispatch_event`, `scion_advance_clock`, `scion_on_viewport`) and
 # sandboxed `scion_host` imports on `wasm32-unknown-unknown`.
-guest-exports = ["dep:serde_json", "dep:scion-net", "scion-core/serde"]
+guest-exports = ["dep:serde_json", "dep:scion-net", "dep:scion-platform", "scion-core/serde"]
 # Hot-reload exports and snapshots in optimized guests (always on in debug).
 devtools = ["scion-core/devtools"]
+# Motion acceptance instrumentation: native view readback and gesture injection. Works in `--release`,
+# and is never enabled by another feature, so a normal build has none of it.
+motion-acceptance = ["scion-core/motion-acceptance"]
 
 [dependencies]
 scion-core.workspace = true
@@ -32,3 +35,4 @@ serde = { workspace = true, optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 serde_json = { workspace = true, optional = true }
 scion-net = { workspace = true, optional = true }
+scion-platform = { workspace = true, optional = true }

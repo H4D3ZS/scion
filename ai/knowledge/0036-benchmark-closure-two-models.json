@@ -1,0 +1,123 @@
+{
+  "area": [
+    "agentic",
+    "benchmark",
+    "intelligence"
+  ],
+  "evidence": [
+    {
+      "path": "docs/AGENTIC_05_3_REPORT.md",
+      "contents": "the 05.6 results section: tables per model, condition and form; failure classification; decision"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/model/bench/results/qwen7b-a53/",
+      "contents": "frozen 7B run: 44 answers, grades.grader-v1.jsonl (defective grader), grades.jsonl (grader v2), two holds' memory samples, readiness snapshots"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/model/bench/results/qwen27b-remote/",
+      "contents": "remote 27B run of the same items, graded with the frozen binary"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/model/bench/results/qwen27b-remote-grammar/",
+      "contents": "grammar-constrained plan items on the remote 27B"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-05/benchmark-tables.md",
+      "contents": "the six gradings tabulated by a56-analyze.py"
+    },
+    {
+      "path": "docs/RAW_EXPRESSION_FAILURE_ANALYSIS.md",
+      "contents": "every plan stopped by a raw Rust expression, and what the prompt, schema and renderer contributed"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-05/attribution/",
+      "contents": "every failed plan with its error, and the counterfactual scripts and verdicts"
+    }
+  ],
+  "id": "0036-benchmark-closure-two-models",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The grader judged every rendered plan as an application; the first grading's `no test ran` and `tests do not compile` rows for plan items were the model's failures.",
+      "correction": "`Workshop.judge` routed every item whose type was not `app` to the tests judge, so 34 rendered plans (4, 19 and 11) across the runs were compiled as test files. The first grading is kept as grader-v1; grader v2 routes plans to the application judge and self-tests all eleven reference plans."
+    },
+    {
+      "assumption": "A second validator-feedback turn gives a small model a repair opportunity.",
+      "correction": "At temperature 0 the 7B repeated its first answer verbatim in 14 of 18 second turns and none of the 18 was accepted. The 27B repeated none of 8 and one was accepted."
+    },
+    {
+      "assumption": "Typing string literals and fixing the `n` binding of `update` would remove most build failures of plans (version 1.0.0 of this entry).",
+      "correction": "Applied to copies of the 27B's failed plans, the two fixes raise acceptance from 9 to 11 of 22; most plans have a second error behind the first. Replacing every failing expression by hand gives 17 of 22, an upper bound and not a model result."
+    }
+  ],
+  "known_limitations": [
+    "One run per model and condition; the 7B figures have one acceptance in 44, so rates are not estimable beyond 'near zero'.",
+    "The 27B is an abliterated community quantisation behind a gateway on another machine; its memory and energy cost were not measured here.",
+    "Regrading the same answers with the corrected binary measures the implementation, not the model's response to the corrected messages; no generation run was made against the corrected binary.",
+    "The grammar condition used a hand-written JSON Schema of the frozen plan shape; a schema derived from the validator's own tables did not exist yet.",
+    "The benchmark's own tests (`model/bench/tests/test_bench.py`, 17 pass) live in the evidence tree, outside this repository, so they are not cited as regression coverage here.",
+    "Plans had one validator-feedback turn and whole files had none; on first turns alone the 27B accepted 8 of 22 plans and 1 of 22 whole files."
+  ],
+  "negative_results": [
+    {
+      "subject": "Grammar-constrained decoding with the schema used",
+      "finding": "On the 27B, `response_format: json_schema` removed every JSON-shape error (3 to 0) but acceptances fell from 9 to 4 of 22 and repair turns rose from 8 to 17.",
+      "why": "Largely the schema: it required only `schema_version`, `screen` and `children`, so all 38 parsable answers wrote children before declaring state, and it required neither grid width. Up to 10 of the 18 failures plausibly follow. A schema with declarations first has not been tested, so this is not a finding about grammars in general."
+    },
+    {
+      "subject": "Corrected validator on the same answers",
+      "finding": "Accepted counts identical for all three runs (1/44, 10/44, 4/22); eight answers are refused earlier with a coded problem instead of reaching the compiler.",
+      "why": "The defects the audit fixed were ones that let plans through to the compiler; no model answer in these runs was one the corrected renderer would have compiled where the frozen one did not."
+    }
+  ],
+  "recorded": "2026-12-26",
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM (7B run: llama-server RSS 4.1 GB, wired to 6.2 GB, swap to 2.9 GB, free to 45 MB)",
+    "local_model": "Qwen2.5-Coder-7B-Instruct GGUF Q3_K_M, 17,408 context, llama-server b12977, temperature 0, seed 7",
+    "remote_model": "huihui-qwen3.8-27b-abliterated Q4_K_M, 32,768 context, llama-server b13710 behind an authenticated gateway, thinking off",
+    "scion": "frozen candidate 6ce44e2 (sha256 0b212c33…); corrected candidate d274f26"
+  },
+  "regression_coverage": [
+    "compose::tests::every_example_validates_and_renders_its_reference_shape — the plans the 27B passed with are shapes these tests render",
+    "compose::tests::audited_gaps_are_coded_problems_now — the earlier refusals the corrected regrading shows",
+    "intelligence_tests::every_fixture_gets_its_expected_first_diagnosis — the model habits these runs reproduce are the diagnose fixtures"
+  ],
+  "remediations": [
+    {
+      "order": 1,
+      "label": "grader v2",
+      "change": "Plan items are judged as applications; `--selftest-cargo` renders every reference plan through `scion compose` and requires it to pass; `GRADER_VERSION` is written into the summary.",
+      "verification": "51 self-test checks pass with the frozen binary; the three runs were regraded from scratch (no cached verdicts) and the diff against grader v1 is the 34 misrouted rows."
+    },
+    {
+      "order": 2,
+      "label": "what the numbers decide",
+      "observation": "Hybrid interface: structured composition as the default for new screens, direct Rust for the rest. Next: correct the prompt and the grammar schema and measure again, then replace raw expressions with typed operations in measured steps (docs/SEMANTIC_COMPOSE_PROPOSAL.md, not implemented)."
+    }
+  ],
+  "reproduction": {
+    "two-models-four-conditions": [
+      "`~/.scion-gate/a53-run-bench.sh qwen7b-a53` on mains power (or the launchd waiter), then `grade.py results/qwen7b-a53 --selftest-cargo` and `--cargo` with SCION_BIN the frozen binary.",
+      "`~/.scion-gate/a56-remote-run.sh` and `a56-remote-grammar.sh` with the gateway credentials in `~/.scion-gate/remote.env`; grade the same way.",
+      "`a56-analyze.py` over the six result directories reproduces the tables."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "two-models-four-conditions",
+      "statement": "On the frozen candidate the 7B accepted 1 of 44 (plan form; 0 of 22 whole-file, all 22 failed to build). The 27B accepted 10 of 44: plans 9 of 22 (known 7 of 10, unseen 2 of 12), whole-file 1 of 22; failed builds 10 of 22 plan vs 15 of 22 whole-file; tokens per accepted application 10,115 (plan, retrieval) vs 27,095 (whole-file, retrieval). Each failed answer contains its own error: Rust inside expressions, wrong JSON shape, semantic plan errors, or logic that fails acceptance. A raw Rust expression stopped 22 of the 52 failed plans. The prompt and the grammar schema contributed. Constraining with that schema removed shape errors and lowered acceptances.",
+      "trigger": "The 22 frozen items under `compact` and `retrieval` guidance, one answer each, one validator-feedback turn for plans.",
+      "verified_by": "grades.jsonl and summary.json of the three runs under grader v2, regraded from scratch with the frozen binary; the per-answer compiler output kept in each row; the hold memory samples."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A measured record of one benchmark day. It supports the hybrid-interface decision in the report and no other change; rates from one run per cell are not estimates of a model's ability.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "A 7B coding model on an 8 GB host accepted 1 of 44 applications whatever the form; a 27B accepted 9 of 22 as plans and 1 of 22 as whole files.",
+    "The first grading reported every rendered plan as `no test ran`.",
+    "Grammar-constrained plans had no shape errors and fewer acceptances."
+  ],
+  "title": "Benchmark closure: plans beat whole files on a 27B (9 vs 1 of 22), nothing works on the 7B, one grammar schema removed shape errors but lowered acceptances, and the grader had misjudged plans",
+  "version": "1.1.0"
+}

@@ -1,0 +1,409 @@
+[
+  {
+    "depth": 3,
+    "class": "com.android.internal.policy.DecorView",
+    "bounds": [
+      0,
+      0,
+      1080,
+      2340
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 4,
+    "class": "android.widget.LinearLayout",
+    "bounds": [
+      0,
+      0,
+      1080,
+      2340
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 5,
+    "class": "android.view.ViewStub",
+    "bounds": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "flags": "G.E......"
+  },
+  {
+    "depth": 5,
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      0,
+      0,
+      1080,
+      2340
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 6,
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      0,
+      0,
+      1080,
+      2340
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 7,
+    "class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+    "bounds": [
+      0,
+      0,
+      1080,
+      2340
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 8,
+    "class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+    "bounds": [
+      0,
+      136,
+      1080,
+      2072
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 9,
+    "class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+    "bounds": [
+      0,
+      0,
+      550,
+      2072
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.TextView",
+    "bounds": [
+      11,
+      11,
+      550,
+      66
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.Button",
+    "bounds": [
+      11,
+      83,
+      440,
+      121
+    ],
+    "flags": "VFED..C.."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.EditText",
+    "bounds": [
+      11,
+      209,
+      550,
+      121
+    ],
+    "flags": "VFED..CL."
+  },
+  {
+    "depth": 10,
+    "class": "dev.scion.runner.ScionViewMounter$VerticalScroll",
+    "bounds": [
+      11,
+      336,
+      550,
+      165
+    ],
+    "flags": "VFED.V..."
+  },
+  {
+    "depth": 11,
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      0,
+      0,
+      550,
+      330
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 12,
+    "class": "android.widget.TextView",
+    "bounds": [
+      0,
+      0,
+      495,
+      330
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "dev.scion.runner.ScionViewMounter$VerticalScroll",
+    "bounds": [
+      11,
+      506,
+      550,
+      110
+    ],
+    "flags": "VFED.V..."
+  },
+  {
+    "depth": 11,
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      0,
+      0,
+      550,
+      110
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 10,
+    "class": "android.view.SurfaceView",
+    "bounds": [
+      11,
+      621,
+      165,
+      110
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.ImageView",
+    "bounds": [
+      11,
+      737,
+      132,
+      132
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "dev.scion.runner.ScionViewMounter$Bar",
+    "bounds": [
+      11,
+      874,
+      495,
+      44
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.FrameLayout",
+    "bounds": [
+      11,
+      924,
+      330,
+      55
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 10,
+    "class": "android.webkit.WebView",
+    "bounds": [
+      11,
+      985,
+      550,
+      165
+    ],
+    "flags": "VFEDHVC.."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.EditText",
+    "bounds": [
+      11,
+      1155,
+      550,
+      138
+    ],
+    "flags": "VFED..CL."
+  },
+  {
+    "depth": 10,
+    "class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+    "bounds": [
+      11,
+      1298,
+      220,
+      110
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 10,
+    "class": "dev.scion.runner.ScionControls$Slider",
+    "bounds": [
+      11,
+      1414,
+      440,
+      132
+    ],
+    "flags": "VFED....."
+  },
+  {
+    "depth": 10,
+    "class": "dev.scion.runner.ScionControls$Toggle",
+    "bounds": [
+      11,
+      1529,
+      143,
+      132
+    ],
+    "flags": "VFED..C.."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.ProgressBar",
+    "bounds": [
+      11,
+      1645,
+      66,
+      66
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 9,
+    "class": "dev.scion.runner.ScionViewMounter$ScionFrameLayout",
+    "bounds": [
+      550,
+      0,
+      530,
+      2072
+    ],
+    "flags": "V.E......"
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.TextView",
+    "bounds": [
+      11,
+      11,
+      508,
+      58
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.TextView",
+    "bounds": [
+      11,
+      75,
+      508,
+      29
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.TextView",
+    "bounds": [
+      11,
+      109,
+      508,
+      29
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.TextView",
+    "bounds": [
+      11,
+      144,
+      508,
+      58
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.TextView",
+    "bounds": [
+      11,
+      207,
+      413,
+      140
+    ],
+    "flags": "V.ED....."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.Button",
+    "bounds": [
+      11,
+      353,
+      508,
+      88
+    ],
+    "flags": "VFED..C.."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.Button",
+    "bounds": [
+      11,
+      446,
+      508,
+      88
+    ],
+    "flags": "VFED..C.."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.Button",
+    "bounds": [
+      11,
+      540,
+      508,
+      88
+    ],
+    "flags": "VFED..C.."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.Button",
+    "bounds": [
+      11,
+      633,
+      508,
+      88
+    ],
+    "flags": "VFED..C.."
+  },
+  {
+    "depth": 10,
+    "class": "android.widget.Button",
+    "bounds": [
+      11,
+      727,
+      508,
+      88
+    ],
+    "flags": "VFED..C.."
+  }
+]

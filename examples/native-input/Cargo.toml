@@ -1,0 +1,38 @@
+[package]
+name = "native-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Pages for real touches, and a report of what the native views show after them."
+
+[lib]
+name = "native_input"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "native-input"
+path = "src/main.rs"
+
+[features]
+# The report and the platform hooks it needs. Without it the pages work and nothing is reported.
+acceptance = ["dep:serde_json", "scion-core/motion-acceptance", "scion-ui/motion-acceptance", "scion-wasm-abi/motion-acceptance"]
+
+[dependencies]
+scion-ui.workspace = true
+scion-core.workspace = true
+serde_json = { workspace = true, optional = true }
+scion-wasm-abi = { workspace = true, features = ["guest-exports"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+scion-ios.workspace = true
+objc2.workspace = true
+objc2-core-foundation = "0.3"
+objc2-ui-kit.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+scion-android.workspace = true
+jni.workspace = true
+
+[dev-dependencies]
+scion-layout.workspace = true

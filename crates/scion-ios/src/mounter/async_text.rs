@@ -31,21 +31,22 @@ use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{AnyThread, DefinedClass, Message, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_core_foundation::{CFAttributedString, CFIndex, CFRange, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGContext, CGPath};
-use objc2_core_text::{CTFramesetter, CTLine, CTLineTruncationType};
-use objc2_foundation::{NSAttributedString, NSDictionary, NSString};
+use objc2_core_foundation::{CFAttributedString, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGContext;
+use objc2_core_text::{CTLine, CTLineTruncationType};
+use objc2_foundation::NSString;
 use objc2_ui_kit::{
-    NSAttributedStringNSExtendedStringDrawing, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSLineBreakMode, NSMutableParagraphStyle, NSObjectUIAccessibility,
-    NSParagraphStyleAttributeName, NSStringDrawingOptions, NSTextAlignment, UIAccessibilityTraitStaticText,
+    NSAttributedStringNSExtendedStringDrawing,
+    NSLineBreakMode, NSObjectUIAccessibility,
+    NSStringDrawingOptions, NSTextAlignment, UIAccessibilityTraitStaticText,
     UIAccessibilityTraits,
     UIFont, UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
     UIImage, UILabel, UIView, UIViewAutoresizing,
 };
-use scion_core::NodeId;
+use scion_core::{Insets, NodeId};
 
 use super::uicolor_from_rgba;
+use crate::text_layout::{self, Setting};
 
 #[derive(Default)]
 pub(crate) struct TextIvars {
@@ -123,7 +124,9 @@ struct Job {
     text: String,
     font: SendFont,
     color: u32,
+    setting: Setting,
     size: CGSize,
+    insets: Insets,
     scale: CGFloat,
     /// A button title: one centered line.
     title: bool,
@@ -148,7 +151,9 @@ struct Key {
     /// `UIFont` instances are cached and immutable: one font, one pointer.
     font: usize,
     color: u32,
+    setting: Setting,
     size: (u64, u64),
+    insets: Insets,
     scale: u64,
 }
 
@@ -157,13 +162,16 @@ fn key(job: &Job) -> Key {
         text: job.text.clone(),
         font: Retained::as_ptr(&job.font.0) as usize,
         color: job.color,
+        setting: job.setting,
         size: (job.size.width.to_bits(), job.size.height.to_bits()),
+        insets: job.insets,
         scale: job.scale.to_bits(),
     }
 }
 
 /// Draws `job.text` the way `UILabel` (`numberOfLines = 0`, word wrapping, natural alignment)
-/// draws it into bounds of `job.size`. Safe on any thread.
+/// draws it into bounds of `job.size` less its insets, or with the job's own line height, spacing
+/// and line limit. Safe on any thread.
 fn render(job: &Job) -> Option<Retained<UIImage>> {
     if job.text.is_empty() || job.size.width < 0.5 || job.size.height < 0.5 {
         return None;
@@ -171,57 +179,28 @@ fn render(job: &Job) -> Option<Retained<UIImage>> {
     if job.title {
         return render_title(job);
     }
-    let paragraph = NSMutableParagraphStyle::new();
-    paragraph.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
-    paragraph.setAlignment(NSTextAlignment::Natural);
     let color = uicolor_from_rgba(job.color);
-    // SAFETY: UIKit attribute-name constants with values of the documented types.
-    let string = unsafe {
-        let attributes = NSDictionary::<NSString, AnyObject>::from_slices(
-            &[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName],
-            &[job.font.0.as_ref(), color.as_ref(), paragraph.as_ref()],
-        );
-        NSAttributedString::initWithString_attributes(
-            NSAttributedString::alloc(),
-            &NSString::from_str(&job.text),
-            Some(&attributes),
-        )
+    let string = text_layout::attributed(&job.text, &job.font.0, Some(&color), &job.setting);
+    let s = job.scale;
+    let (left, above) = (CGFloat::from(job.insets.left), CGFloat::from(job.insets.top));
+    // Up to the pixel grid, which the text was measured on: a width that lost a fraction to the
+    // frame's rounding would wrap a line that fits.
+    let width = job.size.width - left - CGFloat::from(job.insets.right);
+    let width = ((width * s - 0.001).ceil() / s).max(0.0);
+    let height = job.size.height - above - CGFloat::from(job.insets.bottom);
+    let lines = text_layout::lay_out(&string, &job.font.0, &job.setting, width);
+    let used = if job.setting.is_plain() {
+        // As `UILabel` measures it. String measurement and CoreText are thread-safe (UIKit string
+        // drawing since iOS 6).
+        let options = NSStringDrawingOptions::UsesLineFragmentOrigin;
+        string.boundingRectWithSize_options_context(CGSize::new(width, CGFloat::MAX), options, None).size.height
+    } else {
+        lines.height
     };
-    let options = NSStringDrawingOptions::UsesLineFragmentOrigin;
-    // String measurement and CoreText are thread-safe (UIKit string drawing since iOS 6).
-    let used = string.boundingRectWithSize_options_context(CGSize::new(job.size.width, CGFloat::MAX), options, None);
     // `UILabel` centers its text block vertically in its bounds (rounded to the pixel grid) and
     // puts *every* line's baseline on the pixel grid; checked pixel for pixel against `UILabel`
     // on @3x. CoreText lays the lines out; each is drawn at its rounded baseline.
-    let s = job.scale;
-    let top = ((((job.size.height - used.size.height) / 2.0) * s).round() / s).max(0.0);
-    // SAFETY: `NSAttributedString` is toll-free bridged to `CFAttributedString`.
-    let cf_string = unsafe { &*Retained::as_ptr(&string).cast::<CFAttributedString>() };
-    // SAFETY: a valid attributed string with font, color and paragraph attributes.
-    let framesetter = unsafe { CTFramesetter::with_attributed_string(cf_string) };
-    // An unbounded column of the label's width: every line, as with `numberOfLines = 0`.
-    const COLUMN: CGFloat = 1.0e6;
-    // SAFETY: a null transform is allowed; an empty range lays out the whole string.
-    let frame = unsafe {
-        let path = CGPath::with_rect(CGRect::new(CGPoint::ZERO, CGSize::new(job.size.width, COLUMN)), std::ptr::null());
-        framesetter.frame(CFRange { location: 0, length: 0 }, &path, None)
-    };
-    // SAFETY: `CTFrameGetLines` returns the frame's own array of `CTLine`s.
-    let lines = unsafe { frame.lines() };
-    let count = usize::try_from(lines.count()).unwrap_or(0);
-    let mut origins = vec![CGPoint::ZERO; count];
-    if let Some(buffer) = std::ptr::NonNull::new(origins.as_mut_ptr()) {
-        // SAFETY: `origins` has room for one origin per line.
-        unsafe { frame.line_origins(CFRange { location: 0, length: 0 }, buffer) };
-    }
-    // The first baseline sits one ascender below the centered top; later lines follow
-    // CoreText's line spacing (origins are bottom-up). Each baseline is rounded on its own.
-    // SAFETY: reading the ascender of a valid font.
-    let ascender = unsafe { job.font.0.ascender() };
-    let first = origins.first().map_or(0.0, |o| o.y);
-    let placed: Vec<(CFIndex, CGFloat, CGFloat)> = (0..count)
-        .map(|i| (i as CFIndex, origins[i].x, ((top + ascender + first - origins[i].y) * s).round() / s))
-        .collect();
+    let top = above + ((((height - used) / 2.0) * s).round() / s).max(0.0);
     let format = UIGraphicsImageRendererFormat::new();
     format.setScale(job.scale);
     format.setOpaque(false);
@@ -231,14 +210,10 @@ fn render(job: &Job) -> Option<Retained<UIImage>> {
         let cg = unsafe { context.as_ref() }.CGContext();
         // The renderer's context is flipped (y down): flip glyphs back upright.
         CGContext::set_text_matrix(Some(&cg), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
-        // SAFETY: the frame owns its lines and is alive for the whole block.
-        let lines = unsafe { frame.lines() };
-        for (index, x, baseline) in &placed {
-            // SAFETY: index in bounds; the array holds `CTLine`s.
-            let Some(line) = (unsafe { lines.value_at_index(*index).cast::<CTLine>().as_ref() }) else { continue };
-            CGContext::set_text_position(Some(&cg), *x, *baseline);
+        for line in &lines.lines {
+            CGContext::set_text_position(Some(&cg), left + line.x, ((top + line.baseline) * s).round() / s);
             // SAFETY: drawing a valid line into the current context.
-            unsafe { line.draw(&cg) };
+            unsafe { line.line.draw(&cg) };
         }
     });
     // SAFETY: the block runs synchronously and only draws.
@@ -249,17 +224,7 @@ fn render(job: &Job) -> Option<Retained<UIImage>> {
 /// points), centered in the button and middle-truncated when it does not fit. Safe on any thread.
 fn render_title(job: &Job) -> Option<Retained<UIImage>> {
     let color = uicolor_from_rgba(job.color);
-    // SAFETY: UIKit attribute-name constants with values of the documented types.
-    let attributes = unsafe {
-        NSDictionary::<NSString, AnyObject>::from_slices(
-            &[NSFontAttributeName, NSForegroundColorAttributeName],
-            &[job.font.0.as_ref(), color.as_ref()],
-        )
-    };
-    // SAFETY: the attributes hold a font and a color under their documented keys.
-    let attributed = |text: &str| unsafe {
-        NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&attributes))
-    };
+    let attributed = |text: &str| text_layout::attributed(text, &job.font.0, Some(&color), &job.setting);
     let string = attributed(&job.text);
     // SAFETY: `NSAttributedString` is toll-free bridged to `CFAttributedString`.
     let line = unsafe { CTLine::with_attributed_string(&*Retained::as_ptr(&string).cast::<CFAttributedString>()) };
@@ -306,13 +271,30 @@ fn render_title(job: &Job) -> Option<Retained<UIImage>> {
     Some(unsafe { renderer.imageWithActions(RcBlock::as_ptr(&draw)) })
 }
 
+fn inset(bounds: CGRect, insets: Insets) -> CGRect {
+    let (left, top) = (CGFloat::from(insets.left), CGFloat::from(insets.top));
+    CGRect::new(
+        CGPoint::new(bounds.origin.x + left, bounds.origin.y + top),
+        CGSize::new(
+            (bounds.size.width - left - CGFloat::from(insets.right)).max(0.0),
+            (bounds.size.height - top - CGFloat::from(insets.bottom)).max(0.0),
+        ),
+    )
+}
+
+/// Until a node's style arrives.
+const UNSET: Setting = Setting { line_height: None, kern: 0.0, align: NSTextAlignment::Natural, max_lines: 0 };
+
 struct Entry {
     view: Retained<ScionTextView>,
     title: bool,
     text: String,
     font: Option<SendFont>,
     color: u32,
+    setting: Setting,
     size: CGSize,
+    /// The text's distance from the edges of the view.
+    insets: Insets,
     /// Latest request; a background render for an older one is dropped.
     generation: u64,
     /// What the image on screen (or the render in flight) was drawn from.
@@ -335,6 +317,21 @@ pub(crate) struct TextViews {
 thread_local! {
     /// Lets a background render reach its view again on the main queue.
     static LIVE: RefCell<HashMap<NodeId, (Weak<ScionTextView>, u64)>> = RefCell::new(HashMap::new());
+    /// The last generation handed out. Not one count per view: the next tree has a view for the same
+    /// node, and a render for the first one, still on its way, would be taken for its own.
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+
+fn next_generation() -> u64 {
+    GENERATION.with(|last| {
+        last.set(last.get() + 1);
+        last.get()
+    })
+}
+
+/// Forgets the renders on their way to views of an earlier runtime.
+pub(super) fn forget_all() {
+    LIVE.with(|live| live.borrow_mut().clear());
 }
 
 impl TextViews {
@@ -348,7 +345,9 @@ impl TextViews {
                 text: String::new(),
                 font: None,
                 color: 0x0000_00FF,
+                setting: UNSET,
                 size: CGSize::ZERO,
+                insets: Insets::default(),
                 generation: 0,
                 drawn: None,
                 rich_label: None,
@@ -373,7 +372,9 @@ impl TextViews {
                 text: String::new(),
                 font: None,
                 color: 0x0000_00FF,
+                setting: UNSET,
                 size: CGSize::ZERO,
+                insets: Insets::default(),
                 generation: 0,
                 drawn: None,
                 rich_label: None,
@@ -404,10 +405,11 @@ impl TextViews {
     }
 
     /// New font or color: rendered in the background once something is on screen.
-    pub(crate) fn set_style(&mut self, id: NodeId, font: &UIFont, color: u32) {
+    pub(crate) fn set_style(&mut self, id: NodeId, font: &UIFont, color: u32, setting: Setting) {
         let Some(entry) = self.entries.get_mut(&id) else { return };
         entry.font = Some(SendFont(font.retain()));
         entry.color = color;
+        entry.setting = setting;
         self.background.insert(id);
     }
 
@@ -419,6 +421,16 @@ impl TextViews {
             entry.size = size;
             self.background.insert(id);
         }
+    }
+
+    /// Keeps the text this far inside the view.
+    pub(crate) fn set_insets(&mut self, id: NodeId, insets: Insets) {
+        let Some(entry) = self.entries.get_mut(&id) else { return };
+        entry.insets = insets;
+        if let Some(label) = &entry.rich_label {
+            label.setFrame(inset(entry.view.bounds(), insets));
+        }
+        self.background.insert(id);
     }
 
     /// Switches `id` between plain text (drawn here) and rich text (a hosted `UILabel`), returning
@@ -436,10 +448,11 @@ impl TextViews {
             return None;
         }
         let view = entry.view.clone();
+        let insets = entry.insets;
         let label = entry
             .rich_label
             .get_or_insert_with(|| {
-                let label = UILabel::initWithFrame(mtm.alloc(), view.bounds());
+                let label = UILabel::initWithFrame(mtm.alloc(), inset(view.bounds(), insets));
                 label.setNumberOfLines(0);
                 label.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
                 // Fills the view as it resizes.
@@ -458,7 +471,7 @@ impl TextViews {
         // SAFETY: clearing the plain image; a nil `contents` is valid.
         unsafe { view.layer().setContents(None) };
         entry.drawn = None;
-        entry.generation += 1;
+        entry.generation = next_generation();
         LIVE.with(|live| live.borrow_mut().remove(&id));
         self.sync.remove(&id);
         self.background.remove(&id);
@@ -507,6 +520,37 @@ impl TextViews {
         }
     }
 
+    /// What `UILabel` says the text needs in the font it was last drawn with and at the view's own
+    /// width. A button title is one line, so its width is not limited.
+    #[cfg(feature = "motion-acceptance")]
+    pub(crate) fn detail(&self, id: NodeId, mtm: MainThreadMarker) -> Option<scion_core::motion_probe::TextDetail> {
+        let entry = self.entries.get(&id)?;
+        let font = &entry.font.as_ref()?.0;
+        let label = UILabel::new(mtm);
+        // SAFETY: a valid font, set on the main thread.
+        unsafe { label.setFont(Some(font)) };
+        label.setNumberOfLines(0);
+        label.setText(Some(&NSString::from_str(&entry.text)));
+        let (across, down) = (entry.insets.left + entry.insets.right, entry.insets.top + entry.insets.bottom);
+        // Up to the pixel grid, as `render` does.
+        let scale = self.scale.max(1.0);
+        let inner = entry.view.bounds().size.width - CGFloat::from(across);
+        let width = if entry.title { CGFloat::MAX } else { (inner * scale - 0.001).ceil() / scale };
+        let fitted = if entry.title || entry.setting.is_plain() {
+            label.sizeThatFits(CGSize::new(width, CGFloat::MAX))
+        } else {
+            let string = text_layout::attributed(&entry.text, font, None, &entry.setting);
+            let lines = text_layout::lay_out(&string, font, &entry.setting, width);
+            CGSize::new(lines.width, lines.height)
+        };
+        Some(scion_core::motion_probe::TextDetail {
+            // SAFETY: reading the size of a valid font.
+            font_size: unsafe { font.pointSize() } as f32,
+            needed_width: fitted.width as f32 + across,
+            needed_height: fitted.height as f32 + down,
+        })
+    }
+
     fn job(&self, id: NodeId) -> Option<Job> {
         let entry = self.entries.get(&id)?;
         if entry.rich_label.is_some() {
@@ -516,7 +560,9 @@ impl TextViews {
             text: entry.text.clone(),
             font: entry.font.clone()?,
             color: entry.color,
+            setting: entry.setting,
             size: entry.size,
+            insets: entry.insets,
             scale: self.scale,
             title: entry.title,
         })
@@ -527,7 +573,7 @@ impl TextViews {
         let key = key(&job);
         let Some(entry) = self.entries.get_mut(&id) else { return };
         // Supersedes any background render still in flight.
-        entry.generation += 1;
+        entry.generation = next_generation();
         LIVE.with(|live| live.borrow_mut().remove(&id));
         if entry.drawn.as_ref() == Some(&key) {
             return;
@@ -544,7 +590,7 @@ impl TextViews {
         if entry.drawn.as_ref() == Some(&key) {
             return;
         }
-        entry.generation += 1;
+        entry.generation = next_generation();
         entry.drawn = Some(key);
         let generation = entry.generation;
         LIVE.with(|live| live.borrow_mut().insert(id, (Weak::from_retained(&entry.view), generation)));

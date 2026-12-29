@@ -323,6 +323,25 @@ fn pixel_snapping_is_exact_at_2x_and_3x_scale_factors() {
 }
 
 #[test]
+fn snapping_goes_to_the_nearest_pixel_in_both_places_that_do_it() {
+    for (value, scale, snapped) in [
+        (0.7f32, 1.0f32, 1.0f32),
+        (0.2, 1.0, 0.0),
+        (10.3, 2.0, 10.5),
+        (10.2, 2.0, 10.0),
+        (-0.7, 1.0, -1.0),
+        (5.0, 0.0, 5.0),
+    ] {
+        let viewport = Viewport {
+            scale_factor: scale,
+            ..Viewport::default()
+        };
+        assert_eq!(scion_layout::snap_pixel(value, scale), snapped, "{value}");
+        assert_eq!(viewport.snap(value), snapped, "{value}");
+    }
+}
+
+#[test]
 fn scroll_view_emits_content_size_and_no_duplicate_frame_ops_with_runtime() {
     let vp = Viewport {
         width: 375.0,
@@ -798,4 +817,119 @@ fn safe_area_ownership_tags() {
     assert_eq!(f(bottom).height, 34.0);
     // The bottom bar reaches the physical bottom edge: the screen did not pad the bottom.
     assert!((f(dock).y + f(dock).height - 812.0).abs() < 0.5, "{:?}", f(dock));
+}
+
+#[test]
+fn the_conditional_top_strip_fills_only_where_the_screen_left_it_to_the_page() {
+    use scion_layout::{SAFE_SIDES_TAG, SAFE_TOP_IF_IMMERSIVE_TAG};
+    // A component that pins a bar to the top edge — a parallax title bar, a floating toolbar —
+    // has to keep the status bar clear on an immersive screen and must not do it twice anywhere
+    // else. The strip is the same tag either way; the screen above it decides what it is worth.
+    let vp = Viewport {
+        width: 375.0,
+        height: 812.0,
+        safe_insets: Insets { top: 47.0, bottom: 34.0, left: 0.0, right: 0.0 },
+        ..Viewport::default()
+    };
+    for (tag, strip, bar_y) in [(Some(SAFE_SIDES_TAG), 47.0, 0.0), (None, 0.0, 47.0)] {
+        let mut rt = Runtime::with_viewport(vp);
+        let (strip_id, bar_id) = rt.build(|cx| {
+            let mut ids = (None, None);
+            let screen = cx.screen(|cx| {
+                ids.1 = Some(
+                    cx.vstack(|cx| {
+                        ids.0 = Some(
+                            cx.view(|_| {})
+                                .tag(SAFE_TOP_IF_IMMERSIVE_TAG)
+                                .width(Dimension::Percent(100.0))
+                                .id(),
+                        );
+                        cx.view(|_| {}).height(44.0).width(Dimension::Percent(100.0));
+                    })
+                    .align_self(Align::Start)
+                    .width(Dimension::Percent(100.0))
+                    .id(),
+                );
+            });
+            let screen = match tag {
+                Some(tag) => screen.tag(tag),
+                None => screen,
+            };
+            screen.width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0));
+            (ids.0.unwrap(), ids.1.unwrap())
+        });
+        let mut layout = LayoutEngine::new();
+        let _ = rt.flush_mutations();
+        let _ = layout.compute(&mut rt, &mut MockTextMeasurer::new());
+        let f = |id| layout.frame(id).expect("frame");
+        assert_eq!(f(strip_id).height, strip, "screen tagged {tag:?}");
+        assert_eq!(f(bar_id).y, bar_y, "the bar itself, under a screen tagged {tag:?}");
+        // Either way the title ends up below the status bar, which is the whole point.
+        assert!(f(bar_id).y + f(strip_id).height >= vp.safe_insets.top - 0.5);
+    }
+}
+
+#[test]
+fn a_slider_fills_its_place_and_a_switch_or_spinner_keeps_its_size() {
+    let viewport = Viewport {
+        width: 375.0,
+        height: 812.0,
+        scale_factor: 2.0,
+        safe_insets: Insets::ZERO,
+        ..Viewport::default()
+    };
+    let mut rt = Runtime::with_viewport(viewport);
+    let level = rt.create_signal(0.5);
+    let on = rt.create_signal(true);
+    let mut ids = Vec::new();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            ids.push(cx.slider(level, 0.0..=1.0).id());
+            ids.push(cx.switch(on).id());
+            ids.push(cx.spinner().id());
+            cx.hstack(|cx| {
+                cx.view(|_| {}).width(60.0).height(80.0);
+                ids.push(cx.slider(level, 0.0..=1.0).id());
+                ids.push(cx.switch(on).id());
+            })
+            .gap(8.0);
+            cx.vstack(|cx| {
+                ids.push(cx.slider(level, 0.0..=1.0).id());
+                ids.push(cx.switch(on).id());
+            })
+            .align_items(Align::Center);
+            cx.zstack(|cx| {
+                ids.push(cx.spinner().id());
+            })
+            .align_items(Align::Center)
+            .height(100.0);
+            // No room: the slider gives way before it is pushed off, and stays usable.
+            cx.hstack(|cx| {
+                cx.view(|_| {}).width(250.0).height(10.0).flex_shrink(0.0);
+                ids.push(cx.slider(level, 0.0..=1.0).id());
+            });
+        })
+        .padding_all(10.0);
+    });
+    let mut engine = LayoutEngine::new();
+    let _ = engine.compute(&mut rt, &mut MockTextMeasurer::new());
+    let at: Vec<_> = ids
+        .iter()
+        .map(|&id| engine.relative_frame(id).map(|f| (f.x, f.y, f.width, f.height)).unwrap())
+        .collect();
+    assert_eq!(at[0], (10.0, 10.0, 355.0, 48.0), "a slider in a column is as wide as it");
+    assert_eq!(at[1], (10.0, 58.0, 52.0, 32.0), "a switch is not stretched");
+    assert_eq!(at[2], (10.0, 90.0, 24.0, 24.0));
+    // 355 less the box, the switch and two gaps.
+    assert_eq!((at[3].0, at[3].2), (68.0, 227.0), "a slider in a row takes what is left");
+    assert_eq!(at[4], (303.0, 24.0, 52.0, 32.0), "a switch in a stretched row is centred in it");
+    assert_eq!((at[5].0, at[5].2), (0.0, 355.0));
+    assert_eq!(at[6].0, 151.5);
+    assert_eq!((at[7].0, at[7].1), (165.5, 38.0), "a spinner over something is centred on it");
+    assert_eq!((at[8].0, at[8].2), (250.0, 105.0));
+
+    // Moving a slider changes no size, so it lays out nothing.
+    rt.enter(|| level.set(0.9));
+    let _ = rt.flush_mutations();
+    assert_eq!(engine.compute(&mut rt, &mut MockTextMeasurer::new()), Vec::new());
 }

@@ -1,7 +1,10 @@
 //! Centralized Scion cache directories (`~/.scion/cache/target`, `~/.scion/sdk/`)
 //! and Android/Java/release tool path resolution.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 /// Returns the user's home directory (`HOME` or `USERPROFILE`).
 pub fn home_dir() -> PathBuf {
@@ -47,6 +50,20 @@ pub fn find_tool_in_path(tool: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The selected Xcode's developer directory, when it carries the iOS platform.
+///
+/// `xcrun` and `xcodebuild` exist in `/usr/bin` on every Mac as shims, so their presence proves
+/// nothing; the Command Line Tools answer `xcode-select -p` too but hold no `iPhoneOS.platform`.
+/// Only a developer directory with that platform can build for iOS, so that is what counts as found.
+pub fn find_xcode_with_ios_platform() -> Option<PathBuf> {
+    let out = std::process::Command::new("xcode-select").arg("-p").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    dir.join("Platforms").join("iPhoneOS.platform").is_dir().then_some(dir)
 }
 
 /// Resolves the Android SDK directory from `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or
@@ -114,6 +131,14 @@ pub fn find_android_build_tool(sdk: &Path, tool: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Resolves `adb` inside the Android SDK or on `PATH`.
+pub fn find_adb() -> Option<PathBuf> {
+    find_android_sdk()
+        .map(|sdk| sdk.join("platform-tools").join("adb"))
+        .filter(|adb| adb.is_file())
+        .or_else(|| find_tool_in_path("adb"))
+}
+
 /// Maps an Android ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) to its Rust target triple,
 /// Cargo linker environment variable name, and NDK clang wrapper binary name (API 24+).
 pub fn android_abi_spec(abi: &str) -> Option<(&'static str, &'static str, &'static str)> {
@@ -168,23 +193,67 @@ pub fn android_cc_env(triple: &str, linker: &Path) -> [(String, PathBuf); 2] {
     ]
 }
 
-/// Resolves a JDK executable (`javac`, `java`, `keytool`, `jarsigner`) via `JAVA_HOME`,
-/// `PATH`, or common local JDK 17 installs.
+/// Resolves a JDK executable (`javac`, `java`, `keytool`, `jarsigner`) via `JAVA_HOME`, `PATH`, or
+/// the usual install directories. A JDK that does not start is passed over; when none does, the
+/// first one is returned, so that the caller shows how it fails.
 pub fn find_jdk_tool(tool: &str) -> Option<PathBuf> {
-    if let Some(java_home) = std::env::var_os("JAVA_HOME") {
-        let candidate = PathBuf::from(java_home).join("bin").join(tool);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    let candidates = jdk_tools(tool);
+    first_that_starts(&candidates).or_else(|| candidates.into_iter().next())
+}
+
+/// Every installed copy of a JDK executable, the preferred one first.
+pub fn jdk_tools(tool: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::env::var_os("JAVA_HOME")
+        .map(|home| PathBuf::from(home).join("bin").join(tool))
+        .into_iter()
+        .chain(find_tool_in_path(tool))
+        .chain(installed_jdks().into_iter().map(|home| home.join("bin").join(tool)))
+        .collect();
+    found.retain(|path| path.is_file());
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|path| seen.insert(path.clone()));
+    found
+}
+
+fn installed_jdks() -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    for (parent, home) in [
+        (home_dir().join("Library/Java/JavaVirtualMachines"), "Contents/Home"),
+        (PathBuf::from("/Library/Java/JavaVirtualMachines"), "Contents/Home"),
+        (PathBuf::from("/usr/lib/jvm"), ""),
+    ] {
+        let Ok(entries) = std::fs::read_dir(parent) else { continue };
+        let mut jdks: Vec<_> = entries.flatten().map(|entry| entry.path().join(home)).collect();
+        jdks.sort();
+        homes.extend(jdks);
     }
-    if let Some(found) = find_tool_in_path(tool) {
-        return Some(found);
+    homes.push(PathBuf::from("/Volumes/WD-SSD/Android/jdk17"));
+    homes
+}
+
+fn first_that_starts(tools: &[PathBuf]) -> Option<PathBuf> {
+    tools.iter().find(|tool| jdk_starts(tool)).cloned()
+}
+
+/// Whether the `java` next to `tool` runs. Some builds crash before any Java code does, and every
+/// tool of that JDK with them. Asked once per JDK.
+pub fn jdk_starts(tool: &Path) -> bool {
+    static ANSWERS: Mutex<Option<HashMap<PathBuf, bool>>> = Mutex::new(None);
+
+    let java = tool.with_file_name(if cfg!(windows) { "java.exe" } else { "java" });
+    if !java.is_file() {
+        return true;
     }
-    let local_jdk = PathBuf::from("/Volumes/WD-SSD/Android/jdk17/bin").join(tool);
-    if local_jdk.is_file() {
-        return Some(local_jdk);
-    }
-    None
+    let mut answers = ANSWERS.lock().unwrap_or_else(PoisonError::into_inner);
+    *answers.get_or_insert_default().entry(java).or_insert_with_key(|java| {
+        Command::new(java)
+            // A crash report holds the environment, and would land in the current directory.
+            .args(["-XX:ErrorFile=/dev/null", "-version"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
 }
 
 /// Resolves a `javac` executable path via `JAVA_HOME`, `PATH`, or common local JDK 17 paths.
@@ -192,20 +261,33 @@ pub fn find_javac() -> Option<PathBuf> {
     find_jdk_tool("javac")
 }
 
-/// Resolves `bundletool` (`BUNDLETOOL_JAR`, `bundletool` on `PATH`, or `~/.scion/tools/bundletool.jar`).
-pub fn find_bundletool() -> Option<PathBuf> {
-    if let Some(jar) = std::env::var_os("BUNDLETOOL_JAR") {
-        let p = PathBuf::from(jar);
-        if p.is_file() {
-            return Some(p);
-        }
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::ship::TempDirGuard;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_jdk_that_crashes_is_passed_over() {
+        let dir = TempDirGuard::new("jdk").unwrap();
+        let jdk = |name: &str, java: Option<&str>| {
+            let bin = dir.path().join(name).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for (tool, script) in [("java", java), ("javac", Some("exit 0"))] {
+                let Some(script) = script else { continue };
+                let path = bin.join(tool);
+                std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            bin.join("javac")
+        };
+        let crashes = jdk("crashes", Some("kill -BUS $$"));
+        let works = jdk("works", Some("exit 0"));
+        let unknown = jdk("unknown", None);
+
+        assert_eq!(first_that_starts(&[crashes.clone(), works.clone()]), Some(works));
+        assert_eq!(first_that_starts(std::slice::from_ref(&crashes)), None);
+        // Nothing to ask: leave it to the caller to find out.
+        assert_eq!(first_that_starts(&[unknown.clone(), crashes]), Some(unknown));
     }
-    if let Some(bin) = find_tool_in_path("bundletool") {
-        return Some(bin);
-    }
-    let local_jar = scion_home().join("tools").join("bundletool.jar");
-    if local_jar.is_file() {
-        return Some(local_jar);
-    }
-    None
 }

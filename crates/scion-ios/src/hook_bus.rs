@@ -4,12 +4,12 @@
 //!
 //! The registry itself is plain Rust (no Objective-C), so dispatch is unit-tested on the host.
 //! `crate::app`'s `ScionAppDelegate` fires events into it; the `UserNotifications` delegate
-//! (behind `sdk-push`) fires the notification events. A handler for `OPEN_URL` or
-//! `NOTIFICATION_RESPONSE` registered before launch still receives the cold-launch payload, which
-//! the delegate replays through [`replay_cold_launch`].
+//! (behind `sdk-push`) fires the notification events. `OPEN_URL` also carries the link of a tapped
+//! notification, so whoever subscribes to it hears of every place the user wants to go. A payload of
+//! `OPEN_URL` or `NOTIFICATION_RESPONSE` that finds no handler waits for the first one.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// App became active (foreground).
 pub const DID_BECOME_ACTIVE: &str = "did_become_active";
@@ -22,11 +22,16 @@ pub const REMOTE_REGISTRATION_FAILED: &str = "remote_registration_failed";
 /// A notification was tapped; the payload is the response's JSON `userInfo`. (Fired by `sdk-push`.)
 pub const NOTIFICATION_RESPONSE: &str = "notification_response";
 
-type Handler = Box<dyn Fn(&str) + Send + Sync>;
+type Handler = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// How many payloads of one event wait for a handler before the oldest goes.
+const COLD_KEPT: usize = 16;
 
 #[derive(Default)]
 struct Bus {
-    handlers: HashMap<String, Vec<Handler>>,
+    /// Each with the runtime it was registered for; `0` before there was one.
+    handlers: HashMap<String, Vec<(u64, Handler)>>,
+    runtime: u64,
     /// Payloads captured before any handler was registered (cold launch), replayed on first
     /// registration for that event.
     cold: HashMap<String, Vec<String>>,
@@ -41,12 +46,28 @@ fn with_bus<T>(f: impl FnOnce(&mut Bus) -> T) -> T {
     f(&mut bus().lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// A runtime is about to be built: forgets the handlers of the one it replaces, which would post into
+/// a tree that is gone and keep it in memory. What was registered before the first runtime belongs
+/// to the process and stays.
+pub fn begin_runtime() {
+    with_bus(|b| {
+        b.runtime += 1;
+        for handlers in b.handlers.values_mut() {
+            handlers.retain(|(runtime, _)| *runtime == 0);
+        }
+    });
+}
+
 /// Registers `handler` for `event`. If a cold-launch payload for `event` was captured before any
 /// handler existed, it is replayed to this handler immediately (so a tap that launched the app is
 /// not lost).
 pub fn register(event: &str, handler: impl Fn(&str) + Send + Sync + 'static) {
     let replay = with_bus(|b| {
-        b.handlers.entry(event.to_string()).or_default().push(Box::new(handler));
+        let runtime = b.runtime;
+        b.handlers
+            .entry(event.to_string())
+            .or_default()
+            .push((runtime, Arc::new(handler)));
         b.cold.remove(event).unwrap_or_default()
     });
     if !replay.is_empty() {
@@ -60,22 +81,22 @@ pub fn register(event: &str, handler: impl Fn(&str) + Send + Sync + 'static) {
 /// Fires `event` to every registered handler. When no handler is registered for a cold-launch
 /// event (`OPEN_URL`, `NOTIFICATION_RESPONSE`), the payload is captured for later replay.
 pub fn fire(event: &str, payload: &str) {
-    let handlers_len = with_bus(|b| b.handlers.get(event).map_or(0, Vec::len));
-    if handlers_len == 0 {
+    let handlers = with_bus(|b| b.handlers.get(event).cloned().unwrap_or_default());
+    if handlers.is_empty() {
         if event == OPEN_URL || event == NOTIFICATION_RESPONSE {
-            with_bus(|b| b.cold.entry(event.to_string()).or_default().push(payload.to_string()));
+            with_bus(|b| {
+                let cold = b.cold.entry(event.to_string()).or_default();
+                if cold.len() == COLD_KEPT {
+                    cold.remove(0);
+                }
+                cold.push(payload.to_string());
+            });
         }
         return;
     }
-    // Snapshot handler count and invoke by index without holding the lock across user code.
-    for i in 0..handlers_len {
-        // Each call re-borrows briefly; handlers are append-only within a launch so indices stay valid.
-        let fired = with_bus(|b| {
-            b.handlers.get(event).and_then(|h| h.get(i)).map(|h| h(payload)).is_some()
-        });
-        if !fired {
-            break;
-        }
+    // Called outside the lock: a handler may register or fire in turn.
+    for (_, handler) in handlers {
+        handler(payload);
     }
 }
 
@@ -94,14 +115,15 @@ pub(crate) fn reset() {
     with_bus(|b| {
         b.handlers.clear();
         b.cold.clear();
+        b.runtime = 0;
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex as StdMutex;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex as StdMutex};
 
     static GUARD: StdMutex<()> = StdMutex::new(());
 
@@ -145,6 +167,59 @@ mod tests {
         let c = Arc::clone(&captured);
         register(NOTIFICATION_RESPONSE, move |p| c.lock().unwrap().push(p.to_string()));
         assert_eq!(*captured.lock().unwrap(), [r#"{"id":42}"#], "cold payload replayed on register");
+        reset();
+    }
+
+    #[test]
+    fn a_handler_may_register_and_fire() {
+        let _g = GUARD.lock().unwrap();
+        reset();
+        let hits = Arc::new(AtomicU32::new(0));
+        let h = Arc::clone(&hits);
+        register(OPEN_URL, move |_| {
+            let inner = Arc::clone(&h);
+            register(DID_BECOME_ACTIVE, move |_| {
+                inner.fetch_add(1, Ordering::SeqCst);
+            });
+            fire(DID_BECOME_ACTIVE, "");
+        });
+        fire(OPEN_URL, "scion://preview");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        reset();
+    }
+
+    #[test]
+    fn the_handlers_of_a_replaced_tree_go_with_it() {
+        let _g = GUARD.lock().unwrap();
+        reset();
+        let seen = Arc::new(StdMutex::new(Vec::<&'static str>::new()));
+        let listen = |who: &'static str| {
+            let s = Arc::clone(&seen);
+            register(OPEN_URL, move |_| s.lock().unwrap().push(who));
+        };
+        listen("process");
+        begin_runtime();
+        listen("first tree");
+        // A theme switch builds the tree again, and its router subscribes again.
+        begin_runtime();
+        listen("second tree");
+        fire(OPEN_URL, "scion://order/1");
+        assert_eq!(*seen.lock().unwrap(), ["process", "second tree"]);
+        reset();
+    }
+
+    #[test]
+    fn payloads_nobody_takes_do_not_pile_up() {
+        let _g = GUARD.lock().unwrap();
+        reset();
+        for n in 0..COLD_KEPT + 2 {
+            fire(OPEN_URL, &n.to_string());
+        }
+        let seen = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let s = Arc::clone(&seen);
+        register(OPEN_URL, move |p| s.lock().unwrap().push(p.to_string()));
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen.len(), seen.last()), (COLD_KEPT, Some(&(COLD_KEPT + 1).to_string())));
         reset();
     }
 

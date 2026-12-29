@@ -1,0 +1,21 @@
+# aar-metadata.properties and manifest facts read from the published archives, 2026-12-29.
+# Counts: components or permissions the archive's own manifest merges into the app.
+
+== billing-9.2.1.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=1 minCompileSdkExtension=0 minAndroidGradlePluginVersion=1.0.0 coreLibraryDesugaringEnabled=false    2 <activity;   1 minSdkVersion="23";   1 uses-permission android:name="com.android.vending.BILLING";
+== firebase-messaging-26.0.3.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=1 minCompileSdkExtension=0 minAndroidGradlePluginVersion=1.0.0 coreLibraryDesugaringEnabled=false    1 <receiver;   2 <service;   1 minSdkVersion="24";   1 uses-permission android:name="android.permission.ACCESS_NETWORK_STATE";   1 uses-permission android:name="android.permission.POST_NOTIFICATIONS";   1 uses-permission android:name="android.permission.WAKE_LOCK";   1 uses-permission android:name="com.google.android.c2dm.permission.RECEIVE";
+== core-1.20.0.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=37 minCompileMinorSdk=0 minCompileSdkExtension=0 minAndroidGradlePluginVersion=9.1.0 coreLibraryDesugaringEnabled=false    1 minSdkVersion="24";   1 uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION";
+== work-runtime-2.12.0.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=35 minCompileSdkExtension=0 minAndroidGradlePluginVersion=8.6.0 coreLibraryDesugaringEnabled=false    1 <provider;   3 <receiver;   2 <service;   1 minSdkVersion="24";   1 uses-permission android:name="android.permission.ACCESS_NETWORK_STATE";   1 uses-permission android:name="android.permission.FOREGROUND_SERVICE";   1 uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED";   1 uses-permission android:name="android.permission.WAKE_LOCK";
+== credentials-1.6.0.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=35 minCompileSdkExtension=0 minAndroidGradlePluginVersion=8.6.0 coreLibraryDesugaringEnabled=false    1 minSdkVersion="23";
+== connect-client-1.1.0.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=36 minCompileSdkExtension=0 minAndroidGradlePluginVersion=8.9.1 coreLibraryDesugaringEnabled=false    1 <service;   1 minSdkVersion="26";
+== activity-1.13.1.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=36 minCompileSdkExtension=0 minAndroidGradlePluginVersion=8.9.1 coreLibraryDesugaringEnabled=false    1 minSdkVersion="23";
+== media3-exoplayer-1.11.2.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=36 minCompileSdkExtension=0 minAndroidGradlePluginVersion=1.0.0 coreLibraryDesugaringEnabled=false    1 minSdkVersion="23";   1 uses-permission android:name="android.permission.ACCESS_NETWORK_STATE";   1 uses-permission android:name="android.permission.WAKE_LOCK";
+== play-services-location-21.4.0.aar
+aarFormatVersion=1.0 aarMetadataVersion=1.0 minCompileSdk=1 minCompileSdkExtension=0 minAndroidGradlePluginVersion=1.0.0    1 minSdkVersion="23";

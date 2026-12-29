@@ -1,0 +1,15 @@
+error[E0599]: no method named `on_click` found for struct `scion::prelude::NodeBuilder<'a>` in the current scope
+  --> crates/features/home/src/screens/home.rs:17:18
+   |
+15 | /             cx.button("Dec")
+16 | |                 .test_id("dec")
+17 | |                 .on_click(move |_| count.set(count.get_untracked().max(0)))
+   | |_________________-^^^^^^^^
+   |
+help: there is a method `on_link` with a similar name
+   |
+17 -                 .on_click(move |_| count.set(count.get_untracked().max(0)))
+17 +                 .on_link(move |_| count.set(count.get_untracked().max(0)))
+   |
+
+error: could not compile `feature-home` (lib) due to 3 previous errors

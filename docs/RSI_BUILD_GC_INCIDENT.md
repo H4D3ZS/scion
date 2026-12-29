@@ -1,5 +1,8 @@
 # Build-intelligence entry 001 — Cargo fork `build.gc` deletes cross-target artifacts
 
+> **Historical.** Superseded by [`BUILD_TOOLCHAIN.md`](BUILD_TOOLCHAIN.md). `enabled = false` does not
+> protect a project from other projects' builds.
+
 The first verified entry in Scion's build-intelligence record. It documents a measured defect in the
 build environment, the remediation, and the regression test that keeps it fixed.
 
@@ -117,8 +120,9 @@ minimum free-disk reserve, and a capped `sccache` (`SCCACHE_CACHE_SIZE`, which o
 | --- | --- |
 | `storage::tests::gc_disabled_detected_as_table_and_dotted_key` | the kill switch is recognised in both `[build.gc]` and dotted form |
 | `storage::tests::gc_enabled_or_absent_is_not_mistaken_for_disabled` | a commented-out or differently-tabled `enabled = false` never counts as protection |
-| `doctor::build_health_tests::swept_triple_is_reported_and_populated_triple_is_not` | a swept triple is detected even though Cargo bookkeeping files remain |
-| `doctor::build_health_tests::profile_dirs_are_never_mistaken_for_swept_triples` | an unused profile directory is not a false positive |
+| `doctor::build_health_tests::empty_triple_without_history_is_never_built_not_evicted` | an empty triple is reported as evicted only when history shows it was built |
+| `doctor::build_health_tests::history_separates_eviction_from_deliberate_cleaning` | a swept triple is told apart from one the developer cleaned |
+| `doctor::build_health_tests::profile_dirs_are_never_classified_as_triples` | an unused profile directory is not a false positive |
 
 Plus the live `scion doctor` checks `build:gc` (fails when the GC is active, with a copy-paste fix)
 and `build:eviction` (names the specific emptied triples).

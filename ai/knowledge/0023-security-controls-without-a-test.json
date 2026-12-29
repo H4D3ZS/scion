@@ -1,0 +1,101 @@
+{
+  "area": [
+    "ota",
+    "security",
+    "testing"
+  ],
+  "evidence": [
+    {
+      "contents": "the controls and what counts as noticed",
+      "path": "scripts/ota-controls.py"
+    },
+    {
+      "contents": "the criteria and their tests",
+      "path": "docs/OTA_SECURITY.md"
+    }
+  ],
+  "id": "0023-security-controls-without-a-test",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Every criterion names a test, so every control has one.",
+      "correction": "Two had none that depended on them. The first full run counted 49 of 52 as noticed."
+    },
+    {
+      "assumption": "A failing exit code means that a test noticed.",
+      "correction": "With the read limit off the system killed the test process, and the second full run counted that as noticed: 52 of 52. A timeout and a source that does not compile fail too."
+    },
+    {
+      "assumption": "A panic in a test is a failed expectation.",
+      "correction": "One control was noticed only because a test called `unwrap` on the read of a file that was not there. The test now compares the file, and the script refuses such panics."
+    }
+  ],
+  "known_limitations": [
+    "The controls are a list somebody wrote. A check that is not on it is not tried.",
+    "The script is not part of continuous integration: it edits the sources in place."
+  ],
+  "negative_results": [],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "none",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "install::tests::a_large_file_is_not_read_past_the_limit",
+    "attack_tests::an_older_state_copy_does_not_lower_the_floor",
+    "attack_tests::an_installed_patch_counts_even_if_its_record_was_cut_short",
+    "scripts/ota-controls.py — 52 controls, run by hand after a change to the updater"
+  ],
+  "remediations": [
+    {
+      "change": "`an_older_state_copy_does_not_lower_the_floor` and `an_installed_patch_counts_even_if_its_record_was_cut_short` (29bdcfd).",
+      "label": "tests for the two gaps",
+      "order": 1,
+      "verification": "Each fails by its assertion with its control off."
+    },
+    {
+      "change": "Each control in `scripts/ota-controls.py` names the test that must fail. A crash, signal, timeout, compile error, a panic from `unwrap` or only other failing tests do not count.",
+      "label": "a named test, failing by its own assertion",
+      "order": 2,
+      "verification": "52 of 52 controls, each log entry read by hand."
+    },
+    {
+      "change": "The reader is tested with one that panics when it is read past the limit.",
+      "label": "a limit that can be tested without memory",
+      "order": 3,
+      "verification": "`a_large_file_is_not_read_past_the_limit`"
+    }
+  ],
+  "reproduction": {
+    "exit-code-as-proof": [
+      "Run `python3 scripts/ota-controls.py 'past the limit'`."
+    ],
+    "untested-branch": [
+      "Run `python3 scripts/ota-controls.py`."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "untested-branch",
+      "statement": "A test that passes through a check does not depend on it. Without the older copy's floor, or without counting an installed patch whose record was cut short, no assertion changed.",
+      "trigger": "A check added next to one that already refuses the same input.",
+      "verified_by": "Switching each control off in the source and running all updater tests."
+    },
+    {
+      "id": "exit-code-as-proof",
+      "statement": "The run looked only at the exit code. With the read limit off, a test read a huge file and the system killed it.",
+      "trigger": "A mutation that uses up memory, hangs or does not compile.",
+      "verified_by": "The log of that control showed signal 9 and no failed assertion."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "A security check in the updater can be removed and every test still passes.",
+    "A mutation run reports a control as noticed though its test process was killed."
+  ],
+  "title": "Security checks could be switched off without any test failing, and one that seemed covered was not",
+  "version": "1.0.0"
+}

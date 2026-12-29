@@ -6,11 +6,12 @@ use crate::{
     web::{Result, guest, guest_at},
 };
 use scion_ota::{
-    OtaError, OtaSession, PatchManifest, compare_versions, decode_hex_32, encode_hex,
-    format_rust_public_key_const, generate_keypair, sign_patch, verify_patch_manifest,
+    AppIdentity, OtaError, OtaSession, PatchManifest, PatchTarget, TrustedKeys, compare_versions,
+    decode_hex_32, encode_hex, format_rust_public_key_const, generate_keypair, is_same_major,
+    is_version, key_id, public_key_from_secret, sign_patch, unix_now, verify_patch_manifest,
 };
 use scion_wasm_abi::native_abi_fingerprint;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::Write,
@@ -66,7 +67,92 @@ pub(crate) fn write_bundle(
 }
 
 const PUBLISH_USAGE: &str = "       scion ota publish --stage post-dev|production --version <v> \
-                             [--package <name> | --wasm <file>] [--dir <path>] [--push]";
+                             [--package <name> | --wasm <file>] [--dir <path>] [--push]\n\
+       signing: [--app-id <id>] [--min-native <v>] [--expires-days <n>]";
+
+/// Which app a patch is signed for, and for how long, where it does not follow from the stage.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SigningOptions {
+    /// Bundle or application identifier (default `[app] bundle_id` in `scion.toml`).
+    pub app_id: Option<String>,
+    /// Oldest native app version that may run the patch (default `[ota] min_native_version`).
+    pub min_native: Option<String>,
+    /// Days until devices stop accepting the patch (default 90).
+    pub expires_days: Option<u64>,
+}
+
+impl SigningOptions {
+    /// Takes `flag` if it is one of these options.
+    fn accept(
+        &mut self,
+        flag: &str,
+        value: &mut dyn FnMut() -> std::result::Result<String, String>,
+    ) -> Result<bool> {
+        match flag {
+            "--app-id" => self.app_id = Some(value()?),
+            "--min-native" => self.min_native = Some(value()?),
+            "--expires-days" => {
+                let days = value()?;
+                let days = days.parse().map_err(|_| format!("--expires-days {days}: not a number"))?;
+                self.expires_days = Some(days);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn target(&self, config: &ScionToml, channel: &str, version: &str) -> Result<PatchTarget> {
+        let app_id = self.app_id.clone().or_else(|| config.get("app.bundle_id")).ok_or(
+            "a patch is signed for one app: set [app] bundle_id in scion.toml, or pass --app-id",
+        )?;
+        let min_native =
+            self.min_native.clone().or_else(|| config.get("ota.min_native_version")).ok_or(
+                "a patch is signed for the native versions it was tested with: set [ota] \
+                 min_native_version in scion.toml, or pass --min-native",
+            )?;
+        if is_version(version) && compare_versions(version, &min_native).is_le() {
+            return Err(format!(
+                "no device would accept this patch: {version} is not newer than native {min_native}"
+            )
+            .into());
+        }
+        if is_version(version) && is_version(&min_native) && !is_same_major(version, &min_native) {
+            return Err(format!(
+                "a patch runs only on its own major version: {version} is not for native \
+                 {min_native}. Set [ota] min_native_version to the oldest app of that major version"
+            )
+            .into());
+        }
+        let mut target = PatchTarget::new(app_id, channel, min_native);
+        if let Some(days) = self.expires_days {
+            target.expires_at = target.issued_at.saturating_add(days.saturating_mul(24 * 60 * 60));
+        }
+        Ok(target)
+    }
+}
+
+/// Signs `wasm` as patch `version`, and checks that a device `target` describes would accept it.
+pub(crate) fn sign_checked(
+    key: &[u8; 32],
+    target: &PatchTarget,
+    version: &str,
+    wasm: &[u8],
+) -> std::result::Result<PatchManifest, String> {
+    if !is_version(version) {
+        return Err(format!("no device would accept this patch: {version:?} is not a version"));
+    }
+    let manifest = sign_patch(key, target, version, wasm);
+    verify_patch_manifest(
+        &TrustedKeys::new(public_key_from_secret(key)),
+        &AppIdentity::new(&target.app_id, &target.channel, &target.min_native_version),
+        target.issued_at,
+        &manifest,
+        wasm,
+        &native_abi_fingerprint(),
+    )
+    .map_err(|e| format!("no device would accept this patch: {e}"))?;
+    Ok(manifest)
+}
 
 /// What `scion ota publish` releases.
 #[derive(Clone, Debug)]
@@ -83,6 +169,8 @@ pub struct PublishOptions {
     pub wasm: Option<PathBuf>,
     /// Upload to the channel's `https://` location.
     pub push: bool,
+    /// Which app the patch is for.
+    pub signing: SigningOptions,
 }
 
 /// Result of `scion ota publish`.
@@ -111,10 +199,14 @@ fn parse_publish_args(args: &[String]) -> Result<PublishOptions> {
         package: None,
         wasm: None,
         push: false,
+        signing: SigningOptions::default(),
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let mut value = || args.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
+        if opts.signing.accept(flag, &mut value)? {
+            continue;
+        }
         match flag.as_str() {
             "--stage" => stage = Some(BuildStage::parse(&value()?)?),
             "--version" => version = Some(value()?),
@@ -128,6 +220,22 @@ fn parse_publish_args(args: &[String]) -> Result<PublishOptions> {
     opts.stage = stage.ok_or(PUBLISH_USAGE)?;
     opts.version = version.ok_or(PUBLISH_USAGE)?;
     Ok(opts)
+}
+
+/// The flags of `scion ota build`. Without `--stage` a patch is for staging, so that production
+/// takes a decision.
+fn parse_target_args(args: &[String]) -> Result<(BuildStage, SigningOptions)> {
+    let (mut stage, mut signing) = (BuildStage::PostDev, SigningOptions::default());
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        let mut value = || args.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
+        if flag == "--stage" {
+            stage = BuildStage::parse(&value()?)?;
+        } else if !signing.accept(flag, &mut value)? {
+            return Err(format!("unknown argument '{flag}'\n{PUBLISH_USAGE}").into());
+        }
+    }
+    Ok((stage, signing))
 }
 
 /// Signs a patch and releases it on the channel of its stage, without packaging an app.
@@ -158,6 +266,7 @@ pub fn publish(opts: &PublishOptions) -> Result<PublishReport> {
         _ => Path::new("dist/ota").join(channel),
     });
 
+    let target = opts.signing.target(&config, channel, &opts.version)?;
     require_shipped_abi(&opts.project_root)?;
     let key = read_key("SCION_SIGNING_KEY_FILE").map_err(|e| format!("SCION_SIGNING_KEY_FILE: {e}"))?;
     require_upgrade(fs::read(dir.join("patch-manifest.json")).ok(), &opts.version)?;
@@ -174,7 +283,7 @@ pub fn publish(opts: &PublishOptions) -> Result<PublishReport> {
         }
     };
     require_wasm(&wasm)?;
-    let manifest = sign_patch(&key, &opts.version, &wasm);
+    let manifest = sign_checked(&key, &target, &opts.version, &wasm)?;
     write_bundle(&dir, &wasm, &manifest)?;
     if let Some(url) = push {
         // In this order for the same reason as in `write_bundle`.
@@ -198,7 +307,12 @@ fn require_upgrade(published: Option<Vec<u8>>, version: &str) -> Result<()> {
     let Some(published) = published else {
         return Ok(());
     };
-    let published: PatchManifest = serde_json::from_slice(&published)
+    // Of any format: devices that a format 1 patch reached have its version all the same.
+    #[derive(Deserialize)]
+    struct Published {
+        version: String,
+    }
+    let published: Published = serde_json::from_slice(&published)
         .map_err(|e| format!("the channel's patch-manifest.json is unreadable: {e}"))?;
     if compare_versions(version, &published.version).is_le() {
         return Err(OtaError::DowngradeRejected {
@@ -264,13 +378,17 @@ pub fn run(args: &[String]) -> Result<()> {
             options
                 .open("scion-public.key")?
                 .write_all(encode_hex(&public).as_bytes())?;
+            println!("// Key id {}", key_id(&public));
             println!("{}", format_rust_public_key_const(&public));
         }
-        [cmd, pkg, version, dest] if cmd == "build" => {
+        [cmd, pkg, version, dest, flags @ ..] if cmd == "build" => {
+            let (stage, signing) = parse_target_args(flags)?;
+            let channel = stage.ota_channel().ok_or("a dev build has no OTA channel")?;
+            let target = signing.target(&ScionToml::load(Path::new("."))?, channel, version)?;
             require_shipped_abi(Path::new("."))?;
             let key = read_key("SCION_SIGNING_KEY_FILE")?;
             let wasm = guest(pkg)?;
-            write_bundle(Path::new(dest), &wasm, &sign_patch(&key, version, &wasm))?;
+            write_bundle(Path::new(dest), &wasm, &sign_checked(&key, &target, version, &wasm)?)?;
         }
         [cmd, rest @ ..] if cmd == "publish" => {
             let report = publish(&parse_publish_args(rest)?)?;
@@ -279,13 +397,28 @@ pub fn run(args: &[String]) -> Result<()> {
         [cmd, dir] if cmd == "verify" => {
             let dir = Path::new(dir);
             let wasm = fs::read(dir.join("app.wasm"))?;
-            let manifest = serde_json::from_slice(&fs::read(dir.join("patch-manifest.json"))?)?;
+            let manifest = PatchManifest::parse(&fs::read(dir.join("patch-manifest.json"))?)?;
+            // What it is for is printed, not judged: this command has no device to compare with.
             verify_patch_manifest(
-                &read_key("SCION_PUBLIC_KEY_FILE")?,
+                &TrustedKeys::new(read_key("SCION_PUBLIC_KEY_FILE")?),
+                &AppIdentity::new(
+                    &manifest.app_id,
+                    &manifest.channel,
+                    &manifest.min_native_version,
+                ),
+                unix_now(),
                 &manifest,
                 &wasm,
                 &native_abi_fingerprint(),
             )?;
+            println!(
+                "{} for {} on {}, native {} or newer, expires at {}",
+                manifest.version,
+                manifest.app_id,
+                manifest.channel,
+                manifest.min_native_version,
+                manifest.expires_at
+            );
             for (name, vp) in device_matrix() {
                 let mut session = OtaSession::instantiate(
                     &wasm,
@@ -308,7 +441,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         _ => {
             return Err(format!(
-                "usage: scion ota keygen | build PACKAGE VERSION DIR | verify DIR\n{PUBLISH_USAGE}"
+                "usage: scion ota keygen | build PACKAGE VERSION DIR [--stage <s>] | verify DIR\n{PUBLISH_USAGE}"
             )
             .into());
         }

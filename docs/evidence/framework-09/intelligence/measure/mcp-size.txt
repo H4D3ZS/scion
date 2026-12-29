@@ -1,0 +1,17 @@
+tools/list 10350
+scion_context Build a signup form with email and password.     text    6590  as sent   13418
+scion_context A list of 5000 contacts with a search field      text    6951  as sent   14179
+scion_context Fetch orders from a JSON server and show loa     text    4090  as sent    8367
+scion_context Cards that fade in and can be swiped away        text    6897  as sent   13981
+scion_context Take a photo and save it to the gallery          text    7452  as sent   15138
+scion_context Dark theme switch that is still there on the     text    6842  as sent   13965
+scion_context Sell a subscription with in-app purchases        text    1478  as sent    3062
+scion_context Confirm before deleting, with undo               text    3539  as sent    7267
+inspect_tree                                                   text    4691  as sent   10082
+scion_knowledge_search could not execute process never executed text    1581  as sent    3352
+scion_api Signal                                               text     939  as sent    2003
+search with_host                                               text    7056  as sent   14720
+scion_native                                                   text     886  as sent    1912
+sum of text 58992 sum as sent 121446 factor 2.06
+context of the eight tasks: min 1331 mean 5273 max 7157
+docs --guide 58957 docs --llms 56427

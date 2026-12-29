@@ -1,5 +1,5 @@
 use scion_core::{
-    A11yRole, ContentMode, EventKind, EventPayload, ImageSource, Insets, MutationOp, Runtime,
+    A11yRole, A11yState, A11yTree, ContentMode, ControlStyle, EventKind, EventPayload, ImageSource, Insets, MutationOp, Runtime,
     TransitionSpec, Viewport, WidgetKind,
 };
 use scion_layout::MockTextMeasurer;
@@ -56,6 +56,7 @@ fn roundtrip_event_payloads_guest_events_and_host_effects() {
         EventPayload::Swipe(scion_core::SwipeDirection::Right),
         EventPayload::Swipe(scion_core::SwipeDirection::Up),
         EventPayload::Swipe(scion_core::SwipeDirection::Down),
+        EventPayload::Value(-12.5),
         EventPayload::Navigation(scion_core::NavigationEvent {
             phase: scion_core::NavigationPhase::Callback,
             url: "myapp://oauth?code=1".to_string(),
@@ -342,7 +343,65 @@ fn roundtrip_every_mutation_op_variant_losslessly() {
             handler_id: 11,
         },
         MutationOp::DestroyView { id: img_id },
-    ];
+        MutationOp::RetainGhost { id: btn_id, ghost: scion_core::node_id_from_u64((1 << 32) | 0x8000_0000) },
+        MutationOp::SetPlaceholder { id: btn_id, text: "Your name".to_string() },
+        MutationOp::SetTextInsets { id: btn_id, insets: scion_core::Insets { top: 1.0, bottom: 2.5, left: 3.0, right: 4.5 } },
+        MutationOp::SetSurface {
+            id: btn_id,
+            surface: Box::new(scion_core::SurfaceStyle {
+                shadow: Some(scion_core::Shadow { x: 1.5, ..scion_core::Shadow::new(0x0000_0040, 8.0, 24.0).spread(-2.0) }),
+                corners: scion_core::Corners::TOP,
+                gradient: Some(scion_core::Gradient::linear(45.0, [0xFF00_00FF, 0x00FF_0080, 0x0000_FFFF])),
+            }),
+        },
+        MutationOp::SetSurface {
+            id: btn_id,
+            surface: Box::new(scion_core::SurfaceStyle {
+                gradient: Some(scion_core::Gradient::radial(0.25, 0.75, 1.5, [0xFFFF_FFFF, 0x0000_00FF])),
+                ..Default::default()
+            }),
+        },
+        MutationOp::SetSurface { id: btn_id, surface: Box::default() },
+        MutationOp::CreateView { id: img_id, kind: WidgetKind::Slider },
+        MutationOp::CreateView { id: img_id, kind: WidgetKind::Switch },
+        MutationOp::CreateView { id: img_id, kind: WidgetKind::Spinner },
+        MutationOp::BindEvent { id: img_id, event: EventKind::ValueChanged, handler_id: 12 },
+        MutationOp::SetControl {
+            id: img_id,
+            control: ControlStyle {
+                value: 30.0,
+                step: 5.0,
+                enabled: false,
+                active_rgba: 0x0A84_FFFF,
+                track_rgba: 0xE5E5_EAFF,
+                thumb_rgba: 0xFFFF_FFFF,
+                ..ControlStyle::slider(-20.0..=80.0)
+            },
+        },
+        MutationOp::SetA11yState {
+            id: btn_id,
+            state: A11yState { value: Some("3 of 5".to_string()), ..A11yState::selected(true) },
+        },
+        MutationOp::SetA11yState { id: btn_id, state: A11yState::expanded(false) },
+        MutationOp::SetA11yTree { id: btn_id, tree: A11yTree::Group },
+        MutationOp::SetA11yTree { id: btn_id, tree: A11yTree::Modal },
+        MutationOp::SetA11yTree { id: btn_id, tree: A11yTree::Hidden },
+    ]
+    .into_iter()
+    .chain([
+        A11yRole::Switch,
+        A11yRole::Checkbox,
+        A11yRole::Radio,
+        A11yRole::Slider,
+    ].map(|role| MutationOp::SetAccessibility {
+        id: btn_id,
+        label: None,
+        role,
+        hint: None,
+        disabled: false,
+        test_id: None,
+    }))
+    .collect::<Vec<_>>();
 
     let encoded = encode_mutation_ops(&ops);
     let decoded = decode_mutation_ops(&encoded).expect("decode all mutation ops");
@@ -446,4 +505,118 @@ fn guests_cannot_load_what_the_host_would_refuse() {
     for url in ["http:///ok.example.com/", "https://no.example.com/", "javascript:alert(1)////"] {
         assert_eq!(load(url), Err(AbiError::InvalidWebView), "{url}");
     }
+}
+
+thread_local! {
+    static ROWS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn rows(rt: &mut Runtime) {
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            for name in ROWS.with_borrow(Clone::clone) {
+                let node = cx.text(name).tag(name).id();
+                scion_core::request_motion(scion_core::MotionRequest::Exit {
+                    node,
+                    preset: scion_core::motion::Preset::FadeOut,
+                });
+            }
+        });
+    });
+}
+
+/// The whole path an app takes: change what the builder reads, ask for a rebuild, watch it leave.
+#[test]
+fn a_requested_rebuild_keeps_the_departed_view_until_its_exit_ends() {
+    let mut measurer = MockTextMeasurer::new();
+    ROWS.set(vec!["a", "b"]);
+    let (mut guest, _) =
+        GuestRuntime::init(&encode_viewport(&Viewport::default()), rows, &mut measurer).expect("guest init");
+    guest.set_rebuild_builder(rows);
+    // A browser asks for frames from the start; that is what tells the guest exits can end.
+    guest.step_motion(0.0);
+
+    ROWS.set(vec!["b"]);
+    scion_layout::lifecycle::request_rebuild();
+    let ops = decode_mutation_ops(&guest.advance_clock(0, &mut measurer)).expect("decode rebuild");
+    let ghost = ops
+        .iter()
+        .find_map(|op| match op {
+            MutationOp::RetainGhost { ghost, .. } => Some(*ghost),
+            _ => None,
+        })
+        .expect("the departed row is kept");
+    assert!(guest.runtime().get_node(ghost).is_none(), "its id belongs to no live node");
+    assert!(matches!(ops.last(), Some(MutationOp::SetFrame { id, .. }) if *id == ghost));
+
+    let mut freed = Vec::new();
+    for frame in 1..=120 {
+        let bytes = guest.step_motion(f64::from(frame) / 60.0);
+        if let Ok(motion) = scion_core::motion_wire::decode_motion(bytes) {
+            freed.extend(motion.completed_ghosts);
+        }
+    }
+    assert_eq!(freed, [scion_core::GhostId(ghost)], "freed once, when the exit ended");
+    assert!(guest.motion_is_idle());
+}
+
+#[test]
+fn a_guests_reversed_slider_range_reaches_the_host_as_one_it_can_clamp_to() {
+    let mut rt = Runtime::new();
+    let id = rt.build(|cx| cx.spinner().id());
+    let backwards = ControlStyle { value: 9.0, min: 5.0, max: -5.0, step: -1.0, ..ControlStyle::default() };
+    let bytes = encode_mutation_ops(&[MutationOp::SetControl { id, control: backwards }]);
+    let decoded = decode_mutation_ops(&bytes).unwrap();
+    let [MutationOp::SetControl { control, .. }] = decoded[..] else { panic!("{decoded:?}") };
+    assert!(control.min < control.max && control.step >= 0.0, "{control:?}");
+    assert_eq!(control.snap(f32::MAX), control.max);
+
+    let endless = ControlStyle { max: f32::INFINITY, ..ControlStyle::default() };
+    let bytes = encode_mutation_ops(&[MutationOp::SetControl { id, control: endless }]);
+    assert_eq!(decode_mutation_ops(&bytes), Err(AbiError::NonFinite));
+}
+
+thread_local! {
+    static DRAFT: std::cell::Cell<Option<scion_core::Signal<String>>> = const { std::cell::Cell::new(None) };
+}
+
+/// An app as they are written: it takes its colors once, while it is built.
+fn themed(rt: &mut Runtime) {
+    rt.build(|cx| {
+        let ink = if cx.viewport().dark_mode { 0xFFFF_FFFF } else { 0x0000_00FF };
+        let draft = cx.use_state(String::new());
+        DRAFT.set(Some(draft));
+        cx.screen(|cx| {
+            cx.text_input(draft);
+            cx.text("Title").text_color(ink);
+        });
+    });
+}
+
+/// The browser's theme toggle, and `prefers-color-scheme` while the page is open.
+#[test]
+fn a_page_turns_dark_when_the_browser_does_and_keeps_what_was_typed() {
+    let mut measurer = MockTextMeasurer::new();
+    let light = Viewport { dark_mode: false, ..Viewport::default() };
+    let (mut guest, _) = GuestRuntime::init(&encode_viewport(&light), themed, &mut measurer).expect("guest init");
+    guest.set_rebuild_builder(themed);
+    let draft = DRAFT.get().unwrap();
+    draft.set("half a sentence".into());
+    guest.flush(&mut measurer);
+
+    for (dark_mode, ink) in [(true, 0xFFFF_FFFF), (false, 0x0000_00FF)] {
+        let bytes = guest.on_viewport(&encode_viewport(&Viewport { dark_mode, ..light }), &mut measurer).expect("viewport");
+        let ops = decode_mutation_ops(&bytes).expect("ops");
+        assert!(
+            ops.iter().any(|op| matches!(op, MutationOp::SetTextStyle { color_rgba, .. } if *color_rgba == ink)),
+            "nothing was painted in {ink:08X}: {ops:?}"
+        );
+        assert!(!ops.iter().any(|op| matches!(op, MutationOp::CreateView { .. })), "the views that are there change");
+        assert_eq!(draft.get_untracked(), "half a sentence");
+    }
+
+    // A viewport that is not an appearance builds nothing again.
+    DRAFT.set(None);
+    guest.on_viewport(&encode_viewport(&Viewport { keyboard_height: 300.0, ..light }), &mut measurer).expect("viewport");
+    assert!(DRAFT.get().is_none());
 }

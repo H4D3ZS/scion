@@ -75,8 +75,9 @@ impl Preset {
         self.theme(true)
     }
 
-    /// One-line skin: the variant matching the live viewport's appearance
-    /// (`let theme = Preset::Social.resolve(cx);`).
+    /// One-line skin: the variant matching the viewport's appearance
+    /// (`let theme = Preset::Social.resolve(cx);`). It follows the system: a switch between light and
+    /// dark builds the app again with its state in place.
     #[must_use]
     pub fn resolve(self, cx: &scion_core::UiContext<'_>) -> Theme {
         self.theme(cx.viewport().dark_mode)
@@ -216,6 +217,7 @@ fn shadcn(dark: bool) -> Theme {
             danger: 0xF871_71FF,           // destructive
             hairline: 0x2727_2AFF,         // border
             scrim: 0x0000_00B3,
+            shadow: 0x0000_0033,
             ..base
         }
     } else {
@@ -240,6 +242,7 @@ fn shadcn(dark: bool) -> Theme {
             danger: 0xDC26_26FF,
             hairline: 0xE4E4_E7FF,
             scrim: 0x0000_0099,
+            shadow: 0x0000_000D, // shadow-sm
             ..base
         }
     };
@@ -322,6 +325,7 @@ fn material3(seed: u32, dark: bool) -> Theme {
         popover: containers[2],
         border_muted: containers[3],
         surface_containers: containers,
+        shadow: 0x0000_0000, // elevation is by tone
         ..base
     }
 }
@@ -657,6 +661,10 @@ mod tests {
                 // Placeholder / meta text sits on muted fills (composer, slot pickers).
                 check("ink_secondary/chip_bg", t.ink_secondary, t.chip_bg, 4.5);
                 check("ink_secondary/stage", t.ink_secondary, t.stage, 3.0);
+                for selected in [false, true] {
+                    let (fill, label) = crate::components::chip_colors(t, selected);
+                    check(&format!("chip label, selected {selected}"), label, fill, 4.5);
+                }
             }
         }
         assert!(failures.is_empty(), "WCAG failures:\n{}", failures.join("\n"));

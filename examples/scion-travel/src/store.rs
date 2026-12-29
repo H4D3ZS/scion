@@ -1,0 +1,780 @@
+//! The one place the application's data lives, and the questions its screens ask of it.
+//!
+//! The whole atlas is one signal holding one `Rc<Atlas>`. A change clones it, edits the clone,
+//! writes it to `scion::storage` and puts it back, so a screen bound to it re-renders and the next
+//! launch opens where this one stopped. The world itself never changes; what the traveller does
+//! with it — saved places, lists, journeys, checklists, the taste profile, the settings — does.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use scion::prelude::*;
+use scion::storage::{self, Loaded, SaveFile, StorageFault};
+
+use crate::data::{
+    Alert, Appearance, Atlas, Attraction, City, Collection, Country, Day, Document, Journey, JourneyDay,
+    PlaceKind, PlaceRef, TravelList, Traveller, Units, generate,
+};
+use crate::domain::{discovery, saved as places, trip};
+
+mod saved;
+
+use saved::SavedAtlas;
+
+/// Where the atlas is kept between launches.
+const ATLAS_KEY: &str = "travel.atlas";
+/// Bumped when the shape of [`Atlas`] changes in a way an old save cannot survive, which sets every
+/// older save aside. A new field is not such a change: see [`saved`].
+const ATLAS_VERSION: &str = "travel.version";
+/// The current shape.
+const VERSION: u32 = 1;
+/// The id of the alert that stands for a [`StorageFault`]. It is never saved.
+const FAULT_ALERT: u32 = u32::MAX;
+
+/// A handle to the application's data: `Copy`, so a screen keeps one in a closure without
+/// ceremony.
+#[derive(Clone, Copy)]
+pub struct Store {
+    atlas: Signal<Rc<Atlas>>,
+    /// Counts the changes, so a screen can be keyed on "the atlas moved" without reading it all.
+    revision: Signal<u64>,
+    /// Today, fixed at launch so a countdown does not change date under the traveller.
+    pub today: Day,
+    /// Where to save. `None` is no file at all.
+    file: Signal<Option<Rc<SaveFile>>>,
+    /// What is wrong between the atlas and the disk, if anything is.
+    fault: Signal<Option<StorageFault>>,
+}
+
+impl Store {
+    /// Loads the saved atlas, or writes a fresh world on a first launch.
+    ///
+    /// A save that is there and cannot be used is neither: it is kept, the application opens empty, and
+    /// [`Self::storage_fault`] and the alerts say so.
+    #[must_use]
+    pub fn load(cx: &UiContext<'_>, today: Day) -> Self {
+        // A `wasm32` guest has no disk, so there is nothing to find and nothing to warn about.
+        if cfg!(target_family = "wasm") {
+            return Self::in_memory(cx, today);
+        }
+        Self::at(cx, today, storage::app_data_path(""))
+    }
+
+    /// The appearance the traveller picked, read before there is a runtime to ask.
+    ///
+    /// The whole tree is built for one appearance, so the choice has to be known before the first
+    /// node exists. A first launch follows the system.
+    #[must_use]
+    pub fn saved_appearance() -> Appearance {
+        storage::kv()
+            .get::<SavedAtlas>(ATLAS_KEY)
+            .ok()
+            .flatten()
+            .map_or(Appearance::System, |a| a.traveller.appearance)
+    }
+
+    /// A store that saves under `root` instead of the application data directory, for tests.
+    #[must_use]
+    pub fn at(cx: &UiContext<'_>, today: Day, root: impl Into<PathBuf>) -> Self {
+        let file = SaveFile::new(root, ATLAS_KEY, ATLAS_VERSION, VERSION);
+        let (document, fault, unwritten) = match file.load::<SavedAtlas>() {
+            Loaded::Found(saved) => (saved.open(today), None, false),
+            Loaded::Missing => (generate(today), None, true),
+            Loaded::Unusable(fault) => (saved::blank(today, &fault), Some(fault), true),
+        };
+        let store = Self {
+            atlas: cx.create_signal(Rc::new(document)),
+            revision: cx.create_signal(0),
+            today,
+            file: cx.create_signal(Some(Rc::new(file))),
+            fault: cx.create_signal(fault),
+        };
+        if unwritten {
+            store.save();
+        }
+        store
+    }
+
+    /// A store with no file behind it at all, for a headless layout test.
+    #[must_use]
+    pub fn in_memory(cx: &UiContext<'_>, today: Day) -> Self {
+        Self {
+            atlas: cx.create_signal(Rc::new(generate(today))),
+            revision: cx.create_signal(0),
+            today,
+            file: cx.create_signal(None),
+            fault: cx.create_signal(None),
+        }
+    }
+
+    /// Writes the atlas out. Called for you by every change. A write that fails leaves the last good
+    /// save alone, keeps the change in memory for the next one, and is told by
+    /// [`Self::storage_fault`].
+    pub fn save(self) {
+        let Some(file) = self.file.with(Clone::clone) else { return };
+        let outcome = self.atlas.with(|atlas| file.save(&**atlas));
+        let before = self.storage_fault();
+        let after = match outcome {
+            Err(fault) => Some(fault),
+            // A save that works answers one that did not. It does not bring back what was set aside.
+            Ok(()) => before.clone().filter(|f| matches!(f, StorageFault::SetAside { .. })),
+        };
+        if after != before {
+            self.fault.set(after);
+        }
+    }
+
+    /// What is wrong between the atlas and the disk, if anything is. It subscribes, and its
+    /// `title()` and `to_string()` are written for the traveller. Ask it after a change, before saying
+    /// "Saved".
+    #[must_use]
+    pub fn storage_fault(self) -> Option<StorageFault> {
+        self.fault.get()
+    }
+
+    /// The alert for a fault that is not part of the atlas, because it is about not saving one.
+    fn fault_alert(self) -> Option<Alert> {
+        self.storage_fault()
+            .filter(|f| !matches!(f, StorageFault::SetAside { .. }))
+            .map(|f| saved::alert(&f, FAULT_ALERT))
+    }
+
+    /// Reads the atlas without subscribing anything to it.
+    #[must_use]
+    pub fn snapshot(self) -> Rc<Atlas> {
+        self.atlas.get()
+    }
+
+    /// Runs `read` over the atlas, subscribing whatever is being evaluated to changes.
+    pub fn with<R>(self, read: impl FnOnce(&Atlas) -> R) -> R {
+        self.atlas.with(|atlas| read(atlas))
+    }
+
+    /// Changes the atlas and saves it.
+    ///
+    /// A screen *bound* to the atlas — a `.reactive(..)` closure, a `VirtualList`, a
+    /// `cx.dynamic(..)` keyed on [`Self::revision`] — follows this. A plain stack that read the
+    /// atlas while it was being built does not: it keeps whatever it worked out then.
+    pub fn update(self, change: impl FnOnce(&mut Atlas)) {
+        let mut next = (*self.atlas.get()).clone();
+        change(&mut next);
+        self.atlas.set(Rc::new(next));
+        self.revision.update(|n| *n = n.wrapping_add(1));
+        self.save();
+    }
+
+    /// How many times the atlas has changed. The key a screen whose content is worked out from
+    /// the atlas is rebuilt on.
+    #[must_use]
+    pub fn revision(self) -> u64 {
+        self.revision.get()
+    }
+
+    /// Throws away everything the traveller did and writes a fresh world, keeping who they are. The
+    /// copies of saves that could not be read go too, once there is an atlas to take their place: this
+    /// is asked for with "this cannot be undone".
+    pub fn reset(self) {
+        let traveller = self.traveller();
+        self.update(|atlas| *atlas = Atlas { traveller, ..generate(self.today) });
+        if self.fault_alert().is_some() {
+            return;
+        }
+        if let Some(file) = self.file.with(Clone::clone) {
+            self.fault.set(file.erase_copies().err());
+        }
+    }
+
+    // -- who is travelling ---------------------------------------------------------------------
+
+    /// The traveller.
+    #[must_use]
+    pub fn traveller(self) -> Traveller {
+        self.with(|a| a.traveller.clone())
+    }
+
+    /// Changes the traveller and saves.
+    pub fn update_traveller(self, change: impl FnOnce(&mut Traveller)) {
+        self.update(|a| change(&mut a.traveller));
+    }
+
+    /// The currency every figure is written in.
+    #[must_use]
+    pub fn currency(self) -> String {
+        self.with(|a| a.traveller.currency.clone())
+    }
+
+    /// Which units distance and temperature are read in.
+    #[must_use]
+    pub fn units(self) -> Units {
+        self.with(|a| a.traveller.units)
+    }
+
+    // -- the world -----------------------------------------------------------------------------
+
+    /// The country with this id.
+    #[must_use]
+    pub fn country(self, id: u32) -> Option<Country> {
+        self.with(|a| a.countries.iter().find(|c| c.id == id).cloned())
+    }
+
+    /// What a country is called, or a placeholder if it has gone.
+    #[must_use]
+    pub fn country_name(self, id: u32) -> String {
+        self.country(id).map_or_else(|| "Somewhere".to_string(), |c| c.name)
+    }
+
+    /// Every country, in atlas order.
+    #[must_use]
+    pub fn countries(self) -> Vec<Country> {
+        self.with(|a| a.countries.clone())
+    }
+
+    /// The city with this id.
+    #[must_use]
+    pub fn city(self, id: u32) -> Option<City> {
+        self.with(|a| a.cities.iter().find(|c| c.id == id).cloned())
+    }
+
+    /// What a city is called, or a placeholder if it has gone.
+    #[must_use]
+    pub fn city_name(self, id: u32) -> String {
+        self.city(id).map_or_else(|| "Somewhere".to_string(), |c| c.name)
+    }
+
+    /// The cities of one country.
+    #[must_use]
+    pub fn cities_of(self, country: u32) -> Vec<City> {
+        self.with(|a| a.cities.iter().filter(|c| c.country == country).cloned().collect())
+    }
+
+    /// The attraction with this id.
+    #[must_use]
+    pub fn attraction(self, id: u32) -> Option<Attraction> {
+        self.with(|a| a.attractions.iter().find(|x| x.id == id).cloned())
+    }
+
+    /// The attractions of one city, in atlas order.
+    #[must_use]
+    pub fn attractions_of(self, city: u32) -> Vec<Attraction> {
+        self.with(|a| a.attractions.iter().filter(|x| x.city == city).cloned().collect())
+    }
+
+    /// The curated sets the discovery screen shows.
+    #[must_use]
+    pub fn collections(self) -> Vec<Collection> {
+        self.with(|a| a.collections.clone())
+    }
+
+    /// One curated set.
+    #[must_use]
+    pub fn collection(self, id: u32) -> Option<Collection> {
+        self.with(|a| a.collections.iter().find(|c| c.id == id).cloned())
+    }
+
+    /// The city a traveller is most likely to want next: the first one matching their interests
+    /// that they have not already been to.
+    #[must_use]
+    pub fn feature(self) -> Option<City> {
+        self.with(discovery::feature)
+    }
+
+    /// Cities whose country the traveller has not been to, which is what "somewhere new" means.
+    #[must_use]
+    pub fn somewhere_new(self, limit: usize) -> Vec<City> {
+        self.with(|a| discovery::somewhere_new(a, limit))
+    }
+
+    /// Cities near the traveller's home region — the strip a discovery screen calls "near you".
+    #[must_use]
+    pub fn near_home(self, limit: usize) -> Vec<City> {
+        self.with(|a| discovery::near_home(a, limit))
+    }
+
+    // -- what was searched for -----------------------------------------------------------------
+
+    /// Remembers a search, newest first, keeping the last six.
+    pub fn remember_search(self, query: &str) {
+        if !query.trim().is_empty() {
+            self.update(|a| discovery::remember(&mut a.recent_searches, query));
+        }
+    }
+
+    /// What the traveller searched for before.
+    #[must_use]
+    pub fn recent_searches(self) -> Vec<String> {
+        self.with(|a| a.recent_searches.clone())
+    }
+
+    // -- what the traveller saved ----------------------------------------------------------------
+
+    /// Everything saved, in the order it was saved.
+    #[must_use]
+    pub fn saved(self) -> Vec<PlaceRef> {
+        self.with(|a| a.saved.clone())
+    }
+
+    /// Whether this place is saved.
+    #[must_use]
+    pub fn is_saved(self, place: PlaceRef) -> bool {
+        self.with(|a| a.saved.contains(&place))
+    }
+
+    /// Saves a place, or unsaves it if it was saved. Returns whether it is saved afterwards.
+    pub fn toggle_saved(self, place: PlaceRef) -> bool {
+        let mut kept = false;
+        self.update(|a| kept = places::toggle(&mut a.saved, place));
+        kept
+    }
+
+    /// Unsaves a place however it was reached.
+    pub fn unsave(self, place: PlaceRef) {
+        self.update(|a| a.saved.retain(|p| *p != place));
+    }
+
+    /// Saved places of one kind.
+    #[must_use]
+    pub fn saved_of(self, kind: PlaceKind) -> Vec<PlaceRef> {
+        self.with(|a| a.saved.iter().filter(|p| p.kind == kind).copied().collect())
+    }
+
+    // -- the traveller's own lists ---------------------------------------------------------------
+
+    /// Every list.
+    #[must_use]
+    pub fn lists(self) -> Vec<TravelList> {
+        self.with(|a| a.lists.clone())
+    }
+
+    /// One list.
+    #[must_use]
+    pub fn list(self, id: u32) -> Option<TravelList> {
+        self.with(|a| a.lists.iter().find(|l| l.id == id).cloned())
+    }
+
+    /// Starts a list and hands back its id.
+    pub fn add_list(self, name: impl Into<String>) -> u32 {
+        let name = name.into();
+        let id = self.with(|a| a.lists.iter().map(|l| l.id).max().unwrap_or(0) + 1);
+        self.update(move |a| a.lists.push(TravelList { id, name, places: Vec::new() }));
+        id
+    }
+
+    /// Renames a list.
+    pub fn rename_list(self, id: u32, name: impl Into<String>) {
+        let name = name.into();
+        self.update(move |a| {
+            if let Some(list) = a.lists.iter_mut().find(|l| l.id == id) {
+                list.name = name;
+            }
+        });
+    }
+
+    /// Deletes a list and everything in it.
+    pub fn delete_list(self, id: u32) {
+        self.update(|a| a.lists.retain(|l| l.id != id));
+    }
+
+    /// Puts a place in a list, unless it is already in it.
+    pub fn add_to_list(self, id: u32, place: PlaceRef) {
+        self.update(move |a| {
+            if let Some(list) = a.lists.iter_mut().find(|l| l.id == id) {
+                places::file(list, place);
+            }
+        });
+    }
+
+    /// Takes a place out of a list.
+    pub fn remove_from_list(self, id: u32, place: PlaceRef) {
+        self.update(move |a| {
+            if let Some(list) = a.lists.iter_mut().find(|l| l.id == id) {
+                list.places.retain(|p| *p != place);
+            }
+        });
+    }
+
+    /// Moves one place of a list up or down by one.
+    pub fn move_in_list(self, id: u32, from: usize, delta: i32) {
+        self.update(move |a| {
+            if let Some(list) = a.lists.iter_mut().find(|l| l.id == id) {
+                places::shift(list, from, delta);
+            }
+        });
+    }
+
+    // -- journeys ----------------------------------------------------------------------------
+
+    /// Every journey, soonest first.
+    #[must_use]
+    pub fn journeys(self) -> Vec<Journey> {
+        let mut out = self.with(|a| a.journeys.clone());
+        out.sort_by_key(|j| j.start.epoch_day());
+        out
+    }
+
+    /// One journey.
+    #[must_use]
+    pub fn journey(self, id: u32) -> Option<Journey> {
+        self.with(|a| a.journeys.iter().find(|j| j.id == id).cloned())
+    }
+
+    /// How many days until a journey starts; negative once it has.
+    #[must_use]
+    pub fn days_until(self, journey: &Journey) -> i32 {
+        self.today.days_until(journey.start)
+    }
+
+    /// The next journey that has not started yet.
+    #[must_use]
+    pub fn next_journey(self) -> Option<Journey> {
+        self.journeys().into_iter().find(|j| self.days_until(j) >= 0)
+    }
+
+    /// Starts a journey and hands back its id.
+    pub fn add_journey(self, name: impl Into<String>, start: Day, travellers: u32, budget: u32) -> u32 {
+        let name = name.into();
+        let mut id = 0;
+        self.update(|a| id = trip::begin(a, name, start, travellers, budget));
+        id
+    }
+
+    /// Changes a journey.
+    pub fn update_journey(self, id: u32, change: impl FnOnce(&mut Journey)) {
+        self.update(move |a| {
+            if let Some(journey) = a.journeys.iter_mut().find(|j| j.id == id) {
+                change(journey);
+            }
+        });
+    }
+
+    /// Deletes a journey.
+    pub fn delete_journey(self, id: u32) {
+        self.update(|a| a.journeys.retain(|j| j.id != id));
+    }
+
+    /// One day of one journey, by its index.
+    #[must_use]
+    pub fn journey_day(self, journey: u32, index: usize) -> Option<JourneyDay> {
+        self.journey(journey).and_then(|j| j.days.get(index).cloned())
+    }
+
+    /// Adds a stop to a day, in time order.
+    pub fn add_stop(
+        self,
+        journey: u32,
+        day: usize,
+        place: PlaceRef,
+        at_minute: u32,
+        note: impl Into<String>,
+    ) {
+        let note = note.into();
+        self.update_journey(journey, move |j| {
+            if let Some(day) = j.days.get_mut(day) {
+                trip::add_stop(day, place, at_minute, note);
+            }
+        });
+    }
+
+    /// Takes a stop off a day.
+    pub fn remove_stop(self, journey: u32, day: usize, stop: u32) {
+        self.update_journey(journey, move |j| {
+            if let Some(d) = j.days.get_mut(day) {
+                d.stops.retain(|s| s.id != stop);
+            }
+        });
+    }
+
+    /// Moves a stop earlier or later by half an hour, keeping the day in order.
+    pub fn nudge_stop(self, journey: u32, day: usize, stop: u32, minutes: i32) {
+        self.update_journey(journey, move |j| {
+            if let Some(day) = j.days.get_mut(day) {
+                trip::nudge(day, stop, minutes);
+            }
+        });
+    }
+
+    /// Writes a note against a stop.
+    pub fn note_stop(self, journey: u32, day: usize, stop: u32, note: impl Into<String>) {
+        let note = note.into();
+        self.update_journey(journey, move |j| {
+            if let Some(s) = j.days.get_mut(day).and_then(|d| d.stops.iter_mut().find(|s| s.id == stop)) {
+                s.note = note;
+            }
+        });
+    }
+
+    /// Adds a day to the end of a journey, in the city its last day ends in.
+    pub fn add_day(self, journey: u32) {
+        self.update_journey(journey, trip::add_day);
+    }
+
+    /// Ticks or unticks one item of a journey's packing list.
+    pub fn toggle_packed(self, journey: u32, index: usize) {
+        self.update_journey(journey, move |j| {
+            if let Some(item) = j.checklist.get_mut(index) {
+                item.done = !item.done;
+            }
+        });
+    }
+
+    /// Adds something to pack.
+    pub fn add_packing_item(self, journey: u32, name: impl Into<String>, group: impl Into<String>) {
+        let (name, group) = (name.into(), group.into());
+        self.update_journey(journey, move |j| {
+            j.checklist.push(crate::data::ChecklistItem { name, group, done: false });
+        });
+    }
+
+    // -- documents and alerts --------------------------------------------------------------------
+
+    /// Every document, soonest to expire first.
+    #[must_use]
+    pub fn documents(self) -> Vec<Document> {
+        let mut out = self.with(|a| a.documents.clone());
+        out.sort_by_key(|d| d.expires.epoch_day());
+        out
+    }
+
+    /// How many days until a document expires; negative once it has.
+    #[must_use]
+    pub fn days_left(self, document: &Document) -> i32 {
+        self.today.days_until(document.expires)
+    }
+
+    /// Every alert, unread first.
+    #[must_use]
+    pub fn alerts(self) -> Vec<Alert> {
+        let mut out: Vec<Alert> = self.fault_alert().into_iter().chain(self.with(|a| a.alerts.clone())).collect();
+        out.sort_by_key(|a| a.read);
+        out
+    }
+
+    /// How many alerts have not been read.
+    #[must_use]
+    pub fn unread_alerts(self) -> usize {
+        self.with(|a| a.alerts.iter().filter(|x| !x.read).count())
+            + usize::from(self.fault_alert().is_some())
+    }
+
+    /// Marks one alert read.
+    pub fn mark_read(self, id: u32) {
+        self.update(move |a| {
+            if let Some(alert) = a.alerts.iter_mut().find(|x| x.id == id) {
+                alert.read = true;
+            }
+        });
+    }
+
+    /// Dismisses an alert.
+    pub fn dismiss_alert(self, id: u32) {
+        self.update(|a| a.alerts.retain(|x| x.id != id));
+    }
+
+    /// Marks every alert read.
+    pub fn mark_all_read(self) {
+        self.update(|a| {
+            for alert in &mut a.alerts {
+                alert.read = true;
+            }
+        });
+    }
+
+    // -- what a place is called, whatever kind of place it is -------------------------------------
+
+    /// `(name, what it is, the seed its plate comes from)` for any reference into the atlas.
+    #[must_use]
+    pub fn describe(self, place: PlaceRef) -> (String, String, u32) {
+        match place.kind {
+            PlaceKind::Country => self.country(place.id).map_or_else(
+                || ("Somewhere".into(), "Country".into(), place.id),
+                |c| (c.name, c.region.label().to_string(), 100 + c.id),
+            ),
+            PlaceKind::City => self.city(place.id).map_or_else(
+                || ("Somewhere".into(), "City".into(), place.id),
+                |c| {
+                    let country = self.country_name(c.country);
+                    (c.name, country, 200 + c.id)
+                },
+            ),
+            PlaceKind::Attraction => self.attraction(place.id).map_or_else(
+                || ("Somewhere".into(), "Place".into(), place.id),
+                |x| {
+                    let city = self.city_name(x.city);
+                    (x.name, format!("{} · {city}", x.kind), 300 + x.id)
+                },
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::{Pace, PlaceKind, Region};
+    use crate::domain::discovery::{Filter, cities_matching, search};
+    use crate::domain::trip::pace_of;
+
+    const TODAY: Day = Day::new(2026, 12, 12);
+
+    fn store() -> (Runtime, Store) {
+        let mut rt = Runtime::new();
+        let store = rt.build(|cx| Store::in_memory(cx, TODAY));
+        (rt, store)
+    }
+
+    #[test]
+    fn saving_a_place_is_a_toggle_and_the_revision_follows_it() {
+        let (_rt, store) = store();
+        let lisbon = PlaceRef::new(PlaceKind::City, 1);
+        let before = store.revision();
+        assert!(!store.is_saved(lisbon), "Lisbon starts unsaved");
+        assert!(store.toggle_saved(lisbon));
+        assert!(store.is_saved(lisbon));
+        assert!(store.revision() > before, "a change moves the revision");
+        assert!(!store.toggle_saved(lisbon));
+        assert!(!store.is_saved(lisbon));
+    }
+
+    #[test]
+    fn a_list_can_be_started_filled_reordered_and_thrown_away() {
+        let (_rt, store) = store();
+        let id = store.add_list("Winter");
+        store.add_to_list(id, PlaceRef::new(PlaceKind::City, 4));
+        store.add_to_list(id, PlaceRef::new(PlaceKind::City, 5));
+        store.add_to_list(id, PlaceRef::new(PlaceKind::City, 5));
+        assert_eq!(store.list(id).expect("the list").places.len(), 2, "a place goes in once");
+        store.move_in_list(id, 0, 1);
+        assert_eq!(store.list(id).expect("the list").places[0].id, 5);
+        store.move_in_list(id, 0, -1);
+        assert_eq!(store.list(id).expect("the list").places[0].id, 5, "a move off the end does nothing");
+        store.remove_from_list(id, PlaceRef::new(PlaceKind::City, 5));
+        assert_eq!(store.list(id).expect("the list").places.len(), 1);
+        store.rename_list(id, "Deep winter");
+        assert_eq!(store.list(id).expect("the list").name, "Deep winter");
+        store.delete_list(id);
+        assert!(store.list(id).is_none());
+    }
+
+    #[test]
+    fn a_day_of_a_journey_keeps_its_stops_in_time_order() {
+        let (_rt, store) = store();
+        let journey = store.journeys()[0].id;
+        store.add_stop(journey, 0, PlaceRef::new(PlaceKind::Attraction, 6), 8 * 60, "early");
+        let day = store.journey_day(journey, 0).expect("the day");
+        assert!(day.stops.windows(2).all(|w| w[0].at_minute <= w[1].at_minute));
+        assert_eq!(day.stops[0].at_minute, 8 * 60);
+
+        let first = day.stops[0].id;
+        store.nudge_stop(journey, 0, first, -600);
+        assert_eq!(
+            store.journey_day(journey, 0).expect("the day").stops[0].at_minute,
+            0,
+            "clamped at midnight"
+        );
+        store.note_stop(journey, 0, first, "written down");
+        let stop = store
+            .journey_day(journey, 0)
+            .expect("the day")
+            .stops
+            .into_iter()
+            .find(|s| s.id == first)
+            .expect("the stop");
+        assert_eq!(stop.note, "written down");
+        store.remove_stop(journey, 0, first);
+        assert!(store.journey_day(journey, 0).expect("the day").stops.iter().all(|s| s.id != first));
+    }
+
+    #[test]
+    fn a_filter_narrows_and_clears_again() {
+        let (_rt, store) = store();
+        let all = store.with(|a| cities_matching(a, &Filter::default()));
+        assert_eq!(all.len(), 24);
+        assert!(!Filter::default().is_active());
+
+        let europe = Filter { regions: vec![Region::Europe], ..Filter::default() };
+        let narrowed = store.with(|a| cities_matching(a, &europe));
+        assert!(!narrowed.is_empty() && narrowed.len() < all.len());
+        assert_eq!(europe.count(), 1);
+        for city in &narrowed {
+            let country = store.country(city.country).expect("its country");
+            assert_eq!(country.region, Region::Europe);
+        }
+
+        let impossible = Filter { min_days: 99, ..Filter::default() };
+        assert!(store.with(|a| cities_matching(a, &impossible)).is_empty(), "a filter may match nothing");
+    }
+
+    #[test]
+    fn search_spans_the_three_kinds_of_place_and_is_remembered() {
+        let (_rt, store) = store();
+        assert!(store.with(|a| search(a, "   ", &Filter::default())).is_empty(), "an empty query is not a search");
+        let hits = store.with(|a| search(a, "lisbon", &Filter::default()));
+        assert!(!hits.cities.is_empty(), "Lisbon is a city");
+        assert!(!hits.attractions.is_empty(), "and has attractions named after it");
+        assert!(!store.with(|a| search(a, "Portugal", &Filter::default())).countries.is_empty());
+
+        store.remember_search("Lisbon");
+        store.remember_search("lisbon");
+        let recent = store.recent_searches();
+        assert_eq!(recent.iter().filter(|q| q.eq_ignore_ascii_case("lisbon")).count(), 1);
+        assert_eq!(recent[0], "lisbon", "the newest spelling wins");
+    }
+
+    #[test]
+    fn a_journey_can_be_started_packed_and_deleted() {
+        let (_rt, store) = store();
+        let id = store.add_journey("Somewhere else", TODAY.plus_days(40), 2, 1_500);
+        let journey = store.journey(id).expect("the journey");
+        assert_eq!(journey.days.len(), 1, "a new journey starts with one day");
+        assert_eq!(store.days_until(&journey), 40);
+
+        store.add_day(id);
+        assert_eq!(store.journey(id).expect("the journey").days[1].date, TODAY.plus_days(41));
+
+        store.add_packing_item(id, "Boots", "Clothes");
+        assert_eq!(store.journey(id).expect("the journey").packed(), (0, 1));
+        store.toggle_packed(id, 0);
+        assert_eq!(store.journey(id).expect("the journey").packed(), (1, 1));
+
+        store.delete_journey(id);
+        assert!(store.journey(id).is_none());
+    }
+
+    #[test]
+    fn alerts_are_read_dismissed_and_counted() {
+        let (_rt, store) = store();
+        assert_eq!(store.unread_alerts(), 2);
+        let first = store.alerts()[0].id;
+        store.mark_read(first);
+        assert_eq!(store.unread_alerts(), 1);
+        store.mark_all_read();
+        assert_eq!(store.unread_alerts(), 0);
+        let before = store.alerts().len();
+        store.dismiss_alert(first);
+        assert_eq!(store.alerts().len(), before - 1);
+    }
+
+    #[test]
+    fn every_kind_of_place_can_say_what_it_is() {
+        let (_rt, store) = store();
+        for (kind, id) in [(PlaceKind::Country, 1), (PlaceKind::City, 1), (PlaceKind::Attraction, 1)] {
+            let (name, what, seed) = store.describe(PlaceRef::new(kind, id));
+            assert!(!name.is_empty() && !what.is_empty(), "{kind:?} {id}");
+            assert!(seed > 0);
+        }
+        // A reference into nothing still has something to draw, rather than panicking.
+        let (name, _, _) = store.describe(PlaceRef::new(PlaceKind::City, 9_999));
+        assert_eq!(name, "Somewhere");
+    }
+
+    #[test]
+    fn a_journey_is_paced_by_how_full_its_days_are() {
+        let (_rt, store) = store();
+        let coastal = store.journey(1).expect("Coastal Portugal");
+        assert_eq!(pace_of(&coastal), Pace::Slow, "6 stops over 4 days is one a day");
+        let id = store.add_journey("Everything", TODAY.plus_days(5), 1, 100);
+        for minute in [8, 10, 12, 14, 16] {
+            store.add_stop(id, 0, PlaceRef::new(PlaceKind::Attraction, 1), minute * 60, "");
+        }
+        assert_eq!(pace_of(&store.journey(id).expect("it")), Pace::Packed);
+    }
+}

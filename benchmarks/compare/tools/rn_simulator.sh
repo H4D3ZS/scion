@@ -35,6 +35,7 @@ http.server.HTTPServer(("127.0.0.1", 9898), H).serve_forever()' "$RAW" &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null || true' EXIT
 xcrun simctl install booted "$APP"
+missing=0
 for scenario in ${SCENARIOS:-virtual_list_1000 theme_rebuild hero_morph glass_shader_scroll}; do
   echo "    react-native / $scenario (${SECONDS_MEASURED}s + warm-up)"
   : > "$RAW"
@@ -45,6 +46,7 @@ for scenario in ${SCENARIOS:-virtual_list_1000 theme_rebuild hero_morph glass_sh
   done
   xcrun simctl terminate booted "$ID" >/dev/null 2>&1 || true
   cp "$RAW" "$WORK/react-native-$scenario.log"
-  python3 -I "$HERE/merge_frames.py" react-native "$scenario" "$RAW" >> "$OUT" || echo "      no result (see $WORK/react-native-$scenario.log)"
+  python3 -I "$HERE/merge_frames.py" --on simulator react-native "$scenario" "$RAW" >> "$OUT" || { echo "      no result (see $WORK/react-native-$scenario.log)"; missing=$((missing + 1)); }
 done
 [[ -n "${RESULTS:-}" ]] || python3 -I "$HERE/table.py" "$OUT"
+[[ $missing == 0 ]] || { echo "error: $missing scenario(s) gave no result" >&2; exit 1; }

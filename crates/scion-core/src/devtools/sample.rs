@@ -39,17 +39,28 @@ pub struct FrameSample {
     pub active_hz: u16,
     /// The panel's highest refresh rate when the frame ran.
     pub max_hz: u16,
+    /// Stepping the motion engine: integrating every running spring and timeline and encoding the
+    /// frame for the platform. The scheduling cost of the animations themselves.
+    pub motion_step_us: u32,
+    /// Microseconds from an input event entering Rust to this vsync, `0` when no input was
+    /// waiting. The part of a touch before the OS hands it over is not included, so this is the
+    /// framework's share of touch-to-render, not the whole of it.
+    pub input_latency_us: u32,
+    /// Process CPU time used over this vsync interval, in thousandths of one core (`1000` = one
+    /// core fully busy, `2500` = two and a half). `0` where the platform does not report it.
+    pub cpu_permille: u16,
 }
 
 /// A frame counts as dropped when its interval exceeds the budget by more than 15%.
 pub use crate::display::JANK_FACTOR;
 
 impl FrameSample {
-    /// Rust work this frame: state + layout + encode + mount.
+    /// Rust work this frame: state + layout + motion + encode + mount.
     #[must_use]
     pub const fn work_us(&self) -> u32 {
         self.rust_state_us
             .saturating_add(self.taffy_layout_us)
+            .saturating_add(self.motion_step_us)
             .saturating_add(self.wire_encode_us)
             .saturating_add(self.native_mount_us)
     }
@@ -60,8 +71,16 @@ impl FrameSample {
         self.budget_us > 0 && f64::from(self.actual_dt_us) > f64::from(self.budget_us) * JANK_FACTOR
     }
 
+    /// Whether a display showed this frame after an idle stop, so that no interval was measured for
+    /// it. Both hosts reset their frame clock there; a host benchmark has no timestamps at all.
+    #[must_use]
+    pub const fn untimed(&self) -> bool {
+        self.timestamp_us > 0 && self.actual_dt_us == 0
+    }
+
     /// Frame time in milliseconds: the vsync interval on device, the Rust work when there is no
-    /// display (host benchmarks).
+    /// display (host benchmarks). It is also the work for an [`Self::untimed`] frame, which says
+    /// nothing about how long that frame was on screen, so statistics leave those out.
     #[must_use]
     pub fn frame_ms(&self) -> f64 {
         let us = if self.actual_dt_us > 0 { self.actual_dt_us } else { self.work_us() };

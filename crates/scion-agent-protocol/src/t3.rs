@@ -100,8 +100,8 @@ impl T3ServerAdapter {
                 Ok(())
             }
             Err(err) => {
-                self.schedule_reconnect(&err.to_string());
-                Err(ProtocolError::Transport(err.to_string()))
+                self.schedule_reconnect(&err.text());
+                Err(ProtocolError::Transport(err.text()))
             }
         }
     }

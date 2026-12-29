@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "id": "0002-cross-platform-motion-runtime",
+  "version": "1.0.0",
+  "title": "Bringing the shared motion engine to Android gestures and the browser: four verified defects, one of which silently deleted live UI",
+  "recorded": "2026-12-22",
+  "status": "resolved-with-known-limitations",
+  "severity": "high",
+  "area": ["motion", "android", "web", "wasm-abi"],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "jobs": "CARGO_BUILD_JOBS=4",
+    "browser": "Chromium via the T3 preview automation, 60 Hz display, navigator.deviceMemory = 8",
+    "ios_device": "iPhone XR \"HADES\" — present in `xcrun devicectl list devices` but reported `unavailable` for the whole of this milestone",
+    "android_device": "none attached; `emulator -list-avds` fails with a dyld error (`libandroid-emu-metrics.dylib` not loaded), so the local emulator install is broken and no AVD exists"
+  },
+  "symptoms": [
+    "Android registered `.on_pan_motion` / `.on_scroll_motion` configs per node and never drove them: no recognizer existed, so a draggable card simply did not move.",
+    "The browser Motion Lab failed to instantiate with `LinkError: Import #1 \"scion_host\" \"host_net\": function import requires a callable`.",
+    "With that fixed, the add/remove list did not change count when its buttons were tapped, while the same code changed count on iOS and Android.",
+    "With rebuild support added, whole sections of the browser UI disappeared a few hundred milliseconds after each rebuild: the list rows vanished while the header, cards and buttons stayed.",
+    "A synthetic flick released from 110pt overshot to 551pt instead of settling near the 120pt detent."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The missing Android gesture path needed a new mutation opcode so Java could learn which views are draggable.",
+      "correction": "Registration already happens in Rust on the UI thread with a live JNI env, so the host can call `bindPanMotion` / `bindScrollMotion` on the mounter directly. No opcode, no protocol change."
+    },
+    {
+      "assumption": "Scroll-linked motion was broken in the browser because the loader dropped `SetContentSize`, leaving no scrollable container.",
+      "correction": "Wrong on both counts. The container was scrollable (scrollHeight 1062 vs clientHeight 655) and the binding was attached. The probe was selecting the outermost element whose `textContent` *contained* the header text — an ancestor — rather than the header itself. Scroll motion had been working the whole time."
+    },
+    {
+      "assumption": "The 551pt flick overshoot meant `SpringConfig::with_velocity` takes a normalised velocity (distances per second) rather than points per second, making every pan release wrong.",
+      "correction": "Points per second is correct and matches the integrator's own rest thresholds. The overshoot was an instrument artifact: the gesture was chained across two separate script executions, so the velocity ring buffer mixed samples minutes apart. A clean frame-paced flick released at 100pt peaked at 120.596pt and settled on 120pt."
+    },
+    {
+      "assumption": "`request_rebuild` plus a `Signal` is a valid way for an app to drive a structural list change.",
+      "correction": "`scion_layout::lifecycle` documents that a rebuild runs the root builder on a fresh runtime, so state meant to survive it has to live outside the runtime. The harness was wrong, not the framework — but it exposed defect 2 below while being wrong."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "android-gesture-path-absent",
+      "statement": "`MotionRequest::PanMotion` and `ScrollMotion` were stored in the Android packer but nothing attached a recognizer or fed samples back, so the registries were write-only.",
+      "verified_by": "`grep` for the registries showed `register_*` writes and no reads outside tests; no Java touch or scroll-change listener referenced motion."
+    },
+    {
+      "id": "web-missing-host-net-import",
+      "statement": "`generate_web_loader_js` provided three of the four sandboxed `scion_host` imports. Any guest linking `scion::net` — which the `scion_ui` prelude pulls in — therefore failed to link.",
+      "verified_by": "A real browser load of a prelude-built guest; the LinkError names the import. No existing browser example linked net, which is why it had never been hit."
+    },
+    {
+      "id": "web-rebuild-request-ignored",
+      "statement": "`scion_layout::lifecycle::take_rebuild_request()` was consumed by the iOS and Android shells and by the CLI bench, but never by the Wasm guest, so `request_rebuild()` was a silent no-op in a browser.",
+      "verified_by": "`grep -rn take_rebuild_request` across the workspace lists scion-ios, scion-android, scion-cli and the lifecycle module itself — and no guest path."
+    },
+    {
+      "id": "rebuild-ghost-id-reuse",
+      "statement": "A full rebuild destroys the outgoing tree. Nodes with a registered `.exiting(..)` preset converted those destroys into ghost exits, and because a freshly constructed `Runtime` reissues generational ids from an empty arena, a settling exit could report a `GhostId` that the *new* tree had already assigned to a live node — telling the host to destroy the replacement.",
+      "verified_by": "Observed directly in the browser as list rows disappearing shortly after each rebuild while unaffected siblings stayed, then reproduced deterministically in `motion_host::tests::a_rebuild_does_not_let_an_old_exit_destroy_the_new_tree`."
+    }
+  ],
+  "reproduction": {
+    "web-missing-host-net-import": [
+      "Build any guest whose builder uses `scion_ui::prelude` (which links `scion::net`) for wasm32-unknown-unknown.",
+      "`scion web build <pkg> <dir>` and load the result in a browser.",
+      "Boot fails before the first frame with a LinkError naming `scion_host.host_net`."
+    ],
+    "web-rebuild-request-ignored": [
+      "Call `request_rebuild()` from a tap handler in a browser guest.",
+      "Observe that the tree never changes, while the identical code rebuilds on iOS and Android."
+    ],
+    "rebuild-ghost-id-reuse": [
+      "Register `.exiting(..)` on a node, then trigger a full rebuild that does not adopt the mounted tree.",
+      "Step motion for the exit's duration.",
+      "The completed-ghost list contains an id the rebuilt tree is using; applying it destroys a live node."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "one gesture physics authority",
+      "change": "Moved the pan/scroll reduction into `scion_core::motion`: `MotionEngine::apply_pan_sample`, `apply_scroll_offset`, `rubber_band` and `nearest_detent`. iOS's inline copy in the display-link callback now calls it.",
+      "verification": "Five new core tests covering rubber-band damping, detent selection, 1:1 drag write-through, velocity-carrying release onto the nearest detent, and catching an in-flight card on touch-down.",
+      "note": "`pan_release` is retained unchanged as the config-free convenience it always was, cross-referenced in both directions so neither reads as the authority by accident."
+    },
+    {
+      "order": 2,
+      "label": "Android reports, Rust decides",
+      "change": "Registering a pan or scroll binding queues a `GestureBind` the host hands to the Java mounter once; `MotionPanTracker` reads platform touch slop and `ScionVelocity`, converts to logical points, and forwards began/changed/ended. Samples buffer until the next Choreographer frame.",
+      "verification": "A contract test parses the recognizer out of the Java source and fails if it contains `ValueAnimator`, `ObjectAnimator`, `setTranslationX`, `animate()`, `HeroFlight` or `Interpolator`, or if any of the three phase reports is missing."
+    },
+    {
+      "order": 3,
+      "label": "one motion protocol, one bookkeeper",
+      "change": "`motion_wire` moved from scion-android to scion-core and now carries colours in Scion's canonical 0xRRGGBBAA. `scion_core::MotionHost` holds the bookkeeping between a frame's ops and the engine: created-this-flush tracking, exit ghosts, FLIP inversion, gesture binds and sample buffering.",
+      "verification": "Nine `motion_host` tests, including 200 rounds of mount/unmount churn and the rebuild id-reuse regression; eleven `motion_wire` tests including the Java constant contract.",
+      "note": "Android's packer still keeps its own registries because it works in resolved parent-relative frames rather than the raw op stream. The physics is shared; that bookkeeping is not, yet."
+    },
+    {
+      "order": 4,
+      "label": "browser frame loop",
+      "change": "Four optional, feature-detected guest exports (`scion_motion_frame`, `scion_motion_input`, `scion_motion_binds`, `scion_set_reduce_motion`) and a loader that schedules frames, writes only the styles whose channel bit is set, removes a ghost element when Rust says the exit finished, stops on idle, re-bases across a hidden tab, and measures pointer velocity over `scion_layout::motion::VELOCITY_HORIZON_S`.",
+      "verification": "The generated script is parsed with `node --check` in a test, its protocol constants are asserted equal to the Rust ones, and a banned-substring check fails on any spring, easing curve, keyframe or `el.animate(` appearing in it."
+    },
+    {
+      "order": 5,
+      "label": "a teardown is a teardown",
+      "change": "`MotionHost::reset_for_rebuild` and `AndroidFramePacker::reset_motion_for_rebuild` drop every animation, ghost and registration before a rebuild's destroys are observed, matching what scion-ios already did in `rebuild_with`.",
+      "verification": "The browser list stopped losing rows (3-4-5-4 across adds and removes with nothing lost), and the core regression test asserts no ghost is ever reported for a reissued id."
+    },
+    {
+      "order": 6,
+      "label": "honest host imports",
+      "change": "The loader provides `host_net` returning -4 (the ABI's documented \"network disabled for this guest\") and names any unsatisfied `scion_host` import before instantiating.",
+      "verification": "A prelude-built guest boots and mounts 37 DOM nodes."
+    }
+  ],
+  "benchmark_methodology": {
+    "principles": [
+      "Distinguish actual runtime verification from compilation and unit testing; say which one a number came from.",
+      "Re-run a surprising measurement cleanly before believing it — the 551pt overshoot was the instrument, not the engine.",
+      "Report the display cadence observed rather than claiming a refresh-rate capability."
+    ],
+    "web_runtime": "180 consecutive `requestAnimationFrame` intervals under sustained scroll-linked motion, then 120 isolated `motion_step` calls timed with `performance.now()` to separate the Rust step plus DOM write from the wait for the next vsync.",
+    "corrections_applied": [
+      "The browser guest is a debug wasm build served over loopback; these are development-host numbers and are not production AOT measurements."
+    ]
+  },
+  "measurements": {
+    "web_frame_interval_ms": { "p50": 16.7, "p95": 18.5, "p99": 18.6, "max": 18.7, "samples": 180, "over_20ms": 0 },
+    "web_step_cost_ms": { "p50": 0.0, "p95": 0.1, "p99": 0.1, "max": 0.9, "samples": 120 },
+    "web_idle_frames_requested": "0 across 2.4 s of idle, with the loop fully stopped (`scheduled: false`)",
+    "entrance_settle": "FadeInUp from translateY 15.46pt / opacity 0.034 to identity in ~743 ms across 26 distinct transform values",
+    "flip_inversion": "scaleY started at 0.376471, exactly the 64pt/170pt height ratio, and sprang to 1.0 over 16 frames",
+    "flick_release": "released at 100pt with a frame-paced ~600 pt/s flick: peak 120.596pt, settled on the 120pt detent, ~6 frames to rest",
+    "wasm_release_size_bytes": 624515
+  },
+  "negative_results": [
+    {
+      "subject": "A new mutation opcode for gesture binds",
+      "finding": "Not needed on either platform.",
+      "why": "Android can call the mounter directly from the registering frame; the browser reads a small separate bind list from a dedicated export.",
+      "policy": "The structural op stream stays reserved for structure."
+    },
+    {
+      "subject": "Migrating the Android packer onto MotionHost",
+      "finding": "Not attempted in this milestone.",
+      "why": "The packer's `sent_frames` are resolved parent-relative rectangles used for dedup, not the screen-space op stream `MotionHost::observe` reads, so it cannot consume the shared observer without being restructured.",
+      "policy": "Recorded as a known duplication rather than forced; physics and the wire protocol are already shared, which is what the no-second-physics rule is about."
+    },
+    {
+      "subject": "Clamping pointer velocity in the browser loader",
+      "finding": "Rejected.",
+      "why": "A clamp is a policy decision, and policy belongs in Rust. The extreme value that prompted the idea came from synthetic events dispatched out of real time, not from a plausible gesture."
+    }
+  ],
+  "regression_coverage": [
+    "motion::tests::rubber_band_passes_the_range_through_and_damps_the_overshoot",
+    "motion::tests::nearest_detent_picks_the_closest_and_none_when_free",
+    "motion::tests::a_pan_drag_writes_through_immediately_and_drives_only_enabled_axes",
+    "motion::tests::a_pan_release_springs_to_the_nearest_detent_carrying_velocity",
+    "motion::tests::touching_a_flying_card_catches_it_where_it_is",
+    "motion::tests::a_scroll_offset_drives_the_bound_targets_channels",
+    "motion_host::tests::an_entrance_plays_once_per_mount_not_once_per_flush",
+    "motion_host::tests::an_exiting_node_keeps_its_view_until_the_engine_frees_it",
+    "motion_host::tests::a_destroy_without_an_exit_passes_through_and_stops_the_node",
+    "motion_host::tests::a_moved_rectangle_flips_only_when_a_transition_is_registered",
+    "motion_host::tests::a_registered_drag_reports_a_bind_once_and_then_drives_the_engine",
+    "motion_host::tests::a_scroll_binding_drives_its_target_and_dies_with_the_container",
+    "motion_host::tests::suspending_drops_a_half_gesture_and_rebases_the_clock",
+    "motion_host::tests::a_rebuild_does_not_let_an_old_exit_destroy_the_new_tree",
+    "motion_host::tests::rapid_mount_and_unmount_churn_leaves_nothing_behind",
+    "motion_wire::input_tests::a_gesture_input_batch_round_trips",
+    "motion_wire::input_tests::a_malformed_input_batch_is_rejected_rather_than_read_past",
+    "motion_wire::input_tests::a_bind_list_round_trips",
+    "runner_contract_tests::the_android_pan_recognizer_only_reports_samples",
+    "runner_contract_tests::java_motion_protocol_matches_the_rust_encoder",
+    "web_tests::the_generated_loader_is_valid_javascript",
+    "web_tests::the_browser_motion_loop_stays_a_thin_integration_layer"
+  ],
+  "known_limitations": [
+    "Superseded by 0005-exit-transitions, which made exits play across a rebuild; as recorded at the time: `.exiting(..)` is unreachable in practice. The only path that destroys a node is a full rebuild, and a rebuild now discards exits to avoid the id-reuse defect above. Exit animations are therefore covered by unit tests and by the iOS ghost-pool code path, but were not observed at runtime on any platform in this milestone. Making them survive a rebuild needs the old views and ids held across runtimes — a design change, not a fix.",
+    "Superseded by 0008-gesture-edges-on-suspend, which records 18 of 18 scenarios passing on an Android emulator (still not a phone); as recorded at the time: Android runtime acceptance was not performed: no device was attached and the local emulator install is broken (`libandroid-emu-metrics.dylib` fails to load), with no AVD defined. Every Android claim here is compile-time, unit-test or source-contract evidence.",
+    "iOS physical-device acceptance was not performed: the iPhone XR \"HADES\" is known to the host but reported `unavailable` throughout. The iOS motion implementation is unchanged apart from calling the shared reduction, so prior device evidence still applies to the rest of it.",
+    "Browser background/foreground was not verified at runtime: the automation environment keeps every page visible and `document.hidden` is not redefinable, so a genuinely hidden tab could not be produced. The handler, the two early-returns and the lifecycle call are asserted in the loader test, and the Rust re-base is covered by a core test.",
+    "Reduced motion was driven through the dev bridge rather than by changing the browser's own preference, which the automation layer cannot emulate. The media query read and its change subscription are asserted in the loader test.",
+    "Web performance numbers are from a debug wasm build on a development host. No production AOT browser measurement was taken.",
+    "Android's packer and `MotionHost` remain two bookkeepers over one engine; see the negative result above."
+  ],
+  "evidence": [
+    { "path": "crates/scion-core/src/motion_host.rs", "contents": "the shared bookkeeping and its nine tests, including the rebuild id-reuse regression" },
+    { "path": "crates/scion-core/src/motion_wire.rs", "contents": "the one binary motion protocol both hosts encode, with the gesture-input and bind-list layouts" },
+    { "path": "examples/motion-lab-wasm/src/lib.rs", "contents": "the browser acceptance harness, one control per scenario, with the scenario-to-control table in its module docs" },
+    { "path": "crates/scion-web/tests/web_tests.rs", "contents": "`node --check` on the generated loader, protocol-constant equality, and the no-physics-in-JavaScript check" },
+    { "path": "crates/scion-android/tests/runner_contract_tests.rs", "contents": "the Java recognizer is a pure reporter, and the Java motion decoder matches the Rust encoder" }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It confers no permission to re-run the work, weaken a gate, or treat the unverified platforms above as verified."
+}

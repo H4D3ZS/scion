@@ -1,0 +1,85 @@
+{
+  "area": [
+    "android",
+    "build",
+    "jni",
+    "refactoring"
+  ],
+  "diagnostics": [
+    "android.jni-export-missing"
+  ],
+  "evidence": [
+    {
+      "contents": "the release audit's SCION024 and its tests",
+      "path": "crates/scion-cli/src/release_audit.rs"
+    },
+    {
+      "contents": "the sentinel export check after the build",
+      "path": "scripts/package-android-apk.sh"
+    }
+  ],
+  "id": "0032-dangling-cfg-dropped-a-jni-export",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The linker dropped the codegen unit of an unreferenced `#[no_mangle]` function in a debug build without LTO.",
+      "correction": "The symbol lists of the debug libraries lacked `nativeOnLifecycle` and eight feature-gated natives, and the release gallery had it, which fitted the theory. The real cause was in the source: removing `guest_lifecycle` had left its `#[cfg(feature = \"ota\")]` and doc comment above `nativeOnLifecycle`, which the compiler then gated on `ota`. A keep-alive table was written and taken out again once the attribute was found."
+    }
+  ],
+  "known_limitations": [
+    "The audit lists the optional natives by hand; a native the runner gains must be added there or it is required of every app, which is the safe side."
+  ],
+  "negative_results": [
+    {
+      "finding": "A table in `JNI_OnLoad` referencing every entry point would have hidden the attribute; it was removed once the cause was found. Without LTO the exported entry points are all present: the debug library of `hello-lippie` exports 38 runner natives after the removal, the lifecycle one among them.",
+      "subject": "keep-alive references"
+    }
+  ],
+  "recorded": "2026-12-25",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "Android 16 emulator",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "release_audit::tests::a_library_without_the_runners_natives_is_refused",
+    "release_audit::tests::every_native_of_the_runner_is_required_or_optional",
+    "scripts/package-android-apk.sh"
+  ],
+  "remediations": [
+    {
+      "change": "The dangling attribute and comment are removed.",
+      "label": "the attribute",
+      "order": 1,
+      "verification": "`llvm-nm -D` on the debug libraries of the scratch app and of `hello-lippie`: `nativeOnLifecycle` present; the debug app launches and runs on the emulator."
+    },
+    {
+      "change": "`scion ship` refuses an app library that lacks one of the runner's unconditional natives (SCION024), and `scripts/package-android-apk.sh` checks four sentinels after the build: a missing entry point fails the build, not the user.",
+      "label": "audit the exports",
+      "order": 2,
+      "verification": "Two tests in `release_audit`; the packaging script's check on the acceptance builds."
+    }
+  ],
+  "reproduction": {
+    "dangling-cfg": [
+      "At `a68f6f4`: `cargo build -p hello-lippie --lib --target aarch64-linux-android`, then `llvm-nm -D --defined-only libhello_lippie.so | grep nativeOnLifecycle`: nothing.",
+      "Install the APK: `java.lang.UnsatisfiedLinkError: No implementation found for void dev.scion.runner.ScionHost.nativeOnLifecycle(int)` from `notifyViewportOrInit` at the first layout."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "dangling-cfg",
+      "statement": "`#[cfg(feature = \"ota\")]` and a doc comment that belonged to a removed helper were left in place and became the attributes of the next item, the lifecycle JNI entry point.",
+      "trigger": "Any Android build without the `ota` feature, debug or release, after commit a68f6f4.",
+      "verified_by": "The attribute in the source, and `llvm-nm -D` on the debug libraries before and after the removal."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "An Android build of any app without the `ota` feature dies at its first layout with `UnsatisfiedLinkError: No implementation found for nativeOnLifecycle`; the gallery, which has `ota`, runs."
+  ],
+  "title": "A refactor left a `#[cfg]` dangling and a JNI entry point out of most Android builds",
+  "version": "1.0.1"
+}

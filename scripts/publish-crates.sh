@@ -2,7 +2,7 @@
 # Publishes the Scion Framework workspace crates to crates.io in strict topological order.
 #
 # Usage:
-#   bash scripts/publish-crates.sh                    # publish all 16 crates in order
+#   bash scripts/publish-crates.sh                    # publish all 17 crates in order
 #   bash scripts/publish-crates.sh --from scion-ui    # resume from a specific crate
 #   bash scripts/publish-crates.sh --dry-run          # workspace dry-run verification only
 #   bash scripts/publish-crates.sh --no-wait-429      # exit with resume command on HTTP 429
@@ -16,6 +16,7 @@ set -euo pipefail
 # Strict topological dependency order (verified cycle-free across normal + dev deps).
 CRATES=(
   "scion-core"
+  "scion-codesign"
   "scion-ios-deploy"
   "scion-net"
   "scion-ai"
@@ -170,11 +171,24 @@ fi
 
 TOTAL="${#CRATES[@]}"
 TMP_LOG="$(mktemp "${TMPDIR:-/tmp}/scion-publish.XXXXXX.log")"
-trap 'rm -f "$TMP_LOG"' EXIT
+# The index `scion api` answers from: the packaged CLI has no sibling sources to read it out of.
+API_INDEX="crates/scion-cli/bundled/api-index.txt"
+trap 'rm -f "$TMP_LOG" "$API_INDEX"' EXIT
 
 publish_one() {
   local crate="$1"
   local idx="$2"
+  local crate_args=("${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
+  if [[ "$crate" == "scion-cli" ]]; then
+    # Checked here because cargo's own check is turned off below.
+    if [[ "$ALLOW_DIRTY" -ne 1 && -n "$(git status --porcelain -- crates/scion-cli ai)" ]]; then
+      echo "error: crates/scion-cli has uncommitted changes; commit them or pass --allow-dirty" >&2
+      return 1
+    fi
+    "$CARGO_CMD" run --quiet -p scion-cli --bin scion -- api dump > "$API_INDEX"
+    # The index is generated, so the tree is dirty by exactly that file.
+    [[ "$ALLOW_DIRTY" -eq 1 ]] || crate_args+=("--allow-dirty")
+  fi
 
   while true; do
     echo ""
@@ -182,7 +196,7 @@ publish_one() {
     : > "$TMP_LOG"
 
     set +e
-    "$CARGO_CMD" publish -p "$crate" "${EXTRA_ARGS[@]}" 2>&1 | tee "$TMP_LOG"
+    "$CARGO_CMD" publish -p "$crate" "${crate_args[@]+"${crate_args[@]}"}" 2>&1 | tee "$TMP_LOG"
     local status="${PIPESTATUS[0]}"
     set -e
 

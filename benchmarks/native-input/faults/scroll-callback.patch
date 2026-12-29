@@ -1,0 +1,16 @@
+diff --git a/crates/scion-ios/src/mounter/motion.rs b/crates/scion-ios/src/mounter/motion.rs
+index c276699..85bb0d8 100644
+--- a/crates/scion-ios/src/mounter/motion.rs
++++ b/crates/scion-ios/src/mounter/motion.rs
+@@ -634,11 +634,6 @@ impl IosMounter {
+                     let max = (scroll.contentSize().height - scroll.bounds().size.height).max(0.0);
+                     let offset = CGPoint { x: scroll.contentOffset().x, y: CGFloat::from(y).clamp(0.0, max) };
+                     scroll.setContentOffset_animated(offset, animated);
+-                    // Without animation the view is settled now, and UIKit calls no delegate for
+-                    // that: the handler hears of it as it does after a finger (Android does too).
+-                    if !animated && let Some(delegate) = self.scroll_delegates.get(&id) {
+-                        delegate.emit(scroll);
+-                    }
+                 }
+             }
+             MotionKind::ScrollToX { x, animated } => {

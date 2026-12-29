@@ -14,6 +14,8 @@ An arrow points at what a crate builds against, on any target.
 
 ```mermaid
 graph TD
+    android-contract-probe --> scion-framework
+    finance-domain
     hello-lippie --> scion-ui
     hello-lippie-wasm --> hello-lippie
     hello-lippie-wasm --> scion-core
@@ -22,7 +24,21 @@ graph TD
     hot-fixture --> scion-net
     hot-fixture --> scion-router
     hot-fixture --> scion-wasm-abi
+    motion-acceptance --> scion-core
+    motion-acceptance --> scion-ui
+    motion-acceptance --> scion-wasm-abi
+    motion-lab-wasm --> scion-core
+    motion-lab-wasm --> scion-ui
+    motion-lab-wasm --> scion-wasm-abi
+    native-input --> scion-android
+    native-input --> scion-core
+    native-input --> scion-ios
+    native-input --> scion-ui
+    native-input --> scion-wasm-abi
+    plugin-probe --> scion-framework
+    plugin-probe --> scion-plugin-device-power
     scion-agent-cockpit --> scion-agent-protocol
+    scion-agent-cockpit --> scion-framework
     scion-agent-cockpit --> scion-platform
     scion-agent-protocol --> scion-net
     scion-ai --> scion-core
@@ -31,16 +47,22 @@ graph TD
     scion-android --> scion-net
     scion-android --> scion-ota
     scion-android --> scion-platform
+    scion-cli --> scion-codesign
     scion-cli --> scion-core
     scion-cli --> scion-ios-deploy
     scion-cli --> scion-layout
     scion-cli --> scion-ota
     scion-cli --> scion-plugin
+    scion-cli --> scion-router
     scion-cli --> scion-ui
     scion-cli --> scion-wasm-abi
     scion-cli --> scion-web
+    scion-codesign
+    scion-commerce-wasm --> scion-framework
     scion-commerce-wasm --> scion-wasm-abi
     scion-core
+    scion-finance --> finance-domain
+    scion-finance --> scion-framework
     scion-framework --> scion-core
     scion-framework --> scion-layout
     scion-framework --> scion-net
@@ -54,6 +76,7 @@ graph TD
     scion-gallery-wasm --> scion-wasm-abi
     scion-go --> scion-agent-cockpit
     scion-go --> scion-agent-protocol
+    scion-go --> scion-framework
     scion-go --> scion-platform
     scion-go --> scion-wasm-abi
     scion-ios --> scion-core
@@ -61,9 +84,9 @@ graph TD
     scion-ios --> scion-net
     scion-ios --> scion-ota
     scion-ios --> scion-platform
-    scion-ios-deploy
+    scion-ios-deploy --> scion-codesign
     scion-layout --> scion-core
-    scion-net
+    scion-net --> scion-core
     scion-ota --> scion-core
     scion-ota --> scion-layout
     scion-ota --> scion-net
@@ -71,10 +94,14 @@ graph TD
     scion-platform --> scion-core
     scion-plugin --> scion-core
     scion-plugin --> scion-platform
+    scion-plugin-device-power --> scion-plugin
     scion-remote --> scion-agent-cockpit
     scion-remote --> scion-agent-protocol
+    scion-remote --> scion-framework
     scion-remote --> scion-platform
     scion-router --> scion-core
+    scion-travel --> scion-framework
+    scion-travel --> travel-domain
     scion-ui --> scion-android
     scion-ui --> scion-core
     scion-ui --> scion-ios
@@ -85,9 +112,11 @@ graph TD
     scion-wasm-abi --> scion-core
     scion-wasm-abi --> scion-layout
     scion-wasm-abi --> scion-net
+    scion-wasm-abi --> scion-platform
     scion-web --> scion-core
     scion-web --> scion-layout
     scion-web --> scion-wasm-abi
+    travel-domain
 ```
 
 ## Crates
@@ -96,32 +125,43 @@ The API digest changes with any public declaration.
 
 | Crate | Role | Public items | API digest |
 | --- | --- | --- | --- |
+| `android-contract-probe` | a screen that mounts **every** `WidgetKind` at a size it states itself, so a running Android host can be checked against the contract in `scion_core::component`. | 6 | `7e8178362d99` |
+| `finance-domain` | The rules, with nothing in them but the rules. | 56 | `de14745455e6` |
 | `hello-lippie` | Reference Project Scion demo application. | 4 | `f668e2ce2f07` |
 | `hello-lippie-wasm` | Real `wasm32-unknown-unknown` guest module packaging `hello-lippie` for `scion-ota` (interpreted via `wasmi`) and `scion web` (mounted in the browser Website View). | 1 | `7a58fb664bb1` |
 | `hot-fixture` | A small guest app built into several distinct `.wasm` modules (see the Cargo features) for the `scion dev` hot-reload contract tests in `scion-ota`. | 2 | `14b4f368e1cd` |
+| `motion-acceptance` | **Motion acceptance** runs the 18 MotionLab scenarios on iOS, Android and Web without a human and prints one line of JSON for each (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `d8c7b230e49a` |
+| `motion-lab-wasm` | **Motion Lab (browser)** — the `wasm32-unknown-unknown` acceptance harness for `scion::motion` in a real browser, through the generated Website View loader. | 1 | `231cd91089d4` |
+| `native-input` | **Native input** is the app `benchmarks/native-input` drives from outside with real touches (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `019fc31adbde` |
+| `plugin-probe` | one screen over one native plugin, to see on a device what crosses the plugin bridge. | 4 | `672cd0e83579` |
 | `scion-agent-cockpit` | Shared mobile coding-agent cockpit UI crate built in 100% Safe Scion Rust. | 7 | `2ecd479fefde` |
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
-| `scion-ai` | Project Scion's zero-bridge native AI runtime. | 24 | `d30835691bdb` |
-| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 135 | `08d4c4d3c70e` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, and `scion gc`). | 449 | `8a23231e7448` |
+| `scion-ai` | `scion-ai`: streaming chat and embeddings from a language model, behind one trait. | 24 | `dfebc0f063eb` |
+| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 174 | `10ae622ccafe` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 724 | `47af5e627fd1` |
+| `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 305 | `c1700076719b` |
-| `scion-framework` | # Scion, batteries included | 2 | `7b884efe530d` |
-| `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `e788dcdbfe92` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 477 | `275c10853db1` |
+| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 76 | `1badb89025da` |
+| `scion-framework` | # Scion, batteries included | 2 | `be00b86dc234` |
+| `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
-| `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 19 | `b8317d7e5ace` |
-| `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 87 | `b034b342adcf` |
-| `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 71 | `ece92aada2ed` |
-| `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 61 | `3e28b0473e8c` |
-| `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 34 | `ca8c897696b3` |
-| `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 33 | `b86dd179bf68` |
-| `scion-platform` | Unified cross-platform entry, secure storage, clipboard, haptics, lifecycle, and Tier-A native capability traits (`WebAuth`, `Location`, `CameraCapture`, `Biometrics`, `PushToken`, `DeepLinks`). The `Mock*` host implementations exist in debug builds only, so a release app can never ship a fake keystore, biometric prompt or auth flow by accident. | 238 | `10c8514f3414` |
-| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 35 | `cfb2aa2d6eda` |
+| `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 19 | `e3e779e7f06e` |
+| `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 128 | `c273a7866be7` |
+| `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 78 | `5e6ed958a70e` |
+| `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 77 | `c7d97e91ff36` |
+| `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
+| `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
+| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 297 | `396b3cb3111f` |
+| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 54 | `8fb14257c8a4` |
+| `scion-plugin-device-power` | Battery level, charging, thermal state and low-power mode. | 6 | `7be6eb5dc992` |
 | `scion-remote` | Scion Remote — standalone 100% AOT (`--release`, zero `wasmi`, App Store Guideline 2.5.2 clean) native mobile coding-agent client built in Safe Rust. | 2 | `57e2d76b570a` |
-| `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 9 | `fd6ce0b31fff` |
-| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 264 | `fad4c10e652f` |
-| `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 42 | `13528fe00d0e` |
+| `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 19 | `81366a003569` |
+| `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 102 | `b3a9424b1a95` |
+| `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 345 | `eaf2298e6731` |
+| `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 59 | `790e6adc9b75` |
 | `scion-web` | Browser "Website View" DOM mounter, responsive mobile device preview shell (`375x812`, `393x852`, `834x1194`, light/dark toggle), and `scion mcp`-compatible browser AI agent bridge. | 6 | `8616ac0084fc` |
+| `travel-domain` | The rules of travelling: plain functions over the plain values of `data`. | 61 | `30c5f6481dc5` |
 
 ## Enforced rules
 
@@ -133,26 +173,33 @@ The API digest changes with any public declaration.
 | SCION002 | `Cargo.toml` depends on `scion` / `scion-ui` or is a workspace (warning) |
 | SCION003 | No Xcode projects or workspaces |
 | SCION004 | No Gradle or SwiftPM manifests |
-| SCION005 | No Swift, Kotlin or Objective-C sources |
-| SCION006 | `unsafe` blocks only in the quarantined FFI modules |
-| SCION007 | Every referenced `assets/` file exists |
+| SCION005 | No Swift, Kotlin, Java or Objective-C sources, except in `native/ios/` and `native/android/` of a plugin crate whose `scion-plugin.toml` names that phone under `[plugin] native` |
+| SCION006 | `unsafe` code only in the quarantined FFI modules |
+| SCION007 | Every referenced asset is a file under `assets/` that gets packaged |
 | SCION008 | Secrets go in `SecureStorage`, not `storage::kv()` |
 | SCION009 | UI modules take colors from theme tokens, not hex literals |
 | SCION010 | Money and domain values are integers, not floats |
-| SCION011 | `Query` screens handle every state, and lazy lists name a reuse template |
-| SCION012 | `domain-*` crates import no framework or IO crates |
+| SCION011 | `Query` screens handle every state, and lists are virtual lists: `lazy_list` draws no rows |
+| SCION012 | Source of the domain layer names no framework crate |
 | SCION013 | `ARCHITECTURE.md` and `llms.txt` match the code (`--strict` only) |
 | SCION014 | `cargo check` passes |
 | SCION015 | `cargo check` can run |
-| SCION016 | iOS release binaries link no interpreter or dynamic code loader (`--strict` only) |
+| SCION016 | iOS release binaries link no interpreter, dynamic code loader or DevTools server (`--strict` only) |
 | SCION017 | No `.unwrap()` / `.expect()` in production code (tests exempt) |
 | SCION018 | Every `unsafe` block or fn is preceded by a `// SAFETY:` comment |
 | SCION019 | `#[allow(..)]` carries a `reason = ".."` (warning) |
 | SCION020 | Files with `async` code make no blocking calls (sleep, sync fs, `block_on`) (warning) |
-| SCION021 | `[sdk]` enables only known modules and sets no unused `[sdk.usage]` privacy keys (--strict) |
+| SCION021 | Every sdk module an app compiles is enabled in `[sdk]`, which names only known modules and sets no unused `[sdk.usage]` keys (--strict) |
 | SCION022 | No hardcoded fixed width `> 360.0` without `max_width` / flex / a responsive helper (clips on 320-375pt phones) (warning) |
 | SCION023 | No orientation lock / `resizeableActivity="false"` (breaks Android 16+ large-screen compliance) (warning) |
+| SCION024 | Every native method of the Android runner is exported by the packaged library (checked by `scion ship`) |
+| SCION025 | System symbols named in code have a drawing on Android and the web, not only on iOS (warning) |
+| SCION026 | Nothing builds against what its layer may not use: `domain`, `ports` and `contract` no framework, platform, HTTP or database crate and no disk or network of `std`; with `infra` crates in the project, `app`, `state` and `ui` no HTTP or database crate; a `backend` no part of the app's framework |
+| SCION027 | Every crate and module with a layer depends only on layers its own may use (`domain` <- `ports` <- `app` <- `infra`; `state` never on `ui`; `ui` never on `infra`; only `shell` on all of the app; no part of the app on `backend`) |
+| SCION028 | Every manifest, setting and source file of the project can be read, so that no rule passes on what it did not see |
+| SCION029 | No more circles of modules that use each other than `module_cycles` in `[workspace.metadata.scion.limits]` allows, if it is set |
+| SCION030 | No source file has more lines than `file_lines` in `[workspace.metadata.scion.limits]` allows, if it is set |
 
 ## Plugins
 
-`scion plugin add` installs from a catalog of 150: 39 in tier A, 59 in tier B, 52 in tier C. Catalog digest `1c73e8687f86`.
+`scion plugin add` installs from a catalog of 150: 39 in tier A, 55 in tier B, 56 in tier C. Catalog digest `f58f2e8e441f`.

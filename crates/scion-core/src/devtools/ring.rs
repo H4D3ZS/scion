@@ -26,6 +26,8 @@ impl FrameSample {
             self.rss_bytes,
             pair(self.hw_layout_us, self.hw_draw_us),
             pair((u32::from(self.active_hz) << 16) | u32::from(self.max_hz), self.hw_sync_us),
+            pair(self.motion_step_us, self.input_latency_us),
+            u64::from(self.cpu_permille),
         ]
     }
 
@@ -51,11 +53,14 @@ impl FrameSample {
             active_hz: (hi(w[9]) >> 16) as u16,
             max_hz: hi(w[9]) as u16,
             hw_sync_us: lo(w[9]),
+            motion_step_us: hi(w[10]),
+            input_latency_us: lo(w[10]),
+            cpu_permille: w[11] as u16,
         }
     }
 }
 
-const WORDS: usize = 10;
+const WORDS: usize = 12;
 
 struct Slot {
     seq: AtomicU64,
@@ -171,7 +176,8 @@ mod tests {
             timestamp_us: 9, budget_us: 8_333, actual_dt_us: 9_000, rust_state_us: 1, taffy_layout_us: 2,
             wire_encode_us: 3, native_mount_us: 4, mutation_ops: 5, native_views: 6, route: 7,
             rss_bytes: 123_456_789, hw_total_us: 8, hw_layout_us: 10, hw_draw_us: 11, frame: 0,
-            hw_sync_us: 12, active_hz: 120, max_hz: 165,
+            hw_sync_us: 12, active_hz: 120, max_hz: 165, motion_step_us: 13, input_latency_us: 14,
+            cpu_permille: 1_500,
         };
         let f = ring.push(s);
         assert_eq!(ring.get(f), Some(FrameSample { frame: 1, ..s }));

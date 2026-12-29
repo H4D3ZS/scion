@@ -1,9 +1,10 @@
 //! Glyph-run caching, right-to-left mirroring, and multi-line input sizing.
 
 use scion_core::{
-    Align, Insets, LayoutDirection, NodeId, Runtime, ScrollAxis, Signal, UiContext, Viewport,
+    Align, Dimension, Insets, KeyboardBehavior, LayoutDirection, MutationOp, NodeId, Runtime, ScrollAxis, Signal,
+    UiContext, Viewport,
 };
-use scion_layout::{GlyphRunCache, LayoutEngine, MockTextMeasurer, TextMeasurer};
+use scion_layout::{ABOVE_BAR_TAG, GlyphRunCache, LayoutEngine, MockTextMeasurer, SAFE_BOTTOM_TAG, TextMeasurer};
 
 /// Counts the measurements that reach it.
 #[derive(Default)]
@@ -351,4 +352,224 @@ fn rich_text_input_shows_its_minimum_lines_then_grows() {
     assert_eq!(height("", 3, 2.0), 136.0);
     // 384pt of text width holds 40 characters of 9.6pt.
     assert_eq!(height(&"x".repeat(41), 1, 1.0), 56.0);
+}
+
+#[test]
+fn a_fluid_font_change_remeasures() {
+    use scion_core::FluidValue;
+    let mut rt = Runtime::with_viewport(viewport(LayoutDirection::Ltr));
+    let big = rt.create_signal(false);
+    let label = rt.build(|cx| {
+        let mut id = NodeId::default();
+        cx.screen(|cx| {
+            id = cx
+                .text("Fluid")
+                .reactive(move |p| {
+                    let size = if big.get() { 32.0 } else { 16.0 };
+                    p.set_fluid_font_size(Some(FluidValue::new(size, 0.0, size)));
+                })
+                .id();
+        });
+        id
+    });
+    let mut layout = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::new();
+    let _ = rt.flush_mutations();
+    let _ = layout.compute(&mut rt, &mut measurer);
+    let small = layout.frame(label).unwrap().height;
+    big.set(true);
+    let _ = rt.flush_mutations();
+    let _ = layout.compute(&mut rt, &mut measurer);
+    assert_eq!(layout.frame(label).unwrap().height, small * 2.0);
+}
+
+/// Text is measured inside its padding; without this the mounter would draw it from the corner.
+#[test]
+fn a_texts_padding_reaches_the_mounter_resolved_and_once() {
+    let mut rt = Runtime::with_viewport(viewport(LayoutDirection::Rtl));
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::default();
+    let mut padded = None;
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.vstack(|cx| {
+                padded = Some(cx.text("Paid").padding_all(3.0).padding_start(9.0).id());
+                cx.text("plain");
+            });
+        });
+    });
+    let mut insets = |rt: &mut Runtime| -> Vec<MutationOp> {
+        let ops = engine.compute(rt, &mut measurer);
+        ops.into_iter().filter(|op| matches!(op, MutationOp::SetTextInsets { .. })).collect()
+    };
+    let id = padded.expect("a text");
+    let want = Insets { top: 3.0, bottom: 3.0, left: 3.0, right: 9.0 };
+    assert_eq!(insets(&mut rt), [MutationOp::SetTextInsets { id, insets: want }]);
+    assert!(insets(&mut rt).is_empty());
+}
+
+/// Android turns points into pixels when it applies an op, so a foldable's second screen needs them all.
+#[test]
+fn a_new_density_sends_unchanged_frames_again() {
+    let mut rt = Runtime::with_viewport(viewport(LayoutDirection::Ltr));
+    let mut engine = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.text("Paid").padding_all(4.0);
+        });
+    });
+    let first = engine.compute(&mut rt, &mut measurer);
+    assert!(engine.compute(&mut rt, &mut measurer).is_empty());
+    let denser = Viewport { scale_factor: rt.viewport().scale_factor * 2.0, ..rt.viewport() };
+    rt.set_viewport(denser);
+    assert_eq!(engine.compute(&mut rt, &mut measurer), first);
+    assert!(engine.compute(&mut rt, &mut measurer).is_empty());
+}
+
+/// A platform measures in whole pixels: a width taken at the old density can wrap the text at the new.
+#[test]
+fn a_new_density_measures_text_again() {
+    let mut rt = Runtime::with_viewport(viewport(LayoutDirection::Ltr));
+    let mut engine = LayoutEngine::new();
+    let mut measurer = CountingMeasurer::default();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            cx.text("Paid");
+        });
+    });
+    engine.compute(&mut rt, &mut measurer);
+    let before = measurer.calls;
+    let denser = Viewport { scale_factor: 3.0, ..rt.viewport() };
+    rt.set_viewport(denser);
+    engine.compute(&mut rt, &mut measurer);
+    assert!(measurer.calls > before);
+}
+
+// ---- Build size ----
+
+/// taffy's algorithms are compiled again for each type of closure they get. With the measurer's type in
+/// it, every program had a copy per measurer, and those were half of all debug information.
+#[test]
+#[cfg(all(unix, debug_assertions))]
+fn all_measurers_share_one_copy_of_the_layout_algorithms() {
+    let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    // Put together here, or this test would find its own text.
+    let method = ["compute_layout", "with_measure"].join("_");
+    let program = String::from_utf8_lossy(&program);
+    let symbols = program.split('\0').filter(|name| name.starts_with('_') && name.contains(&method));
+    assert_eq!(symbols.collect::<std::collections::HashSet<_>>().len(), 1);
+}
+
+// ---- Hidden subtrees ----
+
+/// The ops of one flush and layout pass.
+fn frame(rt: &mut Runtime, engine: &mut LayoutEngine) -> Vec<MutationOp> {
+    let mut ops = rt.flush_mutations();
+    ops.extend(engine.compute(rt, &mut MockTextMeasurer::new()));
+    ops
+}
+
+#[test]
+fn a_hidden_subtree_keeps_its_frames_and_its_scroll_size() {
+    let mut rt = Runtime::with_viewport(viewport(LayoutDirection::Ltr));
+    let (shown, list) = rt.build(|cx| {
+        let shown = cx.use_state(true);
+        let mut list = NodeId::default();
+        cx.screen(|cx| {
+            cx.vstack(|cx| {
+                list = cx
+                    .scroll_view(ScrollAxis::Vertical, |cx| {
+                        cx.view(|_| {}).height(3000.0);
+                    })
+                    .height(400.0)
+                    .id();
+            })
+            .reactive(move |patch| patch.set_hidden(!shown.get()));
+        });
+        (shown, list)
+    });
+    let mut engine = LayoutEngine::new();
+    frame(&mut rt, &mut engine);
+    let (was, content) = (engine.frame(list).unwrap(), engine.content_size(list).unwrap());
+    assert_eq!((was.height, content.height), (400.0, 3000.0));
+
+    let geometry = |ops: &[MutationOp]| {
+        ops.iter().filter(|op| matches!(op, MutationOp::SetFrame { .. } | MutationOp::SetContentSize { .. })).count()
+    };
+    for visible in [false, true] {
+        shown.set(visible);
+        let ops = frame(&mut rt, &mut engine);
+        assert_eq!(geometry(&ops), 0, "a scroll view without a size loses its position: {ops:?}");
+        assert_eq!(rt.get_node(list).unwrap().frame, Some(was));
+        assert_eq!(engine.content_size(list), Some(content));
+    }
+
+    // What changed while it was hidden arrives when it is shown.
+    shown.set(false);
+    frame(&mut rt, &mut engine);
+    rt.set_viewport(Viewport { width: 800.0, ..rt.viewport() });
+    frame(&mut rt, &mut engine);
+    assert_eq!(engine.frame(list).unwrap().width, 400.0);
+    shown.set(true);
+    frame(&mut rt, &mut engine);
+    assert_eq!(engine.frame(list).unwrap().width, 800.0);
+}
+
+#[test]
+fn content_that_was_never_shown_is_laid_out_when_it_is() {
+    let mut rt = Runtime::with_viewport(viewport(LayoutDirection::Ltr));
+    let (shown, title) = rt.build(|cx| {
+        let shown = cx.use_state(false);
+        let mut title = NodeId::default();
+        cx.screen(|cx| {
+            cx.vstack(|cx| title = cx.text("Later").id()).reactive(move |patch| patch.set_hidden(!shown.get()));
+        });
+        (shown, title)
+    });
+    let mut engine = LayoutEngine::new();
+    let ops = frame(&mut rt, &mut engine);
+    let framed = |ops: &[MutationOp]| ops.iter().any(|op| matches!(op, MutationOp::SetFrame { id, .. } if *id == title));
+    assert!(!framed(&ops) && engine.frame(title).is_none());
+    shown.set(true);
+    let ops = frame(&mut rt, &mut engine);
+    assert!(framed(&ops));
+}
+
+// ---- Screens above a bar ----
+
+#[test]
+fn a_screen_above_a_bar_leaves_the_bottom_edge_and_the_keyboard_to_it() {
+    let mut rt = Runtime::with_viewport(Viewport {
+        safe_insets: Insets { top: 50.0, bottom: 34.0, left: 0.0, right: 0.0 },
+        ..viewport(LayoutDirection::Ltr)
+    });
+    let mut bodies = Vec::new();
+    rt.build(|cx| {
+        cx.vstack(|cx| {
+            for tag in [ABOVE_BAR_TAG, "plain"] {
+                cx.view(|cx| {
+                    let mut inner = (NodeId::default(), NodeId::default());
+                    cx.screen(|cx| {
+                        inner.0 = cx.view(|_| {}).flex_grow(1.0).id();
+                        inner.1 = cx.view(|_| {}).tag(SAFE_BOTTOM_TAG).id();
+                    })
+                    .avoid_keyboard(KeyboardBehavior::PadBottom);
+                    bodies.push(inner);
+                })
+                .tag(tag)
+                .width(Dimension::Percent(100.0))
+                .height(400.0);
+            }
+        });
+    });
+    let mut engine = LayoutEngine::new();
+    let heights = |rt: &mut Runtime, engine: &mut LayoutEngine| {
+        frame(rt, engine);
+        bodies.iter().map(|(body, spacer)| [engine.frame(*body).unwrap().height, engine.frame(*spacer).unwrap().height]).collect::<Vec<_>>()
+    };
+    assert_eq!(heights(&mut rt, &mut engine), [[350.0, 0.0], [282.0, 34.0]]);
+    rt.set_viewport(Viewport { keyboard_height: 300.0, ..rt.viewport() });
+    assert_eq!(heights(&mut rt, &mut engine)[0], [350.0, 0.0]);
+    assert_eq!(heights(&mut rt, &mut engine)[1][0], 16.0);
 }

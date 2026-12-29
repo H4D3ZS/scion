@@ -1,0 +1,31 @@
+[package]
+name = "scion-finance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Scion Finance Lab: the 26-screen reference application for the Scion framework — accounts, transactions, analytics, budgets, goals, a financial calendar and local persistence, in 100% Safe Rust over native views."
+
+[lib]
+name = "scion_finance"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Release builds with the profiler, ScionPerfOverlay and DevTools (`scion bench`).
+devtools = ["scion/devtools"]
+
+[dependencies]
+finance-domain = { path = "domain" }
+scion.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+scion-layout.workspace = true
+scion-ui.workspace = true
+
+# The modules `scion check` holds to a layer (SCION027). `security` is not here: it opens the keychain and
+# `store` calls it directly, which its layer (`infra`) would refuse.
+[package.metadata.scion.modules]
+screens = "ui"
+store = "app"
+ui = "ui"

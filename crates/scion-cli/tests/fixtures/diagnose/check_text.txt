@@ -1,0 +1,12 @@
+scion check: codegen backend -> cargo (LLVM)
+Error [SCION017] src/lib.rs:2: `.unwrap()` / `.expect()` in production code: handle the error (`?`, `match`, `unwrap_or_else`) or move it under `#[cfg(test)]`
+scion check: FAIL (1 Rust files scanned, 1 diagnostics)
+  receipt: tree not a git checkout
+    static_rules           fail     SCION001-SCION012, SCION017-SCION020, SCION022-SCION023 over 1 Rust files
+    docs_sync              skipped  needs --strict
+    release_binary_audit   skipped  needs --strict
+    sdk_consistency        skipped  needs --strict
+    cargo_check            skipped  static rules already failed
+    android_sdk            pass     Android builds (`scion dev --device android`, `scion ship --platform android`): /Users/dev/Library/Android/sdk
+    xcode                  pass     iOS builds (`scion dev`, `scion ship`): /usr/bin/xcrun
+exit: 1

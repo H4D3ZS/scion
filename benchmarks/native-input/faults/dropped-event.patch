@@ -1,0 +1,15 @@
+diff --git a/crates/scion-core/src/ingress.rs b/crates/scion-core/src/ingress.rs
+index 1138106..da7d018 100644
+--- a/crates/scion-core/src/ingress.rs
++++ b/crates/scion-core/src/ingress.rs
+@@ -110,6 +110,10 @@ impl Ingress {
+ 
+     /// A handler event, after every event before it.
+     pub fn push_event(&mut self, handler: HandlerId, payload: EventPayload) {
++        const LOST: bool = true;
++        if LOST {
++            return;
++        }
+         if self.events.len() >= Self::CAP_EVENTS {
+             self.events.pop_front();
+             self.dropped_events = self.dropped_events.saturating_add(1);

@@ -94,6 +94,10 @@ fn docs_cover_every_crate_lint_and_plugin() {
     assert!(architecture.contents.contains("scion-ui --> scion-core"));
     assert!(architecture.contents.contains("scion-ui --> scion-ios"), "target-gated dependency");
     assert!(!architecture.contents.contains("scion-core --> "));
+    // `scion` and `apple-codesign` are what the workspace calls these two.
+    for edge in ["scion-finance --> scion-framework", "scion-travel --> scion-framework", "scion-ios-deploy --> scion-codesign"] {
+        assert!(architecture.contents.contains(edge), "{edge}");
+    }
 }
 
 #[test]

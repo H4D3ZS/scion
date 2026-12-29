@@ -10,21 +10,64 @@
 //!   accessibility text scaling grows the text without breaking card bounds.
 //! - `secure` — masks a `TextInput` (password entry); toggling it reactively reveals the text.
 //! - `multiline` — a `TextInput` that wraps and grows with its content (chat composers).
+//! - `font=<name>` — the typeface (`.font_family(..)`), when other traits stand beside it.
+//! - `lh=<f32>` — line height as a multiple of the font size.
+//! - `ls=<f32>` — letter spacing in ems.
+//! - `align=start|center|end` — alignment inside the frame.
+//! - `lines=<n>` — at most `n` lines, the last ending in an ellipsis.
 //!
 //! Likewise a container whose `tag` is [`GRID_COLUMNS_TAG_PREFIX`]`<compact>/<medium>/<expanded>`
 //! (e.g. `scion:grid-cols=2/3/4`) lays out as a CSS grid of exactly that many equal
 //! `minmax(0, 1fr)` tracks for the live size class: every cell is `(available - gaps) / cols`
 //! wide with a zero minimum, so cards shrink and wrap instead of clipping or scrolling sideways.
 
-use scion_core::{SizeClass, Viewport};
+use std::collections::HashSet;
+use std::sync::{Mutex, PoisonError};
 
-/// `font_family` prefix marking a text-traits list instead of a registered font family.
-pub const TEXT_TRAITS_PREFIX: &str = "scion:";
+pub use scion_core::TEXT_TRAITS_PREFIX;
+use scion_core::{SizeClass, TextAlign, Viewport};
 
 /// `tag` prefix marking an equal-column responsive grid (`scion:grid-cols=2/3/4`).
 pub const GRID_COLUMNS_TAG_PREFIX: &str = "scion:grid-cols=";
 
-/// Typographic traits decoded from a `scion:` font-family string.
+/// A font family name, interned so traits stay `Copy` and cheap to compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontFamily(&'static str);
+
+impl FontFamily {
+    /// Names kept for the life of the process, and the longest one. A name past either limit is
+    /// treated as unknown (the system font), so a guest cannot grow the table without end.
+    const MAX_NAMES: usize = 512;
+    const MAX_LEN: usize = 128;
+
+    /// Interns `name`; `None` for an empty name or `system`, which is the default font.
+    #[must_use]
+    pub fn new(name: &str) -> Option<Self> {
+        static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+        if name.is_empty() || name == "system" || name.len() > Self::MAX_LEN {
+            return None;
+        }
+        let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+        let names = names.get_or_insert_default();
+        if let Some(known) = names.get(name) {
+            return Some(Self(known));
+        }
+        if names.len() >= Self::MAX_NAMES {
+            return None;
+        }
+        let name: &'static str = Box::leak(name.into());
+        names.insert(name);
+        Some(Self(name))
+    }
+
+    /// The family name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+/// How a text run is set, decoded from a node's `font_family` string.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextTraits {
     /// Tabular (monospaced) numerals.
@@ -38,15 +81,28 @@ pub struct TextTraits {
     /// Content is encoded [`crate::rich::RichSpan`]s (`Text` only): mixed weights, colors,
     /// strikethrough and underlined links, measured and rendered span by span.
     pub rich: bool,
+    /// Typeface (`None` = the system font).
+    pub family: Option<FontFamily>,
+    /// Line height as a multiple of the font size (`None` = what the font asks for).
+    pub line_height: Option<f32>,
+    /// Extra space between letters, in ems.
+    pub letter_spacing: f32,
+    /// Alignment inside the frame.
+    pub align: TextAlign,
+    /// Most lines shown (`0` = all of them).
+    pub max_lines: u16,
 }
 
 impl TextTraits {
-    /// Decodes traits from a node's `font_family`. Returns the default (no traits) for `None`
-    /// or for a real font family name.
+    /// Decodes a node's `font_family`: a traits list, or a plain family name.
     #[must_use]
     pub fn parse(font_family: Option<&str>) -> Self {
         let mut traits = Self::default();
-        let Some(list) = font_family.and_then(|f| f.strip_prefix(TEXT_TRAITS_PREFIX)) else {
+        let Some(family) = font_family else {
+            return traits;
+        };
+        let Some(list) = family.strip_prefix(TEXT_TRAITS_PREFIX) else {
+            traits.family = FontFamily::new(family);
             return traits;
         };
         for item in list.split(',').map(str::trim) {
@@ -56,12 +112,20 @@ impl TextTraits {
                 "multiline" => traits.multiline = true,
                 "rich" => traits.rich = true,
                 other => {
-                    if let Some(cap) = other
-                        .strip_prefix("cap=")
-                        .and_then(|v| v.parse::<f32>().ok())
-                        .filter(|v| v.is_finite() && *v >= 1.0)
-                    {
-                        traits.max_font_scale = Some(cap);
+                    let Some((key, value)) = other.split_once('=') else { continue };
+                    let number = || value.parse::<f32>().ok().filter(|v| v.is_finite());
+                    match key {
+                        "cap" => {
+                            if let Some(cap) = number().filter(|v| *v >= 1.0) {
+                                traits.max_font_scale = Some(cap);
+                            }
+                        }
+                        "font" => traits.family = FontFamily::new(value),
+                        "lh" => traits.line_height = number().filter(|v| *v > 0.0).map(|v| v.clamp(0.5, 5.0)),
+                        "ls" => traits.letter_spacing = number().unwrap_or(0.0).clamp(-0.5, 2.0),
+                        "align" => traits.align = TextAlign::from_name(value).unwrap_or_default(),
+                        "lines" => traits.max_lines = value.parse().unwrap_or(0),
+                        _ => {}
                     }
                 }
             }
@@ -69,7 +133,8 @@ impl TextTraits {
         traits
     }
 
-    /// Encodes these traits as a `scion:` font-family string (`None` when no trait is set).
+    /// Encodes these traits as a `font_family` string: `None` when nothing is set, the plain name
+    /// when only the typeface is.
     #[must_use]
     pub fn encode(&self) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
@@ -88,11 +153,51 @@ impl TextTraits {
         if self.rich {
             parts.push("rich".into());
         }
+        if let Some(multiple) = self.line_height {
+            parts.push(format!("lh={multiple}"));
+        }
+        if self.letter_spacing != 0.0 {
+            parts.push(format!("ls={}", self.letter_spacing));
+        }
+        if self.align != TextAlign::Start {
+            parts.push(format!("align={}", self.align.name()));
+        }
+        if self.max_lines > 0 {
+            parts.push(format!("lines={}", self.max_lines));
+        }
+        if let Some(family) = self.family {
+            if parts.is_empty() {
+                return Some(family.name().to_string());
+            }
+            parts.push(format!("font={}", family.name()));
+        }
         if parts.is_empty() {
             None
         } else {
             Some(format!("{TEXT_TRAITS_PREFIX}{}", parts.join(",")))
         }
+    }
+
+    /// These traits as a text field shows them: native fields keep the font's own spacing, and
+    /// scroll instead of cutting lines.
+    #[must_use]
+    pub const fn for_input(mut self) -> Self {
+        self.line_height = None;
+        self.letter_spacing = 0.0;
+        self.max_lines = 0;
+        self
+    }
+
+    /// Whether the run is anything but plain system text, so its size needs [`Self`] to be measured.
+    #[must_use]
+    pub fn affects_metrics(&self) -> bool {
+        self.tabular_numerals || self.family.is_some() || self.has_spacing() || self.max_lines > 0
+    }
+
+    /// Whether line height or letter spacing differ from the font's own.
+    #[must_use]
+    pub fn has_spacing(&self) -> bool {
+        self.line_height.is_some() || self.letter_spacing != 0.0
     }
 
     /// The effective Dynamic Type multiplier for `font_scale`, honoring [`Self::max_font_scale`].
@@ -174,17 +279,43 @@ mod tests {
         let t = TextTraits {
             tabular_numerals: true,
             max_font_scale: Some(1.35),
-            secure: false,
-            multiline: false,
-            rich: false,
+            ..TextTraits::default()
         };
         let encoded = t.encode();
         assert_eq!(encoded.as_deref(), Some("scion:tnum,cap=1.35"));
         assert_eq!(TextTraits::parse(encoded.as_deref()), t);
-        assert_eq!(TextTraits::parse(Some("Inter")), TextTraits::default());
+        let inter = TextTraits::parse(Some("Inter"));
+        assert_eq!(inter.family.map(FontFamily::name), Some("Inter"));
+        assert_eq!(inter.encode().as_deref(), Some("Inter"));
+        assert_eq!(TextTraits::parse(Some("system")), TextTraits::default());
         assert_eq!(TextTraits::parse(None), TextTraits::default());
         assert!(TextTraits::parse(Some("scion:secure")).secure);
         assert_eq!(TextTraits::default().encode(), None);
+    }
+
+    #[test]
+    fn typography_round_trips() {
+        let t = TextTraits {
+            family: FontFamily::new("Inter"),
+            line_height: Some(1.4),
+            letter_spacing: -0.02,
+            align: TextAlign::Center,
+            max_lines: 2,
+            ..TextTraits::default()
+        };
+        let encoded = t.encode();
+        assert_eq!(encoded.as_deref(), Some("scion:lh=1.4,ls=-0.02,align=center,lines=2,font=Inter"));
+        assert_eq!(TextTraits::parse(encoded.as_deref()), t);
+        // `lh=0` is how a style goes back to the font's own line height.
+        assert_eq!(TextTraits::parse(Some("scion:lh=0,ls=nope,align=up,lines=x")), TextTraits::default());
+        assert!(!TextTraits::parse(Some("scion:align=end,cap=2")).affects_metrics());
+    }
+
+    #[test]
+    fn families_are_interned() {
+        let (a, b) = (FontFamily::new("Lora"), FontFamily::new("Lora"));
+        assert_eq!(a, b);
+        assert_eq!(FontFamily::new(&"x".repeat(200)), None);
     }
 
     #[test]

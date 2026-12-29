@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android 12 and later leave out, both of a backup and of a move to a new phone. A way that is
+     not mentioned takes everything, so both are, and one `include` would leave out all the rest.
+     scion_secure is what SecureStorage encrypted with a key that never leaves the phone: on another
+     one nothing could read it. scion_permissions is what the user was asked on this phone. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="scion_secure.xml" />
+        <exclude domain="sharedpref" path="scion_permissions.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="scion_secure.xml" />
+        <exclude domain="sharedpref" path="scion_permissions.xml" />
+    </device-transfer>
+</data-extraction-rules>

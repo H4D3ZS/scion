@@ -1,0 +1,2 @@
+thread 'main' (1) panicked at src/motion_screen.rs:12:5:
+no card selected

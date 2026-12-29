@@ -1,0 +1,15 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0433]: cannot find type `Dimension` in this scope
+ --> examples/missing_import.rs:1:21
+  |
+1 | fn main() { let _ = Dimension::Percent(100.0); }
+  |                     ^^^^^^^^^ use of undeclared type `Dimension`
+  |
+help: consider importing this enum
+  |
+1 + use scion::prelude::Dimension;
+  |
+
+For more information about this error, try `rustc --explain E0433`.
+error: could not compile `field-notes` (example "missing_import") due to 1 previous error
+exit: 101

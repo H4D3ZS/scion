@@ -10,31 +10,44 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{Global, JByteBuffer, JObject, JString, JValue};
+use jni::objects::{Global, JByteArray, JByteBuffer, JClass, JObject, JString, JValue};
 use jni::sys::{JNI_VERSION_1_6, JavaVM, jboolean, jfloat, jint, jlong};
 #[cfg(feature = "sdk-location")]
 use jni::sys::jdouble;
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
+use scion_core::ingress::{HostCell, Ingress, WithError};
 use scion_core::{
-    EventPayload, Insets, LayoutDirection, LifecycleEvent, MainThreadWaker, NativeViewSlot,
+    Arrivals, EventPayload, Insets, LaunchReason, LayoutDirection, LifecycleEvent, MainThreadWaker, NativeViewSlot,
     NavigationDecision, Runtime, Viewport, node_id_from_u64,
 };
 use scion_layout::{GlyphRunCache, LayoutEngine};
 
+use crate::logcat;
 use crate::measure::AndroidTextMeasurer;
 use crate::pack::{
-    AndroidFramePacker, EventQueue, PackedBatch, StringInterner, WebPolicies, flush_frame_batch,
-    navigation_event_from_wire, normalize_viewport,
-    pan_event_from_wire, swipe_direction_from_code,
+    AndroidFramePacker, EventQueue, PackedBatch, StringInterner, WebPolicies, event_haptic,
+    navigation_event_from_wire, normalize_viewport, pan_event_from_wire,
+    swipe_direction_from_code,
 };
 
-type AndroidAppBuilder = Box<dyn Fn(&mut Runtime) + Send + Sync>;
+#[cfg(feature = "motion-acceptance")]
+mod probe;
 
-static APP_BUILDER: OnceLock<AndroidAppBuilder> = OnceLock::new();
+type ScreenBuilder = Arc<dyn Fn(&mut Runtime) + Send + Sync>;
+
+static APP_BUILDER: OnceLock<ScreenBuilder> = OnceLock::new();
 
 /// Policies of the current activity's web views. Chromium asks about navigations on its own threads,
 /// which cannot see [`APP_STATE`].
 static WEB_POLICIES: Mutex<Option<WebPolicies>> = Mutex::new(None);
+
+/// Makes `nativeDecideNavigation` ask `packer`. Every new packer needs this: it starts with its own
+/// empty policy map.
+fn publish_web_policies(packer: &AndroidFramePacker) {
+    if let Ok(mut policies) = WEB_POLICIES.lock() {
+        *policies = Some(packer.web_policies());
+    }
+}
 
 /// Builds the `android.view.View` for a slot: `(env, activity, params)`.
 pub type PlatformViewCreate = Box<
@@ -161,23 +174,46 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeUnmountPlatformView
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// Registers the user application's root builder callback to be invoked by `ScionActivity.nativeInit`
-/// and returns `JNI_VERSION_1_6` for use inside `JNI_OnLoad`.
+/// The VM that the system passes to `JNI_OnLoad`, as it comes. Safe code cannot make one, so whoever has one
+/// was called by the system.
+#[repr(transparent)]
+pub struct LoadingVm(*mut JavaVM);
+
+/// What `JNI_OnLoad` does, once per process: runs the app's `launch` function, registers its root
+/// builder for `ScionActivity.nativeInit` and returns `JNI_VERSION_1_6`. The system may have started
+/// the process for a background task, with no activity to follow.
 pub fn on_load_register_app(
-    _vm: *mut JavaVM,
+    vm: LoadingVm,
     _reserved: *mut c_void,
+    launch: impl FnOnce(),
     builder: impl Fn(&mut Runtime) + Send + Sync + 'static,
 ) -> jint {
+    // Until `nativeInit` has a host to tell. A panic here would otherwise end the process in silence.
+    scion_core::crash::set_crash_sink(|report| {
+        logcat::error(&format!("Rust panic in {}: {}", report.entry_point, report.message));
+    });
+    #[cfg(feature = "sdk-filesystem")]
+    crate::sdk::dirs::install();
+    scion_core::crash::guard_mut("JNI_OnLoad", || (), launch);
+    #[cfg(feature = "background")]
+    if !vm.0.is_null() {
+        // SAFETY: a `LoadingVm` is the VM that loads this library, and it lives as long as the process.
+        crate::background::install(&unsafe { jni::JavaVM::from_raw(vm.0) });
+    }
+    #[cfg(not(feature = "background"))]
+    let _ = vm.0;
     register_android_app(builder);
     JNI_VERSION_1_6
 }
 
 /// Registers the user application's root builder callback to be invoked by `ScionActivity.nativeInit`.
 pub fn register_android_app(builder: impl Fn(&mut Runtime) + Send + Sync + 'static) {
-    let _ = APP_BUILDER.set(Box::new(builder));
+    let _ = APP_BUILDER.set(Arc::new(builder));
 }
 
 struct AndroidAppState {
+    /// The screen this runtime shows (see [`builder_of`]).
+    entry: String,
     #[cfg(feature = "ota")]
     guest: Option<scion_ota::OtaSession>,
     runtime: Runtime,
@@ -190,12 +226,35 @@ struct AndroidAppState {
     mounter: Global<JObject<'static>>,
     /// `Choreographer` frame-time clock: drift-free whole-ms steps at any refresh rate.
     frame_clock: scion_core::display::FrameClock,
+    /// Rust-driven physics engine stepped once per `Choreographer` frame; emits a per-frame
+    /// view-property batch. Shared engine with iOS and Web — Android adds no second physics.
+    motion_engine: scion_core::MotionEngine,
+    /// Inter-frame delta for [`Self::motion_engine`], re-based across pauses so a resume never
+    /// replays the time spent backgrounded.
+    motion_clock: scion_core::MotionClock,
+    /// Exits that outlive a rebuild of the tree they were declared in.
+    exits: scion_core::ExitPool,
+    /// Reused copy of the step's frames, so the engine's `&mut` borrow can be released before the
+    /// completed exits are taken. Grows once to the working set, then never allocates again.
+    motion_frames: Vec<scion_core::MotionFrame>,
+    /// Pan recognizer samples reported since the last vsync, applied to the engine at the top of
+    /// the next frame. Buffering them means a 240 Hz touch stream costs one engine pass, not one
+    /// per `MotionEvent`.
+    pan_samples: Vec<scion_core::PanSample>,
+    /// Scroll offsets (node, x, y in points) reported since the last vsync.
+    scroll_samples: Vec<(scion_core::NodeId, f32, f32)>,
     /// UI-thread waker, re-registered on the fresh runtime after a live rebuild.
     waker: Option<Arc<dyn MainThreadWaker>>,
+    /// The appearance last reported to the host, so the system bars are told only when it moves.
+    bars_appearance: Option<bool>,
 }
 
 thread_local! {
-    static APP_STATE: RefCell<Option<AndroidAppState>> = const { RefCell::new(None) };
+    /// The app state, and the input that waits while `applyFrame` holds it: `View.scrollTo` tells
+    /// its scroll listener before it returns, from inside the frame (`scion_core::ingress`).
+    static APP_STATE: HostCell<AndroidAppState> = const { HostCell::new() };
+    /// What opened the app, until there is a runtime to tell.
+    static ARRIVALS: RefCell<Arrivals> = const { RefCell::new(Arrivals::new()) };
     /// Persistent, monotonic string-interning table for the zero-GC JNI string channel. Lives on
     /// the single JNI/UI thread (every flush runs there, as [`APP_STATE`] does), shared across the
     /// native and OTA-guest flush paths, and reset by `nativeInit` so it stays in lock-step with a
@@ -246,10 +305,17 @@ struct WireBuffer {
 
 thread_local! {
     static WIRE_BUFFER: RefCell<WireBuffer> = RefCell::new(WireBuffer::default());
+    /// The motion channel's own direct buffer, independent of the mutation-frame buffer so a
+    /// vsync property batch never disturbs a structural frame mid-flush.
+    static MOTION_BUFFER: RefCell<WireBuffer> = RefCell::new(WireBuffer::default());
 }
 
 /// Smallest direct buffer allocated (fits most frames of the comparison scenarios).
 const WIRE_MIN_CAPACITY: usize = 16 * 1024;
+
+/// Smallest direct motion buffer: 4 KiB holds ~92 animating nodes at the fixed 44-byte stride,
+/// far beyond any realistic simultaneous-animation count.
+const MOTION_MIN_CAPACITY: usize = 4 * 1024;
 
 /// Flushes `batch` to `ScionViewMounter.applyFrame(ByteBuffer, int)`: the frame is encoded
 /// little-endian into one buffer (`crate::wire`), copied into the direct `ByteBuffer` Java reads
@@ -294,6 +360,8 @@ fn push_batch_to_java<'local>(
         };
         let local = env.new_local_ref(java.as_obj())?;
         // Single JNI boundary crossing per frame.
+        #[cfg(feature = "motion-acceptance")]
+        probe::jni_call();
         env.call_method(
             mounter,
             jni_str!("applyFrame"),
@@ -304,12 +372,454 @@ fn push_batch_to_java<'local>(
     })
 }
 
-fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> {
-    APP_STATE.with(|cell| -> jni::errors::Result<()> {
-        let mut guard = cell.borrow_mut();
-        let Some(state) = guard.as_mut() else {
+/// Flushes one `Choreographer` frame's motion batch to
+/// `ScionViewMounter.applyMotion(ByteBuffer, int)`.
+///
+/// Separate from [`push_batch_to_java`] on purpose: motion frames are fixed-stride property
+/// mutations emitted every vsync while something animates, so they carry no string or blob table
+/// and reuse their own direct buffer. One JNI crossing per frame, never one per animated property.
+fn push_motion_to_java<'local>(
+    env: &mut Env<'local>,
+    mounter: &JObject<'local>,
+    frames: &[scion_core::MotionFrame],
+    completed_ghosts: &[scion_core::GhostId],
+) -> jni::errors::Result<()> {
+    if frames.is_empty() && completed_ghosts.is_empty() {
+        return Ok(());
+    }
+    // A scroll listener told from inside `applyMotion` is reported against it.
+    scion_core::ingress::set_applying("applyMotion");
+    let pushed = push_motion_frames(env, mounter, frames, completed_ghosts);
+    scion_core::ingress::set_applying("");
+    pushed
+}
+
+fn push_motion_frames<'local>(
+    env: &mut Env<'local>,
+    mounter: &JObject<'local>,
+    frames: &[scion_core::MotionFrame],
+    completed_ghosts: &[scion_core::GhostId],
+) -> jni::errors::Result<()> {
+    MOTION_BUFFER.with(|cell| -> jni::errors::Result<()> {
+        let wire = &mut *cell.borrow_mut();
+        crate::motion_wire::encode_motion(frames, completed_ghosts, &mut wire.scratch);
+        let len = wire.scratch.len();
+        #[cfg(feature = "motion-acceptance")]
+        probe::motion_batch(len, wire.java.is_none() || wire.backing.len() < len);
+
+        if wire.java.is_none() || wire.backing.len() < len {
+            let capacity = len.max(MOTION_MIN_CAPACITY).next_power_of_two();
+            let old = std::mem::replace(&mut wire.backing, vec![0u8; capacity]);
+            if !old.is_empty() {
+                wire.retired.push(old);
+            }
+            let ptr = wire.backing.as_mut_ptr();
+            // SAFETY: `ptr` points at `capacity` bytes owned by `wire.backing`, which is never
+            // resized or dropped while this `ByteBuffer` exists (a replaced backing moves to
+            // `retired`, kept for the thread's lifetime).
+            let buffer = unsafe { env.new_direct_byte_buffer(ptr, capacity)? };
+            wire.java = Some(env.new_global_ref(&buffer)?);
+        }
+        wire.backing[..len].copy_from_slice(&wire.scratch);
+
+        let Some(java) = wire.java.as_ref() else {
             return Ok(());
         };
+        let local = env.new_local_ref(java.as_obj())?;
+        env.call_method(
+            mounter,
+            jni_str!("applyMotion"),
+            jni_sig!("(Ljava/nio/ByteBuffer;I)V"),
+            &[JValue::Object(&local), JValue::Int(len as jint)],
+        )?;
+        Ok(())
+    })
+}
+
+/// Drains the thread-local [`scion_core::MotionRequest`] queue produced by the
+/// `.entering` / `.exiting` / `.layout_transition` builder modifiers and starts engine tracks.
+///
+/// Mirrors the iOS contract: entrances play exactly once per (re-)mount (only nodes whose view was
+/// created by this flush start), exits are registered as a policy the packer consults when the
+/// node is destroyed, and FLIP play-backs spring every inverted channel back to identity.
+fn drain_motion_requests(state: &mut AndroidAppState) {
+    use scion_core::MotionRequest;
+
+    let created = state.packer.take_created();
+    for req in scion_core::drain_requests() {
+        match req {
+            MotionRequest::Enter { node, preset } => {
+                if !created.contains(&node) {
+                    continue;
+                }
+                let size = state.packer.node_size(node).unwrap_or((0.0, 0.0));
+                state.motion_engine.enter(node, &preset, size);
+            }
+            MotionRequest::Exit { node, preset } => state.packer.register_exit(node, preset),
+            MotionRequest::LayoutTransition { node, spring } => {
+                state.packer.register_layout_transition(node, spring);
+            }
+            // Registering queues a recognizer for Java to attach; the samples it reports back are
+            // what actually drives the engine, in `drain_gesture_motion`.
+            MotionRequest::PanMotion { node, config } => state.packer.register_pan_motion(node, config),
+            MotionRequest::ScrollMotion { node, binding } => {
+                state.packer.register_scroll_motion(node, binding);
+            }
+            MotionRequest::Play(play) => {
+                for node in play.nodes() {
+                    state.motion_engine.take_back(node, |_| None);
+                }
+                state.motion_engine.play(play);
+            }
+            MotionRequest::Cancel(id) => state.motion_engine.cancel(id),
+            MotionRequest::Finish(id) => state.motion_engine.finish(id),
+        }
+    }
+
+    // Exit tracks for ghosts the packer rescued from this flush's teardown. Their view is still
+    // mounted; the engine owns it until the exit settles, then the motion frame frees it.
+    for (ghost, preset, (w, h), opacity) in state.packer.take_pending_ghost_exits() {
+        #[cfg(feature = "motion-acceptance")]
+        probe::ghost_started(ghost);
+        let plan = preset.resolve(w, h).with_opacity(opacity);
+        for track in &plan.tracks {
+            state.motion_engine.start_exit(
+                ghost,
+                track.channel,
+                track.from,
+                0.0,
+                track.to,
+                plan.driver.clone(),
+                plan.priority,
+            );
+        }
+    }
+
+    // FLIP: spring every inverted channel back to identity.
+    for (node, pre, post, spring) in state.packer.take_pending_flips() {
+        let inverted = state.motion_engine.flip_from_pose(node, pre, post);
+        state.motion_engine.start_flip(node, inverted, spring);
+    }
+}
+
+/// Asks the Java mounter to attach the gesture recognizers queued by `.on_pan_motion(..)` /
+/// `.on_scroll_motion(..)` since the last frame.
+///
+/// Only newly bound (or re-axed) nodes are reported, so a steady UI issues no calls here at all.
+/// The recognizers Java installs are pure reporters: they forward raw translation and velocity and
+/// make no decision of their own.
+fn attach_gesture_bindings<'local>(
+    env: &mut Env<'local>,
+    state: &mut AndroidAppState,
+) -> jni::errors::Result<()> {
+    let binds = state.packer.take_pending_gesture_binds();
+    if binds.is_empty() {
+        return Ok(());
+    }
+    let mounter = env.new_local_ref(state.mounter.as_obj())?;
+    for bind in binds {
+        #[cfg(feature = "motion-acceptance")]
+        probe::jni_call();
+        match bind {
+            crate::pack::GestureBind::Pan(node) => {
+                let axis = match state.packer.pan_motion(node).map(|cfg| cfg.axis) {
+                    Some(scion_core::PanMotionAxis::X) => 0,
+                    Some(scion_core::PanMotionAxis::Y) => 1,
+                    Some(scion_core::PanMotionAxis::Both) => 2,
+                    // Unbound between the request and this frame (the node was destroyed).
+                    None => continue,
+                };
+                env.call_method(
+                    &mounter,
+                    jni_str!("bindPanMotion"),
+                    jni_sig!("(JI)V"),
+                    &[JValue::Long(scion_core::node_id_to_u64(node) as jlong), JValue::Int(axis)],
+                )?;
+            }
+            crate::pack::GestureBind::Scroll(node) => {
+                if state.packer.scroll_motion(node).is_none() {
+                    continue;
+                }
+                env.call_method(
+                    &mounter,
+                    jni_str!("bindScrollMotion"),
+                    jni_sig!("(J)V"),
+                    &[JValue::Long(scion_core::node_id_to_u64(node) as jlong)],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Applies the pan and scroll samples buffered since the last vsync to the engine.
+///
+/// Every decision — rubber-band resistance, which snap detent a flick lands on, whether a release
+/// decays or springs, catching an in-flight card on touch-down — is made by
+/// [`scion_core::MotionEngine::apply_pan_sample`], the same call iOS makes. Android contributes a
+/// recognizer and nothing else. Returns whether an `.on_pan(..)` heard of a drag, and may have changed
+/// something that has to be flushed.
+fn drain_gesture_motion(state: &mut AndroidAppState) -> bool {
+    let mut told = false;
+    // Take the buffers so the engine can be borrowed mutably, then hand the allocation back.
+    let mut pans = std::mem::take(&mut state.pan_samples);
+    for sample in pans.drain(..) {
+        let Some(config) = state.packer.pan_motion(sample.node) else {
+            continue;
+        };
+        state.motion_engine.take_back(sample.node, |_| None);
+        state.motion_engine.apply_pan_sample(sample, config);
+        told |= state.runtime.dispatch_pan(&sample);
+    }
+    state.pan_samples = pans;
+
+    let mut scrolls = std::mem::take(&mut state.scroll_samples);
+    for (node, x, y) in scrolls.drain(..) {
+        let Some(binding) = state.packer.scroll_motion(node) else {
+            continue;
+        };
+        for one in binding.each() {
+            state.motion_engine.take_back(one.target, |_| None);
+        }
+        state.motion_engine.apply_scroll_offset(binding, x, y);
+    }
+    state.scroll_samples = scrolls;
+    told
+}
+
+/// Drains builder-enqueued motion requests into the engine, steps it on this vsync and applies the
+/// resulting property batch to native views.
+///
+/// Mirrors the iOS `on_vsync` contract exactly, including the idle rule: an idle engine re-bases
+/// the clock and performs no work at all, so a still UI costs nothing per frame and the
+/// `Choreographer` callback can stop being posted.
+/// Steps the motion engine for the frame being prepared and writes the result to the views.
+fn step_state<'local>(env: &mut Env<'local>, state: &mut AndroidAppState, frame_time_secs: f64) -> jni::errors::Result<()> {
+    {
+        // Requests queued by this frame's builders can wake an idle engine, so drain first.
+        drain_motion_requests(state);
+        attach_gesture_bindings(env, state)?;
+        // A touch sample also wakes an idle engine, so it has to land before the idle check.
+        if drain_gesture_motion(state) {
+            flush_state(env, state)?;
+        }
+        if state.motion_engine.is_idle() {
+            // Nothing live: drop the pause gap so a resume measures from the next frame.
+            state.motion_clock.reset();
+            return Ok(());
+        }
+        let mounter_local = env.new_local_ref(state.mounter.as_obj())?;
+        let dt = state.motion_clock.tick(frame_time_secs);
+        #[cfg(feature = "motion-acceptance")]
+        let started = std::time::Instant::now();
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        let timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::MotionStep);
+        // Copy the step's frames into the reused scratch so the engine's `&mut` borrow ends here:
+        // the exits that completed *during this step* can only be taken afterwards.
+        state.motion_frames.clear();
+        state.motion_frames.extend_from_slice(state.motion_engine.step(dt).frames());
+        // The pump stops at the frame that settles, so no idle tick re-bases the clock for the
+        // next motion.
+        if state.motion_engine.is_idle() {
+            state.motion_clock.reset();
+        }
+        let settled = state.motion_engine.take_completed_exits();
+        let ghosts = state.exits.release(settled, &mut state.motion_engine);
+        state.packer.release_ghosts(&ghosts);
+        push_motion_to_java(env, &mounter_local, &state.motion_frames, &ghosts)?;
+        // Stepping plus the one JNI call that writes the View properties, as on iOS.
+        #[cfg(any(debug_assertions, feature = "devtools"))]
+        timer.stop();
+        if state.runtime.end_plays(state.motion_engine.take_ended()) {
+            flush_state(env, state)?;
+        }
+        #[cfg(feature = "motion-acceptance")]
+        {
+            probe::step_took(started.elapsed());
+            probe::ghosts_released(&ghosts);
+        }
+        Ok(())
+    }
+}
+
+/// Runs `f` on the app state, then delivers what Java callbacks left while it ran (a scroll
+/// listener told from inside `applyFrame`), flushing again for them. `None` when a flush holds the
+/// state or none is installed: the caller leaves its input with [`leave`].
+fn with_state<'local, R>(
+    env: &mut Env<'local>,
+    f: impl FnOnce(&mut AndroidAppState, &mut Env<'local>) -> jni::errors::Result<R>,
+) -> jni::errors::Result<Option<R>> {
+    match APP_STATE.with(|cell| cell.with(env, f)) {
+        Ok(ran) => ran.transpose(),
+        Err(WithError::Busy) => Ok(None),
+        Err(WithError::Sink(error)) => Err(error),
+    }
+}
+
+/// Leaves input for the state; the flush that holds it delivers it before it returns. Debug and
+/// devtools builds say what came in and during which native work, so a re-entry has a name in logcat.
+fn leave(what: &'static str, f: impl FnOnce(&mut Ingress)) {
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    logcat::info(&format!("{what} arrived during a flush (applying {}); delivered after it", scion_core::ingress::applying()));
+    let _ = what;
+    APP_STATE.with(|cell| cell.ingress(f));
+}
+
+/// A handler event: delivered and flushed now, or left for the end of the flush that is running.
+fn dispatch_event<'local>(env: &mut Env<'local>, handler: u64, payload: EventPayload) -> jni::errors::Result<()> {
+    let mut payload = Some(payload);
+    let ran = with_state(env, |state, env| {
+        state.take_event(handler, payload.take().expect("pushed once"));
+        flush_state(env, state)
+    })?;
+    if ran.is_none() && let Some(payload) = payload {
+        leave("an event", |ingress| ingress.push_event(handler, payload));
+    }
+    Ok(())
+}
+
+impl AndroidAppState {
+    /// Queues a handler event, with the haptic its node asked for.
+    fn take_event(&mut self, handler: u64, payload: EventPayload) {
+        if let Some(style) = event_haptic(&self.runtime, handler, &payload) {
+            self.runtime.perform_haptic(style);
+        }
+        self.events.push(handler, payload);
+    }
+
+    /// A new viewport from Android's listeners; `true` when it changed.
+    fn apply_viewport<'local>(&mut self, env: &mut Env<'local>, next: Viewport) -> jni::errors::Result<bool> {
+        let last = self.runtime.host_viewport();
+        if last == next {
+            return Ok(false);
+        }
+        self.runtime.set_viewport(next);
+        // The colors were chosen while the tree was built.
+        if self.runtime.needs_restyle() {
+            scion_layout::lifecycle::request_rebuild();
+        }
+        let redensified = last.scale_factor != next.scale_factor;
+        if redensified {
+            // Text was measured in the old pixels.
+            self.glyphs.clear();
+        }
+        flush_state(env, self)?;
+        if redensified {
+            // Motion keeps its pose in points; the views still hold it in the old pixels.
+            let mounter = env.new_local_ref(self.mounter.as_obj())?;
+            push_motion_to_java(env, &mounter, self.motion_engine.snapshot().frames(), &[])?;
+        }
+        Ok(true)
+    }
+
+    /// An activity lifecycle change; `true` when the runtime wants a flush.
+    fn apply_lifecycle<'local>(&mut self, env: &mut Env<'local>, event: LifecycleEvent) -> jni::errors::Result<bool> {
+        #[cfg(feature = "ota")]
+        if let Some(guest) = self.guest.as_mut() {
+            let ops = guest.on_lifecycle(event).unwrap_or_default();
+            let mounter = env.new_local_ref(self.mounter.as_obj())?;
+            mount_guest_frame(env, &mounter, &mut self.packer, &ops)?;
+            return Ok(false);
+        }
+        #[cfg(not(feature = "ota"))]
+        let _ = env;
+        if event == LifecycleEvent::LowMemory {
+            self.glyphs.clear();
+        }
+        // Leaving the foreground stops the Choreographer callback, so the next frame after a
+        // resume would otherwise carry the whole backgrounded gap as one `dt` and teleport every
+        // live track. Re-base the clock instead.
+        if event != LifecycleEvent::Foreground {
+            self.motion_clock.reset();
+            scion_core::motion::keep_drag_edges(&mut self.pan_samples);
+        }
+        // The app first, then the plugins, and neither for a repeat.
+        let told = self.runtime.dispatch_lifecycle(event);
+        if told {
+            scion_platform::plugin_bridge::lifecycle(event);
+        }
+        Ok(told)
+    }
+}
+
+impl<'local> scion_core::ingress::IngressSink<Env<'local>> for AndroidAppState {
+    type Error = jni::errors::Error;
+
+    /// Delivers in this order: the reduced-motion switch, the viewport, lifecycle changes, handler
+    /// events, then the gesture samples; one flush follows when anything asked for it.
+    fn absorb(&mut self, env: &mut Env<'local>, pending: &mut Ingress) -> jni::errors::Result<()> {
+        let mut flush = false;
+        if let Some(reduced) = pending.take_reduce_motion() {
+            self.motion_engine.set_system_reduce_motion(reduced);
+        }
+        if let Some(viewport) = pending.take_viewport_value() {
+            self.apply_viewport(env, viewport)?;
+        }
+        for event in pending.drain_lifecycle() {
+            flush |= self.apply_lifecycle(env, event)?;
+        }
+        for (handler, payload) in pending.drain_events() {
+            self.take_event(handler, payload);
+            flush = true;
+        }
+        for sample in pending.drain_scroll_samples() {
+            self.scroll_samples.push((sample.node, sample.x, sample.y));
+        }
+        self.pan_samples.extend(pending.drain_pan_samples());
+        if flush {
+            flush_state(env, self)?;
+        }
+        let dropped = pending.take_dropped_events();
+        if dropped > 0 {
+            logcat::error(&format!("{dropped} events arrived faster than a flush could take them and were dropped"));
+        }
+        Ok(())
+    }
+}
+
+/// Flushes the app state, then what Java left during the flush, round by round.
+fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> {
+    // Busy means a flush is running: it delivers what this would have.
+    with_state(env, |state, env| flush_state(env, state)).map(|_| ())
+}
+
+/// One flush of `state`: events into the runtime, a rebuild if one was asked for, layout, and the
+/// packed frame to `ScionViewMounter`.
+/// Tells the host which appearance the app is painting, when that is not what the system chose.
+///
+/// An app may hold a light theme under a dark system, and then white status-bar icons sit on a
+/// white page. The host decides the bar icons from the surface, not from the configuration, but
+/// only Rust knows which viewport the app settled on.
+fn push_bar_appearance<'local>(
+    env: &mut Env<'local>,
+    state: &mut AndroidAppState,
+) -> jni::errors::Result<()> {
+    let dark = state.runtime.viewport().dark_mode;
+    if state.bars_appearance == Some(dark) {
+        return Ok(());
+    }
+    state.bars_appearance = Some(dark);
+    let host = env.new_local_ref(state.host.as_obj())?;
+    env.call_method(
+        &host,
+        jni_str!("scionSetSurfaceAppearance"),
+        jni_sig!("(Z)V"),
+        &[JValue::Bool(dark)],
+    )?;
+    Ok(())
+}
+
+fn flush_state<'local>(env: &mut Env<'local>, state: &mut AndroidAppState) -> jni::errors::Result<()> {
+    // What a listener that comes back in is reported against; the Java frame names itself.
+    scion_core::ingress::set_applying("Flush");
+    let flushed = flush_state_inner(env, state);
+    scion_core::ingress::set_applying("");
+    flushed
+}
+
+fn flush_state_inner<'local>(env: &mut Env<'local>, state: &mut AndroidAppState) -> jni::errors::Result<()> {
+    push_bar_appearance(env, state)?;
+    {
         let mounter_local = env.new_local_ref(state.mounter.as_obj())?;
         // `scion dev` messages are applied here, between frames.
         #[cfg(scion_hot)]
@@ -332,18 +842,27 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
             ops.extend(guest.pump_net().unwrap_or_default());
             return mount_guest_frame(env, &mounter_local, &mut state.packer, &ops);
         }
+        // Events go to the tree they came from, before a rebuild replaces it. One of them may be what
+        // asks for the rebuild, and then the new tree shows in this flush.
+        state.events.flush_into(&mut state.runtime);
         // Live rebuild (theme / preset switch): destroy every native view, then re-run the root
-        // builder on a fresh runtime that keeps the viewport, waker, and task spawner.
+        // builder on the successor of the runtime, which keeps the state of the app when it is only
+        // the appearance that switched.
+        let mut replaced = false;
         if scion_layout::lifecycle::take_rebuild_request()
-            && let Some(builder) = APP_BUILDER.get()
+            && let Some(builder) = builder_of(&state.entry)
         {
-            let mut fresh = Runtime::with_viewport(state.runtime.viewport());
+            // Collect what the mounted tree registered before the build below queues the next
+            // tree's requests under the same node ids.
+            drain_motion_requests(state);
+            let mut fresh = state.runtime.successor();
             if let Some(waker) = state.waker.clone() {
                 fresh.set_waker(waker);
             }
             fresh.set_task_spawner(Arc::new(|task: Box<dyn FnOnce() + Send>| {
                 std::thread::spawn(task);
             }));
+            crate::hook_bus::begin_runtime();
             builder(&mut fresh);
             #[cfg(scion_hot)]
             if hot::take_preserve_request() {
@@ -358,17 +877,25 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
                 state.runtime = fresh;
                 state.events = EventQueue::new();
             } else {
-                let destroy: Vec<scion_core::MutationOp> = state
-                    .runtime
-                    .nodes()
-                    .map(|(id, _)| scion_core::MutationOp::DestroyView { id })
-                    .collect();
-                let batch = state.packer.pack_frame(&destroy);
+                // The tree is replaced: exiting views are handed over under ids the fresh runtime
+                // cannot reissue and the rest are destroyed. Clearing the registrations first keeps
+                // those destroys real instead of letting the packer withhold them.
+                let (exits, transitions) = state.packer.motion_registrations();
+                let teardown =
+                    state.exits.begin(&state.runtime, &fresh, exits, transitions, &mut state.motion_engine);
+                state.packer.reset_motion_for_rebuild();
+                state.pan_samples.clear();
+                state.scroll_samples.clear();
+                let batch = state.packer.pack_frame(&teardown);
                 push_batch_to_java(env, &mounter_local, &batch)?;
                 state.runtime = fresh;
                 state.layout = LayoutEngine::new();
                 state.events = EventQueue::new();
                 state.packer = AndroidFramePacker::new();
+                publish_web_policies(&state.packer);
+                replaced = true;
+                #[cfg(feature = "motion-acceptance")]
+                probe::tree_replaced();
             }
         }
         // Deliver any background-task events the registered waker scheduled onto this UI thread
@@ -379,21 +906,87 @@ fn flush_active_state<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> 
             state
                 .glyphs
                 .set_font_scale(state.runtime.viewport().font_scale);
-            flush_frame_batch(
+            crate::pack::flush_frame_batch_with_motion(
                 &mut state.runtime,
                 &mut state.layout,
                 &mut state.glyphs.wrap(&mut measurer),
                 &mut state.events,
                 &mut state.packer,
+                Some(&mut state.motion_engine),
             )
         };
+        // A destroyed view cannot be animated: drop its tracks before the next vsync so the
+        // engine neither integrates physics for it nor holds the frame clock awake.
+        for id in state.packer.take_destroyed() {
+            state.motion_engine.stop_node(id);
+        }
         #[cfg(any(debug_assertions, feature = "devtools"))]
         let timer = scion_core::devtools::StageTimer::start(scion_core::devtools::Stage::NativeMount);
-        push_batch_to_java(env, &mounter_local, &batch)?;
+        // What a listener that comes back in during `applyFrame` will be reported against.
+        scion_core::ingress::set_applying("applyFrame");
+        let applied = push_batch_to_java(env, &mounter_local, &batch);
+        scion_core::ingress::set_applying("Flush");
+        applied?;
         #[cfg(any(debug_assertions, feature = "devtools"))]
         let _ = timer.stop();
+        run_native_view_hooks(env, &mounter_local, state)?;
+        if replaced {
+            place_motion(env, &mounter_local, state)?;
+        }
         forward_host_events(env, &state.host)
-    })
+    }
+}
+
+/// Runs the `.with_native_view(..)` hooks of the views this flush mounted, each with a
+/// `Global<JObject<'static>>` to its `android.view.View` (as iOS hands over a `Retained<UIView>`).
+/// The frame has been applied by then, so what a hook sets is not styled over in the same flush.
+///
+/// A hook gets its `Env` from `JavaVM::singleton()`. An exception it leaves behind is logged and
+/// cleared here, or it would surface in the next unrelated JNI call.
+fn run_native_view_hooks<'local>(
+    env: &mut Env<'local>,
+    mounter: &JObject<'local>,
+    state: &mut AndroidAppState,
+) -> jni::errors::Result<()> {
+    for id in state.packer.take_hooked() {
+        let node = JValue::Long(scion_core::node_id_to_u64(id) as jlong);
+        let view = env
+            .call_method(mounter, jni_str!("viewForNode"), jni_sig!("(J)Landroid/view/View;"), &[node])?
+            .l()?;
+        if view.is_null() {
+            logcat::error(&format!("with_native_view: {id:?} has no Android view, so its hooks did not run"));
+            continue;
+        }
+        let mut handle: Global<JObject<'static>> = env.new_global_ref(&view)?;
+        state.runtime.invoke_native_view_hooks(id, &mut handle);
+        if env.exception_check() {
+            env.exception_describe();
+            env.exception_clear();
+            logcat::error(&format!("with_native_view: a hook of {id:?} left a Java exception; it was cleared"));
+        }
+    }
+    Ok(())
+}
+
+/// Puts the motion a replaced tree carried over onto the views just mounted: ghosts into their new
+/// parents, then every live track at its current value, so nothing shows at rest for a frame before
+/// the next `Choreographer` callback steps it.
+fn place_motion<'local>(
+    env: &mut Env<'local>,
+    mounter: &JObject<'local>,
+    state: &mut AndroidAppState,
+) -> jni::errors::Result<()> {
+    let placed = state.exits.finish(&state.runtime, &mut state.motion_engine);
+    if !placed.is_empty() {
+        let batch = state.packer.pack_frame(&placed);
+        push_batch_to_java(env, mounter, &batch)?;
+    }
+    drain_motion_requests(state);
+    let pose = state.motion_engine.snapshot();
+    if pose.is_empty() {
+        return Ok(());
+    }
+    push_motion_to_java(env, mounter, pose.frames(), &[])
 }
 
 /// Hands every event the screen emitted during the flush to `ScionHost.onHostEvent`.
@@ -416,7 +1009,6 @@ fn forward_host_events<'local>(env: &mut Env<'local>, host: &Global<JObject<'sta
     Ok(())
 }
 
-type ScreenBuilder = Arc<dyn Fn(&mut Runtime) + Send + Sync>;
 static SCREENS: Mutex<Option<HashMap<String, ScreenBuilder>>> = Mutex::new(None);
 
 /// Registers the screen `name` builds, for a `ScionFragment.newInstance(name, props)` in a host
@@ -429,6 +1021,12 @@ pub fn register_screen(name: impl Into<String>, builder: impl Fn(&mut Runtime) +
 
 fn screen(name: &str) -> Option<ScreenBuilder> {
     SCREENS.lock().ok()?.as_ref()?.get(name).cloned()
+}
+
+/// What builds the tree of `entry`: a registered screen, or the app's root builder for `""`. A
+/// rebuild asks too, or an embedded screen would turn into the app at the next theme switch.
+fn builder_of(entry: &str) -> Option<ScreenBuilder> {
+    screen(entry).or_else(|| APP_BUILDER.get().filter(|_| entry.is_empty()).cloned())
 }
 
 /// Initializes the Rust [`Runtime`], [`LayoutEngine`], and [`AndroidFramePacker`] for a
@@ -453,12 +1051,18 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
     entry: JString<'caller>,
     props: JString<'caller>,
 ) {
+    // The framework's entry point on Android: `devtools::startup_ms` measures from here to the
+    // first frame, not from the zygote fork or the splash window.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    scion_core::devtools::mark_process_start();
     #[cfg(any(debug_assertions, feature = "devtools"))]
     scion_core::devtools::launch();
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeInit", || Ok(()), || {
         let entry = entry.try_to_string(env)?;
         let props = props.try_to_string(env)?;
+        scion_layout::motion::set_played(true);
+        scion_core::native::declare(&crate::native::declared());
         scion_core::host::set_props(props);
         let host_global = env.new_global_ref(&activity)?;
         let mounter_global = env.new_global_ref(&mounter)?;
@@ -469,6 +1073,15 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             let vm = env.get_java_vm()?;
             let host = env.new_global_ref(&activity)?;
             scion_core::crash::set_crash_sink(move |report| {
+                // Before any Java call: one can fail, and a panic must never be silent.
+                logcat::error(&format!(
+                    "Rust panic in {}: {} ({}:{}, thread {})",
+                    report.entry_point,
+                    report.message,
+                    report.file.as_deref().unwrap_or("unknown file"),
+                    report.line.unwrap_or(0),
+                    report.thread,
+                ));
                 let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
                     let host = env.new_local_ref(host.as_obj())?;
                     let entry = env.new_string(&report.entry_point)?;
@@ -492,11 +1105,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             });
         }
         // Before any app code can read a secret: the Keystore-backed `SecureStorage`.
-        crate::secure_storage::KeystoreStorage::install(env.get_java_vm()?, env.new_global_ref(&activity)?);
-        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video"))]
+        let context = env.new_global_ref(&activity)?;
+        crate::secure_storage::KeystoreStorage::install(env, context)?;
+        #[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker", feature = "sdk-audio", feature = "sdk-media-library", feature = "sdk-photos", feature = "sdk-camera", feature = "sdk-video"))]
         {
             crate::sdk::set_host(env.get_java_vm()?, env.new_global_ref(&activity)?);
             crate::sdk::install_all();
+            #[cfg(feature = "sdk-filesystem")]
+            crate::sdk::dirs::attach(env, &activity)?;
         }
         #[cfg(any(debug_assertions, feature = "devtools"))]
         {
@@ -517,6 +1133,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         }
         // Before any app or OTA guest code can start a request.
         crate::net::install(env)?;
+        crate::plugins::install(env, &activity);
         // A fresh activity means a fresh `ScionViewMounter` with an empty string/bitmap cache;
         // reset the interner so Rust ids and the Kotlin mirror cache start from zero together.
         STRING_INTERNER.with(|interner| interner.borrow_mut().reset());
@@ -542,7 +1159,19 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             )
         };
 
+        // The one before ends here if its activity did not end it, with the input that was for it.
+        drop(APP_STATE.with(HostCell::uninstall).ok().flatten());
+        crate::hook_bus::begin_runtime();
         let mut runtime = Runtime::with_viewport(viewport);
+        runtime.set_launch_reason(ARRIVALS.with(|arrivals| {
+            let mut arrivals = arrivals.borrow_mut();
+            arrivals.hold(false);
+            // An embedded screen is opened by its host app, which gives no reason.
+            if arrivals.first().is_none() {
+                arrivals.arrive(LaunchReason::User, None);
+            }
+            arrivals.first().cloned().unwrap_or_default()
+        }));
         // Register the UI-thread waker and a thread-based background spawner so `Effect::task`
         // runs off the UI thread and completions bounce back through `postToMainThread`.
         runtime.set_waker(waker.clone());
@@ -550,9 +1179,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             std::thread::spawn(task);
         }));
         let packer = AndroidFramePacker::new();
-        if let Ok(mut policies) = WEB_POLICIES.lock() {
-            *policies = Some(packer.web_policies());
-        }
+        publish_web_policies(&packer);
         #[cfg(feature = "ota")]
         let mut packer = packer;
         #[cfg(feature = "ota")]
@@ -568,14 +1195,12 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
         let use_native = guest.is_none();
         if use_native {
             // A registered screen (brownfield `ScionFragment`), else the app's root builder.
-            match screen(&entry) {
+            match builder_of(&entry) {
                 Some(builder) => builder(&mut runtime),
                 None if entry.is_empty() => {
-                    if let Some(builder) = APP_BUILDER.get() {
-                        builder(&mut runtime);
-                    }
+                    logcat::error("no app builder is registered; add `scion_ui::android_entry!(build_app);` to the app's lib.rs");
                 }
-                None => eprintln!("[scion] no screen registered as `{entry}`; call scion::brownfield::register_screen first"),
+                None => logcat::error(&format!("no screen registered as `{entry}`; call scion::brownfield::register_screen first")),
             }
         }
         #[cfg(feature = "ota")]
@@ -592,7 +1217,8 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
             scion_core::devtools::set_host_waker(move || hot_waker.wake());
         }
         APP_STATE.with(|cell| {
-            *cell.borrow_mut() = Some(AndroidAppState {
+            drop(cell.install(AndroidAppState {
+                entry,
                 #[cfg(feature = "ota")]
                 guest,
                 runtime,
@@ -602,12 +1228,22 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeInit<'caller>(
                 events: EventQueue::new(),
                 mounter: mounter_global,
                 host: host_global,
+                bars_appearance: None,
                 frame_clock: scion_core::display::FrameClock::new(),
+                motion_engine: scion_core::MotionEngine::new(),
+                exits: scion_core::ExitPool::default(),
+                motion_clock: scion_core::MotionClock::new(),
+                motion_frames: Vec::new(),
+                pan_samples: Vec::new(),
+                scroll_samples: Vec::new(),
                 waker: Some(waker),
-            });
+            }));
         });
 
-        flush_active_state(env)
+        #[cfg(feature = "motion-acceptance")]
+        probe::start();
+        flush_active_state(env)?;
+        deliver_launches(env)
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
@@ -651,25 +1287,29 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnViewportChanged<'
                 keyboard_height,
             )
         };
+        #[cfg(feature = "motion-acceptance")]
+        let next = probe::viewport(next);
 
-        let changed = APP_STATE.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            if let Some(state) = guard.as_mut()
-                && state.runtime.viewport() != next
-            {
-                state.runtime.set_viewport(next);
-                return true;
-            }
-            false
-        });
-
-        if changed {
-            flush_active_state(env)?;
+        // The listeners run from the traversal and the main looper, never from inside a frame;
+        // should one, the frame reads the viewport before it returns.
+        if with_state(env, |state, env| state.apply_viewport(env, next))?.is_none() {
+            leave("a viewport change", |ingress| ingress.set_viewport(next));
         }
         Ok(())
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// The packed drawings of the system symbols, for `ScionSymbol` to unpack when the first one is shown.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionSymbol_nativeDrawings<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+) -> JByteArray<'caller> {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<_> { env.byte_array_from_slice(scion_core::SYMBOL_DRAWINGS) })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// Dispatches an Android `View.OnClickListener` event into Rust's reactive signal graph
@@ -681,14 +1321,13 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchClick<'call
     handler_id: jlong,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
-        scion_core::crash::guard_mut("nativeDispatchClick", || Ok(()), || {
-        APP_STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.events.push(handler_id as u64, EventPayload::Click);
-            }
-        });
-        flush_active_state(env)
-        })
+        scion_core::crash::guard_mut(
+            "nativeDispatchClick",
+            || Ok(()),
+            || {
+                dispatch_event(env, handler_id as u64, EventPayload::Click)
+            },
+        )
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -705,14 +1344,23 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchText<'calle
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeDispatchText", || Ok(()), || {
         let rust_text = text.try_to_string(env)?;
-        APP_STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state
-                    .events
-                    .push(handler_id as u64, EventPayload::Text(rust_text));
-            }
-        });
-        flush_active_state(env)
+        dispatch_event(env, handler_id as u64, EventPayload::Text(rust_text))
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Dispatches a value the user gave a `SeekBar`, or a `Switch` as 0 or 1.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchValue<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    handler_id: jlong,
+    value: jfloat,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchValue", || Ok(()), || {
+        dispatch_event(env, handler_id as u64, EventPayload::Value(value))
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
@@ -730,12 +1378,9 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchScroll<'cal
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeDispatchScroll", || Ok(()), || {
-        APP_STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.events.push(handler_id as u64, EventPayload::Scroll { x, y });
-            }
-        });
-        flush_active_state(env)
+        // A frame that scrolls this view (`ScrollTo`) is told here before `scrollTo` returns: the
+        // handler sees the offset right after that frame.
+        dispatch_event(env, handler_id as u64, EventPayload::Scroll { x, y })
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
@@ -752,13 +1397,29 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchSimple<'cal
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeDispatchSimple", || Ok(()), || {
-        APP_STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.events.push(handler_id as u64, EventPayload::Empty);
-            }
-        });
-        flush_active_state(env)
+        dispatch_event(env, handler_id as u64, EventPayload::Empty)
         })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Dispatches a view gaining or losing input focus into Rust and flushes the resulting diff.
+/// Java posts this, because focus also moves while a frame is being applied.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchFocus<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    handler_id: jlong,
+    focused: jboolean,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut(
+            "nativeDispatchFocus",
+            || Ok(()),
+            || {
+                dispatch_event(env, handler_id as u64, EventPayload::Focus(focused))
+            },
+        )
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -773,15 +1434,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchSwipe<'call
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeDispatchSwipe", || Ok(()), || {
-        APP_STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.events.push(
-                    handler_id as u64,
-                    EventPayload::Swipe(swipe_direction_from_code(direction_code)),
-                );
-            }
-        });
-        flush_active_state(env)
+        dispatch_event(env, handler_id as u64, EventPayload::Swipe(swipe_direction_from_code(direction_code)))
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
@@ -803,15 +1456,75 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchPan<'caller
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeDispatchPan", || Ok(()), || {
-        APP_STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.events.push(
-                    handler_id as u64,
-                    EventPayload::Pan(pan_event_from_wire(phase, dx, dy, vx, vy)),
-                );
-            }
-        });
-        flush_active_state(env)
+        dispatch_event(env, handler_id as u64, EventPayload::Pan(pan_event_from_wire(phase, dx, dy, vx, vy)))
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Reports one pan recognizer sample for a motion-driven node: cumulative translation `(tx, ty)`
+/// and velocity `(vx, vy)` in logical points, with `phase` per [`scion_core::PanPhase`]
+/// (0 began, 1 changed, 2 ended).
+///
+/// This buffers only. A drag changes no Rust state and triggers no diff — the engine consumes the
+/// samples on the next `Choreographer` frame, so a fast finger cannot outrun the display.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchPanMotion<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    node: jlong,
+    phase: jint,
+    tx: jfloat,
+    ty: jfloat,
+    vx: jfloat,
+    vy: jfloat,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchPanMotion", || Ok(()), || {
+        let phase = match phase {
+            0 => scion_core::PanPhase::Began,
+            1 => scion_core::PanPhase::Changed,
+            3 => scion_core::PanPhase::Cancelled,
+            _ => scion_core::PanPhase::Ended,
+        };
+        let sample = scion_core::PanSample { node: scion_core::node_id_from_u64(node as u64), phase, tx, ty, vx, vy };
+        // Buffered only: the engine takes the samples on the next frame.
+        let ran = with_state(env, |state, _| {
+            state.pan_samples.push(sample);
+            Ok(())
+        })?;
+        if ran.is_none() {
+            leave("a pan sample", |ingress| ingress.push_pan_sample(sample));
+        }
+        Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Reports a scroll-linked container's offset `(x, y)` in logical points, buffered for the next
+/// frame exactly like [`Java_dev_scion_runner_ScionHost_nativeDispatchPanMotion`].
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchScrollMotion<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    node: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeDispatchScrollMotion", || Ok(()), || {
+        let node = scion_core::node_id_from_u64(node as u64);
+        let ran = with_state(env, |state, _| {
+            state.scroll_samples.push((node, x, y));
+            Ok(())
+        })?;
+        // A frame that scrolls this view (`ScrollTo`) is told here: the sample waits for its end.
+        if ran.is_none() {
+            leave("a scroll sample", |ingress| ingress.push_scroll_sample(scion_core::ingress::ScrollSample { node, x, y }));
+        }
+        Ok(())
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
@@ -823,16 +1536,6 @@ fn layout_direction(rtl: jboolean) -> LayoutDirection {
     } else {
         LayoutDirection::Ltr
     }
-}
-
-/// Delivers `event` to a running OTA guest, or returns `None` when there is not one.
-#[cfg(feature = "ota")]
-fn guest_lifecycle(event: LifecycleEvent) -> Option<Vec<scion_core::MutationOp>> {
-    APP_STATE.with(|cell| {
-        let mut state = cell.borrow_mut();
-        let guest = state.as_mut()?.guest.as_mut()?;
-        Some(guest.on_lifecycle(event).unwrap_or_default())
-    })
 }
 
 /// Delivers an activity lifecycle change ([`LifecycleEvent::code`]) to Rust and flushes the
@@ -849,26 +1552,46 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLifecycle<'caller
         let Some(event) = event else {
             return Ok(());
         };
-        #[cfg(feature = "ota")]
-        if let Some(ops) = guest_lifecycle(event) {
-            return APP_STATE.with(|cell| match cell.borrow_mut().as_mut() {
-                Some(state) => {
-                    let mounter = env.new_local_ref(state.mounter.as_obj())?;
-                    mount_guest_frame(env, &mounter, &mut state.packer, &ops)
-                }
-                None => Ok(()),
-            });
+        let ran = with_state(env, |state, env| {
+            if state.apply_lifecycle(env, event)? {
+                flush_state(env, state)?;
+            }
+            Ok(())
+        })?;
+        if ran.is_none() {
+            leave("a lifecycle event", |ingress| ingress.push_lifecycle(event));
         }
-        let delivered = APP_STATE.with(|cell| {
-            cell.borrow_mut().as_mut().is_some_and(|state| {
-                if event == LifecycleEvent::LowMemory {
-                    state.glyphs.clear();
-                }
-                state.runtime.dispatch_lifecycle(event)
-            })
-        });
-        if delivered {
-            flush_active_state(env)?;
+        Ok(())
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Reports the system "remove animations" preference (`Settings.Global.ANIMATOR_DURATION_SCALE`
+/// of `0`, which is what Android's accessibility toggle sets) to the shared motion engine.
+///
+/// The engine, not the host, decides what a reduced-motion track becomes: its
+/// [`ReduceMotionPolicy`](scion_core::ReduceMotionPolicy) can honour, ignore or soften the
+/// preference per track, so Android never second-guesses it here.
+///
+/// It is also what the app builds with: a transition made from a spring, a route change and the
+/// effects that are played by the runner ask `scion_layout::motion`, as they do on iOS. The host says
+/// it once before `nativeInit`, when there is no engine to tell yet.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeSetReduceMotion<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _activity: JObject<'caller>,
+    reduced: jboolean,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeSetReduceMotion", || Ok(()), || {
+        scion_layout::motion::set_reduced_motion(reduced);
+        let ran = with_state(env, |state, _| {
+            state.motion_engine.set_system_reduce_motion(reduced);
+            Ok(())
+        })?;
+        if ran.is_none() {
+            leave("the reduced-motion switch", |ingress| ingress.set_reduce_motion(reduced));
         }
         Ok(())
         })
@@ -913,15 +1636,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeDispatchNavigation<
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeDispatchNavigation", || Ok(()), || {
         let url = url.try_to_string(env)?;
-        APP_STATE.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                state.events.push(
-                    handler_id as u64,
-                    EventPayload::Navigation(navigation_event_from_wire(phase, url)),
-                );
-            }
-        });
-        flush_active_state(env)
+        dispatch_event(env, handler_id as u64, EventPayload::Navigation(navigation_event_from_wire(phase, url)))
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
@@ -933,7 +1648,12 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFlushFrame<'caller>
     mut unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
 ) {
-    let outcome = unowned_env.with_env(|env| scion_core::crash::guard_mut("nativeFlushFrame", || Ok(()), || flush_active_state(env)));
+    let outcome = unowned_env.with_env(|env| {
+        scion_core::crash::guard_mut("nativeFlushFrame", || Ok(()), || {
+            deliver_launches(env)?;
+            flush_active_state(env)
+        })
+    });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
@@ -955,17 +1675,104 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnPause<'caller>(
     scion_core::crash::guard_mut("nativeOnPause", || (), || crate::hook_bus::fire(crate::hook_bus::PAUSE, ""));
 }
 
-/// `onNewIntent` with the intent's data URI -> hook bus.
+/// Gives the openings that wait to the runtime, and their links to [`crate::hook_bus::NEW_INTENT`],
+/// which the router listens to: a link and a tapped notification take the same way in. Without a
+/// runtime, or from inside a flush, they go on waiting.
+fn deliver_launches<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> {
+    if APP_STATE.with(|cell| !cell.is_installed() || cell.is_busy()) {
+        return Ok(());
+    }
+    let reasons = ARRIVALS.with(|arrivals| arrivals.borrow_mut().take());
+    if reasons.is_empty() {
+        return Ok(());
+    }
+    let links: Vec<String> = reasons.iter().filter_map(|reason| reason.link().map(str::to_owned)).collect();
+    #[cfg(feature = "sdk-push")]
+    let taps: Vec<String> = reasons
+        .iter()
+        .filter_map(|reason| match reason {
+            LaunchReason::Notification { payload_json, .. } => Some(payload_json.clone()),
+            _ => None,
+        })
+        .collect();
+    with_state(env, |state, env| {
+        let mut heard = false;
+        for reason in reasons {
+            scion_platform::plugin_bridge::launched(&reason);
+            heard |= state.runtime.dispatch_launch(reason);
+        }
+        if heard { flush_state(env, state) } else { Ok(()) }
+    })?;
+    #[cfg(feature = "sdk-push")]
+    for payload_json in taps {
+        // Android's intent has the payload, not what the notification said.
+        scion_platform::sdk::push::dispatch_tap(scion_platform::sdk::push::PushMessage {
+            title: None,
+            body: None,
+            payload_json,
+        });
+    }
+    for link in links {
+        crate::hook_bus::fire(crate::hook_bus::NEW_INTENT, &link);
+    }
+    Ok(())
+}
+
+/// Whether the runtime there is draws into `host`. `None` without one, or from inside a flush.
+fn shows(env: &mut Env<'_>, host: &JObject<'_>) -> Option<bool> {
+    APP_STATE
+        .with(|cell| cell.read(|state| env.is_same_object(state.host.as_obj(), host).unwrap_or(false)))
+        .ok()
+        .flatten()
+}
+
+/// Why the app was opened: the codes and fields of `ScionLaunch`. It may come before `nativeInit`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnNewIntent<'caller>(
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
-    _activity: JObject<'caller>,
-    data: JString<'caller>,
+    host: JObject<'caller>,
+    kind: jint,
+    claim: JString<'caller>,
+    id: JString<'caller>,
+    link: JString<'caller>,
+    payload: JString<'caller>,
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
-        scion_core::crash::guard_mut("nativeOnNewIntent", || Ok(()), || {
-            let uri = data.try_to_string(env).unwrap_or_default();
-            crate::hook_bus::fire(crate::hook_bus::NEW_INTENT, &uri);
+        scion_core::crash::guard_mut("nativeOnLaunch", || Ok(()), || {
+            let text = |value: &JString<'caller>| value.try_to_string(env).unwrap_or_default();
+            let (claim, id, link, payload) = (text(&claim), text(&id), text(&link), text(&payload));
+            let reason = crate::pack::launch_reason_from_wire(kind, id, link, payload);
+            let claim = (!claim.is_empty()).then_some(claim.as_str());
+            let shown = shows(env, &host);
+            ARRIVALS.with(|arrivals| {
+                let mut arrivals = arrivals.borrow_mut();
+                // A new activity is told before the old one is destroyed: this is not for the old tree.
+                if let Some(shown) = shown {
+                    arrivals.hold(!shown);
+                }
+                arrivals.arrive(reason, claim);
+            });
+            deliver_launches(env)
+        })
+    });
+    outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// The activity or fragment of `host` is gone: ends the runtime that drew into it, with every task,
+/// timer and subscription it started. A new activity can be up before the old one goes, and its
+/// runtime is left alone.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnDestroy<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    host: JObject<'caller>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        scion_core::crash::guard_mut("nativeOnDestroy", || Ok(()), || {
+            if shows(env, &host) == Some(true) {
+                let ended = APP_STATE.with(HostCell::uninstall).ok().flatten();
+                crate::hook_bus::begin_runtime();
+                drop(ended);
+            }
             Ok(())
         })
     });
@@ -1031,9 +1838,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnNetworkChange<'ca
 pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnBiometricResult<'caller>(
     _unowned_env: EnvUnowned<'caller>,
     _activity: JObject<'caller>,
+    request: jlong,
     code: jint,
 ) {
-    scion_core::crash::guard_mut("nativeOnBiometricResult", || (), || crate::sdk::dispatch_biometric_result(code));
+    scion_core::crash::guard_mut(
+        "nativeOnBiometricResult",
+        || (),
+        || crate::sdk::dispatch_biometric_result(Some(request), code),
+    );
 }
 
 /// A `LocationListener` fix -> `sdk::location`.
@@ -1074,7 +1886,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLocationError<'ca
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// Document picker result -> `sdk::document_picker` (tab-separated records, one per line).
+/// Document picker result -> `sdk::document_picker` (the records of [`crate::picks`]).
 #[cfg(feature = "sdk-document-picker")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnDocumentPicked<'caller>(
@@ -1084,15 +1896,14 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnDocumentPicked<'c
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeOnDocumentPicked", || Ok(()), || {
-            let records = records.try_to_string(env).unwrap_or_default();
-            crate::sdk::dispatch_documents_picked(&records);
+            crate::sdk::dispatch_documents_picked(crate::sdk::answer(env, &records));
             Ok(())
         })
     });
     outcome.resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// Photo-picker result -> `sdk::photos` (tab-separated `path\tmime\tisVideo` records, one per line).
+/// Photo-picker result -> `sdk::photos` (the records of [`crate::picks`]).
 #[cfg(feature = "sdk-photos")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnPhotosPicked<'caller>(
@@ -1102,8 +1913,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnPhotosPicked<'cal
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeOnPhotosPicked", || Ok(()), || {
-            let records = records.try_to_string(env).unwrap_or_default();
-            crate::sdk::dispatch_photos_picked(&records);
+            crate::sdk::dispatch_photos_picked(crate::sdk::answer(env, &records));
             Ok(())
         })
     });
@@ -1170,29 +1980,41 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnVsync<'caller>(
 ) {
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeOnVsync", || Ok(()), || {
-        let should_flush = APP_STATE.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            let Some(state) = guard.as_mut() else {
-                return false;
-            };
+        #[cfg(feature = "motion-acceptance")]
+        scion_core::motion_probe::count(|c| c.loop_frames += 1);
+        // Busy means a frame is being applied by the callback that asked for this vsync.
+        with_state(env, |state, env| {
             // `frameTimeNanos` is the vsync this frame is being prepared for.
             let dt_ms = state.frame_clock.advance(frame_time_nanos.max(0) as u64);
             #[cfg(feature = "ota")]
-            if state.guest.is_some() {
-                return false;
+            let guest = state.guest.is_some();
+            #[cfg(not(feature = "ota"))]
+            let guest = false;
+            let should_flush = !guest
+                && (state.runtime.pending_restyles() > 0
+                    || scion_layout::lifecycle::rebuild_requested()
+                    || (state.runtime.clock().pending_count() > 0 && dt_ms > 0 && {
+                        let fired = state.runtime.advance_clock(dt_ms);
+                        !fired.is_empty() || state.runtime.is_layout_dirty()
+                    }));
+            if should_flush {
+                flush_state(env, state)?;
             }
-            if state.runtime.pending_restyles() > 0 {
-                return true;
+            #[cfg(feature = "ota")]
+            if dt_ms > 0
+                && let Some(guest) = state.guest.as_mut()
+                && guest.clock_pending()
+            {
+                let ops = guest.advance_clock(dt_ms).unwrap_or_default();
+                if !ops.is_empty() {
+                    let mounter = env.new_local_ref(state.mounter.as_obj())?;
+                    mount_guest_frame(env, &mounter, &mut state.packer, &ops)?;
+                }
             }
-            if state.runtime.clock().pending_count() == 0 || dt_ms == 0 {
-                return false;
-            }
-            let fired = state.runtime.advance_clock(dt_ms);
-            !fired.is_empty() || state.runtime.is_layout_dirty()
-        });
-        if should_flush {
-            flush_active_state(env)?;
-        }
+            // Step the shared Rust motion engine on this same vsync and mutate native view properties
+            // directly. An idle engine makes this a no-op, so a still UI costs nothing per frame.
+            step_state(env, state, frame_time_nanos.max(0) as f64 / 1_000_000_000.0)
+        })?;
         Ok(())
         })
     });
@@ -1214,6 +2036,18 @@ pub fn mount_guest_frame<'local>(
 struct GuestMeasurer(jni::JavaVM, Global<JObject<'static>>);
 
 #[cfg(feature = "ota")]
+impl GuestMeasurer {
+    fn with<T>(&self, measure: impl FnOnce(&mut AndroidTextMeasurer<'_, '_>) -> T) -> Option<T> {
+        self.0
+            .attach_current_thread(|env| -> jni::errors::Result<T> {
+                let local = env.new_local_ref(self.1.as_obj())?;
+                Ok(measure(&mut AndroidTextMeasurer::new(env, &local)))
+            })
+            .ok()
+    }
+}
+
+#[cfg(feature = "ota")]
 impl scion_layout::TextMeasurer for GuestMeasurer {
     fn measure(
         &mut self,
@@ -1222,12 +2056,30 @@ impl scion_layout::TextMeasurer for GuestMeasurer {
         weight: u16,
         max_width: Option<f32>,
     ) -> (f32, f32) {
-        self.0
-            .attach_current_thread(|env| -> jni::errors::Result<_> {
-                let local = env.new_local_ref(self.1.as_obj())?;
-                Ok(AndroidTextMeasurer::new(env, &local)
-                    .measure(text, font_size, weight, max_width))
-            })
+        self.measure_with_traits(text, font_size, weight, scion_layout::TextTraits::default(), max_width)
+    }
+
+    fn measure_with_traits(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        traits: scion_layout::TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        self.with(|measurer| measurer.measure_with_traits(text, font_size, weight, traits, max_width))
+            .unwrap_or((0.0, font_size))
+    }
+
+    fn measure_rich(
+        &mut self,
+        spans: &[scion_layout::rich::RichSpan],
+        font_size: f32,
+        weight: u16,
+        traits: scion_layout::TextTraits,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        self.with(|measurer| measurer.measure_rich(spans, font_size, weight, traits, max_width))
             .unwrap_or((0.0, font_size))
     }
 }
@@ -1259,17 +2111,12 @@ mod devtools_jni {
     const BARS: usize = 60;
 
     fn android_class(kind: Option<WidgetKind>) -> String {
-        match kind {
-            Some(WidgetKind::Text) => "android.widget.TextView",
-            Some(WidgetKind::Button) => "android.widget.Button",
-            Some(WidgetKind::TextInput) => "android.widget.EditText",
-            Some(WidgetKind::ScrollView) => "android.widget.ScrollView",
-            Some(WidgetKind::LazyList) => "androidx.recyclerview.widget.RecyclerView",
-            Some(WidgetKind::Image) => "android.widget.ImageView",
-            Some(_) => "android.widget.FrameLayout",
-            None => "unmounted",
+        match kind.map(|kind| kind.component().android.class) {
+            Some(class @ ("SurfaceView" | "TextureView")) => format!("android.view.{class}"),
+            Some("WebView") => "android.webkit.WebView".to_string(),
+            Some(class) => format!("android.widget.{class}"),
+            None => "unmounted".to_string(),
         }
-        .to_string()
     }
 
     /// Closes one frame at a `Choreographer` vsync: `budget_nanos` is the display's refresh
@@ -1284,6 +2131,7 @@ mod devtools_jni {
         rss_bytes: jlong,
     ) {
         let us = |ns: jlong| u32::try_from(ns.max(0) / 1_000).unwrap_or(u32::MAX);
+        scion_core::devtools::record_cpu(crate::cpu::permille_since_last_frame(frame_time_nanos.max(0) as u64));
         devtools::commit_vsync(
             (frame_time_nanos.max(0) / 1_000) as u64,
             us(budget_nanos),
@@ -1291,12 +2139,10 @@ mod devtools_jni {
             rss_bytes.max(0) as u64,
         );
         APP_STATE.with(|cell| {
-            if let Ok(guard) = cell.try_borrow()
-                && let Some(state) = guard.as_ref()
-            {
+            let _ = cell.read(|state| {
                 let rt = &state.runtime;
                 devtools::pump(rt, &|id| android_class(rt.get_node(id).map(|n| n.kind)));
-            }
+            });
         });
     }
 
@@ -1376,14 +2222,15 @@ mod devtools_jni {
         let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JFloatArray<'caller>> {
             let class_name = class_name.try_to_string(env)?;
             let node = node_id_from_u64(node_id as u64);
-            let boxes = APP_STATE.with(|cell| {
-                let guard = cell.try_borrow().ok()?;
-                let state = guard.as_ref()?;
+            let boxes = APP_STATE.with(|cell| cell.read(|state| {
                 devtools::select_node(&state.runtime, node, &class_name);
                 let n = state.runtime.get_node(node)?;
                 let (p, m) = (n.layout.padding, n.layout.margin);
                 Some(vec![p.top, p.right, p.bottom, p.left, m.top, m.right, m.bottom, m.left])
-            });
+            }))
+            .ok()
+            .flatten()
+            .flatten();
             let boxes = boxes.unwrap_or_else(|| vec![0.0; 8]);
             let array = JFloatArray::new(env, boxes.len())?;
             array.set_region(env, 0, &boxes)?;
@@ -1432,14 +2279,30 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeFrameDemand<'caller
     _activity: JObject<'caller>,
 ) -> jint {
     use scion_core::display::Demand;
-    let demand = scion_core::crash::guard_mut("nativeFrameDemand", || None, || APP_STATE.with(|cell| {
-        let guard = cell.try_borrow().ok()?;
-        let state = guard.as_ref()?;
+    let demand = scion_core::crash::guard_mut("nativeFrameDemand", || None, || APP_STATE.with(|cell| cell.read(|state| {
         let busy = state.runtime.clock().pending_count() > 0
             || state.runtime.pending_tasks() > 0
-            || state.runtime.pending_restyles() > 0;
-        Some(if busy { Demand::Interactive } else { Demand::Idle })
-    }));
+            || state.runtime.pending_restyles() > 0
+            || scion_layout::lifecycle::rebuild_requested()
+            // An entrance or layout transition queued by a flush starts on the next frame.
+            || scion_core::pending_requests() > 0
+            // Samples that arrived after this frame's drain must not sit until the next touch.
+            || !state.pan_samples.is_empty()
+            || !state.scroll_samples.is_empty()
+            // What a callback left during a frame is delivered on the next one.
+            || cell.pending();
+        #[cfg(feature = "ota")]
+        let busy = busy || state.guest.as_ref().is_some_and(scion_ota::OtaSession::clock_pending);
+        // A live engine must keep the Choreographer callback posted, otherwise an animation
+        // would stall the moment nothing else asked for frames.
+        Some(match state.motion_engine.frame_rate_hint() {
+            scion_core::FrameRateHint::HighImpact | scion_core::FrameRateHint::Standard => {
+                Demand::Interactive
+            }
+            scion_core::FrameRateHint::Idle if busy => Demand::Interactive,
+            scion_core::FrameRateHint::Idle => Demand::Idle,
+        })
+    }).ok().flatten().flatten()));
     #[allow(unused_mut)]
     let mut demand = demand.unwrap_or(Demand::Interactive);
     #[cfg(any(debug_assertions, feature = "devtools"))]

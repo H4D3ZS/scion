@@ -17,12 +17,43 @@ compile_error!(
 );
 
 pub mod common;
+pub mod edges;
+pub mod glass;
 pub mod hook_bus;
-#[cfg(all(target_os = "ios", any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-filesystem", feature = "sdk-clipboard", feature = "sdk-device", feature = "sdk-network", feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share", feature = "sdk-system-ui", feature = "sdk-document-picker")))]
+pub mod image_requests;
+pub mod native;
+pub mod navigation;
+pub mod spoken;
+#[cfg(all(
+    target_os = "ios",
+    any(
+        feature = "sdk-permissions",
+        feature = "sdk-push",
+        feature = "sdk-haptics",
+        feature = "sdk-filesystem",
+        feature = "sdk-clipboard",
+        feature = "sdk-device",
+        feature = "sdk-network",
+        feature = "sdk-biometrics",
+        feature = "sdk-location",
+        feature = "sdk-share",
+        feature = "sdk-system-ui",
+        feature = "sdk-document-picker",
+        feature = "sdk-camera",
+        feature = "sdk-photos",
+        feature = "sdk-media-library",
+        feature = "sdk-audio",
+        feature = "sdk-video",
+        feature = "sdk-browser",
+        feature = "voice"
+    )
+))]
 pub mod sdk;
 
 #[cfg(target_os = "ios")]
 pub mod app;
+#[cfg(all(target_os = "ios", feature = "background"))]
+pub(crate) mod background;
 #[cfg(target_os = "ios")]
 pub mod brownfield;
 #[cfg(target_os = "ios")]
@@ -31,6 +62,8 @@ pub mod secure_storage;
 pub mod embed;
 #[cfg(target_os = "ios")]
 pub mod fonts;
+#[cfg(target_os = "ios")]
+pub(crate) mod launch;
 #[cfg(target_os = "ios")]
 pub mod measure;
 #[cfg(target_os = "ios")]
@@ -44,19 +77,24 @@ pub mod platform_bridges;
 #[cfg(target_os = "ios")]
 pub(crate) mod rich;
 #[cfg(target_os = "ios")]
+pub(crate) mod text_layout;
+#[cfg(target_os = "ios")]
 pub(crate) mod images;
 #[cfg(target_os = "ios")]
 pub mod pacing;
 #[cfg(all(target_os = "ios", any(debug_assertions, feature = "devtools")))]
 pub(crate) mod devtools;
+#[cfg(all(target_os = "ios", any(debug_assertions, feature = "devtools", feature = "motion-acceptance")))]
+pub(crate) mod footprint;
 #[cfg(any(debug_assertions, feature = "devtools"))]
 pub(crate) mod frame_probe;
 
 #[cfg(target_os = "ios")]
 pub use crate::app::run_ios_app;
 pub use crate::common::{
-    EventQueue, FrameResolver, PendingEvent, RgbaColor, content_size_category_to_font_scale,
-    css_weight_to_uikit_weight, flush_frame_cycle, normalize_viewport, rgba_u32_to_components,
+    EventQueue, FrameResolver, IosA11yContainer, IosA11yNode, PendingEvent, RgbaColor,
+    content_size_category_to_font_scale, css_weight_to_uikit_weight, flush_frame_cycle,
+    normalize_viewport, rgba_u32_to_components,
 };
 #[cfg(target_os = "ios")]
 pub use crate::embed::{

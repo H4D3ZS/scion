@@ -1,0 +1,55 @@
+# Known advisories, licences and sources of every dependency. On its own, so that an advisory
+# published overnight turns this red and leaves the code checks readable.
+name: dependencies
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit, cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          # For this fetch only: a token kept in .git/config is readable by every later step.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+      - uses: ./.github/actions/scion-toolchain
+        with:
+          components: ""
+      - name: Install the pinned tools
+        run: |
+          set -euo pipefail
+          cargo install --locked --version 0.22.2 cargo-audit
+          cargo install --locked --version 0.20.2 cargo-deny
+      - name: Both tools accept the same advisories
+        run: python3 scripts/check-advisories.py
+      - name: The signing crate has read everything upstream published
+        if: '!cancelled()'
+        run: python3 scripts/check-codesign-upstream.py --online
+      - name: cargo audit
+        if: '!cancelled()'
+        run: cargo audit
+      - name: cargo audit (benchmark lock file)
+        if: '!cancelled()'
+        run: cargo audit --file benchmarks/compare/logic/scion_cart/Cargo.lock
+      - name: cargo deny, licences, bans and sources
+        if: '!cancelled()'
+        run: cargo deny check licenses bans sources
+      - name: cargo deny, advisories
+        if: '!cancelled()'
+        run: cargo deny check advisories

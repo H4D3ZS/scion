@@ -1,0 +1,7 @@
+error[E0599]: no method named `push_all` found for struct `Vec<String>` in the current scope
+ --> src/lib.rs:4:7
+  |
+4 |     v.push_all(w);
+  |       ^^^^^^^^ method not found in `Vec<String>`
+
+error: could not compile `notes` (lib) due to 1 previous error

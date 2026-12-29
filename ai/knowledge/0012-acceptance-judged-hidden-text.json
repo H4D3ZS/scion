@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "0012-acceptance-judged-hidden-text",
+  "version": "1.0.0",
+  "title": "A benchmark acceptance check counted hidden text and failed a correct app",
+  "recorded": "2026-12-23",
+  "status": "resolved",
+  "severity": "medium",
+  "area": [
+    "testing",
+    "benchmarks",
+    "agent-workflow"
+  ],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "agent": "claude-code 2.1.301, model claude-sonnet-5-5"
+  },
+  "symptoms": [
+    "One of 72 agent sessions passed build, check and verify and failed the signup-form acceptance test: `accepted \"Ada\" / \"ada\"`.",
+    "The app showed no welcome for the refused input."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The app accepted an invalid email address.",
+      "correction": "Its welcome label holds the text \"Welcome\" from the start and stays hidden until a valid submit."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "acceptance-ignored-visibility",
+      "statement": "`an_invalid_form_does_nothing` searched every node for text starting with \"Welcome\" and did not ask whether the user could see it. The other checks in the file did.",
+      "verified_by": "Scoring the saved app again with the visibility condition added passes; nothing else changed."
+    }
+  ],
+  "reproduction": {
+    "acceptance-ignored-visibility": [
+      "Remove `&& app.visible(id)` from `benchmarks/agentic/tasks/signup-form/accept.rs`.",
+      "`python3 benchmarks/agentic/bench.py selftest signup-form` refuses `good/hidden-welcome`."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "judge what the user sees",
+      "change": "The check counts visible text only. An app that shows a welcome for invalid input still fails.",
+      "verification": "The self-test's reference and `good/hidden-welcome` pass, and both bad solutions still fail where expected."
+    },
+    {
+      "order": 2,
+      "label": "score every session again, and keep the first scores",
+      "change": "All 72 saved apps were scored with the corrected check, in a separate folder. Reports give both results.",
+      "verification": "One result changed. The checksums of the original scores still match."
+    }
+  ],
+  "measurements": {
+    "sessions_rescored": 72,
+    "results_changed": 1
+  },
+  "regression_coverage": [
+    "benchmarks/agentic/tasks/signup-form/good/hidden-welcome/crates/features/home/src/screens/home.rs"
+  ],
+  "known_limitations": [
+    "The self-test is run by hand after a task changes. CI does not run it.",
+    "Apps from the first round were not kept, so they could not be scored again. All of its signup-form sessions had passed, and the corrected check accepts everything the old one did."
+  ],
+  "evidence": [
+    {
+      "path": "benchmarks/agentic/tasks/signup-form/accept.rs",
+      "contents": "the corrected check"
+    },
+    {
+      "path": "benchmarks/agentic/tasks/signup-form/task.json",
+      "contents": "names the solution that must pass"
+    }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It does not authorize relaxing an acceptance check."
+}

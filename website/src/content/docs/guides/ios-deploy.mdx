@@ -1,6 +1,6 @@
 ---
 title: Pure-Rust iOS Deploy — Scion Framework
-description: Sign, install, launch, and stream live logs on physical iOS devices from macOS, Linux, or Windows with Scion Framework using apple-codesign and idevice — zero Xcode or macOS Keychain lockouts.
+description: Sign, install, launch, and stream live logs on physical iOS devices from a Mac with Scion Framework using apple-codesign and idevice — zero Xcode or macOS Keychain lockouts. Building for iOS off a Mac is blocked.
 ---
 
 `crates/scion-ios-deploy` replaces Xcode signing, `xcrun devicectl`, and macOS temporary keychain scripts with a pure-Rust pipeline powered by `apple-codesign` and `idevice`.
@@ -18,7 +18,7 @@ description: Sign, install, launch, and stream live logs on physical iOS devices
 ## Commands
 
 ```bash
-# 1. List connected physical iOS devices, Simulators, and vphone VMs
+# 1. List connected physical iOS devices and Simulators
 scion devices --ios
 scion devices --ios --json
 
@@ -47,5 +47,4 @@ scion run --ios --device --package hello-lippie --logs
 
 - **iOS device:** Connected via USB (or paired Wi-Fi), unlocked, trusted, with **Developer Mode** enabled (`Settings → Privacy & Security → Developer Mode`). iOS 17+ CoreDevice / DVT launch requires the Personalized Developer Disk Image (DDI) mounted on the device.
 - **macOS:** Built-in `/var/run/usbmuxd` works out of the box with zero Keychain prompts when using `.p12`.
-- **Linux:** Install and start `usbmuxd` (`sudo systemctl start usbmuxd`).
-- **Windows:** Install the Apple Devices app or iTunes USB driver so Apple Mobile Device Service exposes `usbmuxd` on `127.0.0.1:27015`.
+- **Linux and Windows:** an iOS app is linked and signed on a Mac only; elsewhere those steps answer `blocked` (see [Phonycode, and what is blocked](../phonycode-vphone/)). Installing an `.ipa` that a Mac signed (`--no-sign`) is written for these hosts through `usbmuxd` (Linux: `sudo systemctl start usbmuxd`; Windows: the Apple Devices app or iTunes USB driver, `127.0.0.1:27015`), but no run of it is on record yet.

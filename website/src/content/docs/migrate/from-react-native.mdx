@@ -20,9 +20,9 @@ Scion shares React Native's core thesis — **mount real OS views, lay them out 
 | React Navigation | `Router::create(cx, AppRoute::Home)` + `tab_dock` | Typed Rust enum implementing `Route`; `.gate()` for auth guards. |
 | `fetch` / `WebSocket` | `scion::net::{fetch, sse, ws}` inside `cx.spawn` | Runs on UI thread async executor; auto-cancels when view unmounts. |
 | Native Modules / Fabric View | `PlatformView` (`cx.platform_view_with`) + `scion plugin add` | Supports `GestureOwnership::HostFirst` for maps/cameras. |
-| Expo Go | `scion go` | Live LAN/USB preview via `.wasm` guest with zero `.ipa`/`.apk` build. |
+| Expo Go | `scion go` | Preview a `.wasm` guest in the Scion Go app over the LAN; run it again after an edit. |
 | Release APK (arm64-v8a) | **941 KB** (zero Gradle) vs. **~18 MB** RN | Measured against `benchmarks/compare/rn_bench` (RN 0.89 / Hermes). |
-| iOS `theme_rebuild` (iPhone XR) | **0 / 0 / 0** dropped frames vs. **2 / 7 / 5** RN | 3-run equalized `CADisplayLink` measurement on A12 hardware. |
+| iOS `theme_rebuild` (iPhone XR) | **0 / 0 / 0** missed main-thread intervals vs. **2 / 7 / 5** RN | Three runs with one `CADisplayLink` probe on the main thread. It cannot see React Native's JS thread or blank rows. |
 
 ## State & Derived Values
 

@@ -1,0 +1,32 @@
+Scion Doctor (CARGO_TARGET_DIR=/work/scratch/lintapp/target)
+  [OK     ] rustup:aarch64-apple-ios-sim installed
+  [OK     ] rustup:aarch64-apple-ios     installed
+  [OK     ] rustup:aarch64-linux-android installed
+  [OK     ] ios:xcrun-simctl             available
+  [OK     ] java:javac                   /usr/bin/javac (JAVA_HOME=<unset>)
+  [OK     ] android:sdk                  /Users/dev/Library/Android/sdk
+  [OK     ] android:aapt2                /Users/dev/Library/Android/sdk/build-tools/37.0.0/aapt2
+  [OK     ] android:d8                   /Users/dev/Library/Android/sdk/build-tools/37.0.0/d8
+  [OK     ] android:zipalign             /Users/dev/Library/Android/sdk/build-tools/37.0.0/zipalign
+  [OK     ] android:apksigner            /Users/dev/Library/Android/sdk/build-tools/37.0.0/apksigner
+  [OK     ] android:adb                  /Users/dev/Library/Android/sdk/platform-tools/adb
+  [OK     ] android:emulator             /Users/dev/Library/Android/sdk/emulator/emulator
+  [OK     ] android:ndk                  /Users/dev/Library/Android/sdk/ndk/30.0.16248370
+  [OK     ] release:cargo-audit          /opt/homebrew/bin/cargo-audit
+  [OPT    ] release:bundletool           bundletool not installed (needed for --format aab)
+            fix: brew install bundletool
+  [OPT    ] release:tart                 tart not installed (optional: needed for --cloud macOS VM)
+            fix: brew install cirruslabs/cli/tart
+  [MISSING] build:gc                     the Cargo build GC is active: an ordinary host build sweeps 'stale' units across every target triple, deleting iOS, Android, wasm and CLI artifacts it never built
+            fix: printf '[build.gc]\nenabled = false\n' >> .cargo/config.toml
+  [OK     ] build:eviction               all target artifacts present
+  [OK     ] build:disk                   47.0 GiB free, reserve 10.0 GiB
+  [OK     ] build:legacy-cache           no pre-versioning cache layouts left behind
+  [OK     ] build:cargo                  cargo 1.102.0 (6ac1245fa 2026-12-14) (huacnlee/cargo 0.103.0-3, https://huacnlee.github.io/cargo/) (fork; upstream fallback available)
+  [OK     ] build:sccache                installed at /opt/homebrew/bin/sccache but not enabled; opt in with SCION_SCCACHE=1 (measured ~0.03-0.06s slower per incremental build on this workload)
+  [OK     ] store:ios-info-plist         ready to submit
+  [OK     ] store:ios-privacy-manifest   ready to submit
+  [OK     ] store:android-manifest       ready to submit
+  [OK     ] store:android-16kb-pages     ready to submit
+scion doctor: FAIL
+exit: 1

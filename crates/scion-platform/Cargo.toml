@@ -15,7 +15,7 @@ rqrr.workspace = true
 scion-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rusqlite = { version = "0.31", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 
 [features]
 default = []
@@ -28,7 +28,8 @@ sdk-push = []
 sdk-haptics = []
 sdk-secure-store = []
 sdk-filesystem = []
-sdk-sqlite = ["dep:rusqlite"]
+# Databases live in the app-support directory, which the filesystem helper resolves.
+sdk-sqlite = ["dep:rusqlite", "sdk-filesystem"]
 sdk-clipboard = []
 sdk-device = []
 sdk-network = []
@@ -45,3 +46,4 @@ sdk-photos = ["sdk-filesystem"]
 sdk-media-library = []
 sdk-audio = []
 sdk-video = []
+sdk-background-tasks = []

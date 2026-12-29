@@ -1,0 +1,72 @@
+{
+  "area": [
+    "check",
+    "sdk",
+    "android",
+    "ios"
+  ],
+  "evidence": [
+    {
+      "contents": "The two switches, and the runs with each",
+      "path": "docs/evidence/framework-08/android-runtime/README.md"
+    },
+    {
+      "contents": "The finding and its routing",
+      "path": "docs/SCION_FRAMEWORK_08_4_COMPLETION_REPORT.md"
+    }
+  ],
+  "id": "0043-sdk-call-needs-two-switches",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Nothing to check means nothing is wrong.",
+      "correction": "The rule looked at `[sdk]` only. It was empty because the declaration was what was missing."
+    }
+  ],
+  "known_limitations": [
+    "The call itself still fails without a word at run time: entry 0042.",
+    "No receipt ties the tests to a commit. Cargo was not run while this was recorded."
+  ],
+  "recorded": "2026-12-29",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-6",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "rustc": "1.98.1"
+  },
+  "regression_coverage": [
+    "check_sdk_features::a_module_that_is_compiled_and_not_declared_is_an_error_without_any_sdk_block",
+    "check_sdk_features::what_cargo_cannot_say_is_not_a_pass"
+  ],
+  "remediations": [
+    {
+      "change": "SCION021 asks Cargo which SDK features each app compiles, and an undeclared one is an error. When Cargo cannot answer, the rule did not run, and that is no pass. The change is A17's and is not committed yet.",
+      "label": "compare what is compiled with what is declared",
+      "order": 1,
+      "verification": "`check_sdk_features.rs`; written, not run."
+    }
+  ],
+  "reproduction": {
+    "feature-and-declaration-never-compared": [
+      "Add `sdk-camera` to an app's features and leave `[sdk]` out of scion.toml",
+      "Run `scion check --strict` at 431a793: SCION021 is skipped"
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "feature-and-declaration-never-compared",
+      "statement": "An SDK call needs a Cargo feature, which compiles the code, and an entry in `[sdk] enabled`, which declares the permission. SCION021 compared neither with the other and skipped an empty `[sdk]`.",
+      "trigger": "The feature alone.",
+      "verified_by": "The probe app was built both ways: declared, the permission is in the manifest; undeclared, the call fails and the check passes."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "open",
+  "symptoms": [
+    "`scion check --strict --require-tools` passes, and a device call does nothing on the phone",
+    "SCION021 is reported as skipped with nothing to check",
+    "An app has the camera feature and its manifest has no CAMERA permission"
+  ],
+  "title": "An SDK module that was compiled but not declared passed `scion check` and failed on the device",
+  "version": "1.0.0"
+}

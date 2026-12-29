@@ -1,0 +1,15 @@
+--- step 1: clippy piped to head (as at 03:49:20Z) ---
+error: using `contains()` instead of `iter().any()` is more efficient
+   --> crates/scion-cli/src/storage.rs:595:16
+    |
+595 |             if exclude.iter().any(|ex| entry == *ex) {
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `exclude.contains(&entry)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#manual_contains
+    = note: `-D clippy::manual-contains` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_contains)]`
+--
+error: could not compile `scion-cli` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `scion-cli` (lib test) due to 1 previous error
+--- step 2: clippy piped to head again (as at 03:49:50Z) ---

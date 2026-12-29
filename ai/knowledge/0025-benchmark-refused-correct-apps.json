@@ -1,0 +1,83 @@
+{
+  "area": [
+    "agents",
+    "testing"
+  ],
+  "evidence": [
+    {
+      "contents": "how a task is checked",
+      "path": "benchmarks/agentic/README.md"
+    },
+    {
+      "contents": "the corrected test",
+      "path": "benchmarks/agentic/tasks/cafe-basket/accept.rs"
+    }
+  ],
+  "id": "0025-benchmark-refused-correct-apps",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A task that every arm fails is a hard task.",
+      "correction": "Four of the five apps were correct. The test asked for more than the prompt."
+    },
+    {
+      "assumption": "A reference that passes and bad solutions that fail prove a hidden test.",
+      "correction": "They were written by the author of the test, with the same layout in mind."
+    }
+  ],
+  "known_limitations": [
+    "Both results are reported, the original and the corrected.",
+    "Ten of the sixteen tasks still have only solutions by the author of the test."
+  ],
+  "negative_results": [
+    {
+      "finding": "Not possible with the old test: it failed all of them.",
+      "subject": "compare arms on this task"
+    }
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "none",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "benchmarks/agentic/bench.py — `selftest cafe-basket` needs `good/one-label` to pass every gate"
+  ],
+  "remediations": [
+    {
+      "change": "The test looks for the name inside any visible label and no longer for the empty text (36362ad).",
+      "label": "ask only for what the prompt says",
+      "order": 1,
+      "verification": "Scoring the saved apps again: `none` 14 to 15, `full` 15 to 16, `compact` 15 to 16, `selective` 15, `selective-fix` 15 to 16 of 16."
+    },
+    {
+      "change": "`good/one-label` is an app an agent wrote that the old test refused.",
+      "label": "keep one refused app",
+      "order": 2,
+      "verification": "`bench.py selftest cafe-basket`"
+    }
+  ],
+  "reproduction": {
+    "test-beyond-the-prompt": [
+      "Restore `accept.rs` of `cafe-basket` from before 36362ad and run `bench.py selftest cafe-basket`: `good/one-label` is refused."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "test-beyond-the-prompt",
+      "statement": "The test wanted the product's name alone in its label, and the empty-basket text on screen next to the thank-you. The prompt mentions neither.",
+      "trigger": "A test written from the reference instead of from the prompt.",
+      "verified_by": "Reading the failed assertions of all five apps and scoring the saved apps again."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "medium",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "All five arms of the benchmark fail the same task at the acceptance test.",
+    "The refused app does everything the prompt asks for."
+  ],
+  "title": "The hidden test of a benchmark task refused every correct app",
+  "version": "1.0.0"
+}

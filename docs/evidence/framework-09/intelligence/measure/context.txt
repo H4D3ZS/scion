@@ -1,0 +1,9 @@
+task                      whole   marked    items  outline  items+outline    cut
+a button styling         192677    22371    21724    13801          35525    82%
+b transition timing       94520     9172    10612     6778          17390    82%
+c business rule          131663    32190    40190    10981          51171    61%
+d API call                79826    11326    22369     6826          29195    63%
+e persistence query      100850    14228    19113    11953          31066    69%
+f new screen             143745    42514    45947    13046          58993    59%
+h theme colours           48939    19021    26589     4317          30906    37%
+all seven                792220   150822   186544    67702         254246    68%

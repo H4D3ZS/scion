@@ -1,0 +1,32 @@
+--- a/crates/scion-web/src/bridge.rs
++++ b/crates/scion-web/src/bridge.rs
+@@ -2,10 +2,18 @@
+ //! (`inspect_tree`, `get_stores`, `get_viewport`, `set_viewport`, `tap_node`, `type_text`,
+ //! `advance_clock`).
+ 
+-use scion_core::{Insets, MotionHost, MutationOp, Runtime, Viewport, node_id_to_u64};
+-use scion_layout::{LayoutEngine, MockTextMeasurer};
++use scion_core::{
++    Insets, MotionHost, MutationOp, REDACTION_PLACEHOLDER, Runtime, UiNode, Viewport, node_id_to_u64,
++};
++use scion_layout::{LayoutEngine, MockTextMeasurer, TextTraits};
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Value, json};
++
++/// The text of `node` as an agent may see it: not what was typed into a masked field.
++fn shown_text(node: &UiNode) -> Option<&str> {
++    let is_masked = TextTraits::parse(node.text_style.font_family.as_deref()).secure;
++    node.text.as_deref().map(|text| if is_masked && !text.is_empty() { REDACTION_PLACEHOLDER } else { text })
++}
+ 
+ /// Responsive mobile/tablet device preview presets offered by the Website View shell.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+@@ -303,7 +311,7 @@
+                     "node_id": node_id_to_u64(id),
+                     "kind": format!("{:?}", node.kind),
+                     "tag": node.tag,
+-                    "text": node.text,
++                    "text": shown_text(node),
+                     "value": node.control.map(|control| control.value),
+                     "a11y_label": node.a11y_label,
+                     "hidden": node.resolved_visibility(&vp).hidden,

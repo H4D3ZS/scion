@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "id": "0008-gesture-edges-on-suspend",
+  "version": "1.0.0",
+  "title": "A drag released as the app leaves the foreground was lost, leaving the card between detents; and why slow frames fail tests that count frames",
+  "recorded": "2026-12-22",
+  "status": "resolved-with-known-limitations",
+  "severity": "medium",
+  "area": [
+    "motion",
+    "ios",
+    "android",
+    "web"
+  ],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "jobs": "CARGO_BUILD_JOBS=4",
+    "android": "Android 16 (API 36) arm64 emulator with software rendering; not a phone"
+  },
+  "symptoms": [
+    "After going to the background right after a flick, the card stayed at 110 pt, between detents, for good.",
+    "The velocity-release and layout scenarios passed or failed depending on the emulator's frame rate."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "The failed flick scenario on the emulator was a physics fault.",
+      "correction": "The frame clock caps a frame at 1/15 s, so one slow frame can step past a short overshoot. The model predicts 42.0 pt after one capped frame and the run recorded 42.006."
+    },
+    {
+      "assumption": "Gesture samples queued when the app suspends are stale and safe to drop.",
+      "correction": "Moves are. The start and the release are not: without the release no spring ever starts."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "release-dropped-on-suspend",
+      "statement": "All three hosts cleared their queued gesture samples on suspend, including a release that had not been applied yet.",
+      "verified_by": "A host test that queues a release, suspends and resumes: it ended between detents before the fix and at a detent after."
+    },
+    {
+      "id": "test-counted-frames",
+      "statement": "The acceptance app judged animations by the number of displayed frames and by an overshoot shorter than one capped frame.",
+      "verified_by": "Running the scenarios on a simulated screen at intervals from 1/120 s to 0.15 s."
+    }
+  ],
+  "reproduction": {
+    "release-dropped-on-suspend": [
+      "Make `keep_drag_edges` in crates/scion-core/src/motion.rs clear the samples.",
+      "Run `cargo test -p scion-core a_release_queued_as_the_app_leaves`; it fails."
+    ],
+    "test-counted-frames": [
+      "Require a fixed number of in-between frames in `Between::animated`.",
+      "Run `cargo test -p motion-acceptance --features acceptance slow_frames_fail_nothing`; it fails at the long intervals."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "keep the edges",
+      "change": "Suspend drops only the moves of a drag. The start, the release and scroll offsets stay queued, and the first frame back applies them.",
+      "verification": "Two `motion_host` tests, and scenario 12 on the Android emulator with a real trip to the home screen. The same scenario passed later in the iOS Simulator."
+    },
+    {
+      "order": 2,
+      "label": "judge by animation time, and throw harder",
+      "change": "The scenarios need a minimum of animated time, and the hard throw must pass 75 pt, which only a kept release velocity reaches.",
+      "verification": "`slow_frames_fail_nothing`, and `a_release_that_loses_its_velocity_fails_at_any_frame_rate` shows the check still catches a real fault."
+    }
+  ],
+  "benchmark_methodology": {
+    "principles": [
+      "When a test fails on a slow device, compute what the model predicts at that frame rate before blaming either side.",
+      "A loosened check needs a fault that it still catches."
+    ]
+  },
+  "measurements": {
+    "android_emulator_before": "17 of 18; the flick scenario failed",
+    "android_emulator_after": "18 of 18",
+    "hard_throw_peak": "87.6 pt observed, 82 to 88 pt predicted",
+    "throw_at_60_percent_of_the_velocity": "66 pt predicted, below the 75 pt limit"
+  },
+  "regression_coverage": [
+    "motion_host::tests::a_release_queued_as_the_app_leaves_still_sends_the_card_to_a_detent",
+    "motion_host::tests::a_scroll_offset_queued_as_the_app_leaves_still_applies",
+    "examples/motion-acceptance/src/tests.rs"
+  ],
+  "known_limitations": [
+    "Gestures were injected at the recognizer boundary, not made by a finger.",
+    "An emulator with software rendering says nothing about frame rates on a phone.",
+    "iOS queues its own sample type and has its own copy of the rule."
+  ],
+  "evidence": [
+    {
+      "path": "crates/scion-core/src/motion_host.rs",
+      "contents": "suspend and its tests"
+    },
+    {
+      "path": "examples/motion-acceptance/src/tests.rs",
+      "contents": "the simulated screen, its frame rates and its injected faults"
+    }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It confers no permission to relax an acceptance check without a fault that proves it still works."
+}

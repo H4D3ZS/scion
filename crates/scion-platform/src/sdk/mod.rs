@@ -47,6 +47,8 @@ pub mod media_library;
 pub mod audio;
 #[cfg(feature = "sdk-video")]
 pub mod video;
+#[cfg(feature = "sdk-background-tasks")]
+pub mod background_tasks;
 
 /// The error type the asynchronous SDK operations (biometrics, location, document picking, camera,
 /// photo picking, media-library saves, audio) return.

@@ -242,4 +242,34 @@ mod tests {
         assert_eq!(row_order(&c, &r, Some((1, true)), "pending"), vec![1]);
         assert!(row_order(&c, &r, None, "zzz").is_empty());
     }
+
+    #[test]
+    fn typing_in_the_filter_filters_rows() {
+        use scion_core::{EventKind, EventPayload, MutationOp};
+        let (c, r) = data();
+        let mut rt = Runtime::new();
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                data_table(cx, &c, &r, Theme::shadcn());
+            });
+        });
+        let handler = rt
+            .flush_mutations()
+            .iter()
+            .find_map(|op| match op {
+                MutationOp::BindEvent {
+                    event: EventKind::TextChanged,
+                    handler_id,
+                    ..
+                } => Some(*handler_id),
+                _ => None,
+            })
+            .expect("filter handler");
+        assert!(rt.dispatch_event(handler, EventPayload::Text("noah".to_string())));
+        let _ = rt.flush_mutations();
+        assert!(
+            !rt.nodes().any(|(_, n)| n.text.as_deref() == Some("Ava")),
+            "Ava is filtered out"
+        );
+    }
 }

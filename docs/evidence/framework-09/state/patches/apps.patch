@@ -1,0 +1,92 @@
+diff --git a/examples/scion-finance/src/lib.rs b/examples/scion-finance/src/lib.rs
+index d72f8ec..72e32f2 100644
+--- a/examples/scion-finance/src/lib.rs
++++ b/examples/scion-finance/src/lib.rs
+@@ -135,13 +135,11 @@ pub fn build_app(rt: &mut Runtime) {
+     }
+     // The appearance the owner picked wins over the system's, and the whole tree is built for it.
+     let chosen = Store::saved_appearance();
+-    let mut viewport = rt.viewport();
+-    viewport.dark_mode = match chosen {
+-        Appearance::System => viewport.dark_mode,
+-        Appearance::Light => false,
+-        Appearance::Dark => true,
+-    };
+-    rt.set_viewport(viewport);
++    rt.set_appearance(match chosen {
++        Appearance::System => scion::prelude::Appearance::System,
++        Appearance::Light => scion::prelude::Appearance::Light,
++        Appearance::Dark => scion::prelude::Appearance::Dark,
++    });
+     rt.build(|cx| {
+         build_finance(cx);
+     });
+diff --git a/examples/scion-finance/src/screens/dashboard.rs b/examples/scion-finance/src/screens/dashboard.rs
+index fa18212..3a50675 100644
+--- a/examples/scion-finance/src/screens/dashboard.rs
++++ b/examples/scion-finance/src/screens/dashboard.rs
+@@ -48,7 +48,7 @@ pub fn dashboard(cx: &mut UiContext<'_>, app: App) {
+                 // 1.3 and not the system's 2.0: a count that doubles stops being a badge. Ten
+                 // points becomes thirteen at the largest setting, which the disc above has room for.
+                 .text_style(
+-                    TextStyle::caption(theme).size(10.0).capped(1.3).weight(800).color(theme.accent_ink),
++                    TextStyle::caption(theme).size(10.0).max_scale(1.3).weight(800).color(theme.accent_ink),
+                 )
+                 .text_align(TextAlign::Center)
+                 .min_width(Dimension::Px(badge))
+@@ -92,7 +92,7 @@ fn net_worth_card(cx: &mut UiContext<'_>, app: App, currency: &str) {
+             cx,
+             move || store.net_worth() as f64,
+             move |v| money(v as i64, &roll_unit),
+-            // `capped` takes a Dynamic Type multiplier, not a point size, so `.capped(44.0)` here
++            // `max_scale` takes a Dynamic Type multiplier, not a point size, and the 44 that was here
+             // did not hold the number to 44pt — it replaced the display role's own 1.35 cap with a
+             // 44x one, letting the net worth scale the full 2.0 and crowd the card. Leaving the
+             // role's cap in place is what was meant.
+diff --git a/examples/scion-gallery/src/lib.rs b/examples/scion-gallery/src/lib.rs
+index e6485f4..e42ddb3 100644
+--- a/examples/scion-gallery/src/lib.rs
++++ b/examples/scion-gallery/src/lib.rs
+@@ -131,14 +131,11 @@ pub fn build_app(rt: &mut Runtime) {
+         state.preset = p;
+         STATE.with(|s| s.set(state));
+     }
+-    let dark = match state.appearance {
+-        Appearance::System => rt.viewport().dark_mode,
+-        Appearance::Light => false,
+-        Appearance::Dark => true,
+-    };
+-    let mut vp = rt.viewport();
+-    vp.dark_mode = dark;
+-    rt.set_viewport(vp);
++    rt.set_appearance(match state.appearance {
++        Appearance::System => scion_ui::prelude::Appearance::System,
++        Appearance::Light => scion_ui::prelude::Appearance::Light,
++        Appearance::Dark => scion_ui::prelude::Appearance::Dark,
++    });
+     let handles = build_gallery(rt, state.preset);
+     handles.tab.set(state.tab);
+     handles.catalog.set(state.lab);
+diff --git a/examples/scion-travel/src/lib.rs b/examples/scion-travel/src/lib.rs
+index 38259c6..cb68656 100644
+--- a/examples/scion-travel/src/lib.rs
++++ b/examples/scion-travel/src/lib.rs
+@@ -124,13 +124,11 @@ pub fn build_app(rt: &mut Runtime) {
+     // The appearance the traveller picked wins over the system's, and the whole tree is built
+     // for it.
+     let chosen = Store::saved_appearance();
+-    let mut viewport = rt.viewport();
+-    viewport.dark_mode = match chosen {
+-        Appearance::System => viewport.dark_mode,
+-        Appearance::Light => false,
+-        Appearance::Dark => true,
+-    };
+-    rt.set_viewport(viewport);
++    rt.set_appearance(match chosen {
++        Appearance::System => scion::prelude::Appearance::System,
++        Appearance::Light => scion::prelude::Appearance::Light,
++        Appearance::Dark => scion::prelude::Appearance::Dark,
++    });
+     rt.build(|cx| {
+         build_travel(cx);
+     });

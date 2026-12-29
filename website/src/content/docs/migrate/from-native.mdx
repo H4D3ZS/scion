@@ -120,7 +120,7 @@ Native teams moving to Scion keep business rules in pure Rust crates (`domain-*`
 
 - **Same layout geometry on both platforms:** `taffy` computes exact `(x, y, width, height)` frames in Rust and snaps coordinates to physical pixels (`(v * scale_factor).round() / scale_factor`). Apple Auto Layout (`translatesAutoresizingMaskIntoConstraints = true`) and Android `ConstraintLayout` are bypassed for standard Scion trees so iOS and Android never diverge visually.
 - **No Xcode/Gradle repo drift:** Your repository stays pure Rust. When you want to profile in Xcode Instruments or archive from Xcode's GUI, `scion open ios` generates an ephemeral `.scion/ios/App.xcodeproj` on demand.
-- **Cross-platform iOS development for Android/Linux/Windows engineers:** With [Phonycode & external `vphone`](../../guides/phonycode-vphone/), Android/Linux engineers can compile `aarch64-apple-ios` binaries (`scion phonycode build`) and run functional iOS verification without owning a dedicated Mac for every seat.
+- **iOS work that needs no Mac, and the work that does:** `scion check`, `scion verify` and `cargo test` run on Linux and Windows without any Apple SDK, so layout and logic are verified on every seat. Linking, signing and running an iOS app happen on a Mac ([Phonycode, and what is blocked](../../guides/phonycode-vphone/)); building for iOS off a Mac is blocked pending legal review.
 
 ## Adopt Incrementally
 

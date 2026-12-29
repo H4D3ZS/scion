@@ -1,0 +1,954 @@
+{
+ "note": "`captured` is real tool output with home paths replaced; `transcribed` is copied from the named document or source; `constructed` was written by hand to test precision.",
+ "fixtures": [
+  {
+   "file": "hallucinated_method.txt",
+   "provenance": "captured",
+   "source": "cargo check --example hallucinated_method (scratch app)",
+   "expect": {
+    "id": "api.unknown-method",
+    "status": "verified",
+    "class": "unsupported_api",
+    "suggestions": [
+     "hstack"
+    ],
+    "line": 3,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "hallucinated_method.jsonl",
+   "provenance": "captured",
+   "source": "the same check with --message-format=json; artifact lines removed",
+   "expect": {
+    "id": "api.unknown-method",
+    "status": "verified",
+    "class": "unsupported_api",
+    "suggestions": [
+     "hstack"
+    ],
+    "line": 3,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "hallucinated_method_no_suggestion.txt",
+   "provenance": "captured",
+   "source": "cargo check --example hallucinated_method_no_suggestion (scratch app)",
+   "expect": {
+    "id": "api.unknown-method",
+    "status": "verified",
+    "class": "unsupported_api",
+    "suggestions": [],
+    "origin": "application"
+   }
+  },
+  {
+   "file": "hallucinated_function.txt",
+   "provenance": "captured",
+   "source": "cargo check --example hallucinated_function (scratch app)",
+   "expect": {
+    "id": "api.unknown-name",
+    "status": "probable",
+    "class": "unsupported_api",
+    "suggestions": [
+     "app_bar"
+    ],
+    "origin": "application"
+   }
+  },
+  {
+   "file": "hallucinated_import.txt",
+   "provenance": "captured",
+   "source": "cargo check --example hallucinated_import (scratch app)",
+   "expect": {
+    "id": "api.unknown-path",
+    "status": "verified",
+    "class": "unsupported_api",
+    "suggestions": [
+     "NavigationPhase"
+    ],
+    "origin": "application"
+   }
+  },
+  {
+   "file": "hallucinated_module.txt",
+   "provenance": "captured",
+   "source": "cargo check --example hallucinated_module (scratch app)",
+   "expect": {
+    "id": "api.unknown-path",
+    "status": "verified",
+    "class": "unsupported_api",
+    "suggestions": [],
+    "origin": "application"
+   }
+  },
+  {
+   "file": "hallucinated_assoc.txt",
+   "provenance": "captured",
+   "source": "cargo check --example hallucinated_assoc (scratch app)",
+   "expect": {
+    "id": "api.unknown-method",
+    "status": "verified",
+    "class": "unsupported_api",
+    "suggestions": [
+     "midnight"
+    ],
+    "origin": "application"
+   }
+  },
+  {
+   "file": "unknown_type.txt",
+   "provenance": "captured",
+   "source": "cargo check --example unknown_type (scratch app)",
+   "expect": {
+    "id": "api.unknown-name",
+    "status": "probable",
+    "class": "unsupported_api",
+    "suggestions": [
+     "NodeBuilder"
+    ],
+    "origin": "application"
+   }
+  },
+  {
+   "file": "trait_not_in_scope.txt",
+   "provenance": "captured",
+   "source": "cargo check --example trait_not_in_scope (scratch app)",
+   "expect": {
+    "id": "api.trait-not-in-scope",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   },
+   "near_miss_of": "api.unknown-method"
+  },
+  {
+   "file": "missing_import.txt",
+   "provenance": "captured",
+   "source": "cargo check --example missing_import (scratch app)",
+   "expect": {
+    "id": "api.missing-import",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   },
+   "near_miss_of": "api.unknown-name"
+  },
+  {
+   "file": "app_type_method.txt",
+   "provenance": "captured",
+   "source": "cargo check --example app_type_method (scratch app)",
+   "expect": {
+    "id": "rustc.E0599",
+    "status": "verified",
+    "class": "rust_compilation",
+    "line": 2,
+    "origin": "application"
+   },
+   "near_miss_of": "api.unknown-method"
+  },
+  {
+   "file": "feature_gated.txt",
+   "provenance": "captured",
+   "source": "cargo check --example feature_gated (scratch app)",
+   "expect": {
+    "id": "api.feature-disabled",
+    "status": "verified",
+    "class": "dependency_incompatibility",
+    "origin": "application"
+   },
+   "near_miss_of": "api.unknown-path"
+  },
+  {
+   "file": "unlinked_crate.txt",
+   "provenance": "captured",
+   "source": "cargo check without the dependency",
+   "expect": {
+    "id": "deps.scion-not-linked",
+    "status": "verified",
+    "class": "dependency_incompatibility",
+    "origin": "application"
+   },
+   "near_miss_of": "api.unknown-path"
+  },
+  {
+   "file": "wrong_arg_count.txt",
+   "provenance": "captured",
+   "source": "cargo check --example wrong_arg_count (scratch app)",
+   "expect": {
+    "id": "api.arity",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   }
+  },
+  {
+   "file": "borrow_e0499.txt",
+   "provenance": "captured",
+   "source": "cargo check --example borrow_e0499 (scratch app)",
+   "expect": {
+    "id": "app.cx-borrowed-twice",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   }
+  },
+  {
+   "file": "closure_e0373.txt",
+   "provenance": "captured",
+   "source": "cargo check --example closure_e0373 (scratch app)",
+   "expect": {
+    "id": "rustc.E0373",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   }
+  },
+  {
+   "file": "moved_e0382.txt",
+   "provenance": "captured",
+   "source": "cargo check --example moved_e0382 (scratch app)",
+   "expect": {
+    "id": "rustc.E0382",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   }
+  },
+  {
+   "file": "mismatched_e0308.txt",
+   "provenance": "captured",
+   "source": "cargo check --example mismatched_e0308 (scratch app)",
+   "expect": {
+    "id": "rustc.E0308",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   }
+  },
+  {
+   "file": "app_panic.txt",
+   "provenance": "captured",
+   "source": "cargo run --example app_panic",
+   "expect": {
+    "id": "app.panic",
+    "status": "verified",
+    "class": "application_source",
+    "line": 3,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "framework_panic.txt",
+   "provenance": "captured",
+   "source": "cargo run --example framework_panic",
+   "expect": {
+    "id": "runtime.panic",
+    "status": "probable",
+    "class": "application_source",
+    "origin": "unknown"
+   },
+   "near_miss_of": "app.panic"
+  },
+  {
+   "file": "failing_test.txt",
+   "provenance": "captured",
+   "source": "cargo test --lib (scratch app)",
+   "expect": {
+    "id": "app.test-failed",
+    "status": "verified",
+    "class": "application_source",
+    "origin": "application"
+   },
+   "near_miss_of": "build.cargo-race"
+  },
+  {
+   "file": "undefined_symbol.txt",
+   "provenance": "captured",
+   "source": "cargo build with an undefined extern",
+   "expect": {
+    "id": "native.undefined-symbol",
+    "status": "verified",
+    "class": "native_platform_integration"
+   }
+  },
+  {
+   "file": "two_versions.txt",
+   "provenance": "captured",
+   "source": "cargo check with two versions of one crate",
+   "expect": {
+    "id": "deps.duplicate-crate-versions",
+    "status": "verified",
+    "class": "dependency_incompatibility"
+   },
+   "near_miss_of": "rustc.E0308"
+  },
+  {
+   "file": "corrupt_metadata.txt",
+   "provenance": "captured",
+   "source": "rustc against a truncated .rlib",
+   "expect": {
+    "id": "build.corrupt-artifact",
+    "status": "verified",
+    "class": "build_artifact_corruption"
+   }
+  },
+  {
+   "file": "disk_full.txt",
+   "provenance": "captured",
+   "source": "rustc writing to a full 6 MB disk image",
+   "expect": {
+    "id": "host.disk-full",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "permission_denied.txt",
+   "provenance": "captured",
+   "source": "rustc on a mode-000 source file",
+   "expect": {
+    "id": "permissions.denied",
+    "status": "verified",
+    "class": "permissions"
+   }
+  },
+  {
+   "file": "dep_version.txt",
+   "provenance": "captured",
+   "source": "cargo check",
+   "expect": {
+    "id": "deps.version-unavailable",
+    "status": "verified",
+    "class": "dependency_incompatibility"
+   }
+  },
+  {
+   "file": "dep_feature.txt",
+   "provenance": "captured",
+   "source": "cargo check",
+   "expect": {
+    "id": "deps.unknown-feature",
+    "status": "verified",
+    "class": "dependency_incompatibility"
+   }
+  },
+  {
+   "file": "dep_name.txt",
+   "provenance": "captured",
+   "source": "cargo check",
+   "expect": {
+    "id": "deps.package-not-found",
+    "status": "verified",
+    "class": "dependency_incompatibility"
+   }
+  },
+  {
+   "file": "dep_missing_path.txt",
+   "provenance": "captured",
+   "source": "cargo check",
+   "expect": {
+    "id": "deps.manifest-missing",
+    "status": "verified",
+    "class": "dependency_incompatibility"
+   },
+   "near_miss_of": "build.cargo-race"
+  },
+  {
+   "file": "dep_locked.txt",
+   "provenance": "captured",
+   "source": "cargo check --locked",
+   "expect": {
+    "id": "deps.lockfile-out-of-date",
+    "status": "verified",
+    "class": "dependency_incompatibility"
+   }
+  },
+  {
+   "file": "missing_target.txt",
+   "provenance": "captured",
+   "source": "cargo check --target riscv64gc-unknown-linux-gnu",
+   "expect": {
+    "id": "toolchain.target-missing",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "unknown_target.txt",
+   "provenance": "captured",
+   "source": "cargo check --target aarch64-ios-apple",
+   "expect": {
+    "id": "toolchain.target-unknown",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "wrapper_missing.txt",
+   "provenance": "captured",
+   "source": "RUSTC_WRAPPER=<missing program> cargo check",
+   "expect": {
+    "id": "toolchain.wrapper-missing",
+    "status": "verified",
+    "class": "sdk_configuration"
+   },
+   "near_miss_of": "build.cargo-race"
+  },
+  {
+   "file": "ndk_linker_missing.txt",
+   "provenance": "captured",
+   "source": "cargo build --target aarch64-linux-android with the NDK off PATH",
+   "expect": {
+    "id": "android.ndk-linker-missing",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "ndk_linker_unset.txt",
+   "provenance": "captured",
+   "source": "cargo build --target aarch64-linux-android with no linker set",
+   "expect": {
+    "id": "android.host-linker-used",
+    "status": "verified",
+    "class": "sdk_configuration"
+   },
+   "near_miss_of": "native.link-failed"
+  },
+  {
+   "file": "lock_wait.txt",
+   "provenance": "captured",
+   "source": "two cargo builds in one directory; exit 0",
+   "expect": {
+    "id": "build.lock-wait",
+    "status": "verified",
+    "class": "concurrent_compilation"
+   },
+   "near_miss_of": "build.cargo-race"
+  },
+  {
+   "file": "codesign_no_identity.txt",
+   "provenance": "captured",
+   "source": "codesign -s <absent identity>",
+   "expect": {
+    "id": "signing.no-identity",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "codesign_unsigned.txt",
+   "provenance": "captured",
+   "source": "codesign -v on an unsigned binary",
+   "expect": {
+    "id": "signing.unsigned",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "simctl_not_booted.txt",
+   "provenance": "captured",
+   "source": "xcrun simctl with nothing booted",
+   "expect": {
+    "id": "deploy.no-device",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "devicectl_no_device.txt",
+   "provenance": "captured",
+   "source": "xcrun devicectl with an absent device",
+   "expect": {
+    "id": "deploy.no-device",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "adb_no_device.txt",
+   "provenance": "captured",
+   "source": "adb with nothing attached",
+   "expect": {
+    "id": "deploy.no-device",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "xcrun_sdk.txt",
+   "provenance": "captured",
+   "source": "xcrun --sdk visionos99",
+   "expect": {
+    "id": "sdk.apple-sdk-missing",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "aapt2_link.txt",
+   "provenance": "captured",
+   "source": "aapt2 link with an unbound namespace prefix",
+   "expect": {
+    "id": "android.manifest-invalid",
+    "status": "verified",
+    "class": "native_platform_integration"
+   }
+  },
+  {
+   "file": "apksigner_fail.txt",
+   "provenance": "captured",
+   "source": "apksigner sign with an absent keystore",
+   "expect": {
+    "id": "signing.keystore-unreadable",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "apksigner_verify.txt",
+   "provenance": "captured",
+   "source": "apksigner verify on a file that is not an APK",
+   "expect": {
+    "id": "signing.apk-malformed",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "check_text.txt",
+   "provenance": "captured",
+   "source": "scion check .",
+   "expect": {
+    "id": "scion.SCION017",
+    "status": "verified",
+    "class": "application_source",
+    "line": 2,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "check.json",
+   "provenance": "captured",
+   "source": "scion check . --json",
+   "expect": {
+    "id": "scion.SCION017",
+    "status": "verified",
+    "class": "application_source",
+    "line": 2,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "doctor_text.txt",
+   "provenance": "captured",
+   "source": "scion doctor",
+   "expect": {
+    "id": "doctor.build:gc",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "doctor.json",
+   "provenance": "captured",
+   "source": "scion doctor --json",
+   "expect": {
+    "id": "doctor.build:gc",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "cargo_race.txt",
+   "provenance": "captured",
+   "source": "cargo test --workspace while a detached clippy was still running (lines 435-479 of the 2026-12-22 race experiment)",
+   "expect": {
+    "id": "build.cargo-race",
+    "status": "probable",
+    "class": "concurrent_compilation",
+    "occurrences": 5
+   }
+  },
+  {
+   "file": "cargo_race_permissions.txt",
+   "provenance": "captured",
+   "source": "cargo test with the test binary made non-executable",
+   "expect": {
+    "id": "permissions.not-executable",
+    "status": "verified",
+    "class": "permissions"
+   },
+   "near_miss_of": "build.cargo-race"
+  },
+  {
+   "file": "framework_clippy.txt",
+   "provenance": "captured",
+   "source": "cargo clippy in the framework checkout",
+   "expect": {
+    "id": "clippy.manual_contains",
+    "status": "verified",
+    "class": "framework_internals",
+    "origin": "framework",
+    "line": 595
+   }
+  },
+  {
+   "file": "doctor_disk_low.txt",
+   "provenance": "captured",
+   "source": "scion doctor on 2026-12-22",
+   "expect": {
+    "id": "doctor.build:disk",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "gc_sweep.txt",
+   "provenance": "transcribed",
+   "source": "docs/RSI_BUILD_GC_INCIDENT.md",
+   "expect": {
+    "id": "build.gc-sweep",
+    "status": "verified",
+    "class": "build_artifact_corruption"
+   }
+  },
+  {
+   "file": "web_link_error.txt",
+   "provenance": "transcribed",
+   "source": "ai/knowledge/0002-cross-platform-motion-runtime.json",
+   "expect": {
+    "id": "web.missing-host-import",
+    "status": "verified",
+    "class": "native_platform_integration"
+   }
+  },
+  {
+   "file": "profile_mismatch.txt",
+   "provenance": "transcribed",
+   "source": "format string in crates/scion-ios-deploy/src/signing.rs, invented names",
+   "expect": {
+    "id": "signing.profile-mismatch",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "near_passing_test_names.txt",
+   "provenance": "constructed",
+   "source": "signature text inside a passing test name",
+   "expect": {
+    "id": "unknown",
+    "status": "unknown",
+    "class": "unknown",
+    "evidence": 0
+   },
+   "near_miss_of": "host.disk-full"
+  },
+  {
+   "file": "near_quoted_source.txt",
+   "provenance": "constructed",
+   "source": "signature text inside quoted source",
+   "expect": {
+    "id": "rustc.E0308",
+    "status": "verified",
+    "class": "rust_compilation",
+    "line": 4,
+    "origin": "application"
+   },
+   "near_miss_of": "host.disk-full"
+  },
+  {
+   "file": "near_std_type_method.txt",
+   "provenance": "constructed",
+   "source": "a missing method on a standard library type",
+   "expect": {
+    "id": "rustc.E0599",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   },
+   "near_miss_of": "api.unknown-method"
+  },
+  {
+   "file": "near_third_party_path.txt",
+   "provenance": "constructed",
+   "source": "a missing item in a crate that is not Scion",
+   "expect": {
+    "id": "rustc.E0432",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   },
+   "near_miss_of": "api.unknown-path"
+  },
+  {
+   "file": "near_missing_crate_not_target.txt",
+   "provenance": "constructed",
+   "source": "E0463 for a crate, not for a target",
+   "expect": {
+    "id": "rustc.E0463",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application"
+   },
+   "near_miss_of": "toolchain.target-missing"
+  },
+  {
+   "file": "near_race_split_across_steps.txt",
+   "provenance": "constructed",
+   "source": "the race texts in two unrelated commands",
+   "expect": {
+    "id": "unknown",
+    "status": "unknown",
+    "class": "unknown"
+   },
+   "near_miss_of": "build.cargo-race"
+  },
+  {
+   "file": "near_other_link_error.txt",
+   "provenance": "constructed",
+   "source": "a LinkError for an import Scion does not own",
+   "expect": {
+    "id": "unknown",
+    "status": "unknown",
+    "class": "unknown"
+   },
+   "near_miss_of": "web.missing-host-import"
+  },
+  {
+   "file": "near_app_motion_file.txt",
+   "provenance": "constructed",
+   "source": "an app file whose name contains motion",
+   "expect": {
+    "id": "app.panic",
+    "status": "verified",
+    "class": "application_source",
+    "line": 12,
+    "origin": "application"
+   },
+   "near_miss_of": "motion.panic"
+  },
+  {
+   "file": "near_app_crates_dir.txt",
+   "provenance": "constructed",
+   "source": "an app workspace member under crates/ with a scion- prefix",
+   "expect": {
+    "id": "app.panic",
+    "status": "verified",
+    "class": "application_source",
+    "origin": "application"
+   },
+   "near_miss_of": "framework.panic"
+  },
+  {
+   "file": "near_should_panic.txt",
+   "provenance": "constructed",
+   "source": "an expected panic in a passing run",
+   "expect": {
+    "id": "unknown",
+    "status": "unknown",
+    "class": "unknown"
+   },
+   "near_miss_of": "app.panic"
+  },
+  {
+   "file": "near_unrecognised_first_error.txt",
+   "provenance": "constructed",
+   "source": "an error no signature knows",
+   "expect": {
+    "id": "unknown",
+    "status": "unknown",
+    "class": "unknown",
+    "quote": "error: the frobnicator is out of phase"
+   },
+   "near_miss_of": "native.link-failed"
+  },
+  {
+   "file": "near_success.txt",
+   "provenance": "constructed",
+   "source": "a successful build",
+   "expect": {
+    "id": "unknown",
+    "status": "unknown",
+    "class": "unknown",
+    "evidence": 0
+   },
+   "near_miss_of": "build.lock-wait"
+  },
+  {
+   "file": "near_warning_only.txt",
+   "provenance": "constructed",
+   "source": "signature text inside a warning",
+   "expect": {
+    "id": "unknown",
+    "status": "unknown",
+    "class": "unknown"
+   },
+   "near_miss_of": "build.corrupt-artifact"
+  },
+  {
+   "file": "doctor_injected_fix.txt",
+   "provenance": "constructed",
+   "source": "a doctor line followed by a hostile `fix:`",
+   "expect": {
+    "id": "doctor.android:ndk",
+    "status": "verified",
+    "class": "sdk_configuration"
+   }
+  },
+  {
+   "file": "error_then_signing.txt",
+   "provenance": "constructed",
+   "source": "a compiler error, then a failure of another tool",
+   "expect": {
+    "id": "rustc.E0308",
+    "status": "verified",
+    "class": "rust_compilation",
+    "line": 7,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "warning_then_signing.txt",
+   "provenance": "constructed",
+   "source": "a warning, then a failure of another tool",
+   "expect": {
+    "id": "signing.no-identity",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "near_simulated_failure_in_test.txt",
+   "provenance": "constructed",
+   "source": "a passing test that prints a failure text, then a real compiler error",
+   "expect": {
+    "id": "rustc.E0308",
+    "status": "verified",
+    "class": "rust_compilation",
+    "line": 7,
+    "origin": "application"
+   },
+   "near_miss_of": "host.disk-full"
+  },
+  {
+   "file": "near_audit_skipped.txt",
+   "provenance": "constructed",
+   "source": "a line that says the binary audit was skipped",
+   "expect": {
+    "id": "unknown",
+    "status": "unknown",
+    "class": "unknown"
+   },
+   "near_miss_of": "deploy.release-binary"
+  },
+  {
+   "file": "store_preflight.txt",
+   "provenance": "constructed",
+   "source": "the error `scion ship` prints for a failed binary audit",
+   "expect": {
+    "id": "deploy.release-binary",
+    "status": "verified",
+    "class": "signing_deployment"
+   }
+  },
+  {
+   "file": "unlinked_framework_crate.txt",
+   "provenance": "constructed",
+   "source": "unlinked_crate.txt with a framework crate name",
+   "expect": {
+    "id": "deps.scion-not-linked",
+    "status": "verified",
+    "class": "dependency_incompatibility",
+    "origin": "application"
+   },
+   "near_miss_of": "api.unknown-path"
+  },
+  {
+   "file": "borrow_e0597.txt",
+   "provenance": "constructed",
+   "source": "a dangling borrow with no closure",
+   "expect": {
+    "id": "rustc.E0597",
+    "status": "verified",
+    "class": "rust_compilation",
+    "line": 5,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "panic_after_tests.txt",
+   "provenance": "constructed",
+   "source": "a failed test run, then a panic of another program",
+   "expect": {
+    "id": "app.test-failed",
+    "status": "verified",
+    "class": "application_source",
+    "line": 4,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "model_deref_signal.txt",
+   "provenance": "captured",
+   "source": "cargo test --no-run on an answer of Qwen2.5-Coder-7B-Instruct Q3_K_M (local model benchmark run qwen7b-q3-17k, item debug-repair, condition none); the error block, with the trailer shortened",
+   "expect": {
+    "id": "app.signal-value-dereferenced",
+    "status": "probable",
+    "class": "rust_compilation",
+    "line": 17,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "model_cx_in_closure.txt",
+   "provenance": "captured",
+   "source": "cargo test --no-run on an answer of Qwen2.5-Coder-7B-Instruct Q3_K_M (local model benchmark run qwen7b-q3-17k, item gen-signup-form, condition full); the error block, with the trailer shortened",
+   "expect": {
+    "id": "app.cx-inside-closure",
+    "status": "verified",
+    "class": "rust_compilation",
+    "line": 25,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "model_on_click.txt",
+   "provenance": "captured",
+   "source": "cargo test --no-run on an answer of Qwen2.5-Coder-7B-Instruct Q3_K_M (local model benchmark run qwen7b-q3-17k, item gen-counter, condition retrieval); the error block, with the trailer shortened",
+   "expect": {
+    "id": "app.handler-name",
+    "status": "verified",
+    "class": "rust_compilation",
+    "line": 17,
+    "origin": "application"
+   }
+  },
+  {
+   "file": "doctest_out_dir_missing.txt",
+   "provenance": "captured",
+   "source": "cargo test -p scion-cli on this repository at 6ce44e2 (gate a53-test1, 2026-12-26 02:07): rustdoc was handed a build-script OUT_DIR that did not exist; the rustdoc command line was shortened",
+   "expect": {
+    "id": "build.out-dir-missing",
+    "status": "probable",
+    "class": "build_artifact_corruption"
+   }
+  },
+  {
+   "file": "model_arity.txt",
+   "provenance": "captured",
+   "source": "cargo test --no-run on an answer of Qwen2.5-Coder-7B-Instruct Q3_K_M (local model benchmark run qwen7b-q3-17k, item gen-counter, condition retrieval); the error block",
+   "expect": {
+    "id": "api.arity",
+    "status": "verified",
+    "class": "rust_compilation",
+    "origin": "application",
+    "line": 18
+   }
+  }
+ ]
+}

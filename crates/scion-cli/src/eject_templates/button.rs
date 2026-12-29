@@ -42,7 +42,6 @@ pub fn button<'a>(cx: &'a mut UiContext<'_>, label: impl Into<String>, variant: 
         .min_height(theme.min_hit)
         .padding(Theme::inset_vh(theme.s, theme.l))
         .width(Dimension::Percent(100.0))
-        .spring(SpringSpec::snappy())
         .haptic(if variant == Variant::Primary { HapticStyle::Medium } else { HapticStyle::Light })
         .touch_feedback_style(theme.feedback, feedback)
 }

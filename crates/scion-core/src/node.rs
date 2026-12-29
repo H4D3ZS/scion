@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use crate::embed::{GestureOwnership, NativeViewSlot, WebViewConfig};
 use crate::id::{HandlerId, NodeId};
 use crate::media::Rgba;
+use crate::control::{A11yState, A11yTree, ControlStyle};
 use crate::mutation::{
     A11yRole, ContentMode, EventKind, HapticStyle, ImageSource, ProgressValue, ReturnKeyType,
     SpringSpec, TransitionSpec, WidgetKind,
@@ -47,6 +48,7 @@ impl Transform {
         opacity: 1.0,
     };
 }
+use crate::surface::{Corners, Gradient, Shadow, SurfaceStyle};
 use crate::viewport::{FluidValue, Insets, LogicalInsets, Orientation, SizeClass, SizeTier, Viewport};
 
 /// Concrete layout container strategy mapped 1:1 to `taffy::Style` in `scion-layout`.
@@ -472,7 +474,8 @@ pub struct ResolvedTextStyle {
     pub weight: u16,
     /// Packed `0xRRGGBBAA` color.
     pub color_rgba: u32,
-    /// Registered custom font family name (`None` resolves to the native system font).
+    /// Font family name, or a `scion:` traits list (see [`crate::TEXT_TRAITS_PREFIX`]). `None` is
+    /// the native system font.
     pub font_family: Option<String>,
 }
 
@@ -637,6 +640,9 @@ pub struct UiNode {
     pub kind: WidgetKind,
     /// Optional semantic tag for `scion mcp` and `scion verify` inspection.
     pub tag: Option<String>,
+    /// Where this node was given its entrance or exit, which tells it apart from an unrelated node
+    /// of the same kind when a rebuild matches old content to new.
+    pub motion_site: Option<&'static std::panic::Location<'static>>,
     /// Parent node, or `None` for the root screen.
     pub parent: Option<NodeId>,
     /// Ordered child node IDs.
@@ -661,17 +667,15 @@ pub struct UiNode {
     pub overlay_dismiss_on_backdrop: bool,
     /// GPU compositor transform applied without a layout pass (the `DirtyKind::PaintOnly` fast path).
     pub transform: Option<Transform>,
-    /// Shared-element hero-transition tag matched across routes / overlay sheets.
-    pub shared_element: Option<String>,
-    /// Whether this container docks to the top of the software keyboard, tracking the IME curve.
-    pub keyboard_docked: bool,
     /// Staggered entrance animation `(index, delay_ms)` for list-item cascades.
     pub entrance_stagger: Option<(usize, u32)>,
     /// Current value for a `WidgetKind::ProgressBar`.
     pub progress: Option<ProgressValue>,
+    /// State of a `WidgetKind::Slider`, `Switch` or `Spinner`.
+    pub control: Option<ControlStyle>,
     /// Interruptible velocity-retaining spring applied to this node's animations.
     pub spring: Option<SpringSpec>,
-    /// Haptic feedback style triggered natively when this node is tapped.
+    /// Haptic feedback style triggered natively when this node is tapped or its control moves.
     pub haptic: Option<HapticStyle>,
     /// Optional declarative 120fps animation transition for frame and visibility updates.
     pub transition: Option<TransitionSpec>,
@@ -683,20 +687,32 @@ pub struct UiNode {
     pub a11y_hint: Option<String>,
     /// Whether assistive technology announces this node as unavailable.
     pub a11y_disabled: bool,
+    /// Checked, selected, expanded and value, as assistive technology announces them.
+    pub a11y_state: A11yState,
+    /// How assistive technology navigates this node and its descendants (`Auto`, `Group`, `Modal`,
+    /// or `Hidden`).
+    pub a11y_tree: A11yTree,
     /// Stable identifier for UI tests (`accessibilityIdentifier` on iOS, the node's
     /// resource-id and tag on Android, `data-testid` on the web); never spoken.
     pub test_id: Option<String>,
     /// Typography settings.
     pub text_style: ResolvedTextStyle,
+    /// Whether the text is a password. Set the first time the field masks it, and not cleared when the
+    /// user has it shown: [`Self::shown_text`] is what a tool may repeat.
+    pub is_secret: bool,
     /// Background color, corner radius, and border settings.
     pub background: BackgroundStyle,
+    /// Shadow, gradient and corner choice, for a node that has any.
+    pub surface: Option<Box<SurfaceStyle>>,
     /// Visibility and opacity settings.
     pub visibility: VisibilityStyle,
+    /// Whether taps, long presses, swipes, pans and submits inside this node are ignored.
+    pub inert: bool,
     /// Layout constraints consumed by `scion-layout`.
     pub layout: LayoutStyle,
     /// Responsive overrides keyed by [`SizeClass`], [`SizeTier`], or [`Orientation`].
     pub responsive_rules: Vec<ResponsiveRule>,
-    /// Latest DPI-snapped frame computed by `scion-layout`.
+    /// Latest DPI-snapped frame computed by `scion-layout`, in screen coordinates.
     pub frame: Option<Frame>,
     /// Latest scrollable content size computed by `scion-layout`.
     pub content_size: Option<Size>,
@@ -732,6 +748,7 @@ impl UiNode {
             id,
             kind,
             tag: None,
+            motion_site: None,
             parent,
             children: Vec::new(),
             text: None,
@@ -744,10 +761,9 @@ impl UiNode {
             is_overlay: false,
             overlay_dismiss_on_backdrop: false,
             transform: None,
-            shared_element: None,
-            keyboard_docked: false,
             entrance_stagger: None,
             progress: None,
+            control: None,
             spring: None,
             haptic: None,
             transition: None,
@@ -755,10 +771,15 @@ impl UiNode {
             a11y_role: A11yRole::None,
             a11y_hint: None,
             a11y_disabled: false,
+            a11y_state: A11yState::default(),
+            a11y_tree: A11yTree::Auto,
             test_id: None,
             text_style: ResolvedTextStyle::default(),
+            is_secret: false,
             background: BackgroundStyle::default(),
+            surface: None,
             visibility: VisibilityStyle::default(),
+            inert: false,
             layout,
             responsive_rules: Vec::new(),
             frame: None,
@@ -772,6 +793,20 @@ impl UiNode {
             min_lines: 1,
             event_handlers: BTreeMap::new(),
         }
+    }
+
+    /// The text as anyone but the user may see it: a tree dump ends up in logs, screenshots and the
+    /// context of an agent. What was typed into a password field is
+    /// [`REDACTION_PLACEHOLDER`](crate::REDACTION_PLACEHOLDER), also while the user has it shown.
+    #[must_use]
+    pub fn shown_text(&self) -> Option<&str> {
+        let is_hidden = |text: &str| self.is_secret && !text.is_empty();
+        self.text.as_deref().map(|text| if is_hidden(text) { crate::REDACTION_PLACEHOLDER } else { text })
+    }
+
+    /// Remembers that the text is a password once the style masks it.
+    pub(crate) fn note_masking(&mut self) {
+        self.is_secret |= crate::text_traits::is_masked(self.text_style.font_family.as_deref());
     }
 
     /// Returns `true` if this widget kind displays text by default.
@@ -947,15 +982,23 @@ fn apply_responsive_layout(target: &mut LayoutStyle, style: &ResponsiveStyle) {
 /// without exposing structural arena mutation during reactive evaluation.
 pub struct NodePatch<'a> {
     node: &'a mut UiNode,
+    viewport: Viewport,
+    reads_viewport: bool,
     layout_changed: bool,
 }
 
 impl<'a> NodePatch<'a> {
-    pub(crate) fn new(node: &'a mut UiNode) -> Self {
+    pub(crate) fn new(node: &'a mut UiNode, viewport: Viewport) -> Self {
         Self {
             node,
+            viewport,
+            reads_viewport: false,
             layout_changed: false,
         }
+    }
+
+    pub(crate) fn reads_viewport(&self) -> bool {
+        self.reads_viewport
     }
 
     pub(crate) fn layout_changed(&self) -> bool {
@@ -966,6 +1009,48 @@ impl<'a> NodePatch<'a> {
     #[inline]
     pub fn id(&self) -> NodeId {
         self.node.id
+    }
+
+    /// The viewport as it is now. A closure that reads it runs again whenever the viewport changes:
+    /// the keyboard, a rotation, the text size, light and dark.
+    ///
+    /// [`UiContext::viewport`](crate::UiContext::viewport) is the same value read once, while the
+    /// screen is built. What is computed from that one keeps the size the window had then.
+    ///
+    /// ```
+    /// use scion_core::{Insets, Runtime, Viewport};
+    /// let mut rt = Runtime::new();
+    /// let bar = rt.build(|cx| {
+    ///     cx.view(|_| {})
+    ///         .reactive(|patch| {
+    ///             let bottom = patch.viewport().keyboard_height;
+    ///             patch.set_padding(Insets { bottom, ..Insets::ZERO });
+    ///         })
+    ///         .id()
+    /// });
+    /// rt.set_viewport(Viewport { keyboard_height: 336.0, ..rt.viewport() });
+    /// rt.flush_mutations();
+    /// assert_eq!(rt.get_node(bar).unwrap().layout.padding.bottom, 336.0);
+    /// ```
+    #[must_use]
+    pub fn viewport(&mut self) -> Viewport {
+        self.reads_viewport = true;
+        self.viewport
+    }
+
+    /// Content size of a scroll container from the last layout pass, `None` before the first.
+    #[inline]
+    #[must_use]
+    pub fn content_size(&self) -> Option<Size> {
+        self.node.content_size
+    }
+
+    /// Where the last layout pass put the node, in screen coordinates; `None` before the first. A
+    /// hidden node keeps the frame it had.
+    #[inline]
+    #[must_use]
+    pub fn frame(&self) -> Option<Frame> {
+        self.node.frame
     }
 
     /// Sets the node's text payload.
@@ -989,8 +1074,13 @@ impl<'a> NodePatch<'a> {
 
     /// Sets the resolved typography (size, weight, color, family). `scion_ui`'s theme
     /// `TextStyle` converts into it, so `patch.set_text_style(TextStyle::title(theme))` works.
+    ///
+    /// The node's typeface, line height, letter spacing, alignment and line limit stay unless the
+    /// new style sets them.
     pub fn set_text_style(&mut self, style: impl Into<ResolvedTextStyle>) {
-        let style = style.into();
+        let mut style = style.into();
+        style.font_family =
+            crate::text_traits::restyle(self.node.text_style.font_family.as_deref(), style.font_family.take());
         if self.node.text_style != style {
             if (self.node.text_style.font_size - style.font_size).abs() > f32::EPSILON
                 || self.node.text_style.weight != style.weight
@@ -999,6 +1089,7 @@ impl<'a> NodePatch<'a> {
                 self.layout_changed = true;
             }
             self.node.text_style = style;
+            self.node.note_masking();
         }
     }
 
@@ -1021,6 +1112,49 @@ impl<'a> NodePatch<'a> {
         self.node.a11y_disabled = disabled;
     }
 
+    /// Sets what assistive technology says about the node's state (checked, selected, open).
+    pub fn set_a11y_state(&mut self, state: A11yState) {
+        self.node.a11y_state = state;
+    }
+
+    /// Sets how assistive technology navigates this node and its children.
+    pub fn set_a11y_tree(&mut self, tree: A11yTree) {
+        self.node.a11y_tree = tree;
+    }
+
+    /// Marks this node and its descendants as silent decoration (`true`) or back to default (`false`).
+    pub fn set_a11y_hidden(&mut self, hidden: bool) {
+        self.node.a11y_tree = if hidden { A11yTree::Hidden } else { A11yTree::Auto };
+    }
+
+    /// Moves a slider to `value` (snapped to its range and step), or turns a switch on with `1.0`.
+    pub fn set_control_value(&mut self, value: f32) {
+        if let Some(control) = &mut self.node.control {
+            control.value = control.snap(value);
+        }
+    }
+
+    /// Sets whether a slider or switch can be used.
+    pub fn set_control_enabled(&mut self, enabled: bool) {
+        if let Some(control) = &mut self.node.control {
+            control.enabled = enabled;
+        }
+    }
+
+    /// Recolors a slider, switch or spinner (packed `0xRRGGBBAA`; `0` for the platform's own).
+    pub fn set_control_colors(&mut self, active: u32, track: u32, thumb: u32) {
+        if let Some(control) = &mut self.node.control {
+            (control.active_rgba, control.track_rgba, control.thumb_rgba) = (active, track, thumb);
+        }
+    }
+
+    /// Moves a progress bar to `value`. Nodes of another kind have no progress to move.
+    pub fn set_progress(&mut self, value: ProgressValue) {
+        if let Some(progress) = &mut self.node.progress {
+            *progress = value;
+        }
+    }
+
     /// Navigates a `WebView` node to a new URL and policy.
     pub fn set_web_view(&mut self, config: WebViewConfig) {
         self.node.web_view = Some(config);
@@ -1039,10 +1173,27 @@ impl<'a> NodePatch<'a> {
         }
     }
 
+    /// Limits the text to `lines` lines, ending in an ellipsis; `0` shows every line.
+    pub fn set_max_lines(&mut self, lines: u16) {
+        let family = crate::text_traits::set(self.node.text_style.font_family.as_deref(), "lines", &lines.to_string());
+        if self.node.text_style.font_family != family {
+            self.node.text_style.font_family = family;
+            self.layout_changed = true;
+        }
+    }
+
     /// Sets fluid font size resolved smoothly against viewport width.
     pub fn set_fluid_font_size(&mut self, fluid: Option<FluidValue>) {
         if self.node.layout.fluid_font_size != fluid {
             self.node.layout.fluid_font_size = fluid;
+            self.layout_changed = true;
+        }
+    }
+
+    /// Sets the padding.
+    pub fn set_padding(&mut self, padding: Insets) {
+        if self.node.layout.padding != padding {
+            self.node.layout.padding = padding;
             self.layout_changed = true;
         }
     }
@@ -1065,10 +1216,13 @@ impl<'a> NodePatch<'a> {
 
     /// Sets percentage width (`0.0..=100.0`).
     pub fn set_width_pct(&mut self, width_pct: Option<f32>) {
-        if self.node.layout.width_pct != width_pct {
+        let previous = self.node.layout.width_pct;
+        if previous != width_pct {
             self.node.layout.width_pct = width_pct;
             if let Some(p) = width_pct {
                 self.node.layout.width = Dimension::Percent(p);
+            } else if previous.map(Dimension::Percent) == Some(self.node.layout.width) {
+                self.node.layout.width = Dimension::Auto;
             }
             self.layout_changed = true;
         }
@@ -1076,10 +1230,13 @@ impl<'a> NodePatch<'a> {
 
     /// Sets percentage height (`0.0..=100.0`).
     pub fn set_height_pct(&mut self, height_pct: Option<f32>) {
-        if self.node.layout.height_pct != height_pct {
+        let previous = self.node.layout.height_pct;
+        if previous != height_pct {
             self.node.layout.height_pct = height_pct;
             if let Some(p) = height_pct {
                 self.node.layout.height = Dimension::Percent(p);
+            } else if previous.map(Dimension::Percent) == Some(self.node.layout.height) {
+                self.node.layout.height = Dimension::Auto;
             }
             self.layout_changed = true;
         }
@@ -1144,12 +1301,33 @@ impl<'a> NodePatch<'a> {
         self.node.background = background;
     }
 
+    /// Sets the drop shadow ([`Shadow::NONE`] for none at all).
+    pub fn set_shadow(&mut self, shadow: Shadow) {
+        self.node.surface.get_or_insert_default().shadow = Some(shadow);
+    }
+
+    /// Sets the gradient painted over the fill; `None` removes it.
+    pub fn set_gradient(&mut self, gradient: Option<Gradient>) {
+        self.node.surface.get_or_insert_default().gradient = gradient;
+    }
+
+    /// Sets which corners the corner radius applies to.
+    pub fn set_corners(&mut self, corners: Corners) {
+        self.node.surface.get_or_insert_default().corners = corners;
+    }
+
     /// Sets hidden flag.
     pub fn set_hidden(&mut self, hidden: bool) {
         if self.node.visibility.hidden != hidden {
             self.node.visibility.hidden = hidden;
             self.layout_changed = true;
         }
+    }
+
+    /// Takes the node and everything inside it out of use, or puts it back; see
+    /// [`NodeBuilder::inert`](crate::NodeBuilder::inert).
+    pub fn set_inert(&mut self, inert: bool) {
+        self.node.inert = inert;
     }
 
     /// Sets view opacity in `0.0..=1.0`.
@@ -1166,6 +1344,7 @@ impl<'a> NodePatch<'a> {
     }
 
     /// Updates the virtualized item count for a `LazyList` node.
+    #[deprecated(note = "it counts the rows of `lazy_list`, which shows nothing; use `scion_ui::virtual_list`")]
     pub fn set_lazy_item_count(&mut self, count: usize) {
         if self.node.lazy_item_count != Some(count) {
             self.node.lazy_item_count = Some(count);

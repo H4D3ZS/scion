@@ -46,7 +46,7 @@ impl ProtocolKind {
 }
 
 /// Authentication mechanism attached to a [`HostConnection`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthKind {
     /// No authentication (loopback / local dev server).
     None,
@@ -65,6 +65,25 @@ pub enum AuthKind {
         /// Optional endpoint password.
         password: Option<String>,
     },
+}
+
+/// Which kind it is, and nothing a log could be used with: a connection is printed whenever one fails.
+impl std::fmt::Debug for AuthKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const HIDDEN: &str = "[REDACTED]";
+        match self {
+            Self::None => f.write_str("None"),
+            Self::BearerToken(_) => f.debug_tuple("BearerToken").field(&HIDDEN).finish(),
+            Self::WsTicket(_) => f.debug_tuple("WsTicket").field(&HIDDEN).finish(),
+            Self::Password(_) => f.debug_tuple("Password").field(&HIDDEN).finish(),
+            Self::RelayOffer { server_id, daemon_public_key_b64, password } => f
+                .debug_struct("RelayOffer")
+                .field("server_id", server_id)
+                .field("daemon_public_key_b64", daemon_public_key_b64)
+                .field("password", &password.as_ref().map(|_| HIDDEN))
+                .finish(),
+        }
+    }
 }
 
 /// Live connection state of a configured remote host.

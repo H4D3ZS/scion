@@ -1,8 +1,8 @@
 //! Unified iOS target discovery and deployment provider abstraction.
 //!
-//! Covers physical USB/Wi-Fi devices (`UsbmuxdProvider`), macOS Xcode Simulators
-//! (`XcodeSimProvider`), and virtual iPhones (`VPhoneProvider`) behind one consistent
-//! [`IosTarget`] model and [`IosTargetProvider`] trait.
+//! Covers physical USB/Wi-Fi devices (`UsbmuxdProvider`) and macOS Xcode Simulators
+//! (`XcodeSimProvider`) behind one consistent [`IosTarget`] model and [`IosTargetProvider`] trait.
+//! A virtual iPhone is a class of its own, which [`TargetPolicy`] blocks.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ pub enum IosTargetKind {
     PhysicalWifi,
     /// macOS Xcode iOS Simulator managed by `xcrun simctl`.
     XcodeSimulator,
-    /// Virtual iPhone (`vphone-windows`, `vphone-linux`, or `vphone-cli`) managed via `vphoned`.
+    /// Virtual iPhone. Blocked: see [`TargetPolicy`].
     VPhone,
 }
 
@@ -50,7 +50,8 @@ impl IosTargetKind {
         }
     }
 
-    /// Parses a user-facing `--target` kind selector (`usb`, `wifi`, `sim`, `vphone`).
+    /// Parses a user-facing `--target` kind selector (`usb`, `wifi`, `sim`; `vphone` is known in order
+    /// to be refused).
     #[must_use]
     pub fn parse_selector(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -63,6 +64,70 @@ impl IosTargetKind {
             _ => None,
         }
     }
+}
+
+/// The reason code of every answer about a virtual iPhone.
+pub const VIRTUAL_IOS_NOT_AUTHORIZED: &str = "virtual-ios-not-authorized";
+
+/// Which classes of target may be used at all.
+///
+/// Virtual iOS execution is blocked until qualified legal review ends (the owner's ruling of
+/// 2026-12-29), on every host. No flag, environment variable or `scion.toml` key changes that: the only
+/// policy a program can have is [`Self::CURRENT`], and its row changes in a commit that cites a ruling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetPolicy {
+    permits_virtual: bool,
+}
+
+impl TargetPolicy {
+    /// The policy in force.
+    pub const CURRENT: Self = Self { permits_virtual: false };
+
+    /// What no program can have: the mock of a virtual iPhone is reached through it.
+    #[cfg(test)]
+    pub(crate) const PERMITTED: Self = Self { permits_virtual: true };
+
+    /// Refuses `kind` when its class is blocked. Asked before a provider is made, a socket opened or a
+    /// file read.
+    pub fn require(self, kind: IosTargetKind) -> Result<(), DeployError> {
+        if kind != IosTargetKind::VPhone || self.permits_virtual {
+            return Ok(());
+        }
+        Err(DeployError::Blocked(format!(
+            "virtual iOS execution is not authorized ({VIRTUAL_IOS_NOT_AUTHORIZED})\n  \
+             Scion does not run iOS on a virtual device while the licence question is under review.\n  \
+             Nothing was started. Use an iPhone (--target usb), or `scion verify` for layout."
+        )))
+    }
+
+    /// Refuses a `--target` that names a virtual iPhone, whether or not there is one.
+    pub fn require_selector(self, selector: Option<&str>) -> Result<(), DeployError> {
+        match selector.map(str::trim).and_then(|raw| raw.split(':').next()).and_then(IosTargetKind::parse_selector) {
+            Some(kind) => self.require(kind),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The provider that reaches targets of this kind, if `policy` permits their class.
+pub(crate) fn provider_under(
+    policy: TargetPolicy,
+    kind: IosTargetKind,
+) -> Result<Box<dyn IosTargetProvider>, DeployError> {
+    policy.require(kind)?;
+    Ok(match kind {
+        IosTargetKind::PhysicalUsb | IosTargetKind::PhysicalWifi => Box::new(UsbmuxdProvider),
+        IosTargetKind::XcodeSimulator => Box::new(crate::sim::XcodeSimProvider),
+        IosTargetKind::VPhone => Box::new(crate::vphone::VPhoneProvider::from_env()),
+    })
+}
+
+/// The provider that installs on, launches on and reads targets of this kind.
+///
+/// # Errors
+/// [`DeployError::Blocked`] for a virtual iPhone, before anything is started.
+pub fn provider_for(kind: IosTargetKind) -> Result<Box<dyn IosTargetProvider>, DeployError> {
+    provider_under(TargetPolicy::CURRENT, kind)
 }
 
 /// Capabilities supported by a discovered [`IosTarget`].
@@ -229,7 +294,7 @@ impl IosTargetProvider for UsbmuxdProvider {
         Box::pin(async move {
             Err(DeployError::Device(format!(
                 "screenshots over usbmuxd are not supported on physical device '{}'; \
-                 use Xcode Simulator or vphone for automated screenshot capture",
+                 on a Mac, the Simulator takes them (--target sim)",
                 target.id
             )))
         })
@@ -261,6 +326,10 @@ impl IosTargetProvider for UsbmuxdProvider {
 pub struct ProviderDiscoveryStatus {
     /// Provider name (`"usbmuxd"`, `"xcode_sim"`, `"vphone"`).
     pub provider: String,
+    /// `passed`, `failed`, or `blocked` for a class that was not asked because it may not be used.
+    pub state: &'static str,
+    /// The reason code of a blocked class.
+    pub reason: Option<&'static str>,
     /// `true` when discovery succeeded without transport errors.
     pub ok: bool,
     /// Number of targets discovered.
@@ -269,8 +338,24 @@ pub struct ProviderDiscoveryStatus {
     pub note: Option<String>,
 }
 
+impl ProviderDiscoveryStatus {
+    /// The row for the class of virtual iPhones, which are not looked for.
+    pub(crate) fn virtual_blocked() -> Self {
+        let why = TargetPolicy::CURRENT.require(IosTargetKind::VPhone).err().map(|blocked| blocked.to_string());
+        Self {
+            provider: "vphone".to_string(),
+            state: "blocked",
+            reason: Some(VIRTUAL_IOS_NOT_AUTHORIZED),
+            ok: false,
+            count: 0,
+            // One line of a table: the first one says it.
+            note: why.and_then(|why| why.lines().next().map(str::to_string)),
+        }
+    }
+}
+
 /// Aggregates discovered targets across a slice of providers, isolating individual provider
-/// failures so an offline `usbmuxd` or absent `vphone` VM never breaks discovery of other targets.
+/// failures so an offline `usbmuxd` never breaks discovery of other targets.
 pub async fn discover_from_providers(
     providers: &[&dyn IosTargetProvider],
 ) -> (Vec<IosTarget>, Vec<ProviderDiscoveryStatus>) {
@@ -282,6 +367,8 @@ pub async fn discover_from_providers(
             Ok(found) => {
                 statuses.push(ProviderDiscoveryStatus {
                     provider: provider.provider_name().to_string(),
+                    state: "passed",
+                    reason: None,
                     ok: true,
                     count: found.len(),
                     note: None,
@@ -291,6 +378,8 @@ pub async fn discover_from_providers(
             Err(err) => {
                 statuses.push(ProviderDiscoveryStatus {
                     provider: provider.provider_name().to_string(),
+                    state: "failed",
+                    reason: None,
                     ok: false,
                     count: 0,
                     note: Some(err.to_string()),
@@ -320,10 +409,29 @@ pub async fn discover_from_providers(
 }
 
 /// Resolves a `--target <id|name|kind>` selector deterministically against discovered targets.
+///
+/// # Errors
+/// When nothing or more than one target fits, and [`DeployError::Blocked`] when a virtual iPhone is
+/// named. One is never chosen for the user, whatever else is missing.
 pub fn select_target<'a>(
     targets: &'a [IosTarget],
     selector: Option<&str>,
 ) -> Result<&'a IosTarget, DeployError> {
+    select_target_under(TargetPolicy::CURRENT, targets, selector)
+}
+
+pub(crate) fn select_target_under<'a>(
+    policy: TargetPolicy,
+    targets: &'a [IosTarget],
+    selector: Option<&str>,
+) -> Result<&'a IosTarget, DeployError> {
+    policy.require_selector(selector)?;
+    let target = find_target(targets, selector)?;
+    policy.require(target.kind)?;
+    Ok(target)
+}
+
+fn find_target<'a>(targets: &'a [IosTarget], selector: Option<&str>) -> Result<&'a IosTarget, DeployError> {
     if targets.is_empty() {
         return Err(DeployError::Device(
             "no iOS targets discovered (run `scion devices --ios` or `scion phonycode doctor`)"
@@ -332,36 +440,31 @@ pub fn select_target<'a>(
     }
 
     let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
-        // Default selection order when --target is omitted:
-        // 1. Single physical USB device
-        // 2. Single running vphone VM
-        // 3. Single booted Xcode simulator
-        // 4. Single target overall
-        let usb: Vec<&IosTarget> = targets
-            .iter()
-            .filter(|t| t.kind == IosTargetKind::PhysicalUsb)
-            .collect();
+        // Default selection order when --target is omitted: the single USB device, the single booted
+        // Simulator, the single target. A virtual iPhone is no substitute for either, so it is not
+        // among them.
+        let targets: Vec<&IosTarget> = targets.iter().filter(|t| t.kind != IosTargetKind::VPhone).collect();
+        let usb: Vec<&IosTarget> = targets.iter().copied().filter(|t| t.kind == IosTargetKind::PhysicalUsb).collect();
         if usb.len() == 1 {
             return Ok(usb[0]);
         }
-        let vphones: Vec<&IosTarget> = targets
-            .iter()
-            .filter(|t| t.kind == IosTargetKind::VPhone)
-            .collect();
-        if vphones.len() == 1 && usb.is_empty() {
-            return Ok(vphones[0]);
-        }
         let booted_sims: Vec<&IosTarget> = targets
             .iter()
+            .copied()
             .filter(|t| {
                 t.kind == IosTargetKind::XcodeSimulator && t.state.eq_ignore_ascii_case("booted")
             })
             .collect();
-        if booted_sims.len() == 1 && usb.is_empty() && vphones.is_empty() {
+        if booted_sims.len() == 1 && usb.is_empty() {
             return Ok(booted_sims[0]);
         }
         if targets.len() == 1 {
-            return Ok(&targets[0]);
+            return Ok(targets[0]);
+        }
+        if targets.is_empty() {
+            return Err(DeployError::Device(
+                "no iPhone or Simulator discovered (run `scion devices --ios`)".into(),
+            ));
         }
         let summary: Vec<String> = targets
             .iter()
@@ -378,7 +481,7 @@ pub fn select_target<'a>(
         return Ok(t);
     }
 
-    // 2. Exact kind selector (`usb`, `wifi`, `sim`, `vphone`).
+    // 2. Exact kind selector (`usb`, `wifi`, `sim`).
     if let Some(kind) = IosTargetKind::parse_selector(raw) {
         let matching: Vec<&IosTarget> = targets.iter().filter(|t| t.kind == kind).collect();
         if matching.len() == 1 {
@@ -483,19 +586,53 @@ mod tests {
         ];
 
         assert_eq!(select_target(&list, Some("00008020-usb")).unwrap().name, "Dev-iPhone");
-        assert_eq!(select_target(&list, Some("vphone")).unwrap().kind, IosTargetKind::VPhone);
         assert_eq!(select_target(&list, Some("sim")).unwrap().id, "SIM-BOOTED");
         assert_eq!(select_target(&list, Some("Dev-iPhone")).unwrap().id, "00008020-USB");
         // Default prefers the single physical USB device.
         assert_eq!(select_target(&list, None).unwrap().id, "00008020-USB");
     }
 
+    /// R4 of the virtual-iPhone contract: it was the default when no USB iPhone was attached. R7: nor
+    /// does it stand in for a phone that was asked for.
     #[test]
-    fn default_selector_prefers_vphone_when_no_usb_device_present() {
-        let list = vec![
-            target("vphone:127.0.0.1:1339", "vphone", IosTargetKind::VPhone, "ready"),
-            target("SIM-OFF", "iPhone 15", IosTargetKind::XcodeSimulator, "shutdown"),
-        ];
-        assert_eq!(select_target(&list, None).unwrap().kind, IosTargetKind::VPhone);
+    fn a_virtual_iphone_is_never_chosen_for_the_user() {
+        let phone = target("vphone:127.0.0.1:1339", "vphone", IosTargetKind::VPhone, "ready");
+        let sim = |state| target("SIM", "iPhone 15", IosTargetKind::XcodeSimulator, state);
+        for policy in [TargetPolicy::CURRENT, TargetPolicy::PERMITTED] {
+            for asked in [None, Some("usb"), Some("wifi")] {
+                assert!(select_target_under(policy, std::slice::from_ref(&phone), asked).is_err(), "{policy:?}, {asked:?}");
+            }
+            for state in ["shutdown", "booted"] {
+                let list = [phone.clone(), sim(state)];
+                assert_eq!(select_target_under(policy, &list, None).unwrap().id, "SIM", "{policy:?}, {state}");
+            }
+        }
+    }
+
+    fn blocked<T>(answer: Result<T, DeployError>) -> bool {
+        matches!(answer, Err(DeployError::Blocked(ref why)) if why.contains(VIRTUAL_IOS_NOT_AUTHORIZED))
+    }
+
+    /// R1: every operation goes through the provider of its target, and there is none for this class.
+    /// The policy has no host in it, so the answer is the same on the three of them.
+    #[test]
+    fn a_virtual_iphone_has_no_provider_and_cannot_be_named() {
+        assert!(blocked(provider_for(IosTargetKind::VPhone)));
+        for kind in [IosTargetKind::PhysicalUsb, IosTargetKind::PhysicalWifi, IosTargetKind::XcodeSimulator] {
+            assert!(provider_for(kind).is_ok(), "{kind:?}");
+        }
+
+        let phone = target("6F1C", "Lab phone", IosTargetKind::VPhone, "ready");
+        let list = [target("00008020-USB", "Dev-iPhone", IosTargetKind::PhysicalUsb, "connected"), phone];
+        for named in ["vphone", "VPhone", " virtual ", "vm", "v_phone", "vphone:127.0.0.1:1339"] {
+            assert!(blocked(TargetPolicy::CURRENT.require_selector(Some(named))), "{named}");
+            assert!(blocked(select_target(&list, Some(named))), "{named}");
+            assert!(blocked(select_target(&[], Some(named))), "{named}, with nothing discovered");
+        }
+        // One that a provider listed under a name of its own.
+        assert!(blocked(select_target(&list, Some("6F1C"))) && blocked(select_target(&list, Some("Lab phone"))));
+        for named in [None, Some("usb"), Some("sim"), Some("Dev-iPhone"), Some("vphone-lab")] {
+            assert!(TargetPolicy::CURRENT.require_selector(named).is_ok(), "{named:?}");
+        }
     }
 }

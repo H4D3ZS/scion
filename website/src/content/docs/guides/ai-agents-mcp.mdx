@@ -17,6 +17,14 @@ Scion is designed from day one so AI coding agents can write, verify, and inspec
   ```
 - **Fetch directly over HTTP:** Every deployment of this site serves the exact repo-synced files at [`llms.txt`](../../llms.txt), [`SKILL.md`](../../SKILL.md), and the discovery index at [`.well-known/agent-skills/index.json`](../../.well-known/agent-skills/index.json). Every Rust recipe in `SKILL.md` runs as a compile-verified doctest in CI.
 
+- **Get only what one task needs:**
+  ```bash
+  scion docs --task "a signup form with validation"   # or a file, or - for stdin
+  scion docs --task task.md --error build.log         # adds the fix for a failure
+  scion docs --section responsive                     # one part of the guide
+  ```
+  The answer holds the closest compiled recipe, exact signatures, platform limits and test helpers, in at most 3,000 estimated tokens (`--budget`). It says what Scion does not have and what was left out. It works offline and uses no model.
+
 ## 2. Live Headless & Workspace MCP Server (`scion mcp`)
 
 ```bash
@@ -32,7 +40,8 @@ scion mcp --root /path/to/my-scion-app --read-only
 | Category | Tools | Security / Behavior |
 | --- | --- | --- |
 | **Live Runtime & VirtualClock** | `inspect_tree`, `get_signals`, `get_stores`, `get_viewport`, `set_viewport`, `advance_clock`, `tap_node`, `type_text`, `focus_node`, `submit_input`, `long_press_node`, `swipe_node`, `trigger_refresh`, `run_verify` | Deterministic `0 ms` clock advancement and DPI-snapped native bounds inspection. |
-| **Workspace Verification** | `search`, `patch_apply`, `scion_check`, `scion_verify`, `scion_imports` | Root-confined, symlink-safe path resolution (`..` and absolute paths rejected); `patch_apply` refused under `--read-only`. |
+| **Workspace Verification** | `search`, `patch_apply`, `scion_check`, `scion_verify`, `scion_imports` |
+| **Task context & API lookup** | `scion_context`, `scion_api` | Read-only and offline. `scion_context` is `scion docs --task`; `scion_api` is `scion api`. | Root-confined, symlink-safe path resolution (`..` and absolute paths rejected); `patch_apply` refused under `--read-only`. |
 | **Cross-Platform iOS Targets** | `scion_ios_devices`, `scion_ios_doctor`, `scion_ios_deploy` | `scion_ios_devices` and `scion_ios_doctor` are read-only. `scion_ios_deploy` is refused under `--read-only`, confines all paths (`app_path`, `p12_path`, `profile_path`, `out_ipa`) to the workspace root, forbids `p12_password` in MCP arguments (env var only), and enforces `--release` / 2.5.2 compliance. |
 
 When binding over HTTP on a non-loopback `--host`, `scion mcp` requires a random `Authorization: Bearer <SCION_MCP_TOKEN>` session header verified with constant-time comparison.

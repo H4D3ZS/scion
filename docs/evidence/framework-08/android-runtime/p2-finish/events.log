@@ -1,0 +1,22 @@
+Tue Dec 29 06:57:10 UTC 2026
+Status: ok
+bound before: bound text="probe" rich="rich" num=50.0 toggle=true submits=0
+passed: tapped probe.switch at 82,1731 -> bound text="probe" rich="rich" num=50.0 toggle=false submits=0
+passed: tapped probe.switch at 82,1731 -> bound text="probe" rich="rich" num=50.0 toggle=true submits=0
+dragged probe.slider from 231 to 407 at y 1616 -> bound text="probe" rich="rich" num=95.8 toggle=true submits=0
+uiautomator gave no probe tree, asking again: ERROR: null root node returned by UiTestAutomationBridge.
+uiautomator gave no probe tree, asking again: ERROR: null root node returned by UiTestAutomationBridge.
+tapped the end of probe.text_input at 542,405 -> bound text="probe" rich="rich" num=95.8 toggle=true submits=0
+sent text 42 -> bound text="probe42" rich="rich" num=95.8 toggle=true submits=0
+sent key KEYCODE_ENTER -> bound text="probe42" rich="rich" num=95.8 toggle=true submits=1
+sent key KEYCODE_BACK -> bound text="probe42" rich="rich" num=95.8 toggle=true submits=1
+uiautomator gave no probe tree, asking again: ERROR: null root node returned by UiTestAutomationBridge.
+tapped the end of probe.rich_text at 542,1360 -> bound text="probe42" rich="rich" num=95.8 toggle=true submits=1
+sent text 99 -> bound text="probe42" rich="rich99" num=95.8 toggle=true submits=1
+sent key KEYCODE_BACK -> bound text="probe42" rich="rich99" num=95.8 toggle=true submits=1
+stage=events a11y-nodes=29 views=37
+probe.readout.viewport: vp w=392.73 h=850.91 s=2.75 fs=1.00 dark=1 top=49.5 bot=48.0 left=0.0 right=0.0 kb=0.0 rtl=0
+probe.readout.sdk: sdk: not run
+probe.readout.store: store: read kept-across-restart
+probe.readout.bound: bound text="probe42" rich="rich99" num=95.8 toggle=true submits=1
+wrote docs/evidence/framework-08/android-runtime/p2-finish/events-report.json

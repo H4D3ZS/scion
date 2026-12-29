@@ -140,6 +140,9 @@ pub fn parse_frames(message: &str) -> Vec<FrameSample> {
                 hw_sync_us: u("hw_sync_us"),
                 active_hz: u16::try_from(get("active_hz")).unwrap_or(0),
                 max_hz: u16::try_from(get("max_hz")).unwrap_or(0),
+                motion_step_us: u("motion_us"),
+                input_latency_us: u("input_us"),
+                cpu_permille: u16::try_from(get("cpu_permille")).unwrap_or(u16::MAX),
             }
         })
         .filter(|s| s.frame > 0)
@@ -162,10 +165,11 @@ pub fn collect_frames(client: &Client, duration: Duration) -> Vec<FrameSample> {
 
 /// Runs `adb forward tcp:port tcp:port` when an Android device is attached; returns whether it did.
 pub fn forward_android(port: u16) -> bool {
-    let Ok(out) = Command::new("adb").arg("devices").output() else { return false };
+    let Some(adb) = crate::paths::find_adb() else { return false };
+    let Ok(out) = Command::new(&adb).arg("devices").output() else { return false };
     let attached = String::from_utf8_lossy(&out.stdout).lines().skip(1).any(|l| l.trim_end().ends_with("\tdevice"));
     attached
-        && Command::new("adb")
+        && Command::new(&adb)
             .args(["forward", &format!("tcp:{port}"), &format!("tcp:{port}")])
             .status()
             .is_ok_and(|s| s.success())

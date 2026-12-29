@@ -18,9 +18,12 @@ impl SystemUiProvider for IosSystemUi {
             StatusBarContent::DarkContent => UIStatusBarStyle::DarkContent,
             StatusBarContent::Default => UIStatusBarStyle::Default,
         };
-        // The modern status bar is view-controller driven; the app-level setters are deprecated but
-        // remain functional for apps that opt out of per-VC appearance.
-        #[allow(deprecated, reason = "app-level status bar control; the per-VC API needs a managed root VC")]
+        // By default the view controllers decide; Scion's answer with this.
+        crate::app::set_status_bar(bar_style, style.hidden);
+        // An app that Scion is embedded in may have turned that off
+        // (`UIViewControllerBasedStatusBarAppearance` = NO); these setters work only there.
+        // SAFETY: deprecated `UIApplication` methods that still exist, called on the main thread
+        // with the argument types they declare.
         unsafe {
             let _: () = msg_send![&*app, setStatusBarStyle: bar_style, animated: true];
             let _: () = msg_send![&*app, setStatusBarHidden: style.hidden, animated: true];

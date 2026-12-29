@@ -436,6 +436,7 @@ pub(super) fn attach(
 pub(super) fn fit(layer: &CAMetalLayer, bounds: CGRect, host_layer: &CALayer) {
     layer.setFrame(bounds);
     layer.setCornerRadius(host_layer.cornerRadius());
+    layer.setMaskedCorners(host_layer.maskedCorners());
     // SAFETY: `kCACornerCurveContinuous` is an immutable QuartzCore constant (iOS 13+).
     layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
 }

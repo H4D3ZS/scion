@@ -1,0 +1,22 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0373]: closure may outlive the current function, but it borrows `n`, which is owned by the current function
+ --> examples/closure_e0373.rs:3:88
+  |
+3 | fn build(rt: &mut Runtime) { rt.build(|cx| { let n = cx.use_state(0); cx.reactive_text(|| format!("{}", n.get())); }); }
+  |                                                                                        ^^               - `n` is borrowed here
+  |                                                                                        |
+  |                                                                                        may outlive borrowed value `n`
+  |
+note: function requires argument type to outlive `'static`
+ --> examples/closure_e0373.rs:3:71
+  |
+3 | fn build(rt: &mut Runtime) { rt.build(|cx| { let n = cx.use_state(0); cx.reactive_text(|| format!("{}", n.get())); }); }
+  |                                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: to force the closure to take ownership of `n` (and any other referenced variables), use the `move` keyword
+  |
+3 | fn build(rt: &mut Runtime) { rt.build(|cx| { let n = cx.use_state(0); cx.reactive_text(move || format!("{}", n.get())); }); }
+  |                                                                                        ++++
+
+For more information about this error, try `rustc --explain E0373`.
+error: could not compile `field-notes` (example "closure_e0373") due to 1 previous error
+exit: 101

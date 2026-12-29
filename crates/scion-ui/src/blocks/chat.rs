@@ -222,8 +222,11 @@ pub fn message_media_bubble<'a>(
     .width(Dimension::Percent(100.0))
 }
 
-/// A chat composer docked to the keyboard: attach button, pill message field, and a send button
+/// A chat composer for the bottom of a screen: attach button, pill message field, and a send button
 /// that lights up when there is text. `on_send` receives the trimmed text; the field clears.
+///
+/// It stays above the keyboard on a screen that makes room for one, which takes
+/// `.avoid_keyboard(KeyboardBehavior::PadBottom)` on the screen.
 pub fn chat_input_dock<'a>(
     cx: &'a mut UiContext<'_>,
     binding: Signal<String>,
@@ -283,7 +286,6 @@ pub fn chat_input_dock<'a>(
         });
     })
     .tag("chat-input-dock")
-    .keyboard_docked()
     .align_items(Align::End)
     .gap(theme.xs)
     .padding(Insets::symmetric(theme.s, theme.s))

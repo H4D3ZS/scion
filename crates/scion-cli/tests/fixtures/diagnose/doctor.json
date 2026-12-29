@@ -1,0 +1,188 @@
+{
+  "all_ok": false,
+  "shared_target_dir": "/work/scratch/lintapp/target",
+  "checks": [
+    {
+      "name": "rustup:aarch64-apple-ios-sim",
+      "ok": true,
+      "optional": false,
+      "detail": "installed",
+      "fix": null
+    },
+    {
+      "name": "rustup:aarch64-apple-ios",
+      "ok": true,
+      "optional": false,
+      "detail": "installed",
+      "fix": null
+    },
+    {
+      "name": "rustup:aarch64-linux-android",
+      "ok": true,
+      "optional": false,
+      "detail": "installed",
+      "fix": null
+    },
+    {
+      "name": "ios:xcrun-simctl",
+      "ok": true,
+      "optional": false,
+      "detail": "available",
+      "fix": null
+    },
+    {
+      "name": "java:javac",
+      "ok": true,
+      "optional": false,
+      "detail": "/usr/bin/javac (JAVA_HOME=<unset>)",
+      "fix": null
+    },
+    {
+      "name": "android:sdk",
+      "ok": true,
+      "optional": false,
+      "detail": "/Users/dev/Library/Android/sdk",
+      "fix": null
+    },
+    {
+      "name": "android:aapt2",
+      "ok": true,
+      "optional": false,
+      "detail": "/Users/dev/Library/Android/sdk/build-tools/37.0.0/aapt2",
+      "fix": null
+    },
+    {
+      "name": "android:d8",
+      "ok": true,
+      "optional": false,
+      "detail": "/Users/dev/Library/Android/sdk/build-tools/37.0.0/d8",
+      "fix": null
+    },
+    {
+      "name": "android:zipalign",
+      "ok": true,
+      "optional": false,
+      "detail": "/Users/dev/Library/Android/sdk/build-tools/37.0.0/zipalign",
+      "fix": null
+    },
+    {
+      "name": "android:apksigner",
+      "ok": true,
+      "optional": false,
+      "detail": "/Users/dev/Library/Android/sdk/build-tools/37.0.0/apksigner",
+      "fix": null
+    },
+    {
+      "name": "android:adb",
+      "ok": true,
+      "optional": false,
+      "detail": "/Users/dev/Library/Android/sdk/platform-tools/adb",
+      "fix": null
+    },
+    {
+      "name": "android:emulator",
+      "ok": true,
+      "optional": false,
+      "detail": "/Users/dev/Library/Android/sdk/emulator/emulator",
+      "fix": null
+    },
+    {
+      "name": "android:ndk",
+      "ok": true,
+      "optional": false,
+      "detail": "/Users/dev/Library/Android/sdk/ndk/30.0.16248370",
+      "fix": null
+    },
+    {
+      "name": "release:cargo-audit",
+      "ok": true,
+      "optional": true,
+      "detail": "/opt/homebrew/bin/cargo-audit",
+      "fix": null
+    },
+    {
+      "name": "release:bundletool",
+      "ok": false,
+      "optional": true,
+      "detail": "bundletool not installed (needed for --format aab)",
+      "fix": "brew install bundletool"
+    },
+    {
+      "name": "release:tart",
+      "ok": false,
+      "optional": true,
+      "detail": "tart not installed (optional: needed for --cloud macOS VM)",
+      "fix": "brew install cirruslabs/cli/tart"
+    },
+    {
+      "name": "build:gc",
+      "ok": false,
+      "optional": false,
+      "detail": "the Cargo build GC is active: an ordinary host build sweeps 'stale' units across every target triple, deleting iOS, Android, wasm and CLI artifacts it never built",
+      "fix": "printf '[build.gc]\\nenabled = false\\n' >> .cargo/config.toml"
+    },
+    {
+      "name": "build:eviction",
+      "ok": true,
+      "optional": false,
+      "detail": "all target artifacts present",
+      "fix": null
+    },
+    {
+      "name": "build:disk",
+      "ok": true,
+      "optional": false,
+      "detail": "47.0 GiB free, reserve 10.0 GiB",
+      "fix": null
+    },
+    {
+      "name": "build:legacy-cache",
+      "ok": true,
+      "optional": false,
+      "detail": "no pre-versioning cache layouts left behind",
+      "fix": null
+    },
+    {
+      "name": "build:cargo",
+      "ok": true,
+      "optional": false,
+      "detail": "cargo 1.102.0 (6ac1245fa 2026-12-14) (huacnlee/cargo 0.103.0-3, https://huacnlee.github.io/cargo/) (fork; upstream fallback available)",
+      "fix": null
+    },
+    {
+      "name": "build:sccache",
+      "ok": true,
+      "optional": true,
+      "detail": "installed at /opt/homebrew/bin/sccache but not enabled; opt in with SCION_SCCACHE=1 (measured ~0.03-0.06s slower per incremental build on this workload)",
+      "fix": null
+    },
+    {
+      "name": "store:ios-info-plist",
+      "ok": true,
+      "optional": true,
+      "detail": "ready to submit",
+      "fix": null
+    },
+    {
+      "name": "store:ios-privacy-manifest",
+      "ok": true,
+      "optional": true,
+      "detail": "ready to submit",
+      "fix": null
+    },
+    {
+      "name": "store:android-manifest",
+      "ok": true,
+      "optional": true,
+      "detail": "ready to submit",
+      "fix": null
+    },
+    {
+      "name": "store:android-16kb-pages",
+      "ok": true,
+      "optional": true,
+      "detail": "ready to submit",
+      "fix": null
+    }
+  ]
+}

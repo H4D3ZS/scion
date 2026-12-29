@@ -86,7 +86,7 @@ pub fn node_json(rt: &Runtime, id: NodeId, native_class: &str) -> Option<String>
         insets(vp.safe_insets),
         owns_safe_area,
         signals.join(","),
-        node.text.as_deref().map_or_else(|| "null".to_string(), string),
+        node.shown_text().map_or_else(|| "null".to_string(), string),
         node.a11y_label.as_deref().map_or_else(|| "null".to_string(), string),
         node.visibility.hidden,
         node.children.len(),
@@ -109,7 +109,7 @@ pub fn tree_json(rt: &Runtime, max_nodes: usize) -> String {
             continue;
         }
         let Some(node) = rt.get_node(id) else { continue };
-        let label = node.text.as_deref().or(node.a11y_label.as_deref()).unwrap_or_default();
+        let label = node.shown_text().or(node.a11y_label.as_deref()).unwrap_or_default();
         let label: String = label.chars().take(40).collect();
         out.push(format!(
             "{{\"id\":{},\"depth\":{depth},\"kind\":{},\"tag\":{},\"frame\":{},\"label\":{},\"hidden\":{}}}",
@@ -130,6 +130,7 @@ pub fn tree_json(rt: &Runtime, max_nodes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::redact::REDACTION_PLACEHOLDER;
 
     /// Absolute frames as `scion-layout` stores them: screen 0,0; stack 10,20; label 14,26.
     fn set_absolute_frames(rt: &mut Runtime) {
@@ -141,6 +142,52 @@ mod tests {
         ];
         for (id, frame) in ids.iter().zip(frames) {
             rt.sync_layout_frame(*id, frame);
+        }
+    }
+
+    #[test]
+    fn a_password_is_in_no_dump() {
+        let mut rt = Runtime::new();
+        let (masked, open) = rt.build(|cx| {
+            let secret = cx.create_signal("hunter2".to_string());
+            let name = cx.create_signal("ada".to_string());
+            let mut fields = None;
+            cx.screen(|cx| {
+                let masked = cx.text_input(secret).font_family("scion:secure").id();
+                fields = Some((masked, cx.text_input(name).id()));
+            });
+            fields.expect("fields")
+        });
+        let dumps = [tree_json(&rt, 100), node_json(&rt, masked, "UITextField").expect("node")];
+        for dump in &dumps {
+            assert!(!dump.contains("hunter2") && dump.contains(REDACTION_PLACEHOLDER), "{dump}");
+        }
+        assert!(dumps[0].contains("ada") && node_json(&rt, open, "UITextField").expect("node").contains("ada"));
+    }
+
+    /// The eye button changes what the user sees. It does not make the password a developer's.
+    #[test]
+    fn a_password_the_user_looks_at_is_in_no_dump_either() {
+        let mut rt = Runtime::new();
+        let (field, shown) = rt.build(|cx| {
+            let secret = cx.create_signal("hunter2".to_string());
+            let shown = cx.create_signal(false);
+            let mut field = None;
+            cx.screen(|cx| {
+                let input = cx.text_input(secret).font_family("scion:secure").reactive(move |patch| {
+                    let family = if shown.get() { None } else { Some("scion:secure".to_string()) };
+                    patch.set_text_style(crate::ResolvedTextStyle { font_family: family, ..Default::default() });
+                });
+                field = Some(input.id());
+            });
+            (field.expect("field"), shown)
+        });
+        rt.flush_mutations();
+        shown.set(true);
+        rt.flush_mutations();
+        assert_eq!(rt.get_node(field).expect("node").text_style.font_family, None, "the characters are visible");
+        for dump in [tree_json(&rt, 100), node_json(&rt, field, "UITextField").expect("node")] {
+            assert!(!dump.contains("hunter2") && dump.contains(REDACTION_PLACEHOLDER), "{dump}");
         }
     }
 

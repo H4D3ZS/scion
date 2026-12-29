@@ -15,8 +15,8 @@ use scion_cli::ios_deploy::{
 use scion_cli::mcp::McpServer;
 use scion_cli::workspace::Workspace;
 use scion_ios_deploy::{
-    BoxFuture, DeployError, IosTarget, IosTargetCapabilities, IosTargetKind, IosTargetProvider,
-    LaunchOptions, LaunchResult, LogLineCb, ProgressCb, SigningPolicy, VPhoneConfig,
+    BoxFuture, DEFAULT_DEPLOYMENT_TARGET, DeployError, IosTarget, IosTargetCapabilities, IosTargetKind,
+    IosTargetProvider, LaunchOptions, LaunchResult, LogLineCb, ProgressCb, SigningPolicy, VPhoneConfig,
     VPhoneProvider, VPhoneTransport, discover_from_providers, import_ios_sdk, materialize_shims,
     phonycode_build_env, select_target, validate_ios_sdk,
 };
@@ -73,10 +73,10 @@ fn synthetic_ios_sdk_import_shim_and_env_synthesis() {
         "expected missing libSystem diagnostic, got: {err}"
     );
 
-    // Valid synthetic SDK imports cleanly and clamps deployment target >= 16.0.
+    // Valid synthetic SDK imports cleanly and clamps deployment target up to the project floor.
     let imported = import_ios_sdk(&valid_sdk, &config_path).unwrap();
     assert_eq!(imported.version, "18.2");
-    assert_eq!(imported.deployment_target, "16.0");
+    assert_eq!(imported.deployment_target, DEFAULT_DEPLOYMENT_TARGET);
     assert!(config_path.is_file());
 
     // Config stores only the external path (no SDK files copied alongside sdks.toml).
@@ -113,14 +113,17 @@ fn synthetic_ios_sdk_import_shim_and_env_synthesis() {
 
     let env = phonycode_build_env(&imported, &shims, "/usr/bin/clang", Some("/usr/bin"));
     assert_eq!(env.get("SDKROOT").map(String::as_str), Some(imported.path.to_str().unwrap()));
-    assert_eq!(env.get("IPHONEOS_DEPLOYMENT_TARGET").map(String::as_str), Some("16.0"));
+    assert_eq!(
+        env.get("IPHONEOS_DEPLOYMENT_TARGET").map(String::as_str),
+        Some(DEFAULT_DEPLOYMENT_TARGET)
+    );
     assert_eq!(
         env.get("CARGO_TARGET_AARCH64_APPLE_IOS_LINKER").map(String::as_str),
         Some(shims.linker_path.to_str().unwrap())
     );
     assert_eq!(env.get("CC_aarch64_apple_ios").map(String::as_str), Some("/usr/bin/clang"));
     let cflags = env.get("CFLAGS_aarch64_apple_ios").unwrap();
-    assert!(cflags.contains("-target arm64-apple-ios16.0"));
+    assert!(cflags.contains(&format!("-target arm64-apple-ios{DEFAULT_DEPLOYMENT_TARGET}")));
     assert!(cflags.contains("-isysroot"));
     assert!(env.get("PATH").unwrap().starts_with(shim_dir.to_str().unwrap()));
 
@@ -283,8 +286,8 @@ fn multi_provider_aggregation_combines_usb_sim_and_live_mock_vphone() {
         assert!(targets[1].capabilities.foldable);
         assert_eq!(targets[2].kind, IosTargetKind::XcodeSimulator);
 
-        // Selector resolution by kind, id, and name.
-        assert_eq!(select_target(&targets, Some("vphone")).unwrap().kind, IosTargetKind::VPhone);
+        // Selector resolution by kind, id, and name. One that is listed is still not one to choose.
+        assert!(select_target(&targets, Some("vphone")).unwrap_err().to_string().starts_with("blocked: "));
         assert_eq!(select_target(&targets, Some("sim")).unwrap().id, "SIM-IPHONE-16-PRO");
         assert_eq!(select_target(&targets, Some("Dev-iPhone")).unwrap().id, "00008020-DEV-PHONE");
 
@@ -304,7 +307,7 @@ fn multi_provider_aggregation_combines_usb_sim_and_live_mock_vphone() {
 }
 
 #[test]
-fn release_guardrails_reject_vphone_adhoc_and_wasmi_binaries() {
+fn guardrails_reject_a_virtual_target_adhoc_releases_and_wasmi_binaries() {
     let tmp = temp_dir("guardrails");
     let app = tmp.join("Guarded.app");
     fs::create_dir_all(&app).unwrap();
@@ -321,7 +324,7 @@ fn release_guardrails_reject_vphone_adhoc_and_wasmi_binaries() {
     // Synthetic binary carrying a forbidden `wasmi::Engine` symbol.
     fs::write(app.join("Guarded"), b"\xCF\xFA\xED\xFE\0\0wasmi::Engine::new\0").unwrap();
 
-    // 1. `--release` targeting vphone is always refused.
+    // 1. A virtual target is always refused.
     let vphone = IosTarget {
         id: "vphone:127.0.0.1:1339".to_string(),
         name: "vphone".to_string(),
@@ -353,14 +356,12 @@ fn release_guardrails_reject_vphone_adhoc_and_wasmi_binaries() {
     release_opts.profile_path = None;
     assert!(resolve_deploy_signing_policy(None, &release_opts).is_err());
 
-    // 3. Dev build targeting vphone permits ad-hoc signing.
+    // 3. A dev build is signed ad hoc, and still not for a virtual target.
     let mut dev_opts = parse_deploy_args(&["--ios".to_string()]).unwrap();
     dev_opts.p12_path = None;
     dev_opts.profile_path = None;
-    assert_eq!(
-        resolve_deploy_signing_policy(Some(&vphone), &dev_opts).unwrap(),
-        Some(SigningPolicy::AdHocDevOnly)
-    );
+    assert_eq!(resolve_deploy_signing_policy(None, &dev_opts).unwrap(), Some(SigningPolicy::AdHocDevOnly));
+    assert!(resolve_deploy_signing_policy(Some(&vphone), &dev_opts).is_err());
 
     // 4. Even with `--sign-only --no-sign --release`, Guideline 2.5.2 rejects `wasmi` binaries.
     let opts = IosDeployCliOptions {
@@ -422,7 +423,8 @@ fn mcp_ios_tools_enforce_read_only_confinement_and_secret_hygiene() {
         .collect();
     assert!(names.contains(&"scion_ios_devices"));
     assert!(names.contains(&"scion_ios_doctor"));
-    assert!(names.contains(&"scion_ios_deploy"));
+    // A tool the server would refuse is not advertised: the list is in every request an agent makes.
+    assert!(!names.contains(&"scion_ios_deploy") && !names.contains(&"patch_apply"), "{names:?}");
 
     let doctor = ro_server
         .handle_request(&json!({
@@ -537,4 +539,68 @@ fn mcp_ios_tools_enforce_read_only_confinement_and_secret_hygiene() {
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&outside);
+}
+
+/// Runs `scion phonycode <args>` with no tool on `PATH` and an empty home.
+fn phonycode_without_tools(home: &Path, args: &[&str]) -> std::process::Output {
+    let empty = home.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    std::process::Command::new(env!("CARGO_BIN_EXE_scion"))
+        .arg("phonycode")
+        .args(args)
+        .env("PATH", &empty)
+        .env("HOME", home)
+        .env("SCION_HOME", home.join(".scion"))
+        .env_remove(scion_ios_deploy::SDKS_CONFIG_ENV)
+        .output()
+        .unwrap()
+}
+
+/// It exited 0 with nothing signed and no `.ipa` written: signing and packaging both skip a file.
+#[test]
+fn a_ready_made_ipa_is_refused_and_never_passed_over() {
+    let tmp = temp_dir("ready_made");
+    let ipa = tmp.join("X.ipa");
+    fs::write(&ipa, b"PK").unwrap();
+    let (ipa, out) = (ipa.display().to_string(), tmp.join("Y.ipa"));
+    let written = out.display().to_string();
+    // Off a Mac no build starts, whatever it is given.
+    let state = if cfg!(target_os = "macos") { "unsupported" } else { "blocked" };
+    for signing in [&["--p12", "k.p12", "--profile", "p.mobileprovision"][..], &["--no-sign"], &[]] {
+        let args = [&["build", "--app", &ipa, "--out", &written, "--json"][..], signing].concat();
+        let run = phonycode_without_tools(&tmp, &args);
+        assert!(!run.status.success(), "{signing:?}");
+        let said: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!((&said["state"], &said["signed"]), (&json!(state), &json!(false)), "{said}");
+        assert!(String::from_utf8_lossy(&run.stderr).contains(state));
+        assert!(!out.exists());
+    }
+
+    let missing = phonycode_without_tools(&tmp, &["build", "--app", "/nowhere/X.app"]);
+    assert!(!missing.status.success());
+
+    // `run` installs a signed archive as it is, but does not take a certificate and ignore it.
+    let run = phonycode_without_tools(&tmp, &["run", "--app", &ipa, "--p12", "k.p12", "--profile", "p.mobileprovision"]);
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("unsupported"));
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_doctor_without_a_toolchain_fails_and_names_the_fix() {
+    let tmp = temp_dir("doctor");
+    for args in [&["doctor"][..], &["doctor", "--json"]] {
+        let run = phonycode_without_tools(&tmp, args);
+        assert!(!run.status.success(), "{args:?} exited 0 with nothing installed");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(said.contains("blocked"), "{said}");
+        let fix = if cfg!(target_os = "macos") { "rustup target add aarch64-apple-ios" } else { "Build on a Mac" };
+        assert!(said.contains(fix), "{said}");
+        if args.len() == 2 {
+            let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+            assert_eq!((&report["state"], &report["ok"]), (&json!("blocked"), &json!(false)), "{report}");
+            assert!(report["toolchain"].is_object());
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
 }

@@ -48,6 +48,13 @@ impl FocusManager {
         }
     }
 
+    /// Takes over the order of `old` (same node ids), and its focused node unless this manager
+    /// already has one.
+    pub(crate) fn adopt(&mut self, old: &Self) {
+        self.order.clone_from(&old.order);
+        self.focused = self.focused.or(old.focused);
+    }
+
     /// Focuses `node`, returning it.
     pub fn focus(&mut self, node: NodeId) -> Option<NodeId> {
         self.focused = Some(node);

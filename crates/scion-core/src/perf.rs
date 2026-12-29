@@ -1,8 +1,7 @@
 //! High-refresh-rate engine support: dirty-kind classification for the GPU paint-only fast path,
-//! directional pan-axis locking, shared-element hero-transition delta math, and keyboard-docked
-//! inset geometry. All pure, allocation-free, and host-testable.
+//! directional pan-axis locking and the frame budget. All pure, allocation-free, and host-testable.
 
-use crate::node::{Frame, ScrollAxis};
+use crate::node::ScrollAxis;
 
 /// Classifies how a node changed this frame, so transform/opacity/color-only updates can skip the
 /// `taffy` layout pass entirely (the GPU compositor fast path).
@@ -132,53 +131,6 @@ fn scrolls_along(container: ScrollAxis, axis: PanAxis) -> bool {
         ScrollAxis::Vertical => axis == PanAxis::Vertical,
         ScrollAxis::Horizontal => axis == PanAxis::Horizontal,
     }
-}
-
-/// Source-to-destination deltas for a shared-element (hero) transition, animated on an elevated
-/// GPU snapshot layer while content cross-fades.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SharedElementDelta {
-    /// Horizontal translation from source to destination (points).
-    pub translate_x: f32,
-    /// Vertical translation from source to destination (points).
-    pub translate_y: f32,
-    /// Horizontal scale from source to destination.
-    pub scale_x: f32,
-    /// Vertical scale from source to destination.
-    pub scale_y: f32,
-    /// Corner-radius delta from source to destination (points).
-    pub corner_radius_delta: f32,
-}
-
-/// Computes the frame/corner-radius delta to animate a shared element from its `source` frame
-/// (and radius) to its `destination` frame (and radius).
-pub fn shared_element_delta(
-    source: Frame,
-    source_corner_radius: f32,
-    destination: Frame,
-    destination_corner_radius: f32,
-) -> SharedElementDelta {
-    let safe = |v: f32| if v.abs() < f32::EPSILON { f32::EPSILON } else { v };
-    SharedElementDelta {
-        translate_x: destination.x - source.x,
-        translate_y: destination.y - source.y,
-        scale_x: destination.width / safe(source.width),
-        scale_y: destination.height / safe(source.height),
-        corner_radius_delta: destination_corner_radius - source_corner_radius,
-    }
-}
-
-/// Computes the upward offset (points) a keyboard-docked bar must rise so it sits flush on top of
-/// the software keyboard, tracking the IME animation frame-for-frame.
-///
-/// A docked bar rests just above the bottom safe-area inset; when the keyboard (whose height
-/// already spans the safe-area region) appears, the bar rises by `keyboard_height - safe_bottom`.
-/// Returns `0.0` when the keyboard is hidden.
-pub fn keyboard_docked_offset(keyboard_height: f32, safe_bottom_inset: f32) -> f32 {
-    if keyboard_height <= 0.0 {
-        return 0.0;
-    }
-    (keyboard_height - safe_bottom_inset).max(0.0)
 }
 
 /// The P99 per-frame compute budget (milliseconds) a screen must stay under to hold a 120 FPS+

@@ -23,6 +23,8 @@ path = "src/main.rs"
 scion-core = { workspace = true, features = ["serde", "devtools"] }
 scion-layout.workspace = true
 scion-plugin.workspace = true
+# `scion verify` opens the routes an app declares.
+scion-router.workspace = true
 # `scion bench --platform host` runs the scion-ui scenarios in-process.
 scion-ui.workspace = true
 serde.workspace = true
@@ -36,12 +38,28 @@ scion-wasm-abi.workspace = true
 # `scion dev --qr` / `scion go` manifest hashing (shared workspace dep, already built by scion-ota).
 sha2.workspace = true
 plist = "1"
+# Reads what an Android library imports. Already built for apple-codesign.
+goblin = "0.9"
 quick-xml = "0.42"
+# Icons: the pixels of a PNG. Already in the lock file, through apple-codesign.
+flate2 = "1"
 qrcode = { version = "0.14", default-features = false }
 getrandom.workspace = true
 # `scion dev`: single-keystroke controls (raw mode) and the debounced source watcher.
 crossterm = { version = "0.29", default-features = false, features = ["events"] }
 notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
 
+# `build_lock`: ending a build's whole process group on SIGINT/SIGTERM. Std can start a group but
+# neither signal one nor catch a signal, and `unsafe` is forbidden here. Both were already in the
+# lock file, through crossterm. `verify` reads the CPU time of its frame loop with the first.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "process", "event", "time"] }
+signal-hook = "0.3"
+
 [dev-dependencies]
+# What `scion_native` says of Android is checked against the host's own list. Path-only, so Cargo strips
+# it on publish.
+scion-android = { path = "../scion-android" }
+# `tests/mcp_secrets.rs` keeps a real request in a store. Path-only for the same reason.
+scion-net = { path = "../scion-net" }
 scion-layout.workspace = true

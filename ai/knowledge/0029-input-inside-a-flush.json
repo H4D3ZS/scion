@@ -1,0 +1,89 @@
+{
+  "area": [
+    "android",
+    "ios",
+    "input",
+    "acceptance"
+  ],
+  "evidence": [
+    {
+      "contents": "the scenario `a scroll from code reaches the scroll handler` and the iOS/Android columns",
+      "path": "docs/MOTION_ACCEPTANCE.md"
+    },
+    {
+      "contents": "the scenario, and the Jump button of the app it drives",
+      "path": "benchmarks/native-input/drive.py"
+    }
+  ],
+  "id": "0029-input-inside-a-flush",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A listener the OS calls while a frame is applied can only come from a touch, so it never runs inside a flush.",
+      "correction": "`View.scrollTo` tells its scroll listener before it returns. A `ScrollTo` motion op therefore calls back into Rust while `applyFrame` still holds the app state."
+    },
+    {
+      "assumption": "On iOS the keyboard notification after `SetFocus` lands inside the flush too, as the dark-mode trait change does.",
+      "correction": "Traced on the Simulator with focus set right after the build: the notification arrived with the state free (`borrowed=false`). The retry is kept for that path because it costs nothing, but no lost keyboard event has been seen."
+    }
+  ],
+  "known_limitations": [
+    "The web host does not scroll from code at all (`scroll_to` is a no-op there), so the scenario is `not_run` in Chrome.",
+    "Only the Simulator and an emulator were driven; no phone.",
+    "A scroll handler that scrolls another view on every frame is cut off after four rounds in one flush."
+  ],
+  "negative_results": [
+    {
+      "finding": "Posting the listener's call in Java would have hidden it from every other synchronous listener. The Rust side now takes the call whenever it comes.",
+      "subject": "fixing it in ScionViewMounter.java"
+    }
+  ],
+  "recorded": "2026-12-25",
+  "reference_host": {
+    "cargo": "huacnlee/cargo fork 0.103.0-5",
+    "devices": "Android 16 emulator (API 36), iOS 26.3 Simulator",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "benchmarks/native-input/drive.py",
+    "benchmarks/native-input/test_checks.py"
+  ],
+  "remediations": [
+    {
+      "change": "`nativeDispatchScroll` and `nativeDispatchScrollMotion` go through `with_state`; when a flush holds the state, the event or sample is left in the host's ingress (`scion_core::ingress`), which the flush delivers before it returns and flushes again for, four rounds at most.",
+      "label": "android: defer what arrives during applyFrame",
+      "order": 1,
+      "verification": "A release app with a scroll handler and a Jump button that calls `scroll_to(.., false)`: before, one tap aborted the process with `RefCell already borrowed` (SIGABRT); after, three taps gave three scroll events and the page at the asked offset."
+    },
+    {
+      "change": "Every iOS handler goes through the same `with_state`/`leave` pair: a keyboard height, a viewport request, a trait change, a lifecycle event or a handler event that arrives while a flush holds the state is delivered right after it (`scion_core::ingress::HostCell`).",
+      "label": "ios: retry the viewport and keyboard handlers",
+      "order": 2,
+      "verification": "Clippy clean; the acceptance runs of all 21 real-input scenarios pass. No case where these two were called inside a flush has been traced (the dark-mode one was)."
+    }
+  ],
+  "reproduction": {
+    "scroll-listener-inside-apply-frame": [
+      "Give a `scroll_view` an `.on_event(EventKind::Scroll, ..)` handler and a button whose tap calls `scion::motion::scroll_to(view, 400.0, false)`.",
+      "Build the app for Android in release and tap the button: `applyFrame` → `ScrollView.scrollTo` → `OnScrollChangeListener` → `nativeDispatchScroll` → a second `borrow_mut` of `APP_STATE`.",
+      "Debug builds report the panic through the FFI firewall and lose the event; release builds (`panic = \"abort\"`) abort."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "scroll-listener-inside-apply-frame",
+      "statement": "`flush_active_state` holds `APP_STATE` across the Java `applyFrame` call. A `ScrollTo` motion op without animation makes `View.scrollTo` call the scroll listener synchronously, which comes back into Rust and borrows the same cell again.",
+      "trigger": "`scroll_to(node, y, false)` on a scroll view that has a scroll handler or a scroll-linked motion binding.",
+      "verified_by": "The emulator's crash log, `Abort message: 'RefCell already borrowed'`, with a reproduction app built against the host code before the change and after it."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "An Android release app aborts (`Fatal signal 6`, `RefCell already borrowed`) when it scrolls a view from code without animation and that view has a scroll handler.",
+    "In a debug build the same tap leaves a crash report and the handler is not told."
+  ],
+  "title": "Android aborted when a scroll from code reached a scroll handler inside the flush",
+  "version": "1.1.0"
+}

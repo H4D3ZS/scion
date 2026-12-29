@@ -20,7 +20,7 @@
 //!   instead of snapping to zero.
 //! - **100% safe Rust**, no generics in the arena, no procedural macros.
 
-use crate::id::NodeId;
+use crate::id::{NodeId, NodeMap};
 use crate::mutation::SpringSpec;
 
 /// How a [`DerivedMotion`] behaves outside the first/last input stop.
@@ -33,6 +33,13 @@ pub enum Extrapolate {
     /// Pass the raw input through unchanged beyond the ends.
     Identity,
 }
+
+mod link;
+mod owner;
+mod play;
+
+pub use link::{follow, MotionLink};
+pub use play::{Ease, Play, PlayId, PlayTarget, PlayTrack, Timeline, TimelineStep, REDUCED_FADE_SECS};
 
 /// A WebKit-style unit cubic-bézier timing curve `(x1, y1, x2, y2)` with anchors at `(0,0)`/`(1,1)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +65,11 @@ impl Curve {
         Self { x1: 0.25, y1: 0.1, x2: 0.25, y2: 1.0 }
     }
 
+    /// Accelerating ease-in (`0.42, 0.0, 1.0, 1.0`), for something that leaves the screen.
+    pub const fn ease_in() -> Self {
+        Self { x1: 0.42, y1: 0.0, x2: 1.0, y2: 1.0 }
+    }
+
     /// Decelerating ease-out (`0.0, 0.0, 0.2, 1.0`).
     pub const fn ease_out() -> Self {
         Self { x1: 0.0, y1: 0.0, x2: 0.2, y2: 1.0 }
@@ -70,7 +82,14 @@ impl Curve {
 
     /// A custom cubic-bézier; control x's are clamped to `0..=1` (required for a function of `x`).
     pub const fn custom(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
-        Self { x1, y1, x2, y2 }
+        Self { x1: x1.clamp(0.0, 1.0), y1, x2: x2.clamp(0.0, 1.0), y2 }
+    }
+
+    /// This curve played backwards, so that a way back retraces the way there: what eased in at the
+    /// start of the one eases out at the end of the other.
+    #[must_use]
+    pub const fn reversed(self) -> Self {
+        Self { x1: 1.0 - self.x2, y1: 1.0 - self.y2, x2: 1.0 - self.x1, y2: 1.0 - self.y1 }
     }
 
     fn sample_x(&self, t: f32) -> f32 {
@@ -147,14 +166,51 @@ pub struct SpringConfig {
     pub damping: f32,
     /// Velocity (points/second) carried into the flight; preserved when retargeted mid-flight.
     pub initial_velocity: f32,
-    /// Distance from target (points) below which the spring is allowed to settle.
+    /// Distance from target below which the spring is allowed to settle: points, or hundredths for a
+    /// scale, an opacity or a color's progress, whose whole range is about 1.
     pub rest_displacement: f32,
-    /// Speed (points/second) below which the spring is allowed to settle.
+    /// Speed below which the spring is allowed to settle, per second in the units of
+    /// [`rest_displacement`](Self::rest_displacement).
     pub rest_velocity: f32,
 }
 
 impl SpringConfig {
+    /// A spring by how it feels. `duration_secs` is about how long the move seems to take, and
+    /// `bounce` how far it overshoots: none at `0.0`, more and more towards `1.0`, and below zero
+    /// it creeps in instead. Unlike a curve it keeps the speed something already has.
+    #[must_use]
+    pub const fn new(duration_secs: f32, bounce: f32) -> Self {
+        let duration = duration_secs.max(0.05);
+        let bounce = bounce.clamp(-0.9, 0.9);
+        let damping_ratio = if bounce >= 0.0 { 1.0 - bounce } else { 1.0 / (1.0 + bounce) };
+        let pace = 2.0 * std::f32::consts::PI / duration;
+        Self {
+            mass: 1.0,
+            stiffness: pace * pace,
+            damping: 2.0 * damping_ratio * pace,
+            initial_velocity: 0.0,
+            rest_displacement: 0.1,
+            rest_velocity: 0.5,
+        }
+    }
+
+    /// The default for what moves (position, scale, rotation, size): lands with a hint of
+    /// overshoot.
+    pub const fn movement() -> Self {
+        Self::new(0.42, 0.2)
+    }
+
+    /// The default for opacity and color: never overshoots, because a fade that goes past its end
+    /// flashes.
+    pub const fn effects() -> Self {
+        Self::new(0.3, 0.0)
+    }
+
     /// Buttons, chips, toggles: quick, nearly overshoot-free.
+    ///
+    /// The engine default on every host, and what motion acceptance is written against. The two
+    /// others that once shared this name are now distinct: `SpringSpec::snappy` is slower and
+    /// deprecated, and the quicker one is `Spring::brisk` in `scion_layout::motion`.
     pub const fn snappy() -> Self {
         Self { mass: 1.0, stiffness: 320.0, damping: 32.0, initial_velocity: 0.0, rest_displacement: 0.1, rest_velocity: 0.5 }
     }
@@ -304,24 +360,55 @@ pub enum Driver {
         /// The driver replayed each cycle.
         inner: Box<Driver>,
     },
+    /// Steps that start at fixed times rather than when the one before them settles, which is what
+    /// keeps several tracks together. See [`Play`].
+    Timeline(Timeline),
 }
 
 /// Per-track mutable progress for combinators, kept in the arena so stepping never allocates.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct DriverState {
-    /// Elapsed time in the current (sub-)driver, seconds.
+    /// Elapsed time in the current (sub-)driver, seconds. For a `Timeline`, in the current pass.
     elapsed: f32,
-    /// Index into a `Sequence`'s segments, or cycle count for `Repeat`.
+    /// Index into a `Sequence`'s segments, cycle count for `Repeat`, or how many steps of a
+    /// `Timeline` have begun in this pass.
     cursor: u32,
-    /// Whether a `Delay` has elapsed / a `Repeat` cycle is on its reverse leg.
+    /// Finished passes of a `Timeline`.
+    passes: u32,
+    /// Whether a `Delay` has elapsed / a `Repeat` cycle or a `Timeline` pass is on its reverse leg,
+    /// or has to start over when it does not reverse.
     phase: bool,
+    /// Where the running segment of a `Sequence` or step of a `Timeline` started.
+    start: Option<f32>,
+    /// Whether a `Repeat` around this driver is on its way back, so that a `Sequence` has to play
+    /// its segments backwards.
+    reversed: bool,
     /// Nested state for the inner driver of `Delay`/`Repeat`/`Sequence`.
     inner: Option<Box<DriverState>>,
 }
 
 impl DriverState {
-    fn fresh() -> Self {
-        Self::default()
+    /// The state a flight on `driver` starts from, with a nested state for every level it can reach
+    /// so that stepping never has to make one.
+    fn for_driver(driver: &Driver) -> Self {
+        fn depth(driver: &Driver) -> usize {
+            match driver {
+                Driver::Delay { inner, .. } | Driver::Repeat { inner, .. } => 1 + depth(inner),
+                Driver::Sequence(segments) => 1 + segments.iter().map(|(_, d)| depth(d)).max().unwrap_or(0),
+                Driver::Timeline(_) => 1,
+                Driver::Spring(_) | Driver::Timing(_) | Driver::Decay(_) => 0,
+            }
+        }
+        (0..depth(driver)).fold(Self::default(), |inner, _| Self { inner: Some(Box::new(inner)), ..Self::default() })
+    }
+
+    /// Back to the start for the next segment or cycle, keeping the nested states.
+    fn restart(&mut self) {
+        let mut next = Some(self);
+        while let Some(st) = next {
+            (st.elapsed, st.cursor, st.passes, st.phase, st.start) = (0.0, 0, 0, false, None);
+            next = st.inner.as_deref_mut();
+        }
     }
 }
 
@@ -339,7 +426,7 @@ pub enum MotionPriority {
 pub enum ReduceMotionPolicy {
     /// Follow the OS "Reduce Motion" setting fed via [`MotionEngine::set_system_reduce_motion`].
     System,
-    /// Always collapse motion to an instant, non-travelling settle.
+    /// Always collapse motion to a settle without travel: at once, or as a short fade.
     Always,
     /// Never reduce, regardless of the OS setting.
     Never,
@@ -441,8 +528,7 @@ impl MotionColor {
     }
 }
 
-/// A 2D compositor transform: translation, independent scale, rotation, and the anchor the scale
-/// and rotation pivot around (`0..=1` of the node's bounds; `(0.5, 0.5)` is the center).
+/// A 2D compositor transform: translation, independent scale and rotation, about the view's centre.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionTransform {
     /// Horizontal translation in points.
@@ -455,17 +541,13 @@ pub struct MotionTransform {
     pub scale_y: f32,
     /// Rotation in degrees.
     pub rotate_deg: f32,
-    /// Anchor x (`0..=1`).
-    pub anchor_x: f32,
-    /// Anchor y (`0..=1`).
-    pub anchor_y: f32,
 }
 
 impl MotionTransform {
-    /// The identity transform anchored at the center.
+    /// The identity transform.
     #[must_use]
     pub const fn identity() -> Self {
-        Self { translate_x: 0.0, translate_y: 0.0, scale_x: 1.0, scale_y: 1.0, rotate_deg: 0.0, anchor_x: 0.5, anchor_y: 0.5 }
+        Self { translate_x: 0.0, translate_y: 0.0, scale_x: 1.0, scale_y: 1.0, rotate_deg: 0.0 }
     }
 }
 
@@ -525,16 +607,36 @@ impl DerivedMotion {
 /// stiff springs stay numerically stable.
 const MAX_SUBSTEP_SECS: f32 = 1.0 / 240.0;
 
+fn into_bounds(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
+    value.max(min.unwrap_or(f32::NEG_INFINITY)).min(max.unwrap_or(f32::INFINITY))
+}
+
 /// Advances a leaf (non-combinator) driver by `dt`, integrating `value`/`velocity` toward `to`.
-/// Returns `true` when the driver has settled.
-fn step_leaf(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &mut f32, from: f32, to: f32, dt: f32) -> bool {
+///
+/// `None` while it is still going. Once it has settled, the part of `dt` it did not need, so that
+/// what follows it starts on time instead of on the next frame.
+fn step_leaf(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &mut f32, from: f32, to: f32, dt: f32) -> Option<f32> {
     match driver {
         Driver::Spring(cfg) => {
+            if !st.phase {
+                st.phase = true;
+                if *velocity == 0.0 {
+                    *velocity = if st.reversed { -cfg.initial_velocity } else { cfg.initial_velocity };
+                }
+            }
+            // The lightest mass this sub-step integrates without diverging.
+            let mass = cfg
+                .mass
+                .max(
+                    cfg.damping * MAX_SUBSTEP_SECS
+                        + cfg.stiffness * MAX_SUBSTEP_SECS * MAX_SUBSTEP_SECS * 0.5,
+                )
+                .max(f32::EPSILON);
             let mut remaining = dt;
             while remaining > 0.0 {
                 let h = remaining.min(MAX_SUBSTEP_SECS);
                 let x = *value - to;
-                let accel = (-cfg.stiffness * x - cfg.damping * *velocity) / cfg.mass.max(f32::EPSILON);
+                let accel = (-cfg.stiffness * x - cfg.damping * *velocity) / mass;
                 *velocity += accel * h;
                 *value += *velocity * h;
                 remaining -= h;
@@ -542,29 +644,23 @@ fn step_leaf(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &
             if (*value - to).abs() <= cfg.rest_displacement && velocity.abs() <= cfg.rest_velocity {
                 *value = to;
                 *velocity = 0.0;
-                return true;
+                return Some(0.0);
             }
-            false
+            None
         }
         Driver::Timing(t) => {
             st.elapsed += dt;
-            let span = to - from;
-            if t.duration_secs <= 0.0 {
-                *value = to;
-                *velocity = 0.0;
-                return true;
-            }
-            let p = (st.elapsed / t.duration_secs).clamp(0.0, 1.0);
-            let eased = t.curve.eval(p);
-            let prev = *value;
-            *value = from + span * eased;
-            *velocity = if dt > 0.0 { (*value - prev) / dt } else { 0.0 };
             if st.elapsed >= t.duration_secs {
                 *value = to;
                 *velocity = 0.0;
-                return true;
+                return Some((st.elapsed - t.duration_secs).min(dt));
             }
-            false
+            let prev = *value;
+            *value = from + (to - from) * t.curve.eval(st.elapsed / t.duration_secs);
+            if dt > 0.0 {
+                *velocity = (*value - prev) / dt;
+            }
+            None
         }
         Driver::Decay(d) => {
             const REBOUND: SpringConfig =
@@ -601,67 +697,112 @@ fn step_leaf(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &
                 st.cursor = 1;
                 return step_leaf(&Driver::Spring(REBOUND), st, value, velocity, *value, max, dt);
             }
-            velocity.abs() < 1.0
+            (velocity.abs() < 1.0).then_some(0.0)
         }
         // Combinators are handled by `step_driver`; a leaf step of one settles immediately.
-        Driver::Delay { .. } | Driver::Sequence(_) | Driver::Repeat { .. } => true,
+        Driver::Delay { .. } | Driver::Sequence(_) | Driver::Repeat { .. } | Driver::Timeline(_) => Some(dt),
     }
 }
 
-/// Advances any driver (leaf or combinator) by `dt`. Returns `true` once fully settled.
-fn step_driver(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &mut f32, from: f32, to: f32, dt: f32) -> bool {
+/// The shortest cycle a [`Driver::Repeat`] plays more than once in a frame (seconds). Without it an
+/// endless repeat of something that takes no time would never return.
+const MIN_CYCLE_SECS: f32 = 1e-4;
+
+/// Advances any driver (leaf or combinator) by `dt`. `None` while it is still going, or else the
+/// part of `dt` that was left when it settled.
+fn step_driver(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &mut f32, from: f32, to: f32, dt: f32) -> Option<f32> {
     match driver {
         Driver::Delay { secs, inner } => {
+            let mut dt = dt;
             if !st.phase {
                 st.elapsed += dt;
                 if st.elapsed < *secs {
-                    return false;
+                    return None;
                 }
                 st.phase = true;
-                st.inner = Some(Box::new(DriverState::fresh()));
+                dt = (st.elapsed - *secs).min(dt);
             }
-            let inner_st = st.inner.get_or_insert_with(|| Box::new(DriverState::fresh()));
+            let inner_st = st.inner.get_or_insert_with(|| Box::new(DriverState::default()));
+            inner_st.reversed = st.reversed;
             step_driver(inner, inner_st, value, velocity, from, to, dt)
         }
         Driver::Sequence(segments) => {
+            let inner_st = st.inner.get_or_insert_with(|| Box::new(DriverState::default()));
+            inner_st.reversed = st.reversed;
+            let mut dt = dt;
+            while (st.cursor as usize) < segments.len() {
+                let mut index = st.cursor as usize;
+                let mut target = segments[index].0;
+                if st.reversed {
+                    // Back to where the segment came from: the end of the one before it.
+                    index = segments.len() - 1 - index;
+                    target = if index == 0 { to } else { segments[index - 1].0 };
+                }
+                let seg_from = *st.start.get_or_insert(*value);
+                dt = step_driver(&segments[index].1, inner_st, value, velocity, seg_from, target, dt)?;
+                st.cursor += 1;
+                st.start = None;
+                inner_st.restart();
+            }
             if segments.is_empty() {
                 *value = to;
-                return true;
             }
-            let inner_st = st.inner.get_or_insert_with(|| Box::new(DriverState::fresh()));
-            let idx = st.cursor as usize;
-            if idx >= segments.len() {
-                return true;
-            }
-            let (seg_to, seg_driver) = &segments[idx];
-            let seg_from = *value;
-            let done = step_driver(seg_driver, inner_st, value, velocity, seg_from, *seg_to, dt);
-            if done {
-                st.cursor += 1;
-                **inner_st = DriverState::fresh();
-                // The next segment starts on the following frame (avoids double-stepping `dt`).
-                return (st.cursor as usize) >= segments.len();
-            }
-            false
+            Some(dt)
         }
-        Driver::Repeat { count, auto_reverse, inner } => {
-            let inner_st = st.inner.get_or_insert_with(|| Box::new(DriverState::fresh()));
-            let (eff_from, eff_to) = if *auto_reverse && st.phase { (to, from) } else { (from, to) };
-            let done = step_driver(inner, inner_st, value, velocity, eff_from, eff_to, dt);
-            if done {
-                st.cursor += 1;
-                st.phase = !st.phase;
-                **inner_st = DriverState::fresh();
-                *value = if *auto_reverse && st.phase { to } else { eff_to };
-                match count {
-                    RepeatCount::Infinite => false,
-                    RepeatCount::Finite(n) => st.cursor >= (*n).max(1),
+        Driver::Repeat {
+            count,
+            auto_reverse,
+            inner,
+        } => {
+            let inner_st = st
+                .inner
+                .get_or_insert_with(|| Box::new(DriverState::default()));
+            let mut dt = dt;
+            loop {
+                if !*auto_reverse && st.phase {
+                    st.phase = false;
+                    *value = from;
+                    *velocity = 0.0;
                 }
-            } else {
-                false
+                let back = *auto_reverse && st.phase;
+                inner_st.reversed = st.reversed != back;
+                let (cycle_from, cycle_to) = if back { (to, from) } else { (from, to) };
+                let left = step_driver(inner, inner_st, value, velocity, cycle_from, cycle_to, dt)?;
+                st.cursor = st.cursor.saturating_add(1);
+                st.phase = !st.phase;
+                inner_st.restart();
+                if let RepeatCount::Finite(n) = count
+                    && st.cursor >= (*n).max(1)
+                {
+                    return Some(left);
+                }
+                // The end of a cycle that used the whole frame is shown before the next one starts.
+                if left <= 0.0 || dt - left < MIN_CYCLE_SECS {
+                    return None;
+                }
+                dt = left;
             }
         }
-        _ => step_leaf(driver, st, value, velocity, from, to, dt),
+        Driver::Timeline(line) => line.advance(st, value, velocity, from, dt),
+        Driver::Spring(_) | Driver::Timing(_) | Driver::Decay(_) => step_leaf(driver, st, value, velocity, from, to, dt),
+    }
+}
+
+/// Where a flight on `driver` from `from` toward `to` comes to rest. An endless repeat never does:
+/// it answers with its start, which is where it can be left without anything looking stuck halfway.
+fn lands_at(driver: &Driver, from: f32, to: f32) -> f32 {
+    match driver {
+        Driver::Spring(_) | Driver::Timing(_) | Driver::Decay(_) => to,
+        Driver::Delay { inner, .. } => lands_at(inner, from, to),
+        Driver::Sequence(segments) => segments.last().map_or(to, |(target, last)| lands_at(last, from, *target)),
+        Driver::Repeat { count, auto_reverse, inner } => {
+            let back = match count {
+                RepeatCount::Infinite => true,
+                RepeatCount::Finite(n) => *auto_reverse && (*n).max(1) % 2 == 0,
+            };
+            if back { from } else { lands_at(inner, from, to) }
+        }
+        Driver::Timeline(line) => line.lands_at(from),
     }
 }
 
@@ -694,7 +835,48 @@ pub struct MotionFrame {
 }
 
 impl MotionFrame {
-    fn blank(node: NodeId) -> Self {
+    /// Sets one scalar channel and flags it as changed.
+    fn write(&mut self, channel: Channel, value: f32) {
+        self.changed |= channel.mask();
+        match channel {
+            Channel::TranslateX => self.translate_x = value,
+            Channel::TranslateY => self.translate_y = value,
+            Channel::ScaleX => self.scale_x = value,
+            Channel::ScaleY => self.scale_y = value,
+            Channel::RotateDeg => self.rotate_deg = value,
+            Channel::Opacity => self.opacity = value,
+            Channel::CornerRadius => self.corner_radius = value,
+        }
+    }
+
+    /// Sets what a track animates to its value, and flags it as changed.
+    fn write_lane(&mut self, lane: &Lane, value: f32) {
+        match lane {
+            Lane::Channel(channel) => self.write(*channel, value),
+            Lane::Color(stops) => {
+                self.changed |= COLOR_MASK;
+                self.color_rgba = color_at(stops, value).to_srgb_u32();
+            }
+        }
+    }
+
+    /// The value this frame holds for a scalar `channel`.
+    #[must_use]
+    pub fn value(&self, channel: Channel) -> f32 {
+        match channel {
+            Channel::TranslateX => self.translate_x,
+            Channel::TranslateY => self.translate_y,
+            Channel::ScaleX => self.scale_x,
+            Channel::ScaleY => self.scale_y,
+            Channel::RotateDeg => self.rotate_deg,
+            Channel::Opacity => self.opacity,
+            Channel::CornerRadius => self.corner_radius,
+        }
+    }
+
+    /// Identity pose for `node` with no changed-channel bits set.
+    #[must_use]
+    pub fn blank(node: NodeId) -> Self {
         Self {
             node,
             changed: 0,
@@ -728,8 +910,8 @@ impl MotionFrame {
         self.changed & TRANSFORM_MASK != 0
     }
 
-    /// The composed transform state for this frame. Channels that did not animate are at their
-    /// identity resting value (the engine owns the layer's transform while a track is live).
+    /// The composed transform state for this frame. Channels that did not animate hold the node's
+    /// last value (identity until driven), so writing the whole transform never undoes one.
     #[must_use]
     pub fn transform(&self) -> MotionTransform {
         MotionTransform {
@@ -738,8 +920,6 @@ impl MotionFrame {
             scale_x: self.scale_x,
             scale_y: self.scale_y,
             rotate_deg: self.rotate_deg,
-            anchor_x: 0.5,
-            anchor_y: 0.5,
         }
     }
 }
@@ -776,28 +956,56 @@ impl MotionBatch {
         self.frames.clear();
     }
 
-    /// Finds or appends the frame for `node` (linear scan; node counts per frame are small).
-    fn frame_mut(&mut self, node: NodeId) -> &mut MotionFrame {
+    /// Finds or appends the frame for `node` (linear scan; node counts per frame are small). A new
+    /// frame starts from the node's last pose, or from what the tree declares when it has none, so
+    /// the channels nothing drives this frame still hold what is on screen when the host composes
+    /// the transform.
+    fn frame_mut(
+        &mut self,
+        node: NodeId,
+        poses: &NodeMap<MotionFrame>,
+        declared: &NodeMap<owner::Declared>,
+    ) -> &mut MotionFrame {
         if let Some(i) = self.frames.iter().position(|f| f.node == node) {
             return &mut self.frames[i];
         }
-        self.frames.push(MotionFrame::blank(node));
+        self.frames.push(match poses.get(&node).or_else(|| owner::look(declared, node)) {
+            Some(pose) => MotionFrame { changed: 0, ..*pose },
+            None => MotionFrame::blank(node),
+        });
         self.frames.last_mut().expect("just pushed")
     }
 }
 
-/// What a track animates: a scalar [`Channel`], or a node's color.
+/// What a track animates.
 #[derive(Clone, Debug, PartialEq)]
-enum TrackKind {
-    Scalar { channel: Channel, from: f32, to: f32, value: f32, velocity: f32 },
-    Color { from: MotionColor, to: MotionColor, progress: f32, progress_velocity: f32 },
+enum Lane {
+    /// One scalar channel.
+    Channel(Channel),
+    /// The node's color. The track's value is a place along these stops, one per whole number.
+    Color(Vec<MotionColor>),
+}
+
+/// The color `place` stops along `stops`, past the ends too, where a spring overshoots.
+fn color_at(stops: &[MotionColor], place: f32) -> MotionColor {
+    let last = stops.len().saturating_sub(2);
+    let i = (place.max(0.0) as usize).min(last);
+    match (stops.get(i), stops.get(i + 1)) {
+        (Some(from), Some(to)) => from.lerp(*to, place - i as f32),
+        (Some(only), None) => *only,
+        _ => MotionColor { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    }
 }
 
 /// A live animation occupying one dense arena slot.
 #[derive(Clone, Debug)]
 struct Track {
     node: NodeId,
-    kind: TrackKind,
+    lane: Lane,
+    from: f32,
+    to: f32,
+    value: f32,
+    velocity: f32,
     driver: Driver,
     state: DriverState,
     priority: MotionPriority,
@@ -806,6 +1014,47 @@ struct Track {
     /// `Some` when this track is an exit animation belonging to a ghost; the ghost is reported
     /// complete once every one of its exit tracks has settled.
     exit_ghost: Option<GhostId>,
+    /// The [`Play`] this track belongs to, which ends when its last track does.
+    play: Option<PlayId>,
+    /// Whether it is part of an entrance, whose opacity fades even under reduced motion.
+    enters: bool,
+    /// Whether its first step has not begun, so that what was moving the property still does.
+    waiting: bool,
+    /// Whether its value has been written since it started.
+    written: bool,
+    /// The value it sets as it begins, instead of going on from where the property is. The color
+    /// that goes with it is the first of the stops.
+    own_start: Option<f32>,
+}
+
+impl Track {
+    /// A track that starts on the next step.
+    fn new(node: NodeId, lane: Lane, value: f32, velocity: f32, to: f32, driver: Driver, priority: MotionPriority) -> Self {
+        Self {
+            node,
+            lane,
+            from: value,
+            to,
+            value,
+            velocity,
+            state: DriverState::for_driver(&driver),
+            driver,
+            priority,
+            generation: 0,
+            active: true,
+            exit_ghost: None,
+            play: None,
+            enters: false,
+            waiting: false,
+            written: false,
+            own_start: None,
+        }
+    }
+
+    /// Whether this is a live track of a node in the tree, on `channel`.
+    fn drives(&self, node: NodeId, channel: Channel) -> bool {
+        self.active && self.exit_ghost.is_none() && self.node == node && self.lane == Lane::Channel(channel)
+    }
 }
 
 /// A stable handle to a started track, invalidated when the track settles or is stopped.
@@ -816,9 +1065,11 @@ pub struct TrackId {
 }
 
 /// Identifies a node that has left the tree but whose native view the host keeps mounted in its
-/// ghost pool while an exit animation plays. Wraps the departed node's [`NodeId`] — safe to reuse
-/// because a replacement node receives a fresh generational id, so a live node and a ghost never
-/// collide. The host keys its `ghosts` map by this.
+/// ghost pool while an exit animation plays.
+///
+/// A ghost made by a rebuild wraps an id reserved by [`crate::exit::ExitPool`], outside the range
+/// any arena issues. It has to: a rebuilt runtime starts its arena over and reissues the departed
+/// node's own [`NodeId`], so keeping that id would let a settling exit free a live node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GhostId(pub NodeId);
 
@@ -833,6 +1084,20 @@ pub enum FrameRateHint {
     HighImpact,
 }
 
+/// A channel a finger is holding, from the moment it goes down until it lifts.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    node: NodeId,
+    channel: Channel,
+    /// Where the channel was when the finger went down. Recognizers report translation since
+    /// touch-down, so a drag is applied on top of this.
+    origin: f32,
+    /// How far the finger has moved since.
+    moved: f32,
+    /// The range past which the drag resists.
+    bounds: Option<(f32, f32)>,
+}
+
 /// The arena-backed physics engine. One per app, stepped by the platform's single frame clock.
 #[derive(Debug)]
 pub struct MotionEngine {
@@ -842,12 +1107,37 @@ pub struct MotionEngine {
     batch: MotionBatch,
     reduce_policy: ReduceMotionPolicy,
     system_reduce: bool,
+    /// Whether [`stop`](Self::stop) ended an exit that no step has reported yet.
+    exit_stopped: bool,
     /// Count of still-active exit tracks per ghost; a ghost completes when its count hits zero.
     ghost_counts: Vec<(GhostId, u32)>,
     /// Ghosts whose exit animation finished this step, drained by [`MotionEngine::take_completed_exits`].
     completed_exits: Vec<GhostId>,
     /// One-shot driverless channel values (live drag offsets) emitted on the next [`step`](Self::step).
     immediates: Vec<(NodeId, Channel, f32)>,
+    /// Every driven node's last emitted values: what its native view is showing now.
+    poses: NodeMap<MotionFrame>,
+    /// The channels a finger is holding.
+    held: Vec<Held>,
+    /// The plays with a live track.
+    plays: Vec<play::Running>,
+    /// Plays that ended since the host last asked, and whether each one ran to its end.
+    ended: Vec<(PlayId, bool)>,
+    /// What the tree declares for every node that has a transform, an opacity or a background.
+    declared: NodeMap<owner::Declared>,
+    /// The nodes a platform animation may be moving. See [`Self::lend`].
+    lent: NodeMap<()>,
+    /// What moves because something else does, in the order it was asked for.
+    links: Vec<link::Live>,
+}
+
+/// How a track ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    /// It settled, or the next part of the same [`Play`] went on from it.
+    Done,
+    /// Something else took the property, the view went away, or the app cancelled it.
+    Cut,
 }
 
 impl Default for MotionEngine {
@@ -867,21 +1157,41 @@ impl MotionEngine {
             batch: MotionBatch::default(),
             reduce_policy: ReduceMotionPolicy::System,
             system_reduce: false,
+            exit_stopped: false,
             ghost_counts: Vec::new(),
             completed_exits: Vec::new(),
             immediates: Vec::new(),
+            poses: NodeMap::default(),
+            held: Vec::new(),
+            plays: Vec::new(),
+            ended: Vec::new(),
+            declared: NodeMap::default(),
+            lent: NodeMap::default(),
+            links: Vec::new(),
         }
     }
 
     /// Drops every track and all ghost/exit bookkeeping (e.g. a full tree teardown on theme
-    /// rebuild), returning the engine to idle. Retains allocated capacity for reuse.
+    /// rebuild), returning the engine to idle. Retains allocated capacity for reuse, and the slots
+    /// themselves, so a [`TrackId`] from before stays stale.
     pub fn clear(&mut self) {
-        self.tracks.clear();
         self.free.clear();
+        for (i, track) in self.tracks.iter_mut().enumerate().rev() {
+            track.active = false;
+            self.free.push(u32::try_from(i).expect("index within u32"));
+        }
         self.active_count = 0;
+        self.exit_stopped = false;
         self.ghost_counts.clear();
         self.completed_exits.clear();
         self.immediates.clear();
+        self.poses.clear();
+        self.held.clear();
+        self.plays.clear();
+        self.ended.clear();
+        self.declared.clear();
+        self.lent.clear();
+        self.links.clear();
         self.batch.clear();
     }
 
@@ -893,16 +1203,31 @@ impl MotionEngine {
     }
 
     /// Sets how reduced motion is resolved (default [`ReduceMotionPolicy::System`]).
+    /// Motion already in flight when it comes on lands on the next step, like motion started later.
     pub fn set_reduce_policy(&mut self, policy: ReduceMotionPolicy) {
+        let was = self.reduce_motion_active();
         self.reduce_policy = policy;
+        self.land_if_reduced(was);
     }
 
     /// Records the OS "Reduce Motion" setting (fed by each platform's accessibility observer).
+    /// Motion already in flight when it comes on lands on the next step, like motion started later,
+    /// and what fades under reduced motion fades from where it is.
     pub fn set_system_reduce_motion(&mut self, reduced: bool) {
+        let was = self.reduce_motion_active();
         self.system_reduce = reduced;
+        self.land_if_reduced(was);
     }
 
-    /// Whether motion is currently collapsed to instant settles.
+    /// Lands every live track on the next step if reduced motion just came on.
+    fn land_if_reduced(&mut self, was: bool) {
+        if was || !self.reduce_motion_active() {
+            return;
+        }
+        self.land(|_| true);
+    }
+
+    /// Whether motion is reduced now: nothing travels, and an entrance or a [`Play`] only fades.
     #[must_use]
     pub fn reduce_motion_active(&self) -> bool {
         match self.reduce_policy {
@@ -912,16 +1237,25 @@ impl MotionEngine {
         }
     }
 
-    /// Whether no track is animating and no immediate value is pending (the frame clock should
-    /// pause itself).
+    /// Whether no track is animating, no immediate value or new link is pending and no stopped exit
+    /// or ended play waits to be reported (the frame clock should pause itself).
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.active_count == 0 && self.immediates.is_empty()
+        self.active_count == 0
+            && self.immediates.is_empty()
+            && !self.exit_stopped
+            && self.ended.is_empty()
+            && !self.links_waiting()
     }
 
     /// The refresh range the frame clock should request this step.
     #[must_use]
     pub fn frame_rate_hint(&self) -> FrameRateHint {
+        // A finger that rests for a moment is about to move again, and a panel that slowed down in
+        // between shows the next move late.
+        if !self.held.is_empty() || !self.immediates.is_empty() {
+            return FrameRateHint::HighImpact;
+        }
         if self.active_count == 0 {
             return FrameRateHint::Idle;
         }
@@ -955,66 +1289,112 @@ impl MotionEngine {
         }
     }
 
+    /// Frees the slot of the live track at `index`, and ends its play if it was the last one.
+    fn free_slot(&mut self, index: usize, over: Over) {
+        self.tracks[index].active = false;
+        self.active_count -= 1;
+        self.free.push(u32::try_from(index).expect("index within u32"));
+        if let Some(play) = self.tracks[index].play {
+            self.leave_play(play, over);
+        }
+    }
+
+    /// Whether a finger is holding `node`'s `channel`.
+    fn is_held(&self, node: NodeId, channel: Channel) -> bool {
+        self.held.iter().any(|h| h.node == node && h.channel == channel)
+    }
+
+    /// Where `node`'s view is when nothing moves it: its last pose, or else what the tree declares.
+    fn at_rest(&self, node: NodeId) -> MotionFrame {
+        self.pose(node).copied().unwrap_or_else(|| self.declared(node))
+    }
+
     /// Starts (or retargets) a scalar `channel` on `node` from its current `value` toward `to`.
+    /// A track already driving that channel is replaced: two would take turns writing it. A value
+    /// queued by [`set_channel_immediate`](Self::set_channel_immediate) goes too, for it is older.
     ///
     /// `value` is the live rendered value (so a retarget starts from where the layer is), and
     /// `velocity` is the live channel velocity carried into springs/decays for clean interruption.
+    /// When it is `0`, a spring launches at its own [`SpringConfig::initial_velocity`].
     /// Under active reduced motion the track lands on `to` within one step.
     #[allow(clippy::too_many_arguments, reason = "a physics start needs node, channel, live value+velocity, target, driver, and priority as distinct inputs")]
     pub fn start_scalar(&mut self, node: NodeId, channel: Channel, value: f32, velocity: f32, to: f32, driver: Driver, priority: MotionPriority) -> TrackId {
-        let reduce = self.reduce_motion_active();
-        let (driver, velocity) = if reduce { (Driver::Timing(Timing::new(0.0, Curve::linear())), 0.0) } else { (seed_velocity(driver, velocity), velocity) };
-        self.alloc(Track {
-            node,
-            kind: TrackKind::Scalar { channel, from: value, to, value, velocity },
-            driver,
-            state: DriverState::fresh(),
-            priority,
-            generation: 0,
-            active: true,
-            exit_ghost: None,
-        })
+        let (driver, velocity, to) = self.launch(channel, value, velocity, to, driver);
+        self.stop_channel(node, channel);
+        self.immediates.retain(|(n, c, _)| *n != node || *c != channel);
+        self.alloc(Track::new(node, Lane::Channel(channel), value, velocity, to, driver, priority))
+    }
+
+    /// The driver, velocity and target a flight on `channel` starts with. Reduced motion puts it
+    /// where the driver would have ended, within one step.
+    fn launch(&self, channel: Channel, value: f32, velocity: f32, to: f32, driver: Driver) -> (Driver, f32, f32) {
+        if self.reduce_motion_active() {
+            return (Driver::Timing(Timing::new(0.0, Curve::linear())), 0.0, lands_at(&driver, value, to));
+        }
+        let velocity = launch_velocity(&driver, velocity);
+        (seed_velocity(channel_rest(driver, channel), velocity), velocity, to)
     }
 
     /// Starts (or retargets) `node`'s color from `from` toward `to` along `driver` (driving a
-    /// `0..=1` progress). Under active reduced motion the color lands on `to` within one step.
-    pub fn start_color(&mut self, node: NodeId, from: MotionColor, to: MotionColor, driver: Driver, priority: MotionPriority) -> TrackId {
-        let reduce = self.reduce_motion_active();
-        let driver = if reduce { Driver::Timing(Timing::new(0.0, Curve::linear())) } else { driver };
-        self.alloc(Track {
-            node,
-            kind: TrackKind::Color { from, to, progress: 0.0, progress_velocity: 0.0 },
-            driver,
-            state: DriverState::fresh(),
-            priority,
-            generation: 0,
-            active: true,
-            exit_ghost: None,
-        })
+    /// `0..=1` progress). A track already driving the color is replaced, and the new one goes on
+    /// from the color it had reached. Under active reduced motion the color lands on `to` within
+    /// one step.
+    pub fn start_color(
+        &mut self,
+        node: NodeId,
+        from: MotionColor,
+        to: MotionColor,
+        driver: Driver,
+        priority: MotionPriority,
+    ) -> TrackId {
+        let from = self.take_color(node).unwrap_or(from);
+        let (driver, end) = if self.reduce_motion_active() {
+            (Driver::Timing(Timing::new(0.0, Curve::linear())), lands_at(&driver, 0.0, 1.0))
+        } else {
+            (unit_rest(driver), 1.0)
+        };
+        self.alloc(Track::new(node, Lane::Color(vec![from, to]), 0.0, 0.0, end, driver, priority))
+    }
+
+    /// Stops the live tracks driving `node`'s color and returns the color it had reached.
+    fn take_color(&mut self, node: NodeId) -> Option<MotionColor> {
+        let mut taken = None;
+        for i in 0..self.tracks.len() {
+            let t = &self.tracks[i];
+            if !t.active || t.exit_ghost.is_some() || t.node != node {
+                continue;
+            }
+            if let Lane::Color(stops) = &t.lane {
+                if !t.waiting {
+                    taken = Some(color_at(stops, t.value));
+                }
+                self.free_slot(i, Over::Cut);
+            }
+        }
+        taken
     }
 
     /// Starts one exit track for `ghost` (a departed node the host keeps in its ghost pool),
-    /// driving `channel` from `from` toward `to`. Call once per channel in the exit preset; the
-    /// ghost is reported by [`take_completed_exits`](Self::take_completed_exits) once every one of
-    /// its exit tracks has settled. Under active reduced motion the track settles in one step, so
-    /// the ghost completes on the next step (immediate teardown).
-    #[allow(clippy::too_many_arguments, reason = "an exit track needs ghost, channel, live value+velocity, target, driver, and priority as distinct inputs")]
+    /// driving `channel` from `value` toward `to`. Both are the preset's, written for a view that is
+    /// in its place and still. A view that is not leaves from what it shows, at the speed it has:
+    /// whatever else was driving the channel ends here, and `to` moves along with the place the view
+    /// belongs.
+    ///
+    /// Call once per channel in the exit preset; the ghost is reported by
+    /// [`take_completed_exits`](Self::take_completed_exits) once every one of its exit tracks has
+    /// settled. Under active reduced motion the track settles in one step, so the ghost completes
+    /// on the next step (immediate teardown).
+    #[allow(clippy::too_many_arguments, reason = "an exit track needs ghost, channel, value+velocity, target, driver, and priority as distinct inputs")]
     pub fn start_exit(&mut self, ghost: GhostId, channel: Channel, value: f32, velocity: f32, to: f32, driver: Driver, priority: MotionPriority) -> TrackId {
-        let reduce = self.reduce_motion_active();
-        let (driver, velocity) = if reduce { (Driver::Timing(Timing::new(0.0, Curve::linear())), 0.0) } else { (seed_velocity(driver, velocity), velocity) };
+        let (value, velocity, to) = self.leave(ghost.0, channel, value, velocity, to);
+        let (driver, velocity, to) = self.launch(channel, value, velocity, to, driver);
         match self.ghost_counts.iter_mut().find(|(g, _)| *g == ghost) {
             Some((_, n)) => *n += 1,
             None => self.ghost_counts.push((ghost, 1)),
         }
         self.alloc(Track {
-            node: ghost.0,
-            kind: TrackKind::Scalar { channel, from: value, to, value, velocity },
-            driver,
-            state: DriverState::fresh(),
-            priority,
-            generation: 0,
-            active: true,
             exit_ghost: Some(ghost),
+            ..Track::new(ghost.0, Lane::Channel(channel), value, velocity, to, driver, priority)
         })
     }
 
@@ -1022,7 +1402,13 @@ impl MotionEngine {
     /// frees each one's native view. Also returns ghosts collapsed immediately by reduced motion.
     #[must_use]
     pub fn take_completed_exits(&mut self) -> Vec<GhostId> {
-        std::mem::take(&mut self.completed_exits)
+        self.exit_stopped = false;
+        let completed = std::mem::take(&mut self.completed_exits);
+        for ghost in &completed {
+            // The view goes now, and with it whatever else was moving it.
+            self.stop_node(ghost.0);
+        }
+        completed
     }
 
     /// Whether `ghost` still has an in-flight exit animation.
@@ -1045,14 +1431,16 @@ impl MotionEngine {
     }
 
     /// Stops a track immediately (does not emit a final frame). A no-op for stale handles.
+    /// Stopping the last exit track of a ghost completes it, so its view is still released.
     pub fn stop(&mut self, id: TrackId) {
-        if let Some(t) = self.tracks.get_mut(id.index as usize)
-            && t.active
-            && t.generation == id.generation
-        {
-            t.active = false;
-            self.active_count -= 1;
-            self.free.push(id.index);
+        if !self.is_active(id) {
+            return;
+        }
+        let index = id.index as usize;
+        self.free_slot(index, Over::Cut);
+        if let Some(ghost) = self.tracks[index].exit_ghost {
+            self.on_exit_track_settled(ghost);
+            self.exit_stopped = true;
         }
     }
 
@@ -1071,26 +1459,236 @@ impl MotionEngine {
         let mut stopped = None;
         for i in 0..self.tracks.len() {
             let t = &self.tracks[i];
-            if !t.active || t.exit_ghost.is_some() || t.node != node {
+            if !t.drives(node, channel) {
                 continue;
             }
-            if let TrackKind::Scalar { channel: c, value, .. } = t.kind
-                && c == channel
-            {
-                stopped = Some(value);
-                self.tracks[i].active = false;
-                self.active_count -= 1;
-                self.free.push(u32::try_from(i).expect("index within u32"));
+            if !t.waiting {
+                stopped = Some(t.value);
             }
+            self.free_slot(i, Over::Cut);
         }
         stopped
     }
 
-    /// Sets `node`'s `channel` to `value` for the next [`step`](Self::step) only (no driver) — the
-    /// live drag offset applied straight to the layer on the frame clock. Overrides any value a
-    /// track would emit for the same channel this frame (drag wins over a settling spring).
+    /// Stops the live track driving `node`'s `channel` and returns its value and velocity, so a new
+    /// motion on the same channel can take over from exactly where the view is. A value that is
+    /// queued but not shown yet is taken the same way, standing still.
+    pub fn take_channel(&mut self, node: NodeId, channel: Channel) -> Option<(f32, f32)> {
+        if let Some(value) = self.queued(node, channel) {
+            self.immediates.retain(|(n, c, _)| *n != node || *c != channel);
+            return Some((value, 0.0));
+        }
+        let velocity = self.tracks.iter().rev().find(|t| t.drives(node, channel) && !t.waiting)?.velocity;
+        self.stop_channel(node, channel).map(|value| (value, velocity))
+    }
+
+    /// Moves every live track to the id `rename` gives its node, dropping the tracks (and the
+    /// immediates) of nodes it answers `None` for.
+    ///
+    /// Used across a rebuild, where the same content comes back under other ids. Returns the
+    /// ghosts that lost their exit this way, whose views the host still has to free.
+    pub fn rekey(&mut self, rename: impl Fn(NodeId) -> Option<NodeId>) -> Vec<GhostId> {
+        for i in 0..self.tracks.len() {
+            if !self.tracks[i].active {
+                continue;
+            }
+            if let Some(node) = rename(self.tracks[i].node) {
+                self.tracks[i].node = node;
+            } else {
+                self.free_slot(i, Over::Cut);
+            }
+        }
+        // The new tree declares its own styles, under ids that may name something else by now. A
+        // retained view keeps the ones it had, for it leaves from there.
+        self.declared = std::mem::take(&mut self.declared)
+            .into_iter()
+            .filter_map(|(node, mut declared)| {
+                declared.look.node = rename(node).filter(|node| crate::exit::is_ghost_id(*node))?;
+                Some((declared.look.node, declared))
+            })
+            .collect();
+        self.lent.clear();
+        // The new tree asks for its own, and what left keeps only the exit it plays.
+        self.links.clear();
+        self.immediates.retain_mut(|(node, _, _)| {
+            let renamed = rename(*node);
+            *node = renamed.unwrap_or(*node);
+            renamed.is_some()
+        });
+        let mut dropped = Vec::new();
+        self.ghost_counts.retain(|(ghost, _)| {
+            let keep = rename(ghost.0).is_some();
+            if !keep {
+                dropped.push(*ghost);
+            }
+            keep
+        });
+        self.completed_exits.retain(|ghost| {
+            let keep = rename(ghost.0).is_some();
+            if !keep {
+                dropped.push(*ghost);
+            }
+            keep
+        });
+        self.held.retain_mut(|held| {
+            let renamed = rename(held.node);
+            held.node = renamed.unwrap_or(held.node);
+            renamed.is_some()
+        });
+        // A retained view still shows its last pose. Every other view is mounted afresh at rest, so
+        // all that carries over is what a live track writes back through `snapshot`.
+        self.poses = std::mem::take(&mut self.poses)
+            .into_iter()
+            .filter_map(|(node, frame)| rename(node).map(|node| (node, MotionFrame { node, ..frame })))
+            .filter(|(node, _)| crate::exit::is_ghost_id(*node))
+            .collect();
+        for frame in self.snapshot().frames() {
+            self.poses.insert(frame.node, *frame);
+        }
+        dropped
+    }
+
+    /// Where every live track is right now, without advancing any of them.
+    ///
+    /// A rebuild mounts fresh views at rest; writing this once puts the ones that were moving back
+    /// where they were, before the next frame is shown.
+    #[must_use]
+    pub fn snapshot(&self) -> MotionBatch {
+        let mut batch = MotionBatch::default();
+        for track in self.tracks.iter().filter(|t| t.active && !t.waiting) {
+            batch.frame_mut(track.node, &self.poses, &self.declared).write_lane(&track.lane, track.value);
+        }
+        batch
+    }
+
+    /// Stops every track driving `node`, live or exit, and returns how many were stopped.
+    ///
+    /// Called by a host when `node`'s native view is destroyed: without it the engine would keep
+    /// integrating physics for a view nobody can see, holding the frame clock awake and leaving a
+    /// stale pose on a recycled view. A ghost's exit tracks are dropped too, and its pending
+    /// completion is discarded along with them — the host is already tearing the view down, so
+    /// asking it to release the ghost afterwards would be a double free.
+    pub fn stop_node(&mut self, node: NodeId) -> usize {
+        let mut stopped = 0;
+        for i in 0..self.tracks.len() {
+            if !self.tracks[i].active || self.tracks[i].node != node {
+                continue;
+            }
+            if let Some(ghost) = self.tracks[i].exit_ghost {
+                self.ghost_counts.retain(|(g, _)| *g != ghost);
+                self.completed_exits.retain(|g| *g != ghost);
+            }
+            self.free_slot(i, Over::Cut);
+            stopped += 1;
+        }
+        self.immediates.retain(|(n, _, _)| *n != node);
+        self.poses.remove(&node);
+        self.held.retain(|held| held.node != node);
+        self.declared.remove(&node);
+        self.lent.remove(&node);
+        self.links.retain(|live| !live.names(node));
+        stopped
+    }
+
+    /// Sets `node`'s `channel` to `value` on the next [`step`](Self::step) (no driver) — the live
+    /// drag offset applied straight to the layer on the frame clock. Takes the channel over from a
+    /// track driving it (drag wins over a settling spring), and the value stays until something
+    /// else drives the channel.
     pub fn set_channel_immediate(&mut self, node: NodeId, channel: Channel, value: f32) {
+        self.stop_channel(node, channel);
         self.immediates.push((node, channel, value));
+    }
+
+    /// The last values emitted for `node`, which is what its native view shows. `None` until the
+    /// engine first drives it, and again once its view is destroyed.
+    #[must_use]
+    pub fn pose(&self, node: NodeId) -> Option<&MotionFrame> {
+        self.poses.get(&node)
+    }
+
+    /// The value waiting to be written to `node`'s `channel` on the next step.
+    fn queued(&self, node: NodeId, channel: Channel) -> Option<f32> {
+        self.immediates.iter().rev().find(|(n, c, _)| *n == node && *c == channel).map(|(_, _, value)| *value)
+    }
+
+    /// The transform that keeps `node` looking the way it does now after layout moves it from `pre`
+    /// to `post`. A transition that is still playing continues from where the view is, not from
+    /// `pre`, where it may never have arrived.
+    #[must_use]
+    pub fn flip_from_pose(&self, node: NodeId, pre: (f32, f32, f32, f32), post: (f32, f32, f32, f32)) -> MotionTransform {
+        let mut pose = self.at_rest(node);
+        for (_, channel, value) in self.immediates.iter().filter(|(n, _, _)| *n == node) {
+            pose.write(*channel, *value);
+        }
+        flip_delta_centered(shown_rect(pre, &pose.transform()), post)
+    }
+
+    /// Where `node`'s `channel` belongs once nothing disturbs it: the end of the motion driving it,
+    /// or else what a drag, a scroll or an earlier motion left it at. `None` when never driven.
+    pub(crate) fn resting(&self, node: NodeId, channel: Channel) -> Option<f32> {
+        if let Some(value) = self.queued(node, channel) {
+            return Some(value);
+        }
+        // Of the tracks waiting for their turn, the last one has the last word.
+        let last = self
+            .tracks
+            .iter()
+            .filter(|t| t.active && t.node == node && t.lane == Lane::Channel(channel))
+            .max_by(|a, b| a.begins_in().total_cmp(&b.begins_in()));
+        if let Some(track) = last {
+            return Some(match &track.driver {
+                // Where friction would stop it is not known before it does.
+                Driver::Decay(d) => into_bounds(track.value, d.min, d.max),
+                driver => lands_at(driver, track.from, track.to),
+            });
+        }
+        self.pose(node).or_else(|| owner::look(&self.declared, node)).map(|pose| pose.value(channel))
+    }
+
+    /// Springs `node` from the `inverted` transform of a layout move back to where it rests: at
+    /// identity, unless a drag or a scroll moved it. An axis a finger is holding stays under the
+    /// finger instead, and springs from there once it is released.
+    pub fn start_flip(&mut self, node: NodeId, inverted: MotionTransform, spring: SpringConfig) {
+        for (channel, from, identity) in [
+            (Channel::TranslateX, inverted.translate_x, 0.0),
+            (Channel::TranslateY, inverted.translate_y, 0.0),
+            (Channel::ScaleX, inverted.scale_x, 1.0),
+            (Channel::ScaleY, inverted.scale_y, 1.0),
+        ] {
+            if let Some(held) = self.held.iter_mut().find(|h| h.node == node && h.channel == channel) {
+                held.origin = rubber_band_inverse(from, held.bounds) - held.moved;
+                self.set_channel_immediate(node, channel, from);
+                continue;
+            }
+            let to = self.resting(node, channel).unwrap_or(identity);
+            let live = self.take_channel(node, channel);
+            if live.is_none() && from == to {
+                continue;
+            }
+            // A transition caught in flight keeps its speed. A scale is relative to the laid out
+            // size, so its speed changes with it.
+            let velocity = match live {
+                Some((shown, velocity)) if identity == 1.0 && shown != 0.0 => velocity * from / shown,
+                Some((_, velocity)) => velocity,
+                None => 0.0,
+            };
+            // The spring's own velocity is in points per second: it launches a move, not a scale.
+            let moves = matches!(channel, Channel::TranslateX | Channel::TranslateY) && from != to;
+            let spring = if moves {
+                spring
+            } else {
+                spring.with_velocity(0.0)
+            };
+            self.start_scalar(
+                node,
+                channel,
+                from,
+                velocity,
+                to,
+                Driver::Spring(spring),
+                MotionPriority::HighImpact,
+            );
+        }
     }
 
     /// The live value of a scalar track, if still active.
@@ -1100,10 +1698,7 @@ impl MotionEngine {
         if !t.active || t.generation != id.generation {
             return None;
         }
-        match t.kind {
-            TrackKind::Scalar { value, .. } => Some(value),
-            TrackKind::Color { .. } => None,
-        }
+        matches!(t.lane, Lane::Channel(_)).then_some(t.value)
     }
 
     /// Advances every active track by `dt_secs` and returns the batch of nodes to mutate.
@@ -1111,55 +1706,27 @@ impl MotionEngine {
     /// Reuses internal buffers — performs no heap allocation in steady state.
     pub fn step(&mut self, dt_secs: f32) -> &MotionBatch {
         self.batch.clear();
-        if self.active_count == 0 && self.immediates.is_empty() {
+        self.exit_stopped = false;
+        if self.active_count == 0 && self.immediates.is_empty() && !self.links_waiting() {
             return &self.batch;
         }
         let dt = dt_secs.max(0.0);
-        let len = self.tracks.len();
-        for i in 0..len {
-            if !self.tracks[i].active {
+        for i in 0..self.tracks.len() {
+            if !self.tracks[i].active || (self.tracks[i].waiting && !self.begin_if_due(i, dt)) {
                 continue;
             }
-            // Split the borrow: take driver/state out of the arena while stepping value.
-            let (settled, node, write): (bool, NodeId, Write) = {
-                let t = &mut self.tracks[i];
-                match &mut t.kind {
-                    TrackKind::Scalar { channel, from, to, value, velocity } => {
-                        let done = step_driver(&t.driver, &mut t.state, value, velocity, *from, *to, dt);
-                        (done, t.node, Write::Scalar(*channel, *value))
-                    }
-                    TrackKind::Color { from, to, progress, progress_velocity } => {
-                        let (pf, pt) = (0.0f32, 1.0f32);
-                        let done = step_driver(&t.driver, &mut t.state, progress, progress_velocity, pf, pt, dt);
-                        let color = from.lerp(*to, *progress).to_srgb_u32();
-                        (done, t.node, Write::Color(color))
-                    }
-                }
-            };
-            match write {
-                Write::Scalar(channel, v) => {
-                    let frame = self.batch.frame_mut(node);
-                    frame.changed |= channel.mask();
-                    match channel {
-                        Channel::TranslateX => frame.translate_x = v,
-                        Channel::TranslateY => frame.translate_y = v,
-                        Channel::ScaleX => frame.scale_x = v,
-                        Channel::ScaleY => frame.scale_y = v,
-                        Channel::RotateDeg => frame.rotate_deg = v,
-                        Channel::Opacity => frame.opacity = v,
-                        Channel::CornerRadius => frame.corner_radius = v,
-                    }
-                }
-                Write::Color(rgba) => {
-                    let frame = self.batch.frame_mut(node);
-                    frame.changed |= COLOR_MASK;
-                    frame.color_rgba = rgba;
-                }
+            let t = &mut self.tracks[i];
+            let before = t.value;
+            let settled =
+                step_driver(&t.driver, &mut t.state, &mut t.value, &mut t.velocity, t.from, t.to, dt).is_some();
+            // A value that holds still between two steps of a play is written once. A step of no
+            // time is a host asking for everything as it is.
+            if t.value != before || !t.written || dt == 0.0 {
+                t.written = true;
+                self.batch.frame_mut(t.node, &self.poses, &self.declared).write_lane(&t.lane, t.value);
             }
             if settled {
-                self.tracks[i].active = false;
-                self.active_count -= 1;
-                self.free.push(u32::try_from(i).expect("index within u32"));
+                self.free_slot(i, Over::Done);
                 if let Some(ghost) = self.tracks[i].exit_ghost {
                     self.on_exit_track_settled(ghost);
                 }
@@ -1168,26 +1735,47 @@ impl MotionEngine {
         // One-shot immediate values (live drag offsets) are written last, so a drag overrides any
         // track still settling on the same channel this frame. Drained each step.
         for (node, channel, value) in self.immediates.drain(..) {
-            let frame = self.batch.frame_mut(node);
-            frame.changed |= channel.mask();
-            match channel {
-                Channel::TranslateX => frame.translate_x = value,
-                Channel::TranslateY => frame.translate_y = value,
-                Channel::ScaleX => frame.scale_x = value,
-                Channel::ScaleY => frame.scale_y = value,
-                Channel::RotateDeg => frame.rotate_deg = value,
-                Channel::Opacity => frame.opacity = value,
-                Channel::CornerRadius => frame.corner_radius = value,
-            }
+            self.batch.frame_mut(node, &self.poses, &self.declared).write(channel, value);
+        }
+        // After everything that moves by itself, so what follows is not a frame behind.
+        self.move_links();
+        for frame in &self.batch.frames {
+            self.poses.insert(frame.node, *frame);
         }
         &self.batch
     }
 }
 
-/// Internal: which property a stepped track wrote, carried out of the split borrow.
-enum Write {
-    Scalar(Channel, f32),
-    Color(u32),
+/// `driver` with its spring rest thresholds in the units of `channel`.
+fn channel_rest(driver: Driver, channel: Channel) -> Driver {
+    match channel {
+        Channel::ScaleX | Channel::ScaleY | Channel::Opacity => unit_rest(driver),
+        Channel::TranslateX | Channel::TranslateY | Channel::RotateDeg | Channel::CornerRadius => driver,
+    }
+}
+
+/// `driver` for a value whose whole range is about 1. A tenth of a point is invisible; a tenth of a
+/// scale or an opacity is a jump, and a change smaller than that would not animate at all.
+fn unit_rest(driver: Driver) -> Driver {
+    match driver {
+        Driver::Spring(cfg) => Driver::Spring(unit_spring(cfg)),
+        Driver::Delay { secs, inner } => Driver::Delay { secs, inner: Box::new(unit_rest(*inner)) },
+        Driver::Sequence(segments) => Driver::Sequence(segments.into_iter().map(|(to, d)| (to, unit_rest(d))).collect()),
+        Driver::Repeat { count, auto_reverse, inner } => {
+            Driver::Repeat { count, auto_reverse, inner: Box::new(unit_rest(*inner)) }
+        }
+        Driver::Timeline(line) => Driver::Timeline(line.map_springs(unit_spring)),
+        Driver::Timing(_) | Driver::Decay(_) => driver,
+    }
+}
+
+/// `spring` with its rest thresholds for a value whose whole range is about 1.
+fn unit_spring(spring: SpringConfig) -> SpringConfig {
+    SpringConfig {
+        rest_displacement: spring.rest_displacement / 100.0,
+        rest_velocity: spring.rest_velocity / 100.0,
+        ..spring
+    }
 }
 
 /// Seeds a driver's leading spring/decay with the live channel velocity so an interrupted flight
@@ -1202,6 +1790,18 @@ fn seed_velocity(driver: Driver, velocity: f32) -> Driver {
             Driver::Decay(d)
         }
         other => other,
+    }
+}
+
+/// The velocity a flight launches with: the live one, or else what its leading spring asks for.
+fn launch_velocity(driver: &Driver, velocity: f32) -> f32 {
+    if velocity != 0.0 {
+        return velocity;
+    }
+    match driver {
+        Driver::Spring(cfg) => cfg.initial_velocity,
+        Driver::Delay { inner, .. } => launch_velocity(inner, velocity),
+        _ => velocity,
     }
 }
 
@@ -1251,8 +1851,23 @@ pub struct ResolvedPreset {
     pub driver: Driver,
     /// The priority for the started tracks.
     pub priority: MotionPriority,
-    /// `true` for exits: the host frees the node's native view once the motion settles.
-    pub frees_on_settle: bool,
+}
+
+impl ResolvedPreset {
+    /// The same preset for a node whose own opacity is `opacity`: a fade ends, or starts, there
+    /// rather than at fully opaque.
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        for track in self
+            .tracks
+            .iter_mut()
+            .filter(|t| t.channel == Channel::Opacity)
+        {
+            track.from *= opacity;
+            track.to *= opacity;
+        }
+        self
+    }
 }
 
 impl Preset {
@@ -1320,7 +1935,6 @@ impl Preset {
             tracks,
             driver: if is_exit { Self::exit_driver() } else { Self::enter_driver() },
             priority: MotionPriority::Standard,
-            frees_on_settle: is_exit,
         }
     }
 }
@@ -1341,14 +1955,38 @@ pub fn flip_delta(pre: (f32, f32, f32, f32), post: (f32, f32, f32, f32)) -> Moti
         scale_x: if qw.abs() < f32::EPSILON { 1.0 } else { pw / qw },
         scale_y: if qh.abs() < f32::EPSILON { 1.0 } else { ph / qh },
         rotate_deg: 0.0,
-        anchor_x: 0.0,
-        anchor_y: 0.0,
     }
+}
+
+/// [`flip_delta`] for a view that scales about its centre, which is what `UIView`, an Android
+/// `View` and a CSS transform all do unless told otherwise. Every host inverts through this: with
+/// the top-left form a resized node starts half the size change away from where it was.
+#[must_use]
+pub fn flip_delta_centered(pre: (f32, f32, f32, f32), post: (f32, f32, f32, f32)) -> MotionTransform {
+    let top_left = flip_delta(pre, post);
+    MotionTransform {
+        translate_x: top_left.translate_x + (pre.2 - post.2) * 0.5,
+        translate_y: top_left.translate_y + (pre.3 - post.3) * 0.5,
+        ..top_left
+    }
+}
+
+/// The box a view laid out at `rect` covers under `transform`, scaled about its centre. Rotation is
+/// ignored: a layout transition does not animate it.
+#[must_use]
+pub fn shown_rect(rect: (f32, f32, f32, f32), transform: &MotionTransform) -> (f32, f32, f32, f32) {
+    let (x, y, w, h) = rect;
+    let (sw, sh) = (w * transform.scale_x, h * transform.scale_y);
+    (x + transform.translate_x + (w - sw) * 0.5, y + transform.translate_y + (h - sh) * 0.5, sw, sh)
 }
 
 /// Builds the driver a released pan hands off to: a momentum [`Decay`] seeded with the release
 /// velocity (optionally rubber-band-clamped to `[min, max]`), or — when `snap_to` is `Some` — a
 /// [`Spring`](Driver::Spring) toward the snap target carrying that velocity in cleanly.
+///
+/// This is the convenience form, which picks the driver from whether a snap exists. Hosts driving
+/// a [`PanMotionConfig`] go through [`MotionEngine::apply_pan_sample`] instead, which honours the
+/// config's own [`ReleasePhysics`]; both compose the same [`Decay`] and [`SpringConfig`].
 #[must_use]
 pub fn pan_release(velocity: f32, snap_to: Option<f32>, bounds: Option<(f32, f32)>) -> Driver {
     match snap_to {
@@ -1363,7 +2001,6 @@ pub fn pan_release(velocity: f32, snap_to: Option<f32>, bounds: Option<(f32, f32
     }
 }
 
-/// A request to the host's [`MotionEngine`], enqueued by a builder modifier (`.entering`,
 /// Which translation axes a [`PanMotionConfig`] drives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanMotionAxis {
@@ -1493,6 +2130,9 @@ impl ScrollStop {
 
 /// Links a scroll container's offset to derived channel animations on a `target` node (collapsing
 /// headers, parallax heroes, fade-in bars) — stepped directly on the UI thread with no re-render.
+///
+/// A container drives as many targets as it has bindings: [`drain_requests`] hands a host all of
+/// them as one, with the rest in [`also`](Self::also).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollMotionBinding {
     /// The node whose channels the scroll offset drives.
@@ -1501,16 +2141,322 @@ pub struct ScrollMotionBinding {
     pub axis: crate::node::ScrollAxis,
     /// The channel mappings.
     pub maps: Vec<ScrollStop>,
+    /// What else the same container drives. See [`each`](Self::each).
+    pub also: Vec<ScrollMotionBinding>,
+    /// Whether the movement is only for looks. See [`decorative`](Self::decorative).
+    pub is_decorative: bool,
 }
 
 impl ScrollMotionBinding {
     /// Builds a binding driving `target`'s channels from the `axis` scroll offset.
     #[must_use]
     pub fn new(target: NodeId, axis: crate::node::ScrollAxis, maps: Vec<ScrollStop>) -> Self {
-        Self { target, axis, maps }
+        Self { target, axis, maps, also: Vec::new(), is_decorative: false }
+    }
+
+    /// Says that the screen works without this movement: a parallax, a picture that zooms. Under
+    /// reduced motion the target then stays the way it is at the top of the content, and only its
+    /// opacity goes on following. Leave it out where something would be in the wrong place without
+    /// it, such as a bar that is pinned by moving it along.
+    #[must_use]
+    pub fn decorative(mut self) -> Self {
+        self.is_decorative = true;
+        self
+    }
+
+    /// This binding and the others of the same container, one target at a time.
+    pub fn each(&self) -> impl Iterator<Item = &ScrollMotionBinding> {
+        std::iter::once(self).chain(&self.also)
+    }
+
+    /// Adds `other`, of the same container, to this one. For a channel that both of them move on the
+    /// same target, `other` has the last word.
+    pub fn absorb(&mut self, other: Self) {
+        let Self { target, axis, maps, also, is_decorative } = other;
+        let only_older = |old: &mut Vec<ScrollStop>| old.retain(|map| !maps.iter().any(|new| new.channel == map.channel));
+        if self.target == target {
+            only_older(&mut self.maps);
+        }
+        self.also.iter_mut().filter(|b| b.target == target).for_each(|b| only_older(&mut b.maps));
+        self.also.retain(|b| !b.maps.is_empty());
+        let alike = |b: &Self| b.target == target && b.axis == axis && b.is_decorative == is_decorative;
+        if alike(self) {
+            self.maps.extend(maps);
+        } else if let Some(binding) = self.also.iter_mut().find(|b| alike(b)) {
+            binding.maps.extend(maps);
+        } else {
+            self.also.push(Self { target, axis, maps, also: Vec::new(), is_decorative });
+        }
+        for binding in also {
+            self.absorb(binding);
+        }
     }
 }
 
+/// Where a platform's pan recognizer currently is. Hosts report the phase verbatim; every
+/// decision about what it means lives in [`MotionEngine::apply_pan_sample`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanPhase {
+    /// The finger went down and the recognizer took the gesture.
+    Began,
+    /// The finger moved; `translation` is cumulative since `Began`.
+    Changed,
+    /// The finger lifted; `velocity` is the release velocity.
+    Ended,
+    /// The system took the touch away (an alert, a call, a parent that started scrolling). Nobody
+    /// let go, so the view goes back to where the drag found it, whatever the velocity was.
+    Cancelled,
+}
+
+impl PanPhase {
+    /// The number that stands for this phase wherever a host cannot pass the enum itself: the JNI
+    /// call, the browser's input batch and the acceptance probe.
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Began => 0,
+            Self::Changed => 1,
+            Self::Ended => 2,
+            Self::Cancelled => 3,
+        }
+    }
+
+    /// The phase [`code`](Self::code) stands for. A number nobody knows ends the drag without a
+    /// flick, so that a view is never left held.
+    #[must_use]
+    pub const fn from_code(code: u32) -> Self {
+        match code {
+            0 => Self::Began,
+            1 => Self::Changed,
+            2 => Self::Ended,
+            _ => Self::Cancelled,
+        }
+    }
+}
+
+/// One pan recognizer report, in logical points. Translation is cumulative since `Began` and
+/// velocity is points per second, matching `UIPanGestureRecognizer` and Android's
+/// `VelocityTracker` once divided by display density.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanSample {
+    /// The node being dragged.
+    pub node: NodeId,
+    /// Recognizer phase.
+    pub phase: PanPhase,
+    /// Cumulative X translation (points).
+    pub tx: f32,
+    /// Cumulative Y translation (points).
+    pub ty: f32,
+    /// X release velocity (points / second).
+    pub vx: f32,
+    /// Y release velocity (points / second).
+    pub vy: f32,
+}
+
+/// What a drag's queued reports come down to when the app leaves the screen before a frame could
+/// apply them: grabs and releases stay for the first frame back, moves go.
+///
+/// The OS cancels the gesture just before it pauses the app, so the release is often in this
+/// queue. Without it nothing ever sends the view to a detent. A move is safe to lose because every
+/// report carries the whole translation.
+pub fn keep_drag_edges(samples: &mut Vec<PanSample>) {
+    samples.retain(|sample| sample.phase != PanPhase::Changed);
+}
+
+/// Share of an overshoot [`rubber_band`] lets through.
+const RUBBER_BAND_DAMPING: f32 = 0.55;
+
+/// Rubber-band resistance past a configured bound: inside the range the offset passes through
+/// untouched, outside it the overshoot is damped to 55 %, however far it goes. Every platform
+/// drags a node with `.on_pan_motion(..)` through this, so it resists identically on all of them.
+///
+/// The surfaces a mounter drags itself, a swipe row or a sheet, use `scion_layout::motion::rubber_band`
+/// instead, which starts out the same and then stiffens the way UIKit's scroll views do.
+#[must_use]
+pub fn rubber_band(offset: f32, bounds: Option<(f32, f32)>) -> f32 {
+    let Some((min, max)) = bounds else { return offset };
+    if offset < min {
+        min + (offset - min) * RUBBER_BAND_DAMPING
+    } else if offset > max {
+        max + (offset - max) * RUBBER_BAND_DAMPING
+    } else {
+        offset
+    }
+}
+
+/// The finger translation that [`rubber_band`] shows as `shown`, so catching an overshooting view
+/// does not damp the overshoot a second time.
+fn rubber_band_inverse(shown: f32, bounds: Option<(f32, f32)>) -> f32 {
+    match bounds {
+        Some((min, _)) if shown < min => min + (shown - min) / RUBBER_BAND_DAMPING,
+        Some((_, max)) if shown > max => max + (shown - max) / RUBBER_BAND_DAMPING,
+        _ => shown,
+    }
+}
+
+/// The snap detent nearest `from`, or `None` when the axis is free.
+#[must_use]
+pub fn nearest_detent(from: f32, snaps: &[f32]) -> Option<f32> {
+    snaps.iter().copied().min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()))
+}
+
+/// One axis of a pan, resolved from a [`PanMotionConfig`] for [`MotionEngine::apply_pan_sample`].
+struct PanAxisDrive<'a> {
+    channel: Channel,
+    translation: f32,
+    velocity: f32,
+    bounds: Option<(f32, f32)>,
+    snaps: &'a [f32],
+    release: ReleasePhysics,
+}
+
+impl MotionEngine {
+    /// Notes that the finger on `node`'s `channel` has moved by `translation` since it went down, and
+    /// answers where the channel was then; `0` when no drag is under way.
+    fn pan_origin(&mut self, node: NodeId, channel: Channel, translation: f32) -> f32 {
+        self.held.iter_mut().find(|h| h.node == node && h.channel == channel).map_or(0.0, |held| {
+            held.moved = translation;
+            held.origin
+        })
+    }
+
+    /// What `node`'s `channel` shows once the values already queued are written.
+    fn shown(&self, node: NodeId, channel: Channel) -> Option<f32> {
+        self.queued(node, channel)
+            .or_else(|| self.pose(node).map(|pose| pose.value(channel)))
+    }
+
+    /// Drives one axis of a pan from a recognizer report. `Began` cancels whatever was flying on
+    /// that channel so an interrupted card is caught where it actually is, `Changed` writes the
+    /// rubber-banded offset from that point straight through with no physics, and `Ended` hands
+    /// the release velocity to the configured [`ReleasePhysics`]. `Cancelled` releases with no
+    /// velocity toward the detent the drag started from. A translation or velocity that is
+    /// not finite is ignored: it would never settle.
+    fn apply_pan_axis(&mut self, node: NodeId, phase: PanPhase, axis: PanAxisDrive<'_>) {
+        let PanAxisDrive {
+            channel,
+            translation,
+            velocity,
+            bounds,
+            snaps,
+            release,
+        } = axis;
+        let velocity = if velocity.is_finite() { velocity } else { 0.0 };
+        match phase {
+            PanPhase::Began => {
+                let shown = self
+                    .stop_channel(node, channel)
+                    .or_else(|| self.shown(node, channel))
+                    .unwrap_or_else(|| self.declared(node).value(channel));
+                self.held.retain(|h| h.node != node || h.channel != channel);
+                let origin = rubber_band_inverse(shown, bounds);
+                self.held.push(Held { node, channel, origin, moved: 0.0, bounds });
+            }
+            PanPhase::Changed if !translation.is_finite() => {}
+            PanPhase::Changed => {
+                let offset = self.pan_origin(node, channel, translation) + translation;
+                self.set_channel_immediate(node, channel, rubber_band(offset, bounds));
+            }
+            PanPhase::Ended | PanPhase::Cancelled => {
+                let cancelled = phase == PanPhase::Cancelled;
+                let velocity = if cancelled { 0.0 } else { velocity };
+                let origin = self.pan_origin(node, channel, translation);
+                let from = if translation.is_finite() {
+                    rubber_band(origin + translation, bounds)
+                } else {
+                    self.shown(node, channel).unwrap_or(0.0)
+                };
+                self.held.retain(|h| h.node != node || h.channel != channel);
+                let driver = match release {
+                    ReleasePhysics::Decay(deceleration) => {
+                        let mut decay = Decay::new(velocity);
+                        decay.deceleration = deceleration;
+                        if let Some((min, max)) = bounds {
+                            decay = decay.clamped(min, max);
+                        }
+                        Driver::Decay(decay)
+                    }
+                    ReleasePhysics::Spring(spring) => Driver::Spring(spring.with_velocity(velocity)),
+                };
+                let to = match release {
+                    ReleasePhysics::Spring(_) => {
+                        nearest_detent(if cancelled { origin } else { from }, snaps)
+                            .unwrap_or_else(|| self.declared(node).value(channel))
+                    }
+                    // Where reduced motion puts it at once.
+                    ReleasePhysics::Decay(_) => {
+                        into_bounds(from, bounds.map(|(min, _)| min), bounds.map(|(_, max)| max))
+                    }
+                };
+                self.start_scalar(node, channel, from, velocity, to, driver, MotionPriority::HighImpact);
+            }
+        }
+    }
+
+    /// Applies one pan recognizer report against `config`, driving the axes the config enables.
+    ///
+    /// This is the single authority for interactive pan physics: iOS and Android both report raw
+    /// recognizer samples and call this, so rubber-banding, snap selection and release behaviour
+    /// cannot drift between platforms.
+    pub fn apply_pan_sample(&mut self, sample: PanSample, config: &PanMotionConfig) {
+        if config.axis.has_x() {
+            self.apply_pan_axis(
+                sample.node,
+                sample.phase,
+                PanAxisDrive {
+                    channel: Channel::TranslateX,
+                    translation: sample.tx,
+                    velocity: sample.vx,
+                    bounds: config.bounds_x,
+                    snaps: &config.snap_x,
+                    release: config.release,
+                },
+            );
+        }
+        if config.axis.has_y() {
+            self.apply_pan_axis(
+                sample.node,
+                sample.phase,
+                PanAxisDrive {
+                    channel: Channel::TranslateY,
+                    translation: sample.ty,
+                    velocity: sample.vy,
+                    bounds: config.bounds_y,
+                    snaps: &config.snap_y,
+                    release: config.release,
+                },
+            );
+        }
+    }
+
+    /// Applies a scroll container's offset `(x, y)` (points) to a [`ScrollMotionBinding`], writing
+    /// every mapped channel on every target immediately — no track, no settle, no re-render.
+    ///
+    /// Under reduced motion a [decorative](ScrollMotionBinding::decorative) binding moves nothing:
+    /// its targets stay as they are at the top, except that they still fade.
+    pub fn apply_scroll_offset(&mut self, binding: &ScrollMotionBinding, x: f32, y: f32) {
+        let reduced = self.reduce_motion_active();
+        for binding in binding.each() {
+            let offset = match binding.axis {
+                crate::node::ScrollAxis::Horizontal => x,
+                crate::node::ScrollAxis::Vertical | crate::node::ScrollAxis::Both => y,
+            };
+            if !offset.is_finite() {
+                continue;
+            }
+            for map in &binding.maps {
+                let still = reduced && binding.is_decorative && map.channel != Channel::Opacity;
+                // A finger on the target wins over the one that scrolls.
+                if !self.is_held(binding.target, map.channel) {
+                    let value = map.resolve(if still { 0.0 } else { offset });
+                    self.set_channel_immediate(binding.target, map.channel, value);
+                }
+            }
+        }
+    }
+}
+
+/// A request to the host's [`MotionEngine`], enqueued by a builder modifier (`.entering`,
 /// `.exiting`, `.layout_transition`, or an explicit start) and drained by each platform mounter
 /// after it applies the frame's mutation ops — the same hand-off shape as `scion_layout::motion`.
 #[derive(Clone, Debug, PartialEq)]
@@ -1550,6 +2496,12 @@ pub enum MotionRequest {
         /// The scroll→channel binding.
         binding: ScrollMotionBinding,
     },
+    /// Start a composition. See [`MotionEngine::play`].
+    Play(Play),
+    /// Stop a composition where it is. See [`MotionEngine::cancel`].
+    Cancel(PlayId),
+    /// Put a composition at its end. See [`MotionEngine::finish`].
+    Finish(PlayId),
 }
 
 thread_local! {
@@ -1557,14 +2509,63 @@ thread_local! {
 }
 
 /// Enqueues a [`MotionRequest`] for the host mounter's next drain.
+///
+/// [`Preset::LayoutSpring`] has nothing to enter or leave with. Asked for as either, it becomes the
+/// layout transition it describes: a host would play nothing for it, and would hold a removed view
+/// back for an exit that never ends.
 pub fn request(req: MotionRequest) {
+    let req = match req {
+        MotionRequest::Enter { node, preset: Preset::LayoutSpring(spring) }
+        | MotionRequest::Exit { node, preset: Preset::LayoutSpring(spring) } => {
+            MotionRequest::LayoutTransition { node, spring }
+        }
+        req => req,
+    };
     REQUESTS.with(|q| q.borrow_mut().push(req));
 }
 
 /// Takes every pending [`MotionRequest`] (called by mounters after a frame's ops, and by tests).
+///
+/// The scroll bindings of one container come as one request, in the place of the first: a host keeps
+/// one binding per container, so of several it would play only the last.
 #[must_use]
 pub fn drain_requests() -> Vec<MotionRequest> {
-    REQUESTS.with(|q| std::mem::take(&mut *q.borrow_mut()))
+    let requests = REQUESTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    if requests.iter().filter(|r| matches!(r, MotionRequest::ScrollMotion { .. })).count() < 2 {
+        return requests;
+    }
+    let mut merged: Vec<MotionRequest> = Vec::with_capacity(requests.len());
+    for request in requests {
+        let (node, binding) = match request {
+            MotionRequest::ScrollMotion { node, binding } => (node, binding),
+            other => {
+                merged.push(other);
+                continue;
+            }
+        };
+        let first = merged.iter_mut().find_map(|request| match request {
+            MotionRequest::ScrollMotion { node: of, binding } if *of == node => Some(binding),
+            _ => None,
+        });
+        match first {
+            Some(first) => first.absorb(binding),
+            None => merged.push(MotionRequest::ScrollMotion { node, binding }),
+        }
+    }
+    merged
+}
+
+/// Drops the queued entrances of the nodes `known` accepts: content a rebuild brought back
+/// unchanged has already appeared.
+pub(crate) fn discard_entrances(known: impl Fn(NodeId) -> bool) {
+    REQUESTS.with(|q| {
+        q.borrow_mut().retain(|r| !matches!(r, MotionRequest::Enter { node, .. } if known(*node)));
+    });
+}
+
+/// Whether any entrance is waiting for the next drain.
+pub(crate) fn has_queued_entrances() -> bool {
+    REQUESTS.with(|q| q.borrow().iter().any(|r| matches!(r, MotionRequest::Enter { .. })))
 }
 
 /// Number of pending [`MotionRequest`]s.
@@ -1629,6 +2630,7 @@ impl MotionClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MutationOp;
 
     fn node(n: u64) -> NodeId {
         crate::id::node_id_from_u64(n)
@@ -1666,7 +2668,6 @@ mod tests {
     fn preset_resolution_enter_and_exit() {
         let fade = Preset::FadeIn.resolve(100.0, 50.0);
         assert_eq!(fade.tracks, vec![PresetTrack { channel: Channel::Opacity, from: 0.0, to: 1.0 }]);
-        assert!(!fade.frees_on_settle);
 
         let up = Preset::FadeInUp(16.0).resolve(100.0, 50.0);
         assert_eq!(up.tracks.len(), 2);
@@ -1674,7 +2675,6 @@ mod tests {
 
         // SlideOutRight with 0 offset uses the node width and frees on settle.
         let out = Preset::SlideOutRight(0.0).resolve(320.0, 50.0);
-        assert!(out.frees_on_settle);
         assert_eq!(out.tracks[0], PresetTrack { channel: Channel::TranslateX, from: 0.0, to: 320.0 });
 
         let zoom = Preset::ZoomIn(0.8).resolve(100.0, 100.0);
@@ -1713,7 +2713,116 @@ mod tests {
         assert!((d.translate_y - (-50.0)).abs() < 1e-4, "ty={}", d.translate_y);
         assert!((d.scale_x - 0.5).abs() < 1e-4, "sx={}", d.scale_x);
         assert!((d.scale_y - 0.5).abs() < 1e-4, "sy={}", d.scale_y);
-        assert_eq!((d.anchor_x, d.anchor_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_layout_move_during_a_transition_continues_from_where_the_view_is() {
+        let mut engine = MotionEngine::new();
+        let n = node(1);
+        let (small, large) = ((10.0, 20.0, 200.0, 56.0), (10.0, 20.0, 200.0, 140.0));
+        let start = engine.flip_from_pose(n, small, large);
+        engine.start_flip(n, start, SpringConfig::snappy());
+        for _ in 0..6 {
+            engine.step(1.0 / 60.0);
+        }
+        let shown = shown_rect(large, &engine.pose(n).unwrap().transform());
+        assert!(shown.3 > 60.0 && shown.3 < 136.0, "should be mid-flight, is {shown:?}");
+
+        // Reversed half way: the view must not jump to the large rectangle it never reached.
+        let back = engine.flip_from_pose(n, large, small);
+        engine.start_flip(n, back, SpringConfig::snappy());
+        engine.step(0.0);
+        let after = shown_rect(small, &engine.pose(n).unwrap().transform());
+        assert!((after.3 - shown.3).abs() < 0.01 && (after.1 - shown.1).abs() < 0.01, "{shown:?} -> {after:?}");
+        assert_eq!(engine.active_tracks(), 2, "only height and centre move: the interrupted tracks must be gone, not fighting the new ones");
+        for _ in 0..300 {
+            engine.step(1.0 / 60.0);
+        }
+        assert!((engine.pose(n).unwrap().scale_y - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_layout_move_during_a_transition_keeps_its_speed() {
+        let n = node(1);
+        let mut engine = MotionEngine::new();
+        // Moving right and growing: at (0, 0, 100, 40), then twice as wide and 200 points over.
+        let first = ((0.0, 0.0, 100.0, 40.0), (200.0, 0.0, 200.0, 40.0));
+        let start = engine.flip_from_pose(n, first.0, first.1);
+        engine.start_flip(n, start, SpringConfig::gentle());
+        for _ in 0..8 {
+            engine.step(1.0 / 120.0);
+        }
+        // What the eye sees: the drawn centre and width, before and after one short frame.
+        let seen = |e: &MotionEngine, rect| {
+            let r = shown_rect(rect, &e.pose(n).unwrap().transform());
+            (r.0 + r.2 * 0.5, r.2)
+        };
+        let dt = 1.0 / 240.0;
+        let before = seen(&engine, first.1);
+        engine.step(dt);
+        let mid = seen(&engine, first.1);
+        let speed = ((mid.0 - before.0) / dt, (mid.1 - before.1) / dt);
+        assert!(speed.0 > 100.0 && speed.1 > 50.0, "should be moving and growing: {speed:?}");
+
+        let second = (300.0, 0.0, 400.0, 40.0);
+        let next = engine.flip_from_pose(n, first.1, second);
+        engine.start_flip(n, next, SpringConfig::gentle());
+        engine.step(dt);
+        let after = seen(&engine, second);
+        let resumed = ((after.0 - mid.0) / dt, (after.1 - mid.1) / dt);
+        // One 240 Hz sub-step can only change the speed by the spring's pull over that time.
+        assert!((resumed.0 - speed.0).abs() < 0.35 * speed.0, "centre {speed:?} -> {resumed:?}");
+        assert!(resumed.1 > 0.8 * speed.1, "width {speed:?} -> {resumed:?}");
+    }
+
+    #[test]
+    fn a_cancelled_drag_goes_back_instead_of_flicking() {
+        let n = node(1);
+        let config = PanMotionConfig::new(PanMotionAxis::X).snap_x(vec![0.0, 200.0]);
+        let sample = |phase, tx, vx| PanSample { node: n, phase, tx, ty: 0.0, vx, vy: 0.0 };
+        let settle = |phase| {
+            let mut e = MotionEngine::new();
+            e.apply_pan_sample(sample(PanPhase::Began, 0.0, 0.0), &config);
+            e.apply_pan_sample(sample(PanPhase::Changed, 150.0, 0.0), &config);
+            e.step(1.0 / 60.0);
+            e.apply_pan_sample(sample(phase, 150.0, 3000.0), &config);
+            let mut peak = 0.0f32;
+            for _ in 0..600 {
+                e.step(1.0 / 120.0);
+                peak = peak.max(e.pose(n).unwrap().translate_x);
+            }
+            assert!(e.is_idle());
+            (peak, e.pose(n).unwrap().translate_x)
+        };
+        let (peak, rest) = settle(PanPhase::Ended);
+        assert!(peak > 200.0 && rest == 200.0, "a release flicks on: {peak} {rest}");
+        let (peak, rest) = settle(PanPhase::Cancelled);
+        assert!(peak <= 150.0 && rest == 0.0, "a cancel does not: {peak} {rest}");
+    }
+
+    #[test]
+    fn a_cancelled_momentum_drag_stays_put() {
+        let n = node(1);
+        let config = PanMotionConfig::new(PanMotionAxis::X).release(ReleasePhysics::Decay(DECELERATION_NORMAL));
+        let mut e = MotionEngine::new();
+        for (phase, tx) in [(PanPhase::Began, 0.0), (PanPhase::Changed, 80.0), (PanPhase::Cancelled, 80.0)] {
+            e.apply_pan_sample(PanSample { node: n, phase, tx, ty: 0.0, vx: 2000.0, vy: 0.0 }, &config);
+        }
+        for _ in 0..60 {
+            e.step(1.0 / 60.0);
+        }
+        assert_eq!(e.pose(n).unwrap().translate_x, 80.0);
+    }
+
+    #[test]
+    fn a_centre_pivoted_view_starts_exactly_on_its_old_rectangle() {
+        let (pre, post) = ((10.0, 20.0, 100.0, 40.0), (60.0, 70.0, 200.0, 80.0));
+        let d = flip_delta_centered(pre, post);
+        // What a view scaling about its centre shows with this transform applied.
+        let (w, h) = (post.2 * d.scale_x, post.3 * d.scale_y);
+        let x = post.0 + post.2 * 0.5 + d.translate_x - w * 0.5;
+        let y = post.1 + post.3 * 0.5 + d.translate_y - h * 0.5;
+        assert_eq!((x, y, w, h), pre);
     }
 
     #[test]
@@ -1745,7 +2854,6 @@ mod tests {
         let ghost = GhostId(node(42));
         // A FadeOutDown exit = opacity 1->0 + translateY 0->offset (two tracks).
         let plan = Preset::FadeOutDown(24.0).resolve(100.0, 40.0);
-        assert!(plan.frees_on_settle);
         for t in &plan.tracks {
             e.start_exit(ghost, t.channel, t.from, 0.0, t.to, plan.driver.clone(), plan.priority);
         }
@@ -1766,6 +2874,152 @@ mod tests {
         assert_eq!(completed, vec![ghost], "ghost reported complete exactly once");
         assert!(!e.ghost_active(ghost));
         assert!(e.is_idle());
+    }
+
+    /// Removes `id` the way the iOS and Android hosts do: they start each exit track themselves, at
+    /// the preset's own first value and at rest, whatever the view was doing.
+    fn leave_natively(e: &mut MotionEngine, id: NodeId, preset: &Preset) {
+        let plan = preset.resolve(100.0, 40.0);
+        for t in &plan.tracks {
+            e.start_exit(GhostId(id), t.channel, t.from, 0.0, t.to, plan.driver.clone(), plan.priority);
+        }
+    }
+
+    /// Steps `e` until it is idle and returns where `node` was after each frame.
+    fn watched(e: &mut MotionEngine, node: NodeId) -> Vec<MotionFrame> {
+        let mut seen = Vec::new();
+        while !e.is_idle() {
+            e.step(1.0 / 60.0);
+            seen.push(*e.pose(node).expect("something moves it"));
+            assert!(seen.len() < 600, "it never ends");
+        }
+        seen
+    }
+
+    #[test]
+    fn under_reduced_motion_an_entrance_fades_in_without_travelling() {
+        let row = node(1);
+        for preset in [Preset::FadeIn, Preset::FadeInUp(24.0), Preset::SlideInRight(80.0), Preset::ZoomIn(0.8)] {
+            let mut e = MotionEngine::new();
+            e.set_system_reduce_motion(true);
+            e.reconcile(&mut [crate::mutation::MutationOp::SetVisibility { id: row, hidden: false, opacity: 0.6, transition: None }]);
+            e.enter(row, &preset, (100.0, 40.0));
+            let seen = watched(&mut e, row);
+            for pose in &seen {
+                let place = (pose.translate_x, pose.translate_y, pose.scale_x, pose.scale_y);
+                assert_eq!(place, (0.0, 0.0, 1.0, 1.0), "{preset:?} travels");
+            }
+            assert!(seen.windows(2).all(|two| two[0].opacity <= two[1].opacity), "{preset:?} flickers");
+            assert!(seen[0].opacity > 0.0 && seen[0].opacity < 0.3, "{preset:?} began at {}", seen[0].opacity);
+            assert_eq!(seen.last().unwrap().opacity, 0.6, "{preset:?} ends as the tree declares it");
+            // 150 ms, so not a jump and not a wait either.
+            assert!((8..=11).contains(&seen.len()), "{preset:?} took {} frames", seen.len());
+        }
+    }
+
+    #[test]
+    fn an_entrance_that_is_playing_when_motion_is_reduced_fades_on_from_where_it_is() {
+        let mut e = MotionEngine::new();
+        let row = node(1);
+        e.enter(row, &Preset::FadeInUp(24.0), (100.0, 40.0));
+        for _ in 0..4 {
+            e.step(1.0 / 60.0);
+        }
+        let before = *e.pose(row).unwrap();
+        assert!(before.opacity > 0.05 && before.opacity < 0.8 && before.translate_y > 1.0, "{before:?}");
+        e.set_system_reduce_motion(true);
+        let seen = watched(&mut e, row);
+        assert!(seen.iter().all(|pose| pose.translate_y == 0.0), "what travels is there at once");
+        assert!(seen[0].opacity > before.opacity && seen[0].opacity < 0.95, "from {} to {}", before.opacity, seen[0].opacity);
+        assert_eq!(seen.last().unwrap().opacity, 1.0);
+    }
+
+    #[test]
+    fn a_native_host_removes_a_view_from_where_its_entrance_had_got_to() {
+        const DT: f32 = 1.0 / 240.0;
+        let mut e = MotionEngine::new();
+        let row = node(1);
+        e.enter(row, &Preset::FadeInUp(24.0), (100.0, 40.0));
+        let mut seen = [(0.0, 0.0); 2];
+        for _ in 0..12 {
+            e.step(DT);
+            let pose = e.pose(row).unwrap();
+            seen = [seen[1], (pose.opacity, pose.translate_y)];
+        }
+        let [before, was] = seen;
+        assert!(was.0 > 0.05 && was.0 < 0.9 && was.1 > 2.0, "should be entering: {was:?}");
+
+        leave_natively(&mut e, row, &Preset::FadeOutDown(24.0));
+        assert_eq!(e.active_tracks(), 2, "the entrance is over, not fighting the exit");
+        e.step(DT);
+        let pose = e.pose(row).unwrap();
+        let rose = was.1 - before.1;
+        assert!((pose.opacity - was.0).abs() < 0.05, "jumped from {} to {}", was.0, pose.opacity);
+        // It was still rising, and one short step does not turn it round.
+        assert!((pose.translate_y - was.1 - rose).abs() < 0.3 * rose.abs(), "moved {} after {rose}", pose.translate_y - was.1);
+        for _ in 0..600 {
+            e.step(1.0 / 120.0);
+        }
+        assert_eq!(e.take_completed_exits(), vec![GhostId(row)]);
+    }
+
+    #[test]
+    fn a_native_host_removes_a_dragged_card_from_where_it_rests() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        e.set_channel_immediate(card, Channel::TranslateY, 118.0);
+        e.step(1.0 / 60.0);
+        leave_natively(&mut e, card, &Preset::FadeOutDown(24.0));
+        let mut shown = 118.0;
+        while !e.is_idle() {
+            e.step(1.0 / 60.0);
+            let next = e.pose(card).unwrap().translate_y;
+            assert!(next >= shown - 0.01 && next < shown + 12.0, "jumped from {shown} to {next}");
+            shown = next;
+        }
+        assert!((shown - 142.0).abs() < 0.5, "dropped to {shown}, not 24 below where it was");
+    }
+
+    #[test]
+    fn a_view_the_tree_moved_leaves_from_there() {
+        let mut e = MotionEngine::new();
+        let badge = node(1);
+        e.reconcile(&mut [MutationOp::SetTransform {
+            id: badge,
+            translate_x: 0.0,
+            translate_y: 40.0,
+            scale_x: 0.5,
+            scale_y: 0.5,
+            rotation_rad: 0.0,
+            opacity: 1.0,
+        }]);
+        e.exit(badge, &Preset::FadeOutDown(24.0), (100.0, 40.0));
+        e.step(1.0 / 240.0);
+        let y = e.pose(badge).unwrap().translate_y;
+        assert!((40.0..42.0).contains(&y), "jumped from 40 to {y}");
+        for _ in 0..600 {
+            e.step(1.0 / 120.0);
+        }
+        assert!((e.pose(badge).unwrap().translate_y - 64.0).abs() < 0.5, "24 below where it was");
+
+        let badge = node(2);
+        e.reconcile(&mut [MutationOp::SetTransform {
+            id: badge,
+            translate_x: 0.0,
+            translate_y: 0.0,
+            scale_x: 0.5,
+            scale_y: 0.5,
+            rotation_rad: 0.0,
+            opacity: 1.0,
+        }]);
+        e.exit(badge, &Preset::ZoomOut(0.8), (100.0, 40.0));
+        let mut scale = 0.5;
+        while !e.is_idle() {
+            e.step(1.0 / 120.0);
+            let next = e.pose(badge).unwrap().scale_x;
+            assert!(next < scale + 0.01, "a view that leaves smaller grew from {scale} to {next}");
+            scale = next;
+        }
     }
 
     #[test]
@@ -1806,6 +3060,364 @@ mod tests {
         assert!(e.completed_exits.is_empty());
         // Settled slots are recycled: the arena never grows past a small working set.
         assert!(e.tracks.len() <= 4, "arena recycled, len={}", e.tracks.len());
+    }
+
+    #[test]
+    fn rubber_band_passes_the_range_through_and_damps_the_overshoot() {
+        assert_eq!(rubber_band(40.0, None), 40.0, "a free axis is untouched");
+        assert_eq!(rubber_band(40.0, Some((0.0, 100.0))), 40.0, "inside the range is untouched");
+        // 20pt past the top edge reads as 11pt of travel.
+        assert!((rubber_band(120.0, Some((0.0, 100.0))) - 111.0).abs() < 1e-4);
+        assert!((rubber_band(-20.0, Some((0.0, 100.0))) + 11.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn nearest_detent_picks_the_closest_and_none_when_free() {
+        assert_eq!(nearest_detent(70.0, &[0.0, 100.0]), Some(100.0));
+        assert_eq!(nearest_detent(30.0, &[0.0, 100.0]), Some(0.0));
+        assert_eq!(nearest_detent(30.0, &[]), None, "a free axis has no detent");
+    }
+
+    #[test]
+    fn a_pan_drag_writes_through_immediately_and_drives_only_enabled_axes() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        let cfg = PanMotionConfig::new(PanMotionAxis::X);
+        e.apply_pan_sample(
+            PanSample { node: card, phase: PanPhase::Changed, tx: 30.0, ty: 99.0, vx: 0.0, vy: 0.0 },
+            &cfg,
+        );
+        let batch = e.step(1.0 / 60.0);
+        let frames: Vec<_> = batch.frames().iter().filter(|f| f.node == card).collect();
+        assert_eq!(frames.len(), 1, "one coalesced frame for the dragged node");
+        assert!((frames[0].translate_x - 30.0).abs() < 1e-4, "the drag offset is written through");
+        assert!(!frames[0].has(Channel::TranslateY), "the disabled Y axis is never driven");
+    }
+
+    fn pan(node: NodeId, phase: PanPhase, tx: f32, ty: f32) -> PanSample {
+        PanSample { node, phase, tx, ty, vx: 0.0, vy: 0.0 }
+    }
+
+    /// Steps to rest and returns `node`'s final X/Y translation.
+    fn settle(e: &mut MotionEngine, node: NodeId) -> (f32, f32) {
+        for _ in 0..1200 {
+            if e.is_idle() {
+                break;
+            }
+            e.step(1.0 / 60.0);
+        }
+        assert!(e.is_idle(), "the engine settled");
+        e.pose(node).map_or((0.0, 0.0), |p| (p.translate_x, p.translate_y))
+    }
+
+    #[test]
+    fn a_second_drag_continues_from_where_the_card_was_caught() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        let cfg = PanMotionConfig::new(PanMotionAxis::X).bounds_x(0.0, 120.0).snap_x(vec![0.0, 120.0]);
+
+        // At rest on the far detent: recognizers restart translation at zero for the next drag.
+        for (phase, tx) in [(PanPhase::Began, 0.0), (PanPhase::Changed, 110.0), (PanPhase::Ended, 110.0)] {
+            e.apply_pan_sample(pan(card, phase, tx, 0.0), &cfg);
+        }
+        let (x, _) = settle(&mut e, card);
+        assert!((x - 120.0).abs() < 0.5, "rested on the detent, got {x}");
+        e.apply_pan_sample(pan(card, PanPhase::Began, 0.0, 0.0), &cfg);
+        e.apply_pan_sample(pan(card, PanPhase::Changed, -10.0, 0.0), &cfg);
+        let dragged = e.step(1.0 / 60.0).frames()[0].translate_x;
+        assert!((dragged - 110.0).abs() < 0.5, "the card followed the finger from its detent, got {dragged}");
+
+        // Mid-flight: the first move after the catch must not jump either.
+        e.apply_pan_sample(pan(card, PanPhase::Ended, -80.0, 0.0), &cfg);
+        for _ in 0..4 {
+            e.step(1.0 / 60.0);
+        }
+        let caught = e.pose(card).unwrap().translate_x;
+        assert!(caught > 1.0 && !e.is_idle(), "still flying at {caught}");
+        e.apply_pan_sample(pan(card, PanPhase::Began, 0.0, 0.0), &cfg);
+        e.apply_pan_sample(pan(card, PanPhase::Changed, 2.0, 0.0), &cfg);
+        let held = e.step(1.0 / 60.0).frames()[0].translate_x;
+        assert!((held - (caught + 2.0)).abs() < 0.01, "caught at {caught}, moved to {held}");
+    }
+
+    #[test]
+    fn catching_an_overshoot_does_not_damp_it_twice() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        let cfg = PanMotionConfig::new(PanMotionAxis::X).bounds_x(0.0, 100.0);
+        e.apply_pan_sample(pan(card, PanPhase::Began, 0.0, 0.0), &cfg);
+        e.apply_pan_sample(pan(card, PanPhase::Changed, 200.0, 0.0), &cfg);
+        let over = e.step(1.0 / 60.0).frames()[0].translate_x;
+        e.apply_pan_sample(pan(card, PanPhase::Began, 0.0, 0.0), &cfg);
+        e.apply_pan_sample(pan(card, PanPhase::Changed, 0.0, 0.0), &cfg);
+        let held = e.step(1.0 / 60.0).frames()[0].translate_x;
+        assert!((held - over).abs() < 0.01, "caught at {over}, shown at {held}");
+    }
+
+    #[test]
+    fn an_axis_that_settled_first_keeps_its_offset_while_the_other_flies() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        let cfg = PanMotionConfig::new(PanMotionAxis::Both).snap_x(vec![60.0]).snap_y(vec![300.0]);
+        // X is released on its detent, so it settles at once; Y still has 300 pt to travel.
+        e.apply_pan_sample(pan(card, PanPhase::Began, 0.0, 0.0), &cfg);
+        e.apply_pan_sample(pan(card, PanPhase::Changed, 60.0, 0.0), &cfg);
+        e.apply_pan_sample(pan(card, PanPhase::Ended, 60.0, 0.0), &cfg);
+        let mut y_only = 0;
+        for _ in 0..600 {
+            if e.is_idle() {
+                break;
+            }
+            let frame = e.step(1.0 / 60.0).frames()[0];
+            if !frame.has(Channel::TranslateX) {
+                y_only += 1;
+            }
+            assert!((frame.transform().translate_x - 60.0).abs() < 1.0, "x snapped back to {}", frame.translate_x);
+        }
+        assert!(y_only > 0, "x settled before y, otherwise this proves nothing");
+        assert_eq!(settle(&mut e, card).1.round(), 300.0);
+    }
+
+    #[test]
+    fn a_layout_move_leaves_a_dragged_card_at_its_offset() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        let cfg = PanMotionConfig::new(PanMotionAxis::X).snap_x(vec![0.0, 120.0]);
+        for (phase, tx) in [(PanPhase::Began, 0.0), (PanPhase::Changed, 110.0), (PanPhase::Ended, 110.0)] {
+            e.apply_pan_sample(pan(card, phase, tx, 0.0), &cfg);
+        }
+        let move_down = |e: &mut MotionEngine, from: f32, to: f32| {
+            let inverted = e.flip_from_pose(card, (0.0, from, 50.0, 50.0), (0.0, to, 50.0, 50.0));
+            e.start_flip(card, inverted, SpringConfig::snappy());
+        };
+        // Once while it still flies to its detent, once at rest, and once during the last move.
+        e.step(1.0 / 60.0);
+        move_down(&mut e, 0.0, 40.0);
+        assert_eq!(settle(&mut e, card), (120.0, 0.0));
+        move_down(&mut e, 40.0, 0.0);
+        let shown = e.step(1.0 / 60.0).frames()[0];
+        assert!((shown.translate_x - 120.0).abs() < 0.01 && shown.translate_y > 20.0, "{shown:?}");
+        move_down(&mut e, 0.0, 80.0);
+        assert_eq!(settle(&mut e, card), (120.0, 0.0));
+    }
+
+    #[test]
+    fn a_free_release_past_the_bound_returns_to_it_under_reduced_motion() {
+        let mut e = MotionEngine::new();
+        e.set_system_reduce_motion(true);
+        let card = node(1);
+        let cfg = PanMotionConfig::new(PanMotionAxis::X).bounds_x(0.0, 100.0).release(ReleasePhysics::Decay(0.998));
+        for (phase, tx) in [(PanPhase::Began, 0.0), (PanPhase::Changed, 200.0), (PanPhase::Ended, 200.0)] {
+            e.apply_pan_sample(pan(card, phase, tx, 0.0), &cfg);
+        }
+        assert_eq!(settle(&mut e, card).0, 100.0);
+    }
+
+    #[test]
+    fn a_destroyed_node_leaves_no_pose_for_a_recycled_id() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        e.set_channel_immediate(card, Channel::TranslateX, 80.0);
+        e.step(1.0 / 60.0);
+        assert_eq!(e.pose(card).map(|p| p.translate_x), Some(80.0));
+        e.stop_node(card);
+        assert!(e.pose(card).is_none());
+        e.set_channel_immediate(card, Channel::TranslateX, 80.0);
+        e.step(1.0 / 60.0);
+        e.clear();
+        assert!(e.pose(card).is_none());
+    }
+
+    #[test]
+    fn a_rebuild_leaves_no_old_pose_on_a_reissued_id() {
+        let mut e = MotionEngine::new();
+        let (moved, gone, departed) = (node(1), node(2), node(3));
+        let ghost = crate::id::node_id_from_u64((1 << 32) | 0x8000_0000);
+        for id in [moved, gone, departed] {
+            e.set_channel_immediate(id, Channel::TranslateX, 80.0);
+        }
+        e.step(1.0 / 60.0);
+        e.start_scalar(moved, Channel::TranslateY, 40.0, 0.0, 0.0, Driver::Spring(SpringConfig::snappy()), MotionPriority::Standard);
+
+        // The moving node comes back as id 2, which used to be another node.
+        e.rekey(|id| match id {
+            id if id == moved => Some(gone),
+            id if id == departed => Some(ghost),
+            _ => None,
+        });
+        assert!(e.pose(moved).is_none() && e.pose(departed).is_none());
+        let fresh = e.pose(gone).expect("still animating");
+        assert_eq!((fresh.translate_x, fresh.translate_y), (0.0, 40.0), "a fresh view shows only its live track");
+        assert_eq!(e.pose(ghost).map(|p| p.translate_x), Some(80.0), "a retained view kept its offset");
+    }
+
+    #[test]
+    fn a_pan_release_springs_to_the_nearest_detent_carrying_velocity() {
+        let mut e = MotionEngine::new();
+        let sheet = node(2);
+        let cfg = PanMotionConfig::new(PanMotionAxis::Y).snap_y(vec![0.0, 300.0]);
+        e.apply_pan_sample(
+            PanSample { node: sheet, phase: PanPhase::Changed, tx: 0.0, ty: 220.0, vx: 0.0, vy: 900.0 },
+            &cfg,
+        );
+        e.apply_pan_sample(
+            PanSample { node: sheet, phase: PanPhase::Ended, tx: 0.0, ty: 220.0, vx: 0.0, vy: 900.0 },
+            &cfg,
+        );
+        assert_eq!(e.active_tracks(), 1, "the release left exactly one flying track");
+        // Settle the spring and confirm it landed on the far detent, not back at the origin.
+        let mut last = 0.0;
+        for _ in 0..600 {
+            let batch = e.step(1.0 / 60.0);
+            if let Some(f) = batch.frames().iter().find(|f| f.node == sheet) {
+                last = f.translate_y;
+            }
+            if e.is_idle() {
+                break;
+            }
+        }
+        assert!(e.is_idle(), "the spring settled");
+        assert!((last - 300.0).abs() < 1.0, "landed on the nearest detent, got {last}");
+    }
+
+    #[test]
+    fn touching_a_flying_card_catches_it_where_it_is() {
+        let mut e = MotionEngine::new();
+        let card = node(3);
+        let cfg = PanMotionConfig::new(PanMotionAxis::X);
+        e.start_scalar(
+            card,
+            Channel::TranslateX,
+            200.0,
+            0.0,
+            0.0,
+            Driver::Spring(SpringConfig::default()),
+            MotionPriority::HighImpact,
+        );
+        for _ in 0..5 {
+            let _ = e.step(1.0 / 60.0);
+        }
+        assert_eq!(e.active_tracks(), 1, "the card is mid-flight");
+
+        e.apply_pan_sample(
+            PanSample { node: card, phase: PanPhase::Began, tx: 0.0, ty: 0.0, vx: 0.0, vy: 0.0 },
+            &cfg,
+        );
+        assert_eq!(e.active_tracks(), 0, "touch-down cancelled the flight instead of fighting it");
+    }
+
+    #[test]
+    fn a_scroll_offset_drives_the_bound_targets_channels() {
+        let mut e = MotionEngine::new();
+        let header = node(4);
+        let binding = ScrollMotionBinding::new(
+            header,
+            crate::node::ScrollAxis::Vertical,
+            vec![ScrollStop::new(Channel::Opacity, vec![0.0, 100.0], vec![1.0, 0.0])],
+        );
+        // The X offset is ignored on a vertical binding.
+        e.apply_scroll_offset(&binding, 999.0, 50.0);
+        let batch = e.step(1.0 / 60.0);
+        let frame = batch.frames().iter().find(|f| f.node == header).expect("the target was driven");
+        assert!((frame.opacity - 0.5).abs() < 1e-4, "half-collapsed, got {}", frame.opacity);
+    }
+
+    #[test]
+    fn a_container_drives_every_target_bound_to_it() {
+        let _ = drain_requests();
+        let (list, header, bar) = (node(1), node(2), node(3));
+        let vertical = crate::node::ScrollAxis::Vertical;
+        let moves = |target, channel, to| {
+            ScrollMotionBinding::new(target, vertical, vec![ScrollStop::new(channel, vec![0.0, 100.0], vec![0.0, to])])
+        };
+        // The header asks twice for one channel: the second time counts.
+        for binding in [
+            moves(header, Channel::TranslateY, 10.0),
+            moves(bar, Channel::Opacity, 1.0),
+            moves(header, Channel::TranslateY, 40.0),
+            moves(header, Channel::RotateDeg, 8.0),
+        ] {
+            request(MotionRequest::ScrollMotion { node: list, binding });
+        }
+        request(MotionRequest::ScrollMotion { node: bar, binding: moves(list, Channel::Opacity, 1.0) });
+        // A host keeps one binding per container, so this is all it will ever have.
+        let requests = drain_requests();
+        assert_eq!(requests.len(), 2, "one for each container: {requests:?}");
+        let MotionRequest::ScrollMotion { node: container, binding } = &requests[0] else { panic!("{requests:?}") };
+        assert_eq!(*container, list);
+
+        let mut e = MotionEngine::new();
+        e.apply_scroll_offset(binding, 0.0, 50.0);
+        e.step(1.0 / 60.0);
+        let shown = |node| *e.pose(node).expect("it was driven");
+        assert_eq!((shown(header).translate_y, shown(header).rotate_deg), (20.0, 4.0));
+        assert_eq!(shown(bar).opacity, 0.5);
+    }
+
+    #[test]
+    fn reduced_motion_stills_what_a_scroll_moves_for_looks_alone() {
+        let (picture, pinned) = (node(2), node(3));
+        let follows = |target| {
+            let stops = |channel| ScrollStop::new(channel, vec![0.0, 100.0], vec![0.0, 100.0]);
+            let fade = ScrollStop::new(Channel::Opacity, vec![0.0, 100.0], vec![1.0, 0.0]);
+            ScrollMotionBinding::new(target, crate::node::ScrollAxis::Vertical, vec![stops(Channel::TranslateY), fade])
+        };
+        let mut binding = follows(picture).decorative();
+        binding.absorb(follows(pinned));
+        for reduced in [false, true] {
+            let mut e = MotionEngine::new();
+            e.set_system_reduce_motion(reduced);
+            e.apply_scroll_offset(&binding, 0.0, 50.0);
+            e.step(1.0 / 60.0);
+            let at = |node| e.pose(node).map(|pose| (pose.translate_y, pose.opacity));
+            assert_eq!(at(picture), Some((if reduced { 0.0 } else { 50.0 }, 0.5)));
+            assert_eq!(at(pinned), Some((50.0, 0.5)), "a bar that is moved to stay in place must stay in place");
+        }
+    }
+
+    #[test]
+    fn stop_node_drops_every_track_for_a_destroyed_view() {
+        let mut e = MotionEngine::new();
+        let doomed = node(1);
+        let other = node(2);
+        let spring = Driver::Spring(SpringConfig::default());
+        e.start_scalar(doomed, Channel::TranslateX, 0.0, 0.0, 10.0, spring.clone(), MotionPriority::Standard);
+        e.start_scalar(doomed, Channel::Opacity, 1.0, 0.0, 0.0, spring.clone(), MotionPriority::Standard);
+        e.start_scalar(other, Channel::TranslateY, 0.0, 0.0, 10.0, spring.clone(), MotionPriority::Standard);
+        e.set_channel_immediate(doomed, Channel::TranslateY, 4.0);
+        assert_eq!(e.active_tracks(), 3);
+
+        assert_eq!(e.stop_node(doomed), 2, "both of the doomed node's tracks stop");
+        assert_eq!(e.active_tracks(), 1, "an unrelated node keeps animating");
+
+        // Nothing is emitted for the destroyed node any more, including its pending immediate.
+        let batch = e.step(1.0 / 60.0);
+        assert!(batch.frames().iter().all(|f| f.node == other), "only the survivor is driven");
+    }
+
+    #[test]
+    fn stop_node_discards_a_ghost_rather_than_reporting_it_complete() {
+        let mut e = MotionEngine::new();
+        let departed = node(9);
+        let ghost = GhostId(departed);
+        e.start_exit(
+            ghost,
+            Channel::Opacity,
+            1.0,
+            0.0,
+            0.0,
+            Driver::Timing(Timing::new(1.0, Curve::linear())),
+            MotionPriority::Standard,
+        );
+        assert!(e.ghost_active(ghost));
+
+        assert_eq!(e.stop_node(departed), 1);
+        assert!(!e.ghost_active(ghost));
+        e.step(1.0 / 60.0);
+        assert!(
+            e.take_completed_exits().is_empty(),
+            "a torn-down ghost must not also be reported for release"
+        );
     }
 
     #[test]
@@ -1890,6 +3502,26 @@ mod tests {
     }
 
     #[test]
+    fn a_small_scale_or_fade_animates_instead_of_jumping() {
+        for (channel, from, to) in [(Channel::ScaleY, 0.92, 1.0), (Channel::Opacity, 0.92, 1.0), (Channel::ScaleX, 1.4, 1.0)] {
+            let mut e = MotionEngine::new();
+            let card = node(1);
+            e.start_scalar(card, channel, from, 0.0, to, Driver::Spring(SpringConfig::snappy()), MotionPriority::Standard);
+            let (mut last, mut largest) = (from, 0.0_f32);
+            let mut frames = 0;
+            while !e.is_idle() && frames < 600 {
+                let shown = e.step(1.0 / 60.0).frames().iter().find(|f| f.node == card).map_or(last, |f| f.value(channel));
+                largest = largest.max((shown - last).abs());
+                last = shown;
+                frames += 1;
+            }
+            assert!(frames > 10 && frames < 120, "{channel:?} took {frames} frames");
+            assert!(largest < (to - from).abs() * 0.3, "{channel:?} jumped by {largest}");
+            assert_eq!(last, to);
+        }
+    }
+
+    #[test]
     fn spring_settles_at_target_from_rest() {
         let mut e = MotionEngine::new();
         let id = e.start_scalar(node(1), Channel::TranslateX, 0.0, 0.0, 100.0, Driver::Spring(SpringConfig::snappy()), MotionPriority::Standard);
@@ -1917,23 +3549,15 @@ mod tests {
         }
         let mid_v = {
             let t = &e.tracks[id.index as usize];
-            match t.kind {
-                TrackKind::Scalar { velocity, value, .. } => {
-                    assert!(value > 1.0 && value < 99.0, "should be mid-flight, got {value}");
-                    velocity
-                }
-                TrackKind::Color { .. } => unreachable!(),
-            }
+            assert!(t.value > 1.0 && t.value < 99.0, "should be mid-flight, got {}", t.value);
+            t.velocity
         };
         assert!(mid_v > 1.0, "should be moving, v={mid_v}");
         let live = e.value_of(id).unwrap();
         // Retarget from the live value; the new spring must inherit the live velocity, not zero.
         let id2 = e.start_scalar(node(1), Channel::TranslateX, live, mid_v, 200.0, Driver::Spring(SpringConfig::gentle()), MotionPriority::HighImpact);
         e.stop(id);
-        let seeded_v = match e.tracks[id2.index as usize].kind {
-            TrackKind::Scalar { velocity, .. } => velocity,
-            TrackKind::Color { .. } => unreachable!(),
-        };
+        let seeded_v = e.tracks[id2.index as usize].velocity;
         assert!((seeded_v - mid_v).abs() < 1e-3, "retarget inherited velocity {seeded_v} != {mid_v}");
     }
 
@@ -2075,6 +3699,21 @@ mod tests {
     }
 
     #[test]
+    fn turning_reduce_motion_on_lands_what_is_already_moving() {
+        let mut e = MotionEngine::new();
+        let ghost = GhostId(node(7));
+        e.start_scalar(node(9), Channel::TranslateX, 0.0, 0.0, 250.0, Driver::Spring(SpringConfig::bouncy()), MotionPriority::HighImpact);
+        e.start_exit(ghost, Channel::Opacity, 1.0, 0.0, 0.0, Driver::Timing(Timing::new(0.3, Curve::linear())), MotionPriority::Standard);
+        e.step(1.0 / 120.0);
+        assert!(!e.is_idle());
+        e.set_system_reduce_motion(true);
+        let batch = e.step(1.0 / 120.0);
+        assert!((batch.frames()[0].translate_x - 250.0).abs() < 1e-3);
+        assert_eq!(e.take_completed_exits(), vec![ghost]);
+        assert!(e.is_idle());
+    }
+
+    #[test]
     fn color_interpolates_in_linear_space() {
         let mut e = MotionEngine::new();
         let from = MotionColor::from_srgb_u32(0x000000FF);
@@ -2143,5 +3782,488 @@ mod tests {
         }
         assert!(e.is_idle());
         assert!(e.tracks.len() <= 2, "settled slots should be recycled, arena={}", e.tracks.len());
+    }
+
+    #[test]
+    fn an_immediate_value_takes_the_channel_over_for_good() {
+        let mut e = MotionEngine::new();
+        let header = node(1);
+        e.start_scalar(
+            header,
+            Channel::Opacity,
+            0.0,
+            0.0,
+            1.0,
+            Driver::Spring(SpringConfig::gentle()),
+            MotionPriority::Standard,
+        );
+        e.step(1.0 / 60.0);
+        e.set_channel_immediate(header, Channel::Opacity, 0.25);
+        for _ in 0..60 {
+            e.step(1.0 / 60.0);
+        }
+        assert_eq!(
+            e.pose(header).map(|p| p.opacity),
+            Some(0.25),
+            "the entrance took the channel back"
+        );
+        assert!(e.is_idle());
+    }
+
+    #[test]
+    fn a_spring_launches_at_its_own_velocity() {
+        let spring = SpringConfig::snappy().with_velocity(900.0);
+        for driver in [
+            Driver::Spring(spring),
+            Driver::Delay {
+                secs: 0.0,
+                inner: Box::new(Driver::Spring(spring)),
+            },
+        ] {
+            let mut e = MotionEngine::new();
+            // Already at its target, so only the velocity can move it.
+            e.start_scalar(
+                node(1),
+                Channel::TranslateX,
+                0.0,
+                0.0,
+                0.0,
+                driver,
+                MotionPriority::Standard,
+            );
+            let x = e.step(1.0 / 120.0).frames()[0].translate_x;
+            assert!(x > 3.0, "the launch velocity was dropped, moved {x}");
+        }
+        // A live velocity wins over it.
+        let mut e = MotionEngine::new();
+        e.start_scalar(
+            node(1),
+            Channel::TranslateX,
+            0.0,
+            -900.0,
+            0.0,
+            Driver::Spring(spring),
+            MotionPriority::Standard,
+        );
+        assert!(e.step(1.0 / 120.0).frames()[0].translate_x < -3.0);
+    }
+
+    #[test]
+    fn a_layout_move_launches_only_the_axis_that_moved() {
+        let mut e = MotionEngine::new();
+        let inverted = MotionTransform {
+            translate_x: -100.0,
+            ..MotionTransform::identity()
+        };
+        e.start_flip(
+            node(1),
+            inverted,
+            SpringConfig::snappy().with_velocity(900.0),
+        );
+        let first = e.step(1.0 / 120.0).frames()[0];
+        assert!(
+            first.translate_x > -95.0,
+            "the launch velocity was dropped, at {}",
+            first.translate_x
+        );
+        assert_eq!(
+            (first.translate_y, first.scale_x, first.scale_y),
+            (0.0, 1.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn a_timed_sequence_segment_keeps_its_duration() {
+        let mut e = MotionEngine::new();
+        let linear = |to: f32| (to, Driver::Timing(Timing::new(0.2, Curve::linear())));
+        let sequence = Driver::Sequence(vec![linear(50.0), linear(10.0)]);
+        let id = e.start_scalar(
+            node(1),
+            Channel::TranslateX,
+            0.0,
+            0.0,
+            10.0,
+            sequence,
+            MotionPriority::Standard,
+        );
+        for _ in 0..12 {
+            e.step(1.0 / 120.0);
+        }
+        let half = e.value_of(id).expect("still running");
+        assert!(
+            (half - 25.0).abs() < 0.5,
+            "halfway through the first segment, got {half}"
+        );
+    }
+
+    #[test]
+    fn a_second_color_replaces_the_first() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        let color = MotionColor::from_srgb_u32;
+        let fade = |secs: f32| Driver::Timing(Timing::new(secs, Curve::linear()));
+        // Frees the first slot, so the second color is stepped before the one it replaces.
+        let gone = e.start_scalar(
+            node(2),
+            Channel::Opacity,
+            0.0,
+            0.0,
+            1.0,
+            fade(1.0),
+            MotionPriority::Standard,
+        );
+        e.start_color(
+            card,
+            color(0x0000_00FF),
+            color(0xFF00_00FF),
+            fade(0.2),
+            MotionPriority::Standard,
+        );
+        e.stop(gone);
+        e.start_color(
+            card,
+            color(0x0000_00FF),
+            color(0x0000_FFFF),
+            fade(0.2),
+            MotionPriority::Standard,
+        );
+        assert_eq!(e.active_tracks(), 1);
+        settle(&mut e, card);
+        assert_eq!(e.pose(card).map(|p| p.color_rgba), Some(0x0000_FFFF));
+    }
+
+    #[test]
+    fn a_repeated_spring_starts_over_when_it_does_not_reverse() {
+        let mut e = MotionEngine::new();
+        let pulse = Driver::Repeat {
+            count: RepeatCount::Finite(2),
+            auto_reverse: false,
+            inner: Box::new(Driver::Spring(SpringConfig::snappy())),
+        };
+        let id = e.start_scalar(
+            node(1),
+            Channel::TranslateX,
+            0.0,
+            0.0,
+            100.0,
+            pulse,
+            MotionPriority::Standard,
+        );
+        let mut restarts = 0;
+        let mut last = 0.0;
+        for _ in 0..1200 {
+            e.step(1.0 / 60.0);
+            let Some(value) = e.value_of(id) else { break };
+            restarts += i32::from(value < last - 50.0);
+            last = value;
+        }
+        assert!(e.is_idle(), "both plays finished");
+        assert_eq!(restarts, 1, "the second play never moved");
+        assert_eq!(e.pose(node(1)).map(|p| p.translate_x), Some(100.0));
+    }
+
+    #[test]
+    fn stopping_an_exit_still_releases_its_ghost() {
+        let mut e = MotionEngine::new();
+        let ghost = GhostId(node(1));
+        let id = e.start_exit(
+            ghost,
+            Channel::Opacity,
+            1.0,
+            0.0,
+            0.0,
+            Driver::Spring(SpringConfig::gentle()),
+            MotionPriority::Standard,
+        );
+        e.step(1.0 / 60.0);
+        e.stop(id);
+        assert!(!e.ghost_active(ghost));
+        assert!(!e.is_idle(), "a frame has to report it");
+        assert!(e.step(1.0 / 60.0).is_empty());
+        assert!(e.is_idle());
+        assert_eq!(e.take_completed_exits(), vec![ghost]);
+    }
+
+    #[test]
+    fn a_track_handle_does_not_outlive_a_clear() {
+        let mut e = MotionEngine::new();
+        let start = |e: &mut MotionEngine| {
+            e.start_scalar(
+                node(1),
+                Channel::Opacity,
+                0.0,
+                0.0,
+                1.0,
+                Driver::Spring(SpringConfig::gentle()),
+                MotionPriority::Standard,
+            )
+        };
+        let old = start(&mut e);
+        e.clear();
+        assert!(e.is_idle());
+        let new = start(&mut e);
+        assert!(!e.is_active(old));
+        e.stop(old);
+        assert!(
+            e.is_active(new),
+            "the old handle stopped an unrelated track"
+        );
+    }
+
+    #[test]
+    fn forcing_reduced_motion_lands_what_is_already_moving() {
+        let mut e = MotionEngine::new();
+        e.start_scalar(
+            node(1),
+            Channel::TranslateX,
+            0.0,
+            0.0,
+            250.0,
+            Driver::Spring(SpringConfig::bouncy()),
+            MotionPriority::HighImpact,
+        );
+        e.step(1.0 / 120.0);
+        e.set_reduce_policy(ReduceMotionPolicy::Always);
+        assert_eq!(e.step(1.0 / 120.0).frames()[0].translate_x, 250.0);
+        assert!(e.is_idle());
+    }
+
+    #[test]
+    fn a_very_light_spring_settles_instead_of_diverging() {
+        let mut e = MotionEngine::new();
+        let light = SpringConfig {
+            mass: 0.01,
+            ..SpringConfig::snappy()
+        };
+        e.start_scalar(
+            node(1),
+            Channel::TranslateX,
+            0.0,
+            0.0,
+            100.0,
+            Driver::Spring(light),
+            MotionPriority::Standard,
+        );
+        for _ in 0..240 {
+            if let Some(f) = e.step(1.0 / 60.0).frames().first() {
+                assert!(f.translate_x.abs() < 300.0, "diverged to {}", f.translate_x);
+            }
+        }
+        assert!(e.is_idle());
+        assert_eq!(e.pose(node(1)).map(|p| p.translate_x), Some(100.0));
+    }
+
+    #[test]
+    fn input_that_is_not_finite_leaves_the_card_where_it_is() {
+        let mut e = MotionEngine::new();
+        let card = node(1);
+        let cfg = PanMotionConfig::new(PanMotionAxis::X);
+        e.apply_pan_sample(pan(card, PanPhase::Began, 0.0, 0.0), &cfg);
+        e.apply_pan_sample(pan(card, PanPhase::Changed, 40.0, 0.0), &cfg);
+        e.apply_pan_sample(pan(card, PanPhase::Changed, f32::NAN, 0.0), &cfg);
+        e.step(1.0 / 60.0);
+        assert_eq!(e.pose(card).map(|p| p.translate_x), Some(40.0));
+        let release = PanSample {
+            vx: f32::INFINITY,
+            ..pan(card, PanPhase::Ended, f32::NAN, 0.0)
+        };
+        e.apply_pan_sample(release, &cfg);
+        assert!(settle(&mut e, card).0.is_finite());
+
+        let binding = ScrollMotionBinding::new(
+            card,
+            crate::node::ScrollAxis::Vertical,
+            vec![ScrollStop::new(Channel::Opacity, vec![0.0, 100.0], vec![1.0, 0.0])],
+        );
+        e.apply_scroll_offset(&binding, 0.0, f32::NAN);
+        assert!(e.is_idle());
+    }
+
+    fn linear(secs: f32) -> Driver {
+        Driver::Timing(Timing::new(secs, Curve::linear()))
+    }
+
+    /// Where a flight on `driver` from 0 toward `to` is after `frames` frames of 30 ms. The last
+    /// value written stays once it has settled.
+    fn after(driver: Driver, to: f32, frames: usize) -> f32 {
+        let mut e = MotionEngine::new();
+        e.start_scalar(node(1), Channel::TranslateX, 0.0, 0.0, to, driver, MotionPriority::Standard);
+        for _ in 0..frames {
+            e.step(0.03);
+        }
+        e.pose(node(1)).map_or(0.0, |pose| pose.translate_x)
+    }
+
+    #[test]
+    fn a_segment_starts_when_the_one_before_it_ends_not_on_the_next_frame() {
+        let there_and_back = Driver::Sequence(vec![(50.0, linear(0.1)), (10.0, linear(0.1))]);
+        // 0.12 s: a fifth of the second segment.
+        let x = after(there_and_back, 10.0, 4);
+        assert!((x - 42.0).abs() < 0.1, "at {x}");
+    }
+
+    #[test]
+    fn a_delay_hands_over_only_the_time_past_it() {
+        let x = after(Driver::Delay { secs: 0.1, inner: Box::new(linear(0.1)) }, 100.0, 4);
+        assert!((x - 20.0).abs() < 0.1, "at {x}");
+    }
+
+    #[test]
+    fn a_repeat_keeps_time_however_long_it_runs() {
+        let spin = Driver::Repeat { count: RepeatCount::Infinite, auto_reverse: false, inner: Box::new(linear(0.1)) };
+        // 60.15 s of 100 ms turns is 601 whole ones and a half.
+        let turned = after(spin, 360.0, 2005);
+        assert!((turned - 180.0).abs() < 5.0, "drifted to {turned}");
+    }
+
+    #[test]
+    fn an_endless_repeat_of_something_instant_still_returns() {
+        for auto_reverse in [false, true] {
+            let nothing = Driver::Repeat { count: RepeatCount::Infinite, auto_reverse, inner: Box::new(linear(0.0)) };
+            after(nothing, 100.0, 3);
+        }
+    }
+
+    #[test]
+    fn an_auto_reversing_sequence_plays_its_segments_backwards() {
+        let there_and_back = Driver::Sequence(vec![(50.0, linear(0.12)), (10.0, linear(0.12))]);
+        let twice = Driver::Repeat { count: RepeatCount::Finite(2), auto_reverse: true, inner: Box::new(there_and_back) };
+        let at = |frames| after(twice.clone(), 10.0, frames);
+        // 0 -> 50 -> 10, then 10 -> 50 -> 0.
+        for (frames, expected) in [(4, 50.0), (8, 10.0), (10, 30.0), (12, 50.0), (14, 25.0), (16, 0.0), (20, 0.0)] {
+            assert!((at(frames) - expected).abs() < 0.1, "frame {frames}: {} not {expected}", at(frames));
+        }
+    }
+
+    #[test]
+    fn each_spring_of_a_sequence_launches_at_its_own_velocity() {
+        let kick = Driver::Spring(SpringConfig::snappy().with_velocity(900.0));
+        // Already where the second segment ends, so only its launch velocity can move it.
+        let x = after(Driver::Sequence(vec![(0.0, linear(0.03)), (0.0, kick)]), 0.0, 2);
+        assert!(x > 3.0, "the launch velocity was dropped, at {x}");
+    }
+
+    #[test]
+    fn reduced_motion_rests_where_the_motion_would_have_ended() {
+        let repeat = |count, auto_reverse| Driver::Repeat { count, auto_reverse, inner: Box::new(linear(0.2)) };
+        for (driver, end) in [
+            (repeat(RepeatCount::Finite(2), true), 0.0),
+            (repeat(RepeatCount::Finite(3), true), 100.0),
+            (repeat(RepeatCount::Finite(2), false), 100.0),
+            (repeat(RepeatCount::Infinite, true), 0.0),
+            (Driver::Sequence(vec![(40.0, linear(0.1)), (70.0, linear(0.1))]), 70.0),
+            (Driver::Delay { secs: 1.0, inner: Box::new(linear(0.1)) }, 100.0),
+        ] {
+            // Whether it comes on before the motion starts or while it plays.
+            for started_reduced in [true, false] {
+                let mut e = MotionEngine::new();
+                e.set_system_reduce_motion(started_reduced);
+                e.start_scalar(node(1), Channel::TranslateX, 0.0, 0.0, 100.0, driver.clone(), MotionPriority::Standard);
+                if !started_reduced {
+                    e.step(0.05);
+                    e.set_system_reduce_motion(true);
+                }
+                e.step(1.0 / 60.0);
+                assert!(e.is_idle(), "{driver:?} kept going");
+                assert_eq!(e.pose(node(1)).map(|p| p.translate_x), Some(end), "{driver:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_flight_is_not_written_over_by_an_older_queued_value() {
+        let mut e = MotionEngine::new();
+        e.set_channel_immediate(node(1), Channel::TranslateX, 40.0);
+        let id = e.start_scalar(node(1), Channel::TranslateX, 40.0, 0.0, 0.0, linear(0.1), MotionPriority::Standard);
+        let shown = e.step(0.03).frames()[0].translate_x;
+        assert_eq!(Some(shown), e.value_of(id), "the queued value was written on top");
+    }
+
+    #[test]
+    fn a_layout_move_starts_from_a_value_still_queued() {
+        let mut e = MotionEngine::new();
+        let n = node(1);
+        e.set_channel_immediate(n, Channel::TranslateY, 30.0);
+        let inverted = e.flip_from_pose(n, (0.0, 0.0, 100.0, 40.0), (0.0, 80.0, 100.0, 40.0));
+        assert_eq!(inverted.translate_y, -50.0, "80 down in layout, 30 of it already shown");
+        e.start_flip(n, inverted, SpringConfig::snappy());
+        let first = e.step(1.0 / 240.0).frames()[0].translate_y;
+        assert!((-50.0..-49.0).contains(&first), "started at {first}");
+        assert_eq!(settle(&mut e, n).1, 30.0, "and it still rests where the drag or scroll put it");
+    }
+
+    #[test]
+    fn a_dragged_card_stays_under_the_finger_when_the_layout_moves_it() {
+        let n = node(1);
+        for bounds in [None, Some((-400.0, 20.0))] {
+            let mut config = PanMotionConfig::new(PanMotionAxis::Y);
+            config.bounds_y = bounds;
+            let mut e = MotionEngine::new();
+            e.apply_pan_sample(pan(n, PanPhase::Began, 0.0, 0.0), &config);
+            e.apply_pan_sample(pan(n, PanPhase::Changed, 0.0, 50.0), &config);
+            e.step(1.0 / 60.0);
+            let before = e.pose(n).unwrap().translate_y;
+            // Reordering a list drops the held row's slot 60 points lower.
+            let inverted = e.flip_from_pose(n, (0.0, 0.0, 100.0, 40.0), (0.0, 60.0, 100.0, 40.0));
+            e.start_flip(n, inverted, SpringConfig::snappy());
+            for _ in 0..10 {
+                e.step(1.0 / 60.0);
+            }
+            let held = e.pose(n).unwrap().translate_y;
+            assert!((held - (before - 60.0)).abs() < 1e-3, "slid from under the finger: {held}");
+            e.apply_pan_sample(pan(n, PanPhase::Changed, 0.0, 55.0), &config);
+            e.step(1.0 / 60.0);
+            let moved = e.pose(n).unwrap().translate_y;
+            assert!((moved - (held + 5.0)).abs() < 1e-3, "the next move jumped from {held} to {moved}");
+            e.apply_pan_sample(pan(n, PanPhase::Ended, 0.0, 55.0), &config);
+            assert_eq!(settle(&mut e, n).1, 0.0, "released into its new slot");
+        }
+    }
+
+    #[test]
+    fn a_new_color_goes_on_from_the_one_on_screen() {
+        let mut e = MotionEngine::new();
+        let (black, white) = (MotionColor::from_srgb_u32(0x0000_00FF), MotionColor::from_srgb_u32(0xFFFF_FFFF));
+        e.start_color(node(1), black, white, linear(0.2), MotionPriority::Standard);
+        e.step(0.1);
+        let shown = e.pose(node(1)).unwrap().color_rgba;
+        // The caller names the color the node declares, which is not what is on screen.
+        e.start_color(node(1), white, black, linear(0.2), MotionPriority::Standard);
+        e.step(0.0);
+        assert_eq!(e.pose(node(1)).unwrap().color_rgba, shown);
+    }
+
+    #[test]
+    fn a_finger_that_rests_keeps_the_panel_fast() {
+        let mut e = MotionEngine::new();
+        let config = PanMotionConfig::new(PanMotionAxis::X);
+        e.apply_pan_sample(pan(node(1), PanPhase::Began, 0.0, 0.0), &config);
+        assert_eq!(e.frame_rate_hint(), FrameRateHint::HighImpact);
+        e.apply_pan_sample(pan(node(1), PanPhase::Changed, 5.0, 0.0), &config);
+        e.step(1.0 / 60.0);
+        assert_eq!(e.frame_rate_hint(), FrameRateHint::HighImpact, "between two moves");
+        e.apply_pan_sample(pan(node(1), PanPhase::Ended, 5.0, 0.0), &config);
+        settle(&mut e, node(1));
+        assert_eq!(e.frame_rate_hint(), FrameRateHint::Idle);
+    }
+
+    #[test]
+    fn a_custom_curve_stays_a_function_of_time() {
+        assert_eq!(Curve::custom(-0.5, -0.2, 1.4, 1.3), Curve { x1: 0.0, y1: -0.2, x2: 1.0, y2: 1.3 });
+        // Ease-in is behind the clock halfway, ease-out ahead of it.
+        assert!(Curve::ease_in().eval(0.5) < 0.4 && Curve::ease_out().eval(0.5) > 0.6);
+    }
+
+    #[test]
+    fn a_fade_resolves_against_the_nodes_own_opacity() {
+        let plan = Preset::ZoomIn(0.8).resolve(100.0, 50.0).with_opacity(0.5);
+        let ends = |channel: Channel| {
+            plan.tracks
+                .iter()
+                .find(|t| t.channel == channel)
+                .map(|t| (t.from, t.to))
+        };
+        assert_eq!(ends(Channel::Opacity), Some((0.0, 0.5)));
+        assert_eq!(ends(Channel::ScaleX), Some((0.8, 1.0)));
     }
 }

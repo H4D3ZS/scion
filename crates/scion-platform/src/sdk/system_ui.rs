@@ -14,7 +14,7 @@ pub struct StatusBarStyle {
 /// Status bar content tint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StatusBarContent {
-    /// Follow the system appearance.
+    /// Legible on the app: light on a dark one, dark on a light one, whatever the system is.
     #[default]
     Default,
     /// Light (white) icons, for dark backgrounds.
@@ -91,7 +91,8 @@ pub fn get_brightness() -> f32 {
     }
 }
 
-/// Sets screen brightness `0.0..=1.0`; `None` resets to system default (no-op without a backend).
+/// Sets screen brightness `0.0..=1.0`; `None` resets to system default (it does nothing on iOS, or
+/// without a backend).
 pub fn set_brightness(brightness: Option<f32>) {
     let clamped = brightness.map(|b| b.clamp(0.0, 1.0));
     with_provider(|p| p.set_brightness(clamped));

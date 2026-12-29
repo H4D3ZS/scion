@@ -56,10 +56,10 @@ Translate every RN concept through this table. Do not invent a Scion API that
 | `<View>` / `<SafeAreaView>` | `cx.view(..)` / `cx.vstack(..)` / `cx.hstack(..)` / `cx.zstack(..)`; `cx.screen(..)` injects safe-area + IME insets automatically (no `SafeAreaView`). |
 | `<Text>` | `cx.text(&str)` (static) or `cx.reactive_text(\|\| String)` (derived). Native `UILabel`/`TextView` measurement — no manual `numberOfLines` clipping. |
 | `<Pressable>` / `<TouchableOpacity>` / `<Button>` | `cx.button(label).on_tap(\|\| ...)` (native `UIButton`/`Button`). For tappable containers use `.on_tap(..)` on any node. |
-| `<TextInput>` | `cx.text_input(signal).on_text_changed(\|s\| ...)` with a two-way `Signal<String>`. |
+| `<TextInput>` | `cx.text_input(signal).on_text_changed(\|s\| ...)` with a two-way `Signal<String>`; it runs after the signal updates. |
 | `<Image>` | `cx.image(ImageSource::Asset / Bytes / Url)` with `.content_mode(..)`. |
 | `<ScrollView>` | `cx.scroll_view(ScrollAxis::Vertical \| Horizontal \| Both, ..)`. |
-| `<FlatList>` / `<SectionList>` / `<FlashList>` | `cx.lazy_list(count, \|cx, i\| NodeId)` — pooled virtualized `UICollectionView`/`RecyclerView`. Use `.template_id(..)` + `rt.update_list_item(..)` for cell recycling. |
+| `<FlatList>` / `<SectionList>` / `<FlashList>` | `virtual_list(cx, count, row_h, gap, height, \|cx, i\| ..)` or `VirtualList::builder(..)` — a Rust ring of recycled cells inside a native scroll view (`UIScrollView`/`ScrollView`). |
 | `StyleSheet` flex props | `NodeBuilder` layout modifiers (`.flex_grow`, `.flex_shrink`, `.align_items`, `.justify_content`, `.gap`, `.padding_all`, `.width`/`.height` via `Dimension`). |
 | `Dimensions` / `useWindowDimensions` breakpoints | `cx.adaptive_stack(breakpoint_w, ..)`, `cx.readable_container(max_w, ..)`, `.on_compact/.on_medium/.on_expanded`, `FluidValue { min, vw_percent, max }` — no manual listeners. |
 | `useState` / `useReducer` (local) | `Signal<T>` (`rt.create_signal` / `cx.create_signal`). `Copy` even for `Signal<String>`; `.get()` tracks, `.set()`/`.update()` mark only subscribed `NodeId`s dirty. |
@@ -67,12 +67,12 @@ Translate every RN concept through this table. Do not invent a Scion API that
 | Redux selector / `useSelector` | `store.select(\|s\| s.field)` → `Copy` `Selector<T>`, `PartialEq`-diffed (unrelated field writes mark zero nodes dirty). |
 | Redux Thunk / Saga / async action | `Effect` from `reduce`: prefer `Effect::task(\|handle\| ...)` for **background-thread** work (runs off the UI thread, calls `handle.dispatch(event)` to feed results back via the `MainThreadWaker`; requires `Event: Send`). Use `Effect::custom(\|ctx\| ...)` for same-thread async wiring (`ctx.dispatcher()` / `ctx.dispatch(ev)`), plus `Effect::delay` / `Effect::debounce` on the `VirtualClock`. |
 | `setTimeout` / debounced search | `Effect::delay(ms, ev)` and `Effect::debounce(key, ms, ev)` on the `VirtualClock` — never `std::thread::sleep`. |
-| Expo Router / React Navigation | `Router<R>` (`scion_router`) over a `Route` impl: `router.push/pop/replace`, `router.switch_tab(i)`, `router.present_sheet(id, detents)`, `router.handle_deep_link(url)`, `router.flush_to_runtime(&mut rt)`. |
+| Expo Router / React Navigation | `Router<R>` (`scion_router`) over a `Route` impl: `router.push/pop/replace`, `router.switch_tab(i)`, `router.handle_deep_link(url)`. Render from `router.select_current()`; use `BottomSheet` for sheets. |
 | `Linking` / universal links | `Route::parse_deep_link(&str) -> Option<Self>` + `router.handle_deep_link(..)`. |
-| Expo modules (camera, location, biometrics, auth, push, haptics, clipboard) | `scion-platform` Tier-A traits (`CameraCapture`, `Location`, `Biometrics`, `WebAuth`, `PushToken`, `Haptics`, `Clipboard`, `DeepLinks`) with deterministic `Mock*` host doubles. |
+| Expo modules (camera, location, biometrics, auth, push, haptics, clipboard) | `scion::sdk::*`. The `scion-platform` traits are interfaces only (debug mock). Sign-in: `cx.web_view` with a callback URL. |
 | `AsyncStorage` / `MMKV` | app-owned persistence (serialize via `serde`); **secrets/tokens →** `scion-platform` `SecureStorage` (Keychain / Android KeyStore). |
-| Third-party native SDK with no Tier-A trait | `scion-plugin.toml` declaring `[ios]` `xcframework_url` + `xcframework_sha256` / `[android]` `aar_url` + `aar_sha256`, permissions, and `Info.plist`/manifest keys (pure-Rust merge; zero Gradle/Xcode). |
-| EAS Update (`expo-updates`) | `scion-ota`: `scion ota keygen` → `scion ota build PKG VERSION DIR` (signed against the shipped `scion-abi.lock`) → `scion ota verify`. OTA ships *interpreted screen logic only*; ABI/permission/native-capability changes still go through store review. |
+| Third-party native SDK with no `sdk` module | `scion-plugin.toml` declaring `[ios]` `xcframework_url` + `xcframework_sha256` / `[android]` `aar_url` + `aar_sha256`, permissions, and `Info.plist`/manifest keys (pure-Rust merge; zero Gradle/Xcode). |
+| EAS Update (`expo-updates`) | `scion-ota`: `scion ota keygen` → `scion ota build PKG VERSION DIR` (signed against the shipped `scion-abi.lock`) → `scion ota verify`. OTA ships *interpreted screen logic only*; ABI/permission/native-capability changes still go through store review. Release builds hold no interpreter to run it (SCION016), so this is for debug builds and development hosts: do not promise a like-for-like replacement for updates to a store app. |
 
 ## Phase 2 — Phased, screen-by-screen porting order
 
@@ -116,7 +116,7 @@ port UI before the state it renders exists and is tested.
   *interpreted screen logic* across the WASM ABI. Native capabilities, new
   permissions, and ABI changes must ship through a store build — never smuggle a
   native dependency into an OTA payload.
-- **Virtualize long lists.** Port `FlatList`/`FlashList` to `cx.lazy_list` with
+- **Virtualize long lists.** Port `FlatList`/`FlashList` to `virtual_list` with
   `.template_id` pooling; never render thousands of children eagerly.
 - **Determinism over `sleep`.** Any timing (debounce, retry backoff, splash)
   uses `Effect::delay`/`Effect::debounce` + `VirtualClock`, so `scion verify`

@@ -118,7 +118,7 @@ fn readout(cx: &mut UiContext<'_>, theme: Theme, label: &'static str, sig: Signa
             .text_color(theme.ink_muted);
         cx.reactive_text(move || sig.get())
             .font_size(12.0)
-            .font_family("Menlo")
+            .font_family("monospace")
             .text_color(theme.ink);
     })
     .width_pct(100.0)
@@ -292,7 +292,7 @@ pub fn build_sdk_lab(cx: &mut UiContext<'_>, theme: Theme, h: LabHandles, bus: &
                         });
                         cx.reactive_text(move || format!("{:.2}×", h.zoom.get()))
                             .font_size(12.0)
-                            .font_family("Menlo")
+                            .font_family("monospace")
                             .text_color(theme.ink)
                             .flex_grow(1.0);
                         chip(cx, theme, "Zoom +").on_tap(move || {

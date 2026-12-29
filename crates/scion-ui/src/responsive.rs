@@ -8,8 +8,8 @@
 //! (stacked on `Compact`, split-pane on `Expanded`).
 
 use scion_core::{
-    Align, Dimension, Insets, KeyboardBehavior, NodeBuilder, ScrollAxis, SizeClass, SpringConfig,
-    UiContext, Viewport, WidthClass,
+    Align, Dimension, EventKind, EventPayload, Insets, KeyboardBehavior, NodeBuilder, ScrollAxis,
+    Signal, SizeClass, SpringConfig, UiContext, Viewport, WidthClass,
 };
 
 use crate::motion::MotionModifiers;
@@ -348,6 +348,7 @@ pub struct PageScaffold {
     gap: f32,
     scrollable: bool,
     dock_clearance: Option<f32>,
+    scroll_y: Option<Signal<f32>>,
 }
 
 impl PageScaffold {
@@ -363,6 +364,7 @@ impl PageScaffold {
             gap: theme.m,
             scrollable: true,
             dock_clearance: None,
+            scroll_y: None,
         }
     }
 
@@ -393,6 +395,71 @@ impl PageScaffold {
     pub const fn dock_clearance(mut self, clearance: f32) -> Self {
         self.dock_clearance = Some(clearance);
         self
+    }
+
+    /// Reports the body's vertical scroll offset (in points, from the top) into `scroll_y`, which
+    /// is what [`crate::components::large_title_bar`] reads to collapse:
+    ///
+    /// ```
+    /// # use scion_ui::prelude::*;
+    /// # fn page(cx: &mut UiContext<'_>, theme: Theme) {
+    /// let scroll_y = cx.create_signal(0.0f32);
+    /// PageScaffold::new(theme).track_scroll(scroll_y).mount(cx, move |cx| {
+    ///     large_title_bar(cx, "Accounts", scroll_y, theme);
+    /// });
+    /// # }
+    /// ```
+    ///
+    /// The signal is written only when the offset moves at least half a point, so a flick does
+    /// not queue a frame per scroll event. Ignored when [`Self::scrollable`] is `false`.
+    #[must_use]
+    pub const fn track_scroll(mut self, scroll_y: Signal<f32>) -> Self {
+        self.scroll_y = Some(scroll_y);
+        self
+    }
+
+    /// Mounts a screen headed by a collapsing large title, the whole arrangement in one call:
+    /// the inline bar is pinned above the body, the display title is the first thing in it, and
+    /// the scaffold's own scroll reporting hands one to the other.
+    ///
+    /// ```
+    /// # use scion_ui::prelude::*;
+    /// # fn page(cx: &mut UiContext<'_>, theme: Theme) {
+    /// PageScaffold::new(theme).mount_with_large_title(cx, "Accounts", |cx| {
+    ///     cx.text("One row per account");
+    /// });
+    /// # }
+    /// ```
+    ///
+    /// Use [`Self::track_scroll`] with [`crate::components::large_title_bar`] instead only when
+    /// something else on the screen also has to follow the scroll offset.
+    pub fn mount_with_large_title<'a>(
+        mut self,
+        cx: &'a mut UiContext<'_>,
+        title: impl Into<String>,
+        body: impl FnOnce(&mut UiContext<'_>),
+    ) -> NodeBuilder<'a> {
+        let theme = self.theme;
+        let title = title.into();
+        let scroll_y = match self.scroll_y {
+            Some(existing) => existing,
+            None => {
+                let created = cx.create_signal(0.0f32);
+                self.scroll_y = Some(created);
+                created
+            }
+        };
+        let pinned = title.clone();
+        self.mount_with_header(
+            cx,
+            move |cx| {
+                crate::components::large_title_compact(cx, pinned, scroll_y, theme);
+            },
+            move |cx| {
+                crate::components::large_title_display(cx, title, scroll_y, theme);
+                body(cx);
+            },
+        )
     }
 
     /// Mounts a full-screen scaffold with scrollable (or static) `body`.
@@ -448,6 +515,7 @@ impl PageScaffold {
         let gap = self.gap;
         let max_w = self.max_content_width;
         let scrollable = self.scrollable;
+        let scroll_y = self.scroll_y;
         let has_footer = footer.is_some();
         let clearance = self
             .dock_clearance
@@ -481,19 +549,33 @@ impl PageScaffold {
                             .min_width(Dimension::Px(0.0));
                     }
                     if scrollable {
-                        cx.scroll_view(ScrollAxis::Vertical, move |cx| {
-                            body(cx);
-                            if clearance > 0.0 {
-                                cx.view(|_| {})
-                                    .height(Dimension::Px(clearance))
-                                    .width(Dimension::Percent(100.0));
-                            }
-                        })
-                        .flex_grow(1.0)
-                        .gap(gap)
-                        .width(Dimension::Percent(100.0))
-                        .min_width(Dimension::Px(0.0))
-                        .min_height(Dimension::Px(0.0));
+                        let mut scroller = cx
+                            .scroll_view(ScrollAxis::Vertical, move |cx| {
+                                body(cx);
+                                if clearance > 0.0 {
+                                    cx.view(|_| {})
+                                        .height(Dimension::Px(clearance))
+                                        .width(Dimension::Percent(100.0));
+                                }
+                            })
+                            .flex_grow(1.0)
+                            .gap(gap)
+                            .width(Dimension::Percent(100.0))
+                            .min_width(Dimension::Px(0.0))
+                            .min_height(Dimension::Px(0.0));
+                        if let Some(reported) = scroll_y {
+                            scroller = scroller.on_event(EventKind::Scroll, move |payload| {
+                                let EventPayload::Scroll { y, .. } = payload else {
+                                    return;
+                                };
+                                // Half a point: a collapsing title is drawn from this, and a flick
+                                // sends far more events than there are visible positions.
+                                if (y - reported.get_untracked()).abs() >= 0.5 {
+                                    reported.set(y);
+                                }
+                            });
+                        }
+                        let _ = scroller;
                     } else {
                         cx.vstack(move |cx| {
                             body(cx);

@@ -1,0 +1,87 @@
+{
+  "area": [
+    "agentic",
+    "compose",
+    "intelligence"
+  ],
+  "evidence": [
+    {
+      "path": "crates/scion-cli/src/semantic/values.rs",
+      "contents": "`common`, `literal` and `value`: how operands choose a type, which literals fit, and what an empty list and `$item` become"
+    },
+    {
+      "path": "crates/scion-cli/src/semantic.rs",
+      "contents": "`derived`: where a bare number gets its type"
+    },
+    {
+      "path": "~/.scion/evidence/stability-04-2026-12/agentic-06/oracle/",
+      "contents": "a second interpreter of the typed operations, the script that compares it with the built screen, and the last log"
+    },
+    {
+      "path": "docs/AGENTIC_06_REPORT.md",
+      "contents": "what was compared, and the sabotage that shows what the check can notice"
+    }
+  ],
+  "id": "0038-typed-plans-checked-by-an-oracle",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A sweep of 2,177 accepted combinations that compile and do not panic shows the generator is sound.",
+      "correction": "It never put a bare number or an empty list alone in a derived, never edited a plan at random, and never looked at what the screen shows. Doing so found five more faults."
+    },
+    {
+      "assumption": "A disagreement between the interpreter and the screen is a fault of the generator.",
+      "correction": "Most early ones were faults of the interpreter, such as treating an initial value as a literal. Each was settled from the documented meaning before anything was changed."
+    }
+  ],
+  "known_limitations": [
+    "The oracle was written by the author of the generator. It reads the documentation and not the generated code, but a shared misunderstanding would pass.",
+    "It needs a built application workspace, so it is not part of `cargo test`.",
+    "It does not cover rows, form fields, steppers, toggles, sheets or marked Rust.",
+    "Replacing the saturating conversion to i64 with 0 was not noticed in eight seeds. That path is not covered by the comparison.",
+    "A float can be shown as `-0`, `inf` or `NaN`, as Rust prints it. The comparison treats -0 and 0 as equal."
+  ],
+  "negative_results": [],
+  "recorded": "2026-12-27",
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "scion": "plans with schema_version 2, after cf3848d"
+  },
+  "regression_coverage": [
+    "semantic::tests::a_derived_that_is_a_bare_number_has_a_type",
+    "semantic::tests::an_empty_list_has_a_type_where_nothing_gives_it_one",
+    "semantic::tests::the_order_of_the_operands_does_not_choose_the_type",
+    "semantic::tests::a_literal_beyond_f32_is_refused",
+    "semantic::tests::the_grid_item_is_not_a_word_outside_a_grid"
+  ],
+  "remediations": [
+    {
+      "order": 1,
+      "label": "give every value its type, and refuse what has none",
+      "change": "A derived that is a bare number is written with its type (`2.5_f64`), and an empty list without a target as `Vec::<String>::new()`. The type of arithmetic no longer depends on the order of the operands. A literal beyond f32 is P701. `$item` as a text outside a grid is P305, as it already was in a template.",
+      "verification": "60 fresh seeds (30 of them with randomly damaged plans): all accepted plans compile, and 1,307,042 shown texts equal what the interpreter expects."
+    }
+  ],
+  "reproduction": {
+    "typed-values-without-a-type": [
+      "Compose at cf3848d a derived `[]`, or a derived `2.5` that another derived rounds, and build it: E0282 or E0689.",
+      "Compose at cf3848d `{ \"add\": [2.5, \"part\", { \"parse_number\": \"draft\" }] }` with `part` an f32: the generated line adds an f32 to an f64."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "typed-values-without-a-type",
+      "statement": "The generator knew the type and left it to Rust to infer, in places where nothing else fixes it: a derived that is only a literal, and an empty list. Separately, `common` returned at the first fractional literal, before it had seen the remaining operands. A literal was checked against the integer types but not against f32, and `$item` outside a grid became the literal word.",
+      "trigger": "A version 2 plan with a derived that is a bare number or `[]`, arithmetic that starts with a fractional literal and mixes f32 with another type, an f32 literal beyond about 3.4e38, or `$item` as a value outside a grid.",
+      "verified_by": "Compiler errors and wrong texts before the change, the five regression tests, and the fresh seeds after it."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "Faults of the generator for `schema_version: 2` plans. The frozen benchmark candidate still has them, so a failure of this kind there counts as the generator's and not the model's.",
+  "severity": "medium",
+  "status": "resolved",
+  "symptoms": [
+    "`scion compose` accepts a plan without custom Rust, and the screen fails to build with E0689, E0282 or E0277, or shows the word `$item`."
+  ],
+  "title": "Typed plans compared with an independent interpreter: values without a type, operand order, f32 range and a stray $item",
+  "version": "1.0.0"
+}

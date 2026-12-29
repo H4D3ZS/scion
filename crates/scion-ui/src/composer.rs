@@ -1,5 +1,5 @@
-//! Keyboard-aware multi-line composer docked above the native software keyboard with model
-//! selector pills, voice dictation trigger, and Send / Stop controls.
+//! Multi-line composer for the bottom of a screen, with model selector pills, voice dictation
+//! trigger, and Send / Stop controls.
 
 use scion_core::{Align, BackgroundStyle, Dimension, Insets, Signal, UiContext};
 
@@ -27,8 +27,11 @@ pub struct ComposerConfig {
     pub on_voice_toggle: Box<dyn Fn() + 'static>,
 }
 
-/// Mounts a keyboard-aware composer dock with model pills, multi-line text input, voice trigger,
-/// and Send / Stop button.
+/// Mounts a composer dock with model pills, multi-line text input, voice trigger, and Send / Stop
+/// button.
+///
+/// The screen keeps it clear of the home indicator. It stays above the keyboard on a screen that makes
+/// room for one, which takes `.avoid_keyboard(KeyboardBehavior::PadBottom)` on the screen.
 pub fn composer_dock(cx: &mut UiContext<'_>, config: ComposerConfig, theme: Theme) {
     let draft = config.draft;
     let active_model = config.active_model;
@@ -39,9 +42,6 @@ pub fn composer_dock(cx: &mut UiContext<'_>, config: ComposerConfig, theme: Them
     let on_send = config.on_send;
     let on_stop = config.on_stop;
     let on_voice_toggle = config.on_voice_toggle;
-
-    let vp = cx.viewport();
-    let bottom_pad = vp.keyboard_height.max(vp.safe_insets.bottom).max(10.0);
 
     cx.vstack(move |cx| {
         // Agent / model selector pill row
@@ -168,7 +168,7 @@ pub fn composer_dock(cx: &mut UiContext<'_>, config: ComposerConfig, theme: Them
     .width_pct(100.0)
     .padding(Insets {
         top: 10.0,
-        bottom: bottom_pad,
+        bottom: 10.0,
         left: 12.0,
         right: 12.0,
     })
@@ -183,8 +183,54 @@ mod tests {
     use scion_core::{Insets, Runtime, Viewport};
     use scion_layout::{LayoutEngine, MockTextMeasurer};
 
+    /// The keyboard comes up long after the screen was built, and the screen makes the room. A dock
+    /// that made room too would float a keyboard's height above it.
     #[test]
-    fn composer_dock_respects_keyboard_inset_and_switches_send_stop() {
+    fn composer_dock_stays_right_above_a_keyboard_that_comes_up_later() {
+        let phone = Viewport { safe_insets: Insets { bottom: 34.0, ..Insets::ZERO }, ..Viewport::default() };
+        let mut rt = Runtime::with_viewport(phone);
+        let draft = rt.create_signal(String::new());
+        let model = rt.create_signal(0usize);
+        let (voice, streaming) = (rt.create_signal(false), rt.create_signal(false));
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.view(|_| {}).flex_grow(1.0);
+                composer_dock(
+                    cx,
+                    ComposerConfig {
+                        draft,
+                        models: Vec::new(),
+                        active_model: model,
+                        voice_active: voice,
+                        is_streaming: streaming,
+                        placeholder: "Ask agent...".into(),
+                        on_send: Box::new(|_| {}),
+                        on_stop: Box::new(|| {}),
+                        on_voice_toggle: Box::new(|| {}),
+                    },
+                    Theme::light(),
+                );
+            })
+            .avoid_keyboard(scion_core::KeyboardBehavior::PadBottom);
+        });
+        let mut layout = LayoutEngine::new();
+        let mut gap_below = |rt: &mut Runtime, keyboard_height: f32| {
+            rt.set_viewport(Viewport { keyboard_height, ..phone });
+            rt.flush_mutations();
+            let _ = layout.compute(rt, &mut MockTextMeasurer::new());
+            let field = rt.nodes().find(|(_, n)| n.tag.as_deref() == Some("composer_input")).unwrap().1.frame.unwrap();
+            phone.height - keyboard_height.max(phone.safe_insets.bottom) - (field.y + field.height)
+        };
+        let closed = gap_below(&mut rt, 0.0);
+        assert!((closed - 10.0).abs() < 1.0, "10 points above the home indicator, not {closed}");
+        for keyboard in [336.0, 0.0] {
+            let open = gap_below(&mut rt, keyboard);
+            assert!((open - closed).abs() < 0.5, "{open} under a keyboard of {keyboard}");
+        }
+    }
+
+    #[test]
+    fn composer_dock_mounts_and_switches_send_stop() {
         let mut rt = Runtime::with_viewport(Viewport {
             width: 375.0,
             height: 812.0,

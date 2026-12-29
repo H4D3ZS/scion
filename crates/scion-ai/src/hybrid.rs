@@ -1,20 +1,22 @@
-//! [`HybridRouterEngine`]: an ordered chain of engines (e.g. Apple Foundation Models -> local
-//! llama -> remote OpenAI) with automatic availability fallback and optional heavy-reasoning
-//! escalation to a remote backend.
+//! [`HybridRouterEngine`]: an ordered chain of engines (for example a model on the local network, then
+//! one in the cloud) that asks the next one when the one before has no answer.
+
+use std::sync::{Arc, Mutex};
 
 use crate::engine::{Accelerator, ChunkSink, EngineCapabilities, LlmEngine};
 use crate::types::{AiError, CancelToken, ChatRequest, CompletionStats};
 
 /// Thinking-budget threshold (tokens) above which a request is considered "heavy reasoning" and
-/// escalated to a remote backend when [`HybridRouterEngine::escalate_heavy_reasoning`] is set.
+/// escalated to a remote backend when [`HybridRouterEngine::with_heavy_reasoning_escalation`] is set.
 pub const HEAVY_REASONING_THRESHOLD: u32 = 2048;
 
 /// Routes a request across an ordered chain of [`LlmEngine`]s.
 ///
-/// By default it picks the first engine whose [`EngineCapabilities::available`] is `true`
-/// (falling through on `Unavailable`). With `escalate_heavy_reasoning`, a request whose
-/// `thinking_budget` exceeds [`HEAVY_REASONING_THRESHOLD`] is routed to the first available
-/// [`Accelerator::Remote`] engine instead, keeping heavy reasoning off constrained mobile silicon.
+/// It asks the first engine that is ready, and the next one when that one says no before its first chunk.
+/// Once a chunk is out, a failure is the answer: two halves from two models are not one answer. So is an
+/// [`AiError::Inconclusive`]: the request may have been answered and charged for, and whether to send it
+/// again is for the user to say. With `escalate_heavy_reasoning`, a request whose `thinking_budget` exceeds [`HEAVY_REASONING_THRESHOLD`]
+/// starts at the first [`Accelerator::Remote`] engine, and the others follow in their order.
 pub struct HybridRouterEngine {
     chain: Vec<Box<dyn LlmEngine>>,
     escalate_heavy_reasoning: bool,
@@ -35,21 +37,36 @@ impl HybridRouterEngine {
         self
     }
 
-    /// Returns the index of the engine selected for `req`, or `None` if none is available.
-    fn select_index(&self, req: &ChatRequest) -> Option<usize> {
-        if self.escalate_heavy_reasoning
-            && req.thinking_budget.unwrap_or(0) > HEAVY_REASONING_THRESHOLD
-            && let Some(idx) = self.chain.iter().position(|e| {
-                let caps = e.capabilities();
-                caps.available && caps.accelerator == Accelerator::Remote
-            })
-        {
-            return Some(idx);
+    /// The chain in the order in which `req` tries it.
+    fn order(&self, req: &ChatRequest) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.chain.len()).collect();
+        if self.escalate_heavy_reasoning && req.thinking_budget.unwrap_or(0) > HEAVY_REASONING_THRESHOLD {
+            // Stable: only remote engines move to the front.
+            order.sort_by_key(|index| self.chain[*index].capabilities().accelerator != Accelerator::Remote);
         }
-        self.chain
-            .iter()
-            .position(|e| e.capabilities().available)
+        order
     }
+}
+
+/// What the whole chain says when no engine answered, with every reason. The state is the one with the
+/// most hope left: a chain with one server that is down is not unsupported.
+fn no_answer(tried: &[(Accelerator, AiError)]) -> AiError {
+    let reasons: Vec<String> = tried.iter().map(|(engine, why)| format!("{engine:?}: {}", why.message())).collect();
+    let text = if reasons.is_empty() { "the router has no engine".to_string() } else { reasons.join("; ") };
+    let any = |is: fn(&AiError) -> bool| tried.iter().any(|(_, why)| is(why));
+    if any(|why| matches!(why, AiError::Failed(_))) {
+        AiError::Failed(text)
+    } else if any(|why| matches!(why, AiError::Blocked(_) | AiError::NotExecuted(_))) {
+        AiError::Blocked(text)
+    } else {
+        AiError::Unsupported(text)
+    }
+}
+
+/// The caller's sink, lent to one engine after the other.
+struct Relay {
+    sink: ChunkSink,
+    has_spoken: bool,
 }
 
 impl LlmEngine for HybridRouterEngine {
@@ -59,47 +76,61 @@ impl LlmEngine for HybridRouterEngine {
         cancel: CancelToken,
         on_chunk: ChunkSink,
     ) -> Result<CompletionStats, AiError> {
-        let start = self.select_index(&req).ok_or(AiError::AllBackendsFailed)?;
-        // Try the selected engine, then fall through the remainder of the chain on failure.
-        let mut sink = Some(on_chunk);
-        for engine in &self.chain[start..] {
-            if !engine.capabilities().available {
+        let relay = Arc::new(Mutex::new(Relay { sink: on_chunk, has_spoken: false }));
+        let mut tried = Vec::new();
+        for index in self.order(&req) {
+            if cancel.is_cancelled() {
+                return Err(AiError::NotExecuted("cancelled before it was sent".into()));
+            }
+            let engine = &self.chain[index];
+            let EngineCapabilities { accelerator, ready, .. } = engine.capabilities();
+            if let Err(why) = ready {
+                tried.push((accelerator, why));
                 continue;
             }
-            let on_chunk = sink.take().expect("sink present for the first attempt");
-            match engine.stream_chat(req.clone(), cancel.clone(), on_chunk) {
+            let lent = Arc::clone(&relay);
+            let sink: ChunkSink = Box::new(move |chunk| {
+                if let Ok(mut relay) = lent.lock() {
+                    relay.has_spoken = true;
+                    (relay.sink)(chunk);
+                }
+            });
+            match engine.stream_chat(req.clone(), cancel.clone(), sink) {
                 Ok(stats) => return Ok(stats),
-                Err(AiError::Cancelled) => return Err(AiError::Cancelled),
-                Err(_) => {
-                    // Reinstate a fresh no-op-safe sink is impossible (it was consumed); subsequent
-                    // engines cannot reuse the moved sink, so a mid-stream failure is terminal for
-                    // this attempt. Availability fallback is handled before streaming starts.
-                    return Err(AiError::AllBackendsFailed);
+                Err(why) => {
+                    let has_spoken = relay.lock().map_or(true, |relay| relay.has_spoken);
+                    if has_spoken || cancel.is_cancelled() || matches!(why, AiError::Inconclusive(_)) {
+                        return Err(why);
+                    }
+                    tried.push((accelerator, why));
                 }
             }
         }
-        Err(AiError::AllBackendsFailed)
+        Err(no_answer(&tried))
     }
 
+    /// Asks the first engine that is ready and no other: vectors of two models cannot be compared.
     fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, AiError> {
+        self.capabilities().ready?;
+        let ready = self.chain.iter().find(|engine| engine.capabilities().ready.is_ok());
+        ready.map_or_else(|| Err(no_answer(&[])), |engine| engine.embed(texts))
+    }
+
+    /// Those of the first engine that is ready.
+    fn capabilities(&self) -> EngineCapabilities {
+        let mut tried = Vec::new();
         for engine in &self.chain {
-            if engine.capabilities().available {
-                return engine.embed(texts);
+            let capabilities = engine.capabilities();
+            match capabilities.ready {
+                Ok(()) => return capabilities,
+                Err(why) => tried.push((capabilities.accelerator, why)),
             }
         }
-        Err(AiError::AllBackendsFailed)
-    }
-
-    fn capabilities(&self) -> EngineCapabilities {
-        self.chain
-            .iter()
-            .map(|e| e.capabilities())
-            .find(|c| c.available)
-            .unwrap_or(EngineCapabilities {
-                context_window: 0,
-                accelerator: Accelerator::Remote,
-                estimated_ram_bytes: 0,
-                available: false,
-            })
+        EngineCapabilities {
+            context_window: 0,
+            accelerator: Accelerator::Remote,
+            estimated_ram_bytes: 0,
+            ready: Err(no_answer(&tried)),
+        }
     }
 }

@@ -5,6 +5,9 @@
 //! `getNoBackupFilesDir()`); without one (desktop/test host) they fall back to a per-app data root
 //! (`$SCION_APP_DATA_DIR` or `~/.scion/app-data`) and the system temp dir. The read/write/list
 //! helpers are plain `std::fs`, so they are host-testable.
+//!
+//! On Android a background task gets the directories of the app, in a process without an activity too. A
+//! directory that the platform does not tell has no substitute: every call on it fails and says why.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -34,9 +37,33 @@ pub fn install(provider: impl DirProvider + 'static) {
     *registry().lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(provider));
 }
 
+/// Nothing can be made under a device file, by this module or past it.
+const NOWHERE: &str = "/dev/null";
+const NO_DIRECTORY: &str = "no directory: ";
+
+/// What a [`DirProvider`] answers for a directory that it cannot tell (host only): a path under which nothing
+/// exists and nothing can be made. The calls of this module and of `sdk::sqlite` fail on it with `why`.
+#[must_use]
+pub fn unusable(why: &str) -> PathBuf {
+    Path::new(NOWHERE).join(format!("{NO_DIRECTORY}{}", why.replace(['/', '\0'], ".")))
+}
+
+/// `path`, or why the directory it is in cannot be told.
+pub(crate) fn usable(path: &Path) -> io::Result<&Path> {
+    let first = path.strip_prefix(NOWHERE).ok().and_then(|rest| rest.iter().next());
+    match first.map(|name| name.to_string_lossy()) {
+        Some(why) if why.starts_with(NO_DIRECTORY) => Err(io::Error::new(io::ErrorKind::NotFound, why.into_owned())),
+        _ => Ok(path),
+    }
+}
+
 fn app_data_root() -> PathBuf {
     if let Some(dir) = std::env::var_os("SCION_APP_DATA_DIR") {
         return PathBuf::from(dir);
+    }
+    // The runner sets it before it loads the app. There is no home directory to fall back on.
+    if cfg!(target_os = "android") {
+        return unusable("the app has not started yet");
     }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -92,7 +119,7 @@ pub struct FileMetadata {
 /// # Errors
 /// Any `std::fs::read` error.
 pub fn read_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    std::fs::read(path)
+    std::fs::read(usable(path.as_ref())?)
 }
 
 /// Writes bytes to a file, creating parent directories.
@@ -100,7 +127,7 @@ pub fn read_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 /// # Errors
 /// Any filesystem error.
 pub fn write_bytes(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
-    let path = path.as_ref();
+    let path = usable(path.as_ref())?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -112,7 +139,7 @@ pub fn write_bytes(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
 /// # Errors
 /// I/O or UTF-8 errors.
 pub fn read_string(path: impl AsRef<Path>) -> io::Result<String> {
-    std::fs::read_to_string(path)
+    std::fs::read_to_string(usable(path.as_ref())?)
 }
 
 /// Writes a UTF-8 string, creating parent directories.
@@ -134,7 +161,7 @@ pub fn exists(path: impl AsRef<Path>) -> bool {
 /// # Errors
 /// Any filesystem error.
 pub fn remove(path: impl AsRef<Path>) -> io::Result<()> {
-    let path = path.as_ref();
+    let path = usable(path.as_ref())?;
     if path.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
@@ -147,7 +174,7 @@ pub fn remove(path: impl AsRef<Path>) -> io::Result<()> {
 /// # Errors
 /// Any filesystem error.
 pub fn metadata(path: impl AsRef<Path>) -> io::Result<FileMetadata> {
-    let meta = std::fs::metadata(path)?;
+    let meta = std::fs::metadata(usable(path.as_ref())?)?;
     let modified_unix = meta
         .modified()
         .ok()
@@ -165,7 +192,7 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<FileMetadata> {
 /// # Errors
 /// Any filesystem error.
 pub fn list_dir(path: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(path)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(usable(path.as_ref())?)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     Ok(entries)
 }

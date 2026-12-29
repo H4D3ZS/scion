@@ -3,24 +3,22 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use scion_core::{MutationOp, Viewport};
 use scion_layout::TextMeasurer;
 use scion_wasm_abi::native_abi_fingerprint;
 
-use crate::crypto::{PatchManifest, verify_patch_manifest};
+use crate::crypto::{AppIdentity, PatchManifest, TrustedKeys, unix_now, verify_patch_manifest};
+use crate::disk::{create_dir, remove_file, sync_dir, write_atomic};
 use crate::runtime::OtaSession;
+use crate::state::State;
 use crate::{OtaError, OtaLimits};
 
 const PENDING_LOCK_FILE: &str = "pending_patch.lock";
-const BAD_PATCHES_FILE: &str = "bad_patches.json";
-const INSTALLED_VERSION_FILE: &str = "installed_version.lock";
-
-/// Starts the version marker, which a newline ends, so that no truncation of one is itself a valid
-/// marker. Earlier releases wrote the bare version.
-const INSTALLED_VERSION_PREFIX: &str = "version:";
+/// Starts a patch may fail to finish before it is quarantined. One is not enough: the user or the
+/// OS can end a start that nothing is wrong with.
+const MAX_UNFINISHED_STARTS: u32 = 2;
 
 /// Result of attempting to boot an OTA patch via [`OtaManager`].
 pub enum OtaBootOutcome {
@@ -50,26 +48,30 @@ pub enum OtaBootOutcome {
 /// bad-patch blocklisting, and automatic native AOT fallback.
 #[derive(Clone, Debug)]
 pub struct OtaManager {
-    cache_dir: PathBuf,
-    embedded_public_key: [u8; 32],
+    pub(crate) cache_dir: PathBuf,
+    keys: TrustedKeys,
+    app: AppIdentity,
+    now: Option<u64>,
     expected_native_abi_fingerprint: String,
-    base_version: String,
     limits: OtaLimits,
     allowed_plugins: BTreeSet<String>,
 }
 
 impl OtaManager {
-    /// Creates an [`OtaManager`] storing rollback state in `cache_dir` and verifying patches
-    /// against `embedded_public_key` and the host binary's `native_abi_fingerprint()`.
-    ///
-    /// The anti-downgrade `base_version` defaults to `"0.0.0"`; set the shipped native app
-    /// version with [`Self::with_base_version`] so older patches cannot be replayed.
-    pub fn new(cache_dir: impl Into<PathBuf>, embedded_public_key: [u8; 32]) -> Self {
+    /// Creates an [`OtaManager`] that keeps its state and the installed patch in `cache_dir`, and
+    /// accepts patches that one of `keys` signed for `app` and for the host binary's
+    /// `native_abi_fingerprint()`.
+    pub fn new(
+        cache_dir: impl Into<PathBuf>,
+        keys: impl Into<TrustedKeys>,
+        app: AppIdentity,
+    ) -> Self {
         Self {
             cache_dir: cache_dir.into(),
-            embedded_public_key,
+            keys: keys.into(),
+            app,
+            now: None,
             expected_native_abi_fingerprint: native_abi_fingerprint(),
-            base_version: "0.0.0".to_string(),
             limits: OtaLimits::default(),
             allowed_plugins: BTreeSet::new(),
         }
@@ -81,10 +83,9 @@ impl OtaManager {
         self
     }
 
-    /// Sets the built-in native AOT application version. A patch is only accepted when its
-    /// version strictly exceeds `max(base_version, last_installed_version)`.
-    pub fn with_base_version(mut self, base_version: impl Into<String>) -> Self {
-        self.base_version = base_version.into();
+    /// Uses `unix_seconds` instead of the device's clock (primarily for tests).
+    pub fn with_now(mut self, unix_seconds: u64) -> Self {
+        self.now = Some(unix_seconds);
         self
     }
 
@@ -101,52 +102,95 @@ impl OtaManager {
         self
     }
 
-    /// Returns the path to the persisted highest-booted patch version marker.
-    pub fn installed_version_path(&self) -> PathBuf {
-        self.cache_dir.join(INSTALLED_VERSION_FILE)
+    /// The file with the versions, the time and the bad patches this device has seen. A second copy
+    /// next to it takes over if it is damaged.
+    pub fn state_path(&self) -> PathBuf {
+        State::path(&self.cache_dir)
     }
 
-    /// Reads the highest patch version that has previously booted cleanly, if any.
-    pub fn last_installed_version(&self) -> Option<String> {
-        self.read_installed_version().ok().flatten()
-    }
-
-    /// Reads the version marker. One that exists but is damaged is an error, not a fresh install:
-    /// the version it held is the floor that keeps older patches out.
-    fn read_installed_version(&self) -> Result<Option<String>, OtaError> {
-        let path = self.installed_version_path();
-        let raw = match fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(OtaError::Io(format!("failed reading {}: {e}", path.display()))),
-        };
-        let version = match raw.strip_prefix(INSTALLED_VERSION_PREFIX) {
-            Some(rest) => rest.strip_suffix('\n'),
-            None => Some(raw.trim()),
-        };
-        version
-            .filter(|version| Version::parse(version).is_some())
-            .map(|version| Some(version.to_string()))
-            .ok_or_else(|| OtaError::Io(format!("{} is damaged", path.display())))
-    }
-
-    /// Current monotonic anti-downgrade floor: `max(base_version, last_installed_version)`.
-    pub fn downgrade_floor(&self) -> String {
-        match self.last_installed_version() {
-            Some(installed) if is_newer(&installed, &self.base_version) => installed,
-            _ => self.base_version.clone(),
+    /// Checks everything about a patch that has to hold before it is installed or run, and returns
+    /// the state it was checked against.
+    ///
+    /// The time never goes back: it is the latest this device has seen, so moving the clock does
+    /// not revive an expired patch.
+    pub(crate) fn check(
+        &self,
+        manifest: &PatchManifest,
+        wasm_bytes: &[u8],
+    ) -> Result<State, OtaError> {
+        let mut state = State::load(&self.cache_dir)?;
+        let now = self.now.unwrap_or_else(unix_now);
+        let native = self.app.native_version();
+        let is_upgrade = state.native_version.as_deref().map(|seen| is_newer(native, seen));
+        if is_upgrade.unwrap_or_else(|| is_version(native)) {
+            state.native_version = Some(native.to_string());
         }
+        // A new native app starts the time afresh, which rescues a device whose clock was once far
+        // ahead.
+        if now > state.latest_time || is_upgrade == Some(true) {
+            state.latest_time = now;
+            state.save(&self.cache_dir)?;
+        }
+        verify_patch_manifest(
+            &self.keys,
+            &self.app,
+            state.latest_time,
+            manifest,
+            wasm_bytes,
+            &self.expected_native_abi_fingerprint,
+        )?;
+        if state.bad.contains(&manifest.sha256) {
+            return Err(OtaError::PreviousBootCrashed(manifest.sha256.clone()));
+        }
+
+        // A patch replaces only what is older: the app itself, and each patch seen so far on this
+        // channel. The same version is accepted again only with the same bytes.
+        let refuse = |floor: &str| {
+            Err(OtaError::DowngradeRejected {
+                floor: floor.to_string(),
+                attempted: manifest.version.clone(),
+            })
+        };
+        if !is_newer(&manifest.version, native) {
+            return refuse(native);
+        }
+        // Otherwise one signature on version 999 would outrank every later patch and native app.
+        if !is_same_major(&manifest.version, native) {
+            return Err(OtaError::WrongMajorVersion {
+                native: native.to_string(),
+                attempted: manifest.version.clone(),
+            });
+        }
+        for (key, seen) in state.highest.get(&manifest.channel).into_iter().flatten() {
+            let is_same = compare_versions(&manifest.version, &seen.version).is_eq()
+                && manifest.sha256 == seen.sha256;
+            if !self.keys.is_revoked(key) && !is_same && !is_newer(&manifest.version, &seen.version)
+            {
+                return refuse(&seen.version);
+            }
+        }
+        Ok(state)
     }
 
-    fn record_installed_version(&self, version: &str) -> Result<(), OtaError> {
-        // Only advance the marker; never move it backwards.
-        if let Some(prev) = self.read_installed_version()?
-            && !is_newer(version, &prev)
-        {
-            return Ok(());
+    /// Takes the lock that keeps two processes from installing or booting at once.
+    pub(crate) fn lock(&self) -> Result<BootLock, OtaError> {
+        if !self.cache_dir.is_dir() {
+            create_dir(&self.cache_dir)?;
+            match self.cache_dir.parent() {
+                Some(parent) if parent != Path::new("") => sync_dir(parent)?,
+                _ => {}
+            }
         }
-        let marker = format!("{INSTALLED_VERSION_PREFIX}{}\n", version.trim());
-        write_atomic(&self.installed_version_path(), marker.as_bytes())
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.cache_dir.join("boot.lock"))
+            .and_then(|file| {
+                file.try_lock()?;
+                Ok(BootLock(file))
+            })
+            .map_err(|e| OtaError::Io(format!("failed locking the OTA state: {e}")))
     }
 
     /// Returns the path to `pending_patch.lock`.
@@ -154,46 +198,38 @@ impl OtaManager {
         self.cache_dir.join(PENDING_LOCK_FILE)
     }
 
-    /// Returns the path to `bad_patches.json`.
-    pub fn bad_patches_path(&self) -> PathBuf {
-        self.cache_dir.join(BAD_PATCHES_FILE)
+    /// Checks whether the last start ended before its first frame. A patch that did that twice in
+    /// a row is marked as bad for good, and its SHA-256 returned.
+    pub fn recover_from_prior_crash(&self) -> Result<Option<String>, OtaError> {
+        let _lock = self.lock()?;
+        self.recover_locked()
     }
 
-    /// Checks whether a previous process crashed while `pending_patch.lock` was armed; if so,
-    /// permanently marks that patch SHA-256 as bad and removes the stale lock.
-    pub fn recover_from_prior_crash(&self) -> Result<Option<String>, OtaError> {
-        let lock_path = self.pending_lock_path();
-        if !lock_path.is_file() {
+    fn recover_locked(&self) -> Result<Option<String>, OtaError> {
+        let Some((sha256, starts)) = self.read_pending_lock()? else {
             return Ok(None);
+        };
+        if !sha256.is_empty() {
+            if starts < MAX_UNFINISHED_STARTS {
+                return Ok(None);
+            }
+            self.mark_patch_bad(&sha256)?;
         }
-        let crashed_sha = fs::read_to_string(&lock_path)
-            .map_err(|e| OtaError::Io(format!("failed reading {}: {e}", lock_path.display())))?
-            .trim()
-            .to_string();
-        if !crashed_sha.is_empty() {
-            self.mark_patch_bad(&crashed_sha)?;
-        }
-        let _ = fs::remove_file(&lock_path);
-        Ok((!crashed_sha.is_empty()).then_some(crashed_sha))
+        remove_file(&self.pending_lock_path())?;
+        Ok((!sha256.is_empty()).then_some(sha256))
     }
 
     /// Returns `true` if `sha256` has been quarantined after a failed boot or trap, or may have
-    /// been: every patch is bad while `bad_patches.json` is unreadable.
+    /// been: every patch is bad while the state is unreadable.
     pub fn is_patch_bad(&self, sha256: &str) -> bool {
-        self.load_bad_patches()
-            .map_or(true, |set| set.contains(&sha256.trim().to_ascii_lowercase()))
+        State::load(&self.cache_dir)
+            .map_or(true, |state| state.bad.contains(&sha256.trim().to_ascii_lowercase()))
     }
 
     /// Clears `pending_patch.lock` once the native UI mounter has mounted the first OTA frame
     /// cleanly with zero crashes.
     pub fn confirm_first_frame_mounted(&self) -> Result<(), OtaError> {
-        let lock_path = self.pending_lock_path();
-        if lock_path.exists() {
-            fs::remove_file(&lock_path).map_err(|e| {
-                OtaError::Io(format!("failed clearing {}: {e}", lock_path.display()))
-            })?;
-        }
-        Ok(())
+        remove_file(&self.pending_lock_path())
     }
 
     /// Verifies `manifest` + `wasm_bytes`, arms `pending_patch.lock`, instantiates & boots the
@@ -201,7 +237,7 @@ impl OtaManager {
     ///
     /// - If verification fails, the patch is rejected before touching `wasmi` and `native_fallback` runs.
     /// - If `wasmi` instantiation, `scion_init`, or `mount_first_frame` fails/traps, the patch is
-    ///   marked bad in `bad_patches.json`, `pending_patch.lock` is cleared, and `native_fallback` runs.
+    ///   marked bad in the state file, `pending_patch.lock` is cleared, and `native_fallback` runs.
     /// - If the first frame mounts cleanly, `pending_patch.lock` is cleared and `OtaActive` is returned.
     pub fn boot_and_mount<M, F>(
         &self,
@@ -209,107 +245,77 @@ impl OtaManager {
         wasm_bytes: &[u8],
         viewport: Viewport,
         measurer: Box<dyn TextMeasurer>,
-        mut mount_first_frame: M,
+        mount_first_frame: M,
         native_fallback: F,
     ) -> OtaBootOutcome
     where
         M: FnMut(&[MutationOp]) -> Result<(), String>,
         F: FnOnce(Viewport) -> Vec<MutationOp>,
     {
-        if let Err(err) = fs::create_dir_all(&self.cache_dir) {
-            return OtaBootOutcome::NativeFallback {
-                ops: native_fallback(viewport),
-                reason: OtaError::Io(format!(
-                    "failed creating OTA cache dir {}: {err}",
-                    self.cache_dir.display()
-                )),
-            };
-        }
-
-        // The OS releases this lock if boot terminates abruptly. Unlocking explicitly on drop also
-        // prevents a concurrently `fork()`-ed child (before `exec()` closes O_CLOEXEC fds) from
-        // transiently keeping the flock alive past `boot_and_mount`'s return on Linux.
-        struct BootLock(fs::File);
-        impl Drop for BootLock {
-            fn drop(&mut self) {
-                let _ = self.0.unlock();
-            }
-        }
-        let guard = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.cache_dir.join("boot.lock"));
-        let _guard = match guard.and_then(|file| {
-            file.try_lock()?;
-            Ok(BootLock(file))
-        }) {
-            Ok(file) => file,
-            Err(err) => {
-                return OtaBootOutcome::NativeFallback {
-                    ops: native_fallback(viewport),
-                    reason: OtaError::Io(err.to_string()),
-                };
-            }
-        };
-        // 1. Recover from any ungraceful hard crash during a prior boot attempt.
-        if let Err(reason) = self.recover_from_prior_crash() {
-            return OtaBootOutcome::NativeFallback {
+        self.lock()
+            .and_then(|_lock| {
+                self.recover_locked()?;
+                self.boot_locked(manifest, wasm_bytes, viewport, measurer, mount_first_frame)
+            })
+            .unwrap_or_else(|reason| OtaBootOutcome::NativeFallback {
                 ops: native_fallback(viewport),
                 reason,
-            };
-        }
+            })
+    }
 
-        // 2. Refuse patches already quarantined after an earlier crash/trap.
-        let normalized_sha = manifest.sha256.trim().to_ascii_lowercase();
-        if self.is_patch_bad(&normalized_sha) {
-            return OtaBootOutcome::NativeFallback {
-                ops: native_fallback(viewport),
-                reason: OtaError::PreviousBootCrashed(normalized_sha),
-            };
-        }
-
-        // 3. Cryptographic & ABI verification BEFORE passing a single byte to `wasmi`.
-        if let Err(err) = verify_patch_manifest(
-            &self.embedded_public_key,
-            manifest,
-            wasm_bytes,
-            &self.expected_native_abi_fingerprint,
-        ) {
-            return OtaBootOutcome::NativeFallback {
-                ops: native_fallback(viewport),
-                reason: err,
-            };
-        }
-
-        // 3b. Monotonic anti-downgrade: reject any patch (even validly signed) whose version is
-        // <= max(base_version, last_installed_version) to block replay/rollback attacks.
-        if let Err(reason) = self.read_installed_version() {
-            return OtaBootOutcome::NativeFallback {
+    /// Installs the patch in `bundle` as [`Self::install`] does, then boots the installed one as
+    /// [`Self::boot_and_mount`] does.
+    ///
+    /// If `bundle` is missing, half downloaded or refused, the patch installed before stays.
+    pub fn boot_bundle<M, F>(
+        &self,
+        bundle: &Path,
+        viewport: Viewport,
+        measurer: Box<dyn TextMeasurer>,
+        mount_first_frame: M,
+        native_fallback: F,
+    ) -> OtaBootOutcome
+    where
+        M: FnMut(&[MutationOp]) -> Result<(), String>,
+        F: FnOnce(Viewport) -> Vec<MutationOp>,
+    {
+        self.lock()
+            .and_then(|_lock| {
+                self.recover_locked()?;
+                let installed = self.install_locked(bundle);
+                match self.load_current()? {
+                    Some(patch) => self.boot_locked(
+                        &patch.manifest,
+                        &patch.wasm,
+                        viewport,
+                        measurer,
+                        mount_first_frame,
+                    ),
+                    None => Err(installed
+                        .err()
+                        .unwrap_or_else(|| OtaError::Io("no patch is installed".into()))),
+                }
+            })
+            .unwrap_or_else(|reason| OtaBootOutcome::NativeFallback {
                 ops: native_fallback(viewport),
                 reason,
-            };
-        }
-        let floor = self.downgrade_floor();
-        if !is_newer(&manifest.version, &floor) {
-            return OtaBootOutcome::NativeFallback {
-                ops: native_fallback(viewport),
-                reason: OtaError::DowngradeRejected {
-                    floor,
-                    attempted: manifest.version.clone(),
-                },
-            };
-        }
+            })
+    }
 
-        // 4. Arm atomic `pending_patch.lock` before instantiating Wasm.
-        if let Err(err) = self.write_pending_lock(&normalized_sha) {
-            return OtaBootOutcome::NativeFallback {
-                ops: native_fallback(viewport),
-                reason: err,
-            };
-        }
+    fn boot_locked(
+        &self,
+        manifest: &PatchManifest,
+        wasm_bytes: &[u8],
+        viewport: Viewport,
+        measurer: Box<dyn TextMeasurer>,
+        mut mount_first_frame: impl FnMut(&[MutationOp]) -> Result<(), String>,
+    ) -> Result<OtaBootOutcome, OtaError> {
+        // Everything is checked, and the version recorded, before `wasmi` gets a single byte: a
+        // version that runs unrecorded could be rolled back.
+        self.check(manifest, wasm_bytes)?
+            .record(&self.cache_dir, manifest)?;
+        self.write_pending_lock(&manifest.sha256)?;
 
-        // 5. Instantiate and render initial frame inside `wasmi` interpreter.
         let boot_result: Result<(OtaSession, Vec<MutationOp>), OtaError> =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut session =
@@ -338,57 +344,60 @@ impl OtaManager {
 
         match boot_result {
             Ok((session, initial_ops)) => {
-                // Advance the monotonic anti-downgrade marker now that this version booted cleanly,
-                // before confirming it: a version that runs unrecorded could be rolled back.
-                let recorded = self.record_installed_version(&manifest.version);
-                if let Err(reason) = recorded.and(self.confirm_first_frame_mounted()) {
-                    return OtaBootOutcome::NativeFallback {
-                        ops: native_fallback(viewport),
-                        reason,
-                    };
-                }
-                OtaBootOutcome::OtaActive {
+                self.confirm_first_frame_mounted()?;
+                Ok(OtaBootOutcome::OtaActive {
                     session: Box::new(session),
                     initial_ops,
                     version: manifest.version.clone(),
-                    sha256: normalized_sha,
-                }
+                    sha256: manifest.sha256.clone(),
+                })
             }
             Err(err) => {
-                if self.mark_patch_bad(&normalized_sha).is_ok() {
+                if self.mark_patch_bad(&manifest.sha256).is_ok() {
                     let _ = self.confirm_first_frame_mounted();
                 }
-                OtaBootOutcome::NativeFallback {
-                    ops: native_fallback(viewport),
-                    reason: err,
-                }
+                Err(err)
             }
         }
     }
 
-    fn write_pending_lock(&self, sha256: &str) -> Result<(), OtaError> {
-        write_atomic(&self.pending_lock_path(), sha256.as_bytes())
-    }
-
-    fn load_bad_patches(&self) -> Result<BTreeSet<String>, OtaError> {
-        let path = self.bad_patches_path();
+    /// The patch whose start has not finished, and how often that has happened in a row.
+    fn read_pending_lock(&self) -> Result<Option<(String, u32)>, OtaError> {
+        let path = self.pending_lock_path();
         if !path.is_file() {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         }
         let raw = fs::read_to_string(&path)
             .map_err(|e| OtaError::Io(format!("failed reading {}: {e}", path.display())))?;
-        serde_json::from_str(&raw)
-            .map_err(|e| OtaError::Io(format!("invalid {}: {e}", path.display())))
+        let (sha256, starts) = raw.trim().split_once(' ').unwrap_or((raw.trim(), ""));
+        Ok(Some((sha256.to_string(), starts.parse().unwrap_or(MAX_UNFINISHED_STARTS))))
+    }
+
+    fn write_pending_lock(&self, sha256: &str) -> Result<(), OtaError> {
+        let before = match self.read_pending_lock()? {
+            Some((pending, starts)) if pending == sha256 => starts,
+            _ => 0,
+        };
+        write_atomic(&self.pending_lock_path(), format!("{sha256} {}", before + 1).as_bytes())
     }
 
     fn mark_patch_bad(&self, sha256: &str) -> Result<(), OtaError> {
-        fs::create_dir_all(&self.cache_dir)
-            .map_err(|e| OtaError::Io(format!("failed creating cache dir: {e}")))?;
-        let mut set = self.load_bad_patches()?;
-        set.insert(sha256.trim().to_ascii_lowercase());
-        let json = serde_json::to_string_pretty(&set)
-            .map_err(|e| OtaError::Io(format!("failed serializing bad patches: {e}")))?;
-        write_atomic(&self.bad_patches_path(), json.as_bytes())
+        let mut state = State::load(&self.cache_dir)?;
+        state.bad.insert(sha256.trim().to_ascii_lowercase());
+        state.save(&self.cache_dir)
+    }
+}
+
+/// Held while a patch is installed or booted.
+///
+/// The OS releases this lock if boot terminates abruptly. Unlocking explicitly on drop also
+/// prevents a concurrently `fork()`-ed child (before `exec()` closes O_CLOEXEC fds) from
+/// transiently keeping the flock alive after that on Linux.
+pub(crate) struct BootLock(fs::File);
+
+impl Drop for BootLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 
@@ -421,8 +430,9 @@ impl Version {
         let mut core = core
             .split('.')
             .map(|part| if is_number(part) { part.parse().ok() } else { None })
-            .collect::<Option<Vec<u64>>>()?;
-        core.resize(core.len().max(3), 0);
+            .collect::<Option<Vec<u64>>>()
+            .filter(|core| core.len() <= 3)?;
+        core.resize(3, 0);
         let pre = pre
             .into_iter()
             .flat_map(|pre| pre.split('.'))
@@ -440,11 +450,25 @@ impl Version {
     }
 }
 
+/// Whether `version` can be ordered. A device refuses a patch whose version cannot.
+pub fn is_version(version: &str) -> bool {
+    Version::parse(version).is_some()
+}
+
 /// Whether version `a` outranks `b`. A malformed version outranks nothing and is outranked by
 /// nothing, so the anti-downgrade floor holds whichever side it is on.
 fn is_newer(a: &str, b: &str) -> bool {
     match (Version::parse(a), Version::parse(b)) {
         (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+/// Whether `a` and `b` have the same major version. A device runs a patch only on that of its native
+/// app.
+pub fn is_same_major(a: &str, b: &str) -> bool {
+    match (Version::parse(a), Version::parse(b)) {
+        (Some(a), Some(b)) => a.core[0] == b.core[0],
         _ => false,
     }
 }
@@ -479,17 +503,4 @@ fn parse_allowed_plugins(scion_toml: &str) -> BTreeSet<String> {
         }
     }
     allowed
-}
-
-fn write_atomic(dest: &Path, data: &[u8]) -> Result<(), OtaError> {
-    let tmp = dest.with_extension("tmp");
-    // Synced before the rename, which could otherwise reach the disk ahead of the contents.
-    fs::File::create(&tmp)
-        .and_then(|mut file| {
-            file.write_all(data)?;
-            file.sync_all()
-        })
-        .map_err(|e| OtaError::Io(format!("failed writing {}: {e}", tmp.display())))?;
-    fs::rename(&tmp, dest)
-        .map_err(|e| OtaError::Io(format!("failed replacing {}: {e}", dest.display())))
 }

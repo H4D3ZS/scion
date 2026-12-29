@@ -7,6 +7,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -23,8 +26,10 @@ jobs:
         run: |
           set -euo pipefail
           git init --object-format=sha256 .
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          # For this fetch only: a token kept in .git/config is readable by every later step.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
       - uses: ./.github/actions/scion-toolchain
         with:
@@ -32,7 +37,19 @@ jobs:
       - name: Clippy, every target, warnings denied
         run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
       - name: Tests (including the SKILL.md recipe doctests and the import-map compile test)
-        run: cargo test --workspace --no-fail-fast
+        run: python3 scripts/run-tests.py --min 900 -- --workspace --no-fail-fast
+      - name: Motion acceptance scenarios (host tests, need their feature)
+        run: python3 scripts/run-tests.py --min 10 -- -p motion-acceptance --features acceptance
+      - name: Native input app (host tests, need its feature)
+        run: python3 scripts/run-tests.py --min 5 -- -p native-input --features acceptance
+      - name: Script tests
+        run: |
+          python3 scripts/test_run_tests.py
+          python3 scripts/test_check_advisories.py
+          python3 scripts/test_check_codesign_upstream.py
+          python3 scripts/check-codesign-upstream.py
+          python3 benchmarks/motion/test_collect.py
+          python3 benchmarks/native-input/test_checks.py
       - name: scion check --strict
         run: cargo run -p scion-cli -- check --strict
       - name: scion verify
@@ -50,8 +67,10 @@ jobs:
         run: |
           set -euo pipefail
           git init --object-format=sha256 .
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          # For this fetch only: a token kept in .git/config is readable by every later step.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
       - uses: ./.github/actions/scion-toolchain
         with:
@@ -65,6 +84,8 @@ jobs:
               cargo clippy -p scion-ios --target "$target" --all-targets --features "$features" --no-deps -- -D warnings
             done
           done
+      - name: Signatures hold against Apple's codesign
+        run: python3 scripts/run-tests.py --min 20 -- -p scion-codesign -p scion-ios-deploy
       - name: Release app is pure AOT (App Store 2.5.2)
         run: |
           set -euo pipefail
@@ -81,8 +102,10 @@ jobs:
         run: |
           set -euo pipefail
           git init --object-format=sha256 .
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          # For this fetch only: a token kept in .git/config is readable by every later step.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
       - uses: ./.github/actions/scion-toolchain
         with:
@@ -100,8 +123,10 @@ jobs:
         run: |
           set -euo pipefail
           git init --object-format=sha256 .
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          # For this fetch only: a token kept in .git/config is readable by every later step.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
       - uses: ./.github/actions/scion-toolchain
         with:

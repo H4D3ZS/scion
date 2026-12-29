@@ -384,3 +384,23 @@ fn mock_backend_and_unified_diff_parser_work_end_to_end() {
     assert_eq!(parsed[0].hunks[0].lines[2].kind, DiffLineKind::Added);
     assert_eq!(parsed[0].hunks[0].lines[2].new_line, Some(11));
 }
+
+/// A connection is printed whenever one fails. What it authenticates with is not.
+#[test]
+fn an_authentication_prints_which_kind_it_is_and_not_what_it_holds() {
+    let secret = "hunter2-correct-horse".to_string();
+    for (auth, kind) in [
+        (AuthKind::BearerToken(secret.clone()), "BearerToken"),
+        (AuthKind::WsTicket(secret.clone()), "WsTicket"),
+        (AuthKind::Password(secret.clone()), "Password"),
+        (AuthKind::RelayOffer { server_id: "srv".into(), daemon_public_key_b64: "cHVibGlj".into(), password: Some(secret.clone()) }, "RelayOffer"),
+    ] {
+        let text = format!("{auth:?}\n{auth:#?}");
+        assert!(!text.contains("hunter2") && text.contains("[REDACTED]") && text.contains(kind), "{text}");
+    }
+    assert_eq!(format!("{:?}", AuthKind::None), "None");
+    // The wire format is unchanged: the daemon has to read it.
+    let wire = serde_json::to_string(&AuthKind::Password(secret)).unwrap();
+    assert!(wire.contains("hunter2-correct-horse"), "{wire}");
+}
+

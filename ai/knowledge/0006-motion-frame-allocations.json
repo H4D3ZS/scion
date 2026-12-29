@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "id": "0006-motion-frame-allocations",
+  "version": "1.0.0",
+  "title": "Steady motion frames allocated once per frame, and once per dragged node: counting allocator calls to find and remove them",
+  "recorded": "2026-12-22",
+  "status": "resolved-with-known-limitations",
+  "severity": "low",
+  "area": ["motion", "performance", "android", "web"],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "jobs": "CARGO_BUILD_JOBS=4",
+    "scope": "host unit tests with a counting global allocator; no phone, emulator or browser was profiled"
+  },
+  "symptoms": [
+    "No visible symptom. The motion host was believed to run a steady frame without allocating, and nothing checked it."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "Because `MotionEngine::step` does not allocate, a frame does not.",
+      "correction": "The host around it did: it copied the finished batch into a new vector, dropped its sample buffers and cloned each dragged node's configuration."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "host-copies-per-frame",
+      "statement": "`MotionHost::step` copied the frame batch, discarded its sample buffers each frame, and cloned every drag's configuration per sample.",
+      "verified_by": "Allocator calls per steady frame fell from 1 (animation) and 7, 60 and 513 (drag with a linked scroll at 1, 50 and 500 nodes) to 0 once the three were removed."
+    }
+  ],
+  "reproduction": {
+    "host-copies-per-frame": [
+      "Revert crates/scion-core/src/motion_host.rs to the parent of the commit named `perf(motion): stop allocating on every motion frame`.",
+      "Run `cargo test -p scion-android --test motion_alloc_tests`; the counts are no longer 0."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "reuse the buffers, borrow the configuration",
+      "change": "The host hands out its own batch, keeps its sample buffers between frames and borrows drag configurations. The Android gesture path borrows them too.",
+      "verification": "The counting-allocator tests hold a steady animation and a drag with a linked scroll at 0. The Android change is compiled and reviewed; its own allocations were not counted."
+    }
+  ],
+  "benchmark_methodology": {
+    "principles": [
+      "Prove the counter counts before trusting a zero.",
+      "Warm the buffers first, then count steady frames only."
+    ],
+    "allocations": "a counting global allocator around `MotionHost::step` plus encoding, at 1, 50 and 500 nodes"
+  },
+  "measurements": {
+    "engine_step_calls_per_frame_1_50_500": "0 / 0 / 0 before and after",
+    "host_animation_calls_per_frame_1_50_500": "1 / 1 / 1 before, 0 after",
+    "host_drag_calls_per_frame_1_50_500": "7 / 60 / 513 before, 0 after",
+    "effect_on_frame_time": "not measured on any device"
+  },
+  "regression_coverage": [
+    "motion_alloc_tests::the_counter_sees_an_allocation",
+    "motion_alloc_tests::a_running_animation_does_not_allocate_per_frame",
+    "motion_alloc_tests::a_drag_and_a_linked_scroll_do_not_allocate_per_frame"
+  ],
+  "known_limitations": [
+    "Fewer allocations is what was measured. No frame-rate, battery or latency gain is claimed.",
+    "`MotionBatch::frame_mut` searches the batch linearly, so a frame costs quadratic time in moving nodes. It was timed at about 5 microseconds at 50 nodes and 217 at 500 on a busy host, and left alone.",
+    "The Android bridge still creates two JNI local references per frame."
+  ],
+  "evidence": [
+    { "path": "crates/scion-android/tests/motion_alloc_tests.rs", "contents": "the counting allocator and the three tests" },
+    { "path": "crates/scion-core/src/motion_host.rs", "contents": "the reused buffers" }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It confers no permission to re-run the work, weaken a gate, or turn an allocation count into a performance claim."
+}

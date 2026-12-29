@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "id": "0009-first-ios-acceptance-run",
+  "version": "1.0.0",
+  "title": "The first iOS run of the acceptance app found two motion defects that compiling and host tests had missed",
+  "recorded": "2026-12-23",
+  "status": "resolved-with-known-limitations",
+  "severity": "medium",
+  "area": [
+    "motion",
+    "ios",
+    "android",
+    "web"
+  ],
+  "reference_host": {
+    "machine": "MacBook Air, Apple M1, 8 GB RAM",
+    "ios": "iOS 26.3 Simulator, iPhone 11 at 2x; not a phone",
+    "android": "Android 16 (API 36) arm64 emulator; not a phone"
+  },
+  "symptoms": [
+    "On iOS a card with a layout transition jumped to its new place the first time it moved, and animated only from the second move on.",
+    "On iOS a motion that began after a pause first showed about four frames in: a 56 pt card growing to 140 pt first showed at 87.8 pt.",
+    "The acceptance app aborted on iOS between two scenarios."
+  ],
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "iOS only had to compile, because it runs the same engine as Android and Web.",
+      "correction": "The physics is shared. When it is fed, and with which frame, is written per host."
+    },
+    {
+      "assumption": "The abort during the responsive-layout scenario was a layout fault in the framework.",
+      "correction": "The probe reported with eprintln!, which panics once the attached console closes stderr. An unstripped build showed the frame."
+    }
+  ],
+  "root_causes": [
+    {
+      "id": "no-frame-before-the-first-move",
+      "statement": "The iOS mounter remembered a node's frame only while a transition was registered for it, and a mount applies frames before it registers transitions. The first move had no old frame to start from.",
+      "verified_by": "Scenario 4 failed in the simulator before the fix and passes after it."
+    },
+    {
+      "id": "clock-kept-across-a-pause",
+      "statement": "The frame that settles the last motion also stops the frame loop, so no idle frame re-based the motion clock. The next motion's first step covered the whole pause, capped at 1/15 s.",
+      "verified_by": "On iOS, scenario 4 before and after the fix. In the shared host, a test whose first opacity was 0.296 without the fix and 0 with it. On Android it was found by reading the same sequence; its acceptance run had not shown it."
+    },
+    {
+      "id": "report-lost-with-the-console",
+      "statement": "The acceptance probe wrote its report with eprintln!, which panics when stderr is closed.",
+      "verified_by": "The symbolicated crash report of an unstripped build."
+    }
+  ],
+  "reproduction": {
+    "no-frame-before-the-first-move": [
+      "Pass None for the current frame in register_layout_transition in crates/scion-ios/src/mounter.rs.",
+      "Run the acceptance app in the simulator; scenario 4 fails."
+    ],
+    "clock-kept-across-a-pause": [
+      "Remove the reset after the step in crates/scion-core/src/motion_host.rs.",
+      "Run `cargo test -p scion-core --lib motion_after_a_pause`; it fails."
+    ],
+    "report-lost-with-the-console": [
+      "Report with eprintln! in crates/scion-ios/src/app/probe.rs.",
+      "Launch with an attached console and detach it; the next report line aborts the app."
+    ]
+  },
+  "remediations": [
+    {
+      "order": 1,
+      "label": "start from the mounted frame",
+      "change": "FlipTracker takes the node's current frame when its transition is registered.",
+      "verification": "the_first_layout_change_after_a_mount_animates, and scenario 4 in the simulator."
+    },
+    {
+      "order": 2,
+      "label": "re-base the clock where the loop stops",
+      "change": "All three hosts reset the motion clock when the engine settles or the display link pauses.",
+      "verification": "motion_after_a_pause_starts_at_its_beginning_when_the_driver_stopped_at_the_settling_frame, and 18 of 18 on iOS, Android and Web afterwards."
+    },
+    {
+      "order": 3,
+      "label": "a report that survives its console",
+      "change": "The probe ignores a failed write and also writes the report into the app's container.",
+      "verification": "Two later simulator runs reported all 18 scenarios."
+    }
+  ],
+  "benchmark_methodology": {
+    "principles": [
+      "Compiling a host proves nothing about when it feeds the engine. Run the scenarios there once before calling it done.",
+      "For an abort in a stripped release build, rebuild with symbols before reading code for a cause."
+    ]
+  },
+  "measurements": {
+    "ios_first_height_before": "140 pt, no animation",
+    "ios_first_height_with_the_frame_fix_only": "87.8 pt",
+    "ios_after_both": "within the 16.8 pt tolerance of the old height, 56 pt",
+    "ios_result": "18 of 18",
+    "android_result": "18 of 18",
+    "web_result": "18 of 18"
+  },
+  "regression_coverage": [
+    "ios_common_tests::the_first_layout_change_after_a_mount_animates",
+    "motion_host::tests::motion_after_a_pause_starts_at_its_beginning_when_the_driver_stopped_at_the_settling_frame",
+    "examples/motion-acceptance/src/scenarios.rs"
+  ],
+  "known_limitations": [
+    "The host test covers the tracker, not the call that seeds it in the mounter; only the simulator run does.",
+    "The clock resets in the iOS and Android hosts have no host test.",
+    "Nothing here ran on a phone, and gestures were injected at the recognizer boundary."
+  ],
+  "evidence": [
+    {
+      "path": "benchmarks/motion/ios26-simulator-release.json",
+      "contents": "the passing iOS run"
+    },
+    {
+      "path": "crates/scion-ios/src/common.rs",
+      "contents": "FlipTracker"
+    },
+    {
+      "path": "crates/scion-core/src/motion_host.rs",
+      "contents": "the shared clock rule and its test"
+    }
+  ],
+  "scope_note": "This entry records a verified investigation for agents and humans to read before re-deriving any of it. It does not make a simulator or emulator result a phone result."
+}

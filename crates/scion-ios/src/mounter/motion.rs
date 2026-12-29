@@ -6,14 +6,15 @@
 //! parallax headers (driven from [`ScionScrollDelegate`]).
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
-use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGVector};
 use objc2_foundation::{NSArray, NSNumber, NSObject, NSObjectProtocol, NSString};
 use objc2_quartz_core::{
-    CABasicAnimation, CACurrentMediaTime, CAGradientLayer, CAMetalLayer, CAKeyframeAnimation,
+    CABasicAnimation, CACurrentMediaTime, CAMetalLayer, CAKeyframeAnimation,
     CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction, CATransition,
     kCAAnimationCubic, kCAFillModeBackwards, kCALineCapRound, kCALineJoinRound,
     kCAMediaTimingFunctionEaseOut, kCATransitionFromBottom, kCATransitionFromTop, kCATransitionPush,
@@ -21,22 +22,18 @@ use objc2_quartz_core::{
 use objc2_ui_kit::{
     UIBezierPath, UIControlEvents, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
     UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIPanGestureRecognizer, UIRefreshControl,
-    UIScrollView, UIView, UIViewAnimating, UIViewPropertyAnimator,
+    UIScrollView, UISpringTimingParameters, UIView, UIViewAnimating, UIViewPropertyAnimator,
 };
-use scion_core::{HandlerId, NodeId, Runtime};
+use scion_core::{Gradient, HandlerId, NodeId, Runtime};
 use scion_layout::motion::{MotionCommand, MotionKind, MotionTransform, Spring};
 
+use super::glass::{Glass, set_opacity};
 use super::{
     IosMounter, ScionActionTarget, ScionScrollDelegate, any_ref, number_array, uicolor_from_rgba,
 };
 
 /// A native decoration layer kept fitted to its view's bounds.
 pub(super) enum Decoration {
-    /// Linear gradient behind the content.
-    Gradient {
-        layer: Retained<CAGradientLayer>,
-        angle_deg: f32,
-    },
     /// Vector polyline with optional area fill.
     Path {
         line: Retained<CAShapeLayer>,
@@ -90,11 +87,6 @@ fn smooth_path(pts: &[CGPoint]) -> Retained<UIBezierPath> {
     path
 }
 
-/// Vertical rise of a staggered entrance (matches `scion_ui::motion::ENTRANCE_OFFSET`).
-const ENTRANCE_OFFSET: CGFloat = 12.0;
-/// Starting scale of a staggered entrance (matches `scion_ui::motion::ENTRANCE_SCALE`).
-const ENTRANCE_SCALE: CGFloat = 0.97;
-
 fn affine(t: MotionTransform) -> CGAffineTransform {
     let (sin, cos) = (t.rotation_rad as CGFloat).sin_cos();
     let s = t.scale as CGFloat;
@@ -110,6 +102,33 @@ fn affine(t: MotionTransform) -> CGAffineTransform {
 
 fn identity() -> CGAffineTransform {
     CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 }
+}
+
+/// Springs `view` to `to`, taking over `velocity` (points per second along the x axis) from a finger
+/// that let it go.
+fn spring_to(view: Retained<UIView>, glass: Option<Rc<Glass>>, to: MotionTransform, spring: Spring, velocity: Option<CGFloat>, mtm: MainThreadMarker) {
+    let left = CGFloat::from(to.translate_x) - view.transform().tx;
+    let pose = move || {
+        view.setTransform(affine(to));
+        set_opacity(&view, glass.as_deref(), to.opacity);
+    };
+    let Some(velocity) = velocity.filter(|_| left.abs() > 1.0) else {
+        return spring_animate(spring, 0.0, mtm, pose);
+    };
+    // UIKit wants the velocity as a part of the way that is left.
+    let timing = UISpringTimingParameters::initWithDampingRatio_initialVelocity(
+        mtm.alloc(),
+        CGFloat::from(spring.damping_ratio.clamp(0.1, 1.0)),
+        CGVector { dx: velocity / left, dy: 0.0 },
+    );
+    let animator = UIViewPropertyAnimator::initWithDuration_timingParameters(
+        mtm.alloc(),
+        f64::from(spring.response.max(0.05)),
+        ProtocolObject::from_ref(&*timing),
+    );
+    animator.addAnimations(&block2::RcBlock::new(pose));
+    animator.setUserInteractionEnabled(true);
+    animator.startAnimation();
 }
 
 /// Runs `body` inside a spring `UIViewPropertyAnimator` after `delay` seconds.
@@ -181,6 +200,10 @@ impl IosMounter {
             scroll.setRefreshControl(Some(&created));
             created
         });
+        if let Some(target) = self.targets.get(&(id, scion_core::EventKind::Refresh)) {
+            target.ivars().handler_id.set(handler_id);
+            return;
+        }
         let target = ScionActionTarget::new(handler_id, None, self.mtm);
         // SAFETY: `target` is retained in `self.targets` and implements `handleRefresh:`.
         unsafe {
@@ -190,7 +213,7 @@ impl IosMounter {
                 UIControlEvents::ValueChanged,
             );
         }
-        self.targets.insert(handler_id, target);
+        self.targets.insert((id, scion_core::EventKind::Refresh), target);
     }
 
     /// Queues `id` for a staggered entrance if its node asked for one and it has not played yet.
@@ -203,27 +226,82 @@ impl IosMounter {
         }
     }
 
+    /// Whether the view of the destroyed node `id` is still there to play its exit.
+    pub(crate) fn plays_exit(&self, id: NodeId) -> bool {
+        self.ghosts.contains_key(&scion_core::GhostId(id))
+    }
+
     /// Forgets that `id` entered, so revealing it again (e.g. after a filter) replays the cascade.
     pub(super) fn reset_entrance(&mut self, id: NodeId) {
         self.entered.remove(&id);
     }
 
-    /// Plays every pending entrance and queued motion command. Call after `apply_ops`.
-    pub fn apply_motions(&mut self, runtime: &Runtime) {
+    /// Plays every pending entrance and queued motion command, respecting engine property ownership.
+    /// Call after `apply_ops`.
+    pub fn apply_motions(&mut self, runtime: &Runtime, engine: &mut scion_core::MotionEngine) {
         for id in std::mem::take(&mut self.pending_entrances) {
-            if let Some((index, delay)) = runtime.get_node(id).and_then(|n| n.entrance_stagger) {
-                let delay_ms = (index as u32).min(24) * delay;
-                self.entrance(id, delay_ms, ENTRANCE_OFFSET, ENTRANCE_SCALE, Spring::gentle());
+            if let Some((index, delay)) = runtime.get_node(id).and_then(|n| n.entrance_stagger)
+                && engine.lend(id, true, true)
+            {
+                let kind = scion_layout::motion::staggered_entrance(index, delay);
+                self.play(MotionCommand { node: id, kind, haptic: None });
             }
         }
         for command in scion_layout::motion::drain() {
+            let allowed = match command.kind {
+                MotionKind::Pop { .. }
+                | MotionKind::Shake
+                | MotionKind::Animate { .. }
+                | MotionKind::Entrance { .. } => engine.lend(command.node, true, true),
+                MotionKind::Pulse { .. } => engine.lend(command.node, false, true),
+                _ => true,
+            };
+            if !allowed {
+                continue;
+            }
+            // A `ScrollTo` calls `scrollViewDidScroll:` before it returns: what comes back in is
+            // reported against the motion.
+            scion_core::ingress::set_applying("Motion");
             self.play(command);
+            scion_core::ingress::set_applying("Flush");
         }
         let ids: Vec<NodeId> = self.decorations.keys().copied().collect();
         for id in ids {
             self.fit_decoration(id);
         }
         self.fit_anchors();
+    }
+
+    /// Halts any Core Animation / UIKit effect running on `id`'s layer and returns what the layer
+    /// currently shows so [`scion_core::MotionEngine::take_back`] can continue cleanly from it.
+    pub(crate) fn halt_platform_motion(&self, id: NodeId) -> Option<scion_core::MotionFrame> {
+        let view = self.views.get(&id)?;
+        let layer = view.layer();
+        if !layer.animationKeys().is_some_and(|keys| keys.count() > 0) {
+            return None;
+        }
+        // SAFETY: `presentationLayer` is read on the main thread before removing animations.
+        let shown = unsafe { layer.presentationLayer() };
+        let (tf, alpha) = match shown {
+            Some(pres) => (pres.affineTransform(), pres.opacity()),
+            None => (view.transform(), view.alpha() as f32),
+        };
+        layer.removeAllAnimations();
+        view.setTransform(tf);
+        view.setAlpha(CGFloat::from(alpha));
+        let sx = (tf.a * tf.a + tf.b * tf.b).sqrt() as f32;
+        let sy = (tf.c * tf.c + tf.d * tf.d).sqrt() as f32;
+        let rot = tf.b.atan2(tf.a).to_degrees() as f32;
+        Some(scion_core::MotionFrame {
+            translate_x: tf.tx as f32,
+            translate_y: tf.ty as f32,
+            scale_x: if sx > 0.0 { sx } else { 1.0 },
+            scale_y: if sy > 0.0 { sy } else { 1.0 },
+            rotate_deg: rot,
+            // Glass at rest keeps its opacity on its content.
+            opacity: self.glass.get(&id).map_or(alpha, |glass| alpha * glass.opacity()),
+            ..scion_core::MotionFrame::blank(id)
+        })
     }
 
     /// Re-fits a decoration's layers to its view's current bounds (no implicit animation).
@@ -239,13 +317,6 @@ impl IosMounter {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         match deco {
-            Decoration::Gradient { layer, angle_deg } => {
-                layer.setFrame(bounds);
-                layer.setCornerRadius(view.layer().cornerRadius());
-                let (sin, cos) = f64::from(*angle_deg).to_radians().sin_cos();
-                layer.setStartPoint(CGPoint::new(0.5 - cos * 0.5, 0.5 - sin * 0.5));
-                layer.setEndPoint(CGPoint::new(0.5 + cos * 0.5, 0.5 + sin * 0.5));
-            }
             Decoration::Path { line, area, points, width } => {
                 let inset = CGFloat::from(*width);
                 let pts: Vec<CGPoint> = points
@@ -298,8 +369,9 @@ impl IosMounter {
         let Some(view) = self.views.get(&id).cloned() else {
             return;
         };
-        let target_alpha = view.alpha().max(0.0);
-        view.setAlpha(0.0);
+        let glass = self.glass.get(&id).cloned();
+        let target_alpha = glass.as_ref().map_or_else(|| view.alpha() as f32, |glass| glass.opacity());
+        set_opacity(&view, glass.as_deref(), 0.0);
         view.setTransform(CGAffineTransform {
             a: from_scale,
             b: 0.0,
@@ -310,14 +382,37 @@ impl IosMounter {
         });
         let v = view.clone();
         spring_animate(spring, f64::from(delay_ms) / 1000.0, self.mtm, move || {
-            v.setAlpha(if target_alpha > 0.0 { target_alpha } else { 1.0 });
+            set_opacity(&v, glass.as_deref(), if target_alpha > 0.0 { target_alpha } else { 1.0 });
             v.setTransform(identity());
         });
     }
 
+    /// The back gesture of `id`, attached the first time it is asked for.
+    fn back_controller(&mut self, id: NodeId) -> Option<Retained<super::feedback::ScionPredictiveBackController>> {
+        if let Some(existing) = self.back_controllers.get(&id) {
+            return Some(existing.clone());
+        }
+        let view = self.views.get(&id)?;
+        let handler = self.swipe_handlers.get(&id).copied();
+        let controller = super::feedback::ScionPredictiveBackController::attach(view, handler, self.mtm);
+        self.back_controllers.insert(id, controller.clone());
+        Some(controller)
+    }
+
+    fn dismiss_controller(&mut self, id: NodeId) -> Option<Retained<super::feedback::ScionDismissController>> {
+        if let Some(existing) = self.dismiss_controllers.get(&id) {
+            return Some(existing.clone());
+        }
+        let view = self.views.get(&id)?;
+        let handler = self.swipe_handlers.get(&id).copied();
+        let controller = super::feedback::ScionDismissController::attach(view, handler, self.mtm);
+        self.dismiss_controllers.insert(id, controller.clone());
+        Some(controller)
+    }
+
     fn play(&mut self, command: MotionCommand) {
         if let Some(style) = command.haptic {
-            self.perform_haptic(style);
+            super::play_haptic(style, self.mtm);
         }
         let id = command.node;
         match command.kind {
@@ -394,42 +489,26 @@ impl IosMounter {
                 }
             }
             MotionKind::Animate { to, spring } => {
-                if let Some(view) = self.views.get(&id).cloned() {
-                    spring_animate(spring, 0.0, self.mtm, move || {
-                        view.setTransform(affine(to));
-                        view.setAlpha(CGFloat::from(to.opacity.clamp(0.0, 1.0)));
-                    });
+                let Some(view) = self.views.get(&id).cloned() else {
+                    return;
+                };
+                if spring.is_instant() {
+                    // An animation still running would go on adding its rest to the new pose.
+                    view.layer().removeAllAnimations();
+                    view.setTransform(affine(to));
+                    set_opacity(&view, self.glass.get(&id).map(|glass| &**glass), to.opacity);
+                } else {
+                    let velocity = self.back_controllers.get(&id).and_then(|back| back.take_release());
+                    spring_to(view, self.glass.get(&id).cloned(), to, spring, velocity, self.mtm);
                 }
             }
             MotionKind::Entrance { delay_ms, offset_y, from_scale, spring } => {
                 self.entrance(id, delay_ms, CGFloat::from(offset_y), CGFloat::from(from_scale), spring);
             }
             MotionKind::GradientFill { start, end, angle_deg } => {
-                let Some(view) = self.views.get(&id) else {
-                    return;
-                };
-                if let Some(Decoration::Gradient { layer, .. }) = self.decorations.remove(&id) {
-                    layer.removeFromSuperlayer();
-                }
-                let layer = CAGradientLayer::new();
-                let (c0, c1) = (uicolor_from_rgba(start), uicolor_from_rgba(end));
-                // SAFETY: both CGColors outlive the array construction, which retains them.
-                unsafe {
-                    let (g0, g1) = (c0.CGColor(), c1.CGColor());
-                    let ptrs: [*const AnyObject; 2] = [
-                        (&*g0 as *const _ as *const AnyObject),
-                        (&*g1 as *const _ as *const AnyObject),
-                    ];
-                    let colors: Retained<NSArray<AnyObject>> = msg_send![
-                        <NSArray<AnyObject>>::class(),
-                        arrayWithObjects: ptrs.as_ptr(),
-                        count: 2usize
-                    ];
-                    layer.setColors(Some(&colors));
-                }
-                view.layer().insertSublayer_atIndex(&layer, 0);
-                self.decorations.insert(id, Decoration::Gradient { layer, angle_deg });
-                self.fit_decoration(id);
+                let mut style = self.surfaces.get(&id).map(|s| s.style.clone()).unwrap_or_default();
+                style.gradient = Some(Gradient::linear(angle_deg, [start, end]));
+                self.set_surface(id, &style);
             }
             MotionKind::VectorPath { points, stroke, width, fill } => {
                 let Some(view) = self.views.get(&id) else {
@@ -518,10 +597,28 @@ impl IosMounter {
                 }
             }
             MotionKind::PredictiveBack => {
-                if let Some(view) = self.views.get(&id).cloned() {
-                    let handler = self.swipe_handlers.get(&id).copied();
-                    let controller = super::feedback::ScionPredictiveBackController::attach(&view, handler, self.mtm);
-                    self.back_controllers.insert(id, controller);
+                self.back_controller(id);
+            }
+            MotionKind::BackGesture { beneath } => {
+                let beneath = beneath.and_then(|id| self.views.get(&id).cloned());
+                if let Some(controller) = self.back_controller(id) {
+                    controller.stack_over(beneath);
+                    controller.set_enabled(true);
+                }
+            }
+            MotionKind::DismissGesture { beneath } => {
+                let beneath = beneath.and_then(|id| self.views.get(&id).cloned());
+                if let Some(controller) = self.dismiss_controller(id) {
+                    controller.over(beneath);
+                    controller.set_enabled(true);
+                }
+            }
+            MotionKind::EndBackGesture => {
+                if let Some(controller) = self.back_controllers.get(&id).cloned() {
+                    controller.set_enabled(false);
+                }
+                if let Some(controller) = self.dismiss_controllers.get(&id).cloned() {
+                    controller.set_enabled(false);
                 }
             }
             MotionKind::Anchor { anchor, gap } => {
@@ -532,6 +629,21 @@ impl IosMounter {
                     let max = (scroll.contentSize().height - scroll.bounds().size.height).max(0.0);
                     let offset = CGPoint { x: scroll.contentOffset().x, y: CGFloat::from(y).clamp(0.0, max) };
                     scroll.setContentOffset_animated(offset, animated);
+                    // Without animation the view is settled now, and UIKit calls no delegate for
+                    // that: the handler hears of it as it does after a finger (Android does too).
+                    if !animated && let Some(delegate) = self.scroll_delegates.get(&id) {
+                        delegate.emit(scroll);
+                    }
+                }
+            }
+            MotionKind::ScrollToX { x, animated } => {
+                if let Some(scroll) = self.views.get(&id).and_then(|v| v.downcast_ref::<UIScrollView>()) {
+                    let max = (scroll.contentSize().width - scroll.bounds().size.width).max(0.0);
+                    let offset = CGPoint { x: CGFloat::from(x).clamp(0.0, max), y: scroll.contentOffset().y };
+                    scroll.setContentOffset_animated(offset, animated);
+                    if !animated && let Some(delegate) = self.scroll_delegates.get(&id) {
+                        delegate.emit(scroll);
+                    }
                 }
             }
             MotionKind::AttachSwipeRow { content, actions_width } => {
@@ -639,8 +751,20 @@ impl ScionSwipeController {
         let row = pan.view();
         match pan.state() {
             UIGestureRecognizerState::Began => {
-                ivars.offset_at_start.set(if ivars.open.get() { -reveal } else { 0.0 });
-                ivars.past_detent.set(ivars.open.get());
+                // Re-grabbing a settling row catches its live presentation position instead of jumping.
+                let layer = content.layer();
+                let live_tx = if layer.animationKeys().is_some_and(|keys| keys.count() > 0) {
+                    // SAFETY: `presentationLayer` is read on the main thread.
+                    let tx = unsafe { layer.presentationLayer() }
+                        .map_or_else(|| content.transform().tx, |p| p.affineTransform().tx);
+                    layer.removeAllAnimations();
+                    content.setTransform(CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx, ty: 0.0 });
+                    tx
+                } else {
+                    content.transform().tx
+                };
+                ivars.offset_at_start.set(live_tx);
+                ivars.past_detent.set(live_tx <= -reveal);
             }
             UIGestureRecognizerState::Changed => {
                 let raw = ivars.offset_at_start.get() + pan.translationInView(row.as_deref()).x;
@@ -661,19 +785,27 @@ impl ScionSwipeController {
                 }
             }
             UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled => {
+                let cancelled = pan.state() == UIGestureRecognizerState::Cancelled;
                 let x = content.transform().tx;
                 // Coalesced-touch velocity (every digitizer sample), else UIKit's estimate.
-                let vx = row
-                    .as_deref()
-                    .and_then(super::velocity::release_velocity)
-                    .map_or_else(|| pan.velocityInView(row.as_deref()).x, |v| v.x);
-                let open = (x < -reveal * 0.5 && vx < 400.0) || vx < -500.0;
+                let vx = if cancelled {
+                    0.0
+                } else {
+                    row.as_deref()
+                        .and_then(super::velocity::release_velocity)
+                        .map_or_else(|| pan.velocityInView(row.as_deref()).x, |v| v.x)
+                };
+                let open = if cancelled {
+                    ivars.open.get()
+                } else {
+                    (x < -reveal * 0.5 && vx < 400.0) || vx < -500.0
+                };
                 ivars.open.set(open);
                 let target = if open { -reveal } else { 0.0 };
                 // The finger's speed carries into the spring, in distances-to-target per second.
                 let distance = target - x;
                 let launch = if distance.abs() > 1.0 { vx / distance } else { 0.0 };
-                super::feedback::spring_with_velocity(Spring::snappy(), launch, mtm, move || {
+                super::feedback::spring_with_velocity(Spring::brisk(), launch, mtm, move || {
                     content.setTransform(CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: target, ty: 0.0 });
                 });
             }
@@ -718,12 +850,29 @@ impl IosMounter {
                     ty: f64::from(t.translate_y) as CGFloat,
                 });
             }
+            let ghost = || self.ghost_glass.get(&scion_core::GhostId(frame.node));
+            if let Some(glass) = self.glass.get(&frame.node).or_else(ghost) {
+                if frame.has(scion_core::Channel::Opacity) {
+                    glass.fade_whole(frame.opacity.clamp(0.0, 1.0));
+                }
+                if frame.has(scion_core::Channel::CornerRadius) {
+                    glass.morph(frame.corner_radius);
+                    self.follow_corner(frame.node, f64::from(frame.corner_radius.max(0.0)) as CGFloat);
+                }
+                if frame.has_color() {
+                    glass.set_fill(frame.color_rgba);
+                }
+                glass.render();
+                continue;
+            }
             if frame.has(scion_core::Channel::Opacity) {
                 view.setAlpha(f64::from(frame.opacity.clamp(0.0, 1.0)) as CGFloat);
             }
             if frame.has(scion_core::Channel::CornerRadius) {
                 let layer = view.layer();
-                layer.setCornerRadius(f64::from(frame.corner_radius.max(0.0)) as CGFloat);
+                let radius = f64::from(frame.corner_radius.max(0.0)) as CGFloat;
+                layer.setCornerRadius(radius);
+                self.follow_corner(frame.node, radius);
                 layer.setMasksToBounds(true);
             }
             if frame.has_color() {
@@ -748,8 +897,10 @@ pub(crate) enum PanPhase {
     Began,
     /// Active drag: apply the live offset to the layer.
     Changed,
-    /// Lift / cancel: hand off to spring or decay with the release velocity.
+    /// Lift: hand off to spring or decay with the release velocity.
     Ended,
+    /// System cancelled the touch: settle back to the starting detent, ignoring velocity.
+    Cancelled,
 }
 
 /// A pan gesture sample (translation + velocity in the superview's point coordinate space).
@@ -787,6 +938,7 @@ thread_local! {
 
 pub(crate) fn push_pan_sample(sample: PanSample) {
     PAN_SAMPLES.with(|q| q.borrow_mut().push(sample));
+    crate::app::wake_motion();
 }
 
 /// Takes the pan samples queued since the last tick (called by the app on the display link).
@@ -794,13 +946,24 @@ pub(crate) fn drain_pan_samples() -> Vec<PanSample> {
     PAN_SAMPLES.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
 
+/// Called when the app leaves the screen; see [`scion_core::motion::keep_drag_edges`].
+pub(crate) fn keep_drag_edges() {
+    PAN_SAMPLES.with(|q| q.borrow_mut().retain(|sample| !matches!(sample.phase, PanPhase::Changed)));
+}
+
 pub(crate) fn push_scroll_sample(sample: ScrollSample) {
     SCROLL_SAMPLES.with(|q| q.borrow_mut().push(sample));
+    crate::app::wake_motion();
 }
 
 /// Takes the scroll-motion samples queued since the last tick.
 pub(crate) fn drain_scroll_samples() -> Vec<ScrollSample> {
     SCROLL_SAMPLES.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+/// Whether a sample is waiting for a frame, which the display link must then run.
+pub(crate) fn has_gesture_samples() -> bool {
+    PAN_SAMPLES.with(|q| !q.borrow().is_empty()) || SCROLL_SAMPLES.with(|q| !q.borrow().is_empty())
 }
 
 /// Ivars of [`ScionPanMotionTarget`]: just the target node id (a `u64`, never a pointer).
@@ -829,9 +992,10 @@ define_class!(
             let phase = match pan.state() {
                 UIGestureRecognizerState::Began => PanPhase::Began,
                 UIGestureRecognizerState::Changed => PanPhase::Changed,
-                UIGestureRecognizerState::Ended
-                | UIGestureRecognizerState::Cancelled
-                | UIGestureRecognizerState::Failed => PanPhase::Ended,
+                UIGestureRecognizerState::Ended => PanPhase::Ended,
+                UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed => {
+                    PanPhase::Cancelled
+                }
                 _ => return,
             };
             // Translation / velocity in the superview's coordinate space (points, points/sec) to

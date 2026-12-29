@@ -27,15 +27,14 @@ pub enum SqlValue {
 }
 
 impl rusqlite::ToSql for SqlValue {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        use rusqlite::types::{ToSqlOutput, ValueRef};
-        Ok(match self {
-            SqlValue::Null => ToSqlOutput::Borrowed(ValueRef::Null),
-            SqlValue::Integer(i) => ToSqlOutput::Borrowed(ValueRef::Integer(*i)),
-            SqlValue::Real(r) => ToSqlOutput::Borrowed(ValueRef::Real(*r)),
-            SqlValue::Text(s) => ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes())),
-            SqlValue::Blob(b) => ToSqlOutput::Borrowed(ValueRef::Blob(b)),
-        })
+    fn to_sql(&self, a: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            SqlValue::Null => rusqlite::types::Null.to_sql(a),
+            SqlValue::Integer(i) => i.to_sql(a),
+            SqlValue::Real(r) => r.to_sql(a),
+            SqlValue::Text(s) => s.to_sql(a),
+            SqlValue::Blob(b) => b.to_sql(a),
+        }
     }
 }
 
@@ -77,10 +76,11 @@ impl Database {
     /// Opens (creating if needed) `<name>.db` in the app-support directory, in WAL mode.
     ///
     /// # Errors
-    /// When the directory cannot be created or SQLite cannot open the file.
+    /// When the directory cannot be told or created, or SQLite cannot open the file.
     pub fn open(name: &str) -> Result<Self, PlatformError> {
         let dir = super::filesystem::app_support_dir();
-        std::fs::create_dir_all(&dir)
+        super::filesystem::usable(&dir)
+            .and_then(std::fs::create_dir_all)
             .map_err(|e| PlatformError::System(format!("sqlite: create data dir: {e}")))?;
         let path: PathBuf = dir.join(format!("{name}.db"));
         let conn = Connection::open(path).map_err(map_err)?;
@@ -188,6 +188,23 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get(0), Some(&SqlValue::Text("widget".into())));
         assert_eq!(rows[0].get(1), Some(&SqlValue::Integer(3)));
+    }
+
+    #[test]
+    fn every_value_kind_round_trips() {
+        let db = Database::open_in_memory().unwrap();
+        for value in [
+            SqlValue::Null,
+            SqlValue::Integer(i64::MIN),
+            SqlValue::Real(1.5),
+            SqlValue::Text(String::new()),
+            SqlValue::Text("héllo".into()),
+            SqlValue::Blob(Vec::new()),
+            SqlValue::Blob(vec![0, 255, 7]),
+        ] {
+            let rows = db.query("SELECT ?1", std::slice::from_ref(&value)).unwrap();
+            assert_eq!(rows[0].get(0), Some(&value));
+        }
     }
 
     #[test]

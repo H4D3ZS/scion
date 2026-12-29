@@ -104,10 +104,9 @@ impl IosTargetProvider for XcodeSimProvider {
                 let pid = stdout
                     .split_whitespace()
                     .last()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0);
+                    .and_then(|s| s.parse::<u64>().ok());
                 Ok(LaunchResult {
-                    pid,
+                    pid: crate::device::launched_pid(&opts.bundle_id, pid)?,
                     method: "simctl".to_string(),
                     stdio: None,
                 })
@@ -238,7 +237,8 @@ impl IosTargetProvider for XcodeSimProvider {
                         DeployError::Device(format!("failed reading simulator log stream: {e}"))
                     })?;
                     if n == 0 {
-                        break;
+                        let _ = child.kill().await;
+                        return Err(crate::device::logs_cut("`simctl spawn log stream` exited"));
                     }
                     let trimmed = line.trim_end_matches(['\r', '\n']);
                     if crate::logs::matches_log_filter(filter, trimmed, trimmed)

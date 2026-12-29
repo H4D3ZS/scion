@@ -1,0 +1,90 @@
+{
+  "area": [
+    "security",
+    "dependencies",
+    "tooling"
+  ],
+  "evidence": [
+    {
+      "contents": "the matrix and the proposal",
+      "path": "docs/DEPENDENCY_ADVISORIES.md"
+    },
+    {
+      "contents": "the policy",
+      "path": "deny.toml"
+    },
+    {
+      "contents": "the check",
+      "path": "scripts/check-advisories.py"
+    }
+  ],
+  "id": "0018-advisory-exemptions",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "An advisory on a crate the example apps do not contain can be ignored for the workspace.",
+      "correction": "Some paths came through optional features that apps turn on, such as `ota`."
+    },
+    {
+      "assumption": "Clearing them needs a new upstream release of apple-codesign.",
+      "correction": "Scion used a small part of it. A crate with only that part removed most of the paths."
+    }
+  ],
+  "known_limitations": [
+    "RUSTSEC-2026-0543 (chrono is unmaintained) is accepted until 2027-06-30: host tools only, no known defect. Look again before then.",
+    "The workflow has not run on GitHub yet."
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "Android 16 emulator (software rendering); no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "scripts/check-advisories.py — the two lists match and no entry has expired"
+  ],
+  "remediations": [
+    {
+      "change": "`scion-codesign` replaces apple-codesign; zip, ed25519-dalek and crypto-bigint were upgraded (1afae62).",
+      "label": "remove, then upgrade",
+      "order": 1,
+      "verification": "13 advisories no longer apply."
+    },
+    {
+      "change": "Entries need an owner's approval, a reason and an expiry date, and both lists must match (924840a).",
+      "label": "one policy",
+      "order": 2,
+      "verification": "The script runs in CI beside both tools."
+    }
+  ],
+  "reproduction": {
+    "one-large-dependency": [
+      "Check out 9df2be0 and run cargo deny check."
+    ],
+    "two-lists": [
+      "Add an id to only one of deny.toml and .cargo/audit.toml, and run scripts/check-advisories.py."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "one-large-dependency",
+      "statement": "apple-codesign brought in remote signing, YAML, PEM and archive code that Scion never called, and with it most of the advisories.",
+      "trigger": "Adding a large crate for one function.",
+      "verified_by": "Its removal and the upgrades clear 13 of 14; `cargo audit` and `cargo deny` were run before and after."
+    },
+    {
+      "id": "two-lists",
+      "statement": "`cargo audit` and `cargo deny` each had an ignore list, and nothing compared them.",
+      "trigger": "Editing one of them.",
+      "verified_by": "scripts/check-advisories.py fails when they differ."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "`cargo audit` passes while `cargo deny check` fails.",
+    "An ignore entry says a crate comes only from one parent, and `cargo tree -i` shows another."
+  ],
+  "title": "Fourteen advisories were ignored with reasons that were partly wrong",
+  "version": "1.0.0"
+}

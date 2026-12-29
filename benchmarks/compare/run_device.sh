@@ -133,6 +133,7 @@ fi
 
 RESULTS="$WORK/results.jsonl"
 : > "$RESULTS"
+missing=0  # Scenarios without a result. The table is still printed, and the run still fails.
 run() { # framework app
   local framework=$1 app=$2
   echo "[*] installing $framework"
@@ -170,7 +171,7 @@ run() { # framework app
     done
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    python3 -I "$TOOLS/merge_frames.py" "$framework" "$scenario" "$log" >> "$RESULTS" || echo "      no result (see $log)"
+    python3 -I "$TOOLS/merge_frames.py" --on device "$framework" "$scenario" "$log" >> "$RESULTS" || { echo "      no result (see $log)"; missing=$((missing + 1)); }
   done
 }
 for framework in $FRAMEWORKS; do
@@ -183,3 +184,4 @@ done
 
 python3 -I "$TOOLS/table.py" "$RESULTS"
 echo "raw results: $RESULTS"
+[[ $missing == 0 ]] || { echo "error: $missing scenario(s) gave no result" >&2; exit 1; }

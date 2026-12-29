@@ -1,0 +1,60 @@
+=== stage undeclared at 2026-12-29T02:57:50Z (emulator)
+Android/sdk_phone64_arm64/emu64a:16/BE2A.250530.026.D1/13818094:userdebug/test-keys
+Serving...
+All files should be loaded. Notifying the device.
+Performing Incremental Install
+Success
+Install command complete in 1737 ms
+installed apk sha256 c0f4fae5893f1f3845ffed443ccb3ba69305db35da555f41cc1612c65082cde5
+installed so sha256  8b484ebbbbe23c0338d9333d8b97b6099578b42e24536744d5677f379d0e900b
+installed dex sha256 09d359fe362ce47cdc4fb81ca918799d8e570e54fdaf30b8e0338ed7177f8f6b
+android_dex_sha256 = "09d359fe362ce47cdc4fb81ca918799d8e570e54fdaf30b8e0338ed7177f8f6b"
+Starting: Intent { cmp=com.scion.android_contract_probe/dev.scion.runner.ScionActivity }
+Status: ok
+Activity: com.scion.android_contract_probe/dev.scion.runner.ScionActivity
+--- permissions
+        android.permission.CAMERA: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+      android.permission.CAMERA
+      android.permission.INTERNET
+      android.permission.INTERNET: granted=true
+      android.permission.RECORD_AUDIO
+--- before the tap
+  Recent vibrations:
+  
+  
+  Aggregated vibration history:
+no posted notification
+--- tap
+bound before: bound text="probe" rich="rich" num=50.0 toggle=true submits=0
+passed: tapped probe.btn.sdk at 815,533 -> 
+stage=sdk-undeclared a11y-nodes=0 views=37
+probe.readout.viewport: 
+probe.readout.sdk: 
+probe.readout.store: 
+probe.readout.bound: 
+wrote /Users/dev/Desktop/scion/docs/evidence/framework-08/android-runtime/p2-finish/sdk-undeclared-report.json
+--- after the tap
+  Recent vibrations:
+  
+  
+  Aggregated vibration history:
+no posted notification
+Active default network: 111
+--- logcat
+12-29 10:57:55.452 28298 28298 W Scion   : no platform view registered for slot 'probe.slot'
+12-29 10:58:02.944 28430 28430 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-29 10:58:02.952 28430 28430 I AndroidRuntime: Using default boot image
+12-29 10:58:02.953 28430 28430 I AndroidRuntime: Leaving lock profiling enabled
+12-29 10:58:03.203 28430 28430 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-29 10:58:06.224 28430 28430 D AndroidRuntime: Shutting down VM
+12-29 10:58:10.085 28474 28474 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-29 10:58:10.095 28474 28474 I AndroidRuntime: Using default boot image
+12-29 10:58:10.095 28474 28474 I AndroidRuntime: Leaving lock profiling enabled
+12-29 10:58:10.537 28474 28474 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-29 10:58:11.697 28474 28474 D AndroidRuntime: Shutting down VM
+12-29 10:58:13.446 28501 28501 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-29 10:58:13.457 28501 28501 I AndroidRuntime: Using default boot image
+12-29 10:58:13.457 28501 28501 I AndroidRuntime: Leaving lock profiling enabled
+12-29 10:58:13.757 28501 28501 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-29 10:58:14.853 28501 28501 D AndroidRuntime: Shutting down VM

@@ -102,6 +102,10 @@ fn every_semantics_role_survives_the_wire_role() {
         SemanticsRole::Image,
         SemanticsRole::List,
         SemanticsRole::Alert,
+        SemanticsRole::Switch,
+        SemanticsRole::Checkbox,
+        SemanticsRole::Radio,
+        SemanticsRole::Slider,
     ] {
         assert_eq!(SemanticsRole::from_a11y(A11yRole::from(role)), Some(role));
     }

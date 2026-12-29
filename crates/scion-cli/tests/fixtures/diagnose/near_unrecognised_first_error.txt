@@ -1,0 +1,3 @@
+   Compiling notes v0.1.0
+error: the frobnicator is out of phase
+error: could not compile `notes` (lib) due to 1 previous error

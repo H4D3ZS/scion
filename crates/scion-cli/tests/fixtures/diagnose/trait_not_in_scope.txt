@@ -1,0 +1,20 @@
+    Checking field-notes v0.1.0 (/work/scratch/app)
+error[E0599]: no method named `text_style` found for struct `NodeBuilder<'a>` in the current scope
+ --> examples/trait_not_in_scope.rs:2:123
+  |
+2 | ...Preset::Shadcn.resolve(cx); cx.text("a").text_style(scion::prelude::TextStyle::title(t)); }); }
+  |                                             ^^^^^^^^^^ method not found in `NodeBuilder<'_>`
+  |
+ --> ./src/typography.rs:205:7
+  |
+  = note: the method is available for `NodeBuilder<'_>` here
+  |
+  = help: items from traits can only be used if the trait is in scope
+help: trait `Typography` which provides `text_style` is implemented but not in scope; perhaps you want to import it
+  |
+1 + use scion::prelude::Typography;
+  |
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `field-notes` (example "trait_not_in_scope") due to 1 previous error
+exit: 101

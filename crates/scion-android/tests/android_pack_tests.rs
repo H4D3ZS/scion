@@ -223,6 +223,57 @@ fn pack_and_unpack_roundtrips_every_mutation_op_variant() {
             id: child,
             params: r#"{"lat":51.5}"#.to_string(),
         },
+        MutationOp::RetainGhost { id: child, ghost: parent },
+        MutationOp::SetPlaceholder { id: child, text: "Your name".to_string() },
+        MutationOp::SetTextInsets { id: child, insets: scion_core::Insets { top: 1.0, bottom: 2.5, left: 3.0, right: 4.5 } },
+        MutationOp::SetSurface {
+            id: child,
+            surface: Box::new(scion_core::SurfaceStyle {
+                shadow: Some(scion_core::Shadow { x: 1.5, ..scion_core::Shadow::new(0x0000_0040, 8.0, 24.0).spread(-2.0) }),
+                corners: scion_core::Corners::TOP,
+                gradient: Some(scion_core::Gradient::linear(45.0, [0xFF00_00FF, 0x00FF_0080, 0x0000_FFFF])),
+            }),
+        },
+        MutationOp::SetSurface {
+            id: child,
+            surface: Box::new(scion_core::SurfaceStyle {
+                gradient: Some(scion_core::Gradient::radial(0.25, 0.75, 1.5, [0xFFFF_FFFF, 0x0000_00FF])),
+                ..Default::default()
+            }),
+        },
+        MutationOp::SetSurface { id: child, surface: Box::default() },
+        MutationOp::CreateView { id: child, kind: WidgetKind::Slider },
+        MutationOp::CreateView { id: child, kind: WidgetKind::Switch },
+        MutationOp::CreateView { id: child, kind: WidgetKind::Spinner },
+        MutationOp::SetControl {
+            id: child,
+            control: scion_core::ControlStyle {
+                value: 4.5,
+                step: 1.5,
+                enabled: false,
+                active_rgba: 0xFF00_00FF,
+                track_rgba: 0x00FF_0080,
+                thumb_rgba: 0xFFFF_FFFF,
+                ..scion_core::ControlStyle::slider(-3.0..=9.0)
+            },
+        },
+        MutationOp::BindEvent { id: child, event: EventKind::ValueChanged, handler_id: 46 },
+        MutationOp::SetAccessibility {
+            id: child,
+            label: None,
+            role: A11yRole::Checkbox,
+            hint: None,
+            disabled: true,
+            test_id: None,
+        },
+        MutationOp::SetA11yState {
+            id: child,
+            state: scion_core::A11yState { checked: Some(true), selected: Some(false), expanded: None, value: Some("3 of 5".into()) },
+        },
+        MutationOp::SetA11yState { id: child, state: scion_core::A11yState::default() },
+        MutationOp::SetA11yTree { id: child, tree: scion_core::A11yTree::Group },
+        MutationOp::SetA11yTree { id: child, tree: scion_core::A11yTree::Modal },
+        MutationOp::SetA11yTree { id: child, tree: scion_core::A11yTree::Hidden },
         MutationOp::CreateView {
             id: child,
             kind: WidgetKind::WebView,
@@ -419,4 +470,62 @@ fn unpack_rejects_truncated_and_invalid_batches() {
     assert_eq!(vp.safe_insets.top, 0.0);
     assert_eq!(vp.safe_insets.bottom, 48.0);
     assert_eq!(vp.keyboard_height, 0.0);
+}
+
+/// Java turns dp into pixels as it applies a frame, so at a new density the same dp must cross again.
+#[test]
+fn a_new_density_sends_every_frame_again() {
+    let mut rt = Runtime::new();
+    let mut layout = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::default();
+    let mut events = EventQueue::new();
+    let mut packer = AndroidFramePacker::new();
+    let mut ids = Vec::new();
+    rt.build(|cx| {
+        cx.screen(|cx| {
+            let mut inner = NodeId::default();
+            let outer = cx
+                .zstack(|cx| inner = cx.view(|_| {}).width(Dimension::Px(72.0)).height(Dimension::Px(72.0)).id())
+                .width(Dimension::Px(72.0))
+                .height(Dimension::Px(72.0))
+                .id();
+            ids = vec![outer, inner];
+        });
+    });
+    let mut framed = |rt: &mut Runtime| {
+        let batch = flush_frame_batch(rt, &mut layout, &mut measurer, &mut events, &mut packer);
+        let ops = unpack_batch(&batch).expect("decodes");
+        ids.iter().filter(|id| ops.iter().any(|op| matches!(op, MutationOp::SetFrame { id: framed, .. } if framed == *id))).count()
+    };
+    assert_eq!(framed(&mut rt), 2);
+    assert_eq!(framed(&mut rt), 0);
+
+    let viewport = rt.viewport();
+    rt.set_viewport(Viewport { scale_factor: viewport.scale_factor + 1.0, ..viewport });
+    assert_eq!(framed(&mut rt), 2);
+    assert_eq!(framed(&mut rt), 0);
+}
+
+/// The gallery's root is a `ZStack`: Java shows a `Screen` by itself, and nothing else.
+#[test]
+fn a_root_that_is_not_a_screen_is_attached_to_the_activity() {
+    let mut rt = Runtime::new();
+    let mut layout = LayoutEngine::new();
+    let mut measurer = MockTextMeasurer::default();
+    let mut events = EventQueue::new();
+    let mut packer = AndroidFramePacker::new();
+    rt.build(|cx| {
+        cx.zstack(|cx| {
+            cx.screen(|cx| {
+                cx.text("Hello");
+            });
+        });
+    });
+    let root = rt.root().expect("a root");
+    let attach = MutationOp::AttachChild { parent: NodeId::default(), child: root, index: 0 };
+
+    let first = flush_frame_batch(&mut rt, &mut layout, &mut measurer, &mut events, &mut packer);
+    assert!(unpack_batch(&first).expect("decodes").contains(&attach));
+    let second = flush_frame_batch(&mut rt, &mut layout, &mut measurer, &mut events, &mut packer);
+    assert!(!unpack_batch(&second).expect("decodes").contains(&attach), "only when it is new");
 }

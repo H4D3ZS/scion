@@ -1,0 +1,45 @@
+test add_wires_three_tiers_into_an_app_that_compiles ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.84s
+
+     Running tests/project_docs_tests.rs (/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/ef9d00f7309377b0/out/project_docs_tests-20af6576e16c6f96)
+error: test failed, to rerun pass `-p scion-cli --test project_docs_tests`
+
+Caused by:
+  could not execute process `/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/ef9d00f7309377b0/out/project_docs_tests-20af6576e16c6f96` (never executed)
+
+Caused by:
+  No such file or directory (os error 2)
+     Running tests/release_tests.rs (/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/89886bc8f2c71e2f/out/release_tests-069036fbed743bc7)
+error: test failed, to rerun pass `-p scion-cli --test release_tests`
+
+Caused by:
+  could not execute process `/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/89886bc8f2c71e2f/out/release_tests-069036fbed743bc7` (never executed)
+
+Caused by:
+  No such file or directory (os error 2)
+     Running tests/ship_tests.rs (/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/fdaafa457afb79bd/out/ship_tests-2312934d190615c8)
+error: test failed, to rerun pass `-p scion-cli --test ship_tests`
+
+Caused by:
+  could not execute process `/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/fdaafa457afb79bd/out/ship_tests-2312934d190615c8` (never executed)
+
+Caused by:
+  No such file or directory (os error 2)
+     Running tests/skills_tests.rs (/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/0478e375b1710f2a/out/skills_tests-707423158245e946)
+error: test failed, to rerun pass `-p scion-cli --test skills_tests`
+
+Caused by:
+  could not execute process `/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/0478e375b1710f2a/out/skills_tests-707423158245e946` (never executed)
+
+Caused by:
+  No such file or directory (os error 2)
+     Running tests/store_audit_tests.rs (/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/c7db14097c73b78c/out/store_audit_tests-bb65acfd07af7501)
+error: test failed, to rerun pass `-p scion-cli --test store_audit_tests`
+
+Caused by:
+  could not execute process `/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-cli/c7db14097c73b78c/out/store_audit_tests-bb65acfd07af7501` (never executed)
+
+Caused by:
+  No such file or directory (os error 2)
+     Running unittests src/lib.rs (/Users/dev/.cargo/targets/scion-9a7cab63/debug/build/scion-commerce-wasm/3ed36d979f288bcd/out/scion_commerce_wasm-796731786f1b1143)

@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 use crate::templates::Template;
 
+mod architecture;
+pub use architecture::Architecture;
+
 /// Result of scaffolding a new Project Scion application.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScaffoldResult {
@@ -161,7 +164,7 @@ pub fn active_cargo_sweeps_artifacts() -> bool {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("huacnlee"))
+        .is_some_and(|o| crate::toolchain::is_fork(&String::from_utf8_lossy(&o.stdout)))
 }
 
 const MCP_JSON: &str = r#"{
@@ -173,6 +176,36 @@ const MCP_JSON: &str = r#"{
   }
 }
 "#;
+
+/// Build output, packages, and what Scion generates; plugins in `.scion/` are the app's own.
+const GITIGNORE: &str = "/target\n/dist\n.scion/*\n!.scion/plugins/\n";
+
+/// The scaffolded `scion.toml`: who the app is, on both platforms.
+fn scion_toml(name: &str) -> String {
+    let words: Vec<String> = name
+        .split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .map(|word| word[..1].to_ascii_uppercase() + &word[1..])
+        .collect();
+    let id = words.concat().to_ascii_lowercase();
+    format!(
+        r##"# Settings of this app for `scion dev`, `scion deploy` and `scion ship`.
+[app]
+name = "{}"
+# Yours for good once the app is in a store: put your own domain in it first.
+bundle_id = "com.example.{id}"
+version = "0.1.0"
+# Goes up with every upload to a store.
+build = 1
+# A square PNG of 1024 pixels or more. Scion draws an icon if there is none.
+# icon = "icon.png"
+# The colour behind the app while it starts, in light and dark mode.
+# splash_background = "#FFFFFF"
+# splash_dark_background = "#101418"
+"##,
+        words.join(" ")
+    )
+}
 
 /// Like [`scaffold_project_with`], from the given starter [`Template`]. [`Template::Blank`]
 /// scaffolds the modular workspace; the `commerce`, `social` and `dashboard` starters are one
@@ -189,7 +222,7 @@ pub fn scaffold_project_with_template(
         return Err(format!("destination '{}' already exists", root.display()));
     }
     if template == Template::Blank {
-        return scaffold_workspace(&root, name, source);
+        return scaffold_workspace(&root, name, source, Architecture::Starter);
     }
     let scion_dep = source.scion_dependency();
 
@@ -236,30 +269,57 @@ fn main() {{
         ("src/lib.rs", lib_rs),
         ("src/main.rs", main_rs),
         ("README.md", readme(name, template)),
+        ("scion.toml", scion_toml(name)),
+        (".gitignore", GITIGNORE.to_string()),
         (".mcp.json", MCP_JSON.to_string()),
     ];
     write_files(root, &files)
 }
 
+/// Like [`scaffold_project_with`], with the crates `architecture` asks for.
+pub fn scaffold_project_with_architecture(
+    parent_dir: &Path,
+    name: &str,
+    source: &ScionSource,
+    architecture: Architecture,
+) -> Result<ScaffoldResult, String> {
+    validate_package_name(name)?;
+    if let Some(taken) = architecture.members().iter().find(|member| member.package == name.replace('_', "-")) {
+        return Err(format!("the app cannot be called `{}`: a crate of its `{architecture}` architecture is", taken.package));
+    }
+    let root = parent_dir.join(name);
+    if root.exists() {
+        return Err(format!("destination '{}' already exists", root.display()));
+    }
+    scaffold_workspace(&root, name, source, architecture)
+}
+
 /// The modular workspace behind `scion new <name>`: a thin root package plus `app-shell`,
-/// `design-tokens` and `features/home` crates (`crates/scion-cli/templates/workspace/`).
-fn scaffold_workspace(root: &Path, name: &str, source: &ScionSource) -> Result<ScaffoldResult, String> {
+/// `design-tokens` and `features/home` crates (`crates/scion-cli/templates/workspace/`), and those of
+/// its architecture.
+fn scaffold_workspace(
+    root: &Path,
+    name: &str,
+    source: &ScionSource,
+    architecture: Architecture,
+) -> Result<ScaffoldResult, String> {
     let lib_ident = name.replace('-', "_");
     let scion_dep = source.scion_dependency();
     let render = |src: &str| src.replace(crate::templates::APP_NAME_PLACEHOLDER, name);
+    let architecture::Manifests { members, paths, dev, home, shell, limits } = architecture.manifests();
 
     let cargo_toml = format!(
         r#"# `{name}`: a Project Scion app. Each screen lives in its own small crate, so editing one
 # rebuilds that crate and relinks the app instead of recompiling everything.
 [workspace]
-members = ["crates/app-shell", "crates/design-tokens", "crates/features/home"]
+members = ["crates/app-shell", "crates/design-tokens", "crates/features/home"{members}]
 
 [workspace.dependencies]
 {scion_dep}
 app-shell = {{ path = "crates/app-shell" }}
 design-tokens = {{ path = "crates/design-tokens" }}
 feature-home = {{ path = "crates/features/home" }}
-
+{paths}{limits}
 [package]
 name = "{name}"
 version = "0.1.0"
@@ -272,7 +332,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 scion.workspace = true
 app-shell.workspace = true
-
+{dev}
 {PROFILES}"#
     );
 
@@ -304,22 +364,7 @@ fn main() {{
 "#
     );
 
-    let member_manifest = |package: &str, lib: &str, deps: &str| {
-        format!(
-            r#"[package]
-name = "{package}"
-version = "0.1.0"
-edition = "2024"
-
-[lib]
-name = "{lib}"
-
-[dependencies]
-{deps}"#
-        )
-    };
-
-    let files = [
+    let files = vec![
         ("Cargo.toml", cargo_toml),
         (".cargo/config.toml", cargo_gc_guard(active_cargo_sweeps_artifacts)),
         ("src/lib.rs", lib_rs),
@@ -338,9 +383,7 @@ name = "{lib}"
             member_manifest(
                 "feature-home",
                 "feature_home",
-                "scion.workspace = true
-design-tokens.workspace = true
-",
+                &format!("scion.workspace = true\n{home}"),
             ),
         ),
         (
@@ -356,25 +399,56 @@ design-tokens.workspace = true
             member_manifest(
                 "app-shell",
                 "app_shell",
-                "scion.workspace = true
-design-tokens.workspace = true
-feature-home.workspace = true
-",
+                &format!("scion.workspace = true\ndesign-tokens.workspace = true\nfeature-home.workspace = true\n{shell}"),
             ),
         ),
         (
             "crates/app-shell/src/lib.rs",
             render(include_str!("../templates/workspace/app_shell.rs")),
         ),
+        (
+            "tests/app.rs",
+            include_str!("../templates/workspace/app_test.rs").replace("__SCION_APP_LIB__", &lib_ident),
+        ),
         ("README.md", readme(name, Template::Blank)),
+        ("scion.toml", scion_toml(name)),
+        (".gitignore", GITIGNORE.to_string()),
         (".mcp.json", MCP_JSON.to_string()),
     ];
+    let mut files = files.into_iter().map(|(file, text)| (file.to_string(), text)).collect();
+    architecture.apply(&mut files, render)?;
     write_files(root.to_path_buf(), &files)
 }
 
-fn write_files(root: PathBuf, files: &[(&str, String)]) -> Result<ScaffoldResult, String> {
+/// Whether `text` is the home screen `scion new` wrote, under any app name and not edited since. Only
+/// those that another screen can stand in for: they take a theme and nothing else.
+pub(crate) fn is_starter_home(text: &str) -> bool {
+    [include_str!("../templates/workspace/home_screen.rs"), architecture::STANDARD_HOME].into_iter().any(|template| {
+        let Some((before, after)) = template.split_once(crate::templates::APP_NAME_PLACEHOLDER) else { return text == template };
+        text.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).is_some_and(|name| validate_package_name(name).is_ok())
+    })
+}
+
+/// The `Cargo.toml` of a crate of a generated workspace.
+pub(crate) fn member_manifest(package: &str, lib: &str, deps: &str) -> String {
+    format!(
+        r#"[package]
+name = "{package}"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "{lib}"
+
+[dependencies]
+{deps}"#
+    )
+}
+
+fn write_files(root: PathBuf, files: &[(impl AsRef<str>, String)]) -> Result<ScaffoldResult, String> {
     let mut created = Vec::with_capacity(files.len());
     for (rel, content) in files {
+        let rel = rel.as_ref();
         let path = root.join(rel);
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
@@ -407,6 +481,8 @@ use scion::prelude::*;
 |---------|--------------|
 | `scion dev` | Builds for the booted iOS Simulator / Android emulator with hot reload |
 | `cargo run` | Headless layout preview on your Mac |
+{tests}| `scion docs --task "<what you want to build>"` | What that task needs: a compiled recipe, signatures, platform limits |
+| `scion api search <words>` | Finds a widget or modifier: signature, example, platform support |
 | `scion check` | Lints for Scion rules (0 diagnostics expected) |
 | `scion verify` | Phone + tablet, light + dark, 1.5x text audit as JSON |
 | `scion ship` | Signed `.ipa` / `.aab` |
@@ -423,15 +499,23 @@ Pressable::new(cx, |cx| {{ /* ... */ }}).on_tap(|| {{}});
 VirtualList::builder(|| 1_000, 56.0).build(cx, |cx, i| {{ /* ... */ }});
 ```
 
+- **Name, icon, splash colour, version:** `[app]` in `scion.toml`. Images go in `assets/`.
 {layout}- **Copy a widget into your app to restyle it:** `scion ui list`, then `scion ui eject <component>`.
 - **See every widget and preset live:** run `examples/scion-gallery` from the Scion checkout.
 - **Coming from React Native or Flutter:** read `docs/MIGRATION.md` in the Scion checkout.
 "#,
         template = template.name(),
+        tests = if template == Template::Blank {
+            "| `cargo test` | Drives the screens headless (`tests/app.rs`) |\n"
+        } else {
+            ""
+        },
         layout = if template == Template::Blank {
             "- **Where things go:** `crates/features/<name>/src/screens/` for screens (the UI lints run
   there), `crates/design-tokens` for the theme, `crates/app-shell` to compose them; `src/` only
-  re-exports `build_app`. A new feature is a new crate in `crates/features/`.
+  re-exports `build_app`.
+- **Add to it:** `scion new feature <name>` makes a feature crate with a screen, a test and a tab;
+  `scion new screen <name> --feature <feature>` adds a screen and its test to a feature.
 "
         } else {
             ""

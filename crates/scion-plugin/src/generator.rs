@@ -7,17 +7,39 @@ use std::io;
 use std::path::Path;
 
 use scion_platform::http::HttpMethod;
+use scion_platform::plugin_bridge::{DEADLINE_MS, Flow, native_name};
 
-use crate::catalog::{AuthSpec, Encoding, Operation, OperationKind, PlistEntry, PlistValue};
+use crate::catalog::{
+    AuthSpec, Encoding, FieldKind, Operation, OperationKind, PlistEntry, PlistValue, Signature, TypedField,
+};
 use crate::{PluginEntry, PluginTier};
 
 const TIER_A: &str = include_str!("templates/tier_a.rs.tmpl");
 const TIER_BC: &str = include_str!("templates/tier_bc.rs.tmpl");
+const BRIDGE: &str = include_str!("templates/bridge.rs.tmpl");
 const IOS_ADAPTER: &str = include_str!("templates/ios_adapter.swift.tmpl");
-const ANDROID_ADAPTER: &str = include_str!("templates/android_adapter.kt.tmpl");
+const ANDROID_ADAPTER: &str = include_str!("templates/android_adapter.java.tmpl");
+const ANDROID_ADAPTER_KOTLIN: &str = include_str!("templates/android_adapter.kt.tmpl");
+
+/// The Android halves that are written, by slug. The generated crate has them as sources in
+/// `native/android/`, so an app that adds the plugin has a plugin that works on Android.
+///
+/// The `.tmpl` extension keeps them clear of `scion check`'s ban on Java, which this crate is not exempt from.
+const WRITTEN_ANDROID: [(&str, &str); 1] =
+    [("device-power", include_str!("adapters/DevicePowerPlugin.java.tmpl"))];
 
 /// Secret value held by a generated Tier A `MockPlugin`.
 const MOCK_SECRET: &str = "mock";
+
+/// The language of a generated Android adapter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AndroidLanguage {
+    /// What an Android build of Scion compiles: it has `javac` and `d8`.
+    #[default]
+    Java,
+    /// For a plugin whose adapter somebody builds elsewhere. No Scion build has a Kotlin compiler.
+    Kotlin,
+}
 
 /// Generated file contents, keyed by `/`-separated path relative to the crate root.
 pub type GeneratedFiles = BTreeMap<String, String>;
@@ -45,12 +67,17 @@ impl ScionSource {
     }
 }
 
-/// Generates the complete source of `entry`'s crate.
+/// Generates the complete source of `entry`'s crate, with an Android adapter in Java.
 pub fn generate(entry: &PluginEntry, source: &ScionSource) -> GeneratedFiles {
+    generate_in(entry, source, AndroidLanguage::Java)
+}
+
+/// [`generate`] with the Android adapter in `language`. One that is written stays in the language it is in.
+pub fn generate_in(entry: &PluginEntry, source: &ScionSource, language: AndroidLanguage) -> GeneratedFiles {
     let mut files = GeneratedFiles::new();
     files.insert("Cargo.toml".into(), cargo_toml(entry, source));
     files.insert("scion-plugin.toml".into(), plugin_manifest(entry));
-    files.insert("src/lib.rs".into(), lib_rs(entry));
+    files.insert("src/lib.rs".into(), lib_rs(entry, language));
     files.insert("tests/roundtrip.rs".into(), roundtrip_rs(entry));
     files.insert(
         "examples/quickstart.rs".into(),
@@ -60,12 +87,15 @@ pub fn generate(entry: &PluginEntry, source: &ScionSource) -> GeneratedFiles {
             entry.quickstart_snippet
         ),
     );
-    if entry.tier == PluginTier::TierB {
+    // A vendor's SDK knows nothing of Scion, so Tier C needs an adapter as much as Tier B does.
+    if entry.tier != PluginTier::TierA {
         if entry.platforms.ios {
             files.insert(ios_adapter_path(entry), ios_adapter(entry));
         }
         if entry.platforms.android {
-            files.insert(android_adapter_path(entry), android_adapter(entry));
+            let written = written_android(entry).map(str::to_string);
+            let adapter = written.unwrap_or_else(|| android_adapter(entry, language));
+            files.insert(android_adapter_path(entry, language), adapter);
         }
     }
     files
@@ -91,6 +121,16 @@ pub fn plugin_manifest(entry: &PluginEntry) -> String {
         entry.slug,
         quote(&entry.crate_name()),
     );
+    // The phones this plugin has a native half for. `scion check` lets Swift, Kotlin and Java into
+    // `native/ios/` and `native/android/` of the crate for these, and for nothing else (SCION005).
+    if entry.tier != PluginTier::TierA {
+        let phones: Vec<String> = [(entry.platforms.ios, "ios"), (entry.platforms.android, "android")]
+            .into_iter()
+            .filter(|(has, _)| *has)
+            .map(|(_, name)| name.to_string())
+            .collect();
+        let _ = writeln!(out, "native = {}", string_array(&phones));
+    }
     if entry.platforms.ios {
         let _ = write!(
             out,
@@ -170,16 +210,9 @@ fn ident(slug: &str) -> String {
     slug.replace('-', "_")
 }
 
-fn pascal(slug: &str) -> String {
-    slug.split('-')
-        .map(|word| {
-            let mut chars = word.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
+/// `watch_power_state` as `WatchPowerState`.
+fn pascal(name: &str) -> String {
+    native_name(&name.replace('_', "-"))
 }
 
 /// Name of the generated plugin's main type.
@@ -188,7 +221,7 @@ pub fn type_name(entry: &PluginEntry) -> String {
         PluginTier::TierA => "Client",
         PluginTier::TierB | PluginTier::TierC => "Plugin",
     };
-    pascal(&entry.slug) + suffix
+    native_name(&entry.slug) + suffix
 }
 
 /// `true` when the plugin keeps an offline SQLite event queue.
@@ -225,10 +258,11 @@ fn cargo_toml(entry: &PluginEntry, source: &ScionSource) -> String {
     out
 }
 
-fn lib_rs(entry: &PluginEntry) -> String {
+fn lib_rs(entry: &PluginEntry, language: AndroidLanguage) -> String {
     match entry.tier {
         PluginTier::TierA => tier_a_rs(entry),
-        PluginTier::TierB | PluginTier::TierC => tier_bc_rs(entry),
+        PluginTier::TierB | PluginTier::TierC if entry.is_typed() => bridge_rs(entry, language),
+        PluginTier::TierB | PluginTier::TierC => tier_bc_rs(entry, language),
     }
 }
 
@@ -451,28 +485,269 @@ fn takes_body(method: HttpMethod) -> bool {
 // Tier B and C
 // ---------------------------------------------------------------------------
 
-fn tier_bc_rs(entry: &PluginEntry) -> String {
+/// The constants with the sources of the native adapters.
+fn adapter_templates(entry: &PluginEntry, language: AndroidLanguage) -> String {
+    let kotlin = language == AndroidLanguage::Kotlin && written_android(entry).is_none();
     let mut adapters = String::new();
-    if entry.tier == PluginTier::TierB {
-        for (on, name, label, path) in [
-            (entry.platforms.ios, "IOS", "Swift", ios_adapter_path(entry)),
-            (
-                entry.platforms.android,
-                "ANDROID",
-                "Kotlin",
-                android_adapter_path(entry),
-            ),
-        ] {
-            if on {
-                let _ = write!(
-                    adapters,
-                    "\n/// {label} source template for the native adapter.\npub const {name}_ADAPTER_TEMPLATE: &str = include_str!({});\n",
-                    quote(&format!("../{path}"))
-                );
-            }
+    for (on, name, label, path) in [
+        (entry.platforms.ios, "IOS", "Swift", ios_adapter_path(entry)),
+        (entry.platforms.android, "ANDROID", if kotlin { "Kotlin" } else { "Java" }, android_adapter_path(entry, language)),
+    ] {
+        if on {
+            let _ = write!(
+                adapters,
+                "\n/// {label} source template for the native adapter.\npub const {name}_ADAPTER_TEMPLATE: &str = include_str!({});\n",
+                quote(&format!("../{path}"))
+            );
         }
     }
+    adapters
+}
 
+fn tier_note(entry: &PluginEntry) -> &'static str {
+    if entry.tier == PluginTier::TierB {
+        "Tier B: an operating-system framework behind a native adapter"
+    } else {
+        "Tier C: a third-party native SDK behind a native adapter"
+    }
+}
+
+/// The method lines of `entry` with what the Rust side alone knows about each. `configure`, which hands
+/// the secrets over, comes first.
+fn native_methods(entry: &PluginEntry) -> Vec<(String, Option<&Signature>)> {
+    let mut methods = Vec::new();
+    if !entry.env_secrets.is_empty() {
+        let mut line = "configure call".to_string();
+        if entry.is_typed() {
+            for key in &entry.env_secrets {
+                let _ = write!(line, " {key}:text{}", if entry.optional_secrets.contains(key) { "?" } else { "" });
+            }
+            line.push_str(" -> nothing");
+        }
+        methods.push((line, None));
+    }
+    methods.extend(entry.operations.iter().filter_map(|op| {
+        let signature = match &op.kind {
+            OperationKind::Typed(signature) => Some(signature),
+            _ => None,
+        };
+        Some((op.signature()?, signature))
+    }));
+    methods
+}
+
+/// The names of the operations of one kind.
+fn named<'a>(entry: &'a PluginEntry, kind: impl Fn(&OperationKind) -> bool + 'a) -> impl Iterator<Item = &'a str> {
+    entry.operations.iter().filter(move |op| kind(&op.kind)).map(|op| op.name.as_str())
+}
+
+fn is_permission(kind: &OperationKind) -> bool {
+    matches!(kind, OperationKind::Permission { .. })
+}
+
+/// The `Contract` literal of the generated crate.
+fn contract(entry: &PluginEntry) -> String {
+    let mut methods = String::new();
+    for (line, signature) in native_methods(entry) {
+        let _ = write!(methods, "\n        scion_plugin::Method::new({})", quote(&line));
+        if let Some(signature) = signature {
+            if signature.main {
+                methods.push_str(".on_main()");
+            }
+            match signature.deadline_ms {
+                None => methods.push_str(".for_a_person()"),
+                Some(DEADLINE_MS) => {}
+                Some(ms) => {
+                    let _ = write!(methods, ".within({ms})");
+                }
+            }
+            if signature.flow != Flow::Ordered {
+                let _ = write!(methods, ".flowing(scion_plugin::Flow::{:?})", signature.flow);
+            }
+        }
+        methods.push(',');
+    }
+    let strings = |names: Vec<&str>| {
+        let quoted: Vec<String> = names.into_iter().map(quote).collect();
+        format!("&[{}]", quoted.join(", "))
+    };
+    let platforms = [(entry.platforms.ios, "ios"), (entry.platforms.android, "android")];
+    let platforms = platforms.into_iter().filter_map(|(on, name)| on.then_some(name)).collect();
+    format!(
+        "Contract {{\n    plugin: SLUG,\n    platforms: {},\n    methods: &[{methods}\n    ],\n    permissions: {},\n    hooks: {},\n    views: {},\n}}",
+        strings(platforms),
+        strings(named(entry, is_permission).collect()),
+        strings(named(entry, |kind| *kind == OperationKind::Hook).collect()),
+        strings(named(entry, |kind| *kind == OperationKind::View).collect()),
+    )
+}
+
+/// A typed client: see `templates/bridge.rs.tmpl`.
+fn bridge_rs(entry: &PluginEntry, language: AndroidLanguage) -> String {
+    let mut types = String::new();
+    let mut operations = String::new();
+    if !entry.env_secrets.is_empty() {
+        let fields: Vec<String> = entry
+            .env_secrets
+            .iter()
+            .map(|key| {
+                let value = format!("credentials.{}.expose()", key.to_lowercase());
+                let absent = format!("(!{value}.is_empty()).then(|| {value})");
+                format!("{}: {}", quote(key), if entry.optional_secrets.contains(key) { absent } else { value })
+            })
+            .collect();
+        let _ = write!(
+            operations,
+            "\n    /// Hands `credentials` to the native half. Call this once, before any other method.\n    pub fn configure(&self, credentials: &Credentials) -> Reply<()> {{\n        self.native.ask(\"configure\", &json!({{ {} }}), wire::nothing)\n    }}\n",
+            fields.join(", ")
+        );
+    }
+    for op in &entry.operations {
+        let name = &op.name;
+        match &op.kind {
+            OperationKind::Typed(signature) => typed_method(name, signature, &mut types, &mut operations),
+            OperationKind::Permission { .. } => {
+                let _ = write!(
+                    operations,
+                    "\n    /// What the system says about the `{name}` permission now. It asks nobody.\n    pub fn {name}_access(&self) -> Reply<Access> {{\n        self.native.permission(\"{name}\")\n    }}\n\
+                     \n    /// Asks for the `{name}` permission, waits for the user, and returns what [`Self::{name}_access`] says then.\n    pub async fn request_{name}(&self) -> Result<Access, NativeFailure> {{\n        self.native.request_permission(\"{name}\").await\n    }}\n"
+                );
+            }
+            OperationKind::View => {
+                let _ = write!(
+                    operations,
+                    "\n    /// What to mount the `{name}` view with: `cx.platform_view(plugin.{name}_view()?)`.\n    pub fn {name}_view(&self) -> Result<NativeViewSlot, NativeFailure> {{\n        self.native.view(\"{name}\")\n    }}\n"
+                );
+            }
+            _ => {}
+        }
+    }
+    let secrets = !entry.env_secrets.is_empty();
+    let mut reexports = String::new();
+    if secrets {
+        reexports.push_str("pub use scion_platform::SecureStorage;\npub use scion_plugin::PluginError;\n");
+    }
+    for (on, name) in [
+        (named(entry, is_permission).next().is_some(), "Access"),
+        (named(entry, |kind| *kind == OperationKind::View).next().is_some(), "NativeViewSlot"),
+    ] {
+        if on {
+            let _ = writeln!(reexports, "pub use scion_plugin::{name};");
+        }
+    }
+    render(
+        BRIDGE,
+        &[
+            ("SUMMARY", &entry.summary),
+            ("SLUG", &entry.slug),
+            ("NAME", &entry.name),
+            ("TYPE", &type_name(entry)),
+            ("TIER_NOTE", tier_note(entry)),
+            ("USES", if secrets { "use scion_core::Redacted;\n" } else { "" }),
+            ("REEXPORTS", &reexports),
+            ("ADAPTERS", &adapter_templates(entry, language)),
+            ("CONTRACT", &contract(entry)),
+            ("TYPES", &types),
+            ("CREDENTIALS", &if secrets { credentials(entry) + "\n" } else { String::new() }),
+            ("OPERATIONS", &operations),
+        ],
+    )
+}
+
+/// Adds the method `name`, and the type of what it answers.
+fn typed_method(name: &str, signature: &Signature, types: &mut String, operations: &mut String) {
+    let mut params = String::new();
+    let mut fields = Vec::new();
+    for arg in &signature.args {
+        let _ = write!(params, ", {}: {}", arg.name, argument_type(arg));
+        fields.push(format!("{}: {}", quote(&arg.name), argument_value(arg)));
+    }
+    let args = if fields.is_empty() { "json!({})".to_string() } else { format!("json!({{ {} }})", fields.join(", ")) };
+    let (answer, read) = if signature.returns.is_empty() {
+        ("()".to_string(), "wire::nothing".to_string())
+    } else {
+        let answer = pascal(name) + if signature.stream { "Event" } else { "Reply" };
+        let read = format!("{answer}::read");
+        (answer, read)
+    };
+    let (what, returns, how) = if signature.stream {
+        ("Streams", format!("Events<{answer}>"), "listen")
+    } else {
+        ("Calls", format!("Reply<{answer}>"), "ask")
+    };
+    let _ = write!(
+        operations,
+        "\n    /// {what} the native `{name}`.\n    pub fn {name}(&self{params}) -> {returns} {{\n        self.native.{how}(\"{name}\", &{args}, {read})\n    }}\n"
+    );
+    if signature.returns.is_empty() {
+        return;
+    }
+    let noun = if signature.stream { "One event of" } else { "What is answered by" };
+    let _ = write!(
+        types,
+        "\n/// {noun} `{name}`.\n#[derive(Clone, Debug, PartialEq)]\npub struct {answer} {{\n"
+    );
+    let mut reads = String::new();
+    for field in &signature.returns {
+        let ty = owned_type(field);
+        let _ = write!(types, "    /// `{}`{}.\n    pub {}: {ty},\n", field.name, if field.optional { ", if known" } else { "" }, field.name);
+        let reader = if field.list { "list" } else { "field" };
+        let _ = writeln!(reads, "            {}: wire::{reader}(&reply, {})?,", field.name, quote(&field.name));
+    }
+    let _ = write!(
+        types,
+        "}}\n\nimpl {answer} {{\n    fn read(reply: Value) -> Result<Self, NativeFailure> {{\n        Ok(Self {{\n{reads}        }})\n    }}\n}}\n"
+    );
+}
+
+/// The type of an argument, which is borrowed.
+fn argument_type(field: &TypedField) -> String {
+    let one = match field.kind {
+        FieldKind::Text => "&str",
+        FieldKind::Int => "i64",
+        FieldKind::Float => "f64",
+        FieldKind::Bool => "bool",
+        FieldKind::Bytes => "&[u8]",
+        FieldKind::Json => "&Value",
+    };
+    match (field.list, field.optional) {
+        (true, _) => format!("&[{one}]"),
+        (_, true) => format!("Option<{one}>"),
+        _ => one.to_string(),
+    }
+}
+
+/// The expression that puts an argument into the JSON.
+fn argument_value(field: &TypedField) -> String {
+    let name = &field.name;
+    match (field.kind, field.list, field.optional) {
+        (FieldKind::Bytes, true, _) => {
+            format!("{name}.iter().map(|bytes| scion_plugin::base64::encode(bytes)).collect::<Vec<_>>()")
+        }
+        (FieldKind::Bytes, _, true) => format!("{name}.map(scion_plugin::base64::encode)"),
+        (FieldKind::Bytes, ..) => format!("scion_plugin::base64::encode({name})"),
+        _ => name.clone(),
+    }
+}
+
+/// The type of a field of an answer.
+fn owned_type(field: &TypedField) -> String {
+    let one = match field.kind {
+        FieldKind::Text => "String",
+        FieldKind::Int => "i64",
+        FieldKind::Float => "f64",
+        FieldKind::Bool => "bool",
+        FieldKind::Bytes => "Vec<u8>",
+        FieldKind::Json => "Value",
+    };
+    match (field.list, field.optional) {
+        (true, _) => format!("Vec<{one}>"),
+        (_, true) => format!("Option<{one}>"),
+        _ => one.to_string(),
+    }
+}
+
+fn tier_bc_rs(entry: &PluginEntry, language: AndroidLanguage) -> String {
     let mut operations = String::new();
     if !entry.env_secrets.is_empty() {
         let fields: Vec<String> = entry
@@ -509,14 +784,7 @@ fn tier_bc_rs(entry: &PluginEntry) -> String {
             ("SLUG", &entry.slug),
             ("NAME", &entry.name),
             ("TYPE", &type_name(entry)),
-            (
-                "TIER_NOTE",
-                if entry.tier == PluginTier::TierB {
-                    "Tier B: an operating-system framework behind `PluginClient`"
-                } else {
-                    "Tier C: a third-party native SDK behind `PluginClient`"
-                },
-            ),
+            ("TIER_NOTE", tier_note(entry)),
             (
                 "SECRET_USES",
                 if platform {
@@ -533,7 +801,8 @@ fn tier_bc_rs(entry: &PluginEntry) -> String {
                     ""
                 },
             ),
-            ("ADAPTERS", &adapters),
+            ("ADAPTERS", &adapter_templates(entry, language)),
+            ("CONTRACT", &contract(entry)),
             ("CREDENTIALS", &credentials(entry)),
             ("OPERATIONS", &operations),
         ],
@@ -584,68 +853,101 @@ fn credentials(entry: &PluginEntry) -> String {
 // Native adapter templates
 // ---------------------------------------------------------------------------
 
-// The `.tmpl` extension keeps these clear of `scion check`'s ban on Swift and Kotlin sources.
+// The `.tmpl` extension keeps these clear of `scion check`'s ban on native sources.
 fn ios_adapter_path(entry: &PluginEntry) -> String {
-    format!("adapters/ios/{}Adapter.swift.tmpl", pascal(&entry.slug))
+    format!("adapters/ios/{}Adapter.swift.tmpl", native_name(&entry.slug))
 }
 
-fn android_adapter_path(entry: &PluginEntry) -> String {
-    format!("adapters/android/{}Adapter.kt.tmpl", pascal(&entry.slug))
+/// The file is called what Java wants a file with that class to be called.
+fn android_adapter_path(entry: &PluginEntry, language: AndroidLanguage) -> String {
+    let name = native_name(&entry.slug);
+    match language {
+        _ if written_android(entry).is_some() => format!("native/android/{name}Plugin.java"),
+        AndroidLanguage::Java => format!("adapters/android/{name}Plugin.java.tmpl"),
+        AndroidLanguage::Kotlin => format!("adapters/android/{name}Adapter.kt.tmpl"),
+    }
 }
 
-/// Native method names, including `configure` for plugins with secrets.
-fn native_methods(entry: &PluginEntry) -> impl Iterator<Item = &str> {
-    let configure = (!entry.env_secrets.is_empty()).then_some("configure");
-    configure
-        .into_iter()
-        .chain(entry.operations.iter().map(|op| op.name.as_str()))
+/// The Android half of `entry`, if it is written. One that lacks a line of the entry's table is another
+/// plugin's of the same name, such as one that `scion plugin new` makes.
+pub fn written_android(entry: &PluginEntry) -> Option<&'static str> {
+    let (_, source) = WRITTEN_ANDROID.iter().find(|(slug, _)| *slug == entry.slug)?;
+    native_methods(entry).iter().all(|(line, _)| source.contains(&quote(line))).then_some(source)
 }
 
-fn ios_adapter(entry: &PluginEntry) -> String {
+/// The reason an adapter gives for a method nobody has written.
+const NOT_WRITTEN: &str = "not written yet";
+
+/// Renders a Swift dictionary literal.
+fn swift_table(rows: impl Iterator<Item = String>) -> String {
+    let rows: String = rows.map(|row| format!("        {row},\n")).collect();
+    if rows.is_empty() { "[:]".to_string() } else { format!("[\n{rows}    ]") }
+}
+
+/// The Swift source of the iOS half of `entry`, with the method table of its [`contract`] and nothing done yet.
+pub fn ios_adapter(entry: &PluginEntry) -> String {
     let imports: String = entry
         .ios_frameworks
         .iter()
+        .filter(|framework| *framework != "UIKit")
         .map(|framework| format!("import {framework}\n"))
         .collect();
-    let cases: String = native_methods(entry)
-        .map(|name| {
-            format!(
-                "    case \"{name}\":\n        _ = callback(context, \"{{\\\"error\\\":{{\\\"code\\\":\\\"unimplemented\\\",\\\"message\\\":\\\"{name}\\\"}}}}\")\n"
-            )
-        })
-        .collect();
+    let missing = format!(".missing({})", quote(NOT_WRITTEN));
+    let methods = swift_table(native_methods(entry).into_iter().map(|(line, _)| format!("{}: {missing}", quote(&line))));
+    let permissions = named(entry, is_permission);
+    let permissions = swift_table(permissions.map(|name| format!("{}: (status: {missing}, request: {missing})", quote(name))));
+    let hooks = named(entry, |kind| *kind == OperationKind::Hook);
+    let hooks = swift_table(hooks.map(|name| format!("{}: {missing}", quote(name))));
+    let views = named(entry, |kind| *kind == OperationKind::View);
+    let views = swift_table(views.map(|name| format!("{}: ScionView()", quote(name))));
     render(
         IOS_ADAPTER,
         &[
             ("SLUG", &entry.slug),
-            ("IDENT", &ident(&entry.slug)),
+            ("PASCAL", &native_name(&entry.slug)),
             ("IMPORTS", &imports),
-            ("CASES", &cases),
+            ("METHODS", &methods),
+            ("PERMISSIONS", &permissions),
+            ("HOOKS", &hooks),
+            ("VIEWS", &views),
         ],
     )
 }
 
-fn android_adapter(entry: &PluginEntry) -> String {
-    let maven: String = entry
-        .android_maven_deps
-        .iter()
-        .map(|dep| format!("// Maven: {dep}\n"))
-        .collect();
-    let cases: String = native_methods(entry)
-        .map(|name| {
-            format!(
-                "            \"{name}\" -> callback.onMessage(\"\"\"{{\"error\":{{\"code\":\"unimplemented\",\"message\":\"{name}\"}}}}\"\"\")\n"
-            )
-        })
-        .collect();
+/// The source of the Android half of `entry`, with the method table of its [`contract`] and nothing done
+/// yet. The runner asks for the permissions, so those work as they are.
+pub fn android_adapter(entry: &PluginEntry, language: AndroidLanguage) -> String {
+    let (template, end) = match language {
+        AndroidLanguage::Java => (ANDROID_ADAPTER, ";"),
+        AndroidLanguage::Kotlin => (ANDROID_ADAPTER_KOTLIN, ""),
+    };
+    let mut maven: String = entry.android_maven_deps.iter().map(|dep| format!("// Maven: {dep}\n")).collect();
+    if !maven.is_empty() {
+        maven.push('\n');
+    }
+    let why = quote(NOT_WRITTEN);
+    let methods = native_methods(entry).into_iter().map(|(line, _)| format!("        missing({}, {why}){end}\n", quote(&line))).collect::<String>();
+    let mut permissions = String::new();
+    for op in &entry.operations {
+        if let OperationKind::Permission { android, .. } = &op.kind {
+            let names: String = android.iter().map(|name| format!(", {}", quote(name))).collect();
+            let _ = writeln!(permissions, "        permission({}{names}){end}", quote(&op.name));
+        }
+    }
+    let rows = |function: &str, kind: OperationKind| -> String {
+        named(entry, move |op| *op == kind).map(|name| format!("        {function}({}, {why}){end}\n", quote(name))).collect()
+    };
     render(
-        ANDROID_ADAPTER,
+        template,
         &[
             ("SLUG", &entry.slug),
             ("IDENT", &ident(&entry.slug)),
-            ("ADAPTER", &format!("{}Adapter", pascal(&entry.slug))),
+            ("PASCAL", &native_name(&entry.slug)),
             ("MAVEN", &maven),
-            ("CASES", &cases),
+            ("METHODS", &methods),
+            ("PERMISSIONS", &permissions),
+            ("HOOKS", &rows("missingHook", OperationKind::Hook)),
+            ("VIEWS", &rows("missingView", OperationKind::View)),
         ],
     )
 }
@@ -655,6 +957,9 @@ fn android_adapter(entry: &PluginEntry) -> String {
 // ---------------------------------------------------------------------------
 
 fn roundtrip_rs(entry: &PluginEntry) -> String {
+    if entry.is_typed() {
+        return bridge_roundtrip(entry);
+    }
     let mut out = format!(
         "//! `MockPlugin` round trips for every `{}` operation.\n\n#![forbid(unsafe_code)]\n\nuse {}::*;\n",
         entry.crate_name(),
@@ -704,6 +1009,11 @@ fn {0}_streams_until_stopped() {{
 "#,
                 operation.name
             ),
+            // The catalogue lets none of these into an entry without types (`check_operations`), and the
+            // client of such an entry has nothing to call for them.
+            OperationKind::Typed(_) | OperationKind::Permission { .. } | OperationKind::View | OperationKind::Hook => {
+                String::new()
+            }
         });
     }
 
@@ -711,7 +1021,9 @@ fn {0}_streams_until_stopped() {{
         out.push_str(&credentials_roundtrip(entry));
     }
 
-    if entry.tier != PluginTier::TierA {
+    if entry.slug == crate::client::BUILT_IN {
+        let _ = write!(out, "\n#[test]\nfn linked_is_built_in() {{\n    assert!({}::linked().is_ok());\n}}\n", type_name(entry));
+    } else if entry.tier != PluginTier::TierA {
         let _ = write!(
             out,
             r#"
@@ -731,6 +1043,168 @@ fn linked_requires_a_native_adapter() {{
         out.push_str(&queue_roundtrip(operation));
     }
     out
+}
+
+/// The tests of a typed client: Rust, the generated client, a native half with the table of each generated
+/// adapter, and back. A method that one of the tables loses has to be found before anything is called.
+fn bridge_roundtrip(entry: &PluginEntry) -> String {
+    let ty = type_name(entry);
+    let mut out = format!(
+        "//! The `{0}` client over the method tables of its own adapters.\n\n#![forbid(unsafe_code)]\n\nuse {1}::*;\nuse scion_plugin::Part;\n",
+        entry.crate_name(),
+        ident(&entry.crate_name()),
+    );
+    let mut sources = Vec::new();
+    for (on, name) in [(entry.platforms.ios, "IOS"), (entry.platforms.android, "ANDROID")] {
+        if on {
+            sources.push(format!("{name}_ADAPTER_TEMPLATE"));
+        }
+    }
+    let sources = sources.join(", ");
+    let _ = write!(
+        out,
+        r#"
+#[test]
+fn the_halves_have_the_same_table() {{
+    for source in [{0}] {{
+        let (plugin, _) = {ty}::scripted(ScriptedNative::new().with_table_of(source));
+        let support = plugin.support();
+        assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
+    }}
+}}
+
+#[test]
+fn a_build_without_the_native_half_is_blocked() {{
+    let failure = {ty}::linked().err().map(|failure| failure.outcome);
+    assert_eq!(failure, Some(Outcome::Blocked));
+}}
+"#,
+        sources
+    );
+    for op in &entry.operations {
+        let OperationKind::Typed(signature) = &op.kind else { continue };
+        out.push_str(&typed_roundtrip(&op.name, signature, &ty, &sources));
+    }
+    if !entry.env_secrets.is_empty() {
+        let loads: String = entry.env_secrets.iter().map(|key| format!(".with_item(\"{key}\", \"secret-{key}\")")).collect();
+        let sent: Vec<String> = entry.env_secrets.iter().map(|key| format!("\"{key}\": \"secret-{key}\"")).collect();
+        let _ = write!(
+            out,
+            r#"
+#[test]
+fn credentials_reach_the_native_half_and_no_log() {{
+    let storage = scion_platform::MockSecureStorage::new(){loads};
+    let credentials = Credentials::load(&storage).unwrap();
+    assert!(!format!("{{credentials:?}}").contains("secret-"));
+    let (plugin, native) = {ty}::scripted(ScriptedNative::new().answers("configure", Value::Null));
+    assert_eq!(plugin.configure(&credentials).wait(), Ok(()));
+    assert_eq!(native.calls(), [("configure".to_string(), json!({{ {0} }}))]);
+}}
+"#,
+            sent.join(", ")
+        );
+    }
+    out
+}
+
+/// `sources` are the constants with the adapters, whose tables the scripted native half has.
+fn typed_roundtrip(name: &str, signature: &Signature, ty: &str, sources: &str) -> String {
+    let arguments: Vec<String> = signature.args.iter().map(|arg| sample(arg, false)).collect();
+    let sent: Vec<String> = signature.args.iter().map(|arg| format!("{}: {}", quote(&arg.name), wire_sample(arg))).collect();
+    let reply: Vec<String> = signature.returns.iter().map(|field| format!("{}: {}", quote(&field.name), wire_sample(field))).collect();
+    let check = |field: &TypedField| match sample(field, true).as_str() {
+        // Clippy does not want a bool compared with a literal, and these tests are in the app's workspace.
+        "true" => format!("    assert!(answer.{});\n", field.name),
+        value => format!("    assert_eq!(answer.{}, {value});\n", field.name),
+    };
+    let checks: String = signature.returns.iter().map(check).collect();
+    let arguments = arguments.join(", ");
+    let sent = if sent.is_empty() { "json!({})".to_string() } else { format!("json!({{ {} }})", sent.join(", ")) };
+    let reply = if reply.is_empty() { "Value::Null".to_string() } else { format!("json!({{ {} }})", reply.join(", ")) };
+    let read = match (signature.stream, signature.returns.is_empty()) {
+        (true, _) => format!(
+            "    let mut events = plugin.{name}({arguments});\n    assert!(native.emit(\"{name}\", {reply}));\n    let answer = events.wait_next().unwrap().unwrap();\n{checks}    // The native half goes on, and the reader hears it.\n    assert!(native.emit(\"{name}\", {reply}));\n    assert!(events.wait_next().unwrap().is_ok());\n    drop(events);\n    assert_eq!(native.cancelled(), [\"{name}\"]);\n"
+        ),
+        (_, true) => format!("    assert_eq!(plugin.{name}({arguments}).wait(), Ok(()));\n"),
+        _ => format!("    let answer = plugin.{name}({arguments}).wait().unwrap();\n{checks}"),
+    };
+    let script = if signature.stream {
+        format!("ScriptedNative::new().stays_open(\"{name}\")")
+    } else {
+        format!("ScriptedNative::new().answers(\"{name}\", {reply})")
+    };
+    let first = if signature.stream {
+        format!("plugin.{name}({arguments}).wait_next().unwrap().map(|_| ())")
+    } else {
+        format!("plugin.{name}({arguments}).wait().map(|_| ())")
+    };
+    format!(
+        r#"
+#[test]
+fn {name}_crosses_and_comes_back() {{
+    for source in [{sources}] {{
+        {name}_over(source);
+    }}
+}}
+
+fn {name}_over(source: &str) {{
+    let (plugin, native) = {ty}::scripted({script}.with_table_of(source));
+{read}    assert_eq!(native.calls(), [("{name}".to_string(), {sent})]);
+}}
+
+#[test]
+fn {name}_is_unsupported_when_the_native_table_loses_it() {{
+    for source in [{sources}] {{
+        let (plugin, native) = {ty}::scripted({script}.with_table_of(source).without("{name}"));
+        assert_eq!(plugin.support().check(Part::Method, "{name}").unwrap_err().outcome, Outcome::Unsupported);
+        let end: Result<(), NativeFailure> = {first};
+        assert_eq!(end.unwrap_err().code, "method_missing");
+        assert!(native.calls().is_empty(), "nothing crossed");
+    }}
+}}
+
+#[test]
+fn {name}_does_not_pass_unscripted() {{
+    let (plugin, _) = {ty}::scripted(ScriptedNative::new());
+    let end: Result<(), NativeFailure> = {first};
+    assert_eq!(end.unwrap_err().outcome, Outcome::NotExecuted);
+}}
+"#
+    )
+}
+
+/// A Rust value for `field`: borrowed for an argument, owned to compare an answer with.
+fn sample(field: &TypedField, owned: bool) -> String {
+    let one = match (field.kind, owned) {
+        (FieldKind::Text, false) => "\"t\"",
+        (FieldKind::Text, true) => "\"t\".to_string()",
+        (FieldKind::Int, _) => "7",
+        (FieldKind::Float, _) => "0.5",
+        (FieldKind::Bool, _) => "true",
+        (FieldKind::Bytes, false) => "&[1, 2]",
+        (FieldKind::Bytes, true) => "vec![1, 2]",
+        (FieldKind::Json, false) => "&json!({ \"k\": 1 })",
+        (FieldKind::Json, true) => "json!({ \"k\": 1 })",
+    };
+    match (field.list, field.optional, owned) {
+        (true, _, false) => format!("&[{one}]"),
+        (true, _, true) => format!("vec![{one}]"),
+        (_, true, _) => format!("Some({one})"),
+        _ => one.to_string(),
+    }
+}
+
+/// The same value in JSON.
+fn wire_sample(field: &TypedField) -> String {
+    let one = match field.kind {
+        FieldKind::Text => "\"t\"",
+        FieldKind::Int => "7",
+        FieldKind::Float => "0.5",
+        FieldKind::Bool => "true",
+        FieldKind::Bytes => "\"AQI=\"",
+        FieldKind::Json => "{ \"k\": 1 }",
+    };
+    if field.list { format!("[{one}]") } else { one.to_string() }
 }
 
 /// Arguments that call a generated HTTP operation, and the mock path it requests.
@@ -874,7 +1348,7 @@ fn credentials_roundtrip(entry: &PluginEntry) -> String {
     if entry.tier != PluginTier::TierA {
         let _ = writeln!(
             checks,
-            "    let (plugin, native) = MockPlugin::new().build();\n    plugin.configure(&credentials).unwrap();\n    assert_eq!(native.recorded_calls(), [(\"configure\".to_string(), json!({{ {} }}))]);",
+            "    let (plugin, native) = MockPlugin::new().with_response(\"configure\", json!({{}})).build();\n    plugin.configure(&credentials).unwrap();\n    assert_eq!(native.recorded_calls(), [(\"configure\".to_string(), json!({{ {} }}))]);",
             configured.join(", ")
         );
     }

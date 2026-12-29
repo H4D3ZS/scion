@@ -1,0 +1,12 @@
+    Checking field-notes v0.1.0 (/work/scratch/unlinked)
+error[E0433]: cannot find module or crate `scion` in this scope
+ --> src/main.rs:1:5
+  |
+1 | use scion::prelude::*; fn main(){}
+  |     ^^^^^ use of unresolved module or unlinked crate `scion`
+  |
+  = help: if you wanted to use a crate named `scion`, use `cargo add scion` to add it to your `Cargo.toml`
+
+For more information about this error, try `rustc --explain E0433`.
+error: could not compile `field-notes` (bin "field-notes") due to 1 previous error
+exit: 101

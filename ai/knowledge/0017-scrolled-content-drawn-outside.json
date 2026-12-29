@@ -1,0 +1,77 @@
+{
+  "area": [
+    "android",
+    "layout",
+    "rendering"
+  ],
+  "evidence": [
+    {
+      "contents": "`keepInside`",
+      "path": "templates/android-runner/src/dev/scion/runner/ScionViewMounter.java"
+    },
+    {
+      "contents": "the scenario",
+      "path": "benchmarks/native-input/drive.py"
+    },
+    {
+      "contents": "the final run",
+      "path": "~/.scion/evidence/stability-04-2026-12/accept/device/android-final.json"
+    }
+  ],
+  "id": "0017-scrolled-content-drawn-outside",
+  "incorrect_initial_assumptions": [
+    {
+      "assumption": "A scroll view clips its own content on every platform.",
+      "correction": "`UIScrollView` and browsers do. On Android the clipping is the parent's `clipChildren`."
+    },
+    {
+      "assumption": "Reported scroll offsets and frames show that scrolling is right.",
+      "correction": "They were right all along. Only comparing pixels found the drawing."
+    }
+  ],
+  "known_limitations": [
+    "Shadows of views inside a scroll view are now cut at its edge, as on iOS.",
+    "`LazyList` was not compared by pixels.",
+    "Emulator only."
+  ],
+  "recorded": "2026-12-24",
+  "reference_host": {
+    "devices": "Android 16 emulator (software rendering); no phone",
+    "machine": "MacBook Air, Apple M1, 8 GB RAM"
+  },
+  "regression_coverage": [
+    "runner_contract_tests::both_scroll_views_clip_to_their_own_bounds"
+  ],
+  "remediations": [
+    {
+      "change": "`VerticalScroll` and `HorizontalScroll` set their clip bounds to their own size when it changes (9db4e07).",
+      "label": "clip bounds",
+      "order": 1,
+      "verification": "The scenario passes."
+    }
+  ],
+  "reproduction": {
+    "clip-children-off": [
+      "Build native-input with the runner from before 9db4e07.",
+      "Run drive.py --only \"drawn over what is above\"; it fails."
+    ]
+  },
+  "root_causes": [
+    {
+      "id": "clip-children-off",
+      "statement": "Scion turns `clipChildren` off on every container so that shadows show. That also stops a scroll view from being clipped.",
+      "trigger": "Any scroll view with something above or beside it.",
+      "verified_by": "The new scenario fails on the old build with 122,694 differing pixels and passes on the fixed one."
+    }
+  ],
+  "schema_version": 1,
+  "scope_note": "A durable record for agents and humans to read. It confers no authority to modify the framework autonomously.",
+  "severity": "high",
+  "status": "resolved-with-known-limitations",
+  "symptoms": [
+    "Rows of a scrolled list show through the title bar above it.",
+    "Content shows behind the status bar above a scroll view that ends below it."
+  ],
+  "title": "On Android, content that scrolled out of a scroll view was drawn over the views around it",
+  "version": "1.0.0"
+}

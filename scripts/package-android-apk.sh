@@ -5,6 +5,9 @@ set -euo pipefail
 # Cross-compiles a Rust app crate (`aarch64-linux-android` cdylib) and assembles,
 # aligns, and signs an installable APK using ONLY `aapt2` + `zipalign` + `apksigner`
 # around the precompiled `templates/android-runner/classes.dex`.
+#
+# SCION_APK_RELEASE=1 builds the optimized `release` profile, SCION_APK_FEATURES=<csv> turns on
+# features of the app crate. The APK is debug-signed either way: it is for testing, not for a store.
 
 APP_CRATE="${1:-hello-lippie}"
 LIB_NAME="${2:-hello_lippie}"
@@ -37,28 +40,83 @@ APKSIGNER="$BUILD_TOOLS/apksigner"
 if [ ! -f "$RUNNER_DIR/classes.dex" ]; then
     bash "$ROOT_DIR/scripts/build-android-runner.sh"
 fi
+# shellcheck source=scripts/android-runner-digest.sh
+source "$ROOT_DIR/scripts/android-runner-digest.sh"
+require_current_runner
 
 # 1. Cross-compile Rust app cdylib for aarch64-linux-android
 echo "Building lib${LIB_NAME}.so for aarch64-linux-android..."
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER" \
     cargo build --manifest-path "$ROOT_DIR/Cargo.toml" \
     --target aarch64-linux-android \
-    -p "$APP_CRATE" --lib
+    --message-format=json-render-diagnostics \
+    -p "$APP_CRATE" --lib ${SCION_APK_RELEASE:+--release} ${SCION_APK_FEATURES:+--features "$SCION_APK_FEATURES"} \
+    > "$TMP_DIR/cargo.json"
 
-SO_PATH="$ROOT_DIR/target/aarch64-linux-android/debug/lib${LIB_NAME}.so"
+# The library Cargo reports, not one an earlier build left at the usual path.
+SO_PATH="$({ grep -o "\"[^\"]*/lib${LIB_NAME}\.so\"" "$TMP_DIR/cargo.json" || true; } | tail -n 1 | tr -d '"')"
 if [ ! -f "$SO_PATH" ]; then
-    echo "error: expected cdylib at $SO_PATH" >&2
+    echo "error: cargo built no lib${LIB_NAME}.so for $APP_CRATE" >&2
     exit 1
 fi
 
-# 2. Assemble APK directly with aapt2 + zip + zipalign + apksigner (zero Gradle!)
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+# `scion dev` and `scion ship` compile the Java adapters of an app's plugins into the APK (android_adapters.rs).
+# This script does not, and an adapter that is missing only shows on the device: so it names each one that is
+# in a crate Cargo linked into the library.
+{ grep -o '"manifest_path":"[^"]*/Cargo\.toml"' "$TMP_DIR/cargo.json" || true; } | cut -d '"' -f 4 | sort -u \
+    | while IFS= read -r manifest; do
+        crate="$(dirname "$manifest")"
+        if [ -d "$crate/native/android" ]; then
+            echo "warning: this script compiles no plugin adapter: every method of $(basename "$crate") is blocked in" \
+                "this APK. \`scion ship --platform android --package $APP_CRATE\` compiles it" >&2
+        fi
+    done
 
+# The runner calls these at launch; a library without them dies with `UnsatisfiedLinkError`.
+for native in nativeInit nativeOnLifecycle nativeOnViewportChanged nativeOnVsync; do
+    if ! "$LLVM_BIN/llvm-nm" -D --defined-only "$SO_PATH" | grep -q " Java_dev_scion_runner_ScionHost_${native}$"; then
+        echo "error: lib${LIB_NAME}.so does not export Java_dev_scion_runner_ScionHost_${native}" >&2
+        exit 1
+    fi
+done
+
+# 2. Assemble APK directly with aapt2 + zip + zipalign + apksigner (zero Gradle!)
+
+# The runner's manifest names the reference app: point it at this one.
+sed -e "s/hello_lippie/$LIB_NAME/g" -e "s/Hello Lippie/$APP_CRATE/" \
+    "$RUNNER_DIR/AndroidManifest.xml" > "$TMP_DIR/AndroidManifest.xml"
+
+# The template declares only what the reference app needs, and this script adds nothing to it, so
+# an `sdk::haptics` or `sdk::push` call packaged here hits an undeclared permission and fails
+# silently. `scion ship` does declare them, but from `scion.toml`'s `[sdk] enabled` list
+# (sdk_modules.rs:459,480 -> plugin.rs:643 -> merge_android_manifest), not from the Cargo features
+# this script passes in SCION_APK_FEATURES.
+# SCION_APK_PERMISSIONS=<csv of bare names> adds them, so the granted and undeclared paths can
+# both be packaged and told apart.
+if [ -n "${SCION_APK_PERMISSIONS:-}" ]; then
+    : > "$TMP_DIR/permissions.xml"
+    for perm in ${SCION_APK_PERMISSIONS//,/ }; do
+        echo "    <uses-permission android:name=\"$perm\" />" >> "$TMP_DIR/permissions.xml"
+        echo "manifest: declaring $perm"
+    done
+    awk -v perms="$TMP_DIR/permissions.xml" '
+        /<application/ && !inserted {
+            while ((getline line < perms) > 0) print line
+            inserted = 1
+        }
+        { print }
+    ' "$TMP_DIR/AndroidManifest.xml" > "$TMP_DIR/AndroidManifest.perm.xml"
+    mv "$TMP_DIR/AndroidManifest.perm.xml" "$TMP_DIR/AndroidManifest.xml"
+fi
+
+"$AAPT2" compile --dir "$RUNNER_DIR/res" -o "$TMP_DIR/res.zip"
 "$AAPT2" link \
     -I "$PLATFORM_JAR" \
-    --manifest "$RUNNER_DIR/AndroidManifest.xml" \
-    -o "$TMP_DIR/base.apk"
+    --manifest "$TMP_DIR/AndroidManifest.xml" \
+    -o "$TMP_DIR/base.apk" \
+    "$TMP_DIR/res.zip"
 
 mkdir -p "$TMP_DIR/staging/lib/arm64-v8a"
 cp "$RUNNER_DIR/classes.dex" "$TMP_DIR/staging/classes.dex"

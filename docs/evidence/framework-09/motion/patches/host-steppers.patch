@@ -1,0 +1,120 @@
+diff --git a/crates/scion-android/src/jni_bridge.rs b/crates/scion-android/src/jni_bridge.rs
+index 891876c..a9dcacc 100644
+--- a/crates/scion-android/src/jni_bridge.rs
++++ b/crates/scion-android/src/jni_bridge.rs
+@@ -546,6 +546,7 @@ fn drain_gesture_motion(state: &mut AndroidAppState) -> bool {
+         let Some(config) = state.packer.pan_motion(sample.node) else {
+             continue;
+         };
++        state.motion_engine.take_back(sample.node, |_| None);
+         state.motion_engine.apply_pan_sample(sample, config);
+         told |= state.runtime.dispatch_pan(&sample);
+     }
+@@ -556,6 +557,9 @@ fn drain_gesture_motion(state: &mut AndroidAppState) -> bool {
+         let Some(binding) = state.packer.scroll_motion(node) else {
+             continue;
+         };
++        for one in binding.each() {
++            state.motion_engine.take_back(one.target, |_| None);
++        }
+         state.motion_engine.apply_scroll_offset(binding, x, y);
+     }
+     state.scroll_samples = scrolls;
+@@ -1540,6 +1544,10 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLifecycle<'caller
+ /// The engine, not the host, decides what a reduced-motion track becomes: its
+ /// [`ReduceMotionPolicy`](scion_core::ReduceMotionPolicy) can honour, ignore or soften the
+ /// preference per track, so Android never second-guesses it here.
++///
++/// It is also what the app builds with: a transition made from a spring, a route change and the
++/// effects that are played by the runner ask `scion_layout::motion`, as they do on iOS. The host says
++/// it once before `nativeInit`, when there is no engine to tell yet.
+ #[unsafe(no_mangle)]
+ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeSetReduceMotion<'caller>(
+     mut unowned_env: EnvUnowned<'caller>,
+@@ -1548,6 +1556,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeSetReduceMotion<'ca
+ ) {
+     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+         scion_core::crash::guard_mut("nativeSetReduceMotion", || Ok(()), || {
++        scion_layout::motion::set_reduced_motion(reduced);
+         let ran = with_state(env, |state, _| {
+             state.motion_engine.set_system_reduce_motion(reduced);
+             Ok(())
+diff --git a/crates/scion-ios/src/app.rs b/crates/scion-ios/src/app.rs
+index fa4af60..eb07e2b 100644
+--- a/crates/scion-ios/src/app.rs
++++ b/crates/scion-ios/src/app.rs
+@@ -497,6 +497,9 @@ impl IosAppState {
+                 crate::mounter::motion::PanPhase::Cancelled => scion_core::PanPhase::Cancelled,
+             };
+             let sample = scion_core::PanSample { node, phase, tx: s.tx, ty: s.ty, vx: s.vx, vy: s.vy };
++            // An effect the platform is still playing would go on over the finger.
++            let mounter = &self.mounter;
++            self.motion_engine.take_back(node, |id| mounter.halt_platform_motion(id));
+             self.motion_engine.apply_pan_sample(sample, &cfg);
+             told |= self.runtime.dispatch_pan(&sample);
+         }
+@@ -506,6 +509,10 @@ impl IosAppState {
+             let Some(binding) = self.mounter.scroll_binding(node) else {
+                 continue;
+             };
++            for one in binding.each() {
++                let mounter = &self.mounter;
++                self.motion_engine.take_back(one.target, |id| mounter.halt_platform_motion(id));
++            }
+             self.motion_engine.apply_scroll_offset(&binding, s.x, s.y);
+         }
+         if told {
+diff --git a/templates/android-runner/src/dev/scion/runner/ScionHost.java b/templates/android-runner/src/dev/scion/runner/ScionHost.java
+index 3a05e8f..12c7246 100644
+--- a/templates/android-runner/src/dev/scion/runner/ScionHost.java
++++ b/templates/android-runner/src/dev/scion/runner/ScionHost.java
+@@ -140,6 +140,7 @@ public final class ScionHost extends ContextWrapper {
+     private int rustDemand = 2;
+     private long holdUntilMs;
+     private BroadcastReceiver powerReceiver;
++    private android.database.ContentObserver reduceMotionObserver;
+     private DisplayManager.DisplayListener displayListener;
+ 
+     private Runnable onBackStateChanged;
+@@ -517,6 +518,21 @@ public final class ScionHost extends ContextWrapper {
+                 registerReceiver(powerReceiver, filter);
+             }
+         }
++        if (reduceMotionObserver == null) {
++            // Quick settings and the accessibility shortcut change it without pausing the activity.
++            reduceMotionObserver = new android.database.ContentObserver(mainThread) {
++                @Override
++                public void onChange(boolean selfChange) {
++                    refreshReduceMotion();
++                    ensureVsync();
++                }
++            };
++            getContentResolver().registerContentObserver(
++                    android.provider.Settings.Global.getUriFor(
++                            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE),
++                    false,
++                    reduceMotionObserver);
++        }
+         if (displayListener == null) {
+             displayListener = new DisplayManager.DisplayListener() {
+                 @Override
+@@ -542,6 +558,10 @@ public final class ScionHost extends ContextWrapper {
+             unregisterReceiver(powerReceiver);
+             powerReceiver = null;
+         }
++        if (reduceMotionObserver != null) {
++            getContentResolver().unregisterContentObserver(reduceMotionObserver);
++            reduceMotionObserver = null;
++        }
+         if (displayListener != null) {
+             DisplayManager displays = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+             if (displays != null) {
+@@ -729,6 +749,8 @@ public final class ScionHost extends ContextWrapper {
+ 
+         if (!initialized) {
+             initialized = true;
++            // The first screen is built inside nativeInit, and has to know already.
++            refreshReduceMotion();
+             nativeInit(
+                     mounter,
+                     widthDp,

@@ -5,8 +5,12 @@
 //! Wave 2's zero-Gradle FCM AAR driver plugs into. The real `UserNotifications` /
 //! `NotificationManager` work is in `scion-ios` / `scion-android` behind `sdk-push`.
 //!
-//! The APNs device token is delivered **asynchronously**: [`register`] asks the OS to register,
+//! The APNs device token is delivered **asynchronously** on iOS: [`register`] asks the OS to register,
 //! and the raw token arrives later through [`on_token`] (from the iOS hook bus) as lowercase hex.
+//!
+//! On Android only local notifications work. [`register`] returns an unavailable error until a
+//! [`RemotePushProvider`] is installed, `set_badge` does nothing, and of the callbacks only
+//! [`on_tap`] is called.
 //!
 //! ```
 //! use scion_platform::sdk::push;
@@ -19,13 +23,23 @@ use crate::PlatformError;
 
 pub use super::PermissionStatus;
 
-/// A remote-push registration token (APNs hex on iOS; an FCM token on Android in Wave 2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A remote-push registration token (APNs hex on iOS; an FCM token on Android in Wave 2). Its `Debug` leaves out
+/// the token, which is what it takes to send this device a message.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PushToken {
     /// `"ios"` or `"android"`.
     pub platform: &'static str,
     /// Lowercase hex APNs token, or the FCM registration id.
     pub token: String,
+}
+
+impl std::fmt::Debug for PushToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushToken")
+            .field("platform", &self.platform)
+            .field("token", &scion_core::Redacted::new(&self.token))
+            .finish()
+    }
 }
 
 /// A notification scheduled on the device, shown after `delay_secs`.
@@ -54,6 +68,10 @@ pub struct PushMessage {
     pub payload_json: String,
 }
 
+/// The key of a payload that says where the notification leads: a deep link of the app. Local and
+/// remote notifications use the same one, on both platforms.
+pub const LINK_KEY: &str = "link";
+
 /// The native notification backend installed by the platform host.
 pub trait PushProvider: Send + Sync {
     /// Prompts for notification authorization and returns the result.
@@ -70,6 +88,17 @@ pub trait PushProvider: Send + Sync {
     /// # Errors
     /// When the OS rejects the request (e.g. not authorized).
     fn schedule_local(&self, notification: &LocalNotification) -> Result<(), PlatformError>;
+    /// [`Self::schedule_local`] with the deep link a tap opens. A backend that cannot carry one
+    /// refuses it, so that nothing is posted that leads nowhere.
+    ///
+    /// # Errors
+    /// As [`Self::schedule_local`], and when there is a `link` the backend cannot carry.
+    fn schedule_local_to(&self, notification: &LocalNotification, link: Option<&str>) -> Result<(), PlatformError> {
+        match link {
+            None => self.schedule_local(notification),
+            Some(_) => Err(PlatformError::Unavailable("this backend's notifications carry no link".to_string())),
+        }
+    }
     /// Cancels one pending/delivered local notification by id.
     fn cancel_local(&self, id: u32);
     /// Cancels every pending and delivered notification.
@@ -142,7 +171,9 @@ pub fn on_message(callback: impl Fn(PushMessage) + Send + Sync + 'static) {
     with_registry(|r| r.on_message = Some(Box::new(callback)));
 }
 
-/// Registers a handler for a tapped notification (including the cold-launch tap).
+/// Registers a handler for a tapped notification (including the cold-launch tap, when it is
+/// registered while the app is built). Where the tap leads is the router's business already; see
+/// `Runtime::on_launch` for a handler that ends with the screen that registered it.
 pub fn on_tap(callback: impl Fn(PushMessage) + Send + Sync + 'static) {
     with_registry(|r| r.on_tap = Some(Box::new(callback)));
 }
@@ -229,6 +260,18 @@ pub fn register() -> Result<(), PlatformError> {
 pub fn schedule_local(notification: &LocalNotification) -> Result<(), PlatformError> {
     with_registry(|r| match r.provider.as_ref() {
         Some(p) => p.schedule_local(notification),
+        None => Err(PlatformError::Unavailable("no push backend installed".to_string())),
+    })
+}
+
+/// [`schedule_local`] for a notification that leads somewhere: a tap opens `link` in the app's router,
+/// also when the tap starts the app, and behind the same sign-in gate as any other deep link.
+///
+/// # Errors
+/// As [`schedule_local`].
+pub fn schedule_local_link(notification: &LocalNotification, link: &str) -> Result<(), PlatformError> {
+    with_registry(|r| match r.provider.as_ref() {
+        Some(p) => p.schedule_local_to(notification, Some(link)),
         None => Err(PlatformError::Unavailable("no push backend installed".to_string())),
     })
 }
