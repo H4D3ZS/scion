@@ -1708,12 +1708,12 @@ documents.
 |---|---|---|
 | 1, 2, 3: store checks | One rule. A build that is bound for a store or signed for distribution gets the strict checks, from a cached shell as from a new one, with `--stage` or without. The key is read before the build; if it cannot be read, the finished package is held to the same checks. `post-dev` is checked and then delivered. `post-dev --ad-hoc` stays advisory | Eight cases on a cached shell, the plain command with a real release key on Android, `post-dev` with a distribution-signed stand-in. On iOS the tests were seen failing on a weakened build, not on the old code. *Not executed*: a real Apple identity, an upload, a Gradle build, a cloud VM |
 | 4: a task's directories | The app and a background task ask Android for each directory through one function. A directory that cannot be told makes the call fail with the reason. The app's stored data did not move | A host test of the rule and a test that reads the source. **Only a phone can show the behaviour: *not executed***; the procedure is at the end of `native-ui/android.md` |
-| 5: iOS adapters | An iOS build refuses by name an adapter that lies as source in `native/ios/` with no `.xcframework` pinned, and notes a plugin that brings nothing | Ten command lines. A consequence: `scion plugin new` writes such a source, so an app with a freshly scaffolded plugin does not build for iOS until the file is taken out |
+| 5: iOS adapters | An iOS build refuses by name an adapter that lies as source in `native/ios/` with no `.xcframework` pinned, and notes a plugin that brings nothing | Ten command lines. `scion plugin new` wrote such a source, which would have stopped every iOS build of the app; it writes a template now, as `scion plugin add` does |
 | 6: pickers | Only a cancel is an empty list. No activity is *blocked*, a call that threw is *not executed*, an activity made anew is *inconclusive* | Tests on the host and on a desktop JVM. The same defect on iOS is fixed and only linted. **28 other calls** log their failure now and still cannot tell the app: their signatures are frozen (knowledge entry 0042 stays open) |
 | 7: `--with-local-ai` | Refused as *unsupported*, with a non-zero exit | Seen failing first |
 | 8: lint steps | Every feature of both hosts is in a lint step: seven steps more, 63 in all | All seven were clean the first time |
 | 11: guessing a secret | `search` matches the masked line. Worse than reported: `password = "…"` with spaces around the sign was never masked, so `search` printed it. Three more tools could show a credential and are fixed | Left as it is: `patch_apply` still confirms a guess at a *whole* line |
-| 12: smaller ones | `get_stores` of a release build says *unsupported*; `scion sdk status` exits non-zero; the receipt of `scion check` names what it did not read and says that the phones were not compiled; `aps-environment` follows the signature; a store package may not carry the motion probe; two types of `scion-net` print lengths and not content | The same empty answer is still in release builds of the browser host and the wasm guest |
+| 12: smaller ones | `get_stores` of a release build says *unsupported*; `scion sdk status` exits non-zero; the receipt of `scion check` names what it did not read and says that the phones were not compiled; `aps-environment` follows the signature; a store package may not carry the motion probe; two types of `scion-net` print lengths and not content | Release builds of the browser host and the wasm guest gave the same empty answer, and say *unsupported* now |
 | 9, 10 | Nothing: they are about evidence | *Not executed* at C4 as at C3 |
 
 **Evidence.** The whole gate on the joined tree (`1b37a8f`): 63 of 63 steps, `full-gate: passed`, 2,609 of
@@ -1723,8 +1723,20 @@ name of the gate's own directory.
 
 **A run that hung, and why.** A later partial run stood still for 37 minutes. It had been started without the
 project's JDK, so the signing tests called this machine's default one, whose `keytool` starts and never
-ends (knowledge entry 0020). `scion ship` waits for it without a limit. The gate sets the JDK itself and is
-not affected. **Open:** `scion ship` should give up on a signing tool that does not answer.
+ends (knowledge entry 0020). `scion ship` waited for it without a limit. The gate sets the JDK itself and is
+not affected. A tool that reads a key now has one minute and one that signs has five; then it is stopped, and
+the error says that the JDK may not work and how to pick another.
+
+**The first public commit did not pass the gate.** The work was published as one commit, `537bb3a`, and the gate
+ran on that commit too, although its code had passed. One test failed: `scion handoff` keeps the record of a
+branch under 20,000 bytes, and a commit that changes all 49 knowledge entries made one of 77,611. The test had
+been right all along; no earlier commit had asked that much of it. The record now gives the newest five entries
+in full, the others by title and marked so, and says how many commits it does not list, where it used to report
+the 40 it showed as all there were. The gate was stopped after 27 of 63 steps. **`537bb3a` is therefore not a
+candidate**: C4 is the first commit after it that passes the whole gate.
+
+**Found on the way:** every run of the two labs' tests left a few hundred folders in the system's temporary
+directory, 3,331 of them in one day on this machine. They remove their own now, also when a test fails.
 
 **What the integration cost the plan's assumption that code written without a compiler is the risk.**
 Eleven workstreams were written without one. They built with very little change — one missing `match`
@@ -1919,7 +1931,7 @@ effort are reported **separately**, never combined into one figure.
 
 ## 8. Remaining production blockers
 
-**Production readiness: NO-GO.** As of candidate C4, the tree this report is in (30 December 2026). A green gate does not
+**Production readiness: NO-GO.** As of candidate C4, the first commit after `537bb3a` that passes the whole gate (30 December 2026). A green gate does not
 change this: the gate compiles, lints and tests on this Mac and runs nothing on a phone.
 
 ### 8.1 What stands between C4 and a release
@@ -1955,7 +1967,7 @@ change this: the gate compiles, lints and tests on this Mac and runs nothing on 
 | **The gate's step list is in the repository**, and thirteen steps were added to it | slow tests, feature sets and a release-only budget that no gate had ever run | `52cbe5b` and after |
 | **A `post-dev` build gets the strict store checks**, so a DEGRADED check now stops it too; with `--ad-hoc` it stays advisory | it is distribution-signed and store-bound, and the ruling is strict validation for every such artifact. As first built, the stage was advisory and the late refusal made it unable to finish | review of C3, finding 3 |
 | **The main checkout folder was renamed back** by the coordinator, 15 minutes after stray keyboard input renamed it, without waiting for an answer | a second folder had been renamed the same way, every worktree, the build cache and the workstreams' shells depended on the name, and the rename is undone in one step | the passage on C3's void round, above §4.1 |
-| **An iOS build refuses a plugin adapter it cannot compile**, in `ship`, `dev`, `deploy`, `build`, `open` and `bench` | left out, it only showed on a phone. `scion plugin new` writes such a file, and should write a template instead: *not done* | `efedc20` |
+| **An iOS build refuses a plugin adapter it cannot compile**, in `ship`, `dev`, `deploy`, `build`, `open` and `bench` | left out, it only showed on a phone. `scion plugin new` keeps its Swift as a template, so that a new plugin does not stop every iOS build | `efedc20` and after |
 | **An app with `sdk-sqlite` and without `sdk-filesystem` keeps its databases in `files/` on Android**, which is backed up; turning the second on later opens new, empty ones | changing it moves an app's data. The proposal: let the first imply the second, as on iOS, and adopt a database that is there | `native-ui/android.md` |
 | **When some of several picked items cannot be read, the rest arrive as a success** | the callback has a place for items or for an error, and is frozen | `native-ui/android.md` |
 | **`patch_apply` still confirms a guess at a whole line** that holds a credential | refusing it would refuse valid patches, and a writable server runs code anyway; `--read-only` is what protects files | `cf718b3` |
