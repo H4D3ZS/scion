@@ -22,7 +22,7 @@ scion plugin new payments --methods pay,refund --streams status  # your own
 ```
 
 A catalog plugin comes with adapter templates in `adapters/`, in which every method is still missing. A plugin
-of your own has them as sources in `native/ios/` and `native/android/`. `device-power` is the one catalog plugin
+of your own has its Android adapter as a source in `native/android/`, and its iOS one as a template too. `device-power` is the one catalog plugin
 whose Android adapter is written: it comes as `native/android/DevicePowerPlugin.java`.
 
 The Android adapter is Java, because that is what a Scion build compiles. `--kotlin`, on both commands, writes it
@@ -171,8 +171,8 @@ build shrinks Java code. A host app of yours that does must keep `dev.scion.plug
   that every native plugin is *blocked* on iOS.
 - **An iOS build refuses the app while an adapter lies as source in `native/ios/` and no `.xcframework` of it is
   pinned,** and names the adapter (since 2026-12-30; before, the adapter was left out without a word). `scion plugin new`
-  writes that source, so an app with a freshly scaffolded plugin does not build for iOS until the file is taken out or an
-  archive is pinned. A plugin added from the catalogue keeps its Swift as a template and gets a note instead.
+  and `scion plugin add` both write the Swift as a template in `adapters/ios/`, which gets a note instead: the app builds,
+  and every method of the plugin is *blocked* on iOS.
 - **One adapter in this repository has a body:** `device-power`, for Android. It ran on an emulator, and on no
   phone. `secure-storage` needs none, because both hosts bring it. Every other native plugin is *blocked* until you
   write its adapter.

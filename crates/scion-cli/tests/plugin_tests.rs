@@ -549,7 +549,9 @@ fn plugin_new_scaffolds_a_swift_and_a_java_adapter() {
         assert!(lib.contains(api), "lib.rs misses `{api}`:\n{lib}");
     }
     // One table in three places, or the host would call every method unsupported.
-    let swift = app.read("plugins/scion-plugin-payments/native/ios/PaymentsPlugin.swift");
+    let swift = app.read("plugins/scion-plugin-payments/adapters/ios/PaymentsAdapter.swift.tmpl");
+    // As a source it would stop every iOS build of the app: none compiles it, and none leaves it out in silence.
+    assert!(!app.0.join("plugins/scion-plugin-payments/native/ios").exists());
     let java = app.read("plugins/scion-plugin-payments/native/android/PaymentsPlugin.java");
     for line in ["\"pay call\"", "\"refund call\"", "\"status stream\""] {
         assert!(lib.contains(line) && swift.contains(line) && java.contains(line), "{line}");
@@ -561,6 +563,7 @@ fn plugin_new_scaffolds_a_swift_and_a_java_adapter() {
         assert!(java.contains(expected), "Java adapter misses `{expected}`:\n{java}");
     }
     assert!(lib.contains("include_str!(\"../native/android/PaymentsPlugin.java\")"), "{lib}");
+    assert!(lib.contains("include_str!(\"../adapters/ios/PaymentsAdapter.swift.tmpl\")"), "{lib}");
     let readme = app.read("plugins/scion-plugin-payments/README.md");
     for expected in ["docs/NATIVE_PLUGINS.md", "`native/android/PaymentsPlugin.java`", "`scion dev` and `scion ship` compile the Android adapter"] {
         assert!(readme.contains(expected), "{expected}:\n{readme}");
