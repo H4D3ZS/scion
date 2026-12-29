@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use scion_ota::{PatchTarget, sha256_hex};
 use serde::Serialize;
@@ -236,9 +237,29 @@ pub(crate) fn copy_guest(from: &Path, to: &Path) -> Result<(), String> {
 
 /// Runs `command` quietly. If it fails, the error ends with the last of its output.
 pub(crate) fn run_logged(command: &mut Command, name: &str) -> Result<(), String> {
+    ended_well(crate::build_lock::output(command), name)
+}
+
+/// [`run_logged`] for a tool that signs or reads a signature on a JDK. Some JDKs start and then never
+/// finish (knowledge entry 0020), so it has `limit` to answer.
+pub(crate) fn run_signing_tool(command: &mut Command, name: &str, limit: Duration) -> Result<(), String> {
+    ended_well(crate::build_lock::output_within(command, limit), name)
+}
+
+/// What to say when a signing tool could not be run, with where to look when it never answered.
+pub(crate) fn could_not_run(name: &str, error: &std::io::Error) -> String {
+    let hint = if error.kind() == std::io::ErrorKind::TimedOut {
+        ". The JDK it ran on may not work on this computer: `scion doctor` lists the ones that are installed, \
+         and JAVA_HOME picks another"
+    } else {
+        ""
+    };
+    format!("failed to run {name}: {error}{hint}")
+}
+
+fn ended_well(output: std::io::Result<std::process::Output>, name: &str) -> Result<(), String> {
     const SHOWN_LINES: usize = 40;
-    let output = crate::build_lock::output(command)
-        .map_err(|e| format!("failed to run {name}: {e}"))?;
+    let output = output.map_err(|e| could_not_run(name, &e))?;
     if output.status.success() {
         return Ok(());
     }

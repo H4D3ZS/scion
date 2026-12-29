@@ -744,11 +744,30 @@ pub fn status_while(cmd: &mut Command, go_on: &mut dyn FnMut() -> bool) -> io::R
 /// The child leads its own process group, so cancelling `scion` (SIGINT, SIGTERM, SIGHUP) or the
 /// MCP request ends every compiler it started. It inherits the lock's token but not the lock.
 pub fn output(cmd: &mut Command) -> io::Result<Output> {
+    output_while(cmd, &mut || true)
+}
+
+/// [`output`] for a tool that should answer soon and may never do it. After `limit` its process group is
+/// ended, and the error is of kind `TimedOut`.
+pub fn output_within(cmd: &mut Command, limit: Duration) -> io::Result<Output> {
+    let started = Instant::now();
+    let mut in_time = true;
+    let answer = output_while(cmd, &mut || {
+        in_time = started.elapsed() < limit;
+        in_time
+    });
+    if in_time {
+        return answer;
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, format!("no answer in {} s, so it was stopped", limit.as_secs())))
+}
+
+fn output_while(cmd: &mut Command, go_on: &mut dyn FnMut() -> bool) -> io::Result<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut running = start(cmd)?;
     let stdout = drain(running.child.stdout.take());
     let stderr = drain(running.child.stderr.take());
-    let status = supervise(&mut running, &mut || true)?;
+    let status = supervise(&mut running, go_on)?;
     // A daemon the build left behind can hold the pipes open for ever.
     let deadline = Instant::now() + Duration::from_secs(2);
     let collect = |(bytes, done): Drained| {
@@ -1617,6 +1636,16 @@ mod tests {
         let pid = String::from_utf8(out.stdout).unwrap();
         let alive = Command::new("kill").args(["-0", pid.trim()]).output().unwrap().status.success();
         assert!(!alive, "{pid}");
+    }
+
+    #[test]
+    fn a_tool_that_never_answers_is_stopped() {
+        let started = Instant::now();
+        let error = output_within(Command::new("sleep").arg("60"), Duration::from_millis(200)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+        assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+        let answer = output_within(Command::new("echo").arg("signed"), Duration::from_secs(60)).unwrap();
+        assert_eq!(answer.stdout, b"signed\n");
     }
 
     #[test]

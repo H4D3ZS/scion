@@ -4,8 +4,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use apple_codesign::cryptography::{InMemoryPrivateKey, parse_pfx_data};
 use apple_codesign::{SettingsScope, SigningSettings, UnifiedSigner};
@@ -3029,22 +3029,12 @@ pub(crate) fn sign_apk_with(unaligned: &Path, out_apk: &Path, keystore: &Android
 
     let mut sign_cmd = apksigner_sign_command(&apksigner, keystore, &aligned, out_apk);
     apply_jdk_env(&mut sign_cmd);
-    let sign_status = sign_cmd
-        .status()
-        .map_err(|e| format!("failed to run apksigner sign: {e}"))?;
-    if !sign_status.success() {
-        return Err("apksigner sign failed".to_string());
-    }
+    crate::release::run_signing_tool(&mut sign_cmd, "apksigner sign", SIGNING_LIMIT)?;
 
     let mut verify_cmd = Command::new(&apksigner);
     apply_jdk_env(&mut verify_cmd);
-    let verify_status = verify_cmd
-        .args(["verify", &out_apk.display().to_string()])
-        .status()
-        .map_err(|e| format!("failed to run apksigner verify: {e}"))?;
-    if !verify_status.success() {
-        return Err("apksigner verify failed on the signed APK".to_string());
-    }
+    verify_cmd.arg("verify").arg(out_apk);
+    crate::release::run_signing_tool(&mut verify_cmd, "apksigner verify", SIGNING_LIMIT)?;
     let _ = fs::remove_file(&aligned);
     Ok(())
 }
@@ -3054,16 +3044,11 @@ pub(crate) fn sign_aab(aab: &Path, opts: &ShipOptions) -> Result<(), String> {
     let keystore = resolve_or_create_android_keystore(opts)?;
     let jarsigner =
         find_jdk_tool("jarsigner").ok_or("jarsigner not found in JDK to sign release .aab")?;
-    let sign_status = jarsigner_command(&jarsigner, &keystore, aab)
-        // Standard output is for the JSON report.
-        .stdout(Stdio::null())
-        .status()
-        .map_err(|e| format!("failed to run jarsigner on .aab: {e}"))?;
-    if !sign_status.success() {
-        return Err("jarsigner failed signing .aab".to_string());
-    }
-    Ok(())
+    crate::release::run_signing_tool(&mut jarsigner_command(&jarsigner, &keystore, aab), "jarsigner", SIGNING_LIMIT)
 }
+
+/// How long a tool may take to sign a package or to make a key.
+const SIGNING_LIMIT: Duration = Duration::from_secs(300);
 
 /// The keystore that was named, which signs even with `--ad-hoc`.
 pub(crate) fn explicit_keystore(opts: &ShipOptions) -> Option<PathBuf> {
@@ -3102,8 +3087,8 @@ pub(crate) fn debug_keystore() -> Result<AndroidKeystore, String> {
         }
         let keytool = find_jdk_tool("keytool")
             .ok_or("keytool not found in JDK to create ephemeral ad-hoc Android keystore")?;
-        let status = Command::new(keytool)
-            .args([
+        let mut make = Command::new(keytool);
+        make.args([
                 "-genkeypair",
                 "-keystore",
                 &ks_path.display().to_string(),
@@ -3121,12 +3106,8 @@ pub(crate) fn debug_keystore() -> Result<AndroidKeystore, String> {
                 "10000",
                 "-dname",
                 "CN=Scion AdHoc,O=Project Scion,C=US",
-            ])
-            .status()
-            .map_err(|e| format!("failed to run keytool: {e}"))?;
-        if !status.success() {
-            return Err("keytool failed generating ad-hoc Android keystore".to_string());
-        }
+            ]);
+        crate::release::run_signing_tool(&mut make, "keytool (making the ad-hoc Android keystore)", SIGNING_LIMIT)?;
     }
     Ok((
         ks_path,

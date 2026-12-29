@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use apple_codesign::{AppleCertificate, CodeSigningCertificateExtension, MachFile, SigningSettings};
 use scion_ios_deploy::signing::{ProvisioningProfile, parse_mobileprovision};
@@ -212,10 +213,14 @@ fn is_debug_key(common_name: Option<&str>) -> bool {
     })
 }
 
+/// How long a tool may take to read a key or a signature.
+const READING_LIMIT: Duration = Duration::from_secs(60);
+
 fn read_output(command: &mut Command) -> Result<String, String> {
     apply_jdk_env(command);
     let program = command.get_program().to_string_lossy().into_owned();
-    let output = command.output().map_err(|e| format!("failed to run {program}: {e}"))?;
+    let output = crate::build_lock::output_within(command, READING_LIMIT)
+        .map_err(|e| crate::release::could_not_run(&program, &e))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
         return Ok(stdout);

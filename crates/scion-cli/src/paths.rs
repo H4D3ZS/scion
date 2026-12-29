@@ -3,8 +3,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 /// Returns the user's home directory (`HOME` or `USERPROFILE`).
 pub fn home_dir() -> PathBuf {
@@ -246,13 +247,11 @@ pub fn jdk_starts(tool: &Path) -> bool {
     }
     let mut answers = ANSWERS.lock().unwrap_or_else(PoisonError::into_inner);
     *answers.get_or_insert_default().entry(java).or_insert_with_key(|java| {
-        Command::new(java)
-            // A crash report holds the environment, and would land in the current directory.
-            .args(["-XX:ErrorFile=/dev/null", "-version"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        // A crash report holds the environment, and would land in the current directory.
+        let mut version = Command::new(java);
+        version.args(["-XX:ErrorFile=/dev/null", "-version"]);
+        // One that hangs does not start either.
+        crate::build_lock::output_within(&mut version, Duration::from_secs(30)).is_ok_and(|answer| answer.status.success())
     })
 }
 
