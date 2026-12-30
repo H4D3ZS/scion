@@ -308,47 +308,50 @@ pub(crate) fn package_name(project_root: &Path) -> Option<String> {
     })
 }
 
+/// The Rust targets a project needs, given what `rustup` lists or why it does not. Without an answer nothing is known
+/// about them, and `rustup target add` would not help.
+fn target_checks(installed: Result<String, String>) -> Vec<DoctorCheck> {
+    let check = |name: &str, ok, detail: String, fix: Option<String>| DoctorCheck {
+        name: format!("rustup:{name}"),
+        ok,
+        optional: false,
+        detail,
+        fix,
+    };
+    let installed = match installed {
+        Ok(installed) => installed,
+        Err(why) => {
+            let fix = "install it from https://rustup.rs, or in a Scion checkout: scripts/setup/bootstrap.sh --only rust";
+            return vec![check("toolchain", false, format!("{why}; the targets are not known"), Some(fix.to_string()))];
+        }
+    };
+    // `scion dev` sends an edit as a wasm guest, whatever the phone is.
+    let mut wanted = vec!["wasm32-unknown-unknown", "aarch64-linux-android"];
+    if cfg!(target_os = "macos") {
+        wanted.extend(["aarch64-apple-ios", "aarch64-apple-ios-sim"]);
+    }
+    wanted
+        .into_iter()
+        .map(|target| match installed.lines().any(|line| line.trim() == target) {
+            true => check(target, true, "installed".to_string(), None),
+            false => check(target, false, "missing rustup target".to_string(), Some(format!("rustup target add {target}"))),
+        })
+        .collect()
+}
+
 /// Runs all host, iOS, Android, and release-shipping toolchain probes.
 pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
     let mut checks = Vec::new();
 
     // 1. Rust targets
-    let installed_targets = Command::new("rustup")
-        .args(["target", "list", "--installed"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-
-    let required_targets: &[&str] = if cfg!(target_os = "macos") {
-        &[
-            "aarch64-apple-ios-sim",
-            "aarch64-apple-ios",
-            "aarch64-linux-android",
-        ]
-    } else {
-        &["aarch64-linux-android"]
-    };
-
-    for target in required_targets {
-        let present = installed_targets.lines().any(|l| l.trim() == *target);
-        checks.push(DoctorCheck {
-            name: format!("rustup:{target}"),
-            ok: present,
-            optional: false,
-            detail: if present {
-                "installed".to_string()
-            } else {
-                "missing rustup target".to_string()
-            },
-            fix: if present {
-                None
-            } else {
-                Some(format!("rustup target add {target}"))
-            },
-        });
-    }
+    checks.extend(target_checks(match Command::new("rustup").args(["target", "list", "--installed"]).output() {
+        Ok(listed) if listed.status.success() => Ok(String::from_utf8_lossy(&listed.stdout).into_owned()),
+        Ok(listed) => Err(format!(
+            "rustup does not say what is installed: {}",
+            String::from_utf8_lossy(&listed.stderr).lines().next().unwrap_or("no reason given")
+        )),
+        Err(why) => Err(format!("rustup cannot be run: {why}")),
+    }));
 
     // 2. Xcode / xcrun simctl (macOS)
     if cfg!(target_os = "macos") {
@@ -554,6 +557,23 @@ mod build_health_tests {
         let dir = std::env::temp_dir().join(format!("scion_doctor_{}_{name}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         dir
+    }
+
+    #[test]
+    fn a_machine_without_rustup_is_not_told_to_add_targets() {
+        let checks = target_checks(Err("rustup cannot be run: No such file or directory".to_string()));
+        assert_eq!(checks.len(), 1);
+        assert!(!checks[0].ok && !checks[0].optional && checks[0].detail.contains("not known"), "{:?}", checks[0]);
+        assert!(checks[0].fix.as_deref().is_some_and(|fix| fix.contains("rustup.rs") && !fix.contains("target add")));
+    }
+
+    #[test]
+    fn the_wasm_target_that_scion_dev_builds_for_is_asked_for() {
+        let checks = target_checks(Ok("aarch64-linux-android\naarch64-apple-ios\naarch64-apple-ios-sim\n".to_string()));
+        let missing: Vec<_> = checks.iter().filter(|check| !check.ok).collect();
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert_eq!(missing[0].name, "rustup:wasm32-unknown-unknown");
+        assert_eq!(missing[0].fix.as_deref(), Some("rustup target add wasm32-unknown-unknown"));
     }
 
     #[test]

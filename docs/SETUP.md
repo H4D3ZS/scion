@@ -4,7 +4,7 @@ From a freshly installed Mac to a checkout that builds, passes its checks and sh
 this commit was accepted with, in [`scripts/setup/versions.env`](../scripts/setup/versions.env).
 
 You need a Mac with Apple silicon, about 60 GB free, and an hour of which most is waiting. Eight gigabytes of memory are
-enough; builds then run two jobs less at a time.
+enough; the gate then runs four compiler jobs at a time, one for each two gigabytes.
 
 ## 1. Two things only you can do
 
@@ -39,16 +39,19 @@ scripts/setup/bootstrap.sh             # installs what is missing; safe to run a
 
 | Part | What | From |
 | --- | --- | --- |
-| `rust` | rustup, the pinned toolchain with clippy, four targets | rust-lang.org |
+| `rust` | rustup, the pinned toolchain with clippy, four targets. The toolchain becomes rustup's default | rust-lang.org; rustup is checked against a SHA-256 in `versions.env`, and checks the rest itself |
 | `cargo-tools` | `cargo-deny`, `cargo-audit` | crates.io, built with their own lockfiles |
 | `jdk` | Eclipse Temurin 21, about 200 MB | GitHub, checked against a SHA-256 in `versions.env` |
-| `android` | command-line tools, platform tools, two platforms, build-tools, the NDK, about 5 GB | Google, after you accept its licences |
+| `android` | command-line tools, platform tools, two platforms, build-tools, the NDK, about 5 GB | Google, after you accept its licences; the first are checked against a SHA-1 in `versions.env` and fetch the rest |
 | `cli` | the `scion` command | this checkout |
 | `gate` | the state directory and the storage guard of the acceptance gate | this checkout |
 
 `--only jdk,android` does those parts alone. `--accept-android-licenses` says that you have read and accept Google's
 licences; without it `sdkmanager` shows them and waits. `--emulator` adds Google's emulator, one system image and the
 virtual device the acceptance runs use, about 5 GB more.
+
+A download whose checksum is not the recorded one is deleted unopened, and the part ends as *failed*. What is there
+already stays, also in another version than the accepted one, which the script then names.
 
 It asks for no password, uses no sudo, does not edit your shell profile and touches no certificate, key or account. For a
 new terminal put the line it prints at its end into your profile.
@@ -75,6 +78,18 @@ scripts use it, and `scion` looks in the same places.
 | `SCION_GATE_HOME` | the lock, logs and rounds of the gate, `~/.scion-gate` by default |
 | `SCION_GATE_JOBS` | compiler jobs at a time; by default one for each two gigabytes of memory |
 | `CARGO_TARGET_DIR` | your own choice of a target directory. The gate ignores it |
+
+**Compilers.** Native code is compiled by Apple's clang from the command-line tools, and for Android by the clang in the
+NDK. Wasm is linked by the `rust-lld` that comes with the toolchain. No LLVM has to be installed beside them.
+
+## The reference apps
+
+```sh
+cargo test -p scion-finance -p scion-travel                         # their tests, headless
+cargo run -p scion-cli --bin scion -- verify --dir examples/scion-finance
+cargo run -p scion-cli --bin scion -- dev --platform android --package scion-finance    # on the attached device
+scripts/package-android-apk.sh scion-finance scion_finance          # a package to install by hand
+```
 
 ## Build files
 
@@ -110,7 +125,11 @@ Nothing is signed for a store until you say with what, and no script here makes,
 - Passwords come from the environment (`SCION_ANDROID_KEYSTORE_PASS`, `SCION_ANDROID_KEY_PASS`,
   `SCION_IOS_P12_PASSWORD`) or from a file that the same name with `_FILE` points at. On the command line, which other
   programs can read, they are refused.
-- `scion ship --stage production --dry-run` says what a store build would still need.
+- `scion ship --stage production --dry-run` runs the checks of a store build and says which would stop it. It does not
+  look at your key. The build itself does so first, and one without a key is refused with the name of the flag and the
+  variable that are missing.
+- Every package for a store or for testers goes through `scion ship`. `scion build`, `deploy` and `phonycode` sign for
+  development and refuse a certificate for distribution.
 - A credential that was ever pasted anywhere is changed where it was issued. Deleting the copy changes nothing.
 
 ## Inference, if you want it

@@ -9,8 +9,12 @@
 
 Run it after scripts/setup/bootstrap.sh, from a checkout with nothing uncommitted. Each check ends as passed, failed,
 unsupported, not-executed, blocked or inconclusive, and only the first counts as good. The record goes to
-$SCION_GATE_HOME/setup/acceptance-<UTC time>/: record.json, record.md and the output of every command.
-What it needed a person for is counted: a machine that is ready asks for nothing.
+$SCION_GATE_HOME/setup/acceptance-<UTC time>/: record.json, record.md and the output of every command. How long the
+installation took, and what needed a person, is added up over every run of bootstrap.sh on this machine.
+
+It exits with 0 when all it was asked for passed, 1 when a check failed, and 2 when one could not be told: blocked,
+inconclusive or unsupported. What was not executed is named at the end and changes nothing. Signing keys that the environment
+names are not passed on: no check here may use one.
 """
 import argparse, datetime, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
@@ -22,15 +26,16 @@ STATES = ("passed", "failed", "unsupported", "not-executed", "blocked", "inconcl
 class Machine:
     def __init__(self, args):
         now = datetime.datetime.now(datetime.timezone.utc)
-        gate = pathlib.Path(os.environ.get("SCION_GATE_HOME", HOME / ".scion-gate"))
-        self.out = pathlib.Path(args.out) if args.out else gate / "setup" / f"acceptance-{now:%Y-%m-%dT%H%M%SZ}"
+        self.gate = pathlib.Path(os.environ.get("SCION_GATE_HOME", HOME / ".scion-gate"))
+        self.out = pathlib.Path(args.out) if args.out else self.gate / "setup" / f"acceptance-{now:%Y-%m-%dT%H%M%SZ}"
         self.out.mkdir(parents=True, exist_ok=True)
         self.args, self.rows, self.work = args, [], pathlib.Path(tempfile.mkdtemp(prefix="scion-acceptance-"))
         # The tools as the gate finds them.
         found = subprocess.run(["bash", "-c", ". scripts/gate/env.sh; env -0"], cwd=ROOT, capture_output=True, text=True).stdout
         self.env = dict(pair.split("=", 1) for pair in found.split("\0") if "=" in pair)
-        for name in ("CARGO_TARGET_DIR", "RUSTC_WRAPPER"):
+        for name in ("CARGO_TARGET_DIR", "RUSTC_WRAPPER", *(name for name in self.env if re.match(r"SCION_(ANDROID|IOS|SIGNING)_|APP_STORE_CONNECT_", name))):
             self.env.pop(name, None)
+        self.shipped = None  # What `scion ship` said about the package it made.
         self.env["SCION_LOCAL_TARGET"] = "1"
         self.env.setdefault("CARGO_BUILD_JOBS", str(max(1, min(os.cpu_count() or 1, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 31))))
         if args.clean:
@@ -71,12 +76,38 @@ def last(pattern):
     return find
 
 
+def report(said):
+    """The JSON object a command printed, among the lines of its progress. Nothing when there is none."""
+    lines = said.splitlines()
+    try:
+        return json.loads("\n".join(lines[lines.index("{"):len(lines) - lines[::-1].index("}")]))
+    except ValueError:
+        return {}
+
+
+def verdict(rows):
+    """The exit status for the checks that ran."""
+    states = {row["state"] for row in rows}
+    return 1 if "failed" in states else 2 if states & {"blocked", "inconclusive", "unsupported"} else 0
+
+
+def installation(records):
+    """The seconds that all runs of bootstrap.sh spent on installing, and the parts that ever needed a person."""
+    rows = [line.split("\t") for record in records for line in record.read_text().splitlines()[1:]]
+    rows = [row for row in rows if len(row) > 3]
+    return sum(int(row[2]) for row in rows), sorted({row[0] for row in rows if row[1] == "manual"})
+
+
+def changed():
+    return subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout
+
+
 def tests(said):
     return str(sum(map(int, re.findall(r"([0-9]+) passed", said)))) + " tests"
 
 
 def gib(path):
-    done = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True).stdout.split()
+    done = subprocess.run(["du", "-skH", str(path)], capture_output=True, text=True).stdout.split()
     return round(int(done[0]) / 2**20, 2) if done else 0.0
 
 
@@ -167,21 +198,42 @@ def release(m):
     if not m.env.get("CC_aarch64_linux_android"):
         m.say("release", "an Android package", "blocked", None, "no Android NDK")
     else:
-        m.expect("release", "an optimized Android package, debug-signed", [*SCION, "ship", "--platform", "android", "--format", "apk", "--ad-hoc", "--static-only",
-                 "--package", "hello-lippie", "--out-dir", str(m.work / "ship")], detail=lambda said: ", ".join(f"{p.name} {p.stat().st_size} bytes" for p in (m.work / "ship").glob("*.apk")))
+        code, said, took = m.run("release", [*SCION, "ship", "--platform", "android", "--format", "apk", "--ad-hoc", "--static-only", "--package", "hello-lippie",
+                                             "--out-dir", str(m.work / "ship")])
+        made = ", ".join(f"{p.name} {p.stat().st_size} bytes" for p in (m.work / "ship").glob("*.apk"))
+        m.shipped = report(said)
+        m.say("release", "an optimized Android package, debug-signed", "passed" if code == 0 and made else "failed", took, made or f"exit {code}")
+        # `scion ship` leaves the fingerprint of what it shipped beside the app. This app is not going to have updates.
+        if "?? scion-abi.lock" in changed().splitlines():
+            (ROOT / "scion-abi.lock").unlink()
     m.expect("release", "an iPhone binary", ["cargo", "build", "--release", "--target", "aarch64-apple-ios", "-p", "scion-gallery", "--bin", "scion-gallery"])
 
 
 def signing(m):
-    # Without an identity a store build must refuse and say what is missing. It may not look like success.
-    code, said, took = m.run("signing", [*SCION, "ship", "--platform", "android", "--format", "aab", "--stage", "production", "--dry-run", "--package", "hello-lippie"])
-    m.say("signing", "a dry run of a store build says what it would need", "passed" if said.strip() and "panicked" not in said else "failed", took, f"exit {code}")
+    ship = [*SCION, "ship", "--platform", "android", "--stage", "production", "--package", "hello-lippie"]
+    if m.shipped is None:
+        m.say("signing", "a package signed with a debug key is reported as one", "not-executed", None, "no package: it is made by the part release")
+    else:
+        found = m.shipped.get("signing") or {}
+        good = found.get("state") == "debug-signed" and "a release key" in found.get("missing", [])
+        m.say("signing", "a package signed with a debug key is reported as one", "passed" if good else "failed", None,
+              f"{found.get('state')}, missing: {', '.join(found.get('missing', [])) or 'nothing'}")
+    code, said, took = m.run("signing", [*ship, "--format", "aab", "--dry-run"])
+    plan = report(said)
+    blockers = plan.get("preflight", {}).get("store_blockers")
+    good = code == 0 and plan.get("dry_run") is True and plan["preflight"].get("policy") == "preview" and isinstance(blockers, list)
+    m.say("signing", "a dry run of a store build says what would block it", "passed" if good else "failed", took,
+          (", ".join(map(str, blockers)) or "nothing but the key, which it does not look at") if good else f"exit {code}, no plan")
+    out = m.work / "store"
+    code, said, took = m.run("signing", [*ship, "--format", "aab", "--out-dir", str(out)])
+    good = code != 0 and "no Android signing keystore supplied" in said and not [p for p in out.glob("**/*") if p.suffix in (".aab", ".apk")]
+    m.say("signing", "a store build without a key is refused, and the refusal names the key", "passed" if good else "failed", took, f"exit {code}")
     m.say("signing", "a real distribution certificate and an upload", "not-executed", None, "needs the owner's accounts and keys, which no script here touches")
 
 
 def documents(m):
-    m.expect("documents", "the generated documents are the committed ones", [*SCION, "docs", "--write"],
-             good=lambda code, said: code == 0 and not subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip())
+    before = changed()
+    m.expect("documents", "the generated documents are the committed ones", [*SCION, "docs", "--write"], good=lambda code, said: code == 0 and changed() == before)
     m.expect("documents", "the guide answers for a task", [*SCION, "docs", "--task", "a login form"], good=lambda code, said: code == 0 and len(said) > 500)
     m.expect("documents", "scion mcp lists its tools", ["bash", "-c", "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | " + " ".join(SCION) + " mcp"],
              good=lambda code, said: '"scion_check"' in said, detail=lambda said: f"{said.count('inputSchema')} tools")
@@ -227,11 +279,10 @@ def main():
                  "free_space_used_gib": round((free - shutil.disk_usage(ROOT).free) / 2**30, 2)}
     finally:
         shutil.rmtree(m.work, ignore_errors=True)
-    setups = sorted((m.out.parent if not args.out else HOME / ".scion-gate/setup").glob("bootstrap-*.tsv"))
-    setup = [line.split("\t") for line in setups[-1].read_text().splitlines()[1:]] if setups else []
+    seconds, by_hand = installation(sorted((m.gate / "setup").glob("bootstrap-*.tsv")))
     record = {"schema": 1, "commit": m.commit, "clean_target": args.clean, "macos": subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip(),
               "rustc": m.run("compile", ["rustc", "-V"])[1].strip(), "cargo": m.run("compile", ["cargo", "-V"])[1].strip(), "seconds": round(time.monotonic() - began),
-              "installation_seconds": sum(int(row[2]) for row in setup if len(row) > 3), "manual_interventions": [row[0] for row in setup if len(row) > 3 and row[1] == "manual"],
+              "installation_seconds": seconds, "manual_interventions": by_hand,
               **sizes, "checks": m.rows}
     (m.out / "record.json").write_text(json.dumps(record, indent=1) + "\n")
     counts = {state: sum(r["state"] == state for r in m.rows) for state in STATES}
@@ -241,7 +292,10 @@ def main():
     lines += ["", f"Installation: {record['installation_seconds']} s, by hand: {', '.join(record['manual_interventions']) or 'nothing'}. Storage: " + ", ".join(f"{k} {v}" for k, v in sizes.items()) + "."]
     (m.out / "record.md").write_text("\n".join(lines) + "\n")
     print("\n" + ", ".join(f"{n} {s}" for s, n in counts.items() if n) + f"\nrecord: {m.out}/record.md")
-    return 1 if counts["failed"] else 0
+    left = [f"{r['part']}: {r['check']}" for r in m.rows if r["state"] == "not-executed"]
+    if left:
+        print("not executed: " + "; ".join(left))
+    return verdict(m.rows)
 
 
 if __name__ == "__main__":

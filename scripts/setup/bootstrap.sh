@@ -1,15 +1,18 @@
 #!/bin/bash
 # usage: scripts/setup/bootstrap.sh [--check] [--only part,part] [--accept-android-licenses] [--emulator]
 #
-# Prepares a Mac for working on Scion: the versions in versions.env, each from its publisher and checked against the
-# checksum recorded there. Run it from a checkout. It can be run again: what is there already is left alone.
+# Prepares a Mac for working on Scion: the versions in versions.env, from their publishers. What it downloads itself
+# (rustup, the JDK, Google's command-line tools) is checked against a checksum recorded there, and is not opened when that
+# differs; rustup, Cargo and sdkmanager check what they fetch. Run it from a checkout. It can be run again: what is there
+# already is left alone, also in another version, which it names.
 #
 #   --check                      looks, installs nothing
 #   --only part,part             of: base xcode rust cargo-tools jdk android cli gate
 #   --accept-android-licenses    you have read and accept Google's SDK licences (sdkmanager shows them otherwise)
 #   --emulator                   also Google's emulator, one system image and the virtual device the acceptance uses
 #
-# It asks for no password, uses no sudo, changes no shell profile, and touches no certificate, key or account. What only
+# It asks for no password, uses no sudo, changes no shell profile, and touches no certificate, key or account. Installing
+# Rust makes the pinned toolchain the default one of rustup. What only
 # a person can do ends as "manual", with what to do. States: present, installed, manual, failed, not-executed.
 # The record, with the seconds each part took, is in $SCION_GATE_HOME/setup/.
 set -u
@@ -36,13 +39,16 @@ part() {
   if [ -n "$by_hand" ]; then say "$name" manual 0 "$found. $by_hand"; [ $worst -lt 2 ] && worst=2; return; fi
   if [ -n "$check" ]; then say "$name" not-executed 0 "$found"; [ $worst -lt 2 ] && worst=2; return; fi
   echo "--- $name: $found; installing"
-  if ( set -e; $install ) && found=$($look 2>&1); then say "$name" installed $((SECONDS - began)) "$found"
-  else say "$name" failed $((SECONDS - began)) "$found"; worst=1; fi
+  # Not in a condition: bash ignores `set -e` there, and an installer would go on after a wrong checksum.
+  ( set -e; $install ); local code=$?
+  if [ $code -ne 0 ]; then say "$name" failed $((SECONDS - began)) "the installation ended with $code"; worst=1
+  elif found=$($look 2>&1); then say "$name" installed $((SECONDS - began)) "$found"
+  else say "$name" failed $((SECONDS - began)) "it was installed, and $found"; worst=1; fi
 }
-# fetch <url> <sha1|sha256> <digest> <file>
+# fetch <url> <sha1|sha256> <digest> <file>   The file is gone again when it is not the one that was recorded.
 fetch() {
-  curl -fL --retry 3 --proto '=https' --tlsv1.2 -o "$4" "$1"
-  [ "$(shasum -a "${2#sha}" "$4" | cut -d ' ' -f 1)" = "$3" ] || { echo "the checksum of $1 is not the one in versions.env"; return 1; }
+  curl -fL --retry 3 --proto '=https' --tlsv1.2 -o "$4" "$1" || { rm -f "$4"; echo "$1 could not be downloaded"; return 1; }
+  [ "$(shasum -a "${2#sha}" "$4" | cut -d ' ' -f 1)" = "$3" ] || { rm -f "$4"; echo "the checksum of $1 is not the one in versions.env: deleted, not opened"; return 1; }
 }
 
 look_base() {
@@ -71,23 +77,28 @@ look_rust() {
   echo "$(rustc -V | cut -d ' ' -f 1-2), $(cargo -V | cut -d ' ' -f 1-2), $(wc -w <<< "$RUST_TARGETS" | tr -d ' ') targets"
 }
 install_rust() {
-  command -v rustup >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+  if ! command -v rustup >/dev/null; then
+    local t; t=$(mktemp -d); fetch "$RUSTUP_URL" sha256 "$RUSTUP_SHA256" "$t/rustup-init" || return 1
+    chmod +x "$t/rustup-init"; "$t/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none; rm -rf "$t"
+  fi
   rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update $(printf -- '--component %s ' $RUST_COMPONENTS) $(printf -- '--target %s ' $RUST_TARGETS)
   rustup default "$RUST_TOOLCHAIN"
 }
 look_cargo_tools() {
   local deny audit; deny=$(cargo deny --version 2>/dev/null | awk '{print $2}'); audit=$(cargo audit --version 2>/dev/null | awk '{print $2}')
   [ -n "$deny" ] || { echo "cargo-deny is not installed"; return 1; }; [ -n "$audit" ] || { echo "cargo-audit is not installed"; return 1; }
-  echo "cargo-deny $deny, cargo-audit $audit"
+  echo "cargo-deny $deny$([ "$deny" = "$CARGO_DENY" ] || echo " (accepted with $CARGO_DENY)"), cargo-audit $audit$([ "$audit" = "$CARGO_AUDIT" ] || echo " (accepted with $CARGO_AUDIT)")"
 }
 install_cargo_tools() { cargo install --locked "cargo-deny@$CARGO_DENY" && cargo install --locked "cargo-audit@$CARGO_AUDIT"; }
 look_jdk() {
   local at; at=$(unset JAVA_HOME; . "$here/../gate/env.sh"; echo "${JAVA_HOME:-}")
   [ -n "$at" ] || { echo "no JDK 21 that works"; return 1; }
-  echo "JDK $(sed -n 's/^JAVA_RUNTIME_VERSION="\([^"]*\)".*/\1/p' "$at/release"), $(sed -n 's/^OS_ARCH="\([^"]*\)".*/\1/p' "$at/release"), makes a key"
+  local v other=; v=$(sed -n 's/^JAVA_RUNTIME_VERSION="\([^"]*\)".*/\1/p' "$at/release")
+  [ "${v#"$JDK"}" != "$v" ] || other=" (accepted with $JDK)"
+  echo "JDK $v, $(sed -n 's/^OS_ARCH="\([^"]*\)".*/\1/p' "$at/release"), makes a key$other"
 }
 install_jdk() {
-  local t; t=$(mktemp -d); fetch "$JDK_ARM64_URL" sha256 "$JDK_ARM64_SHA256" "$t/jdk.tgz"
+  local t; t=$(mktemp -d); fetch "$JDK_ARM64_URL" sha256 "$JDK_ARM64_SHA256" "$t/jdk.tgz" || return 1
   mkdir -p "$HOME/Library/Java/JavaVirtualMachines"; tar -xzf "$t/jdk.tgz" -C "$HOME/Library/Java/JavaVirtualMachines"; rm -rf "$t"
 }
 look_android() {
@@ -101,7 +112,7 @@ install_android() {
   local package want="$ANDROID_PACKAGES" t; [ -n "$emulator" ] && want="$want emulator $ANDROID_IMAGE"
   . "$here/../gate/env.sh"  # sdkmanager needs the JDK
   if [ ! -x "$sdkmanager" ]; then
-    t=$(mktemp -d); fetch "$ANDROID_TOOLS_URL" sha1 "$ANDROID_TOOLS_SHA1" "$t/tools.zip"
+    t=$(mktemp -d); fetch "$ANDROID_TOOLS_URL" sha1 "$ANDROID_TOOLS_SHA1" "$t/tools.zip" || return 1
     mkdir -p "$ANDROID_HOME/cmdline-tools"; unzip -q "$t/tools.zip" -d "$t"; rm -rf "$ANDROID_HOME/cmdline-tools/latest"; mv "$t/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"; rm -rf "$t"
   fi
   # The licences are Google's, between Google and whoever installs. Without the flag it shows them and waits for a yes.
