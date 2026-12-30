@@ -81,6 +81,12 @@ fn a_control_under_something_else_is_found() {
     let behind_a_row = read("home on phone-light", Some("home"), &window(&[button(80.0, json!({ "touch_reaches": "View ``", "comes_free": true }))]));
     assert!(behind_a_row.violations.is_empty());
     assert_eq!(behind_a_row.unreached, 1, "it is not judged, and that is said");
+
+    let mut half = button(80.0, json!({ "touch_reaches": "View ``" }));
+    half["seen"] = json!([20, 100, 80, 11]);
+    assert_eq!(kinds(std::slice::from_ref(&half)), ["control_covered"], "nothing there scrolls");
+    let scroller = json!({ "class": "UIScrollView", "frame": [0, 0, 393, 111], "content": [0, 0, 393, 2000], "children": [half] });
+    assert_eq!(kinds(&[scroller]), NONE);
 }
 
 #[test]

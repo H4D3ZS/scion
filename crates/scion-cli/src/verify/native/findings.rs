@@ -261,7 +261,8 @@ impl Audit<'_> {
         let Some([_, _, width, height]) = rect(&view["frame"]) else { return };
         let outside = view.get("seen").is_some();
         if let Some(instead) = node["touch_reaches"].as_str() {
-            if node["comes_free"] == true {
+            // What a scroller cuts in two is under its edge, and comes out when it is scrolled.
+            if node["comes_free"] == true || (outside && above.scrolls) {
                 self.read.unreached += 1;
                 return;
             }

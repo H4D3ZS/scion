@@ -34,7 +34,7 @@ tree of its native views beside it as `app.json`. The app draws it itself, so ma
 `scion verify --native --dir <app>` generates a small program that opens each route of `Route::every_route`, and shows it
 in eleven looks: four sizes, light and dark, text at 1.0, 1.75 and 3.1 times its size, and right to left. For each it
 writes `<screen>/<look>.png` and `.json`, and all of them on one page, `index.html`, into `target/scion-verify/native` or
-`--out`. `--screen` and `--look phone-light,phone-dark` take some of them. 33 screens in 11 looks took 73 seconds on an M1.
+`--out`. `--screen` and `--look phone-light,phone-dark` take some of them. 33 screens in 11 looks took 73 to 103 seconds on an M1.
 
 | Finding | What it is in the native tree |
 | --- | --- |

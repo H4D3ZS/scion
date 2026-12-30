@@ -17,12 +17,14 @@ in a window, not an iPhone. Pictures and trees are in `~/.scion/evidence/framewo
 
 | What | Outcome |
 |---|---|
-| Finance: 33 screens (26, and 7 in other states) in 11 looks, 363 pictures in 73 s | seen; **failed**: 104 blocking findings, §4 |
-| Travel: 40 screens (26, and 14 in other states) in 11 looks, 440 pictures | seen; **failed**: 46 blocking findings, §4 |
+| Finance: 33 screens (26, and 7 in other states) in 11 looks, 363 pictures, in 73 to 103 s | seen; **failed**: 104 blocking findings, §4 |
+| Travel: 40 screens (26, and 14 in other states) in 11 looks, 440 pictures, in 98 s | seen; **failed**: 46 blocking findings, §4 |
 | The rows of [apple.md](../framework-09/native-ui/apple.md) §3, as an app of 12 screens (`crates/scion-cli/tests/fixtures/native-rows`) | §3 |
 | Hot reload in the window, on Finance | **passed**: two edits of a text, each on the screen after it (picture and tree). A reload took 0.3 s when only the guest was built, and 4.7 to 5.1 s with its crates |
 | `native_verify.rs`: planted faults found in UIKit; UIKit's own views on the first frame; the size and insets of the window; nothing of it in a release build | **passed**, by name (they are ignored by default) |
 | `mac_exit.rs` | **passed**, by name |
+
+Stored pictures: 33 of Finance, compared with those of a second run, were all the same file.
 
 Every picture held still: two in a row were equal in all 803 of the labs.
 
