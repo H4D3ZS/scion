@@ -183,6 +183,7 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
         .iter()
         .map(|c| cx.create_signal(current.categories.contains(c)))
         .collect();
+    picked.iter().for_each(|on| cx.restores(*on));
     let chosen = picked.clone();
 
     let min = Field::new(
@@ -436,6 +437,7 @@ pub fn transaction_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
             .and_then(|t| Category::ALL.iter().position(|c| *c == t.category))
             .unwrap_or(0),
     );
+    cx.restores(category);
     let account_pick = cx.create_signal(
         existing
             .as_ref()

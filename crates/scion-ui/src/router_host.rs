@@ -382,6 +382,7 @@ impl<R: Route> RouterHost<R> {
             move |cx, key: &HostKey<R>| {
                 let entry_id = key.entry.id;
                 let route = key.entry.route.clone();
+                cx.restore_key(router.store().with_state(|state| state.saved_name(entry_id)));
                 let vis_host = Rc::clone(&build_host);
                 let swipe_host = Rc::clone(&build_host);
                 let builder = Rc::clone(&build_fn);

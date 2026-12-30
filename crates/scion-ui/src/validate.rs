@@ -187,12 +187,16 @@ impl Field {
     /// A field starting at `initial` that has to meet `rules`.
     #[must_use]
     pub fn new(cx: &UiContext<'_>, initial: impl Into<String>, rules: Vec<Rule>) -> Self {
-        Self {
+        let field = Self {
             value: cx.create_signal(initial.into()),
             showing: cx.create_signal(false),
             external: cx.create_signal(None),
             rules: cx.create_signal(Rc::new(rules)),
-        }
+        };
+        // Also for a field that chips fill in, and with its error, if one was shown.
+        cx.restores(field.value);
+        cx.restores(field.showing);
+        field
     }
 
     /// A field with no rules, for a value that only needs storing.

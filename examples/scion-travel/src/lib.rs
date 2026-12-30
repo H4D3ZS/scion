@@ -34,7 +34,7 @@ pub mod ui;
 
 pub use travel_domain::{self as domain, data};
 
-use data::{Appearance, Day};
+use data::{Appearance, Day, PlaceRef};
 use domain::discovery::Filter;
 use routes::Route;
 use store::Store;
@@ -153,7 +153,7 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
         let mut ids = a.cities.iter().map(|c| c.id);
         (ids.next().unwrap_or(1), ids.next().unwrap_or(1))
     });
-    App {
+    let app = App {
         store,
         router,
         theme,
@@ -162,7 +162,17 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
         query: cx.create_signal(String::new()),
         compare: cx.create_signal((first, second)),
         filing: cx.create_signal(None),
-    }
+    };
+    // Back where the traveller was after the system ended the app. The search box comes back by itself.
+    cx.restores(app.compare);
+    cx.restores_as(app.filing, |place| place.map(|place| ui::place_as_pair((place.kind, place.id))).save(), |saved| {
+        let place = Option::<(u8, u32)>::restore(saved)?;
+        place.map_or(Some(None), |pair| {
+            ui::place_from_pair(pair).map(|(kind, id)| Some(PlaceRef { kind, id }))
+        })
+    });
+    cx.restores_as(app.filter, |filter| ui::filter_as_text(filter), |saved| ui::filter_from_text(saved).map(Rc::new));
+    app
 }
 
 /// Builds **one** screen on its own, over a store the caller made, and hands back its handle.

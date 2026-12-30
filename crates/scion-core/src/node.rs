@@ -697,8 +697,9 @@ pub struct UiNode {
     pub test_id: Option<String>,
     /// Typography settings.
     pub text_style: ResolvedTextStyle,
-    /// Whether the text is a password. Set the first time the field masks it, and not cleared when the
-    /// user has it shown: [`Self::shown_text`] is what a tool may repeat.
+    /// Whether the text is a password, a code, or marked [private](crate::NodeBuilder::private). Set the first time
+    /// the field masks it, and not cleared when the user has it shown: [`Self::shown_text`] is what a tool may
+    /// repeat.
     pub is_secret: bool,
     /// Background color, corner radius, and border settings.
     pub background: BackgroundStyle,
@@ -804,9 +805,9 @@ impl UiNode {
         self.text.as_deref().map(|text| if is_hidden(text) { crate::REDACTION_PLACEHOLDER } else { text })
     }
 
-    /// Remembers that the text is a password once the style masks it.
+    /// Remembers that the text is a secret once the style masks it or says that the field takes one.
     pub(crate) fn note_masking(&mut self) {
-        self.is_secret |= crate::text_traits::is_masked(self.text_style.font_family.as_deref());
+        self.is_secret |= crate::text_traits::takes_a_secret(self.text_style.font_family.as_deref());
     }
 
     /// Returns `true` if this widget kind displays text by default.

@@ -926,9 +926,8 @@ impl IosMounter {
         self.nav_controller = Some(nav);
     }
 
-    /// Content offset of the scroll container mounted for `id` (`scion dev` carries it across a
-    /// reload that recreates the container).
-    #[cfg(scion_hot)]
+    /// Content offset of the scroll container mounted for `id`. It is saved with the screen, and `scion dev` carries
+    /// it across a reload that recreates the container.
     pub(crate) fn scroll_offset(&self, id: NodeId) -> Option<CGPoint> {
         if !matches!(self.kinds.get(&id), Some(WidgetKind::ScrollView | WidgetKind::LazyList)) {
             return None;

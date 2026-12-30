@@ -937,6 +937,7 @@ pub(crate) fn stepper_named<'a>(
     [decrease, increase]: [String; 2],
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    cx.restores(value);
     cx.hstack(move |cx| {
         cx.button("\u{2212}")
             .a11y_label(decrease)
@@ -1963,6 +1964,7 @@ impl BottomSheet {
         visible: Signal<bool>,
         children: impl FnOnce(&mut UiContext<'_>),
     ) -> NodeBuilder<'a> {
+        cx.restores(visible);
         let theme = self.theme;
         let title = self.title;
         let dismiss = self.dismiss_on_backdrop;
@@ -2317,6 +2319,7 @@ impl<'s> SegmentedControl<'s> {
         cx: &'a mut UiContext<'_>,
         selected: Signal<usize>,
     ) -> NodeBuilder<'a> {
+        cx.restores(selected);
         let theme = self.theme;
         let labels: Vec<String> = self.segments.iter().map(|s| (*s).to_string()).collect();
         let count = labels.len().max(1);
@@ -2466,6 +2469,7 @@ impl Carousel {
         active: Signal<usize>,
         slides: impl FnOnce(&mut UiContext<'_>),
     ) -> NodeBuilder<'a> {
+        cx.restores(active);
         let theme = self.theme;
         let count = self.slide_count;
         let height = self.height;
@@ -2595,6 +2599,7 @@ impl ToggleSwitch {
         cx: &'a mut UiContext<'_>,
         checked: Signal<bool>,
     ) -> NodeBuilder<'a> {
+        cx.restores(checked);
         let theme = self.theme;
         let label = self.label;
         let a11y = label.clone();
@@ -2684,6 +2689,7 @@ impl Checkbox {
         cx: &'a mut UiContext<'_>,
         checked: Signal<bool>,
     ) -> NodeBuilder<'a> {
+        cx.restores(checked);
         let theme = self.theme;
         let label = self.label;
         let a11y = label.clone();

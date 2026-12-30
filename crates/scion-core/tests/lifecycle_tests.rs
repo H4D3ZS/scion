@@ -245,9 +245,6 @@ fn a_screen_that_stays_keeps_its_timers_and_its_play_ends() {
 fn a_snapshot_leaves_out_the_store_of_a_closed_screen() {
     let mut rt = Runtime::new();
     let app_store = rt.create_store::<Draft>(1);
-    let saved = Rc::new(RefCell::new(None));
-    let sink = Rc::clone(&saved);
-    rt.set_snapshot_sink(move |snapshot| *sink.borrow_mut() = Some(snapshot));
     rt.persist_store("app", app_store, u32::to_string, |raw| raw.parse().ok());
     let made = Rc::new(Cell::new(None));
     let out = Rc::clone(&made);
@@ -260,14 +257,11 @@ fn a_snapshot_leaves_out_the_store_of_a_closed_screen() {
         open
     });
     rt.persist_store("draft", made.get().expect("the editor was built"), u32::to_string, |raw| raw.parse().ok());
-    rt.dispatch_lifecycle(LifecycleEvent::Background);
-    let snapshot = saved.take().expect("a snapshot");
+    let snapshot = rt.snapshot_state(|_| None);
     assert_eq!((snapshot.get("app"), snapshot.get("draft")), (Some("1"), Some("5")));
 
-    rt.dispatch_lifecycle(LifecycleEvent::Foreground);
     open.set(Vec::new());
     rt.flush_mutations();
-    rt.dispatch_lifecycle(LifecycleEvent::Background);
-    let snapshot = saved.take().expect("a snapshot");
+    let snapshot = rt.snapshot_state(|_| None);
     assert_eq!((snapshot.get("app"), snapshot.get("draft")), (Some("1"), None));
 }

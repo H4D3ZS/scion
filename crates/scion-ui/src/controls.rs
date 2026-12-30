@@ -364,6 +364,7 @@ pub fn radio_group<'a>(
     selected: Signal<usize>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    cx.restores(selected);
     let options: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
     cx.vstack(move |cx| {
         for (i, label) in options.into_iter().enumerate() {
@@ -429,9 +430,11 @@ pub fn select_picker<'a>(
     selected: Signal<usize>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    cx.restores(selected);
     let label = label.into();
     let options: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
     let expanded = cx.create_signal(false);
+    cx.restores(expanded);
     let shown = options.clone();
     let a11y = label.clone();
     cx.vstack(move |cx| {
@@ -676,8 +679,10 @@ pub fn date_picker_row<'a>(
     from: CalendarDate,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    cx.restores(value);
     let label = label.into();
     let expanded = cx.create_signal(false);
+    cx.restores(expanded);
     let a11y = label.clone();
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
@@ -729,6 +734,24 @@ pub fn date_picker_row<'a>(
     .border(theme.hairline_width, theme.hairline)
     .corner_radius(theme.radius_card)
     .width(Dimension::Percent(100.0))
+}
+
+impl scion_core::Restore for CalendarDate {
+    fn save(&self) -> String {
+        self.to_days().to_string()
+    }
+    fn restore(saved: &str) -> Option<Self> {
+        saved.parse().ok().map(Self::from_days)
+    }
+}
+
+impl scion_core::Restore for TimeOfDay {
+    fn save(&self) -> String {
+        (self.hour, self.minute).save()
+    }
+    fn restore(saved: &str) -> Option<Self> {
+        <(u8, u8)>::restore(saved).map(|(hour, minute)| Self::new(hour, minute))
+    }
 }
 
 /// Wall-clock time of day in 24-hour form (`hour: 0..=23`, `minute: 0..=59`).
@@ -793,6 +816,7 @@ pub fn time_picker<'a>(
     value: Signal<TimeOfDay>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    cx.restores(value);
     let label = label.into();
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
@@ -965,9 +989,11 @@ pub fn calendar_picker_marked<'a>(
     marked: impl Fn(CalendarDate) -> bool + 'static,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    cx.restores(selected);
     let marked: Rc<dyn Fn(CalendarDate) -> bool> = Rc::new(marked);
     let initial = selected.get_untracked();
     let month_anchor = cx.use_state(CalendarDate::new(initial.year, initial.month, 1));
+    cx.restores(month_anchor);
     // What the picker's own padding leaves of the page or the pane it is in.
     let days = Fit::of(cx.viewport()).within_padding(theme.s).room();
     let is_narrow = days < 7.0 * theme.min_hit;

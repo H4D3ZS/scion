@@ -13,6 +13,7 @@ use std::rc::{Rc, Weak};
 use slotmap::SlotMap;
 
 use crate::id::{NodeId, NodeMap, SignalId};
+use crate::restore::{Kept, SavedValue};
 use crate::scope::{HookKind, Scope};
 
 thread_local! {
@@ -148,6 +149,14 @@ struct SignalSlot {
     /// Shared so a reader can let go of the store while its closure runs.
     value: Option<Rc<dyn Any>>,
     subscribers: BTreeSet<NodeId>,
+    /// The scope it was made in, and which hook of it that was.
+    made_in: Scope,
+    place: u64,
+    /// How it is written down when the app leaves the screen, for one that comes back
+    /// ([`UiContext::restores`](crate::UiContext::restores)).
+    kept: Option<Kept>,
+    /// It was bound to a field that takes a secret, so it is never written down.
+    is_secret: bool,
 }
 
 /// A future on its way to the executor, with the scope it was started in.
@@ -333,11 +342,21 @@ impl SignalStoreExt for Rc<RefCell<SignalStore>> {
         let (id, unused) = match kept {
             Some(id) => (id, Some(value)),
             None => {
-                let slot = SignalSlot { value: Some(Rc::new(value)), subscribers: BTreeSet::new() };
+                let slot = SignalSlot {
+                    value: Some(Rc::new(value)),
+                    subscribers: BTreeSet::new(),
+                    made_in: scope.clone(),
+                    place: 0,
+                    kept: None,
+                    is_secret: false,
+                };
                 (store.slots.insert(slot), None)
             }
         };
-        scope.made_signal(kind, of, id);
+        let place = scope.made_signal(kind, of, id);
+        if let Some(slot) = store.slots.get_mut(id) {
+            slot.place = place;
+        }
         if let Some(scope) = store.scopes.last() {
             scope.own_signal(id);
         }
@@ -467,6 +486,39 @@ impl SignalStore {
 }
 
 impl SignalStore {
+    /// Has `signal` written down with its scope from now on, and gives it what was saved in its place. What it holds
+    /// now is what it starts from; a signal that was handed to a tree built again started earlier.
+    ///
+    /// The caller drops what comes back once the store is free.
+    pub(crate) fn keep<T: 'static>(
+        &mut self,
+        signal: Signal<T>,
+        save: impl Fn(&T) -> String + 'static,
+        read: impl FnOnce(&str) -> Option<T>,
+    ) -> Option<Rc<dyn Any>> {
+        let slot = self.slots.get_mut(signal.id).filter(|slot| slot.kept.is_none())?;
+        let kept = Kept::new(slot.value.as_deref()?.downcast_ref::<T>()?, save);
+        let saved = slot.made_in.take_saved_value(slot.place).filter(|_| !slot.is_secret);
+        let saved = saved.and_then(|saved| kept.restored(saved)).and_then(|text| read(&text));
+        slot.kept = Some(kept);
+        let old = slot.value.replace(Rc::new(saved?));
+        self.mark_subscribers_dirty(signal.id);
+        old
+    }
+
+    /// Never writes `id` down, whatever it is bound to later.
+    pub(crate) fn keep_secret(&mut self, id: SignalId) {
+        if let Some(slot) = self.slots.get_mut(id) {
+            slot.is_secret = true;
+        }
+    }
+
+    /// What there is to write down of `id`, and its place in its scope.
+    pub(crate) fn saved_value(&self, id: SignalId) -> Option<(u64, SavedValue)> {
+        let slot = self.slots.get(id).filter(|slot| !slot.is_secret)?;
+        Some((slot.place, slot.kept.as_ref()?.saved(slot.value.as_deref()?)?))
+    }
+
     /// The innermost open scope.
     pub(crate) fn scope(&self) -> Option<Scope> {
         self.scopes.last().cloned()

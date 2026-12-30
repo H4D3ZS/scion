@@ -85,9 +85,10 @@ fn presented<'a>(
     .hidden(true)
 }
 
-/// Whether a presented component is showing. The host writes `false` when the user closes it.
+/// Whether a presented component is showing. The host writes `false` when the user closes it. An alert or a menu
+/// does not come back with the screen; a sheet says itself that it does.
 fn open_part(cx: &mut UiContext<'_>, open: Signal<bool>) {
-    cx.switch(open).tag(part::OPEN).hidden(true);
+    cx.switch_part(open).tag(part::OPEN).hidden(true);
 }
 
 /// A choice. `options` are those of [`part::ITEM`], each with its colon.
@@ -294,6 +295,7 @@ impl BottomSheet {
         visible: Signal<bool>,
         children: impl FnOnce(&mut UiContext<'_>),
     ) -> NodeBuilder<'a> {
+        cx.restores(visible);
         if !native::supports(native::SHEET) {
             return self.mount(cx, visible, children);
         }
@@ -473,6 +475,7 @@ pub fn native_time_picker<'a>(
     value: Signal<TimeOfDay>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    cx.restores(value);
     if !native::supports(native::TIME) {
         return time_picker(cx, label, value, theme);
     }
@@ -525,6 +528,7 @@ fn day_part(
     range: &RangeInclusive<CalendarDate>,
     theme: Theme,
 ) {
+    cx.restores(value);
     let range = range.clone();
     let (min, max) = (range.start().to_days() as f32, range.end().to_days() as f32);
     value_part(cx, move || value.get().to_days() as f32, min, max, theme, move |days| {
@@ -611,6 +615,7 @@ pub fn native_stepper<'a>(
     max: u8,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    cx.restores(value);
     let label = label.into();
     if !native::supports(native::STEPPER) {
         let names = [format!("Decrease, {label}"), format!("Increase, {label}")];
@@ -658,6 +663,7 @@ impl SegmentedControl<'_> {
 
 /// One item for each of `options`, of which `selected` is the current one.
 fn choice_parts(cx: &mut UiContext<'_>, options: &[&str], selected: Signal<usize>) {
+    cx.restores(selected);
     for (i, option) in options.iter().enumerate() {
         item_part(cx, *option, "")
             .reactive(move |patch| patch.set_a11y_state(A11yState::selected(selected.get() == i)))

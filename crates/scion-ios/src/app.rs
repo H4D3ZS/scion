@@ -1309,14 +1309,18 @@ define_class!(
         fn scene_will_connect_to_session_options(
             &self,
             scene: &UIScene,
-            _session: &UISceneSession,
+            session: &UISceneSession,
             connection_options: &UISceneConnectionOptions,
         ) {
             let mtm = MainThreadMarker::from(self);
             // First, so that the app is built for what it was opened with.
             crate::launch::arrive_connection(connection_options);
             if let Some(window_scene) = scene.downcast_ref::<UIWindowScene>() {
+                let left = crate::restoration::take(session);
                 let window = bootstrap_window_for_scene(window_scene, mtm);
+                if left.is_some() {
+                    session.setStateRestorationActivity(left.as_deref());
+                }
                 SCENE_WINDOW.with(|cell| {
                     *cell.borrow_mut() = Some(window);
                 });
@@ -1351,6 +1355,11 @@ define_class!(
         fn scene_did_enter_background(&self, _scene: &UIScene) {
             handle_lifecycle(LifecycleEvent::Background);
             crate::hook_bus::fire(crate::hook_bus::DID_ENTER_BACKGROUND, "");
+        }
+
+        #[unsafe(method_id(stateRestorationActivityForScene:))]
+        fn state_restoration_activity_for_scene(&self, _scene: &UIScene) -> Option<Retained<NSUserActivity>> {
+            crate::restoration::activity()
         }
 
         #[unsafe(method(scene:openURLContexts:))]
@@ -1481,6 +1490,14 @@ fn bootstrap_window_for_scene(
     window
 }
 
+/// What brings the app back to where it is now. `None` without an app, and while a flush holds it.
+pub(crate) fn saved_state() -> Option<scion_core::StateSnapshot> {
+    let save = |state: &IosAppState| {
+        state.runtime.snapshot_state(|id| state.mounter.scroll_offset(id).map(|at| (at.x as f32, at.y as f32)))
+    };
+    APP_STATE.with(|cell| cell.read(save)).ok().flatten()
+}
+
 /// Whether a Scion runtime already runs in this process (one per process: the app's, or that of the
 /// embedded `ScionViewController` on screen).
 pub(crate) fn runtime_booted() -> bool {
@@ -1599,6 +1616,7 @@ fn boot_state(
     let mut runtime = Runtime::with_viewport(viewport);
     let embedded = SHOWN.with(std::cell::Cell::get) != Shown::Window;
     runtime.set_launch_reason(crate::launch::begin(embedded));
+    crate::restoration::give(&mut runtime);
     // Before the builder, which can start a task: one takes both along when it starts.
     run_tasks_in_background(&runtime);
     crate::hook_bus::begin_runtime();

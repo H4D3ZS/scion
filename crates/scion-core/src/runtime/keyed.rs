@@ -97,9 +97,11 @@ where
         let is_kept = kept.is_some();
         let scope = kept.unwrap_or_default();
         // A kept one was in the container of the tree before, whose id means something else in this one.
-        scope.put_in(container);
+        scope.put_in(container, around, *number);
         if is_kept {
             scope.begin_again();
+        } else if let Some(name) = crate::restore::key_text(key) {
+            scope.set_name(name);
         }
         around.made_child(*number, Box::new(key.clone()), scope.clone());
         {

@@ -519,6 +519,7 @@ pub fn map(cx: &mut UiContext<'_>, app: App, id: u32) {
         return;
     }
     let selected = cx.create_signal(0usize);
+    cx.restores(selected);
     let plan_w = cx.viewport().width.max(280.0);
     let is_rtl = cx.viewport().direction.is_rtl();
     let plan_h = 420.0f32;

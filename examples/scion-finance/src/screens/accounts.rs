@@ -203,6 +203,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let form = Form::new(cx, vec![name, last4, balance]);
     let kind = cx.create_signal(AccountKind::ALL.iter().position(|k| *k == seed.kind).unwrap_or(0));
     let chosen_tint = cx.create_signal(seed.tint as usize);
+    cx.restores(chosen_tint);
     let title = if id.is_some() { "Edit account" } else { "New account" };
 
     super::pushed(cx, app, title, move |cx| {

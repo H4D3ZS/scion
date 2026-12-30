@@ -41,12 +41,12 @@ fn restoring_tells_the_host_no_more_than_any_other_navigation() {
     let router = Router::new(&rt, Page::Home);
     router.push(Page::Item(1));
     router.push(Page::Item(2));
-    let saved = router.nav_state();
+    let saved = rt.snapshot_state(|_| None);
     drop(rt);
 
     let mut rt = Runtime::new();
+    rt.restore_state(&saved);
     let router = Router::new(&rt, Page::Home);
-    router.restore_nav_state(&mut rt, &saved).unwrap();
     assert_eq!(rt.enter(|| router.current()), Page::Item(2));
     let ops = rt.flush_mutations();
     assert!(!ops.iter().any(|op| matches!(op, MutationOp::PushRoute { .. })), "a second back stack: {ops:?}");

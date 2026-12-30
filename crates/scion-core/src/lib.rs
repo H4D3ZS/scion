@@ -40,6 +40,7 @@ mod node;
 mod perf;
 mod query;
 mod redact;
+mod restore;
 mod runtime;
 mod scope;
 #[doc(hidden)]
@@ -73,6 +74,7 @@ pub use crate::identity::{
     audit_identity,
 };
 pub use crate::failure::Failure;
+pub use crate::restore::Restore;
 pub use crate::query::{QUERY_DEADLINE_MS, Query, QueryState};
 pub use crate::redact::{REDACTION_PLACEHOLDER, Redacted};
 pub use crate::media::{

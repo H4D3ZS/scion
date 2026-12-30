@@ -454,6 +454,7 @@ pub fn filter_controls(cx: &mut UiContext<'_>, app: App, done: impl Fn() + Clone
 
 /// A heading over a row of chips bound to one bit of `mask` each.
 fn chip_group(cx: &mut UiContext<'_>, title: &str, labels: &[&str], mask: Signal<u32>, theme: Theme) {
+    cx.restores(mask);
     let labels: Vec<String> = labels.iter().map(|s| (*s).to_string()).collect();
     let title = title.to_string();
     cx.vstack(move |cx| {
@@ -483,12 +484,12 @@ fn chip_group(cx: &mut UiContext<'_>, title: &str, labels: &[&str], mask: Signal
 }
 
 /// The bits of `all` that `chosen` holds.
-fn mask_of<T: PartialEq>(all: &[T], chosen: &[T]) -> u32 {
+pub fn mask_of<T: PartialEq>(all: &[T], chosen: &[T]) -> u32 {
     all.iter().enumerate().filter(|(_, v)| chosen.contains(v)).map(|(bit, _)| 1u32 << bit).sum()
 }
 
 /// The values of `all` that `mask` stands for.
-fn picked<T: Copy>(all: &[T], mask: u32) -> Vec<T> {
+pub fn picked<T: Copy>(all: &[T], mask: u32) -> Vec<T> {
     all.iter().enumerate().filter(|(bit, _)| mask & (1 << bit) != 0).map(|(_, v)| *v).collect()
 }
 

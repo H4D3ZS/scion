@@ -1,4 +1,4 @@
-use scion_core::{MutationOp, Runtime, Viewport};
+use scion_core::{MutationOp, Runtime, StateSnapshot, Viewport};
 use scion_router::{Route, Router};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,14 +370,13 @@ fn a_saved_app_starts_again_where_it_was() {
         router.push(SavedRoute::Order(7));
         router.switch_tab(1);
     });
-    let saved = rt.enter(|| router.nav_state());
+    let saved = rt.snapshot_state(|_| None);
     let _ = rt.flush_mutations();
 
-    // A new process: a fresh router at its roots, then the saved text.
+    // A new process, which is told what was saved before the app is built.
     let mut next = Runtime::new();
+    next.restore_state(&saved);
     let restored = Router::with_tabs(&next, vec![SavedRoute::Home, SavedRoute::Account]);
-    assert_eq!(next.enter(|| restored.depth()), 1);
-    assert_eq!(restored.restore_nav_state(&mut next, &saved), Ok(()));
     next.enter(|| {
         assert_eq!(restored.active_tab(), 1, "the tab that was open");
         restored.switch_tab(0);
@@ -400,13 +399,10 @@ fn a_saved_app_starts_again_where_it_was() {
 fn a_switch_to_dark_does_not_take_the_app_back_to_where_it_was_saved() {
     let before = Runtime::new();
     let router = Router::with_tabs(&before, vec![SavedRoute::Home, SavedRoute::Account]);
-    let saved = before.enter(|| {
-        router.push(SavedRoute::Order(1));
-        router.nav_state()
-    });
+    before.enter(|| router.push(SavedRoute::Order(1)));
+    let saved = before.snapshot_state(|_| None);
     let app = |rt: &mut Runtime| {
         let router = Router::with_tabs(rt, vec![SavedRoute::Home, SavedRoute::Account]);
-        assert_eq!(router.restore_nav_state(rt, &saved), Ok(()));
         rt.build(|cx| {
             let ink = if cx.viewport().dark_mode { 0xFFFF_FFFF } else { 0x0000_00FF };
             cx.text("Orders").text_color(ink);
@@ -414,6 +410,7 @@ fn a_switch_to_dark_does_not_take_the_app_back_to_where_it_was_saved() {
         router
     };
     let mut rt = Runtime::new();
+    rt.restore_state(&saved);
     let router = app(&mut rt);
     rt.flush_mutations();
     rt.enter(|| {
@@ -435,30 +432,67 @@ fn a_switch_to_dark_does_not_take_the_app_back_to_where_it_was_saved() {
 
     let mut again = dark.successor();
     let router = app(&mut again);
-    assert_eq!(again.enter(|| router.current()), SavedRoute::Order(1), "an app that starts over goes back");
+    assert_eq!(again.enter(|| router.current()), SavedRoute::Home, "an app that starts over is at its root");
 }
 
 #[test]
-fn a_saved_screen_the_app_no_longer_knows_is_reported_and_the_rest_restored() {
+fn a_saved_screen_the_app_no_longer_knows_is_left_out_and_the_rest_restored() {
     let rt = Runtime::new();
     let router = Router::new(&rt, SavedRoute::Home);
     rt.enter(|| {
         router.push(SavedRoute::Order(1));
         router.push(SavedRoute::Gone);
+        router.push(SavedRoute::Order(2));
     });
-    let saved = rt.enter(|| router.nav_state());
+    let saved = rt.snapshot_state(|_| None);
 
     let mut next = Runtime::new();
+    next.restore_state(&saved);
     let restored = Router::new(&next, SavedRoute::Home);
-    let outcome = restored.restore_nav_state(&mut next, &saved);
-    assert!(outcome.is_err_and(|e| e.contains("gone")), "it says which screen it could not rebuild");
     next.enter(|| {
-        assert_eq!(restored.depth(), 2, "the screens it could read are there");
+        assert_eq!(restored.depth(), 2, "the screens it could read, and none that was opened from the lost one");
         assert_eq!(restored.current(), SavedRoute::Order(1));
     });
 
-    assert!(
-        restored.restore_nav_state(&mut next, "not a snapshot").is_err(),
-        "text from somewhere else is refused"
-    );
+    // Text from somewhere else changes nothing.
+    let mut other = StateSnapshot::new();
+    for (key, _) in saved.entries() {
+        other.insert(key, "not a snapshot");
+    }
+    next.restore_state(&other);
+    assert_eq!(next.enter(|| restored.current()), SavedRoute::Order(1));
+}
+
+thread_local! {
+    static OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The gate is installed after the router is made. What was saved is behind it, not on top of the lock.
+#[test]
+fn a_locked_app_comes_back_locked_and_opens_where_it_was() {
+    let rt = Runtime::new();
+    let router = Router::with_tabs(&rt, vec![SavedRoute::Home, SavedRoute::Account]);
+    rt.enter(|| {
+        router.push(SavedRoute::Order(1));
+        router.present(SavedRoute::Order(2));
+        router.present_sheet("filters", vec![0.5]);
+        // Locked when it was saved, too: the stacks are the tabs' and not the lock's.
+        OPEN.set(false);
+        router.gate(|| OPEN.get(), SavedRoute::Gone);
+    });
+    let saved = rt.snapshot_state(|_| None);
+
+    let mut rt = Runtime::new();
+    rt.restore_state(&saved);
+    let router = Router::with_tabs(&rt, vec![SavedRoute::Home, SavedRoute::Account]);
+    rt.enter(|| {
+        router.gate(|| OPEN.get(), SavedRoute::Gone);
+        assert_eq!((router.current(), router.depth()), (SavedRoute::Gone, 1));
+        OPEN.set(true);
+        router.refresh_gate();
+        assert_eq!((router.current(), router.depth()), (SavedRoute::Order(2), 3));
+        assert!(router.is_modal(), "a screen that was presented comes back as one");
+        router.dismiss();
+        assert_eq!(router.current(), SavedRoute::Order(1));
+    });
 }

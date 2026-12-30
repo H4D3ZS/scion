@@ -9,11 +9,14 @@ use std::rc::Rc;
 use scion::prelude::*;
 use scion::storage::StorageFault;
 
-use crate::data::{Attraction, City, Country, Interest, PlaceKind, PlaceRef, interest_mask, interests_of};
+use crate::data::{
+    Attraction, Budget, City, Country, Interest, PlaceKind, PlaceRef, Region, Season, interest_mask, interests_of,
+};
 use crate::domain::discovery::Filter;
 use crate::format::{days, initials, money, temperature};
 use crate::media::{alt_text, plate_url};
 use crate::routes::Route;
+use crate::screens::discover::{mask_of, picked};
 use crate::store::Store;
 
 /// Everything a screen needs, in one `Copy` handle.
@@ -35,6 +38,49 @@ pub struct App {
     pub compare: Signal<(u32, u32)>,
     /// Which list a place is being filed into, if the sheet is open.
     pub filing: Signal<Option<PlaceRef>>,
+}
+
+/// A place as two numbers, for saved state.
+#[must_use]
+pub const fn place_as_pair((kind, id): (PlaceKind, u32)) -> (u8, u32) {
+    let kind = match kind {
+        PlaceKind::Country => 0,
+        PlaceKind::City => 1,
+        PlaceKind::Attraction => 2,
+    };
+    (kind, id)
+}
+
+/// The place [`place_as_pair`] made `pair` of.
+#[must_use]
+pub const fn place_from_pair((kind, id): (u8, u32)) -> Option<(PlaceKind, u32)> {
+    match kind {
+        0 => Some((PlaceKind::Country, id)),
+        1 => Some((PlaceKind::City, id)),
+        2 => Some((PlaceKind::Attraction, id)),
+        _ => None,
+    }
+}
+
+/// `filter` as [`filter_from_text`] reads it: which of each list is chosen, and the days.
+#[must_use]
+pub fn filter_as_text(filter: &Filter) -> String {
+    let lists = (mask_of(&Region::ALL, &filter.regions), mask_of(&Season::ALL, &filter.seasons));
+    let more = (mask_of(&Budget::ALL, &filter.budgets), interest_mask(&filter.interests));
+    ((lists, more), filter.min_days).save()
+}
+
+/// The filter that was saved as `text`.
+#[must_use]
+pub fn filter_from_text(text: &str) -> Option<Filter> {
+    let (((regions, seasons), (budgets, interests)), min_days) = Restore::restore(text)?;
+    Some(Filter {
+        regions: picked(&Region::ALL, regions),
+        seasons: picked(&Season::ALL, seasons),
+        budgets: picked(&Budget::ALL, budgets),
+        interests: interests_of(interests),
+        min_days,
+    })
 }
 
 impl App {
@@ -414,14 +460,16 @@ impl InterestPicker {
     /// A picker with `already` picked.
     #[must_use]
     pub fn new(cx: &UiContext<'_>, already: &[Interest]) -> Self {
-        Self {
+        let picker = Self {
             answered: Field::new(
                 cx,
                 if already.is_empty() { "" } else { "some" },
                 vec![Rule::required("Pick at least one thing you are after")],
             ),
             picked: cx.create_signal(interest_mask(already)),
-        }
+        };
+        cx.restores(picker.picked);
+        picker
     }
 
     /// What is picked, in the order it is offered.

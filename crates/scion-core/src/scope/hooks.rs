@@ -6,12 +6,13 @@
 //! not ask for again has nobody left who could read it, and is disposed.
 
 use std::any::{Any, TypeId};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::Scope;
 use crate::id::{SignalId, StoreId};
 
 /// What a signal is to the hook that made it. A kept one is only given to a hook of its kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HookKind {
     /// The app wrote it, so it stays as it is.
     State,
@@ -25,6 +26,8 @@ pub(crate) enum HookKind {
 pub(super) struct Hooks {
     signals: Vec<(HookKind, TypeId, SignalId)>,
     stores: Vec<(TypeId, StoreId)>,
+    /// The place of the last signal.
+    place: u64,
     /// How many keyed containers were made.
     containers: u32,
     children: Vec<KeyedScope>,
@@ -45,8 +48,16 @@ fn take_first<I, K>(items: &mut Vec<I>, matches: impl Fn(&I) -> bool, id: impl F
 }
 
 impl Scope {
-    pub(crate) fn made_signal(&self, kind: HookKind, of: TypeId, id: SignalId) {
-        self.0.hooks.borrow_mut().signals.push((kind, of, id));
+    /// Remembers the signal a hook made. The answer stands for the place of the hook: which hooks ran before it, in
+    /// order, and what it is itself. In another process the same place has the same number, and one that a list of
+    /// another length has moved has another.
+    pub(crate) fn made_signal(&self, kind: HookKind, of: TypeId, id: SignalId) -> u64 {
+        let mut hooks = self.0.hooks.borrow_mut();
+        hooks.signals.push((kind, of, id));
+        let mut hasher = DefaultHasher::new();
+        (hooks.place, kind, of).hash(&mut hasher);
+        hooks.place = hasher.finish();
+        hooks.place
     }
 
     pub(crate) fn made_store(&self, of: TypeId, id: StoreId) {
@@ -93,6 +104,23 @@ impl Scope {
         before.children.extend(waiting);
         self.0.signals.borrow_mut().clear();
         self.0.stores.borrow_mut().clear();
+        self.0.scrollers.borrow_mut().clear();
+    }
+
+    /// The signals the hooks made, in order.
+    pub(crate) fn hook_signals(&self) -> Vec<SignalId> {
+        self.0.hooks.borrow().signals.iter().map(|(_, _, id)| *id).collect()
+    }
+
+    /// The children that have a name, with the container each is in.
+    pub(crate) fn named_children(&self) -> Vec<(u32, String, Self)> {
+        let named = |child: &KeyedScope| Some((child.container, child.scope.name()?, child.scope.clone()));
+        let mut found = Vec::new();
+        // One that waits to be asked for again, such as a tab after a switch to dark, is as open as the others.
+        for hooks in [&self.0.before, &self.0.hooks] {
+            found.extend(hooks.borrow().children.iter().filter(|child| child.scope.is_live()).filter_map(named));
+        }
+        found
     }
 
     /// What no hook asked for again, once the builder has run. The children stay: a tab is built

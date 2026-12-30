@@ -154,7 +154,7 @@ pub fn build_finance(cx: &mut UiContext<'_>) -> App {
 /// The handle every screen is given: the store, the router, the theme and the screen-to-screen
 /// state (the filter, the month, the search box, the delete that is waiting to be confirmed).
 fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Theme) -> App {
-    App {
+    let app = App {
         store,
         router,
         theme,
@@ -164,7 +164,15 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
         query: cx.create_signal(String::new()),
         confirm_delete: cx.create_signal(None),
         chosen: cx.create_signal(None),
-    }
+    };
+    // Back where the owner was after the system ended the app. The search box comes back by itself.
+    cx.restores(app.chosen);
+    cx.restores_as(app.month, |day| (day.year, (day.month, day.day)).save(), |saved| {
+        let (year, (month, day)) = Restore::restore(saved)?;
+        Some(Day::new(year, month, day))
+    });
+    cx.restores_as(app.filter, |filter| ui::filter_as_text(filter), |saved| ui::filter_from_text(saved).map(Rc::new));
+    app
 }
 
 /// Builds **one** screen on its own, over a store the caller made, and hands back its handle.

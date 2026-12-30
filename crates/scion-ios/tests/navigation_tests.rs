@@ -171,10 +171,10 @@ fn a_deep_link_and_a_restored_app_move_the_bar_without_a_press() {
     assert!(rt.enter(|| router.handle_deep_link("app://trip/4")));
     assert_eq!(bar.settle(&mut rt), BarStep { rebuild: false, select: Some(Some(1)) });
     assert_eq!(rt.enter(|| router.current()), Page::Trip(4));
-    let saved = rt.enter(|| router.nav_state());
+    let saved = rt.snapshot_state(|_| None);
 
     let (mut rt, router, mut bar) = tabbed();
-    router.restore_nav_state(&mut rt, &saved).unwrap();
+    rt.restore_state(&saved);
     bar.settle(&mut rt);
     assert_eq!(bar.selected, Some(1));
     assert_eq!(rt.enter(|| router.current()), Page::Trip(4));

@@ -226,20 +226,15 @@ fn persistent_counter(rt: &mut Runtime) -> scion_core::Store<Counter> {
 
 #[test]
 fn backgrounding_snapshots_state_that_a_new_process_restores() {
-    let saved = Rc::new(RefCell::new(Vec::new()));
-
     let mut first = Runtime::new();
     let store = persistent_counter(&mut first);
     // The event sent while backgrounding is part of the snapshot.
     first.on_lifecycle(store, |event| {
         (event == LifecycleEvent::Background).then_some(CounterEvent::Add(1))
     });
-    let sink = Rc::clone(&saved);
-    first.set_snapshot_sink(move |snapshot| *sink.borrow_mut() = snapshot.to_bytes());
     first.enter(|| store.dispatch(CounterEvent::Add(41)));
-    first.dispatch_lifecycle(LifecycleEvent::Inactive);
-    assert!(saved.borrow().is_empty());
     first.dispatch_lifecycle(LifecycleEvent::Background);
+    let saved = first.snapshot_state(|_| None).to_bytes();
     drop(first);
 
     let mut second = Runtime::new();
@@ -251,8 +246,8 @@ fn backgrounding_snapshots_state_that_a_new_process_restores() {
         id
     });
     second.flush_mutations();
-    let snapshot = StateSnapshot::from_bytes(&saved.borrow()).expect("valid snapshot");
-    assert_eq!(second.restore_state(&snapshot), 1);
+    let snapshot = StateSnapshot::from_bytes(&saved).expect("valid snapshot");
+    second.restore_state(&snapshot);
     assert_eq!(second.enter(|| store.state().total), 42);
     assert!(second.flush_mutations().contains(&MutationOp::SetText {
         id: label,
@@ -269,7 +264,7 @@ fn restoring_unreadable_state_leaves_the_store_alone() {
     let mut snapshot = StateSnapshot::new();
     snapshot.insert("counter", "not a number");
     snapshot.insert("removed_feature", "1");
-    assert_eq!(rt.restore_state(&snapshot), 0);
+    rt.restore_state(&snapshot);
     assert_eq!(rt.enter(|| store.state().total), 7);
 }
 

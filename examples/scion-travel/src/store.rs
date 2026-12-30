@@ -84,7 +84,7 @@ impl Store {
         };
         let store = Self {
             atlas: cx.create_signal(Rc::new(document)),
-            revision: cx.create_signal(0),
+            revision: Self::first_revision(cx),
             today,
             file: cx.create_signal(Some(Rc::new(file))),
             fault: cx.create_signal(fault),
@@ -95,12 +95,19 @@ impl Store {
         store
     }
 
+    /// Screens are keyed on the revision, and what a screen kept while the app was away is found under its key.
+    fn first_revision(cx: &UiContext<'_>) -> Signal<u64> {
+        let revision = cx.create_signal(0);
+        cx.restores(revision);
+        revision
+    }
+
     /// A store with no file behind it at all, for a headless layout test.
     #[must_use]
     pub fn in_memory(cx: &UiContext<'_>, today: Day) -> Self {
         Self {
             atlas: cx.create_signal(Rc::new(generate(today))),
-            revision: cx.create_signal(0),
+            revision: Self::first_revision(cx),
             today,
             file: cx.create_signal(None),
             fault: cx.create_signal(None),

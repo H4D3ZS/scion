@@ -2,6 +2,7 @@
 //! native view escape hatch hooks, and minimal-delta `MutationOp` emission.
 
 mod keyed;
+mod restoring;
 
 use std::any::Any;
 use std::cell::{Ref, RefCell, RefMut};
@@ -16,7 +17,7 @@ use crate::clock::VirtualClock;
 use crate::embed::{GestureOwnership, NativeViewSlot, NavigationEvent, PlatformViewState, WebViewConfig, intersect};
 use crate::focus::FocusManager;
 use crate::id::{HandlerId, NodeId, NodeMap, SignalId, StoreId, TimerId};
-use crate::lifecycle::{LaunchReason, LifecycleEvent, StateSnapshot};
+use crate::lifecycle::{LaunchReason, LifecycleEvent};
 use crate::media::{ImageFetcher, ImageLoader};
 use crate::media::Rgba;
 use crate::component::{Binding, Hosts, Property};
@@ -34,6 +35,7 @@ use crate::node::{
     LayoutStyle, NodePatch, ResponsiveCondition, ResponsiveRule, ResponsiveStyle, ScrollAxis, Size,
     ResolvedTextStyle, UiNode, VisibilityStyle,
 };
+use crate::restore::{Restore, ScrollBacks};
 use crate::scope::{Ended, HookKind, Scope};
 use crate::semantics::SemanticsNode;
 use crate::signal::{
@@ -44,7 +46,6 @@ use crate::store::{StoreDebugSnapshot, StoreTransitionRecord};
 use crate::store::{
     Bloc, ClockHub, EffectDispatcher, MainThreadWaker, Store, StoreObserver, StoreRegistry,
     TaskHandle, TaskSpawner, enter_store_registry, install_default_store_registry,
-    replace_state_on_registry, with_state_on_registry,
 };
 use crate::surface::{Corners, Gradient, Shadow, SurfaceStyle};
 use crate::viewport::{Appearance, FluidValue, Insets, Orientation, SizeClass, SizeTier, ThemeStyle, Viewport};
@@ -55,7 +56,6 @@ type OnAppearHook = Box<dyn Fn()>;
 type NativeViewHook = Box<dyn Fn(&mut dyn Any)>;
 type LifecycleHandler = Box<dyn Fn(LifecycleEvent)>;
 type LaunchHandler = Box<dyn Fn(&LaunchReason)>;
-type SnapshotSink = Box<dyn Fn(StateSnapshot)>;
 type DisposeHook = Box<dyn FnOnce()>;
 type LazyItemBuilder = Box<dyn Fn(&mut UiContext<'_>, usize) -> NodeId>;
 
@@ -66,7 +66,7 @@ struct Handler {
     run: EventCallback,
 }
 
-/// A store whose state survives process death through a [`StateSnapshot`].
+/// A store whose state survives process death through a [`StateSnapshot`](crate::StateSnapshot).
 struct PersistedStore {
     key: String,
     store: StoreId,
@@ -156,8 +156,11 @@ pub struct Runtime {
     launch_handlers: Vec<(Option<Scope>, LaunchHandler)>,
     /// What [`UiContext::own`] was given outside any container.
     owned: Vec<Box<dyn std::any::Any>>,
-    persisted_stores: Vec<PersistedStore>,
-    snapshot_sink: Option<SnapshotSink>,
+    persisted_stores: RefCell<Vec<PersistedStore>>,
+    /// Saved stores that nobody has asked for yet.
+    saved_stores: RefCell<BTreeMap<String, String>>,
+    /// Where the scrollers of the screens that came back were, until the next layout.
+    scroll_backs: ScrollBacks,
     /// Keyed signals and extras captured across hot reloads (`scion dev`).
     #[cfg(any(debug_assertions, feature = "devtools"))]
     hot: RefCell<crate::hot::HotRegistry>,
@@ -242,8 +245,9 @@ impl Runtime {
             launch: LaunchReason::User,
             launch_handlers: Vec::new(),
             owned: Vec::new(),
-            persisted_stores: Vec::new(),
-            snapshot_sink: None,
+            persisted_stores: RefCell::default(),
+            saved_stores: RefCell::default(),
+            scroll_backs: Vec::new(),
             #[cfg(any(debug_assertions, feature = "devtools"))]
             hot: RefCell::new(crate::hot::HotRegistry::default()),
             play_ends: HashMap::new(),
@@ -328,6 +332,8 @@ impl Runtime {
         let mut next =
             Self::over(Rc::clone(&self.signals), Rc::clone(&self.stores), Rc::clone(&self.clock_hub), viewport);
         next.takes_over = true;
+        next.saved_stores = std::mem::take(&mut self.saved_stores);
+        next.scroll_backs = std::mem::take(&mut self.scroll_backs);
         next
     }
 
@@ -413,8 +419,7 @@ impl Runtime {
     }
 
     /// Delivers an application lifecycle event from the platform host to every
-    /// [`Self::on_lifecycle`] store, then hands a fresh [`StateSnapshot`] to the
-    /// [`Self::set_snapshot_sink`] callback when the app is backgrounded.
+    /// [`Self::on_lifecycle`] store.
     ///
     /// Returns `false` without delivering anything when the app is already in that state, because
     /// hosts can report the same transition twice. Memory warnings are always delivered.
@@ -431,11 +436,6 @@ impl Runtime {
         for (scope, handler) in &self.lifecycle_handlers {
             let _scope = scope.as_ref().map(enter_scope);
             handler(event);
-        }
-        if event == LifecycleEvent::Background
-            && let Some(sink) = &self.snapshot_sink
-        {
-            sink(self.snapshot_state());
         }
         true
     }
@@ -486,73 +486,6 @@ impl Runtime {
             handler(&self.launch);
         }
         !self.launch_handlers.is_empty()
-    }
-
-    /// Includes `store` in [`Self::snapshot_state`] under `key`. `decode` returns `None` for state
-    /// it cannot read, such as state saved by an older version of the app.
-    ///
-    /// A store of a [`UiContext::keyed`] child, such as a routed screen, is in the snapshot for as
-    /// long as the child is there.
-    ///
-    /// Snapshots are written to disk unencrypted. Keep tokens and passwords in `SecureStorage`.
-    pub fn persist_store<B: Bloc>(
-        &mut self,
-        key: impl Into<String>,
-        store: Store<B>,
-        encode: impl Fn(&B::State) -> String + 'static,
-        decode: impl Fn(&str) -> Option<B::State> + 'static,
-    ) {
-        let key = key.into();
-        self.persisted_stores.retain(|entry| entry.key != key);
-        let save_registry = Rc::clone(&self.stores);
-        let load_registry = Rc::clone(&self.stores);
-        self.persisted_stores.push(PersistedStore {
-            key,
-            store: store.id(),
-            encode: Box::new(move || {
-                with_state_on_registry::<B, _>(&save_registry, store.id(), &encode)
-            }),
-            restore: Box::new(move |raw| {
-                decode(raw).is_some_and(|state| {
-                    replace_state_on_registry::<B>(&load_registry, store.id(), state)
-                })
-            }),
-        });
-    }
-
-    /// Encodes the state of every [`Self::persist_store`] store.
-    pub fn snapshot_state(&self) -> StateSnapshot {
-        let mut snapshot = StateSnapshot::new();
-        for entry in &self.persisted_stores {
-            snapshot.insert(entry.key.clone(), (entry.encode)());
-        }
-        snapshot
-    }
-
-    /// Restores every [`Self::persist_store`] store that `snapshot` covers and whose state still
-    /// decodes, updating the nodes that read it. Returns the number restored.
-    ///
-    /// Called in the app's builder it does nothing when the tree is built over the state of another
-    /// ([`Self::successor`]), which is newer than any snapshot.
-    pub fn restore_state(&mut self, snapshot: &StateSnapshot) -> usize {
-        if self.is_restyling() {
-            return 0;
-        }
-        let _sig_guard = enter_store(&self.signals);
-        let _store_guard = enter_store_registry(&self.stores);
-        self.persisted_stores
-            .iter()
-            .filter(|entry| {
-                snapshot
-                    .get(&entry.key)
-                    .is_some_and(|raw| (entry.restore)(raw))
-            })
-            .count()
-    }
-
-    /// Sets the callback that saves the [`StateSnapshot`] taken each time the app is backgrounded.
-    pub fn set_snapshot_sink(&mut self, sink: impl Fn(StateSnapshot) + 'static) {
-        self.snapshot_sink = Some(Box::new(sink));
     }
 
     /// Where the native view mounted at `id` sits on screen, or `None` when `id` is not a laid-out
@@ -1464,6 +1397,10 @@ impl Runtime {
 
     fn remove_subtree_recursive(&mut self, id: NodeId) {
         self.executor.cancel_owned_by(id);
+        // The signal can outlive its field, and is no less of a secret then.
+        if let Some(binding) = self.text_bindings.get(&id).filter(|_| self.nodes.get(id).is_some_and(|node| node.is_secret)) {
+            self.signals.borrow_mut().keep_secret(binding.id());
+        }
         let children = self
             .nodes
             .get(id)
@@ -1535,7 +1472,7 @@ impl Runtime {
         self.lifecycle_handlers.retain(|(scope, _)| scope.as_ref().is_none_or(Scope::is_live));
         self.launch_handlers.retain(|(scope, _)| scope.as_ref().is_none_or(Scope::is_live));
         // By store, not by scope: a screen may persist a store of the app.
-        self.persisted_stores.retain(|entry| !stores.contains(&entry.store));
+        self.persisted_stores.get_mut().retain(|entry| !stores.contains(&entry.store));
         self.dispose_owned(&stores, &signals);
     }
 
@@ -2665,6 +2602,10 @@ impl Runtime {
         } else if self.root.is_none() {
             self.root = Some(id);
         }
+        if matches!(kind, WidgetKind::ScrollView | WidgetKind::LazyList) {
+            let was_at = self.signals.borrow().hook_scope().own_scroller(id);
+            self.scroll_backs.extend(was_at.map(|(x, y)| (id, x, y)));
+        }
         self.layout_dirty = true;
         id
     }
@@ -2934,6 +2875,61 @@ impl<'a> UiContext<'a> {
         self.runtime.ui_poster()
     }
 
+    /// Has `signal` come back with the screen after the system ended the app in the background. Everything that a
+    /// control of the framework is bound to does so by itself: fields, switches, choices, open sheets. Use this
+    /// for what the user chose in another way, above all when something that comes back depends on it: a sheet
+    /// about item 7 needs to know the 7.
+    ///
+    /// It has the saved value when this returns, so call it right after the hook that made the signal, before
+    /// anything is computed from it. The same goes for what [`Self::dynamic`] and [`Self::keyed`] are keyed on: what
+    /// is under a key is found under the same key. Not for secrets, and not for what the app can load or compute.
+    ///
+    /// ```
+    /// use scion_core::Runtime;
+    /// let app = |rt: &mut Runtime| rt.build(|cx| {
+    ///     let editing = cx.use_state(None::<u32>);
+    ///     cx.restores(editing);
+    ///     cx.reactive_text(move || format!("{:?}", editing.get()));
+    ///     editing
+    /// });
+    /// let mut rt = Runtime::new();
+    /// let editing = app(&mut rt);
+    /// rt.flush_mutations();
+    /// editing.set(Some(7));
+    /// let saved = rt.snapshot_state(|_| None); // the host does this as the app leaves the screen
+    /// drop(rt);
+    ///
+    /// let mut rt = Runtime::new(); // a new process
+    /// rt.restore_state(&saved);
+    /// let editing = app(&mut rt);
+    /// rt.flush_mutations();
+    /// assert_eq!(editing.get_untracked(), Some(7));
+    /// ```
+    pub fn restores<T: Restore>(&self, signal: Signal<T>) {
+        self.restores_as(signal, T::save, T::restore);
+    }
+
+    /// [`Self::restores`] for a type without a text of its own. `read` answers `None` for a text it cannot read.
+    pub fn restores_as<T: 'static>(
+        &self,
+        signal: Signal<T>,
+        save: impl Fn(&T) -> String + 'static,
+        read: impl FnOnce(&str) -> Option<T>,
+    ) {
+        let replaced = self.runtime.signals.borrow_mut().keep(signal, save, read);
+        // Outside the borrow: a value may hold what writes a signal when it goes.
+        drop(replaced);
+    }
+
+    /// Names the [`Self::keyed`] child that is being built, first thing in its builder, for one whose key has no text
+    /// of its own. What it kept is found by the name, so the name belongs to the child and not to its place.
+    #[doc(hidden)]
+    pub fn restore_key(&self, name: String) {
+        if let Some(scope) = self.runtime.scope() {
+            scope.set_name(name);
+        }
+    }
+
     /// React's `useMemo` / a Flutter computed getter: a signal holding `compute()`, recomputed
     /// whenever a signal `compute` reads changes. Dependents update only when the value differs.
     ///
@@ -3171,6 +3167,7 @@ impl<'a> UiContext<'a> {
     /// assert_eq!(rt.enter(|| volume.get_untracked()), 70.0);
     /// ```
     pub fn slider(&mut self, value: Signal<f32>, range: std::ops::RangeInclusive<f32>) -> NodeBuilder<'_> {
+        self.restores(value);
         self.control(WidgetKind::Slider, ControlStyle::slider(range))
             .reactive(move |patch| patch.set_control_value(value.get()))
             .on_value_changed(move |new| {
@@ -3181,6 +3178,13 @@ impl<'a> UiContext<'a> {
     /// Creates a native [`WidgetKind::Switch`] bound both ways to `on`. Name it with
     /// [`NodeBuilder::a11y_label`].
     pub fn switch(&mut self, on: Signal<bool>) -> NodeBuilder<'_> {
+        self.restores(on);
+        self.switch_part(on)
+    }
+
+    /// [`Self::switch`] for a component that uses one to talk to the host. It does not come back with the screen.
+    #[doc(hidden)]
+    pub fn switch_part(&mut self, on: Signal<bool>) -> NodeBuilder<'_> {
         self.control(WidgetKind::Switch, ControlStyle::default())
             .reactive(move |patch| patch.set_control_value(f32::from(u8::from(on.get()))))
             .on_value_changed(move |new| {
@@ -3263,6 +3267,7 @@ impl<'a> UiContext<'a> {
     /// Reading `binding` keeps the native input text synchronized when Rust updates the signal,
     /// and native `TextChanged` events write back into `binding`.
     pub fn text_input(&mut self, binding: Signal<String>) -> NodeBuilder<'_> {
+        self.restores(binding);
         let id = self
             .runtime
             .alloc_node(WidgetKind::TextInput, self.current_parent);
@@ -3280,6 +3285,7 @@ impl<'a> UiContext<'a> {
     /// Creates a multi-line [`WidgetKind::RichTextInput`] with two-way [`Signal<String>`] binding.
     /// It shows three lines at first; change that with [`NodeBuilder::min_lines`].
     pub fn rich_text_input(&mut self, binding: Signal<String>) -> NodeBuilder<'_> {
+        self.restores(binding);
         let id = self
             .runtime
             .alloc_node(WidgetKind::RichTextInput, self.current_parent);
@@ -4100,6 +4106,18 @@ impl<'a> NodeBuilder<'a> {
     pub fn content_type(self, content: crate::TextContent) -> Self {
         self.takes(Property::Entry);
         self.edit_font_family(|existing| crate::text_traits::set_content(existing, content))
+    }
+
+    /// Marks what this field holds as a secret that the user may see, such as the number of a card. It is not saved
+    /// with the screen when the app leaves it, and no tool repeats it. A field that masks its text, or whose
+    /// [`Self::content_type`] is a password or a code, is one already.
+    #[track_caller]
+    pub fn private(self) -> Self {
+        self.takes(Property::Entry);
+        if let Some(node) = self.runtime.nodes.get_mut(self.id) {
+            node.is_secret = true;
+        }
+        self
     }
 
     /// Chooses which letters the keyboard makes capital by itself. Without it, those that fit

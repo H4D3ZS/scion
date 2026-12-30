@@ -350,6 +350,13 @@ pub(crate) fn is_masked(family: Option<&str>) -> bool {
     family.and_then(|f| f.strip_prefix(TEXT_TRAITS_PREFIX)).is_some_and(|list| list.split(',').any(|item| item.trim() == "secure"))
 }
 
+/// Whether what is typed into a field of this family is a secret: it is masked, or the field asks for a password or
+/// a code. A field of boxes for a passcode shows its digits and masks nothing.
+pub(crate) fn takes_a_secret(family: Option<&str>) -> bool {
+    use TextContent::{NewPassword, OneTimeCode, Password};
+    is_masked(family) || matches!(TextEntry::parse(family).content, Some(Password | NewPassword | OneTimeCode))
+}
+
 /// `existing` with one item set, everything else kept.
 pub(crate) fn set(existing: Option<&str>, name: &str, value: &str) -> Option<String> {
     let mut next = existing.map(items).unwrap_or_default();

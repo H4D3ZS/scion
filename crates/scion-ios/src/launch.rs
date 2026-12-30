@@ -63,7 +63,7 @@ pub(crate) fn arrive(reason: LaunchReason, claim: Option<&str>) -> bool {
 /// or is one iOS disconnected to save memory and connects again. A screen `embedded` in a host app is
 /// opened by the host each time.
 pub(crate) fn begin(embedded: bool) -> LaunchReason {
-    let again = OPENED.with(|opened| opened.replace(true));
+    let again = OPENED.with(|opened| opened.replace(true)) || crate::restoration::waits();
     ARRIVALS.with(|arrivals| {
         let mut arrivals = arrivals.borrow_mut();
         if arrivals.first().is_none() {

@@ -10,7 +10,9 @@ use crate::domain::discovery::stop_candidates;
 use crate::domain::trip::{self, Plan, TRAVELLERS, at_minute, can_start_on, pace_of, reckon};
 use crate::format::{clock, countdown, date_range, days, long_date, money, percent, weekday_short};
 use crate::routes::Route;
-use crate::ui::{App, eyebrow, hero_meta, hero_title, nothing_here, plate, prose, section_heading};
+use crate::ui::{
+    App, eyebrow, hero_meta, hero_title, nothing_here, place_as_pair, place_from_pair, plate, prose, section_heading,
+};
 
 /// A [`Day`] as the calendar control's own date.
 fn calendar(day: Day) -> CalendarDate {
@@ -244,6 +246,7 @@ pub fn day(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize) {
     let unit = app.currency();
     // The stop whose note is open, and the note as it is being written.
     let noting = cx.create_signal(None::<u32>);
+    cx.restores(noting);
     let writing = cx.create_signal(false);
     let note_field = Field::plain(cx, "");
 
@@ -374,6 +377,9 @@ pub fn add_stop(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize)
     }
     let query = cx.create_signal(String::new());
     let chosen = cx.create_signal(None::<(PlaceKind, u32)>);
+    cx.restores_as(chosen, |chosen| chosen.map(place_as_pair).save(), |saved| {
+        Option::<(u8, u32)>::restore(saved)?.map(place_from_pair).map_or(Some(None), |place| place.map(Some))
+    });
     // The choice is a field too, so one submit decides the screen.
     let picked = Field::new(cx, "", vec![Rule::required("Choose somewhere to go")]);
     let hour = cx.create_signal(9u8);

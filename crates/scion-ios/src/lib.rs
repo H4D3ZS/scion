@@ -61,6 +61,8 @@ pub(crate) mod background;
 #[cfg(target_os = "ios")]
 pub mod brownfield;
 #[cfg(target_os = "ios")]
+mod restoration;
+#[cfg(target_os = "ios")]
 pub mod secure_storage;
 #[cfg(target_os = "ios")]
 pub mod embed;

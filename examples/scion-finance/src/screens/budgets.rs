@@ -303,6 +303,7 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let category = cx.create_signal(
         Category::SPENDING.iter().position(|c| *c == seed.category).unwrap_or(0),
     );
+    cx.restores(category);
     let period = cx.create_signal(Period::ALL.iter().position(|p| *p == seed.period).unwrap_or(1));
     let carry = cx.create_signal(seed.carry_over);
     let title = if id.is_some() { "Edit budget" } else { "New budget" };

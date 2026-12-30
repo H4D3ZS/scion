@@ -226,7 +226,18 @@ impl LayoutEngine {
         measurer: &mut impl TextMeasurer,
         available_space: TaffySize<AvailableSpace>,
     ) -> Vec<MutationOp> {
-        self.run(runtime, measurer, available_space)
+        let ops = self.run(runtime, measurer, available_space);
+        // A screen that came back is scrolled to where it was, now that its content has a height.
+        for (node, x, y) in runtime.take_scroll_backs() {
+            use crate::motion::{MotionCommand, MotionKind, enqueue};
+            if y > 0.0 {
+                enqueue(MotionCommand { node, kind: MotionKind::ScrollTo { y, animated: false }, haptic: None });
+            }
+            if x > 0.0 {
+                enqueue(MotionCommand { node, kind: MotionKind::ScrollToX { x, animated: false }, haptic: None });
+            }
+        }
+        ops
     }
 
     /// The layout pass behind both public methods. Takes `dyn` because taffy compiles all its

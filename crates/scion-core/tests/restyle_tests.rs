@@ -546,7 +546,7 @@ fn a_switch_does_not_bring_an_old_snapshot_back() {
     });
     assert!(!rt.is_restyling());
     assert_eq!(cart.state(), ["socks", "shoes"]);
-    assert_eq!(rt.snapshot_state().get("cart"), Some("socks,shoes"), "and it is still saved");
+    assert_eq!(rt.snapshot_state(|_| None).get("cart"), Some("socks,shoes"), "and it is still saved");
 
     let mut again = rt.successor();
     assert_eq!(build(&mut again).state(), ["socks"], "an app that starts over starts from what was saved");

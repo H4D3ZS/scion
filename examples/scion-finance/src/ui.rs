@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use scion::prelude::*;
 
-use crate::data::{Category, Day, Transaction};
+use crate::data::{Category, Cents, Day, Transaction};
 use crate::domain::budget::{Standing, Verdict};
 use crate::domain::search::Filter;
 use crate::format::{initials, money, short_date, signed_money};
@@ -36,6 +36,30 @@ pub struct App {
     pub confirm_delete: Signal<Option<u32>>,
     /// The transaction that stands beside the ledger on a wide window.
     pub chosen: Signal<Option<u32>>,
+}
+
+/// An account, the names of categories, an amount from and to, a day from and to, and a text.
+type FilterParts = ((Option<u32>, Vec<String>), ((Option<Cents>, Option<Cents>), ((Option<DayParts>, Option<DayParts>), String)));
+type DayParts = (i32, (u32, u32));
+
+/// `filter` as [`filter_from_text`] reads it.
+#[must_use]
+pub fn filter_as_text(filter: &Filter) -> String {
+    let day = |day: Day| (day.year, (day.month, day.day));
+    let names = filter.categories.iter().map(|category| category.label().to_owned()).collect();
+    let days = (filter.from.map(day), filter.to.map(day));
+    let parts: FilterParts =
+        ((filter.account, names), ((filter.min_amount, filter.max_amount), (days, filter.text.clone())));
+    parts.save()
+}
+
+/// The filter that was saved as `text`.
+#[must_use]
+pub fn filter_from_text(text: &str) -> Option<Filter> {
+    let day = |(year, (month, day)): DayParts| Day::new(year, month, day);
+    let ((account, names), ((min_amount, max_amount), ((from, to), text))) = FilterParts::restore(text)?;
+    let categories = names.iter().map(|name| Category::from_label(name)).collect::<Option<_>>()?;
+    Some(Filter { account, categories, min_amount, max_amount, from: from.map(day), to: to.map(day), text })
 }
 
 impl App {

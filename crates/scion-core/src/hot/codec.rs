@@ -11,6 +11,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::restore::Restore;
+
 type EncodeFn = Rc<dyn Fn(&dyn Any) -> Option<String>>;
 type DecodeFn = Rc<dyn Fn(&str) -> Option<Box<dyn Any>>>;
 
@@ -93,55 +95,8 @@ pub fn codec_for<T: 'static>() -> Option<HotCodec> {
     builtin(id)
 }
 
-/// A type that has a text form for built-in codecs.
-trait Scalar: Sized + 'static {
-    fn put(&self) -> String;
-    fn take(raw: &str) -> Option<Self>;
-}
-
-macro_rules! scalar {
-    ($($t:ty),*) => {$(
-        impl Scalar for $t {
-            fn put(&self) -> String { self.to_string() }
-            fn take(raw: &str) -> Option<Self> { raw.parse().ok() }
-        }
-    )*};
-}
-scalar!(bool, char, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, String);
-
-impl<T: Scalar> Scalar for Option<T> {
-    fn put(&self) -> String {
-        self.as_ref().map_or_else(|| "-".to_string(), |v| format!("+{}", v.put()))
-    }
-    fn take(raw: &str) -> Option<Self> {
-        match raw.as_bytes().first() {
-            Some(b'-') if raw.len() == 1 => Some(None),
-            Some(b'+') => T::take(&raw[1..]).map(Some),
-            _ => None,
-        }
-    }
-}
-
-impl<T: Scalar> Scalar for Vec<T> {
-    /// Each item as `<byte length>:<text>`, so items may contain any character.
-    fn put(&self) -> String {
-        self.iter().map(|v| { let s = v.put(); format!("{}:{s}", s.len()) }).collect()
-    }
-    fn take(mut raw: &str) -> Option<Self> {
-        let mut out = Vec::new();
-        while !raw.is_empty() {
-            let (len, rest) = raw.split_once(':')?;
-            let len: usize = len.parse().ok()?;
-            let item = rest.get(..len)?;
-            out.push(T::take(item)?);
-            raw = &rest[len..];
-        }
-        Some(out)
-    }
-}
-
-fn scalar_codec<T: Scalar>() -> HotCodec {
-    HotCodec::new::<T>(T::put, T::take)
+fn scalar_codec<T: Restore>() -> HotCodec {
+    HotCodec::new::<T>(T::save, T::restore)
 }
 
 macro_rules! builtin_table {
