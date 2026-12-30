@@ -238,6 +238,18 @@ fn wrapped_title(text: &str, font: &UIFont, color: Option<&UIColor>, setting: &S
     })
 }
 
+/// `font`, smaller where a title that is `needs` points wide in it has only `has`: a word that cannot wrap is read
+/// better small than without its middle. Never smaller than text usually is, so this helps only where the user has
+/// large text.
+fn title_font(font: &Retained<UIFont>, needs: CGFloat, has: CGFloat) -> Option<Retained<UIFont>> {
+    /// The size of body text that nobody has changed.
+    const USUAL: CGFloat = 17.0;
+    // SAFETY: reading the size of a valid font.
+    let size = unsafe { font.pointSize() };
+    let fits = (size * has / needs.max(1.0)).floor();
+    (needs > has && fits >= USUAL).then(|| font.fontWithSize(fits))
+}
+
 /// Draws a title on the lines [`wrapped_title`] made of it.
 fn render_wrapped(job: &Job, block: text_layout::Lines, side: CGFloat) -> Retained<UIImage> {
     let s = job.scale;
@@ -278,6 +290,9 @@ fn render_title(job: &Job) -> Option<Retained<UIImage>> {
         && let Some((block, side)) = wrapped_title(&job.text, &job.font.0, Some(&color), &job.setting, job.size)
     {
         return Some(render_wrapped(job, block, side));
+    }
+    if let Some(font) = title_font(&job.font.0, width.ceil(), job.size.width) {
+        return render_title(&Job { font: SendFont(font), ..job.clone() });
     }
     // The label is sized to fit in whole points, and centered with its origin rounded to the
     // pixel grid (`UIButton.titleLabel` frames, checked on @3x).
@@ -616,6 +631,8 @@ impl TextViews {
             .flatten();
         let fitted = if let Some((block, _)) = wrapped {
             CGSize::new(block.width, block.height)
+        } else if entry.title && title_font(font, one_line.ceil(), has.width).is_some() {
+            CGSize::new(has.width, label.sizeThatFits(CGSize::new(CGFloat::MAX, CGFloat::MAX)).height)
         } else if entry.title || entry.setting.is_plain() {
             label.sizeThatFits(CGSize::new(width, CGFloat::MAX))
         } else {
@@ -648,6 +665,9 @@ impl TextViews {
             {
                 let needs = ((block.width + 2.0 * side) as f32, block.height as f32);
                 return Some(Fit { needs, lines: block.lines.len(), cut: false, broken: None });
+            }
+            if title_font(font, line.width.ceil(), has.width).is_some() {
+                return Some(Fit { needs: (has.width as f32, line.height as f32), lines: 1, cut: false, broken: None });
             }
             let needs = (line.width.ceil() as f32 + across, line.height as f32 + down);
             return Some(Fit { needs, lines: 1, cut: line.width.ceil() > has.width, broken: None });
