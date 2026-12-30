@@ -4,6 +4,7 @@
 // `span_meters` say what it shows, `markers` is a list of `id`, `title`, `latitude` and `longitude`, `style` is
 // `standard`, `satellite` or `hybrid`, `shows_user` puts the user on it once the app may know where they are, and
 // `name` tells two maps apart in `watch_map`. A new value moves the map; the same one leaves it where the user put it.
+// The first thing `watch_map` says is where each map is that was there before.
 //
 // Do not change a key of the table here alone: the Rust half has the same line, from the plugin catalog.
 
@@ -17,7 +18,11 @@ public final class ScionPluginAppleMapkit: NSObject {
         "directions call from_latitude:float from_longitude:float to_latitude:float to_longitude:float walking:bool -> meters:float seconds:float points:json[]": .does(directions),
         "watch_map stream -> map:text event:text marker:text? latitude:float longitude:float span_meters:float": .does { call in
             let id = UUID()
-            watchers[id] = call
+            DispatchQueue.main.async {
+                watchers[id] = call
+                // It has told nobody yet, and may not say a word again: with the display off nothing is ever drawn.
+                maps.allObjects.forEach { $0.tell("moved", nil, $0.region.center, to: [call]) }
+            }
             call.onStop {
                 DispatchQueue.main.async { watchers[id] = nil }
                 call.pass()
@@ -39,6 +44,7 @@ public final class ScionPluginAppleMapkit: NSObject {
     ]
 
     fileprivate static var watchers: [UUID: ScionCall] = [:]
+    fileprivate static let maps = NSHashTable<MapView>.weakObjects()
 
     private static func search(_ call: ScionCall) {
         let request = MKLocalSearch.Request()
@@ -99,6 +105,7 @@ private final class MapView: MKMapView, MKMapViewDelegate {
 
     func show(_ params: String) {
         delegate = self
+        ScionPluginAppleMapkit.maps.add(self)
         let params = (try? JSONSerialization.jsonObject(with: Data(params.utf8))) as? [String: Any] ?? [:]
         let number = { (from: [String: Any], key: String) in (from[key] as? NSNumber)?.doubleValue }
         name = params["name"] as? String ?? ""
@@ -126,9 +133,9 @@ private final class MapView: MKMapView, MKMapViewDelegate {
         }
     }
 
-    private func tell(_ event: String, _ marker: String? = nil, _ at: CLLocationCoordinate2D) {
+    fileprivate func tell(_ event: String, _ marker: String? = nil, _ at: CLLocationCoordinate2D, to listeners: [ScionCall]? = nil) {
         let meters = region.span.latitudeDelta * 111_320
-        ScionPluginAppleMapkit.watchers.values.forEach {
+        (listeners ?? Array(ScionPluginAppleMapkit.watchers.values)).forEach {
             $0.event([
                 "map": name, "event": event, "marker": orNull(marker),
                 "latitude": at.latitude, "longitude": at.longitude, "span_meters": meters,
