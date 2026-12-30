@@ -59,7 +59,8 @@ pub use scion_platform::storage;
     feature = "sdk-biometrics", feature = "sdk-location", feature = "sdk-share",
     feature = "sdk-browser", feature = "sdk-system-ui", feature = "sdk-document-picker",
     feature = "sdk-camera", feature = "sdk-photos", feature = "sdk-media-library",
-    feature = "sdk-audio", feature = "sdk-video", feature = "sdk-background-tasks"
+    feature = "sdk-audio", feature = "sdk-video", feature = "sdk-background-tasks", feature = "sdk-app-group",
+    feature = "sdk-transfers"
 ))]
 pub mod sdk {
     #[cfg(feature = "sdk-haptics")]
@@ -68,6 +69,8 @@ pub mod sdk {
     pub use scion_platform::sdk::permissions;
     #[cfg(feature = "sdk-push")]
     pub use scion_platform::sdk::push;
+    #[cfg(feature = "sdk-background-push")]
+    pub use scion_platform::sdk::background_push;
     #[cfg(feature = "sdk-secure-store")]
     pub use scion_platform::sdk::secure_store;
     #[cfg(feature = "sdk-filesystem")]
@@ -104,6 +107,10 @@ pub mod sdk {
     pub use scion_platform::sdk::video;
     #[cfg(feature = "sdk-background-tasks")]
     pub use scion_platform::sdk::background_tasks;
+    #[cfg(feature = "sdk-app-group")]
+    pub use scion_platform::sdk::app_group;
+    #[cfg(feature = "sdk-transfers")]
+    pub use scion_platform::sdk::transfers;
 }
 
 #[cfg(feature = "ui")]

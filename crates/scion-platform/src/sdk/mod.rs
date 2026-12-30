@@ -13,6 +13,8 @@ pub mod haptics;
 pub mod permissions;
 #[cfg(feature = "sdk-push")]
 pub mod push;
+#[cfg(feature = "sdk-background-push")]
+pub mod background_push;
 #[cfg(feature = "sdk-secure-store")]
 pub mod secure_store;
 #[cfg(feature = "sdk-filesystem")]
@@ -49,6 +51,10 @@ pub mod audio;
 pub mod video;
 #[cfg(feature = "sdk-background-tasks")]
 pub mod background_tasks;
+#[cfg(feature = "sdk-app-group")]
+pub mod app_group;
+#[cfg(feature = "sdk-transfers")]
+pub mod transfers;
 
 /// The error type the asynchronous SDK operations (biometrics, location, document picking, camera,
 /// photo picking, media-library saves, audio) return.

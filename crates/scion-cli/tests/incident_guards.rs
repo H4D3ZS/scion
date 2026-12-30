@@ -27,7 +27,7 @@ fn no_build_changes_the_apple_account_unless_it_is_asked_to() {
 /// number may only go down, and zero dropped results does not mean that the incident is closed.
 #[test]
 fn no_new_android_call_throws_its_failure_away() {
-    const LOGGED_ONLY: usize = 28;
+    const LOGGED_ONLY: usize = 24;
     let source = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../scion-android/src/sdk/mod.rs")).unwrap();
     let dropped = source.matches("let _ = with_host(").count() + source.matches("let _ = ask_host(").count();
     assert_eq!(dropped, 0, "{dropped} calls throw their failure away: return it to the caller");

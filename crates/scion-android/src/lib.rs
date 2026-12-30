@@ -1,6 +1,6 @@
 //! `scion-android` — Batched 3-buffer packed-array JNI bridge and native Android view mounter.
 //!
-//! All `unsafe` JNI FFI calls are strictly quarantined inside `jni_bridge`, `background`, `logcat`, `measure`, `net` and `plugins` behind
+//! All `unsafe` JNI FFI calls are strictly quarantined inside `jni_bridge`, `background`, `logcat`, `measure`, `net`, `plugins` and `push` behind
 //! `#[cfg(target_os = "android")]`. The packed-array wire protocol (`pack`), parent-relative
 //! `FrameResolver`, and `flush_frame_batch` are 100% safe Rust and compile on all host targets
 //! for deterministic unit testing.
@@ -51,6 +51,10 @@ pub mod sdk;
 
 #[cfg(all(target_os = "android", feature = "background"))]
 mod background;
+#[cfg(all(target_os = "android", any(feature = "background", feature = "sdk-push")))]
+mod process;
+#[cfg(all(target_os = "android", feature = "sdk-push"))]
+mod push;
 #[cfg(target_os = "android")]
 pub mod jni_bridge;
 #[cfg(target_os = "android")]

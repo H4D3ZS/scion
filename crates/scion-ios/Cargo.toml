@@ -23,6 +23,9 @@ motion-acceptance = ["scion-core/motion-acceptance"]
 # Wave 1 native SDK backends. Default builds enable none, so no optional framework is linked.
 sdk-permissions = ["scion-platform/sdk-permissions", "dep:objc2-user-notifications"]
 sdk-push = ["scion-platform/sdk-push", "dep:objc2-user-notifications"]
+sdk-background-push = ["scion-platform/sdk-background-push", "sdk-push"]
+sdk-app-group = ["scion-platform/sdk-app-group"]
+sdk-transfers = ["scion-platform/sdk-transfers"]
 sdk-haptics = ["scion-platform/sdk-haptics"]
 sdk-secure-store = ["scion-platform/sdk-secure-store"]
 sdk-filesystem = ["scion-platform/sdk-filesystem"]
@@ -57,6 +60,7 @@ scion-layout.workspace = true
 [target.'cfg(target_os = "ios")'.dependencies]
 scion-net.workspace = true
 scion-platform.workspace = true
+serde_json.workspace = true
 scion-ota = { workspace = true, optional = true }
 block2 = "0.6"
 objc2.workspace = true

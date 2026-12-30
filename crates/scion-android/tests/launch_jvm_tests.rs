@@ -67,6 +67,8 @@ import java.util.TreeMap;
 /** Only what the test reads back; escaping is Android's own. */
 public class JSONObject {
     private final TreeMap<String, Object> map = new TreeMap<>();
+    public JSONObject() {}
+    public JSONObject(String text) throws JSONException { throw new JSONException(); }
     public JSONObject put(String key, Object value) throws JSONException {
         if (value instanceof Double && ((Double) value).isNaN()) throw new JSONException();
         map.put(key, value);

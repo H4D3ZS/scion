@@ -195,12 +195,16 @@ pub fn on_load_register_app(
     #[cfg(feature = "sdk-filesystem")]
     crate::sdk::dirs::install();
     scion_core::crash::guard_mut("JNI_OnLoad", || (), launch);
-    #[cfg(feature = "background")]
+    #[cfg(any(feature = "background", feature = "sdk-push"))]
     if !vm.0.is_null() {
         // SAFETY: a `LoadingVm` is the VM that loads this library, and it lives as long as the process.
-        crate::background::install(&unsafe { jni::JavaVM::from_raw(vm.0) });
+        let vm = unsafe { jni::JavaVM::from_raw(vm.0) };
+        #[cfg(feature = "background")]
+        crate::background::install(&vm);
+        #[cfg(feature = "sdk-push")]
+        crate::push::find(&vm);
     }
-    #[cfg(not(feature = "background"))]
+    #[cfg(not(any(feature = "background", feature = "sdk-push")))]
     let _ = vm.0;
     register_android_app(builder);
     JNI_VERSION_1_6
@@ -1688,10 +1692,16 @@ fn deliver_launches<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> {
     }
     let links: Vec<String> = reasons.iter().filter_map(|reason| reason.link().map(str::to_owned)).collect();
     #[cfg(feature = "sdk-push")]
-    let taps: Vec<String> = reasons
+    let taps: Vec<scion_platform::sdk::push::Response> = reasons
         .iter()
         .filter_map(|reason| match reason {
-            LaunchReason::Notification { payload_json, .. } => Some(payload_json.clone()),
+            LaunchReason::Notification { id, action, link, payload_json } => Some(scion_platform::sdk::push::Response {
+                id: id.clone(),
+                action: action.clone().map_or(scion_platform::sdk::push::Action::Open, scion_platform::sdk::push::Action::Button),
+                text: None,
+                link: link.clone(),
+                payload_json: payload_json.clone(),
+            }),
             _ => None,
         })
         .collect();
@@ -1704,13 +1714,14 @@ fn deliver_launches<'local>(env: &mut Env<'local>) -> jni::errors::Result<()> {
         if heard { flush_state(env, state) } else { Ok(()) }
     })?;
     #[cfg(feature = "sdk-push")]
-    for payload_json in taps {
+    for tap in taps {
         // Android's intent has the payload, not what the notification said.
         scion_platform::sdk::push::dispatch_tap(scion_platform::sdk::push::PushMessage {
             title: None,
             body: None,
-            payload_json,
+            payload_json: tap.payload_json.clone(),
         });
+        scion_platform::sdk::push::run_response(tap, || {});
     }
     for link in links {
         crate::hook_bus::fire(crate::hook_bus::NEW_INTENT, &link);
@@ -1734,6 +1745,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
     kind: jint,
     claim: JString<'caller>,
     id: JString<'caller>,
+    button: JString<'caller>,
     link: JString<'caller>,
     payload: JString<'caller>,
 ) {
@@ -1741,7 +1753,7 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnLaunch<'caller>(
         scion_core::crash::guard_mut("nativeOnLaunch", || Ok(()), || {
             let text = |value: &JString<'caller>| value.try_to_string(env).unwrap_or_default();
             let (claim, id, link, payload) = (text(&claim), text(&id), text(&link), text(&payload));
-            let reason = crate::pack::launch_reason_from_wire(kind, id, link, payload);
+            let reason = crate::pack::launch_reason_from_wire(kind, id, text(&button), link, payload);
             let claim = (!claim.is_empty()).then_some(claim.as_str());
             let shown = shows(env, &host);
             ARRIVALS.with(|arrivals| {
@@ -1801,6 +1813,10 @@ pub extern "system" fn Java_dev_scion_runner_ScionHost_nativeOnRequestPermission
                 // `PackageManager.PERMISSION_GRANTED` is 0.
                 let state = if grant == 0 { "granted" } else { "denied" };
                 crate::hook_bus::fire(crate::hook_bus::PERMISSIONS_RESULT, &format!("{name}={state}"));
+                #[cfg(feature = "sdk-push")]
+                if name == "android.permission.POST_NOTIFICATIONS" {
+                    crate::push::permission_answered();
+                }
             }
             Ok(())
         })

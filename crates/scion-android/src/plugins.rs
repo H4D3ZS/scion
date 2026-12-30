@@ -138,12 +138,17 @@ impl PluginHost for AndroidPlugins {
     }
 
     fn on_main_thread(&self) -> bool {
-        RUNNER.get().is_some_and(|runner| runner.ui_thread == std::thread::current().id())
+        is_ui_thread()
     }
 
     fn note(&self, line: &str) {
         logcat::error(line);
     }
+}
+
+/// Whether this is the thread the screen is drawn on. Without a screen none is.
+pub(crate) fn is_ui_thread() -> bool {
+    RUNNER.get().is_some_and(|runner| runner.ui_thread == std::thread::current().id())
 }
 
 /// For what has no answer to give its error to.

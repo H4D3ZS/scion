@@ -28,10 +28,6 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.pm.PackageManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -895,7 +891,11 @@ public final class ScionHost extends ContextWrapper {
 
     /** Tells Rust why the app was opened. It may come before {@code nativeInit}: Rust keeps it. */
     void deliverLaunch(ScionLaunch launch) {
-        nativeOnLaunch(launch.kind, launch.claim, launch.id, launch.link, launch.payload);
+        if (!launch.button.isEmpty()) {
+            // Android takes away the notification that was tapped, and leaves the one whose button was.
+            ScionNotifications.cancel(this, launch.id);
+        }
+        nativeOnLaunch(launch.kind, launch.claim, launch.id, launch.button, launch.link, launch.payload);
         postToMainThread();
     }
 
@@ -904,6 +904,10 @@ public final class ScionHost extends ContextWrapper {
         if (permissions != null && grantResults != null) {
             for (int i = 0; i < Math.min(permissions.length, grantResults.length); i++) {
                 permissionAnswers().edit().putBoolean(permissions[i], true).apply();
+                if ("android.permission.POST_NOTIFICATIONS".equals(permissions[i])) {
+                    ScionNotifications.answered(this, grantResults[i] == PackageManager.PERMISSION_GRANTED,
+                            activity.shouldShowRequestPermissionRationale(permissions[i]));
+                }
                 if (scionCamera != null
                         && "android.permission.CAMERA".equals(permissions[i])
                         && grantResults[i] == PackageManager.PERMISSION_GRANTED) {
@@ -925,8 +929,6 @@ public final class ScionHost extends ContextWrapper {
     }
 
     // --- Wave 1 SDK native helpers (called from scion-android over JNI) ---
-
-    private static final String SDK_CHANNEL_ID = "scion_default";
 
     /** Permissions the user has answered: until then Android also reports them as denied. */
     private android.content.SharedPreferences permissionAnswers() {
@@ -974,140 +976,25 @@ public final class ScionHost extends ContextWrapper {
         }
     }
 
-    /** Creates the default notification channel (API 26+); a no-op on older releases. */
-    void scionEnsureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null && nm.getNotificationChannel(SDK_CHANNEL_ID) == null) {
-                NotificationChannel channel = new NotificationChannel(
-                        SDK_CHANNEL_ID, "Notifications", NotificationManager.IMPORTANCE_DEFAULT);
-                nm.createNotificationChannel(channel);
-            }
-        }
-    }
-
-    /** Delayed notifications that were not posted yet, by id; they outlive the activity. */
-    private static final Map<Integer, Runnable> SCHEDULED = new HashMap<>();
-    private static final Handler SCHEDULER = new Handler(Looper.getMainLooper());
-
-    private static void unschedule(int id) {
-        synchronized (SCHEDULED) {
-            Runnable post = SCHEDULED.remove(id);
-            if (post != null) {
-                SCHEDULER.removeCallbacks(post);
-            }
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private Notification.Builder notificationBuilder() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, SDK_CHANNEL_ID)
-                : new Notification.Builder(this);
-    }
-
-    /**
-     * Posts (or schedules after {@code delaySecs}) a local notification; a tap opens the app, at
-     * {@code link} unless it is empty. {@code false} when the user has not allowed notifications: the
-     * system would drop it without a word.
-     */
-    boolean scionNotify(int id, String title, String body, int delaySecs, int badge, String link) {
-        final NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null || scionNotificationPermission() != 1) {
-            return false;
-        }
-        scionEnsureNotificationChannel();
-        Notification.Builder builder = notificationBuilder()
-                .setContentTitle(title)
-                .setContentText(body)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setAutoCancel(true);
-        if (badge > 0) {
-            builder.setNumber(badge);
-        }
-        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        if (launch != null) {
-            // Without the category it is not taken for the launcher's own icon, which only brings a
-            // running app to the front.
-            launch.removeCategory(Intent.CATEGORY_LAUNCHER);
-            launch.putExtra(ScionLaunch.EXTRA_ID, String.valueOf(id));
-            launch.putExtra(ScionLaunch.EXTRA_POSTED, System.currentTimeMillis());
-            if (!link.isEmpty()) {
-                launch.putExtra(ScionLaunch.EXTRA_LINK, link);
-            }
-            builder.setContentIntent(PendingIntent.getActivity(
-                    this, id, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
-        }
-        final Notification notification = builder.build();
-        unschedule(id);
-        if (delaySecs > 0) {
-            Runnable post = new Runnable() {
-                @Override public void run() {
-                    synchronized (SCHEDULED) {
-                        // Cancelled or replaced after the looper had picked this one.
-                        if (SCHEDULED.get(id) != this) {
-                            return;
-                        }
-                        SCHEDULED.remove(id);
-                        nm.notify(id, notification);
-                    }
-                }
-            };
-            synchronized (SCHEDULED) {
-                SCHEDULED.put(id, post);
-                SCHEDULER.postDelayed(post, delaySecs * 1000L);
-            }
-        } else {
-            nm.notify(id, notification);
-        }
-        return true;
-    }
-
-    /** Cancels one pending/posted notification. */
-    void scionCancelNotification(int id) {
-        unschedule(id);
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm != null) {
-            nm.cancel(id);
-        }
-    }
-
-    /** Cancels every notification this app posted or scheduled. */
-    void scionCancelAllNotifications() {
-        synchronized (SCHEDULED) {
-            for (Runnable post : SCHEDULED.values()) {
-                SCHEDULER.removeCallbacks(post);
-            }
-            SCHEDULED.clear();
-        }
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm != null) {
-            nm.cancelAll();
-        }
-    }
-
-    /** App-icon badges are launcher-specific on Android; recorded via {@code setNumber} per notification. */
+    /** App-icon badges are launcher-specific on Android: a launcher counts what is shown. */
     void scionSetBadge(int count) {
         // No standard Android app-icon badge API.
         android.util.Log.d("Scion", "set_badge(" + count + ") ignored: Android has no app-icon badge API");
     }
 
-    /** Notification authorization: 1 granted, 2 denied. */
+    /** Whether the user allows notifications: the codes of {@link ScionNotifications}. */
     int scionNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            int result = checkSelfPermission("android.permission.POST_NOTIFICATIONS");
-            return result == PackageManager.PERMISSION_GRANTED ? 1 : 2;
-        }
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        return (nm != null && nm.areNotificationsEnabled()) ? 1 : 2;
+        return ScionNotifications.permission(this);
     }
 
     /** Requests POST_NOTIFICATIONS (API 33+) via the owner; the result flows back through
-     * {@link #deliverPermissionResult}. */
-    void scionRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33) {
+     * {@link #deliverPermissionResult}. {@code false} when there is nothing to ask: the answer is there. */
+    boolean scionRequestNotificationPermission() {
+        boolean asks = Build.VERSION.SDK_INT >= 33 && ScionNotifications.permission(this) == ScionNotifications.NOT_ASKED;
+        if (asks) {
             askPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 9701);
         }
+        return asks;
     }
 
     /**
@@ -2050,7 +1937,7 @@ public final class ScionHost extends ContextWrapper {
 
     public native void nativeOnDestroy();
 
-    public native void nativeOnLaunch(int kind, String claim, String id, String link, String payload);
+    public native void nativeOnLaunch(int kind, String claim, String id, String button, String link, String payload);
 
     public native void nativeOnRequestPermissionsResult(String[] permissions, int[] grantResults);
 

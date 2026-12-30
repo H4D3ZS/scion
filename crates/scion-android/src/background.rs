@@ -40,6 +40,13 @@ pub(crate) fn install(vm: &JavaVM) {
         Ok(class) => {
             let _ = SERVICE.set(Service { vm: vm.clone(), class });
             background::install_scheduler(schedule);
+            // Android stops no thread of an app that was left, until it needs the memory. Nothing longer is promised.
+            background::install_carrier(|work| {
+                let started = std::thread::Builder::new().name("scion-carry-on".to_owned()).spawn(move || {
+                    scion_core::crash::guard_mut("carry_on", || (), || work.run(|_| {}, drop, |_| {}));
+                });
+                started.map(drop).map_err(|e| e.to_string())
+            });
         }
         Err(e) => logcat::error(&format!("no background tasks: this runner has no ScionJobService ({e})")),
     }
@@ -82,12 +89,10 @@ pub extern "system" fn Java_dev_scion_runner_ScionJobService_nativeRun<'caller>(
     let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
         scion_core::crash::guard_mut("nativeRun", || Ok(()), || {
             let task = task.try_to_string(env)?;
-            // What a handler is promised, and only an activity set up until now: storage and the network.
-            let context = env.new_global_ref(&app)?;
-            crate::secure_storage::KeystoreStorage::install(env, context)?;
-            crate::net::install(env)?;
-            #[cfg(feature = "sdk-filesystem")]
-            crate::sdk::dirs::attach(env, &app)?;
+            crate::process::ready(env, &app)?;
+            // A task may want to say something to the user.
+            #[cfg(feature = "sdk-push")]
+            crate::push::install();
             background::run(
                 &task,
                 |expiry| {

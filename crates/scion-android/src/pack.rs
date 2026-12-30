@@ -2199,13 +2199,12 @@ impl AndroidFramePacker {
 }
 
 /// Why the app was opened, from the `kind` and the texts of `ScionLaunch.java`. An empty text is none.
-pub fn launch_reason_from_wire(kind: i32, id: String, link: String, payload_json: String) -> LaunchReason {
+pub fn launch_reason_from_wire(kind: i32, id: String, button: String, link: String, payload_json: String) -> LaunchReason {
     match kind {
         1 => LaunchReason::Link { url: link },
         2 => LaunchReason::Notification {
             id,
-            // The runner posts no buttons yet, and Firebase does not say which one it was.
-            action: None,
+            action: (!button.is_empty()).then_some(button),
             link: (!link.is_empty()).then_some(link),
             payload_json,
         },

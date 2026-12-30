@@ -21,7 +21,6 @@ use jni::objects::{Global, JObject};
 #[cfg(any(
     feature = "sdk-permissions",
     feature = "sdk-haptics",
-    feature = "sdk-push",
     feature = "sdk-clipboard",
     feature = "sdk-share",
     feature = "sdk-system-ui",
@@ -38,7 +37,6 @@ use jni::objects::JValue;
 use jni::JavaVM;
 #[cfg(any(
     feature = "sdk-permissions",
-    feature = "sdk-push",
     feature = "sdk-haptics",
     feature = "sdk-clipboard",
     feature = "sdk-device",
@@ -55,19 +53,17 @@ use jni::JavaVM;
     feature = "sdk-video"
 ))]
 use jni::jni_sig;
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-push", feature = "sdk-haptics"))]
+#[cfg(any(feature = "sdk-permissions", feature = "sdk-haptics"))]
 use jni::jni_str;
 
 #[cfg(feature = "sdk-haptics")]
 use scion_platform::sdk::haptics::{HapticProvider, ImpactStyle, NotificationFeedback};
 #[cfg(feature = "sdk-permissions")]
 use scion_platform::sdk::permissions::{Permission, PermissionProvider};
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
+#[cfg(feature = "sdk-permissions")]
 use scion_platform::sdk::PermissionStatus;
-#[cfg(any(feature = "sdk-push", feature = "sdk-haptics", feature = "sdk-network"))]
+#[cfg(any(feature = "sdk-haptics", feature = "sdk-network"))]
 use scion_platform::PlatformError;
-#[cfg(feature = "sdk-push")]
-use scion_platform::sdk::push::{LocalNotification, PushProvider};
 #[cfg(any(feature = "sdk-document-picker", feature = "sdk-photos"))]
 use scion_platform::sdk::SdkError;
 
@@ -95,6 +91,8 @@ pub fn set_host(vm: JavaVM, host: Global<JObject<'static>>) {
 /// Moves what the previous host was doing to the current one: requests it never answered end (they would
 /// refuse every later request), and monitoring starts again.
 fn host_replaced() {
+    #[cfg(feature = "sdk-push")]
+    crate::push::permission_answered();
     #[cfg(feature = "sdk-biometrics")]
     dispatch_biometric_result(None, 2);
     #[cfg(feature = "sdk-document-picker")]
@@ -184,7 +182,6 @@ pub(crate) fn with_host<T>(
 /// [`ask_host`] for `call`, whose signature has no way to say that it failed: logcat has the reason.
 #[cfg(any(
     feature = "sdk-permissions",
-    feature = "sdk-push",
     feature = "sdk-clipboard",
     feature = "sdk-network",
     feature = "sdk-location",
@@ -256,14 +253,7 @@ pub fn install_all() {
     #[cfg(feature = "sdk-permissions")]
     scion_platform::sdk::permissions::install(AndroidPermissions);
     #[cfg(feature = "sdk-push")]
-    {
-        scion_platform::sdk::push::install(AndroidPush);
-        // Ensure the default notification channel exists up front (API 26+).
-        tell_host("push, the notification channel", |env, host| {
-            env.call_method(host, jni_str!("scionEnsureNotificationChannel"), jni_sig!("()V"), &[])?;
-            Ok(())
-        });
-    }
+    crate::push::install();
     #[cfg(feature = "sdk-clipboard")]
     scion_platform::sdk::clipboard::install(AndroidClipboard);
     #[cfg(feature = "sdk-device")]
@@ -343,22 +333,23 @@ fn media_factory_view<'local>(
     env.new_object(view_class, jni_sig!("(Landroid/content/Context;)V"), &[JValue::Object(activity)])
 }
 
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
+#[cfg(feature = "sdk-permissions")]
 fn notification_permission() -> PermissionStatus {
     match with_host(|env, host| {
         env.call_method(host, jni_str!("scionNotificationPermission"), jni_sig!("()I"), &[])?
             .i()
     }) {
         Some(1) => PermissionStatus::Granted,
-        Some(2) => PermissionStatus::Denied,
+        // 3: the manifest does not declare it.
+        Some(2 | 3) => PermissionStatus::Denied,
         _ => PermissionStatus::NotDetermined,
     }
 }
 
-#[cfg(any(feature = "sdk-permissions", feature = "sdk-push"))]
+#[cfg(feature = "sdk-permissions")]
 fn request_notification_permission() -> PermissionStatus {
     tell_host("permissions::request", |env, host| {
-        env.call_method(host, jni_str!("scionRequestNotificationPermission"), jni_sig!("()V"), &[])?;
+        env.call_method(host, jni_str!("scionRequestNotificationPermission"), jni_sig!("()Z"), &[])?;
         Ok(())
     });
     notification_permission()
@@ -446,7 +437,6 @@ fn java_string(env: &mut jni::Env<'_>, value: JObject<'_>) -> jni::errors::Resul
 #[cfg(any(
     feature = "sdk-haptics",
     feature = "sdk-permissions",
-    feature = "sdk-push",
     feature = "sdk-clipboard",
     feature = "sdk-network",
     feature = "sdk-location",
@@ -525,84 +515,6 @@ fn runtime_permission(permission: Permission) -> PermissionStatus {
         Some(1) => PermissionStatus::Granted,
         Some(2) => PermissionStatus::Denied,
         _ => PermissionStatus::NotDetermined,
-    }
-}
-
-/// Android push backend over `NotificationManager` + `NotificationChannel`.
-#[cfg(feature = "sdk-push")]
-pub struct AndroidPush;
-
-#[cfg(feature = "sdk-push")]
-impl PushProvider for AndroidPush {
-    fn request_permission(&self) -> PermissionStatus {
-        request_notification_permission()
-    }
-
-    fn permission_status(&self) -> PermissionStatus {
-        notification_permission()
-    }
-
-    fn register(&self) -> Result<(), PlatformError> {
-        // Nothing here starts a remote transport, so no token, message or tap would ever arrive.
-        // `push::register` holds its registry lock during this call: do not ask it for one.
-        Err(PlatformError::Unavailable(
-            "no remote push transport on Android; local notifications work without register()"
-                .to_string(),
-        ))
-    }
-
-    fn schedule_local(&self, notification: &LocalNotification) -> Result<(), PlatformError> {
-        self.schedule_local_to(notification, None)
-    }
-
-    fn schedule_local_to(&self, notification: &LocalNotification, link: Option<&str>) -> Result<(), PlatformError> {
-        let posted = with_host(|env, host| {
-            let title = env.new_string(&notification.title)?;
-            let body = env.new_string(&notification.body)?;
-            let link = env.new_string(link.unwrap_or_default())?;
-            env.call_method(
-                host,
-                jni_str!("scionNotify"),
-                jni_sig!("(ILjava/lang/String;Ljava/lang/String;IILjava/lang/String;)Z"),
-                &[
-                    JValue::Int(notification.id as i32),
-                    JValue::Object(&title),
-                    JValue::Object(&body),
-                    JValue::Int(notification.delay_secs as i32),
-                    JValue::Int(notification.badge.unwrap_or(0) as i32),
-                    JValue::Object(&link),
-                ],
-            )?
-            .z()
-        });
-        match posted {
-            Some(true) => Ok(()),
-            Some(false) => Err(PlatformError::PermissionDenied(
-                "notifications are not allowed: call `push::request_permission` first".to_string(),
-            )),
-            None => Err(PlatformError::Unavailable("notification host unavailable".to_string())),
-        }
-    }
-
-    fn cancel_local(&self, id: u32) {
-        tell_host("push::cancel_local", |env, host| {
-            env.call_method(host, jni_str!("scionCancelNotification"), jni_sig!("(I)V"), &[JValue::Int(id as i32)])?;
-            Ok(())
-        });
-    }
-
-    fn cancel_all(&self) {
-        tell_host("push::cancel_all", |env, host| {
-            env.call_method(host, jni_str!("scionCancelAllNotifications"), jni_sig!("()V"), &[])?;
-            Ok(())
-        });
-    }
-
-    fn set_badge(&self, count: u32) {
-        tell_host("push::set_badge", |env, host| {
-            env.call_method(host, jni_str!("scionSetBadge"), jni_sig!("(I)V"), &[JValue::Int(count as i32)])?;
-            Ok(())
-        });
     }
 }
 

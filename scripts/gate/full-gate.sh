@@ -38,7 +38,7 @@ step python3 scripts/setup/test_acceptance.py
 step cargo clippy --workspace --all-targets --no-deps -- -D warnings
 # The last of the feature sets, added 2026-12-30: every `sdk-*` feature, `voice` and `background`. No lint had
 # compiled them, and the first time one did it found a deprecated call. A feature added to the crate goes here.
-IOS_SDK=sdk-permissions,sdk-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,voice,background
+IOS_SDK=sdk-permissions,sdk-push,sdk-background-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,sdk-app-group,sdk-transfers,voice,background
 # The third shows an iOS app in a window on this Mac (`scion dev --device mac`, `scion verify --native`).
 for t in aarch64-apple-ios-sim aarch64-apple-ios aarch64-apple-ios-macabi; do
   step cargo clippy -p scion-ios --target $t --all-targets --no-deps -- -D warnings
@@ -49,7 +49,7 @@ step cargo clippy -p scion-android --target aarch64-linux-android --all-targets 
 # Added 2026-12-30: the line above compiles none of this crate's features, and an error behind one of them was
 # found only when they were turned on by hand. This one turns on every `sdk-*` feature and `background`.
 # A feature that is added to the crate has to be added here.
-step cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps --features sdk-permissions,sdk-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,background -- -D warnings -A clippy::missing_const_for_thread_local
+step cargo clippy -p scion-android --target aarch64-linux-android --all-targets --no-deps --features sdk-permissions,sdk-push,sdk-background-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,background -- -D warnings -A clippy::missing_const_for_thread_local
 # Added 2026-12-30 after the review of candidate C3: the features of this crate that the two lines above leave out.
 # `hot-reload` is what `scion dev` puts on a phone. With these, every feature of both hosts is in a lint step; the
 # `sdk-*` features are still only compiled together.

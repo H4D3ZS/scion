@@ -30,8 +30,11 @@
 //!
 //! On Android it is `JobScheduler`, in a build with the same feature, and the manifest has to declare
 //! the runner's `ScionJobService`, which the `background-tasks` module does. A long task runs once the
-//! system calls the phone idle. A restart of the phone forgets what was requested, so an app asks
-//! again when it is opened.
+//! system calls the phone idle. What was requested outlives a restart of the phone, for which the module also
+//! asks for `RECEIVE_BOOT_COMPLETED`.
+//!
+//! **Work that the user started and that may go on after they leave**, an export or an upload, is
+//! [`carry_on`]: it begins at once, says how far it is, and can be stopped by the user.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,14 +84,18 @@ impl std::error::Error for BackgroundError {}
 type Handler = Arc<dyn Fn(BackgroundTask) + Send + Sync>;
 type Done = Box<dyn FnOnce(bool) + Send>;
 type Scheduler = Arc<dyn Fn(&str, TaskKind, u32) -> Result<(), String> + Send + Sync>;
+type Carrier = Arc<dyn Fn(CarryOn) -> Result<(), String> + Send + Sync>;
+type Report = Box<dyn Fn(Said<'_>) + Send + Sync>;
 
 struct Registry {
     tasks: Vec<(String, TaskKind, Handler)>,
     sealed: bool,
     scheduler: Option<Scheduler>,
+    carrier: Option<Carrier>,
 }
 
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry { tasks: Vec::new(), sealed: false, scheduler: None });
+static REGISTRY: Mutex<Registry> =
+    Mutex::new(Registry { tasks: Vec::new(), sealed: false, scheduler: None, carrier: None });
 
 /// The registry is never held while a handler or the platform runs: both may come back in here.
 fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
@@ -98,6 +105,8 @@ fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
 struct State {
     expired: AtomicBool,
     done: Mutex<Option<Done>>,
+    /// Where the system shows the work, if it does.
+    report: Option<Report>,
 }
 
 impl State {
@@ -129,6 +138,21 @@ impl BackgroundTask {
     #[must_use]
     pub fn is_expired(&self) -> bool {
         self.state.expired.load(Ordering::Acquire)
+    }
+
+    /// Says how far the work is. For [`carry_on`] iOS shows it to the user, and stops work that says nothing for
+    /// a while; for any other task nobody sees it.
+    pub fn progress(&self, done: u64, total: u64) {
+        if let Some(report) = &self.state.report {
+            report(Said::Progress { done: done.min(total), total });
+        }
+    }
+
+    /// Changes what the system says about the work of [`carry_on`].
+    pub fn describe(&self, title: &str, subtitle: &str) {
+        if let Some(report) = &self.state.report {
+            report(Said::Words { title, subtitle });
+        }
     }
 
     /// Tells the system that the work is over. An app that does not is given less time.
@@ -215,7 +239,7 @@ pub fn run(identifier: &str, started: impl FnOnce(Expiry), done: impl FnOnce(boo
     let handler = with_registry(|registry| {
         registry.tasks.iter().find(|(id, ..)| id == identifier).map(|(.., handler)| Arc::clone(handler))
     });
-    let state = Arc::new(State { expired: AtomicBool::new(false), done: Mutex::new(Some(Box::new(done))) });
+    let state = Arc::new(State { expired: AtomicBool::new(false), done: Mutex::new(Some(Box::new(done))), report: None });
     let task = BackgroundTask {
         reason: LaunchReason::BackgroundTask { identifier: identifier.to_owned() },
         state: Arc::clone(&state),
@@ -224,4 +248,99 @@ pub fn run(identifier: &str, started: impl FnOnce(Expiry), done: impl FnOnce(boo
     if let Some(handler) = handler {
         handler(task);
     }
+}
+
+/// Host only: what a task of [`carry_on`] says about itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said<'a> {
+    /// How far it is.
+    Progress {
+        /// So much of it.
+        done: u64,
+        /// All of it.
+        total: u64,
+    },
+    /// What it is.
+    Words {
+        /// The first line.
+        title: &'a str,
+        /// The second line.
+        subtitle: &'a str,
+    },
+}
+
+/// Host only: work on its way to the system.
+pub struct CarryOn {
+    /// The name the app gave it.
+    pub identifier: String,
+    /// What the user sees.
+    pub title: String,
+    /// The line below it.
+    pub subtitle: String,
+    work: Box<dyn FnOnce(BackgroundTask) + Send>,
+}
+
+impl CarryOn {
+    /// Runs the work on this thread. `report` gets what it says, `started` the [`Expiry`] before it begins, and
+    /// `done` is called once with whether it succeeded.
+    pub fn run(
+        self,
+        report: impl Fn(Said<'_>) + Send + Sync + 'static,
+        started: impl FnOnce(Expiry),
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        let state = Arc::new(State {
+            expired: AtomicBool::new(false),
+            done: Mutex::new(Some(Box::new(done))),
+            report: Some(Box::new(report)),
+        });
+        let task = BackgroundTask {
+            reason: LaunchReason::BackgroundTask { identifier: self.identifier },
+            state: Arc::clone(&state),
+        };
+        started(Expiry(state));
+        (self.work)(task);
+    }
+}
+
+/// Starts work that the user asked for just now, on a thread of its own, and asks the system to let it go on when they
+/// leave the app.
+///
+/// ```no_run
+/// use scion_core::background;
+/// // From a tap: the system lets nothing carry on that the user did not start.
+/// let started = background::carry_on("com.example.shop.export", "Exporting orders", "2026", |task| {
+///     for month in 0..12 {
+///         if task.is_expired() {
+///             return; // The time is up, or the user stopped it. It is reported as failed.
+///         }
+///         // ... one month ...
+///         task.progress(month + 1, 12);
+///     }
+///     task.finish(true);
+/// });
+/// ```
+///
+/// - iOS 26 shows it with its progress and a button to stop it, for as long as it makes progress. Every identifier has to
+///   be in `BGTaskSchedulerPermittedIdentifiers` with `.*` at its end: `com.example.shop.export.*`.
+/// - iOS before that gives it about 30 seconds after the user has left.
+/// - Android lets it run while the process lives, and promises nothing. What has to end belongs into [`request`].
+///
+/// # Errors
+/// [`BackgroundError::Unsupported`] in a build without background work, and [`BackgroundError::Refused`]. The work was
+/// not started then.
+pub fn carry_on(
+    identifier: impl Into<String>,
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    work: impl FnOnce(BackgroundTask) + Send + 'static,
+) -> Result<(), BackgroundError> {
+    let carrier = with_registry(|registry| registry.carrier.clone()).ok_or(BackgroundError::Unsupported)?;
+    let work = CarryOn { identifier: identifier.into(), title: title.into(), subtitle: subtitle.into(), work: Box::new(work) };
+    carrier(work).map_err(BackgroundError::Refused)
+}
+
+/// Host only: how [`carry_on`] reaches the system.
+pub fn install_carrier(carrier: impl Fn(CarryOn) -> Result<(), String> + Send + Sync + 'static) {
+    with_registry(|registry| registry.carrier = Some(Arc::new(carrier)));
 }

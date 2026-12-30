@@ -119,7 +119,7 @@ fn every_sdk_module_and_motion_modifier_has_platform_rows() {
     let haptics = platforms_report(Some("haptics")).unwrap().to_string();
     assert!(haptics.contains("Web: unsupported"), "{haptics}");
     // What only one platform has of a module that both have.
-    assert!(platforms_report(Some("push")).unwrap().to_string().contains("remote push on iOS only"));
+    assert!(platforms_report(Some("push")).unwrap().to_string().contains("Android needs the `fcm` plugin"));
     assert!(platforms_report(Some("share")).unwrap().to_string().contains("files on iOS only"));
     assert!(platforms_report(Some("teleport")).is_err());
 }

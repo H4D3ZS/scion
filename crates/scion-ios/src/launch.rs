@@ -14,6 +14,41 @@ thread_local! {
     static OPENED: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The class of the app's delegate. Only an app with push has the one with the methods Apple's push service
+/// answers in: Apple asks about an app that has them and no entitlement.
+pub(crate) fn app_delegate() -> &'static objc2::runtime::AnyClass {
+    use objc2::ClassType;
+    #[cfg(feature = "sdk-push")]
+    return crate::sdk::push::ScionPushAppDelegate::class();
+    #[cfg(not(feature = "sdk-push"))]
+    BelowPush::class()
+}
+
+/// The delegate that push builds on.
+#[cfg(feature = "sdk-transfers")]
+pub(crate) type BelowPush = crate::sdk::transfers::ScionTransferAppDelegate;
+/// The delegate that push builds on.
+#[cfg(not(feature = "sdk-transfers"))]
+pub(crate) type BelowPush = crate::app::ScionAppDelegate;
+
+/// Makes the process ready, once and before the launch is over: iOS may have started it for a background task, a
+/// button of a notification or a silent push, with no scene to follow. Their handlers are promised storage and the
+/// network, and iOS wants to know the notification delegate and the tasks by now.
+pub(crate) fn ready() {
+    crate::net::install();
+    crate::secure_storage::KeychainStorage::install();
+    #[cfg(feature = "sdk-filesystem")]
+    scion_platform::sdk::filesystem::install(crate::sdk::filesystem::IosDirs);
+    #[cfg(feature = "sdk-app-group")]
+    crate::sdk::install_app_group();
+    #[cfg(feature = "sdk-push")]
+    crate::sdk::push::install();
+    #[cfg(feature = "sdk-transfers")]
+    crate::sdk::transfers::install();
+    #[cfg(feature = "background")]
+    crate::background::install();
+}
+
 /// Leaves an opening for the runtime and delivers it if there is one. `false` when `claim` names
 /// one that came before.
 pub(crate) fn arrive(reason: LaunchReason, claim: Option<&str>) -> bool {

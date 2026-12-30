@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime};
 
 /// `onResume`.
 pub const RESUME: &str = "resume";
@@ -22,6 +23,15 @@ type Handler = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// How many payloads of one event wait for a handler before the oldest goes.
 const COLD_KEPT: usize = 16;
+/// How long they wait. A handler that is registered later is not for the launch they came with, and would
+/// send the user where they wanted to go then.
+const COLD_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// The payloads that are young enough at `now`.
+fn fresh(waiting: Vec<(SystemTime, String)>, now: SystemTime) -> Vec<String> {
+    let is_fresh = |came: SystemTime| now.duration_since(came).is_ok_and(|age| age <= COLD_AGE);
+    waiting.into_iter().filter(|(came, _)| is_fresh(*came)).map(|(_, payload)| payload).collect()
+}
 
 #[derive(Default)]
 struct Bus {
@@ -30,7 +40,7 @@ struct Bus {
     runtime: u64,
     /// Payloads captured before any handler registered (cold-launch deep link), replayed once
     /// the first handler registers for that event.
-    cold: HashMap<String, Vec<String>>,
+    cold: HashMap<String, Vec<(SystemTime, String)>>,
 }
 
 fn bus() -> &'static Mutex<Bus> {
@@ -59,7 +69,7 @@ pub fn register(event: &str, handler: impl Fn(&str) + Send + Sync + 'static) {
             .entry(event.to_string())
             .or_default()
             .push((runtime, Arc::new(handler)));
-        b.cold.remove(event).unwrap_or_default()
+        fresh(b.cold.remove(event).unwrap_or_default(), SystemTime::now())
     };
     for payload in replay {
         fire(event, &payload);
@@ -78,7 +88,7 @@ pub fn fire(event: &str, payload: &str) {
             if cold.len() == COLD_KEPT {
                 cold.remove(0);
             }
-            cold.push(payload.to_string());
+            cold.push((SystemTime::now(), payload.to_string()));
         }
         list
     };
@@ -129,6 +139,14 @@ mod tests {
         fire(RESUME, "");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         reset();
+    }
+
+    #[test]
+    fn a_link_does_not_wait_for_ever() {
+        let came = SystemTime::UNIX_EPOCH + COLD_AGE;
+        let waiting = || vec![(came, "shop://orders/1".to_string())];
+        assert_eq!(fresh(waiting(), came + COLD_AGE), ["shop://orders/1"]);
+        assert!(fresh(waiting(), came + COLD_AGE + Duration::from_secs(1)).is_empty());
     }
 
     #[test]

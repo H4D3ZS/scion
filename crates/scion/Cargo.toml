@@ -52,6 +52,7 @@ devtools = ["scion-core/devtools", "scion-ui?/devtools"]
 # the UI facade is present, to the native crates.
 sdk-permissions = ["scion-platform/sdk-permissions", "scion-ui?/sdk-permissions"]
 sdk-push = ["scion-platform/sdk-push", "scion-ui?/sdk-push"]
+sdk-background-push = ["sdk-push", "scion-platform/sdk-background-push", "scion-ui?/sdk-background-push"]
 sdk-haptics = ["scion-platform/sdk-haptics", "scion-ui?/sdk-haptics"]
 sdk-secure-store = ["scion-platform/sdk-secure-store", "scion-ui?/sdk-secure-store"]
 sdk-filesystem = ["scion-platform/sdk-filesystem", "scion-ui?/sdk-filesystem"]
@@ -74,6 +75,8 @@ sdk-video = ["scion-platform/sdk-video", "scion-ui?/sdk-video"]
 voice = ["scion-ui?/voice"]
 # `scion_core::background` tasks: `BGTaskScheduler` on iOS, `JobScheduler` on Android. Without it a
 # request says that it is unsupported.
+sdk-app-group = ["scion-platform/sdk-app-group", "scion-ui?/sdk-app-group"]
+sdk-transfers = ["scion-platform/sdk-transfers", "scion-ui?/sdk-transfers"]
 sdk-background-tasks = ["scion-platform/sdk-background-tasks", "scion-ui?/sdk-background-tasks"]
 # The older name of the same feature.
 background = ["sdk-background-tasks"]

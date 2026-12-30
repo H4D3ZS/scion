@@ -39,6 +39,10 @@ pub mod media_library;
 pub mod audio;
 #[cfg(feature = "sdk-video")]
 pub mod video;
+#[cfg(feature = "sdk-app-group")]
+mod app_group;
+#[cfg(feature = "sdk-transfers")]
+pub(crate) mod transfers;
 
 /// Installs every enabled native SDK backend into the `scion_platform::sdk` registries. Called
 /// once from `boot_state`. Each arm is compiled only when its feature is on.
@@ -78,10 +82,18 @@ pub fn install_all() {
     #[cfg(feature = "sdk-video")]
     video::install();
 
+    #[cfg(feature = "sdk-app-group")]
+    install_app_group();
+
     // Browser (`SFSafariViewController`) and voice (`SFSpeechRecognizer`) bridges register only
     // when their features are enabled; the module compiles under the same gate.
     #[cfg(any(feature = "sdk-browser", feature = "voice"))]
     crate::platform_bridges::install_ios_bridges();
+}
+
+#[cfg(feature = "sdk-app-group")]
+pub(crate) fn install_app_group() {
+    scion_platform::sdk::app_group::install(app_group::folder);
 }
 
 /// The topmost presented view controller of the key window (for presenting sheets/pickers).

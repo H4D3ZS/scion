@@ -25,6 +25,8 @@ sqlite = ["dep:rusqlite"]
 # native backends live in scion-ios / scion-android behind the same features.
 sdk-permissions = []
 sdk-push = []
+# Silent pushes, which iOS gives to an app with the background mode for them.
+sdk-background-push = ["sdk-push"]
 sdk-haptics = []
 sdk-secure-store = []
 sdk-filesystem = []
@@ -47,3 +49,7 @@ sdk-media-library = []
 sdk-audio = []
 sdk-video = []
 sdk-background-tasks = []
+# The folder an iOS app shares with its widgets and its share extension.
+sdk-app-group = []
+# Downloads and uploads that the system carries on.
+sdk-transfers = []

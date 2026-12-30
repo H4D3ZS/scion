@@ -2159,6 +2159,11 @@ pub fn run_ship(opts: &ShipOptions) -> Result<ShipReport, String> {
     if opts.platform == ShipPlatform::Ios {
         // Before the preflight, which compiles. `ship_ios` asks again for a staged build that comes to it.
         crate::xcode::extension::refuse_without_xcode(opts)?;
+        if let Some(path) = provisioning_profile(opts) {
+            let profile = fs::read(&path).map_err(|e| format!("failed to read provisioning profile {}: {e}", path.display()))?;
+            let plugins = crate::plugin::discover_app_plugins(&opts.project_root, &opts.package)?;
+            crate::signing::refuse_profile_without_push(&profile, &plugins)?;
+        }
         let adapters = crate::xcode::adapters::find(&opts.project_root, &opts.package, Archives::LeftOut)?;
         if !opts.dry_run && !opts.cloud {
             // Whether they can be compiled here. The build does it, after minutes of checks.
@@ -2173,6 +2178,11 @@ pub fn run_ship(opts: &ShipOptions) -> Result<ShipReport, String> {
     }?;
     report.notes.extend(adapter_notes);
     Ok(report)
+}
+
+fn provisioning_profile(opts: &ShipOptions) -> Option<PathBuf> {
+    let from_env = || std::env::var_os("SCION_IOS_PROVISIONING_PROFILE").map(PathBuf::from);
+    opts.provisioning_profile.clone().or_else(from_env)
 }
 
 pub(crate) fn resolve_ios_signing(opts: &ShipOptions) -> Result<IosSigningConfig, String> {
@@ -2368,11 +2378,8 @@ pub(crate) fn ship_ios(opts: &ShipOptions, mut preflight: PreflightReport) -> Re
         crate::release::copy_guest(guest, &app_bundle)?;
     }
 
-    let prov_profile = opts.provisioning_profile.clone().or_else(|| {
-        std::env::var_os("SCION_IOS_PROVISIONING_PROFILE").map(PathBuf::from)
-    });
     let mut profile_bytes = None;
-    if let Some(profile) = prov_profile {
+    if let Some(profile) = provisioning_profile(opts) {
         let fail =
             |e: std::io::Error| format!("failed to embed provisioning profile {}: {e}", profile.display());
         let bytes = fs::read(&profile).map_err(fail)?;

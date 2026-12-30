@@ -22,24 +22,32 @@ final class ScionLaunch {
     static final String EXTRA_POSTED = "scion.notification_posted";
     /** Where a notification leads: a deep link, under the same key on iOS and in a server's payload. */
     static final String EXTRA_LINK = "link";
+    /** The button of it that was tapped, and the data it was scheduled with as a JSON object. */
+    static final String EXTRA_BUTTON = "scion.button";
+    static final String EXTRA_PAYLOAD = "scion.payload";
+    /** Where the system puts what was typed. */
+    static final String TYPED = "scion.typed";
     /** Firebase puts its message, and this name for it, in the intent of a tap. */
     private static final String FIREBASE_ID = "google.message_id";
 
-    static final ScionLaunch OPENED = new ScionLaunch(USER, "", "", "", "{}");
+    static final ScionLaunch OPENED = new ScionLaunch(USER, "", "", "", "", "{}");
     /** The system built the activity again from its saved state. */
-    static final ScionLaunch REBUILT = new ScionLaunch(RESTORED, "", "", "", "{}");
+    static final ScionLaunch REBUILT = new ScionLaunch(RESTORED, "", "", "", "", "{}");
 
     final int kind;
     /** Names this one tap, so that it counts once; empty when it has no name. */
     final String claim;
     final String id;
+    /** The button that was tapped, or empty for the notification itself. */
+    final String button;
     final String link;
     final String payload;
 
-    private ScionLaunch(int kind, String claim, String id, String link, String payload) {
+    private ScionLaunch(int kind, String claim, String id, String button, String link, String payload) {
         this.kind = kind;
         this.claim = claim;
         this.id = id;
+        this.button = button;
         this.link = link;
         this.payload = payload;
     }
@@ -54,6 +62,7 @@ final class ScionLaunch {
                 : "";
         String id = "";
         String claim = "";
+        String button = "";
         String link = "";
         String payload = "{}";
         try {
@@ -63,6 +72,7 @@ final class ScionLaunch {
                 claim = id.isEmpty() ? text(extras, FIREBASE_ID) : id + "@" + extras.getLong(EXTRA_POSTED);
                 id = id.isEmpty() ? claim : id;
                 link = text(extras, EXTRA_LINK);
+                button = text(extras, EXTRA_BUTTON);
                 payload = json(extras);
             }
         } catch (RuntimeException e) {
@@ -73,9 +83,9 @@ final class ScionLaunch {
             link = uri;
         }
         if (!id.isEmpty()) {
-            return new ScionLaunch(NOTIFICATION, claim, id, link, payload);
+            return new ScionLaunch(NOTIFICATION, claim, id, button, link, payload);
         }
-        return link.isEmpty() ? OPENED : new ScionLaunch(LINK, "", "", link, "{}");
+        return link.isEmpty() ? OPENED : new ScionLaunch(LINK, "", "", "", link, "{}");
     }
 
     private static String text(Bundle extras, String key) {
@@ -83,9 +93,15 @@ final class ScionLaunch {
         return value instanceof String ? (String) value : "";
     }
 
-    /** The extras that JSON has a word for, without the runner's own. */
+    /** The data the notification was scheduled with, and the extras that JSON has a word for, without the runner's own. */
     private static String json(Bundle extras) {
-        JSONObject object = new JSONObject();
+        JSONObject object;
+        try {
+            String own = text(extras, EXTRA_PAYLOAD);
+            object = own.isEmpty() ? new JSONObject() : new JSONObject(own);
+        } catch (JSONException e) {
+            object = new JSONObject();
+        }
         for (String key : extras.keySet()) {
             Object value = extras.get(key);
             if (!key.startsWith("scion.")

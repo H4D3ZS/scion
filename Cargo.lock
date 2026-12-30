@@ -2787,6 +2787,7 @@ dependencies = [
  "scion-ota",
  "scion-platform",
  "scion-ui",
+ "serde_json",
 ]
 
 [[package]]
@@ -2968,6 +2969,7 @@ dependencies = [
  "scion-ota",
  "scion-platform",
  "scion-router",
+ "serde_json",
 ]
 
 [[package]]

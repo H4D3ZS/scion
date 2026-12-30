@@ -63,7 +63,9 @@ import android.app.job.JobScheduler;
 public class Context {
     public static final String JOB_SCHEDULER_SERVICE = "jobscheduler";
     public static final JobScheduler SCHEDULER = new JobScheduler();
+    public static boolean hearsOfARestart;
     public Context getApplicationContext() { return this; }
+    public int checkSelfPermission(String permission) { return hearsOfARestart ? 0 : -1; }
     public Object getSystemService(String name) { return SCHEDULER; }
     public java.io.File getFilesDir() { return new java.io.File("/data/files"); }
     public android.content.pm.PackageManager getPackageManager() { return new android.content.pm.PackageManager(); }
@@ -79,7 +81,7 @@ public class Context {
         r#"
 package android.content.pm;
 public class PackageManager {
-    public static final int GET_META_DATA = 128;
+    public static final int GET_META_DATA = 128, PERMISSION_GRANTED = 0;
     public static class NameNotFoundException extends Exception {}
     public static class ActivityInfo { public android.os.Bundle metaData; }
     /** A host app that loaded the library itself: there is no name, and nothing to load. */
@@ -128,7 +130,7 @@ public class Log {
         r#"
 package android.app.job;
 public class JobInfo {
-    public int id; public long latency = -1; public boolean idle; public android.os.PersistableBundle extras;
+    public int id; public long latency = -1; public boolean idle, persisted; public android.os.PersistableBundle extras;
     public int getId() { return id; }
     public android.os.PersistableBundle getExtras() { return extras; }
     public static class Builder {
@@ -136,6 +138,11 @@ public class JobInfo {
         public Builder(int id, android.content.ComponentName service) { job.id = id; }
         public Builder setMinimumLatency(long ms) { job.latency = ms; return this; }
         public Builder setRequiresDeviceIdle(boolean idle) { job.idle = idle; return this; }
+        /** "Requires the RECEIVE_BOOT_COMPLETED permission": schedule() throws without it. */
+        public Builder setPersisted(boolean on) {
+            if (on && !android.content.Context.hearsOfARestart) throw new IllegalArgumentException("RECEIVE_BOOT_COMPLETED");
+            job.persisted = on; return this;
+        }
         public Builder setExtras(android.os.PersistableBundle extras) { job.extras = extras; return this; }
         public JobInfo build() {
             if (job.latency < 0 && !job.idle) throw new IllegalArgumentException("no constraints");
@@ -237,6 +244,9 @@ public final class Harness {
         check("later", jobs.pending.get(first).latency == 3_600_000L && !jobs.pending.get(first).idle);
         check("a later request replaces it", ScionJobService.schedule("sync", true, 0) == null && only(jobs) == first);
         check("a long task waits for an idle phone", jobs.pending.get(first).idle);
+        check("forgotten at a restart", !jobs.pending.get(first).persisted);
+        Context.hearsOfARestart = true;
+        check("kept over a restart", ScionJobService.schedule("sync", true, 0) == null && jobs.pending.get(first).persisted);
         check("no overflow", ScionJobService.schedule("sync", false, Integer.MAX_VALUE) == null
                 && jobs.pending.get(first).latency == Integer.MAX_VALUE * 1000L);
 

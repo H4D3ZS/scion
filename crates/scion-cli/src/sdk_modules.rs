@@ -90,6 +90,12 @@ const USER_DEFAULTS: PrivacyApi = PrivacyApi {
     reason: "CA92.1",
 };
 
+/// Android forgets what an app asked it to do later when the phone restarts, and tells an app that has this.
+const BOOT: &str = "android.permission.RECEIVE_BOOT_COMPLETED";
+
+/// Not exported: the system's broadcasts reach it all the same, and no other app's do.
+const NOTIFICATION_RECEIVER: &str = r#"<receiver android:name="dev.scion.runner.ScionNotificationReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /><action android:name="android.intent.action.TIME_SET" /><action android:name="android.intent.action.TIMEZONE_CHANGED" /></intent-filter></receiver>"#;
+
 /// The complete Wave 1 module registry. Names are stable; `scion add` only accepts these.
 pub const WAVE1_MODULES: &[SdkModule] = &[
     SdkModule {
@@ -107,14 +113,27 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
     SdkModule {
         name: "push",
         feature: "sdk-push",
-        summary: "Local notifications (UserNotifications / NotificationManager); remote push on iOS only.",
+        summary: "Notifications from this phone and from a server, with buttons, typed answers and pictures. Apple's push service on iOS; Android needs the `fcm` plugin for remote ones.",
         ios_frameworks: &["UserNotifications"],
         ios_usage: &[],
         ios_entitlements: &["aps-environment=development"],
         privacy_apis: &[],
-        android_permissions: &["android.permission.POST_NOTIFICATIONS"],
+        android_permissions: &["android.permission.POST_NOTIFICATIONS", BOOT],
         android_queries: &[],
-        android_components: &[],
+        // The system starts it for a notification that is due, for a button of one, and after a restart of the phone.
+        android_components: &[NOTIFICATION_RECEIVER],
+    },
+    SdkModule {
+        name: "background-push",
+        feature: "sdk-background-push",
+        summary: "Silent pushes that start the app in the background, beside `push`.",
+        ios_frameworks: &["UserNotifications"],
+        ios_usage: &[UsageString { key: "UIBackgroundModes", default: r#"["remote-notification"]"# }],
+        ios_entitlements: &["aps-environment=development"],
+        privacy_apis: &[],
+        android_permissions: &["android.permission.POST_NOTIFICATIONS", BOOT],
+        android_queries: &[],
+        android_components: &[NOTIFICATION_RECEIVER],
     },
     SdkModule {
         name: "camera",
@@ -370,9 +389,34 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         android_components: &[],
     },
     SdkModule {
+        name: "transfers",
+        feature: "sdk-transfers",
+        summary: "Downloads and uploads that iOS carries on while the app is closed. The Android half is not written.",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+        android_components: &[],
+    },
+    SdkModule {
+        name: "app-group",
+        feature: "sdk-app-group",
+        summary: "The folder an iOS app shares with its widgets and its share extension. Android has neither here.",
+        ios_frameworks: &[],
+        ios_usage: &[],
+        // The group is the app's own, and comes from `app_groups` of the extension.
+        ios_entitlements: &[],
+        privacy_apis: &[],
+        android_permissions: &[],
+        android_queries: &[],
+        android_components: &[],
+    },
+    SdkModule {
         name: "background-tasks",
         feature: "sdk-background-tasks",
-        summary: "Work the system starts while the app is closed (BGTaskScheduler / JobScheduler); requests end with a restart of an Android phone.",
+        summary: "Work the system starts while the app is closed (BGTaskScheduler / JobScheduler); an Android phone keeps the requests over a restart.",
         ios_frameworks: &["BackgroundTasks"],
         ios_usage: &[
             UsageString { key: "UIBackgroundModes", default: r#"["fetch","processing"]"# },
@@ -381,7 +425,7 @@ pub const WAVE1_MODULES: &[SdkModule] = &[
         ],
         ios_entitlements: &[],
         privacy_apis: &[],
-        android_permissions: &[],
+        android_permissions: &[BOOT],
         android_queries: &[],
         // The system starts it by this name, and only the system may.
         android_components: &[
@@ -721,7 +765,7 @@ mod tests {
 
     #[test]
     fn registry_is_complete_and_well_formed() {
-        assert_eq!(WAVE1_MODULES.len(), 21, "Wave 1 has 20 modules, and background-tasks came after it");
+        assert_eq!(WAVE1_MODULES.len(), 24, "Wave 1 has 20 modules; background-tasks, background-push, app-group and transfers came after it");
         for m in WAVE1_MODULES {
             assert!(m.feature.starts_with("sdk-"), "{} feature must be sdk-*", m.name);
             assert_eq!(m.slug(), m.name.trim_start_matches(""), "slug derives from feature");
@@ -817,7 +861,7 @@ mod tests {
     #[test]
     fn background_tasks_declare_their_service_inside_the_application() {
         let bearers: Vec<&str> = WAVE1_MODULES.iter().filter(|m| !m.android_components.is_empty()).map(|m| m.name).collect();
-        assert_eq!(bearers, ["background-tasks"]);
+        assert_eq!(bearers, ["push", "background-push", "background-tasks"]);
         let base = "<manifest>\n    <application>\n    </application>\n</manifest>\n";
         let merged = crate::plugin::merge_android_manifest(base, &manifests_for(&["background-tasks".to_string()], &BTreeMap::new()));
         let (_, application) = merged.split_once("<application>").unwrap();

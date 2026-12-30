@@ -24,6 +24,7 @@ motion-acceptance = ["scion-core/motion-acceptance"]
 # Wave 1 native SDK backends (NotificationManager, Vibrator, runtime permissions over JNI).
 sdk-permissions = ["scion-platform/sdk-permissions"]
 sdk-push = ["scion-platform/sdk-push"]
+sdk-background-push = ["scion-platform/sdk-background-push", "sdk-push"]
 sdk-haptics = ["scion-platform/sdk-haptics"]
 sdk-secure-store = ["scion-platform/sdk-secure-store"]
 sdk-filesystem = ["scion-platform/sdk-filesystem"]
@@ -55,6 +56,7 @@ scion-layout.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 scion-net.workspace = true
 scion-platform.workspace = true
+serde_json.workspace = true
 scion-ota = { workspace = true, optional = true }
 jni.workspace = true
 

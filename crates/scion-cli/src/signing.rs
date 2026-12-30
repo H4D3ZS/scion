@@ -374,6 +374,7 @@ pub(crate) fn app_entitlements(
         entitlements.insert(APS.into(), service.into());
     }
     if let Some(profile) = profile {
+        refuse_profile_without_push(profile, plugins)?;
         add_profile_entitlements(&mut entitlements, profile, bundle_id, notes)?;
     }
     let mut xml = Vec::new();
@@ -381,6 +382,27 @@ pub(crate) fn app_entitlements(
         .to_writer_xml(&mut xml)
         .map_err(|e| format!("failed to write entitlements: {e}"))?;
     String::from_utf8(xml).map(Some).map_err(|e| e.to_string())
+}
+
+/// Refuses, before anything is compiled, an app that asks for push and a profile that does not allow it.
+/// Such an app is signed with an entitlement no phone accepts, or runs and never gets a token.
+pub(crate) fn refuse_profile_without_push(profile: &[u8], plugins: &[PluginManifest]) -> Result<(), String> {
+    let asks = plugins.iter().any(|plugin| plugin.ios.entitlements.contains_key(APS));
+    let profile = parse_mobileprovision(profile).map_err(|e| e.to_string())?;
+    if !asks || profile.entitlements.contains_key(APS) {
+        return Ok(());
+    }
+    let wildcard = if profile.bundle_id_pattern.ends_with('*') {
+        " (it is for every app of the team, and Apple allows push only for an app ID of its own)"
+    } else {
+        ""
+    };
+    Err(format!(
+        "blocked: the app asks for push, and provisioning profile `{}` does not allow it{wildcard}. Turn Push \
+         Notifications on for the app ID in Apple's developer portal and make the profile again, or take \"push\" out \
+         of [sdk] enabled in scion.toml",
+        profile.name
+    ))
 }
 
 /// Ties `entitlements` to the provisioning profile the app is signed for.
@@ -564,12 +586,20 @@ pub(crate) mod tests {
             }
             for (signer, service) in [(ReleaseSigned, "production"), (DevelopmentSigned, "development"), (AdHocSigned, "development")] {
                 assert_eq!(signed(Some(asked), None, signer).as_deref(), Some(service), "{asked}, {signer:?}");
-                // A profile without push grants none, and that is noted; the value is still the signer's.
-                assert_eq!(signed(Some(asked), Some(&profile("com.example.app", "")), signer).as_deref(), Some(service));
             }
         }
         // An app that did not ask gets none, whatever the profile would grant.
         assert_eq!(signed(None, Some(&granting("production")), ReleaseSigned), None);
+
+        // P5: a profile without push was a line among the notes, and the package was made all the same.
+        let refused = |id: &str, asked| refuse_profile_without_push(&profile(id, ""), &plugins(asked));
+        let why = refused("com.example.app", Some("development")).unwrap_err();
+        assert!(why.starts_with("blocked: ") && why.contains("`Demo`"), "{why}");
+        assert!(refused("com.example.*", Some("development")).unwrap_err().contains("an app ID of its own"));
+        assert_eq!(refused("com.example.app", None), Ok(()));
+        let mut notes = Vec::new();
+        let made = app_entitlements(Some(&profile("com.example.app", "")), "com.example.app", &plugins(Some("development")), ReleaseSigned, &mut notes);
+        assert!(made.unwrap_err().starts_with("blocked: "));
     }
 
     #[cfg(target_os = "macos")]

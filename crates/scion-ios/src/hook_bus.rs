@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime};
 
 /// App became active (foreground).
 pub const DID_BECOME_ACTIVE: &str = "did_become_active";
@@ -26,6 +27,20 @@ type Handler = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// How many payloads of one event wait for a handler before the oldest goes.
 const COLD_KEPT: usize = 16;
+/// How long they wait. A handler that is registered later is not for the launch they came with, and would
+/// send the user where they wanted to go then.
+const COLD_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// Of several taps on notifications only the last one says what the user wants.
+fn kept(event: &str) -> usize {
+    if event == NOTIFICATION_RESPONSE { 1 } else { COLD_KEPT }
+}
+
+/// The payloads that are young enough at `now`.
+fn fresh(waiting: Vec<(SystemTime, String)>, now: SystemTime) -> Vec<String> {
+    let is_fresh = |came: SystemTime| now.duration_since(came).is_ok_and(|age| age <= COLD_AGE);
+    waiting.into_iter().filter(|(came, _)| is_fresh(*came)).map(|(_, payload)| payload).collect()
+}
 
 #[derive(Default)]
 struct Bus {
@@ -34,7 +49,7 @@ struct Bus {
     runtime: u64,
     /// Payloads captured before any handler was registered (cold launch), replayed on first
     /// registration for that event.
-    cold: HashMap<String, Vec<String>>,
+    cold: HashMap<String, Vec<(SystemTime, String)>>,
 }
 
 fn bus() -> &'static Mutex<Bus> {
@@ -68,7 +83,7 @@ pub fn register(event: &str, handler: impl Fn(&str) + Send + Sync + 'static) {
             .entry(event.to_string())
             .or_default()
             .push((runtime, Arc::new(handler)));
-        b.cold.remove(event).unwrap_or_default()
+        fresh(b.cold.remove(event).unwrap_or_default(), SystemTime::now())
     });
     if !replay.is_empty() {
         // Re-dispatch captured payloads through the full handler set.
@@ -86,10 +101,10 @@ pub fn fire(event: &str, payload: &str) {
         if event == OPEN_URL || event == NOTIFICATION_RESPONSE {
             with_bus(|b| {
                 let cold = b.cold.entry(event.to_string()).or_default();
-                if cold.len() == COLD_KEPT {
+                if cold.len() == kept(event) {
                     cold.remove(0);
                 }
-                cold.push(payload.to_string());
+                cold.push((SystemTime::now(), payload.to_string()));
             });
         }
         return;
@@ -103,7 +118,7 @@ pub fn fire(event: &str, payload: &str) {
 /// Replays any captured cold-launch payloads for `event` (used by the delegate once the scene is
 /// connected, in case registration happened between capture and now).
 pub fn replay_cold_launch(event: &str) {
-    let payloads = with_bus(|b| b.cold.remove(event).unwrap_or_default());
+    let payloads = with_bus(|b| fresh(b.cold.remove(event).unwrap_or_default(), SystemTime::now()));
     for payload in payloads {
         fire(event, &payload);
     }
@@ -220,6 +235,24 @@ mod tests {
         register(OPEN_URL, move |p| s.lock().unwrap().push(p.to_string()));
         let seen = seen.lock().unwrap();
         assert_eq!((seen.len(), seen.last()), (COLD_KEPT, Some(&(COLD_KEPT + 1).to_string())));
+        reset();
+    }
+
+    /// P11: every tap that nobody took was kept, and all of them went to whoever subscribed first.
+    #[test]
+    fn of_the_taps_that_nobody_took_the_last_is_kept_for_a_few_minutes() {
+        let _g = GUARD.lock().unwrap();
+        reset();
+        fire(NOTIFICATION_RESPONSE, "first");
+        fire(NOTIFICATION_RESPONSE, "second");
+        let seen = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let s = Arc::clone(&seen);
+        register(NOTIFICATION_RESPONSE, move |p| s.lock().unwrap().push(p.to_string()));
+        assert_eq!(*seen.lock().unwrap(), ["second"]);
+        let came = SystemTime::UNIX_EPOCH + COLD_AGE;
+        let waiting = || vec![(came, "old".to_string())];
+        assert_eq!(fresh(waiting(), came + COLD_AGE), ["old"]);
+        assert!(fresh(waiting(), came + COLD_AGE + Duration::from_secs(1)).is_empty());
         reset();
     }
 

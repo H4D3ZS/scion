@@ -1,0 +1,527 @@
+// The Android classes that the runner's notification classes use, and the harness that drives them. They refuse what the
+// platform's documentation says it refuses. `notifications_jvm_tests.rs` writes each part to the file it names.
+=== android/R.java
+package android;
+public class R { public static class drawable { public static final int ic_dialog_info = 7; } }
+=== android/app/AlarmManager.java
+package android.app;
+import java.util.TreeMap;
+public class AlarmManager {
+    public static final int RTC_WAKEUP = 0;
+    /** By the code of the intent, as the system tells alarms apart. */
+    public final TreeMap<Integer, Long> at = new TreeMap<>();
+    public final TreeMap<Integer, PendingIntent> does = new TreeMap<>();
+    public boolean canScheduleExactAlarms() { return false; }
+    public void setExactAndAllowWhileIdle(int type, long when, PendingIntent what) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) throw new SecurityException("SCHEDULE_EXACT_ALARM");
+        setAndAllowWhileIdle(type, when, what);
+    }
+    public void setAndAllowWhileIdle(int type, long when, PendingIntent what) { at.put(what.code, when); does.put(what.code, what); }
+    public void cancel(PendingIntent what) { at.remove(what.code); does.remove(what.code); }
+}
+=== android/app/Notification.java
+package android.app;
+import android.content.Context;
+import android.graphics.Bitmap;
+import java.util.ArrayList;
+public class Notification {
+    public static final int GROUP_ALERT_SUMMARY = 1, PRIORITY_LOW = -1, PRIORITY_DEFAULT = 0, PRIORITY_HIGH = 1, DEFAULT_ALL = -1;
+    public String channel, group; public CharSequence title, text; public int number, alerts; public PendingIntent tap, gone; public Style style;
+    public final ArrayList<Action> actions = new ArrayList<>();
+    public static class Style {}
+    public static class BigTextStyle extends Style { public BigTextStyle bigText(CharSequence t) { return this; } }
+    public static class BigPictureStyle extends Style { public BigPictureStyle bigPicture(Bitmap b) { return this; } public BigPictureStyle setSummaryText(CharSequence t) { return this; } }
+    public static class Action {
+        public CharSequence title; public PendingIntent does; public RemoteInput asks; public boolean unlock;
+        public static class Builder {
+            private final Action made = new Action();
+            public Builder(int icon, CharSequence title, PendingIntent does) { made.title = title; made.does = does; }
+            public Builder addRemoteInput(RemoteInput input) {
+                if ((made.does.flags & PendingIntent.FLAG_MUTABLE) == 0) throw new IllegalStateException("what is typed cannot be written into an immutable intent");
+                made.asks = input; return this;
+            }
+            public Builder setAuthenticationRequired(boolean on) { made.unlock = on; return this; }
+            public Action build() { return made; }
+        }
+    }
+    public static class Builder {
+        private final Notification made = new Notification();
+        public Builder(Context c) {}
+        public Builder(Context c, String channel) { made.channel = channel; }
+        public Builder setGroupAlertBehavior(int how) { made.alerts = how; return this; }
+        public Builder setPriority(int p) { return this; }
+        public Builder setDefaults(int d) { return this; }
+        public Builder setContentTitle(CharSequence t) { made.title = t; return this; }
+        public Builder setContentText(CharSequence t) { made.text = t; return this; }
+        public Builder setSubText(CharSequence t) { return this; }
+        public Builder setSmallIcon(int icon) { return this; }
+        public Builder setLargeIcon(Bitmap b) { return this; }
+        public Builder setAutoCancel(boolean on) { return this; }
+        public Builder setShowWhen(boolean on) { return this; }
+        public Builder setNumber(int n) { made.number = n; return this; }
+        public Builder setGroup(String g) { made.group = g; return this; }
+        public Builder setStyle(Style s) { made.style = s; return this; }
+        public Builder setContentIntent(PendingIntent i) { made.tap = i; return this; }
+        public Builder setDeleteIntent(PendingIntent i) { made.gone = i; return this; }
+        public Builder addAction(Action a) { made.actions.add(a); return this; }
+        public Notification build() { return made; }
+    }
+}
+=== android/app/NotificationChannel.java
+package android.app;
+public class NotificationChannel {
+    public final String id; public final CharSequence name; public final int importance; public String description; public boolean badge = true;
+    public NotificationChannel(String id, CharSequence name, int importance) { this.id = id; this.name = name; this.importance = importance; }
+    public void setDescription(String text) { description = text; }
+    public void setShowBadge(boolean on) { badge = on; }
+}
+=== android/app/NotificationManager.java
+package android.app;
+import java.util.TreeMap;
+public class NotificationManager {
+    public static final int IMPORTANCE_DEFAULT = 3;
+    public final TreeMap<String, NotificationChannel> channels = new TreeMap<>();
+    public final TreeMap<String, Notification> shown = new TreeMap<>();
+    public boolean areNotificationsEnabled() { return true; }
+    /** "This can be used to update the name; the importance only changes if it is lower and the user has not changed it." */
+    public void createNotificationChannel(NotificationChannel channel) { channels.putIfAbsent(channel.id, channel); }
+    public NotificationChannel getNotificationChannel(String id) { return channels.get(id); }
+    public void notify(String tag, int id, Notification what) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !channels.containsKey(what.channel)) throw new IllegalStateException("no channel " + what.channel);
+        shown.put(tag, what);
+    }
+    public void cancel(String tag, int id) { shown.remove(tag); }
+    public void cancelAll() { shown.clear(); }
+}
+=== android/app/PendingIntent.java
+package android.app;
+import android.content.*;
+public class PendingIntent {
+    public static final int FLAG_UPDATE_CURRENT = 1 << 27, FLAG_IMMUTABLE = 1 << 26, FLAG_MUTABLE = 1 << 25;
+    public final Intent intent; public final int code, flags; public final boolean opens;
+    private PendingIntent(int code, Intent intent, int flags, boolean opens) {
+        // Android 12: "Targeting S+ requires that one of FLAG_IMMUTABLE or FLAG_MUTABLE be specified".
+        if ((flags & (FLAG_IMMUTABLE | FLAG_MUTABLE)) == 0) throw new IllegalArgumentException("neither mutable nor immutable");
+        this.code = code; this.intent = intent; this.flags = flags; this.opens = opens;
+    }
+    public static PendingIntent getActivity(Context c, int code, Intent i, int flags) { return new PendingIntent(code, i, flags, true); }
+    public static PendingIntent getBroadcast(Context c, int code, Intent i, int flags) { return new PendingIntent(code, i, flags, false); }
+}
+=== android/app/RemoteInput.java
+package android.app;
+import android.content.Intent;
+import android.os.Bundle;
+public class RemoteInput {
+    public final String key; public CharSequence label;
+    private RemoteInput(String key) { this.key = key; }
+    public static Bundle TYPED;
+    public static Bundle getResultsFromIntent(Intent intent) { return TYPED; }
+    public static class Builder {
+        private final RemoteInput made;
+        public Builder(String key) { made = new RemoteInput(key); }
+        public Builder setLabel(CharSequence label) { made.label = label; return this; }
+        public RemoteInput build() { return made; }
+    }
+}
+=== android/content/BroadcastReceiver.java
+package android.content;
+public abstract class BroadcastReceiver {
+    public static final java.util.concurrent.LinkedBlockingQueue<String> FINISHED = new java.util.concurrent.LinkedBlockingQueue<>();
+    public static class PendingResult { public final void finish() { FINISHED.add("finished"); } }
+    public abstract void onReceive(Context context, Intent intent);
+    public final PendingResult goAsync() { return new PendingResult(); }
+}
+=== android/content/Context.java
+package android.content;
+import android.content.pm.*;
+import java.io.File;
+import java.util.HashSet;
+public class Context {
+    public static final String NOTIFICATION_SERVICE = "notification", ALARM_SERVICE = "alarm";
+    public static final android.app.NotificationManager NOTIFICATIONS = new android.app.NotificationManager();
+    public static final android.app.AlarmManager ALARMS = new android.app.AlarmManager();
+    public static final PackageManager PACKAGES = new PackageManager();
+    public static final HashSet<String> GRANTED = new HashSet<>();
+    public static File DIR;
+    public Object getSystemService(String name) { return name.equals(ALARM_SERVICE) ? ALARMS : NOTIFICATIONS; }
+    public Context getApplicationContext() { return this; }
+    public PackageManager getPackageManager() { return PACKAGES; }
+    public String getPackageName() { return "com.example.app"; }
+    public ApplicationInfo getApplicationInfo() { return new ApplicationInfo(); }
+    public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
+    public int checkSelfPermission(String p) { return GRANTED.contains(p) ? 0 : -1; }
+    public File getNoBackupFilesDir() { return DIR; }
+    public File getFilesDir() { return DIR; }
+}
+=== android/content/Intent.java
+package android.content;
+import android.os.Bundle;
+public class Intent {
+    public static final String ACTION_VIEW = "android.intent.action.VIEW", CATEGORY_LAUNCHER = "android.intent.category.LAUNCHER",
+        ACTION_BOOT_COMPLETED = "android.intent.action.BOOT_COMPLETED", ACTION_MY_PACKAGE_REPLACED = "android.intent.action.MY_PACKAGE_REPLACED",
+        ACTION_TIME_CHANGED = "android.intent.action.TIME_SET", ACTION_TIMEZONE_CHANGED = "android.intent.action.TIMEZONE_CHANGED";
+    public static final int FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY = 0x00100000;
+    private String action;
+    public final Bundle extras = new Bundle();
+    public Intent(String action) { this.action = action; }
+    public Intent(Context context, Class<?> to) {}
+    public Intent setAction(String action) { this.action = action; return this; }
+    public String getAction() { return action; }
+    public Object getData() { return null; }
+    public int getFlags() { return 0; }
+    public void removeCategory(String category) {}
+    public Bundle getExtras() { return extras; }
+    public Intent putExtra(String key, String value) { extras.map.put(key, value); return this; }
+    public Intent putExtra(String key, long value) { extras.map.put(key, value); return this; }
+    public String getStringExtra(String key) { return (String) extras.map.get(key); }
+    public long getLongExtra(String key, long none) { return extras.map.containsKey(key) ? (Long) extras.map.get(key) : none; }
+}
+=== android/content/pm/ApplicationInfo.java
+package android.content.pm;
+public class ApplicationInfo { public CharSequence loadLabel(PackageManager pm) { return "The app"; } }
+=== android/content/pm/PackageInfo.java
+package android.content.pm;
+public class PackageInfo { public String[] requestedPermissions; }
+=== android/content/pm/PackageManager.java
+package android.content.pm;
+import android.content.Intent;
+public class PackageManager {
+    public static final int PERMISSION_GRANTED = 0, PERMISSION_DENIED = -1, GET_PERMISSIONS = 4096;
+    public static class NameNotFoundException extends Exception {}
+    public String[] declared = {"android.permission.POST_NOTIFICATIONS"};
+    public PackageInfo getPackageInfo(String name, int flags) throws NameNotFoundException { PackageInfo info = new PackageInfo(); info.requestedPermissions = declared; return info; }
+    public Intent getLaunchIntentForPackage(String name) { return new Intent("android.intent.action.MAIN"); }
+}
+=== android/content/res/Resources.java
+package android.content.res;
+public class Resources { public int getIdentifier(String name, String type, String app) { return 0; } }
+=== android/graphics/Bitmap.java
+package android.graphics;
+public class Bitmap {}
+=== android/graphics/BitmapFactory.java
+package android.graphics;
+public class BitmapFactory { public static Bitmap decodeFile(String path) { return new Bitmap(); } }
+=== android/os/Build.java
+package android.os;
+public class Build { public static class VERSION { public static int SDK_INT = 36; } public static class VERSION_CODES { public static final int O = 26; } }
+=== android/os/Bundle.java
+package android.os;
+import java.util.TreeMap;
+public class Bundle {
+    public final TreeMap<String, Object> map = new TreeMap<>();
+    public Object get(String key) { return map.get(key); }
+    public long getLong(String key) { Object v = map.get(key); return v instanceof Long ? (Long) v : 0; }
+    public CharSequence getCharSequence(String key) { return (CharSequence) map.get(key); }
+    public java.util.Set<String> keySet() { return map.keySet(); }
+}
+=== android/os/Handler.java
+package android.os;
+import java.util.ArrayList;
+/** Keeps what it is given: the harness runs it, or lets the "process" end with it. */
+public class Handler {
+    public static final ArrayList<Runnable> LATER = new ArrayList<>();
+    public Handler(Looper looper) {}
+    public boolean postDelayed(Runnable what, long ms) { LATER.add(what); return true; }
+}
+=== android/os/Looper.java
+package android.os;
+public class Looper { public static Looper getMainLooper() { return null; } }
+=== android/system/ErrnoException.java
+package android.system;
+public class ErrnoException extends Exception {}
+=== android/system/Os.java
+package android.system;
+public class Os { public static void setenv(String k, String v, boolean over) throws ErrnoException {} }
+=== android/util/Log.java
+package android.util;
+public class Log {
+    public static int w(String t, String m) { System.out.println("W " + m); return 0; }
+    public static int e(String t, String m) { System.out.println("E " + m); return 0; }
+}
+=== dev/scion/runner/Harness.java
+package dev.scion.runner;
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import java.util.*;
+import java.util.concurrent.*;
+import org.json.*;
+public final class Harness {
+    static final LinkedBlockingQueue<String> HEARD = new LinkedBlockingQueue<>();
+    static final NotificationManager SHOWN = Context.NOTIFICATIONS;
+    static final AlarmManager ALARMS = Context.ALARMS;
+
+    private static void check(String what, boolean holds) { if (!holds) throw new AssertionError(what); }
+    private static void same(String what, Object want, Object got) { check(what + ": wanted " + want + ", got " + got, Objects.equals(want, got)); }
+    private static String note(String id, String trigger, String more) {
+        return "{\"id\":\"" + id + "\",\"title\":\"T\",\"body\":\"B\",\"trigger\":" + trigger + ",\"channel\":\"orders\",\"link\":\"app://orders/42\",\"data\":{\"order\":42}" + more + "}";
+    }
+    private static String after(int secs) { return "{\"kind\":\"after\",\"secs\":" + secs + "}"; }
+    private static long at(TimeZone zone, int year, int month, int day, int hour, int minute) {
+        Calendar c = new GregorianCalendar(zone); c.clear(); c.set(year, month - 1, day, hour, minute, 0); return c.getTimeInMillis();
+    }
+
+    public static void main(String[] args) throws Exception {
+        Context app = new Context();
+        Context.DIR = new java.io.File("."); 
+        ScionNotificationReceiver receiver = new ScionNotificationReceiver();
+
+        // Before anything of the app has started.
+        check("no app", ScionNotifications.schedule(note("a", after(0), "")).startsWith("blocked:"));
+        ScionJobService.attach(app);
+
+        // The question.
+        same("nobody asked", 0, ScionNotifications.allowed());
+        ScionNotifications.answered(app, false, false);
+        same("swiped away is no answer", 0, ScionNotifications.allowed());
+        ScionNotifications.answered(app, false, true);
+        same("refused", 2, ScionNotifications.allowed());
+        ScionNotifications.answered(app, false, false);
+        same("refused for good", 2, ScionNotifications.allowed());
+        check("a refusal is told", ScionNotifications.schedule(note("a", after(0), "")).startsWith("blocked:the user has not"));
+        Context.PACKAGES.declared = null;
+        same("not in the manifest", 3, ScionNotifications.allowed());
+        check("which is the developer's", ScionNotifications.schedule(note("a", after(0), "")).contains("the manifest"));
+        Context.PACKAGES.declared = new String[] {"android.permission.POST_NOTIFICATIONS"};
+        Context.GRANTED.add("android.permission.POST_NOTIFICATIONS");
+        same("allowed", 1, ScionNotifications.allowed());
+
+        // Channels.
+        same("no refusal", null, ScionNotifications.channels("[{\"id\":\"orders\",\"name\":\"Orders\",\"importance\":4,\"badge\":false,\"description\":\"d\"}]"));
+        check("as asked", SHOWN.channels.get("orders").importance == 4 && !SHOWN.channels.get("orders").badge);
+        check("no default before it is needed", !SHOWN.channels.containsKey("scion_default"));
+        same("one nobody declared", null, ScionNotifications.schedule(note("x", after(0), "").replace("\"orders\"", "\"nobody\"")));
+        same("goes to the default", "scion_default", SHOWN.shown.get("x").channel);
+
+        // Now, with buttons.
+        String buttons = ",\"dismissal\":true,\"badge\":3,\"buttons\":["
+                + "{\"id\":\"track\",\"title\":\"Track\",\"opens\":true,\"unlock\":true,\"reply\":null},"
+                + "{\"id\":\"answer\",\"title\":\"Reply\",\"opens\":false,\"unlock\":false,\"reply\":\"Your answer\"}]";
+        same("shown", null, ScionNotifications.schedule(note("now", after(0), buttons)));
+        Notification now = SHOWN.shown.get("now");
+        ScionLaunch tap = ScionLaunch.of(now.tap.intent);
+        same("a tap leads somewhere", "2|now||app://orders/42", tap.kind + "|" + tap.id + "|" + tap.button + "|" + tap.link);
+        same("and brings the data with its types", "{\"order\":42,\"link\":\"app://orders/42\"}", tap.payload);
+        Notification.Action track = now.actions.get(0), answer = now.actions.get(1);
+        check("a button that opens the app", track.does.opens && track.unlock && track.asks == null);
+        same("says which it was", "track", ScionLaunch.of(track.does.intent).button);
+        check("one that does not", !answer.does.opens && answer.asks != null);
+        check("two buttons are two intents", track.does.code != answer.does.code && now.tap.code != track.does.code);
+        check("nothing waits", ScionNotifications.pending().equals("[]") && ALARMS.at.isEmpty());
+
+        // The typed answer reaches Rust, and the system is told after that.
+        RemoteInput.TYPED = new Bundle();
+        RemoteInput.TYPED.map.put("scion.typed", "On my way");
+        receiver.onReceive(app, answer.does.intent);
+        same("the answer", "response now answer On my way app://orders/42 {\"order\":42}", HEARD.poll(5, TimeUnit.SECONDS));
+        same("done", "finished", BroadcastReceiver.FINISHED.poll(5, TimeUnit.SECONDS));
+        check("once", BroadcastReceiver.FINISHED.poll(50, TimeUnit.MILLISECONDS) == null);
+        check("and it is gone", !SHOWN.shown.containsKey("now"));
+        RemoteInput.TYPED = null;
+        receiver.onReceive(app, now.gone.intent);
+        same("swiped away", "response now  null app://orders/42 {\"order\":42}", HEARD.poll(5, TimeUnit.SECONDS));
+
+        // One that waits. The process ends, and the alarm finds it all the same.
+        same("kept", null, ScionNotifications.schedule(note("later", after(5), "")));
+        same("it waits", "[\"later\"]", ScionNotifications.pending());
+        check("an alarm and a timer", ALARMS.at.size() == 1 && Handler.LATER.size() == 1 && !SHOWN.shown.containsKey("later"));
+        Intent alarm = ALARMS.does.firstEntry().getValue().intent;
+        receiver.onReceive(app, alarm);
+        check("shown by the alarm", SHOWN.shown.containsKey("later") && ScionNotifications.pending().equals("[]"));
+        SHOWN.shown.clear();
+        Handler.LATER.remove(0).run();
+        check("and not again by the timer", SHOWN.shown.isEmpty());
+
+        // Cancelled, and replaced.
+        ALARMS.at.clear();
+        ScionNotifications.schedule(note("tea", after(60), ""));
+        Runnable first = Handler.LATER.remove(0);
+        ScionNotifications.schedule(note("tea", after(120), ""));
+        first.run();
+        check("the first one is replaced", SHOWN.shown.isEmpty() && ScionNotifications.pending().equals("[\"tea\"]"));
+        ScionNotifications.cancel("tea");
+        Handler.LATER.remove(0).run();
+        check("taken back", SHOWN.shown.isEmpty() && ALARMS.at.isEmpty() && ScionNotifications.pending().equals("[]"));
+
+        // A restart of the phone forgets alarms.
+        ScionNotifications.schedule(note("day", "{\"kind\":\"clock\",\"hour\":8,\"minute\":30}", ""));
+        ScionNotifications.schedule(note("missed", after(3600), ""));
+        java.nio.file.Path kept = new java.io.File(Context.DIR, "scion_notifications.json").toPath();
+        String text = new String(java.nio.file.Files.readAllBytes(kept), "UTF-8");
+        // An hour goes by while the phone is off.
+        JSONObject all = new JSONObject(text);
+        all.optJSONObject("waiting").optJSONObject("missed").put("due", System.currentTimeMillis() - 1000);
+        java.nio.file.Files.write(kept, all.toString().getBytes("UTF-8"));
+        ALARMS.at.clear();
+        receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        same("the daily one is set again", 1, ALARMS.at.size());
+        same("the one that was missed is shown", "[missed]", SHOWN.shown.keySet().toString());
+        same("the daily one still waits", "[\"day\"]", ScionNotifications.pending());
+        SHOWN.shown.clear();
+        Intent due = ALARMS.does.lastEntry().getValue().intent;
+        for (PendingIntent does : ALARMS.does.values()) if ("day".equals(does.intent.getStringExtra("scion.notification_id"))) due = does.intent;
+        receiver.onReceive(app, due);
+        check("it comes and waits for tomorrow", SHOWN.shown.containsKey("day") && ScionNotifications.pending().equals("[\"day\"]"));
+
+        // The clock of the user.
+        TimeZone manila = TimeZone.getTimeZone("Asia/Manila"), berlin = TimeZone.getTimeZone("Europe/Berlin");
+        JSONObject daily = new JSONObject("{\"kind\":\"clock\",\"hour\":8,\"minute\":30}");
+        same("today", at(manila, 2026, 12, 30, 8, 30), ScionNotifications.due(daily, at(manila, 2026, 12, 30, 8, 29), manila));
+        same("tomorrow", at(manila, 2026, 12, 31, 8, 30), ScionNotifications.due(daily, at(manila, 2026, 12, 30, 8, 30), manila));
+        same("over the summer time", at(berlin, 2026, 3, 29, 8, 30), ScionNotifications.due(daily, at(berlin, 2026, 3, 28, 9, 0), berlin));
+        same("which is 23 hours", 23 * 3600_000L, at(berlin, 2026, 3, 29, 8, 30) - at(berlin, 2026, 3, 28, 8, 30));
+        JSONObject sunday = new JSONObject("{\"kind\":\"clock\",\"weekday\":7,\"hour\":9,\"minute\":0}");
+        same("a Sunday", at(manila, 2027, 1, 3, 9, 0), ScionNotifications.due(sunday, at(manila, 2026, 12, 30, 9, 0), manila));
+        JSONObject monday = new JSONObject("{\"kind\":\"clock\",\"weekday\":1,\"hour\":9,\"minute\":0}");
+        same("a Monday", at(manila, 2027, 1, 4, 9, 0), ScionNotifications.due(monday, at(manila, 2026, 12, 30, 9, 0), manila));
+        check("a moment that is over", ScionNotifications.schedule(note("old", "{\"kind\":\"at\",\"ms\":5}", "")).startsWith("failed:"));
+
+        // Another service's message, and one that finds no library.
+        ScionNotificationReceiver.message(app, "{\"a\":\"1\"}", "", "", () -> BroadcastReceiver.FINISHED.add("message"));
+        same("a push", "message {\"a\":\"1\"}", HEARD.poll(5, TimeUnit.SECONDS));
+        BroadcastReceiver.FINISHED.clear();
+        ScionNotificationReceiver.message(app, "broken", "", "", () -> BroadcastReceiver.FINISHED.add("given up"));
+        same("the system does not wait for ever", "given up", BroadcastReceiver.FINISHED.poll(5, TimeUnit.SECONDS));
+
+        // Android 7, where there are no channels and an exact alarm needs no permission.
+        Build.VERSION.SDK_INT = 24;
+        same("shown", 1, ScionNotifications.allowed());
+        ALARMS.at.clear();
+        same("kept", null, ScionNotifications.schedule(note("old phone", after(3600), "")));
+        same("exact", 1, ALARMS.at.size());
+        ScionNotifications.cancelAll("");
+        check("all of it", ScionNotifications.pending().equals("[]") && SHOWN.shown.isEmpty());
+        System.out.println("OK");
+    }
+}
+=== dev/scion/runner/ScionJobService.java
+package dev.scion.runner;
+import android.content.Context;
+/** Stands for the runner's: it holds the application, and has no library to load here. */
+final class ScionJobService {
+    static Context app;
+    static Context app() { return app; }
+    static void attach(Context context) { app = context; }
+    static String library(Context context) { return null; }
+}
+=== org/json/JSONArray.java
+package org.json;
+import java.util.ArrayList;
+/** As much of Android's as the runner uses. */
+public class JSONArray {
+    final ArrayList<Object> items = new ArrayList<>();
+    public JSONArray() {}
+    public JSONArray(String text) throws JSONException { items.addAll(((JSONArray) new JSONObject.Reader(text).all()).items); }
+    public JSONArray put(Object item) { items.add(item); return this; }
+    public int length() { return items.size(); }
+    public JSONObject optJSONObject(int at) { return items.get(at) instanceof JSONObject ? (JSONObject) items.get(at) : null; }
+    @Override public String toString() {
+        StringBuilder out = new StringBuilder("[");
+        for (Object item : items) out.append(out.length() > 1 ? "," : "").append(JSONObject.write(item));
+        return out.append("]").toString();
+    }
+}
+=== org/json/JSONException.java
+package org.json;
+public class JSONException extends Exception { public JSONException(String why) { super(why); } }
+=== org/json/JSONObject.java
+package org.json;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+/** As much of Android's as the runner uses. */
+public class JSONObject {
+    public static final Object NULL = new Object() { @Override public String toString() { return "null"; } };
+    private final LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+    public JSONObject() {}
+    public JSONObject(String text) throws JSONException {
+        Object all = new Reader(text).all();
+        if (!(all instanceof JSONObject)) throw new JSONException("no object: " + text);
+        map.putAll(((JSONObject) all).map);
+    }
+    public JSONObject put(String key, Object value) throws JSONException { map.put(key, value); return this; }
+    public Object remove(String key) { return map.remove(key); }
+    public Iterator<String> keys() { return map.keySet().iterator(); }
+    public boolean isNull(String key) { return map.get(key) == null || map.get(key) == NULL; }
+    public String getString(String key) throws JSONException { if (isNull(key)) throw new JSONException("no " + key); return optString(key); }
+    public JSONObject getJSONObject(String key) throws JSONException {
+        JSONObject found = optJSONObject(key);
+        if (found == null) throw new JSONException("no " + key);
+        return found;
+    }
+    /** Android's answers "null" for a null, which is a trap. */
+    public String optString(String key) { return map.containsKey(key) ? String.valueOf(map.get(key)) : ""; }
+    public boolean optBoolean(String key) { return optBoolean(key, false); }
+    public boolean optBoolean(String key, boolean none) { return map.get(key) instanceof Boolean ? (Boolean) map.get(key) : none; }
+    public int optInt(String key) { return optInt(key, 0); }
+    public int optInt(String key, int none) { return map.get(key) instanceof Number ? ((Number) map.get(key)).intValue() : none; }
+    public long optLong(String key) { return map.get(key) instanceof Number ? ((Number) map.get(key)).longValue() : 0; }
+    public JSONObject optJSONObject(String key) { return map.get(key) instanceof JSONObject ? (JSONObject) map.get(key) : null; }
+    public JSONArray optJSONArray(String key) { return map.get(key) instanceof JSONArray ? (JSONArray) map.get(key) : null; }
+    @Override public String toString() {
+        StringBuilder out = new StringBuilder("{");
+        map.forEach((key, value) -> out.append(out.length() > 1 ? "," : "").append(write(key)).append(":").append(write(value)));
+        return out.append("}").toString();
+    }
+    static String write(Object value) {
+        return value instanceof String ? "\"" + ((String) value).replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"" : String.valueOf(value);
+    }
+    static final class Reader {
+        private final String text;
+        private int at;
+        Reader(String text) { this.text = text; }
+        Object all() throws JSONException {
+            Object value = value();
+            if (skip() != '\0') throw new JSONException("more after the end: " + text);
+            return value;
+        }
+        private char skip() { while (at < text.length() && text.charAt(at) <= ' ') at++; return at < text.length() ? text.charAt(at) : '\0'; }
+        private Object value() throws JSONException {
+            char c = skip();
+            if (c == '{') {
+                JSONObject object = new JSONObject();
+                at++;
+                while (skip() != '}') {
+                    if (text.charAt(at) == ',') { at++; skip(); }
+                    String key = (String) value();
+                    if (skip() != ':') throw new JSONException("no colon at " + at);
+                    at++;
+                    object.map.put(key, value());
+                }
+                at++;
+                return object;
+            }
+            if (c == '[') {
+                JSONArray array = new JSONArray();
+                at++;
+                while (skip() != ']') {
+                    if (text.charAt(at) == ',') at++;
+                    array.items.add(value());
+                }
+                at++;
+                return array;
+            }
+            if (c == '"') {
+                StringBuilder out = new StringBuilder();
+                for (at++; text.charAt(at) != '"'; at++) {
+                    if (text.charAt(at) != '\\') { out.append(text.charAt(at)); continue; }
+                    char e = text.charAt(++at);
+                    if (e == 'u') { out.append((char) Integer.parseInt(text.substring(at + 1, at + 5), 16)); at += 4; }
+                    else out.append(e == 'n' ? '\n' : e == 't' ? '\t' : e);
+                }
+                at++;
+                return out.toString();
+            }
+            int from = at;
+            while (at < text.length() && ",]} \n".indexOf(text.charAt(at)) < 0) at++;
+            String word = text.substring(from, at);
+            switch (word) {
+                case "true": return true;
+                case "false": return false;
+                case "null": return NULL;
+                default:
+                    try { return word.contains(".") ? (Object) Double.valueOf(word) : (Object) Long.valueOf(word); }
+                    catch (NumberFormatException e) { throw new JSONException("no value at " + from + " of " + text); }
+            }
+        }
+    }
+}

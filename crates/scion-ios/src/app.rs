@@ -10,7 +10,7 @@ use objc2::runtime::AnyObject;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString,
+    NSDictionary, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString,
     NSUserActivity,
 };
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
@@ -1400,10 +1400,7 @@ define_class!(
             _application: &UIApplication,
             _launch_options: Option<&NSDictionary<UIApplicationLaunchOptionsKey, AnyObject>>,
         ) -> bool {
-            #[cfg(feature = "sdk-push")]
-            crate::sdk::push::install();
-            #[cfg(feature = "background")]
-            crate::background::install();
+            crate::launch::ready();
             true
         }
 
@@ -1439,38 +1436,6 @@ define_class!(
             }
             config
         }
-
-        #[unsafe(method(application:didRegisterForRemoteNotificationsWithDeviceToken:))]
-        fn application_did_register_for_remote_notifications(
-            &self,
-            _application: &UIApplication,
-            device_token: &NSData,
-        ) {
-            // The raw APNs token arrives here; forward it as lowercase hex to `sdk::push`.
-            #[cfg(feature = "sdk-push")]
-            {
-                let hex = scion_platform::sdk::push::apns_token_hex(&device_token.to_vec());
-                scion_platform::sdk::push::dispatch_token(scion_platform::sdk::push::PushToken {
-                    platform: "ios",
-                    token: hex,
-                });
-            }
-            #[cfg(not(feature = "sdk-push"))]
-            let _ = device_token;
-        }
-
-        #[unsafe(method(application:didFailToRegisterForRemoteNotificationsWithError:))]
-        fn application_did_fail_to_register_for_remote_notifications(
-            &self,
-            _application: &UIApplication,
-            error: &NSError,
-        ) {
-            crate::hook_bus::fire(
-                crate::hook_bus::REMOTE_REGISTRATION_FAILED,
-                &error.localizedDescription().to_string(),
-            );
-        }
-
     }
 );
 
@@ -1610,6 +1575,7 @@ fn boot_state(
     #[cfg(any(
         feature = "sdk-permissions",
         feature = "sdk-push",
+        feature = "sdk-app-group",
         feature = "sdk-haptics",
         feature = "sdk-filesystem",
         feature = "sdk-clipboard",
@@ -1719,6 +1685,6 @@ pub fn run_ios_app(builder: impl Fn(&mut Runtime) + 'static) -> ! {
         *cell.borrow_mut() = Some(std::rc::Rc::new(builder));
     });
 
-    let delegate_name = NSString::from_class(ScionAppDelegate::class());
+    let delegate_name = NSString::from_class(crate::launch::app_delegate());
     UIApplication::main(None, Some(&delegate_name), mtm);
 }

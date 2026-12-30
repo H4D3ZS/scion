@@ -301,6 +301,8 @@ fn bundled_dex_was_built_from_these_sources() {
         "Ldev/scion/runner/ScionNet;",
         "Ldev/scion/runner/ScionControls;",
         "Ldev/scion/runner/ScionJobService;",
+        "Ldev/scion/runner/ScionNotifications;",
+        "Ldev/scion/runner/ScionNotificationReceiver;",
         "Ldev/scion/runner/ScionTouchRoom;",
         "nativeDispatchValue",
         "nativeOnWsEvent",
@@ -667,22 +669,23 @@ fn a_fragment_gets_the_results_its_host_asked_for() {
     assert!(!host.contains("((Activity) getBaseContext()).startActivityForResult("));
 }
 
+/// What `ScionNotifications` does is run in `notifications_jvm_tests.rs`. This is that Rust can find it.
 #[test]
-fn cancelling_a_notification_also_unschedules_it() {
-    let host = java("ScionHost");
-    assert!(
-        section(&host, "void scionCancelNotification(", "\n    }\n").contains("unschedule(id);")
-    );
-    assert!(
-        section(&host, "void scionCancelAllNotifications(", "\n    }\n")
-            .contains("SCHEDULED.clear();")
-    );
-    let notify = section(&host, "boolean scionNotify(", "\n    }\n");
-    assert!(notify.contains("setContentIntent("));
-    // A tap says which notification it was and where it leads.
-    for extra in ["EXTRA_ID", "EXTRA_POSTED", "EXTRA_LINK"] {
-        assert!(notify.contains(&format!("launch.putExtra(ScionLaunch.{extra},")), "{extra}");
+fn the_notification_classes_match_their_rust_half() {
+    let (receiver, rust) = (java("ScionNotificationReceiver"), repo_file("crates/scion-android/src/push.rs"));
+    let exported: Vec<&str> = rust
+        .split("fn Java_dev_scion_runner_ScionNotificationReceiver_")
+        .skip(1)
+        .filter_map(|rest| rest.split('<').next())
+        .collect();
+    let declared: Vec<&str> =
+        receiver.split("static native void ").skip(1).filter_map(|rest| rest.split('(').next()).collect();
+    assert_eq!(declared, exported);
+    for class in ["ScionNotifications", "ScionNotificationReceiver"] {
+        assert!(rust.contains(&format!("find_class(jni_str!(\"dev/scion/runner/{class}\"))")), "{class}");
     }
+    // A thread that Rust started finds no class of the app: both are looked up once, while the library loads.
+    assert_eq!(rust.matches("env.find_class(").count(), 2);
 }
 
 #[test]
@@ -701,7 +704,7 @@ fn rust_reads_the_launch_codes_java_writes() {
 
     let launch = java("ScionLaunch");
     let code = |name: &str| parse_java_int(&java_int_constant(&launch, name)).expect("a number");
-    let read = |name: &str, link: &str| launch_reason_from_wire(code(name), "7".into(), link.into(), "{}".into());
+    let read = |name: &str, link: &str| launch_reason_from_wire(code(name), "7".into(), String::new(), link.into(), "{}".into());
     assert_eq!(read("USER", ""), LaunchReason::User);
     assert_eq!(read("RESTORED", ""), LaunchReason::Restored);
     assert_eq!(read("LINK", "scion://a"), LaunchReason::Link { url: "scion://a".into() });
@@ -713,6 +716,8 @@ fn rust_reads_the_launch_codes_java_writes() {
     };
     assert_eq!(read("NOTIFICATION", "scion://a"), tap(Some("scion://a")));
     assert_eq!(read("NOTIFICATION", ""), tap(None));
+    let button = launch_reason_from_wire(code("NOTIFICATION"), "7".into(), "track".into(), String::new(), "{}".into());
+    assert!(matches!(button, LaunchReason::Notification { action: Some(button), .. } if button == "track"));
     // One key for local and remote notifications, on both platforms.
     let shared = repo_file("crates/scion-platform/src/sdk/push.rs");
     assert!(shared.contains("pub const LINK_KEY: &str = \"link\";"));
@@ -761,15 +766,14 @@ fn a_viewport_update_keeps_the_apps_status_bar_style() {
 
 #[test]
 fn push_register_reports_that_nothing_will_arrive() {
-    let sdk = repo_file("crates/scion-android/src/sdk/mod.rs");
+    let sdk = repo_file("crates/scion-android/src/push.rs");
     let register = section(
         &sdk,
         "fn register(&self) -> Result<(), PlatformError> {",
         "\n    }\n",
     );
     assert!(register.contains("Err(PlatformError::Unavailable("));
-    // `push::register` holds the registry lock here, and `remote_transport()` takes it again.
-    assert!(!register.contains("Ok(())") && !register.contains("remote_transport()"));
+    assert!(!register.contains("Ok(())"));
 }
 
 /// The op carries no content and no handler, so only Rust can draw or dismiss a sheet.
@@ -945,8 +949,9 @@ fn a_refused_sdk_call_has_a_reason() {
     assert!(body("String scionHapticsProblem(").contains("checkSelfPermission(\"android.permission.VIBRATE\")"));
     assert!(body("int scionNetworkState(").contains("return NETWORK_UNKNOWN;"));
     assert!(body("synchronized void scionNetworkStartMonitoring(").contains("!mayReadNetwork()"));
-    let notify = body("boolean scionNotify(");
-    assert!(notify.find("scionNotificationPermission() != 1").unwrap() < notify.find("nm.notify(").unwrap());
+    let schedule = java("ScionNotifications");
+    let schedule = section(&schedule, "static synchronized String schedule(Context context", "\n    }\n");
+    assert!(schedule.find("allowed != GRANTED").unwrap() < schedule.find("post(context, asked);").unwrap());
 }
 
 /// The system starts the service by the name in the manifest, and Java finds the natives by theirs.
@@ -1305,7 +1310,12 @@ fn a_background_task_has_the_directories_of_the_app() {
     let bridge = repo_file("crates/scion-android/src/jni_bridge.rs");
     let task = repo_file("crates/scion-android/src/background.rs");
     assert!(section(&bridge, "ScionHost_nativeInit<", "Runtime::with_viewport(").contains("crate::sdk::dirs::attach(env, &activity)?;"));
-    assert!(section(&task, "ScionJobService_nativeRun<", "background::run(").contains("crate::sdk::dirs::attach(env, &app)?;"));
+    // A task, a button of a notification, a push and a token come in without the app, all through one function.
+    let (push, ready) = (repo_file("crates/scion-android/src/push.rs"), repo_file("crates/scion-android/src/process.rs"));
+    assert!(section(&task, "ScionJobService_nativeRun<", "background::run(").contains("crate::process::ready(env, &app)?;"));
+    assert!(section(&push, "\nfn ready(", "\n}\n").contains("crate::process::ready(env, app)?;"));
+    assert_eq!(push.matches("fn Java_").count(), push.matches("ready(env, &app)?;").count());
+    assert!(section(&ready, "pub(crate) fn ready(", "\n}\n").contains("crate::sdk::dirs::attach(env, app)?;"));
     // The launch function runs before both. Without a provider it would get the directories of a desktop.
     let load = section(&bridge, "pub fn on_load_register_app(", "\n}\n");
     assert!(load.find("crate::sdk::dirs::install()").unwrap() < load.find("guard_mut(\"JNI_OnLoad\"").unwrap());

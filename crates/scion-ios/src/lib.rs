@@ -31,6 +31,8 @@ pub mod spoken;
     any(
         feature = "sdk-permissions",
         feature = "sdk-push",
+        feature = "sdk-app-group",
+        feature = "sdk-transfers",
         feature = "sdk-haptics",
         feature = "sdk-filesystem",
         feature = "sdk-clipboard",

@@ -29,4 +29,4 @@
 //! wants every identifier in the package, under `[sdk.usage]` of `scion.toml`:
 //! `BGTaskSchedulerPermittedIdentifiers = ["com.example.shop.refresh"]`. It refuses one that is not there.
 
-pub use scion_core::background::{BackgroundError, BackgroundTask, TaskKind, handle, request};
+pub use scion_core::background::{BackgroundError, BackgroundTask, TaskKind, carry_on, handle, request};

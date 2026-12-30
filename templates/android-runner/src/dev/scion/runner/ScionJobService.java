@@ -56,12 +56,18 @@ public final class ScionJobService extends JobService {
         app = context.getApplicationContext();
     }
 
+    /** The application, once something of the app has started. */
+    static Context app() {
+        return app;
+    }
+
     /**
      * Asks the system to run {@code task} once, no sooner than {@code afterSecs} from now, in place of
      * an earlier request for it. Returns why it was refused, or {@code null}. Called by Rust on any
      * thread.
      *
-     * <p>A restart of the phone forgets the request: keeping it needs a permission.
+     * <p>A restart of the phone forgets the request unless the app has the permission to hear of one, which the
+     * {@code background-tasks} module asks for.
      */
     static String schedule(String task, boolean processing, int afterSecs) {
         Context context = app;
@@ -93,6 +99,8 @@ public final class ScionJobService extends JobService {
                     // The system takes no job without a condition, and this is one.
                     .setMinimumLatency(afterSecs * 1000L)
                     .setRequiresDeviceIdle(processing)
+                    .setPersisted(context.checkSelfPermission("android.permission.RECEIVE_BOOT_COMPLETED")
+                            == PackageManager.PERMISSION_GRANTED)
                     .setExtras(extras)
                     .build();
             return scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS ? null : "the job scheduler refused it";
@@ -163,7 +171,7 @@ public final class ScionJobService extends JobService {
 
     private void start(long id, Run run, String task) {
         try {
-            String library = library();
+            String library = library(app);
             // Without a name the host app has loaded it. A second load does nothing.
             if (library != null) {
                 System.loadLibrary(library);
@@ -204,10 +212,10 @@ public final class ScionJobService extends JobService {
     }
 
     /** The app's library, as the activity finds it; {@code null} in a host app without that activity. */
-    private String library() {
+    static String library(Context context) {
         try {
-            Bundle data = getPackageManager()
-                    .getActivityInfo(new ComponentName(this, ScionActivity.class), PackageManager.GET_META_DATA)
+            Bundle data = context.getPackageManager()
+                    .getActivityInfo(new ComponentName(context, ScionActivity.class), PackageManager.GET_META_DATA)
                     .metaData;
             return data == null ? null : data.getString("scion.native_lib");
         } catch (PackageManager.NameNotFoundException e) {
