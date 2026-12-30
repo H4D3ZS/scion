@@ -288,13 +288,13 @@ impl Architecture {
                 "&counters, &goals",
             ),
         };
-        const TREE: &str = "/// Constructs the root UI tree: `RouterHost` + `TabDock` around the feature screens.\n";
-        const PAGE: &str = "                    PageScaffold::new(theme).mount(";
+        const TREE: &str = "/// Constructs the root UI tree: `RouterHost` and its tabs around the feature screens.\n";
+        const PAGE: &str = "                PageScaffold::new(theme).mount(";
         vec![
             ("use scion::prelude::*;\n", imports.to_string()),
             (
                 concat!(
-                    "/// Constructs the root UI tree: `RouterHost` + `TabDock` around the feature screens.\n",
+                    "/// Constructs the root UI tree: `RouterHost` and its tabs around the feature screens.\n",
                     "pub fn build_app(rt: &mut Runtime) {\n"
                 ),
                 format!(
@@ -303,7 +303,7 @@ impl Architecture {
                      {TREE}pub fn build_with(rt: &mut Runtime, {parameters}) {{\n"
                 ),
             ),
-            (PAGE, format!("                    {clones}\n{PAGE}")),
+            (PAGE, format!("                {clones}\n{PAGE}")),
             ("feature_home::home_screen(cx, theme);", format!("feature_home::home_screen(cx, theme, {screen});")),
         ]
     }

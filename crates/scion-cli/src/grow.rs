@@ -280,7 +280,6 @@ fn with_line(manifest: &str, table: &str, line: &str) -> Option<String> {
 /// in the places that matter.
 fn with_tab(shell: &str, lib: &str, name: &Name) -> Result<Option<String>, String> {
     const TABS: &str = "const TABS: &[(&str, &str)] = &[\n";
-    const ROUTED_END: &str = "                        _ => {}";
     const LEGACY_DOCK: &str = "            },\n            move |cx| {\n                tab_dock(";
     let Name { snake, title, kebab } = name;
     let Some(start) = shell.find(TABS).map(|start| start + TABS.len()) else { return Ok(None) };
@@ -292,12 +291,17 @@ fn with_tab(shell: &str, lib: &str, name: &Name) -> Result<Option<String>, Strin
     if tabs.lines().count() >= MAX_TABS {
         return Ok(None);
     }
-    if shell.matches(ROUTED_END).count() == 1 && shell.contains("RouterHost::new") {
+    // The last arm of the routes, however far in it stands: that changed with the bar.
+    let mut last_arms = shell.lines().filter(|line| line.trim() == "_ => {}");
+    if let (Some(last), None) = (last_arms.next(), last_arms.next())
+        && shell.contains("RouterHost::new")
+    {
+        let gap = &last[..last.len() - last.trim_start().len()];
         let arm = format!(
-            "                        // {title}: the `{kebab}` feature crate.\n                        AppRoute::Tab(\"{title}\") => {{\n                            {lib}::{snake}_screen(cx, theme);\n                        }}\n"
+            "{gap}// {title}: the `{kebab}` feature crate.\n{gap}AppRoute::Tab(\"{title}\") => {{\n{gap}    {lib}::{snake}_screen(cx, theme);\n{gap}}}\n"
         );
-        let shell = format!("{}    (\"star.fill\", \"{title}\"),\n{}", &shell[..end], &shell[end..]);
-        return Ok(Some(shell.replacen(ROUTED_END, &format!("{arm}{ROUTED_END}"), 1)));
+        let grown = format!("{}    (\"star.fill\", \"{title}\"),\n{}", &shell[..end], &shell[end..]);
+        return Ok(Some(grown.replacen(last, &format!("{arm}{last}"), 1)));
     }
     let is_legacy = shell.matches(LEGACY_DOCK).count() == 1 && shell.contains("fn is_on(");
     if !is_legacy {

@@ -101,7 +101,7 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
     assert_eq!(mcp_json["mcpServers"]["scion"]["command"], "scion");
     assert_eq!(mcp_json["mcpServers"]["scion"]["args"][0], "mcp");
 
-    // Starter template uses Theme, PageScaffold, the tab dock, and responsive premade
+    // Starter template uses Theme, PageScaffold, the platform's tab bar, and responsive premade
     // components, split over the tokens, shell and home-screen crates.
     let lib_src = [
         "crates/design-tokens/src/lib.rs",
@@ -113,7 +113,8 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
     for expected in [
         "Theme::for_mode",
         "PageScaffold::new",
-        "tab_dock(",
+        "TabBarStyle::Native",
+        "mount_with_tabs(",
         "ResponsiveGrid",
         "StatusBanner",
         "StatTile",
