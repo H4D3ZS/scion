@@ -1,0 +1,76 @@
+# UIKit's own controls, dialogs and bars
+
+30 December 2026, from `d2c9d7ed`. Tier **simulator** unless a line says otherwise: iPhone 17 Pro, iOS 26.3. Pictures and native trees of
+every page are in `~/.scion/evidence/framework-10/native-ios/{sim,mac}/`, each with an `index.html`. They are pages of the gallery
+`crates/scion-cli/tests/fixtures/native-rows`, and these commands make them again:
+
+```
+scion verify --native --dir crates/scion-cli/tests/fixtures/native-rows [--device sim]
+scion dev --once --platform ios --dir crates/scion-cli/tests/fixtures/native-rows     # to touch; the page is the first argument
+```
+
+`--device sim` is new: the program that `scion verify --native` generates, on the booted Simulator. A phone has one size, so it takes the six
+looks whose names begin with `phone-`.
+
+## 1. The four faults of [mac-host.md](mac-host.md) §4
+
+| Fault | Cause | Outcome |
+|---|---|---|
+| The sheet of a dark app on a light phone is light glass under white text | The material belongs to the presentation, not to the controller's view. `traitOverrides` of the presentation controller, from iOS 17, tells it | **passed**: `SheetDarkApp/phone-light` |
+| A text field paints a box of its own | `UITextBorderStyle::RoundedRect` | **passed**: `Bare`. The hint has the colour of the text now, or the app's own |
+| A progress bar in the system's blue, 4 points high | The accent went to no property. UIKit asks the view how high it is, and it answered 4 | **passed**: `Bare`. One of unknown length moves |
+| Black title, and black chosen tab, over black | Glass follows what is behind it, and a title does not | **passed**: `BarsBlack/phone-light`. `edges::painted_behind` reads the colour the app painted there |
+
+The last one knows plain colours. Over a picture, a gradient or a native view the bar keeps the app's appearance: nobody there knows the colour.
+
+## 2. What is UIKit's now
+
+| Request | Class | Touched | Outcome |
+|---|---|---|---|
+| Alert | `UIAlertController` | both choices | **passed** |
+| Action sheet | `UIAlertController`; `native_action_sheet_from` points it at a node | a choice | **passed** on the iPhone. A popover on an iPad: not executed |
+| Menu | `UIButton.menu` over the anchor | a choice | **passed** |
+| Context menu | `UIContextMenuInteraction`, the anchor lifted in its own shape | long press, a choice | **passed** |
+| Select | `UIButton.menu`, single selection | a choice | **passed** |
+| Date, time | `UIDatePicker`, compact | see §5 | seen |
+| Calendar | `UIDatePicker`, inline | not executed | seen |
+| Segmented control | `UISegmentedControl` | see §5 | seen |
+| Stepper | `UIStepper` | see §5 | seen |
+| Search field | `UISearchTextField` | see §5 | seen |
+| Tabs: badge, search tab | `UITabBar`; with a search tab `UITabBarController`, on an iPhone from iOS 26 | a tab | **passed** |
+| Title that collapses | `UINavigationController` (§3) | dragged down and back | **passed** |
+| Toolbar in groups | `UIToolbar`. Buttons between two dividers share one piece of glass | not executed | seen: `Toolbar` |
+| Sheets in a row | `UISheetPresentationController`, one after the other | see §5 | seen |
+
+"Seen" is a picture in light, dark, 1.75 times and the largest type, and from right to left. The arena stays the only truth: after each
+report the control is compared with it again, so a choice the app refuses goes back.
+
+## 3. Bars that need a controller, without a second truth
+
+The rule stands: no route is pushed on a `UINavigationController`, and none is the page of a `UITabBarController`.
+
+**The controller is there for its bar only.** The one for a title has a single, empty page, for good: nothing to push and nothing to pop. The
+one for tabs has empty pages and asks first (`shouldSelectTab`): the router is told, answers, and only the tab it went to is selected.
+Neither knows where the user is. Scion's scroll view stays in Scion's tree with the frame Taffy gave it, and is only named to the
+title's controller. `source_a_controller_that_is_there_for_its_bar_has_empty_pages` keeps it so.
+
+| Tried in a small app of its own | Outcome |
+|---|---|
+| A lone `UINavigationBar` with a large title, made lower as the page scrolls | **failed**: the large title goes, and the small one never comes |
+| A controller that is only told of the scroll view | **passed**: both titles, and the insets of the scroll view stay at 0 |
+| `tabBarMinimizeBehavior` with a scroll view that is not in the controller's page | **failed**, with a real drag too. The shrinking tab bar is **unsupported** |
+
+`NativeAppBar::page` is the whole page. Where a host has no such bar, Scion draws the title, and that one collapses as well.
+
+## 4. Found on the way, and corrected
+
+- **UIKit added its own insets to every scroll view that reaches the edge of the window**, on top of the room Rust had made: 62 points at the
+  top, 34 at the bottom. Hosts set no content inset, and now UIKit does not either.
+- **A debug build brought up a keyboard with every menu that a button opened.** The root controller was first responder, to hear a shake. The
+  window hears it now.
+- The content of a sheet that waits for another one lay on the page meanwhile.
+- A search field had black text in the dark. The skeleton had light greys there.
+- In a right-to-left app the next screen came from the right, and the way back was at the left edge.
+
+## 5. What was not seen
+
