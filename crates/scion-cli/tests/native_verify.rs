@@ -59,7 +59,7 @@ fn a_word_that_the_real_font_breaks_is_named() {
     let found = read("home on phone-light", Some("home"), &window(&[text("Entertainment", json!({ "broken": "Entertainment", "lines": 2 }))]));
     assert_eq!(found.violations.len(), 1);
     assert_eq!(found.violations[0].kind, ViolationKind::WordBroken);
-    assert!(!found.violations[0].blocks(), "as in the headless audit");
+    assert!(found.violations[0].blocks(), "as in the headless audit");
     assert!(found.violations[0].message.contains("`Entertainment`"));
 }
 
