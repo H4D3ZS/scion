@@ -90,7 +90,7 @@ checkout must be clean.
 | `setup.sh` | the directories, and a storage guard built from this checkout |
 | `reclaim.sh` | frees build files with the lock held |
 | `detached.sh` | a long command in a session of its own, which a closed terminal does not end |
-| `round.sh`, `watch.py` | one independent round, and whether it counts |
+| `round.sh`, `watch.py` | one independent round, and whether it counts. Exits 0 when it counts and the gate passed, 1 when it counts and the gate did not, 3 when it does not count |
 | `selftest.py`, `test_watch.py` | that a failure in each step reaches the exit status, and that each reason voids a round. The first two steps |
 
 ## Formatting

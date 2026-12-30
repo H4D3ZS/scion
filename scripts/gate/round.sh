@@ -4,6 +4,7 @@
 # For the independent rounds of a candidate (docs/TESTING.md). watch.py decides whether the round counts, from what else
 # happened on the machine, and never reads an exit status; this prints that verdict only. The result is in result.txt
 # beside it: read the standing first. Everything is kept in $SCION_GATE_HOME/rounds/<name>/, void rounds too.
+# Exits 0 when the round counts and the gate passed, 1 when it counts and the gate did not pass, 3 when it does not count.
 # To survive a closed terminal: scripts/gate/detached.sh <name>-run scripts/gate/round.sh <name> <worktree> <commit>
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); . "$here/env.sh"
@@ -24,3 +25,5 @@ cp "$SCION_GATE_HOME/logs/$name.log" "$out/gate.log" 2>/dev/null; cp target/test
 git status --porcelain > "$out/tree-after.txt"; git diff > "$out/tree-after.patch"
 echo "round $name has ended. Read the standing first; the result is in result.txt:"
 sed -n '1,/"foreign"/p' "$out/standing.json"
+grep -q '^ "standing": "clean"' "$out/standing.json" || exit 3  # Also when there is no standing.
+[ $code = 0 ] && [ "$(tail -1 "$out/gate.log")" = "full-gate: passed" ]
