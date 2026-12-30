@@ -75,6 +75,6 @@ a zooming picture): people who asked for reduced motion then do not get it. Leav
 is held in place by moving it.
 
 ## Reduced motion
-Springs, exits and effects already land at once. An entrance fades in where it is, without travelling,
-and the fades of `animate(..)` stay. What is left for you is `.decorative()` above, and `scion::motion::reduced_motion()` before you start
+Springs and effects already land at once. An entrance fades in and an exit fades out where it is, without
+travelling, and the fades of `animate(..)` stay. What is left for you is `.decorative()` above, and `scion::motion::reduced_motion()` before you start
 something that repeats for ever.

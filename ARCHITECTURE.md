@@ -130,7 +130,7 @@ The API digest changes with any public declaration.
 | `hello-lippie` | Reference Project Scion demo application. | 4 | `f668e2ce2f07` |
 | `hello-lippie-wasm` | Real `wasm32-unknown-unknown` guest module packaging `hello-lippie` for `scion-ota` (interpreted via `wasmi`) and `scion web` (mounted in the browser Website View). | 1 | `7a58fb664bb1` |
 | `hot-fixture` | A small guest app built into several distinct `.wasm` modules (see the Cargo features) for the `scion dev` hot-reload contract tests in `scion-ota`. | 2 | `14b4f368e1cd` |
-| `motion-acceptance` | **Motion acceptance** runs the 18 MotionLab scenarios on iOS, Android and Web without a human and prints one line of JSON for each (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `d8c7b230e49a` |
+| `motion-acceptance` | **Motion acceptance** runs the 18 MotionLab scenarios on iOS, Android and Web without a human and prints one line of JSON for each (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `2d11605deb45` |
 | `motion-lab-wasm` | **Motion Lab (browser)** — the `wasm32-unknown-unknown` acceptance harness for `scion::motion` in a real browser, through the generated Website View loader. | 1 | `231cd91089d4` |
 | `native-input` | **Native input** is the app `benchmarks/native-input` drives from outside with real touches (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `019fc31adbde` |
 | `plugin-probe` | one screen over one native plugin, to see on a device what crosses the plugin bridge. | 4 | `672cd0e83579` |
@@ -141,7 +141,7 @@ The API digest changes with any public declaration.
 | `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 725 | `e0570f7bf62c` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 477 | `275c10853db1` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 477 | `7535d2fa0b00` |
 | `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 76 | `1badb89025da` |
 | `scion-framework` | # Scion, batteries included | 2 | `be00b86dc234` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |

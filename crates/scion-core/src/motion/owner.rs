@@ -287,16 +287,25 @@ impl MotionEngine {
 
     /// Plays `preset` as the exit of `node`, laid out at `size`, whose view the host keeps until
     /// the exit is reported by [`take_completed_exits`](Self::take_completed_exits). Nothing else
-    /// moves the view any more except to finish what it was doing.
+    /// moves the view any more except to finish what it was doing. Under reduced motion it stays in its place
+    /// and fades out there, also when the preset has no fade.
     pub fn exit(&mut self, node: NodeId, preset: &Preset, size: (f32, f32)) {
-        let plan = preset.resolve(size.0, size.1).with_opacity(self.declared(node).opacity);
+        let opacity = self.declared(node).opacity;
+        let mut plan = preset.resolve(size.0, size.1).with_opacity(opacity);
+        if self.reduce_motion_active() {
+            plan = plan.in_place(opacity);
+        }
         self.start_exits(GhostId(node), &plan);
     }
 
     /// Starts the exit tracks of `plan` for `ghost` from what is on screen, moving or not.
     pub(crate) fn start_exits(&mut self, ghost: GhostId, plan: &ResolvedPreset) {
+        let reduced = self.reduce_motion_active();
         for track in &plan.tracks {
-            self.start_exit(ghost, track.channel, track.from, 0.0, track.to, plan.driver.clone(), plan.priority);
+            let id = self.start_exit(ghost, track.channel, track.from, 0.0, track.to, plan.driver.clone(), plan.priority);
+            if reduced && track.channel == Channel::Opacity {
+                self.tracks[id.index as usize].land(REDUCED_FADE_SECS);
+            }
         }
     }
 

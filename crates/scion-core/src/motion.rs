@@ -1711,6 +1711,8 @@ impl MotionEngine {
             return &self.batch;
         }
         let dt = dt_secs.max(0.0);
+        #[cfg(feature = "motion-acceptance")]
+        crate::motion_probe::count(|c| c.stepped_us += (f64::from(dt) * 1e6).round() as u64);
         for i in 0..self.tracks.len() {
             if !self.tracks[i].active || (self.tracks[i].waiting && !self.begin_if_due(i, dt)) {
                 continue;
@@ -1865,6 +1867,15 @@ impl ResolvedPreset {
         {
             track.from *= opacity;
             track.to *= opacity;
+        }
+        self
+    }
+
+    /// What is left of an exit under reduced motion: the view fades out where it is, also when the preset only
+    /// travels, because something has to say that it went. `opacity` is what the view rests at.
+    pub(crate) fn in_place(mut self, opacity: f32) -> Self {
+        if !self.tracks.is_empty() {
+            self.tracks = vec![PresetTrack { channel: Channel::Opacity, from: opacity, to: 0.0 }];
         }
         self
     }
@@ -2918,6 +2929,62 @@ mod tests {
     }
 
     #[test]
+    fn under_reduced_motion_an_exit_fades_out_where_it_is() {
+        let row = node(1);
+        for preset in [Preset::FadeOut, Preset::FadeOutDown(24.0), Preset::SlideOutRight(80.0), Preset::ZoomOut(0.8)] {
+            let mut e = MotionEngine::new();
+            e.set_system_reduce_motion(true);
+            e.reconcile(&mut [crate::mutation::MutationOp::SetVisibility { id: row, hidden: false, opacity: 0.6, transition: None }]);
+            e.exit(row, &preset, (100.0, 40.0));
+            let mut seen = Vec::new();
+            let gone = loop {
+                e.step(1.0 / 60.0);
+                seen.push(*e.pose(row).expect("it is on screen"));
+                let done = e.take_completed_exits();
+                if !done.is_empty() {
+                    break done;
+                }
+                assert!(seen.len() < 600, "{preset:?} never ends");
+            };
+            assert_eq!(gone, [GhostId(row)]);
+            for pose in &seen {
+                let place = (pose.translate_x, pose.translate_y, pose.scale_x, pose.scale_y);
+                assert_eq!(place, (0.0, 0.0, 1.0, 1.0), "{preset:?} travels");
+            }
+            assert!(seen.windows(2).all(|two| two[0].opacity >= two[1].opacity), "{preset:?} flickers");
+            assert!(seen[0].opacity < 0.6 && seen[0].opacity > 0.3, "{preset:?} began at {}", seen[0].opacity);
+            assert!(seen.last().unwrap().opacity <= 0.001, "{preset:?} ends at {}", seen.last().unwrap().opacity);
+            assert!((8..=11).contains(&seen.len()), "{preset:?} took {} frames", seen.len());
+        }
+    }
+
+    #[test]
+    fn an_exit_that_is_playing_when_motion_is_reduced_fades_on_and_stays_where_it_is() {
+        let mut e = MotionEngine::new();
+        let row = node(1);
+        e.exit(row, &Preset::FadeOutDown(24.0), (100.0, 40.0));
+        for _ in 0..4 {
+            e.step(1.0 / 60.0);
+        }
+        let before = *e.pose(row).unwrap();
+        assert!(before.opacity > 0.2 && before.opacity < 0.95 && before.translate_y > 1.0, "{before:?}");
+        e.set_system_reduce_motion(true);
+        let mut frames = 0;
+        loop {
+            e.step(1.0 / 60.0);
+            let pose = *e.pose(row).expect("it is on screen");
+            assert_eq!(pose.translate_y, before.translate_y, "it goes on travelling");
+            assert!(pose.opacity < before.opacity);
+            frames += 1;
+            if !e.take_completed_exits().is_empty() {
+                break;
+            }
+            assert!(frames < 600, "it never ends");
+        }
+        assert!((8..=11).contains(&frames), "{frames} frames");
+    }
+
+    #[test]
     fn an_entrance_that_is_playing_when_motion_is_reduced_fades_on_from_where_it_is() {
         let mut e = MotionEngine::new();
         let row = node(1);
@@ -3709,6 +3776,11 @@ mod tests {
         e.set_system_reduce_motion(true);
         let batch = e.step(1.0 / 120.0);
         assert!((batch.frames()[0].translate_x - 250.0).abs() < 1e-3);
+        // What leaves fades instead, and is gone within a fifth of a second.
+        assert_eq!(e.take_completed_exits(), []);
+        for _ in 0..24 {
+            e.step(1.0 / 120.0);
+        }
         assert_eq!(e.take_completed_exits(), vec![ghost]);
         assert!(e.is_idle());
     }

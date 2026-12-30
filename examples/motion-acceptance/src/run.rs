@@ -53,6 +53,9 @@ struct Shared {
     snapshot: Snapshot,
     /// Seconds between this frame and the one before it.
     frame_s: f64,
+    /// Seconds the engine was stepped by between them, and all it was stepped by until now (µs).
+    engine_s: f64,
+    stepped_us: u64,
     commands: Vec<Command>,
     meter: Option<Meter>,
 }
@@ -63,6 +66,9 @@ impl Shared {
             meter.frame(&self.snapshot, snapshot);
         }
         self.frame_s = snapshot.now_s - self.snapshot.now_s;
+        let stepped_us = motion_probe::counters().stepped_us;
+        self.engine_s = stepped_us.saturating_sub(self.stepped_us) as f64 / 1e6;
+        self.stepped_us = stepped_us;
         self.snapshot.clone_from(snapshot);
     }
 }
@@ -226,9 +232,16 @@ impl Cx {
         self.shared.borrow().snapshot.now_s
     }
 
-    /// How long the frame before this one was on screen.
+    /// How long the frame before this one was on screen, by the probe's callback.
     pub fn frame_secs(&self) -> f64 {
         self.shared.borrow().frame_s
+    }
+
+    /// How long the engine was told it was. On Android the probe has a vsync callback of its own beside the
+    /// one that steps the engine, and after a late frame the two can be told times a frame or more apart.
+    /// What a view shows follows from this one.
+    pub fn engine_secs(&self) -> f64 {
+        self.shared.borrow().engine_s
     }
 
     pub fn snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {

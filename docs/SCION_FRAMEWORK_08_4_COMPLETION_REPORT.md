@@ -1958,7 +1958,7 @@ change this: the gate compiles, lints and tests on this Mac and runs nothing on 
 | **`NetError` can no longer be printed**, and `?` turns it into a `Failure` of the same state | with `Display`, a timeout became *failed* through `?` and `load_with_retry` sent the request again — the retry the owner ruled out. It is a second change to a frozen type | `fd1809b`, `ai/API_FREEZE_CHECKLIST.md` |
 | **`PluginError` can no longer be printed either**; the telemetry queue's retry hint is no longer public | the same trap for a payment over HTTP whose answer was lost | `70b3046` |
 | **The offline queue may send a change again** when its first attempt was inconclusive | same idempotency key, and the app starts the run. Never for a payment; a server that ignores the key applies the change twice, and the guide has to say so | `82666f1` (as A9 designed it) |
-| **Under Reduce Motion an entrance fades**; an exit still ends at once | ruled for both; half is built | `f92f140` |
+| **Under Reduce Motion an entrance and an exit fade** over 150 ms, in place, also when the preset only travels | ruled for both. What was leaving when the setting comes on stays where it is and fades there | `f92f140` and after |
 | **`universal-links` is not marked delegated** in the catalogue | nothing else writes the associated-domains entitlement into a build | `d7af793` |
 | **`scion plugin add` refuses** the 14 delegated and 2 unsupported entries | a generated crate for one would look like a plugin and could never be one | `d7af793`, `158fbc4` |
 | **`scion ai init` refuses** for every backend | it wrote an entitlement a store build is then signed for, for engines that do not exist | `cd87101` |

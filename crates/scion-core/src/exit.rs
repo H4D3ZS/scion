@@ -154,41 +154,41 @@ impl ExitPool {
         let mut places: Vec<(Place, Ghost)> = Vec::new();
         for ghost in std::mem::take(&mut self.ghosts) {
             match locate(old, fresh, &stayed, ghost.parent, ghost.slot) {
-                Some(place) if !engine.reduce_motion_active() => places.push((place, ghost)),
-                _ => ops.extend(ghost.members.into_iter().map(destroy)),
+                Some(place) => places.push((place, ghost)),
+                None => ops.extend(ghost.members.into_iter().map(destroy)),
             }
         }
         let playing: HashSet<NodeId> = places.iter().flat_map(|(_, g)| g.members.iter().copied()).collect();
 
         let mut retained: HashMap<NodeId, NodeId> = HashMap::new();
         let mut started = Vec::new();
-        if !engine.reduce_motion_active() {
-            for (node, preset) in departing(old, &stayed, exits) {
-                if places.len() >= MAX_GHOSTS {
-                    break;
-                }
-                let (Some(frame), Some(parent)) = (node.frame, node.parent) else {
-                    continue;
-                };
-                let opacity = node.resolved_visibility(&old.viewport()).opacity;
-                let plan = preset
-                    .resolve(frame.width, frame.height)
-                    .with_opacity(opacity);
-                let slot = child_slot(old, parent, node.id);
-                let Some(place) = locate(old, fresh, &stayed, parent, slot) else { continue };
-                if plan.tracks.is_empty() {
-                    continue;
-                }
-                let mut members = Vec::new();
-                for id in subtree(old, node.id) {
-                    let ghost = self.reserve();
-                    retained.insert(id, ghost);
-                    members.push(ghost);
-                    ops.push(MutationOp::RetainGhost { id, ghost });
-                }
-                started.push((GhostId(members[0]), plan));
-                places.push((place, Ghost { members, parent, slot, index: slot, frame }));
+        let reduced = engine.reduce_motion_active();
+        for (node, preset) in departing(old, &stayed, exits) {
+            if places.len() >= MAX_GHOSTS {
+                break;
             }
+            let (Some(frame), Some(parent)) = (node.frame, node.parent) else {
+                continue;
+            };
+            let opacity = node.resolved_visibility(&old.viewport()).opacity;
+            let mut plan = preset.resolve(frame.width, frame.height).with_opacity(opacity);
+            if reduced {
+                plan = plan.in_place(opacity);
+            }
+            let slot = child_slot(old, parent, node.id);
+            let Some(place) = locate(old, fresh, &stayed, parent, slot) else { continue };
+            if plan.tracks.is_empty() {
+                continue;
+            }
+            let mut members = Vec::new();
+            for id in subtree(old, node.id) {
+                let ghost = self.reserve();
+                retained.insert(id, ghost);
+                members.push(ghost);
+                ops.push(MutationOp::RetainGhost { id, ghost });
+            }
+            started.push((GhostId(members[0]), plan));
+            places.push((place, Ghost { members, parent, slot, index: slot, frame }));
         }
         ops.extend(old.nodes().filter(|(id, _)| !retained.contains_key(id)).map(|(id, _)| destroy(id)));
 
@@ -790,13 +790,19 @@ mod tests {
         app.assert_clean();
     }
 
+    /// What leaves fades out where it is, also what was leaving already when the setting came on.
     #[test]
-    fn reduced_motion_removes_at_once() {
+    fn under_reduced_motion_what_leaves_fades_and_is_gone_soon() {
         let mut app = App::new(rows(&["a", "b", "c"]));
         app.rebuild(rows(&["a", "b"]));
         app.step();
         app.host.set_reduce_motion(true);
         app.rebuild(rows(&["a"]));
+        assert_eq!(app.host.exits_in_flight(), 2);
+        for _ in 0..12 {
+            app.step();
+        }
+        assert_eq!(app.host.exits_in_flight(), 0, "150 ms");
         assert_eq!(app.labels(), ["a"]);
         app.settle();
         app.assert_clean();

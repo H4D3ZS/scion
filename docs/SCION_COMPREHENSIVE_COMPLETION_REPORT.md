@@ -315,8 +315,7 @@ the labs starts from a new run.
 - **Decisions waiting for the owner:** the download above; whether `NetError` may stop being printable
   (a frozen type; it makes `?` keep the state of a timeout); whether the offline queue may resend a
   change whose first attempt was inconclusive (ruled yes for the queue, never for a payment); whether an
-  entrance fades under Reduce Motion (ruled yes and built; the ruling also named exits, which still end at
-  once); and the older list in
+  entrance and an exit fade under Reduce Motion (ruled yes for both, and built); and the older list in
   `SCION_FRAMEWORK_08_4_COMPLETION_REPORT.md` §4.1 (approval key, Play account, Firebase project, iPhone
   XR, `--cloud` image, counsel).
 

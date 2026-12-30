@@ -80,6 +80,9 @@ struct Screen {
     frame_s: f64,
     /// Every how many frames two in a row last four times as long. 0 is never.
     stutter: u32,
+    /// Every how many frames the probe's callback is told a time one frame later than the engine was, as on
+    /// Android after a late frame. 0 is never.
+    probe_ahead: u32,
     shown: u32,
 }
 
@@ -121,6 +124,7 @@ impl Screen {
             now_s: 1.0,
             frame_s,
             stutter: 0,
+            probe_ahead: 0,
             shown: 0,
         };
         screen.apply(&ops);
@@ -276,8 +280,9 @@ impl Screen {
             .filter_map(|id| self.read(id))
             .collect();
         let idle = self.guest.motion_is_idle();
+        let ahead = self.probe_ahead > 0 && self.shown % self.probe_ahead == 0;
         let snapshot = Snapshot {
-            now_s: self.now_s,
+            now_s: if ahead { self.now_s + self.frame_s } else { self.now_s },
             budget_ms: 1000.0 / 60.0,
             nodes,
             ghosts,
@@ -456,6 +461,19 @@ fn a_reversal_is_judged_by_how_long_its_frame_lasted() {
         for (fault, right) in [(Fault::None, true), (Fault::ReversalJump, false), (Fault::ReversalStops, false)] {
             let saw = reversal(frame_s, stutter, fault);
             assert_eq!(saw, Some(right), "{fault:?} at {frame_s} s a frame, stutter {stutter}");
+        }
+    }
+}
+
+/// One run in six failed on the emulator: the engine had been stepped by two frames and the probe was told
+/// of three. The card was where two frames put it, to a thousandth of a point.
+#[test]
+fn a_reversal_is_judged_by_the_time_the_engine_was_told() {
+    for ahead in 2..=5 {
+        for (fault, right) in [(Fault::None, true), (Fault::ReversalJump, false), (Fault::ReversalStops, false)] {
+            let lines = Screen { probe_ahead: ahead, ..Screen::boot(fault, SMOOTH) }.run_to_end(false);
+            let saw = held(&lines, 4, "a reversed transition continues");
+            assert_eq!(saw, Some(right), "{fault:?}, the probe a frame ahead every {ahead}");
         }
     }
 }

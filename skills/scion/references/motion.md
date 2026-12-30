@@ -13,7 +13,7 @@ all of them to an instant step, so never hand-roll durations.
 | Showing a changed number | `animated_counter` (odometer roll) with `.tabular()` type | Digits roll instead of flashing; tabular numerals keep the width stable. |
 | A list appears | `.entrance(index, DEFAULT_STAGGER_MS)` on each item | A 35 ms cascade reads as one gesture, not a pop. |
 | Fading | Prefer a transform (scale `0.97 → 1.0` plus the fade) over opacity alone | Pure opacity fades look like loading; motion carries intent. |
-| The OS asks for reduced motion | Nothing: springs and queued effects already collapse, and an entrance only fades | Accessibility is the default, not an option. |
+| The OS asks for reduced motion | Nothing: springs and queued effects already collapse, and an entrance or an exit only fades | Accessibility is the default, not an option. |
 | A card must follow the finger and keep its momentum | `.on_pan_motion(PanMotionConfig::new(axis).bounds_x(..).snap_x(vec![..]))` | One engine decides rubber-banding, the snap detent and the release on iOS, Android and the web; a touch-down catches an in-flight card where it is. |
 | A header must collapse as a list scrolls | `.on_scroll_motion(ScrollMotionBinding::new(target, axis, vec![ScrollStop::new(channel, input, output)]))`, once for each target. Add `.decorative()` to a parallax | The offset drives channels directly with no re-render, clamped past the last stop. Under reduced motion only what is not decorative still moves. |
 | Something must move with a sheet, a card or a drag | `.follows(source, channel, vec![ScrollStop::new(..)])` on the node that follows | It is computed from the source in the same frame, under the finger and on the spring after it, so the two never drift apart. |

@@ -120,6 +120,9 @@ pub struct Counters {
     pub loop_frames: u64,
     /// Frames in which the engine stepped.
     pub motion_frames: u64,
+    /// Time the engine was stepped by (µs), as its host told it. A host's frame loop and the probe are two
+    /// callbacks of the display, and on a late frame they can be told different times.
+    pub stepped_us: u64,
     /// Bytes of motion batch handed to the platform.
     pub batch_bytes: u64,
     /// Times the motion buffer had to be reallocated.
@@ -258,6 +261,7 @@ thread_local! {
     static COUNTERS: Cell<Counters> = const { Cell::new(Counters {
         loop_frames: 0,
         motion_frames: 0,
+        stepped_us: 0,
         batch_bytes: 0,
         buffer_reallocs: 0,
         jni_calls: 0,

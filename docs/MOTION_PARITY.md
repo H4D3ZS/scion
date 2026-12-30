@@ -38,6 +38,7 @@ recognizers reported, and a per-frame tick carrying the frame's own timestamp.
 | Links (`.follows(..)`) | in the engine, no host code | the same | the same |
 | Reduced motion, engine | `UIAccessibility`, with a notification | `ANIMATOR_DURATION_SCALE == 0`, watched while the activity is in front | `prefers-reduced-motion: reduce`, with a change subscription |
 | Reduced motion, `scion_layout::motion` (route changes, effects, transitions from a spring) | yes | yes, before the first screen is built | yes |
+| An exit under reduced motion | a fade in place over 150 ms, played by the engine | the same | the same |
 | `.entrance_stagger(..)` under reduced motion | a fade, played by UIKit | a fade, played by the engine: the setting makes the system's own animators take no time | a fade, played by the engine |
 | Lifecycle re-base | yes | yes | `visibilitychange` → `scion_on_lifecycle` |
 
@@ -76,7 +77,7 @@ Simulator, an Android 16 emulator and Chrome 159. No phone has run it.
 What that leaves unproven on every platform:
 
 - **The OS recognizers.** Gestures were injected where the recognizers queue theirs, so touch slop,
-  velocity estimation and competing gestures are not covered. The iPhone XR *HADES* was checked by hand
+  velocity estimation and competing gestures are not covered. An iPhone XR was checked by hand
   for pan, flick and snap before rebuilds went through `ExitPool`, and not since.
 - **The OS reduced-motion switch.** The preference was injected where the OS listener writes it.
 - **Real display timing**, on iOS and Android.

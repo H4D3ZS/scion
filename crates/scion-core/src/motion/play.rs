@@ -13,7 +13,7 @@ use super::{
 };
 use crate::id::NodeId;
 
-/// How long the opacity of an entrance, and the opacity and color of a [`Play`], take under reduced
+/// How long the opacity of an entrance or an exit, and the opacity and color of a [`Play`], take under reduced
 /// motion (seconds), where everything that travels jumps.
 pub const REDUCED_FADE_SECS: f32 = 0.15;
 
@@ -448,19 +448,24 @@ impl MotionEngine {
     }
 
     /// Ends the motion of the tracks `which` picks because motion is reduced now: at once, except
-    /// that the opacity and color of a play and the opacity of an entrance fade.
+    /// that the opacity and color of a play and the opacity of an entrance or an exit fade.
     pub(super) fn land(&mut self, which: impl Fn(&Track) -> bool) {
         self.land_over(REDUCED_FADE_SECS, which);
     }
 
     /// Sends the tracks `which` picks to where they would have ended, with `fade` seconds for the
-    /// opacity and color of a play or an entrance and none for anything else.
+    /// opacity and color of a play, an entrance or an exit and none for anything else. What leaves does not go
+    /// on to where it was going: it stays where it is, and fades there.
     fn land_over(&mut self, fade: f32, which: impl Fn(&Track) -> bool) {
         let secs = |track: &Track| {
             let fades = matches!(track.lane, Lane::Color(_) | Lane::Channel(Channel::Opacity));
-            if fades && (track.play.is_some() || track.enters) { fade } else { 0.0 }
+            if fades && (track.play.is_some() || track.enters || track.exit_ghost.is_some()) { fade } else { 0.0 }
         };
         for track in self.tracks.iter_mut().filter(|t| t.active && !t.waiting && which(t)) {
+            if track.exit_ghost.is_some() && !matches!(track.lane, Lane::Channel(Channel::Opacity)) {
+                track.to = track.value;
+                track.driver = Driver::Timing(Timing::new(0.0, Curve::linear()));
+            }
             track.land(secs(track));
         }
         // The parts that have not begun follow in turn, each as if the one before it had arrived.

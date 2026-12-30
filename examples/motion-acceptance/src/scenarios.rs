@@ -319,14 +319,20 @@ async fn flip(cx: &Cx, out: &mut Outcome) {
     // engine keeps the card's speed. Where the card belongs is known, so ask for exactly that: a
     // card that jumps misses it on one side or the other, and so does one that stops first.
     let want = if caught {
-        reversed_height(card.height + grow, card.height, before, cx.frame_secs())
+        reversed_height(card.height + grow, card.height, before, cx.engine_secs())
     } else {
         f32::NAN
     };
     out.check(
         "a reversed transition continues from where the card is, as fast as it was going",
         (after - want).abs() <= REST,
-        json!({ "before": round(before), "after": round(after), "want": round(want) }),
+        json!({
+            "before": round(before),
+            "after": round(after),
+            "want": round(want),
+            "engine_ms": round(cx.engine_secs() as f32 * 1000.0),
+            "display_ms": round(cx.frame_secs() as f32 * 1000.0),
+        }),
     );
     let settled = cx.settle(3.0).await;
     out.check("the reversed transition ends in place", settled && (height(cx) - card.height - grow).abs() <= REST, round(height(cx)));
@@ -648,6 +654,31 @@ async fn reduced_motion(cx: &Cx, out: &mut Outcome) {
         out.check(format!("{name} fades in"), fade.animated(), fade.frames);
     }
     entrances_at_rest(cx, out);
+
+    stage::set_items(DEFAULT_ITEMS - 1);
+    cx.flush();
+    let (mut leaves, mut strayed) = (Between::default(), 0.0_f32);
+    cx.until(1.0, |cx| {
+        let (mut opacity, mut left) = (0.0_f32, false);
+        cx.snapshot(|s| {
+            for ghost in &s.ghosts {
+                left = true;
+                opacity = opacity.max(ghost.opacity);
+                strayed = strayed.max(ghost.translate_x.abs().max(ghost.translate_y.abs()));
+                strayed = strayed.max((ghost.scale_x - 1.0).abs() * 100.0);
+            }
+        });
+        // The bounds of an entrance, seen from the other end.
+        leaves.see(cx, left && opacity > 0.002 && opacity < 0.98);
+        false
+    })
+    .await;
+    out.check("a removed row fades out", leaves.animated(), leaves.frames);
+    out.check("a removed row does not travel", strayed <= REST, round(strayed));
+    out.check("the removed row is gone afterwards", cx.snapshot(|s| s.ghosts.is_empty()), json!(null));
+    stage::set_items(DEFAULT_ITEMS);
+    cx.flush();
+    cx.settle(3.0).await;
 
     cx.throw(Role::Pan, (70.0, 0.0), (900.0, 0.0), 4).await;
     cx.frames(LATENCY + 1).await;
