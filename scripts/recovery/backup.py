@@ -6,10 +6,10 @@
   backup.py seal    FOLDER [--passphrase-file FILE]                an encrypted disk image of it, checked from the inside
   backup.py verify  FOLDER [--into DIR] [--report FILE]            restores the repository from FOLDER alone and compares
 
-create   Every branch, tag and worktree head, pushed or not, as one git bundle; the raw .git; the uncommitted and untracked
-         files of every worktree; the gate's state (logs, rounds, session evidence); and what --extra lists: one path per
-         line, relative to the home folder. Private folders are named there and never in this script. The repository is only
-         read, except for refs/backup/worktree/*, which keep the heads of detached worktrees reachable for the bundle.
+create   Every branch, tag, stash and worktree head, pushed or not, as one git bundle; the raw .git; the uncommitted and
+         untracked files of every worktree; the gate's state (logs, rounds, session evidence); and what --extra lists: one
+         path per line, relative to the home folder. Private folders are named there and never in this script. The repository
+         is only read, except for refs/backup/*, which keep detached worktrees and stashes reachable for the bundle.
          A worktree that git cannot read, or whose folder is gone, stops it: its uncommitted work would be missing and
          nobody would know. --without says that you know. Ignored files, such as an .env, are listed and not saved.
 seal     AES-256, by macOS itself, so that a fresh Mac opens it without installing anything. It asks for the passphrase twice,
@@ -82,12 +82,37 @@ def pack(target, base, names, follow=False):
     return True
 
 
-def uncommitted(tree):
+def links_out(folder):
+    """The links in `folder` that lead out of it. An archive keeps them as links."""
+    here, found = folder.resolve(), []
+    for at, folders, files in os.walk(folder):
+        for name in folders + files:
+            link = pathlib.Path(at) / name
+            if link.is_symlink() and here not in link.resolve().parents:
+                found.append(str(link.relative_to(folder)))
+    return sorted(found)
+
+
+def looking(path, scratch):
+    """An environment in which git looks at every file of a worktree, also at one it was told to take as unchanged."""
+    rows = [row for row in git(path, "ls-files", "-v", "-z").split("\0") if row]
+    told = [row[2:] for row in rows if (row[0].islower() or row[0] == "S") and os.path.lexists(path / row[2:])]
+    if not told:
+        return None
+    index = pathlib.Path(scratch) / "index"
+    shutil.copyfile(git(path, "rev-parse", "--path-format=absolute", "--git-path", "index").strip(), index)
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    for flag in ("--no-assume-unchanged", "--no-skip-worktree"):
+        git(path, "update-index", flag, "-z", "--stdin", env=env, input="\0".join(told))
+    return env
+
+
+def uncommitted(tree, env=None):
     """The rows of `git status` in a worktree, or why there is no answer. No answer is not a clean worktree."""
     path = pathlib.Path(tree["worktree"])
     if not path.is_dir():
         return None, "its folder is not there"
-    done = subprocess.run(["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, errors="replace")
+    done = subprocess.run(["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, errors="replace", env=env)
     if done.returncode:
         return None, f"git status: exit {done.returncode}: {done.stderr.strip()[-200:]}"
     head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -104,9 +129,14 @@ def create(args):
     unknown = set(args.without) - {t["name"] for t in trees}
     if unknown:
         sys.exit(f"no such worktree: {', '.join(sorted(unknown))}")
-    unread = []
-    for tree in trees:  # Before anything is written.
+    unread, scratch, sees = [], tempfile.TemporaryDirectory(prefix="scion-backup-"), {}
+    for number, tree in enumerate(trees):  # Before anything is written.
         tree["status"], why = uncommitted(tree)
+        if not why:
+            at = pathlib.Path(scratch.name) / str(number)
+            at.mkdir()
+            sees[tree["name"]] = looking(pathlib.Path(tree["worktree"]), at)
+            tree["status"], why = uncommitted(tree, sees[tree["name"]])
         if why and tree["name"] not in args.without:
             unread.append(f"  {tree['name']} ({tree['worktree']}): {why}")
         tree["not_saved"] = why if tree["name"] in args.without and why else None
@@ -120,6 +150,9 @@ def create(args):
     (out / "repo").mkdir()
     for tree in trees:
         git(repo, "update-ref", f"refs/backup/worktree/{tree['name']}", tree["HEAD"])
+    # Only the newest stash has a ref of its own.
+    for number, stash in enumerate(git(repo, "stash", "list", "--format=%H").split()):
+        git(repo, "update-ref", f"refs/backup/stash/{number}", stash)
     # The refs first: a commit made while this runs is then missing from the list, not from the bundle.
     refs = git(repo, "for-each-ref", "--format=%(objectname) %(refname)")
     run("git", "-C", repo, "bundle", "create", "--quiet", out / "repo/scion-all.bundle", "--all")
@@ -138,8 +171,11 @@ def create(args):
             continue
         at = out / "uncommitted" / tree["name"]
         at.mkdir(parents=True)
-        done = subprocess.run(["git", "-C", str(path), "diff", "HEAD", "--binary"], capture_output=True, check=True)
-        (at / "changes.diff").write_bytes(done.stdout)
+        diff = lambda *what: subprocess.run(["git", "-C", str(path), "diff", *what, "--binary"], capture_output=True, check=True, env=sees[tree["name"]]).stdout
+        (at / "changes.diff").write_bytes(diff("HEAD"))
+        staged = diff("--cached")
+        if staged and diff():  # A file that was staged and changed again has two versions, and the first is in no file.
+            (at / "staged.diff").write_bytes(staged)
         untracked = [n for n in git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if n]
         pack(at / "untracked.tar", path, untracked)
     (out / "repo/worktrees.json").write_text(json.dumps(trees, indent=1) + "\n")
@@ -154,6 +190,8 @@ def create(args):
             name = "".join(c if c.isalnum() or c in "-." else "_" for c in line).strip("._") or "extra"
             if not pack(out / "extra" / f"{number:02}-{name}.tar", HOME, [line], follow=True):
                 missing.append(f"~/{line}")
+            elif links_out(HOME / line):
+                missing.append(f"what the links in ~/{line} lead to: {', '.join(links_out(HOME / line))}")
 
     facts = out / "machine/facts.txt"
     facts.parent.mkdir()
@@ -189,7 +227,7 @@ def create(args):
         "worktrees_with_uncommitted_work": [t["name"] for t in trees if t["status"]],
         "commits_on_no_remote": int(unpushed),
         "not_in_it": missing + [f"the uncommitted work of {t['name']}: {t['not_saved']}" for t in trees if t["not_saved"]]
-        + [f"ignored files of {t['name']}: {', '.join(t['ignored_and_not_saved'][:20])}" for t in trees if t.get("ignored_and_not_saved")],
+        + [f"ignored files of {t['name']}: {', '.join(t['ignored_and_not_saved'])}" for t in trees if t.get("ignored_and_not_saved")],
         "sensitive": "May hold old credentials and private notes. Keep it encrypted. Deleting it revokes nothing.",
         "files": {str(p.relative_to(out)): {"bytes": p.stat().st_size, "sha256": sha256(p)} for p in files},
     }
@@ -198,7 +236,8 @@ def create(args):
     print(f"created {out}: {len(files)} files, {size / 2**30:.2f} GiB, {manifest['refs']} refs, {manifest['worktrees']} worktrees "
           f"({len(manifest['worktrees_with_uncommitted_work'])} with uncommitted work), {unpushed} commits on no remote")
     for what in manifest["not_in_it"]:
-        print(f"  not in it: {what}")
+        names = what.split(", ")
+        print(f"  not in it: {', '.join(names[:12])}" + (f" and {len(names) - 12} more, all named in MANIFEST.json" if len(names) > 12 else ""))
     return 0
 
 

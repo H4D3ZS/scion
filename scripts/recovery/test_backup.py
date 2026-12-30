@@ -108,6 +108,54 @@ class Backup(unittest.TestCase):
         self.assertEqual(inside, {"01-linked.tar": ["linked", "linked/note.md"], "02-a_b.tar": ["a/b", "a/b/two"], "03-a_b.tar": ["a_b", "a_b/one"]})
         self.assertEqual(folder.stat().st_mode & 0o077, 0, "others can read it")
 
+    def test_every_ignored_file_and_every_link_that_leads_away_is_named(self):
+        """The names were cut at twenty, and an .env behind them was not mentioned."""
+        (self.repo / ".gitignore").write_text(".env\nout*/\n")
+        (self.repo / "app").mkdir()
+        (self.repo / "app/kept.txt").write_text("kept\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "an app")
+        for number in range(25):
+            (self.repo / f"a/out{number}").mkdir(parents=True)
+            (self.repo / f"a/out{number}/x").write_text("x\n")
+        (self.repo / "app/.env").write_text("LOCAL=1\n")
+        (self.home / "private/away").symlink_to(self.home / "gate")
+        (self.home / "private/near").symlink_to(self.home / "private/note.md")
+        folder = self.make()
+        told = "\n".join(json.loads((folder / "MANIFEST.json").read_text())["not_in_it"])
+        self.assertIn("app/.env", told)
+        self.assertIn("what the links in ~/private lead to: away", told)
+        self.assertNotIn("near", told)
+
+    def test_what_git_was_told_not_to_look_at_is_saved(self):
+        """`git status` says nothing about such a change, and the backup passed without it."""
+        for name in ("one.txt", "two.txt", "three.txt"):
+            (self.side / name).write_text("first\n")
+        self.git("add", ".", at=self.side)
+        self.git("commit", "-qm", "three", at=self.side)
+        self.git("update-index", "--skip-worktree", "one.txt", at=self.side)
+        self.git("update-index", "--assume-unchanged", "two.txt", at=self.side)
+        for name in ("one.txt", "two.txt"):
+            (self.side / name).write_text("my own\n")
+        # Staged, and then changed again: two versions of one file.
+        (self.side / "three.txt").write_text("staged\n")
+        self.git("add", "three.txt", at=self.side)
+        (self.side / "three.txt").write_text("and changed again\n")
+        folder, into = self.make(), self.home / "restored"
+        self.backup("verify", folder, "--into", into)
+        self.assertEqual([(into / "worktrees/side" / name).read_text() for name in ("one.txt", "two.txt", "three.txt")], ["my own\n", "my own\n", "and changed again\n"])
+        self.assertIn("+staged", (folder / "uncommitted/side/staged.diff").read_text())
+        # The worktree is as it was: git still does not look.
+        self.assertNotIn("one.txt", self.git("status", "--porcelain", at=self.side))
+
+    def test_every_stash_comes_along(self):
+        for text in ("older\n", "newer\n"):
+            (self.repo / "kept.txt").write_text(text)
+            self.git("stash", "-q")
+        folder, into = self.make(), self.home / "restored"
+        self.backup("verify", folder, "--into", into)
+        self.assertEqual([self.git("show", f"refs/backup/stash/{number}:kept.txt", at=into / "scion") for number in (0, 1)], ["newer\n", "older\n"])
+
     def test_a_key_is_left_out(self):
         folder = self.make()
         for file in folder.rglob("*"):

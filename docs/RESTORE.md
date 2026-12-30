@@ -31,7 +31,8 @@ cd /Volumes/scion-backup-<time>
 | `backup.py` | the script that made it, and checks it | step 4 |
 
 **What is not in it** stands in `MANIFEST.json` under `not_in_it`, and step 4 prints it again: files that git ignores, such
-as an `.env`, are listed there by name and were not saved, and so is every folder that was asked for and was not there.
+as an `.env`, are listed there by name and were not saved, and so is every folder that was asked for and was not there, and
+every link in a private folder that leads out of it.
 
 ## 2. The repository
 
@@ -46,13 +47,21 @@ git switch feat/scion-stability-04
 git log --oneline -1 history/scion-stability-04        # the detailed history is back
 ```
 
-A branch that has moved on at GitHub since the backup is *rejected* as non-fast-forward and stays as GitHub has it; the
-others arrive all the same. Do not add `--update-head-ok` or a `+`: the first moves a branch under the files of your
-checkout, the second takes newer commits away.
+A branch of your clone that has moved on at GitHub since the backup is *rejected* as non-fast-forward and stays as GitHub
+has it; the others arrive all the same. Do not add `--update-head-ok` or a `+`: the first moves a branch under the files of
+your checkout, the second takes newer commits away. A public branch that your clone did not have yet arrives as old as the
+backup. This brings those forward and touches no other:
+
+```sh
+for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+  git rev-parse -q --verify "origin/$b" >/dev/null && git fetch -q . "origin/$b:$b"
+done                                                   # it refuses the branch you are on: use git pull there
+```
 
 - `history/scion-stability-04` is the detailed development line. It was published as one commit, so most commit hashes in
   the reports are found only there.
 - `refs/backup/worktree/<name>` is the commit that worktree was on, also when no branch had it.
+- `refs/backup/stash/<number>` are the stashes, 0 the newest, if there were any: `git stash apply refs/backup/stash/0`.
 - **What is not public stays so.** `git push` with no refspec pushes the current branch alone. Do not push `history/*`,
   `wip/*`, `lane04/*`, `t3/*` or `refs/backup/*` to the public repository.
   [`PRIVATE_HISTORY_SYNC.md`](PRIVATE_HISTORY_SYNC.md) says how the whole of it goes to a private one.
@@ -63,13 +72,15 @@ checkout, the second takes newer commits away.
 `repo/worktrees.json` lists the worktrees with their `status`. For one that had uncommitted work:
 
 ```sh
-git worktree add --detach ../<name> refs/backup/worktree/<name>
-cd ../<name>
-git apply --binary /Volumes/scion-backup-<time>/uncommitted/<name>/changes.diff
-tar -xf /Volumes/scion-backup-<time>/uncommitted/<name>/untracked.tar      # if there is one
+U=/Volumes/scion-backup-<time>/uncommitted/<name>
+git worktree add --detach ../restored/<name> refs/backup/worktree/<name>   # beside the clone, which has a name already
+cd ../restored/<name>
+[ -s "$U/changes.diff" ] && git apply --binary "$U/changes.diff"           # empty where only new files were
+[ -f "$U/untracked.tar" ] && tar -xf "$U/untracked.tar"
 ```
 
-What was staged comes back unstaged.
+What was staged comes back unstaged. Where a file was staged and then changed again, `staged.diff` beside it has the
+staged version.
 
 ## 4. Prove it
 
