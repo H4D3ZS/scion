@@ -576,7 +576,10 @@ fn manifest_paths(project_root: &Path, registered: &[RegisteredPlugin]) -> Vec<P
     if root_manifest.is_file() {
         paths.push(root_manifest);
     }
-    for plugins_dir in ["plugins", GENERATED_PLUGINS_DIR] {
+    // `plugins/` of an app is its own. That of Scion's checkout has what comes with Scion, and an app that is built there
+    // has only what it registers: otherwise every example would ask for the permission to bill.
+    let own = if project_root.join("crates/scion-plugin/Cargo.toml").is_file() { None } else { Some("plugins") };
+    for plugins_dir in own.into_iter().chain([GENERATED_PLUGINS_DIR]) {
         if let Ok(entries) = fs::read_dir(project_root.join(plugins_dir)) {
             let mut sub: Vec<PathBuf> = entries
                 .flatten()
