@@ -2518,7 +2518,7 @@ fn audit_finished(
     let unpacked = TempDirGuard::new("ship_audit")?;
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     let package = unpacked.path().join("package");
-    let found = crate::release::audit_package(opts, &plugins, staged, &package)?;
+    let found = crate::release::audit_package(opts, staged, &package)?;
     notes.extend(
         found
             .audit
@@ -2825,14 +2825,23 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
     }
 
     // Looked up first: compiling takes minutes.
+    let mut adapters = android_adapters::find(&opts.project_root, &opts.package)?;
+    crate::gradle::require_for(&adapters)?;
     let bundletool = match opts.android_format {
-        AndroidFormat::Aab => Some(crate::bundletool::find()?),
-        AndroidFormat::Apk => None,
+        // Gradle makes a bundle itself.
+        AndroidFormat::Aab if !adapters.needs_gradle() => Some(crate::bundletool::find()?),
+        _ => None,
     };
     let sdk = find_android_sdk().ok_or("ANDROID_HOME not found")?;
 
     let runner_dex = crate::android_package::runner_dex(&opts.project_root)?;
-    let mut adapters = android_adapters::find(&opts.project_root, &opts.package, Archives::LeftOut)?;
+    let shell = match opts.android_format {
+        AndroidFormat::Apk if adapters.needs_gradle() => {
+            let abis = if opts.android_abis.is_empty() { vec!["arm64-v8a".to_string()] } else { opts.android_abis.clone() };
+            Some(crate::gradle::shell(opts, &mut adapters, &abis, false)?)
+        }
+        _ => None,
+    };
 
     // 1. Cross-compile the `--release` cdylib for each requested ABI (unstripped symbols go to
     //    `dist/symbols/`, the APK gets the stripped copy).
@@ -2862,12 +2871,18 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
         .map_err(|e| format!("failed to create {}: {e}", opts.out_dir.display()))?;
 
     let mut notes = vec![format!("symbols: {}", symbols_manifest.display())];
-    let adapter_dexes = adapters.dex(&sdk, &opts.project_root, staging.path())?;
+    let packaged_by = if adapters.needs_gradle() {
+        format!("with Gradle, for its vendor code: {}", adapters.vendor_code().join("; "))
+    } else {
+        "with zero Gradle".to_string()
+    };
+    let adapter_dexes = if adapters.needs_gradle() { Vec::new() } else { adapters.dex(&sdk, &opts.project_root, staging.path())? };
     notes.append(&mut adapters.notes);
     let finished;
     match opts.android_format {
         AndroidFormat::Apk => {
             let contents = ApkContents {
+                shell: shell.as_deref(),
                 manifest: &release_manifest,
                 res: &res,
                 runner_dex: &runner_dex,
@@ -2884,7 +2899,16 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
             sign_apk(&unaligned, &staged_apk, opts)?;
 
             finished = audit_finished(opts, &mut preflight, "apk", &staged_apk, &out_apk, &mut notes)?;
-            notes.push("verified release APK signature via apksigner verify (zero Gradle)".to_string());
+            notes.push(format!("verified release APK signature via apksigner verify (packaged {packaged_by})"));
+        }
+        AndroidFormat::Aab if adapters.needs_gradle() => {
+            let project = staging.path().join("gradle");
+            crate::gradle::write_project(&project, opts, &compiled_libs)?;
+            let built = crate::gradle::build(&project, opts)?;
+            let out_aab = opts.out_dir.join(format!("{}.aab", opts.package));
+            sign_aab(&built, opts)?;
+            finished = audit_finished(opts, &mut preflight, "aab", &built, &out_aab, &mut notes)?;
+            notes.push(format!("built and signed Play App Bundle (.aab) {packaged_by}"));
         }
         AndroidFormat::Aab => {
             let proto_apk = staging.path().join("proto-base.apk");
@@ -2942,7 +2966,7 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
             sign_aab(&staged_aab, opts)?;
 
             finished = audit_finished(opts, &mut preflight, "aab", &staged_aab, &out_aab, &mut notes)?;
-            notes.push("built and signed Play App Bundle (.aab) with zero Gradle".to_string());
+            notes.push(format!("built and signed Play App Bundle (.aab) {packaged_by}"));
         }
     }
     artifacts.push(finished.artifact);

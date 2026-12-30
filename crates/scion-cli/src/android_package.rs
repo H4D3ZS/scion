@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::android_adapters::{self, Archives, dex_name};
+use crate::android_adapters::{self, dex_name};
 use crate::app_icon;
 use crate::build_cache::{BuildKind, ScionCargoRunner};
 use crate::build_lock;
@@ -97,6 +97,8 @@ pub(crate) fn link_manifest(sdk: &Path, manifest: &Path, res: &Path, proto: bool
 
 /// What an `.apk` is assembled from.
 pub(crate) struct ApkContents<'a> {
+    /// The app as Gradle packaged it (`gradle::shell`), which then has the manifest, the resources and every dex.
+    pub shell: Option<&'a Path>,
     pub manifest: &'a Path,
     /// The Android resources: its icon and theme.
     pub res: &'a Path,
@@ -116,7 +118,10 @@ pub(crate) struct ApkContents<'a> {
 /// Assembles an `.apk` in `work` and returns it, neither aligned nor signed.
 pub(crate) fn assemble_apk(sdk: &Path, contents: &ApkContents<'_>, work: &Path) -> Result<PathBuf, String> {
     let unaligned = work.join("unaligned.apk");
-    link_manifest(sdk, contents.manifest, contents.res, false, &unaligned)?;
+    match contents.shell {
+        Some(shell) => fs::copy(shell, &unaligned).map(|_| ()).map_err(|e| format!("failed to copy {}: {e}", shell.display()))?,
+        None => link_manifest(sdk, contents.manifest, contents.res, false, &unaligned)?,
+    }
 
     let staging = work.join("apk_staging");
     let stage = |from: &Path, entry: &str| {
@@ -126,7 +131,8 @@ pub(crate) fn assemble_apk(sdk: &Path, contents: &ApkContents<'_>, work: &Path) 
             .map(|_| ())
             .map_err(|e| format!("failed to stage {entry} from {}: {e}", from.display()))
     };
-    for (index, dex) in std::iter::once(contents.runner_dex).chain(contents.adapters.iter().map(PathBuf::as_path)).enumerate() {
+    let own = std::iter::once(contents.runner_dex).chain(contents.adapters.iter().map(PathBuf::as_path));
+    for (index, dex) in own.filter(|_| contents.shell.is_none()).enumerate() {
         stage(dex, &dex_name(index + 1))?;
     }
     for (abi, library) in contents.libraries {
@@ -157,7 +163,12 @@ pub fn build_debug_apk(opts: &ShipOptions, abi: &str, features: Option<&str>) ->
     })?;
     let runner_dex = runner_dex(&opts.project_root)?;
     let icon = app_icon::source(opts)?;
-    let mut adapters = android_adapters::find(&opts.project_root, &opts.package, Archives::LeftOut)?;
+    let mut adapters = android_adapters::find(&opts.project_root, &opts.package)?;
+    let shell = if adapters.needs_gradle() {
+        Some(crate::gradle::shell(opts, &mut adapters, &[abi.to_string()], true)?)
+    } else {
+        None
+    };
 
     let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
     let _ = fs::create_dir_all(runner.target_dir());
@@ -190,11 +201,12 @@ pub fn build_debug_apk(opts: &ShipOptions, abi: &str, features: Option<&str>) ->
         .map_err(|e| format!("failed to write {}: {e}", manifest.display()))?;
     let res = staging.path().join("res");
     app_icon::write_android_resources(&res, &icon, opts.splash)?;
-    let adapter_dexes = adapters.dex(&sdk, &opts.project_root, staging.path())?;
+    let adapter_dexes = if shell.is_some() { Vec::new() } else { adapters.dex(&sdk, &opts.project_root, staging.path())? };
     for note in &adapters.notes {
         eprintln!("[scion android] {note}");
     }
     let contents = ApkContents {
+        shell: shell.as_deref(),
         manifest: &manifest,
         res: &res,
         runner_dex: &runner_dex,

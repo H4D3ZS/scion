@@ -58,7 +58,7 @@ pub(crate) fn audit_bundle(
     tool: &Bundletool,
     aab: &Path,
     own_library: &str,
-    has_vendor_code: bool,
+    vendor_code: &[String],
     bundled: &[AuditedBinary],
     work: &Path,
 ) -> Result<Audit, String> {
@@ -74,7 +74,7 @@ pub(crate) fn audit_bundle(
     let unpacked = work.join("apks");
     unzip(&set, &unpacked)?;
     let _ = fs::remove_file(&set);
-    audit.errors.extend(audit_apk_set(&unpacked, own_library, has_vendor_code, bundled)?);
+    audit.errors.extend(audit_apk_set(&unpacked, own_library, vendor_code, bundled)?);
     let _ = fs::remove_dir_all(&unpacked);
     Ok(audit)
 }
@@ -84,7 +84,7 @@ pub(crate) fn audit_bundle(
 fn audit_apk_set(
     set: &Path,
     own_library: &str,
-    has_vendor_code: bool,
+    vendor_code: &[String],
     bundled: &[AuditedBinary],
 ) -> Result<Vec<String>, String> {
     let is_apk = |path: &Path| path.extension().is_some_and(|ext| ext == "apk");
@@ -99,7 +99,7 @@ fn audit_apk_set(
         unzip(&packed, apk)?;
         let _ = fs::remove_file(&packed);
     }
-    let found = audit_android_binaries(set, own_library, has_vendor_code);
+    let found = audit_android_binaries(set, own_library, vendor_code);
     let mut errors = found.audit.errors;
     let known: BTreeSet<&str> = bundled.iter().map(|binary| binary.sha256.as_str()).collect();
     for binary in found.binaries.iter().filter(|b| !known.contains(b.sha256.as_str())) {
@@ -164,7 +164,7 @@ mod tests {
                     findings: Vec::new(),
                 })
                 .collect();
-            audit_apk_set(&set, "libapp.so", false, &bundled).unwrap()
+            audit_apk_set(&set, "libapp.so", &[], &bundled).unwrap()
         };
         let about = |errors: &[String], text: &str| errors.iter().filter(|e| e.contains(text)).count();
 
@@ -178,6 +178,6 @@ mod tests {
 
         let empty = dir.path().join("empty");
         fs::create_dir_all(&empty).unwrap();
-        assert!(audit_apk_set(&empty, "libapp.so", false, &[]).is_err());
+        assert!(audit_apk_set(&empty, "libapp.so", &[], &[]).is_err());
     }
 }

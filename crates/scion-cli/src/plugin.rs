@@ -52,8 +52,8 @@ pub struct AndroidPluginConfig {
     /// the other apps this one looks up by name or by what they handle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub queries: Vec<String>,
-    /// Maven coordinates of the libraries the Android half needs. No Scion build fetches one, so an adapter
-    /// that needs one is refused by name (`android_adapters`).
+    /// Maven coordinates, each `group:name:version` with one exact version, of the libraries that the adapter in
+    /// `native/android/` uses. Gradle resolves them, and an app with none never comes to Gradle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub maven: Vec<String>,
     /// Optional download URL for a prebuilt versioned `.aar` archive.
@@ -1010,7 +1010,7 @@ const USAGE: &str = "usage: scion plugin <command>
     new <name> [--dir <app>] [--methods a,b] [--streams c] [--category <cat>] [--ios-frameworks X,Y] [--kotlin]
         Scaffold a native plugin (Rust API, a Swift adapter and a Java one, with one table of methods)
     lock [--dir <app>] [--package <name>]
-        Resolve the Swift packages of the app's plugins with Xcode, and keep the versions in the app
+        Resolve the Swift packages and Maven libraries of the app's plugins, and keep what they are in the app
     --kotlin writes the Android adapter in Kotlin. `scion dev` and `scion ship` compile Java and no Kotlin.";
 
 /// Entry point for `scion plugin`.
@@ -1420,8 +1420,12 @@ fn lock_command(args: &[String]) -> Result<String, String> {
     if let Some(lock) = crate::xcode::lock_packages(&opts, &settings)? {
         let _ = writeln!(out, "+ {} pins the Swift packages and what they pull in. Commit it.", lock.display());
     }
+    let android = crate::ship::ShipOptions::for_app(crate::ship::ShipPlatform::Android, &package, root)?;
+    if let Some(lock) = crate::gradle::lock_libraries(&android)? {
+        let _ = writeln!(out, "+ {} has the SHA-256 of everything Maven brings into the app. Commit it.", lock.display());
+    }
     if out.is_empty() {
-        out.push_str("Nothing to lock: no plugin of this app declares a Swift package.\n");
+        out.push_str("Nothing to lock: no plugin of this app takes anything from Swift packages or Maven.\n");
     }
     Ok(out)
 }

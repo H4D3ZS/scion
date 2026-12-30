@@ -646,7 +646,11 @@ fn use_native_tool(opts: &ShipOptions, settings: &ReleaseSettings) -> bool {
                 && settings.team_id.is_some()
                 && xcode::xcodebuild_available()
         }
-        ShipPlatform::Android => gradle::find_gradle().is_some(),
+        ShipPlatform::Android => {
+            gradle::find_gradle().is_some()
+                || crate::android_adapters::find(&opts.project_root, &opts.package)
+                    .is_ok_and(|adapters| adapters.needs_gradle() && gradle::require_for(&adapters).is_ok())
+        }
     }
 }
 
@@ -661,6 +665,10 @@ fn has_signing_files(opts: &ShipOptions) -> bool {
 
 /// Explains that a build does without Xcode or Gradle, or why it cannot.
 fn missing_tool_note(opts: &ShipOptions) -> Result<String, String> {
+    if opts.platform == ShipPlatform::Android {
+        gradle::require_for(&crate::android_adapters::find(&opts.project_root, &opts.package)?)?;
+        return Ok("packaged without Gradle".to_string());
+    }
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     let (tool, needs_it): (&str, fn(&PluginManifest) -> bool) = match opts.platform {
         ShipPlatform::Ios => ("Xcode and [ios] team_id", |p| p.ios.xcframework_url.is_some()),
@@ -910,7 +918,7 @@ impl Job<'_> {
     fn doctor(&mut self) -> Result<(), String> {
         let unpacked = self.work.join("audit");
         self.audited_sha256 = sha256_file(&self.artifact)?;
-        let found = audit_package(self.opts, &self.plugins, &self.artifact, &unpacked)?;
+        let found = audit_package(self.opts, &self.artifact, &unpacked)?;
         let (name, mut audit) = match self.opts.platform {
             ShipPlatform::Ios => {
                 let app = find_by_extension(&unpacked.join("Payload"), "app")?;
@@ -1198,7 +1206,6 @@ pub fn audit_ios_app(app: &Path, plugins: &[PluginManifest]) -> Audit {
 /// Unzips a finished `.ipa`, `.apk` or `.aab` into `unpacked` and audits every binary in it (SCION016).
 pub(crate) fn audit_package(
     opts: &ShipOptions,
-    plugins: &[PluginManifest],
     archive: &Path,
     unpacked: &Path,
 ) -> Result<PackageAudit, String> {
@@ -1210,8 +1217,8 @@ pub(crate) fn audit_package(
         return Ok(found);
     }
     let own_library = format!("lib{}.so", opts.package.replace('-', "_"));
-    let has_vendor_code = plugins.iter().any(|plugin| plugin.android.aar_url.is_some());
-    let mut found = audit_android_binaries(unpacked, &own_library, has_vendor_code);
+    let vendor_code = crate::android_adapters::find(&opts.project_root, &opts.package)?.vendor_code();
+    let mut found = audit_android_binaries(unpacked, &own_library, &vendor_code);
     let is_bundle = archive.extension().is_some_and(|ext| ext == "aab");
     let assets = unpacked.join(if is_bundle { "base/assets" } else { "assets" });
     found.audit.errors.extend(app_assets::audit(&opts.project_root, &assets)?.errors);
@@ -1223,7 +1230,7 @@ pub(crate) fn audit_package(
                     &tool,
                     archive,
                     &own_library,
-                    has_vendor_code,
+                    &vendor_code,
                     &found.binaries,
                     &work,
                 )?;

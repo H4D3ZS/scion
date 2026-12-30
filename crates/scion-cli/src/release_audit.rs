@@ -137,10 +137,10 @@ pub fn audit_ios_binaries(app: &Path) -> PackageAudit {
 
 /// Audits every native library and dex file in an unzipped `.apk` or `.aab`, wherever it is.
 ///
-/// `own_library` is the app's Rust library, which must be there and load nothing. A plugin's vendor
-/// libraries (`has_vendor_code`) may load their own parts, which Google Play allows, so for them that
-/// is a warning.
-pub fn audit_android_binaries(unpacked: &Path, own_library: &str, has_vendor_code: bool) -> PackageAudit {
+/// `own_library` is the app's Rust library, which must be there and load nothing. The code of a vendor that a
+/// plugin brings may load its own parts, which Google Play allows, so for an app that has some that is a warning.
+/// `vendor_code` names it, and the warning repeats the names: a dex does not say which class came from where.
+pub fn audit_android_binaries(unpacked: &Path, own_library: &str, vendor_code: &[String]) -> PackageAudit {
     let mut found = PackageAudit::default();
     let mut has_own = false;
     let files = match files_under(unpacked) {
@@ -174,8 +174,12 @@ pub fn audit_android_binaries(unpacked: &Path, own_library: &str, has_vendor_cod
             for class in DEX_LOADERS.iter().filter(|class| contains(&bytes, class.as_bytes())) {
                 record.findings.push((*class).to_string());
                 let message = format!("SCION016: {}: `{class}` loads code at run time", record.path);
-                let list = if has_vendor_code { &mut found.audit.warnings } else { &mut found.audit.errors };
-                list.push(message);
+                if vendor_code.is_empty() {
+                    found.audit.errors.push(message);
+                } else {
+                    let vendor = vendor_code.join("; ");
+                    found.audit.warnings.push(format!("{message}. The app has vendor code, which may: {vendor}"));
+                }
             }
             if DEX_LISTENERS.iter().any(|class| contains(&bytes, class.as_bytes())) {
                 found.audit.warnings.push(accepts_connections(&record.path));
@@ -975,7 +979,10 @@ mod tests {
             fs::write(path, bytes).unwrap();
         };
         let audited = |vendor: bool| {
-            let found = audit_android_binaries(&package, "libapp.so", vendor);
+            let names = ["com.pay:sdk:1.0 (scion-plugin-pay)".to_string()];
+            let found = audit_android_binaries(&package, "libapp.so", if vendor { &names } else { &[] });
+            let loads = found.audit.warnings.iter().filter(|it| it.contains(".dex: `"));
+            assert!(loads.clone().all(|it| it.ends_with("vendor code, which may: com.pay:sdk:1.0 (scion-plugin-pay)")), "{:?}", found.audit);
             // The fake library defines no symbol, so every runner native is missing; that is the
             // export check's own test, not this one's.
             let errors: Vec<String> = found.audit.errors.into_iter().filter(|e| !e.starts_with("SCION024")).collect();

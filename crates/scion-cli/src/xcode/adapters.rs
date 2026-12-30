@@ -350,8 +350,8 @@ impl Half {
     }
 }
 
-/// Removes all but the newest versions of the archive in `dir`.
-fn forget_old(dir: &Path) {
+/// Removes all but the newest versions of what is in `dir`, which are the directories beside it.
+pub(crate) fn forget_old(dir: &Path) {
     let versions = dir.parent().and_then(|parent| fs::read_dir(parent).ok()).into_iter().flatten().flatten();
     let mut versions: Vec<_> = versions.filter_map(|it| Some((it.metadata().ok()?.modified().ok()?, it.path()))).collect();
     versions.sort();

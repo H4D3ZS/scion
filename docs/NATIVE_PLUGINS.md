@@ -25,8 +25,7 @@ A plugin of your own has its adapters as sources in `native/ios/` and `native/an
 catalog plugin whose adapters nobody has written has them as templates in `adapters/`: save them without `.tmpl` in
 `native/` when you write them. `device-power` comes with both written.
 
-The Android adapter is Java, because that is what a Scion build compiles. `--kotlin`, on both commands, writes it
-in Kotlin; building that is then up to you.
+The Android adapter is Java, because that takes no Gradle. `--kotlin`, on both commands, writes it in Kotlin.
 
 **Look at its standing first.** `scion plugin info <slug>` and `scion plugin search` say how far each of the 150
 entries is from a plugin that works, and nothing is assumed to work:
@@ -123,9 +122,10 @@ project in this. A plugin whose sources did not change is not compiled again.
 and `d8`, against the Android platform and the Scion runner, and package them as the app's second dex. It takes a
 JDK and no Gradle. `scion ship --stage` hands the same classes to its Gradle project.
 
-- **What it cannot compile, it refuses by name:** Kotlin, and an adapter whose `scion-plugin.toml` names a Maven
-  library (`maven`) or a pinned archive (`aar_url`). Build such an adapter into an `.aar` with its library and pin
-  that, without Java beside it: `scion ship --stage` links it, and every other build says that it leaves it out.
+- **Kotlin, a Maven library (`maven = ["group:name:1.2.0"]`) or a pinned `aar_url` takes Gradle**, and an app without
+  one of them never comes to it. `scion plugin lock` has Gradle resolve what Maven brings and keeps the SHA-256 of all of
+  it in the app, in `verification-metadata.xml`: commit it. A build takes what is in there or does not begin.
+- Gradle runs once until something native changes. What it makes is kept, and a build puts the app's library into it.
 - A plugin without an Android adapter does not stop the build. The build names it.
 - `scion dev` compiles adapters when it starts. Start it again after you change one.
 - After a hot reload the app's Rust runs in the interpreter, which has no bridge, so every plugin is *blocked*
@@ -188,7 +188,6 @@ build shrinks Java code. A host app of yours that does must keep `dev.scion.plug
 
 - **One adapter in this repository has a body:** `device-power`. `secure-storage` needs none, because both hosts bring
   it. Every other native plugin is *blocked* until you write its adapter.
-- An Android adapter that needs a library, or that is in Kotlin, has to be built outside Scion.
 - Widgets and Live Activities need a widget extension, which no Scion build makes. The one kind of app extension there
   is, is a notification service: `scion open ios --new-extension notify` writes it, and it is built with Xcode only
   (`scion open ios`; `scion ship --stage post-dev` or `production` with `[ios] team_id` and no certificate file).

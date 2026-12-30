@@ -1,8 +1,12 @@
-//! The Android halves of an app's plugins: the Java in `native/android/` of a plugin crate, compiled against
-//! the platform and the runner and packaged as the app's second dex. It takes `javac` and `d8`, and no Gradle.
+//! The Android halves of an app's plugins, the files in `native/android/` of a plugin crate.
 //!
-//! What cannot be compiled that way is refused by name before anything is built. An adapter that was left out
-//! would only show on a phone, as a plugin that is blocked.
+//! Java that needs nothing but the platform and the runner is compiled here with `javac` and `d8`, and packaged as
+//! the app's second dex: no Gradle. An adapter in Kotlin, or one that uses a Maven library or a pinned archive, is
+//! compiled by Gradle, which also resolves the library and merges its manifest and resources ([`crate::gradle`]).
+//! An app without such a plugin never comes to Gradle.
+//!
+//! What a build cannot have stops it by name. An adapter that was left out would only show on a phone, as a
+//! plugin that is blocked.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -11,7 +15,7 @@ use std::process::Command;
 
 use crate::android_package::runner_aar;
 use crate::paths::{find_android_build_tool, find_android_platform_jar, find_jdk_tool};
-use crate::plugin::{PluginManifest, app_plugin_crates, pascal_case};
+use crate::plugin::{app_plugin_crates, pascal_case};
 use crate::release::run_logged;
 use crate::ship::apply_jdk_env;
 use crate::store_audit::MIN_ANDROID_SDK;
@@ -19,10 +23,10 @@ use crate::store_audit::MIN_ANDROID_SDK;
 /// The plugin whose native half both hosts bring.
 pub(crate) const BUILT_IN: &str = "scion-plugin-secure-storage";
 
-/// Whether the build links the `.aar` or `.xcframework` archives that plugins pin.
+/// Whether an iOS build links the `.xcframework` archives that plugins pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Archives {
-    /// The one with Gradle or Xcode.
+    /// The one with Xcode's project.
     Linked,
     /// Every other.
     LeftOut,
@@ -33,74 +37,74 @@ pub(crate) enum Archives {
 pub(crate) struct Adapters {
     /// The Java files, each once.
     sources: Vec<PathBuf>,
+    /// The Kotlin files, each once.
+    kotlin: Vec<PathBuf>,
+    /// `native/android/` of each plugin that has some of either.
+    dirs: Vec<PathBuf>,
     /// `(plugin, class)`: the class each of them is found by.
     classes: Vec<(String, String)>,
+    /// `(plugin, group:name:version)` of each Maven library they use.
+    libraries: Vec<(String, String)>,
+    /// `(plugin, url)` of each `.aar` they pin.
+    archives: Vec<(String, String)>,
     /// What a developer should know about the plugins that bring nothing.
     pub notes: Vec<String>,
 }
 
-/// Finds the Android adapters of `package`, or says which of them this build cannot compile. It runs no tool.
-pub(crate) fn find(project_root: &Path, package: &str, archives: Archives) -> Result<Adapters, String> {
+/// Finds the Android adapters of `package`, or says what is wrong with them. It runs no tool.
+pub(crate) fn find(project_root: &Path, package: &str) -> Result<Adapters, String> {
     let mut found = Adapters::default();
     for (dir, plugin) in app_plugin_crates(project_root, package)? {
         // What SCION005 asks, so that nothing is compiled that `scion check` refuses.
         if !crate::plugin::has_native_half(&dir, "android") {
             continue;
         }
-        let half = dir.join("native/android");
+        let half = std::path::absolute(dir.join("native/android")).map_err(|e| e.to_string())?;
         let (java, kotlin) = sources(&half)?;
-        let pinned = plugin.android.aar_url.is_some();
-        if let Some(why) = unsupported(&plugin, &java, &kotlin) {
-            let at = half.strip_prefix(project_root).unwrap_or(&half).display();
-            return Err(format!("unsupported: the Android adapter of {} in {at} {why}", plugin.name));
-        }
-        if java.is_empty() {
-            match (pinned, archives) {
-                (true, Archives::Linked) => {}
-                (true, Archives::LeftOut) => found.notes.push(format!(
-                    "{}: its pinned .aar is not in this build, which has no Gradle; `scion ship --stage` links it",
-                    plugin.name
-                )),
-                (false, _) if plugin.name == BUILT_IN => {}
-                (false, _) => found.notes.push(format!(
+        let android = plugin.android;
+        // The adapter can be in the archive.
+        found.archives.extend(android.aar_url.iter().map(|url| (plugin.name.clone(), url.clone())));
+        if java.is_empty() && kotlin.is_empty() {
+            // A library that no adapter uses stays out of the app.
+            if android.aar_url.is_none() && plugin.name != BUILT_IN {
+                found.notes.push(format!(
                     "{}: it has no Android adapter in native/android/, so every method of it is blocked on Android",
                     plugin.name
-                )),
+                ));
             }
             continue;
+        }
+        for library in android.maven {
+            let module = check_coordinate(&library).map_err(|why| format!("{}: maven has \"{library}\": {why}", plugin.name))?;
+            let other = found.libraries.iter().find(|(_, known)| known.starts_with(&format!("{module}:")) && *known != library);
+            if let Some((who, known)) = other {
+                return Err(format!("two plugins of this app need {module} in different versions: {who} has {known}, and {} {library}", plugin.name));
+            }
+            found.libraries.push((plugin.name.clone(), library));
         }
         if let Some(slug) = plugin.name.strip_prefix("scion-plugin-") {
             let class = format!("dev/scion/plugin/{}/{}Plugin", slug.replace('-', "_"), pascal_case(slug));
             found.classes.push((plugin.name.clone(), class));
         }
         found.sources.extend(java);
+        found.kotlin.extend(kotlin);
+        found.dirs.push(half);
     }
     Ok(found)
 }
 
-/// Why the adapter of `plugin` cannot be compiled here.
-fn unsupported(plugin: &PluginManifest, java: &[PathBuf], kotlin: &[PathBuf]) -> Option<String> {
-    let android = &plugin.android;
-    let archive = "build it into an .aar and pin that in scion-plugin.toml (`aar_url`, `aar_sha256`), which \
-                   `scion ship --stage` links with Gradle";
-    match (kotlin.first(), android.maven.first(), &android.aar_url) {
-        // The sources of the archive it pins. Beside Java they would be a part of the adapter that is missing.
-        (Some(_), _, Some(_)) if java.is_empty() => None,
-        (Some(file), ..) => Some(format!(
-            "is Kotlin ({}), and no Scion build has a Kotlin compiler. Write it in Java, or {archive}",
-            file.file_name().unwrap_or_default().to_string_lossy()
-        )),
-        _ if java.is_empty() => None,
-        (None, Some(library), _) => Some(format!(
-            "needs a Maven library ({library}), and Scion compiles adapters against the Android platform and the \
-             runner alone. If it does not use the library, take it out of `maven` in scion-plugin.toml; otherwise {archive}"
-        )),
-        (None, None, Some(url)) => Some(format!(
-            "comes with a pinned archive ({url}), and Scion compiles adapters against the Android platform and the \
-             runner alone. Build the adapter into the archive and take the Java out of native/android/"
-        )),
-        (None, None, None) => None,
+/// Checks that `library` is `group:name:version` with one exact version, and returns `group:name`.
+fn check_coordinate(library: &str) -> Result<&str, String> {
+    let parts: Vec<&str> = library.split(':').collect();
+    let is_word = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    if parts.len() != 3 || !parts[..2].iter().all(is_word) {
+        return Err("it has to be group:name:version".to_string());
     }
+    let version = parts[2];
+    if !is_word(&version) || !version.starts_with(|c: char| c.is_ascii_digit()) || version.ends_with("-SNAPSHOT") {
+        return Err("the version has to be one exact version, such as 1.8.0".to_string());
+    }
+    Ok(&library[..library.len() - version.len() - 1])
 }
 
 /// The Java and the Kotlin files under `dir`, sorted.
@@ -132,6 +136,55 @@ fn sources(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
 }
 
 impl Adapters {
+    /// Why Gradle has to package the app: the vendor code in it, and whose it is. Empty when it need not.
+    pub(crate) fn vendor_code(&self) -> Vec<String> {
+        let libraries = self.libraries.iter().chain(&self.archives).map(|(plugin, what)| format!("{what} ({plugin})"));
+        let kotlin = (!self.kotlin.is_empty()).then(|| {
+            let files: Vec<_> = self.kotlin.iter().filter_map(|file| file.file_name()).map(|name| name.to_string_lossy()).collect();
+            format!("Kotlin and its library ({})", files.join(", "))
+        });
+        libraries.chain(kotlin).collect()
+    }
+
+    pub(crate) fn needs_gradle(&self) -> bool {
+        !(self.libraries.is_empty() && self.archives.is_empty() && self.kotlin.is_empty())
+    }
+
+    /// Whether Maven brings something into the app, which the app then pins. Kotlin brings its library.
+    pub(crate) fn needs_lock(&self) -> bool {
+        !(self.libraries.is_empty() && self.kotlin.is_empty())
+    }
+
+    pub(crate) fn has_kotlin(&self) -> bool {
+        !self.kotlin.is_empty()
+    }
+
+    /// The coordinates of the Maven libraries, each once.
+    pub(crate) fn coordinates(&self) -> BTreeSet<&str> {
+        self.libraries.iter().map(|(_, library)| library.as_str()).collect()
+    }
+
+    /// The directories that Gradle compiles.
+    pub(crate) fn source_dirs(&self) -> &[PathBuf] {
+        &self.dirs
+    }
+
+    /// A digest of every source.
+    pub(crate) fn digest(&self) -> Result<String, String> {
+        let digests: Result<Vec<String>, String> = self.dirs.iter().map(|dir| crate::plugin::sha256_path_recursive(dir)).collect();
+        Ok(crate::plugin::sha256_hex(digests?.join("\n").as_bytes()))
+    }
+
+    /// Says which adapters `dexes`, the dex files of a finished package, do not hold.
+    pub(crate) fn note_missing_classes(&mut self, dexes: &[Vec<u8>]) {
+        for (plugin, class) in &self.classes {
+            let name = format!("L{class};");
+            if !dexes.iter().any(|dex| dex.windows(name.len()).any(|window| window == name.as_bytes())) {
+                self.notes.push(no_class(plugin, class));
+            }
+        }
+    }
+
     /// Compiles them to `.class` files in `work` and returns the directory, or `None` when there are none.
     fn compile(&mut self, sdk: &Path, project_root: &Path, work: &Path) -> Result<Option<Classes>, String> {
         if self.sources.is_empty() {
@@ -154,11 +207,7 @@ impl Adapters {
 
         for (plugin, class) in &self.classes {
             if !dir.join(format!("{class}.class")).is_file() {
-                self.notes.push(format!(
-                    "{plugin}: its Java has no class {}, by which the runner finds it, so every method of it is \
-                     blocked on Android",
-                    class.replace('/', ".")
-                ));
+                self.notes.push(no_class(plugin, class));
             }
         }
         Ok(Some(Classes { dir, platform, runner }))
@@ -193,6 +242,13 @@ impl Adapters {
         let jar = std::path::absolute(jar).map_err(|e| e.to_string())?;
         run_logged(jdk_command("jar", work)?.arg("cf").arg(jar).arg("-C").arg(&classes.dir).arg("."), "jar")
     }
+}
+
+fn no_class(plugin: &str, class: &str) -> String {
+    format!(
+        "{plugin}: its adapter has no class {}, by which the runner finds it, so every method of it is blocked on Android",
+        class.replace('/', ".")
+    )
 }
 
 /// Compiled adapters and what they were compiled against.
@@ -262,8 +318,8 @@ mod tests {
             fs::write(path, text).unwrap();
         }
 
-        fn find(&self, archives: Archives) -> Result<Adapters, String> {
-            find(self.0.path(), "app", archives)
+        fn find(&self) -> Result<Adapters, String> {
+            find(self.0.path(), "app")
         }
     }
 
@@ -286,55 +342,70 @@ mod tests {
     }
 
     #[test]
-    fn what_cannot_be_compiled_is_refused_by_name() {
+    fn what_takes_gradle_is_named_and_nothing_else_comes_to_it() {
         let java = "plugins/pay/native/android/PayPlugin.java";
         let kotlin = "plugins/pay/native/android/PayPlugin.kt";
         let maven = "maven = [\"com.pay:sdk:1.0\"]";
         let archive = format!("aar_url = \"https://pay.dev/pay.aar\"\naar_sha256 = \"{}\"", "a".repeat(64));
-        for (android, files, said) in [
-            ("", &[kotlin][..], "is Kotlin (PayPlugin.kt)"),
-            // The Java alone would be an adapter with a part missing.
-            ("", &[java, kotlin], "is Kotlin (PayPlugin.kt)"),
-            (&archive, &[java, kotlin], "is Kotlin (PayPlugin.kt)"),
-            (maven, &[java], "needs a Maven library (com.pay:sdk:1.0)"),
-            (&archive, &[java], "comes with a pinned archive (https://pay.dev/pay.aar)"),
+        for (android, files, vendor, lock) in [
+            ("", &[java][..], &[][..], false),
+            ("", &[kotlin], &["Kotlin and its library (PayPlugin.kt)"], true),
+            ("", &[java, kotlin], &["Kotlin and its library (PayPlugin.kt)"], true),
+            (maven, &[java], &["com.pay:sdk:1.0 (scion-plugin-pay)"], true),
+            (&archive, &[java], &["https://pay.dev/pay.aar (scion-plugin-pay)"], false),
+            (&archive, &[], &["https://pay.dev/pay.aar (scion-plugin-pay)"], false),
+            // A library that no adapter uses stays out, and the audit is as strict as ever.
+            (maven, &[], &[], false),
         ] {
             let app = App::new(android);
             for file in files {
                 app.write(file, PAY);
             }
-            for archives in [Archives::LeftOut, Archives::Linked] {
-                let error = app.find(archives).unwrap_err();
-                assert!(error.starts_with("unsupported: the Android adapter of scion-plugin-pay in plugins/pay/native/android "), "{error}");
-                assert!(error.contains(said), "{error}");
-            }
+            let found = app.find().unwrap();
+            assert_eq!(found.vendor_code(), vendor, "{android} {files:?}");
+            assert_eq!((found.needs_gradle(), found.needs_lock()), (!vendor.is_empty(), lock), "{android} {files:?}");
         }
     }
 
     #[test]
-    fn a_plugin_that_brings_nothing_is_named() {
-        let archive = format!("aar_url = \"https://pay.dev/pay.aar\"\naar_sha256 = \"{}\"", "a".repeat(64));
-        let notes = |app: &App, archives| {
-            let found = app.find(archives).unwrap();
-            assert!(found.sources.is_empty());
-            found.notes
-        };
-        let nothing = App::new("maven = [\"com.pay:sdk:1.0\"]");
-        for archives in [Archives::LeftOut, Archives::Linked] {
-            let said = notes(&nothing, archives);
-            assert!(said.len() == 1 && said[0].contains("scion-plugin-pay: it has no Android adapter"), "{said:?}");
+    fn a_library_has_one_exact_version() {
+        for (library, why) in [
+            ("com.pay:sdk", "group:name:version"),
+            ("com.pay:sdk:1.0:sources", "group:name:version"),
+            ("com.pay:sdk\\\"):1.0", "group:name:version"),
+            ("com.pay:sdk:1.+", "one exact version"),
+            ("com.pay:sdk:[1.0,2.0)", "one exact version"),
+            ("com.pay:sdk:latest.release", "one exact version"),
+            ("com.pay:sdk:1.0-SNAPSHOT", "one exact version"),
+        ] {
+            let app = App::new(&format!("maven = [\"{library}\"]"));
+            app.write("plugins/pay/native/android/PayPlugin.java", PAY);
+            let error = app.find().unwrap_err();
+            assert!(error.contains(why) && error.starts_with("scion-plugin-pay: maven has"), "{library}: {error}");
         }
-        // The documented way for Kotlin: the archive is the adapter, and only Gradle links it.
-        let pinned = App::new(&archive);
-        pinned.write("plugins/pay/native/android/PayPlugin.kt", "");
-        assert!(notes(&pinned, Archives::LeftOut)[0].contains("its pinned .aar is not in this build"));
-        assert_eq!(notes(&pinned, Archives::Linked), Vec::<String>::new());
+        let app = App::new("maven = [\"com.pay:sdk:1.0\"]");
+        app.write("plugins/pay/native/android/PayPlugin.java", PAY);
+        app.write("plugins/tip/Cargo.toml", "[package]\nname = \"scion-plugin-tip\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        app.write("plugins/tip/native/android/TipPlugin.java", "class TipPlugin {}\n");
+        let tip = |version: &str| app.write("plugins/tip/scion-plugin.toml", &format!("[plugin]\nname = \"scion-plugin-tip\"\nnative = [\"android\"]\n[android]\nmaven = [\"com.pay:sdk:{version}\"]\n"));
+        tip("1.1");
+        let error = app.find().unwrap_err();
+        assert!(error.contains("com.pay:sdk in different versions") && error.contains("scion-plugin-tip com.pay:sdk:1.1"), "{error}");
+        tip("1.0");
+        assert_eq!(app.find().unwrap().coordinates().into_iter().collect::<Vec<_>>(), ["com.pay:sdk:1.0"]);
+    }
+
+    #[test]
+    fn a_plugin_that_brings_nothing_is_named() {
+        let nothing = App::new("maven = [\"com.pay:sdk:1.0\"]").find().unwrap();
+        assert!(nothing.notes.len() == 1 && nothing.notes[0].contains("scion-plugin-pay: it has no Android adapter"), "{:?}", nothing.notes);
 
         // A plugin that has no half for Android, or that does not say so, has nothing to compile and to miss.
         let silent = App::new("");
         silent.write("plugins/pay/scion-plugin.toml", "[plugin]\nname = \"scion-plugin-pay\"\nnative = [\"ios\"]\n");
         silent.write("plugins/pay/native/android/PayPlugin.java", PAY);
-        assert_eq!(notes(&silent, Archives::LeftOut), Vec::<String>::new());
+        let silent = silent.find().unwrap();
+        assert!(silent.notes.is_empty() && silent.sources.is_empty());
     }
 
     /// The runner's dex stays the pinned one, byte for byte, and the adapters are in the next.
@@ -347,7 +418,7 @@ mod tests {
         let work = TempDirGuard::new("adapter_apk").unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let runner_dex = runner_dex(&root).unwrap();
-        let mut adapters = app.find(Archives::LeftOut).unwrap();
+        let mut adapters = app.find().unwrap();
         let dexes = adapters.dex(&sdk, &root, work.path()).unwrap();
         assert_eq!((dexes.len(), adapters.notes.len()), (1, 0));
         for class in ["dev/scion/plugin/pay/PayPlugin", "dev/scion/pay/Help"] {
@@ -367,7 +438,7 @@ mod tests {
             let work = work.path().join(name);
             fs::create_dir_all(&work).unwrap();
             let contents = ApkContents {
-                manifest: &manifest, res: &res, runner_dex: &runner_dex, adapters, libraries: &[], lib_name: "app",
+                manifest: &manifest, res: &res, runner_dex: &runner_dex, adapters, libraries: &[], lib_name: "app", shell: None,
                 project_root: app.0.path(), guest: None,
             };
             let apk = assemble_apk(&sdk, &contents, &work).unwrap();
@@ -383,7 +454,7 @@ mod tests {
 
         // Gradle gets the same classes as a library, and none of an adapter that is gone.
         let jar = work.path().join("scion-adapters.jar");
-        app.find(Archives::Linked).unwrap().jar(Some(sdk.clone()), &root, &work.path().join("with"), &jar).unwrap();
+        app.find().unwrap().jar(Some(sdk.clone()), &root, &work.path().join("with"), &jar).unwrap();
         assert!(inspect_zip_entries(&jar).unwrap().contains(&"dev/scion/plugin/pay/PayPlugin.class".to_string()));
         Adapters::default().jar(Some(sdk), &root, work.path(), &jar).unwrap();
         assert!(!jar.exists());
@@ -396,14 +467,14 @@ mod tests {
         app.write("plugins/pay/native/android/PayPlugin.java", &PAY.replace("plugin.pay;", "plugin.payment;"));
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let work = TempDirGuard::new("adapter_name").unwrap();
-        let mut adapters = app.find(Archives::LeftOut).unwrap();
+        let mut adapters = app.find().unwrap();
         adapters.dex(&sdk, &root, work.path()).unwrap();
         assert!(adapters.notes.len() == 1 && adapters.notes[0].contains("no class dev.scion.plugin.pay.PayPlugin"), "{:?}", adapters.notes);
 
         // What the compiler says of a mistake reaches whoever made it.
         app.write("plugins/pay/native/android/PayPlugin.java", &PAY.replace("call.pass()", "call.passes()"));
         let again = TempDirGuard::new("adapter_mistake").unwrap();
-        let error = app.find(Archives::LeftOut).unwrap().dex(&sdk, &root, again.path()).unwrap_err();
+        let error = app.find().unwrap().dex(&sdk, &root, again.path()).unwrap_err();
         assert!(error.contains("javac") && error.contains("PayPlugin.java:6") && error.contains("passes"), "{error}");
     }
 
