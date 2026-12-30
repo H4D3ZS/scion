@@ -1736,7 +1736,7 @@ branch under 20,000 bytes, and a commit that changes all 49 knowledge entries ma
 been right all along; no earlier commit had asked that much of it. The record now gives the newest five entries
 in full, the others by title and marked so, and says how many commits it does not list, where it used to report
 the 40 it showed as all there were. The gate was stopped after 27 of 63 steps. **`537bb3a` is therefore not a
-candidate**, and neither are the six that were tried after it:
+candidate**, and neither are the seven that were tried after it:
 
 | Commit | Steps that ended | Outcome |
 |---|---|---|
@@ -1747,6 +1747,7 @@ candidate**, and neither are the six that were tried after it:
 | `62ee308` | 3 | *inconclusive*: the gate's Cargo shim took a test's missing storage guard for a full disk and stopped the run |
 | `45f562c` | 67 of 67 | ***passed***: 2,622 of 2,622 workspace tests, 3,282 in all steps, 1,601 seconds. No candidate all the same: the third reading below had found two ways to a masked secret by then |
 | `9f9cac9` | 67 of 67 | ***passed***, 1,285 seconds. No candidate either: a test of the finished program found a way around the check of patches |
+| `3f82a51` | 25 | stopped by hand, all 25 passed: the reference apps were being repaired |
 
 **The second review** ([`c4-acceptance.md`](evidence/framework-09/acceptance/c4-acceptance.md), read at `4865d74` by
 somebody who had built none of it) confirms F1, F3, F5, F7, F8 and F12, and most of F2, F4 and F6. It found ten things,
@@ -1783,6 +1784,14 @@ are joined, and files that are made to hold credentials (`.netrc`, `.npmrc`, `.p
 shown. The tester's own scripts, run again, get past none of it; 159,000 random files with 70,000 patches, with stray
 carriage returns among them, neither. **What it cannot do:** the rule goes by name and shape. A password under a name
 that says nothing is shown, and a secret does not belong in a working tree.
+
+**Both reference apps pass `scion verify`.** Eleven of their screens did not, and behind them were seven faults, all of
+them at large type or on the narrowest phone. Three were in the components, so every app had them: a status pill ran off
+the screen, the legend of a donut chart lost its names, and the arrows of the calendar shrank to 25 points. The others were rows in which an
+amount pressed the name beside it to nothing; the amount goes to the next line now, and a recycled row grows with the
+type. A day of the calendar is 39 points wide on a phone of 320, where seven of 44 do not fit; the component says so, and
+the report counts it as justified, not as passed. Tests hold all of it at three times the type size, and the
+gate opens every screen of both apps (69 steps).
 
 **Found on the way:** every run of the two labs' tests left a few hundred folders in the system's temporary
 directory, 3,331 of them in one day on this machine. They remove their own now, also when a test fails, and so do two
@@ -2022,7 +2031,7 @@ nothing on a phone.
 | **Android beyond one emulator** | *not executed*: one AVD, Android 16, arm64. No phone, no older Android, no restart, no TalkBack | a phone |
 | **Signing, stores, commerce, push** | *blocked*: no Apple or Google account, no Firebase project, no Play Console; no purchase can be made on any path | accounts, and the owner's decisions of §4.1 |
 | **Native plugins** | one of 150 catalogue entries has run, on the emulator. On iOS all are *blocked*: no build compiles a Swift adapter | an iOS adapter build path, which needs the two rows above |
-| **Both reference apps fail `scion verify`** | Finance 25 of 33 routes, Travel 37 of 40, measured on the tree of step 2 (29 December). Since then: *not executed*, and no step of the gate verifies a lab | their migration to native navigation, tab bars and glass chrome, which the owner ordered for after the gates pass |
+| **The reference apps have bars and chrome of their own** | Both pass `scion verify` since 30 December, and the gate asks for it: Finance 33 of 33 screens in 792 scenarios, Travel 40 of 40 in 960. (The "25 of 33" and "37 of 40" given here before were the screens that passed.) What is left is their migration to native navigation, tab bars and glass chrome, which the owner ordered for after the gates pass: *not executed* | that migration, and a look at it on a phone |
 | **One motion check on the emulator is *inconclusive*** | 1 failure in 6 runs after the motion work, 0 in 6 before | the check's interval taken from the engine, then thirty runs of each |
 | **Legal** | *blocked pending review*: Apple's SDK off a Mac, a virtual iPhone on any host | counsel, by the owner's ruling. The CLI blocks both by construction |
 | **Performance** | nothing measured on a phone; no 60 or 120 FPS is claimed | a device |

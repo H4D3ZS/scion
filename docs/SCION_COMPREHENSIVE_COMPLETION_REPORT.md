@@ -85,7 +85,7 @@ Its findings in the code are not a matter of wording, and the first four make C3
 | 5 to 7, 11, 12 | An iOS build leaves out a plugin's Swift adapter without a word; Android pickers report a failed call as "nothing chosen"; `--with-local-ai` does nothing and says nothing; `scion mcp search` lets a masked secret be guessed letter by letter; eight smaller ones | fixed (`efedc20`, `b08fc38`, `666758e`, `cf718b3` and others). The one on `search` was worse than reported: `password = "…"` with spaces around the sign was not masked at all. Android's 28 calls that dropped a failure now log it, and still do not tell the app |
 | 8 | The gate lints neither host with every feature: the Android host's `hot-reload`, `ota`, `devtools`, `motion-acceptance` and `voice` and the iOS host's `motion-acceptance` are in no step | fixed (`8a4541f`): seven lint steps more, 63 in all, and all seven were clean |
 | 9 | C3 has no emulator evidence of its own beyond `device-power`: the motion app, the job service and the backup ran on earlier builds with other runners | *not executed*, at C3 and at C4 |
-| 10 | The labs' failing routes were measured on the tree of step 2 | *not executed*, at C3 and at C4 |
+| 10 | The labs' failing routes were measured on the tree of step 2 | fixed on 30 December: all routes of both pass, and the gate opens them (§11) |
 
 **C3 will not be released from. C4 will be C3 with these fixes** and those of the two readings after it. Each finding was
 confirmed against the code before it was changed, and each fix has a test that failed first, or is named in the
@@ -288,10 +288,11 @@ Until this milestone `scion verify` audited one screen per app — the one it bo
 lab — and `--screen` was inert end to end with a field recording the request as honoured (08.3 §4.13).
 With A17 (`9f2d47f`): `Route::every_route()`, verify opens every declared route by default and confirms
 each from the mounted tree, 14 planted faults on non-entry screens, 24 scenarios. **Every "passed verify"
-in the record before `9f2d47f` means one screen.** Both labs *failed* verify when it was last run, on the tree of
-step 2 (29 December: Finance 25 of 33 routes, Travel 37 of 40). Verify and the UI crates changed after
-that, and no step of the gate verifies a lab, so **at C3 the labs are *not executed***. The migration of
-the labs starts from a new run.
+in the record before `9f2d47f` means one screen.** Both labs *failed* it on the tree of step 2 (29 December: 25 of 33
+screens passed in Finance, 37 of 40 in Travel), and at C3 it was *not executed*. **Since 30 December both pass: Finance 33 of 33
+screens in 792 scenarios, Travel 40 of 40 in 960,** and it is a step of the gate. What verify does not judge, it says: text
+inside sideways scrollers (their width), text without an opaque colour behind it (its contrast), and the empty and loading states,
+which neither app declares a route for.
 
 ---
 
