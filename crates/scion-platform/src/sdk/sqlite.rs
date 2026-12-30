@@ -96,6 +96,28 @@ impl Database {
         Ok(Self { conn: Connection::open_in_memory().map_err(map_err)? })
     }
 
+    /// Brings the database to version `steps.len()`. Step `n` is the SQL that makes version `n + 1` of what the one
+    /// before left, and runs once in the life of a database. Never change a step that was shipped: add one.
+    ///
+    /// Each step is whole or not at all, also when the process ends in the middle of it.
+    ///
+    /// ```
+    /// use scion_platform::sdk::sqlite::Database;
+    /// # fn main() -> Result<(), scion_platform::PlatformError> {
+    /// let db = Database::open_in_memory()?;
+    /// let steps = ["CREATE TABLE trips (name TEXT)", "ALTER TABLE trips ADD COLUMN days INTEGER DEFAULT 1"];
+    /// db.migrate(&steps)?;
+    /// db.migrate(&steps)?; // at each start; there is nothing left to do
+    /// db.execute("INSERT INTO trips VALUES ('Lisbon', 4)", &[])?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// When a step fails, which leaves the version before it, or when the database is from a later version of the app.
+    pub fn migrate(&self, steps: &[&str]) -> Result<(), PlatformError> {
+        crate::storage::migrate(&self.conn, steps).map_err(map_err)
+    }
+
     /// Runs a statement, returning the number of rows changed.
     ///
     /// # Errors
@@ -205,6 +227,39 @@ mod tests {
             let rows = db.query("SELECT ?1", std::slice::from_ref(&value)).unwrap();
             assert_eq!(rows[0].get(0), Some(&value));
         }
+    }
+
+    const STEPS: [&str; 3] = [
+        "CREATE TABLE trips (name TEXT)",
+        "ALTER TABLE trips ADD COLUMN days INTEGER DEFAULT 1; UPDATE trips SET name = trim(name)",
+        "CREATE TABLE travellers (trip TEXT, name TEXT); INSERT INTO travellers SELECT name, 'Ada' FROM trips",
+    ];
+
+    /// Every version the app ever had, with something in it.
+    #[test]
+    fn a_database_of_each_earlier_version_becomes_the_last_one() {
+        for from in 1..=STEPS.len() {
+            let db = Database::open_in_memory().unwrap();
+            db.migrate(&STEPS[..from]).unwrap();
+            db.execute("INSERT INTO trips (name) VALUES ('Lisbon')", &[]).unwrap();
+            db.migrate(&STEPS).unwrap();
+            db.migrate(&STEPS).unwrap();
+            let rows = db.query("SELECT name, days FROM trips", &[]).unwrap();
+            assert_eq!(rows, [Row(vec![SqlValue::Text("Lisbon".into()), SqlValue::Integer(1)])], "from version {from}");
+            let there = db.query("SELECT count(*) FROM travellers", &[]).unwrap();
+            assert_eq!(there[0].get(0), Some(&SqlValue::Integer(i64::from(from < STEPS.len()))), "from version {from}");
+        }
+    }
+
+    #[test]
+    fn a_step_that_fails_leaves_nothing_of_itself_and_a_later_version_is_refused() {
+        let db = Database::open_in_memory().unwrap();
+        let broken = [STEPS[0], "ALTER TABLE trips ADD COLUMN days INTEGER; INSERT INTO nowhere VALUES (1)"];
+        assert!(db.migrate(&broken).is_err());
+        // As after the process ended in the middle: the column is not there, so the step can be made.
+        db.migrate(&STEPS).unwrap();
+        let refused = db.migrate(&STEPS[..1]).unwrap_err().to_string();
+        assert!(refused.contains("version 3"), "{refused}");
     }
 
     #[test]

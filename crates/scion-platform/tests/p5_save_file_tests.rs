@@ -116,3 +116,81 @@ fn a_copy_that_cannot_be_deleted_is_told() {
     assert!(matches!(told, Err(StorageFault::NotErased { .. })), "{told:?}");
     assert_eq!(copies(&dir), ["{ a"]);
 }
+
+/// The document of version 3 is a list of hundredths; 2 had units, and 1 had a single number.
+fn step(from: u32, saved: serde_json::Value) -> Option<serde_json::Value> {
+    match from {
+        1 => Some(serde_json::json!([saved])),
+        2 => saved.as_array()?.iter().map(|n| Some(n.as_u64()? * 100)).collect::<Option<Vec<_>>>().map(Into::into),
+        _ => None,
+    }
+}
+
+fn of_version(dir: &Path, version: u32, document: &serde_json::Value) {
+    fs::write(save_path(dir), serde_json::json!({ "doc": document, "doc.version": version }).to_string()).unwrap();
+}
+
+#[test]
+fn a_document_of_each_earlier_version_becomes_one_of_this() {
+    let dir = dir("upgrade");
+    for (version, document) in [(1, serde_json::json!(5)), (2, serde_json::json!([5])), (3, serde_json::json!([500]))] {
+        of_version(&dir, version, &document);
+        let file = open(&dir).upgrade(step);
+        assert_eq!(file.load(), Loaded::Found(vec![500u32]), "from version {version}");
+        // Not saved yet: a process that ends here finds the same again.
+        assert_eq!(open(&dir).upgrade(step).load(), Loaded::Found(vec![500u32]), "from version {version}, twice");
+        file.save(&vec![500u32, 1]).unwrap();
+        assert_eq!(open(&dir).upgrade(step).load(), Loaded::Found(vec![500u32, 1]));
+    }
+    assert!(copies(&dir).is_empty(), "nothing was unreadable");
+}
+
+#[test]
+fn what_no_step_can_read_and_what_is_from_later_is_set_aside() {
+    let dir = dir("no-step");
+    for (version, document) in [(0, serde_json::json!([5])), (2, serde_json::json!("five")), (4, serde_json::json!([500]))] {
+        of_version(&dir, version, &document);
+        let loaded = open(&dir).upgrade(step).load::<Vec<u32>>();
+        assert!(matches!(loaded, Loaded::Unusable(StorageFault::SetAside { .. })), "version {version}: {loaded:?}");
+    }
+    assert_eq!(copies(&dir).len(), 3);
+}
+
+/// A disk on which the process ends after its first write.
+#[derive(Default)]
+struct OneWrite(std::sync::atomic::AtomicU32);
+
+impl scion_platform::storage::disk::Disk for OneWrite {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        fs::read(path)
+    }
+    fn replace(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Err(std::io::Error::other("the process has ended"));
+        }
+        fs::write(path, bytes)
+    }
+    fn create(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+        unreachable!("nothing is unreadable")
+    }
+    fn rename(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+        unreachable!("nothing is unreadable")
+    }
+    fn remove(&self, _: &Path) -> std::io::Result<()> {
+        unreachable!("nothing is unreadable")
+    }
+    fn list(&self, _: &Path) -> std::io::Result<Vec<String>> {
+        unreachable!("nothing is unreadable")
+    }
+}
+
+/// The document and its number were two writes. Ended between them, the next start took hundredths for units.
+#[test]
+fn a_save_that_dies_after_its_first_write_is_not_upgraded_twice() {
+    let dir = dir("two-writes");
+    of_version(&dir, 2, &serde_json::json!([5]));
+    let file = SaveFile::on(std::sync::Arc::new(OneWrite::default()), &*dir, "doc", "doc.version", 3).upgrade(step);
+    let Loaded::Found(document) = file.load::<Vec<u32>>() else { panic!("not read") };
+    let _ = file.save(&document);
+    assert_eq!(open(&dir).upgrade(step).load(), Loaded::Found(vec![500u32]));
+}

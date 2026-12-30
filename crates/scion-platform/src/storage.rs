@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use scion_core::{SnapshotError, StateSnapshot};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -31,8 +30,6 @@ pub enum StorageError {
     Io(std::io::Error),
     /// JSON (de)serialization error.
     Serde(serde_json::Error),
-    /// A saved state snapshot is corrupt or from an incompatible version.
-    Snapshot(SnapshotError),
     /// SQLite error (only with the `sqlite` feature).
     #[cfg(feature = "sqlite")]
     Sqlite(rusqlite::Error),
@@ -43,7 +40,6 @@ impl std::fmt::Display for StorageError {
         match self {
             StorageError::Io(e) => write!(f, "storage io error: {e}"),
             StorageError::Serde(e) => write!(f, "storage serde error: {e}"),
-            StorageError::Snapshot(e) => write!(f, "storage snapshot error: {e}"),
             #[cfg(feature = "sqlite")]
             StorageError::Sqlite(e) => write!(f, "storage sqlite error: {e}"),
         }
@@ -55,12 +51,6 @@ impl std::error::Error for StorageError {}
 impl From<std::io::Error> for StorageError {
     fn from(e: std::io::Error) -> Self {
         StorageError::Io(e)
-    }
-}
-
-impl From<SnapshotError> for StorageError {
-    fn from(e: SnapshotError) -> Self {
-        StorageError::Snapshot(e)
     }
 }
 
@@ -147,24 +137,6 @@ impl KvStore {
         Ok(())
     }
 
-    /// Saves the app state captured when it was backgrounded, replacing any earlier snapshot.
-    pub fn save_snapshot(&self, snapshot: &StateSnapshot) -> Result<(), StorageError> {
-        Ok(self.disk.replace(&self.snapshot_path(), &snapshot.to_bytes())?)
-    }
-
-    /// Reads the snapshot saved by [`Self::save_snapshot`], or `None` when there is none.
-    pub fn load_snapshot(&self) -> Result<Option<StateSnapshot>, StorageError> {
-        match self.disk.read(&self.snapshot_path()) {
-            Ok(bytes) => Ok(Some(StateSnapshot::from_bytes(&bytes)?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(StorageError::Io(e)),
-        }
-    }
-
-    fn snapshot_path(&self) -> PathBuf {
-        self.root.join("scion-state.snapshot")
-    }
-
     /// Returns `true` when `key` is present.
     pub fn contains(&self, key: &str) -> bool {
         self.load().map(|m| m.contains_key(key)).unwrap_or(false)
@@ -184,8 +156,8 @@ pub fn kv_at(root: impl Into<PathBuf>) -> KvStore {
 /// Opens (creating if needed) a versioned WAL SQLite database `name` under the app data directory,
 /// applying any `migrations` not yet applied (tracked via `PRAGMA user_version`).
 ///
-/// Each entry in `migrations` is a SQL batch; migration `i` runs exactly once, bumping
-/// `user_version` to `i + 1`.
+/// Each entry in `migrations` is a SQL batch without a transaction of its own; migration `i` runs exactly once,
+/// bumping `user_version` to `i + 1` in the same transaction. A database of a later version of the app is refused.
 #[cfg(feature = "sqlite")]
 pub fn open_db(name: &str, migrations: &[&str]) -> Result<rusqlite::Connection, StorageError> {
     let dir = default_app_data_dir();
@@ -194,18 +166,32 @@ pub fn open_db(name: &str, migrations: &[&str]) -> Result<rusqlite::Connection, 
         .map_err(StorageError::Sqlite)?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(StorageError::Sqlite)?;
-    let current: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(StorageError::Sqlite)?;
-    for (index, migration) in migrations.iter().enumerate() {
-        if (index as i64) < current {
-            continue;
-        }
-        conn.execute_batch(migration).map_err(StorageError::Sqlite)?;
-        conn.pragma_update(None, "user_version", (index as i64) + 1)
-            .map_err(StorageError::Sqlite)?;
-    }
+    migrate(&conn, migrations).map_err(StorageError::Sqlite)?;
     Ok(conn)
+}
+
+/// Brings `conn` to version `migrations.len()`, each step whole or not at all: a process can end between a step and
+/// the note that it was made, and `ALTER TABLE` cannot be made twice.
+#[cfg(any(feature = "sqlite", feature = "sdk-sqlite"))]
+pub(crate) fn migrate(conn: &rusqlite::Connection, migrations: &[&str]) -> rusqlite::Result<()> {
+    let version = || conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0));
+    let found = version()?;
+    let made = usize::try_from(found).unwrap_or_default();
+    if made > migrations.len() {
+        return Err(rusqlite::Error::ToSqlConversionFailure(
+            format!("the database is of version {found}, and this app knows {}", migrations.len()).into(),
+        ));
+    }
+    for (number, migration) in (found.max(0) + 1..).zip(migrations.iter().skip(made)) {
+        let step = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        // Another process, such as an extension of the app, may have come first.
+        if version()? < number {
+            step.execute_batch(migration)?;
+            step.pragma_update(None, "user_version", number)?;
+        }
+        step.commit()?;
+    }
+    Ok(())
 }
 
 /// Resolves a path under the default app data directory (exposed for diagnostics/tests).

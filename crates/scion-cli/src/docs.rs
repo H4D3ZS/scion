@@ -214,7 +214,7 @@ const STATE_TOPIC: &str = r#"# Project Scion — Topic: state
 - Post-mutation hook: `store.then_if(ev, |s| s.is_ready, move || ..)` runs the callback only if the predicate holds after the reducer ran (clean navigation after a successful mutation).
 - Effects: `Effect::none/emit/batch/delay(ms,ev)/debounce(key,ms,ev)/custom/task`.
 - Lifecycle: `rt.on_lifecycle(store, |e| match e { LifecycleEvent::Background => Some(Ev::Pause), _ => None })`; events are `Foreground`, `Inactive`, `Background`, `LowMemory`.
-- Surviving process death: `rt.persist_store("cart", store, encode, decode)`, then `rt.set_snapshot_sink(|snap| { let _ = storage::kv().save_snapshot(&snap); })` and, at launch, `rt.restore_state(&snapshot)`. Snapshots are plaintext, so leave secrets out.
+- After the system ended the app in the background, routes, fields, switches, choices, open sheets and scroll offsets are there again by themselves. `cx.restores(signal)` right after the hook adds what the user chose in another way (a chip, a row, the key of a `cx.dynamic`); `cx.restores_as(signal, save, read)` for a type without a text; `rt.persist_store("cart", store, encode, decode)` for a store. Secret fields are never saved: masked, `TextContent::{Password, NewPassword, OneTimeCode}`, or `.private()`.
 
 ## Rules (scion check)
 - Writing a signal marks only subscribed `NodeId`s dirty; mutating unrelated `Store` fields marks zero unsubscribed nodes.
@@ -706,9 +706,8 @@ scion_ui::android_entry!(build_app); // Android cdylib JNI_OnLoad hook (no-op on
 
 ## Persistent Storage (`scion_platform::storage`)
 - Typed key-value: `storage::kv()` (app data dir; `storage::kv_at(dir)` for scoped/test stores) with `set<T: Serialize>(key, &T)`, `get<T: DeserializeOwned>(key) -> Result<Option<T>, StorageError>`, `remove(key)`, `contains(key)`.
-- App state snapshots: `storage::kv().save_snapshot(&StateSnapshot)` / `load_snapshot()`.
-- Versioned SQLite (feature `sqlite`): `storage::open_db(name, &[migration_sql])` opens a WAL `rusqlite::Connection`, applying migrations tracked by `PRAGMA user_version`.
-- A document nobody may lose (`kv()` does for a setting): `SaveFile::new(dir, key, version_key, 1)`, `.load::<T>()` -> `Loaded::{Missing, Found(T), Unusable(StorageFault)}`, `.save(&T)`. It copies what it cannot read before replacing it.
+- Versioned SQLite (feature `sqlite`): `storage::open_db(name, &[migration_sql])` opens a WAL `rusqlite::Connection`, applying migrations tracked by `PRAGMA user_version`. `sdk::sqlite::Database::migrate(&[..])` does the same for the typed one.
+- A document nobody may lose (`kv()` does for a setting): `SaveFile::new(dir, key, version_key, 1)`, `.load::<T>()` -> `Loaded::{Missing, Found(T), Unusable(StorageFault)}`, `.save(&T)`. It copies what it cannot read before replacing it. A new shape: raise the version and add `.upgrade(|from, saved| ..)`, which makes version `from + 1` of a `serde_json::Value`.
 
 ## HTTP Interface (`scion_platform::http`) & Device Capabilities
 - `http::Api` trait (`fn send(&self, HttpRequest) -> Result<HttpResponse, PlatformError>`) is an interface only: Scion ships `MockHttp` for debug builds and no native implementation. For requests use `scion::net`; implement `http::Api` only for the generated Tier A plugin clients. `send` is blocking: run it inside an `Effect::task` so decoded responses flow back into `Store<B>` via the `MainThreadWaker`. `MockHttp::new().with_response(url, status, body)/.with_failure(url, err)` scripts deterministic responses and records requests for host tests / `scion verify`.

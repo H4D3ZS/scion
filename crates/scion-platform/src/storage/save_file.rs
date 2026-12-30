@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
+use serde_json::Value;
 
 use super::disk::{self, Disk};
 use super::{FILE, KvStore, StorageError};
@@ -137,6 +138,7 @@ pub struct SaveFile {
     key: &'static str,
     version_key: &'static str,
     version: u32,
+    upgrade: Option<fn(u32, Value) -> Option<Value>>,
     access: RefCell<Access>,
     /// Whether the version on the disk is known to be ours, so a save need not write it again.
     stamped: Cell<bool>,
@@ -166,9 +168,40 @@ impl SaveFile {
             key,
             version_key,
             version,
+            upgrade: None,
             access: RefCell::new(Access::Open),
             stamped: Cell::new(false),
         }
+    }
+
+    /// Says how a document of an earlier version of the app becomes one of this version, a version at a time:
+    /// `step` gets the number of the version and the document as it was, and answers with the document as the next
+    /// version has it. Without this, and where it answers `None`, an earlier document is set aside. One of a later
+    /// version always is.
+    ///
+    /// The disk has the earlier one until the next [`Self::save`], which replaces it in one write. A field that is
+    /// new needs no version: give it `#[serde(default)]`.
+    ///
+    /// ```no_run
+    /// use scion_platform::storage::{SaveFile, app_data_path};
+    /// use serde_json::json;
+    ///
+    /// let file = SaveFile::new(app_data_path(""), "trips", "trips.version", 3).upgrade(|from, mut saved| {
+    ///     match from {
+    ///         // 1 had one name; 2 has a list of travellers.
+    ///         1 => saved["travellers"] = json!([saved["traveller"].take()]),
+    ///         // 2 counted money in units; 3 counts in hundredths.
+    ///         2 => saved["budget"] = json!(saved["budget"].as_i64()? * 100),
+    ///         _ => return None,
+    ///     }
+    ///     Some(saved)
+    /// });
+    /// # let _ = file;
+    /// ```
+    #[must_use]
+    pub fn upgrade(mut self, step: fn(u32, Value) -> Option<Value>) -> Self {
+        self.upgrade = Some(step);
+        self
     }
 
     /// Reads the document. One that cannot be read is copied beside itself before this returns.
@@ -181,11 +214,18 @@ impl SaveFile {
             Err(e) => return self.lock(&e.to_string()),
         }
         match self.kv.get::<u32>(self.version_key) {
+            Ok(Some(found)) if found < self.version && self.upgrade.is_some() => {
+                return match self.upgraded(found) {
+                    Ok(document) => Loaded::Found(document),
+                    Err(StorageError::Io(e)) => self.lock(&e.to_string()),
+                    Err(e) => self.set_aside(&format!("it was written by version {found} of the format: {e}"), Access::Open),
+                };
+            }
             Ok(Some(found)) if found != self.version => {
                 return self.set_aside(&format!("it was written by version {found} of the format"), Access::Open);
             }
-            // The document is written before its version. A save that died in between has only the
-            // first, and is judged by whether it can be read.
+            // Before 2026-12-31 the document was written before its version. A save that died in between has only
+            // the first, and is judged by whether it can be read.
             Ok(found) => self.stamped.set(found.is_some()),
             Err(StorageError::Serde(e)) => return self.set_aside(&e.to_string(), Access::Open),
             Err(e) => return self.lock(&e.to_string()),
@@ -217,12 +257,27 @@ impl SaveFile {
         Ok(())
     }
 
-    fn replace_document<T: Serialize>(&self, document: &T) -> Result<(), StorageError> {
-        self.kv.set(self.key, document)?;
-        if !self.stamped.get() {
-            self.kv.set(self.version_key, &self.version)?;
+    /// The document of version `from`, brought to this one step by step.
+    fn upgraded<T: DeserializeOwned>(&self, from: u32) -> Result<T, StorageError> {
+        let no_step = || StorageError::Serde(serde::de::Error::custom("no step to the next version"));
+        let step = self.upgrade.ok_or_else(no_step)?;
+        let mut document = self.kv.get::<Value>(self.key)?.ok_or_else(no_step)?;
+        for version in from..self.version {
+            document = step(version, document).ok_or_else(no_step)?;
         }
-        Ok(())
+        Ok(serde_json::from_value(document)?)
+    }
+
+    /// The document and its version in one write: a process that ended between two would leave a new document that
+    /// says it is an old one, and the next start would upgrade it once more.
+    fn replace_document<T: Serialize>(&self, document: &T) -> Result<(), StorageError> {
+        if self.stamped.get() {
+            return self.kv.set(self.key, document);
+        }
+        let mut map = self.kv.load()?;
+        map.insert(self.key.to_owned(), serde_json::to_value(document)?);
+        map.insert(self.version_key.to_owned(), serde_json::to_value(self.version)?);
+        self.kv.save(&map)
     }
 
     /// Replaces a file `scion::storage` will not touch because it cannot read it. The new one is
