@@ -1699,9 +1699,9 @@ things unrun, which the rounds list: eight ignored tests that are in no step, ro
 configured), and everything on a device. (4) It tests none of the review's findings. For C4 the first
 round will be made cold by emptying the workspace's build root first, with nobody else building.
 
-**The fixes of the review, for a candidate C4** (30 December). C4 is the name of the first published commit that
-will pass the whole gate. **There is none yet at the commit this sentence is in**; its hash and its evidence are added
-afterwards, by commits that change documents alone. Three workstreams took the findings, confirmed each
+**The fixes of the review, for a candidate C4** (30 December). C4 is the name of the published commit that passes the
+whole gate with what three readings found fixed. **There is none yet at the commit this sentence is in**; its hash and
+its evidence are added afterwards, by commits that change documents alone. Three workstreams took the findings, confirmed each
 against the code, and changed it. A fix has a test that was seen to fail first, unless the table says
 otherwise. The coordinator joined them, added the lint steps, corrected `AGENTS.md` and regenerated the
 documents.
@@ -1736,13 +1736,16 @@ branch under 20,000 bytes, and a commit that changes all 49 knowledge entries ma
 been right all along; no earlier commit had asked that much of it. The record now gives the newest five entries
 in full, the others by title and marked so, and says how many commits it does not list, where it used to report
 the 40 it showed as all there were. The gate was stopped after 27 of 63 steps. **`537bb3a` is therefore not a
-candidate**, and neither are the two that were tried after it:
+candidate**, and neither are the five that were tried after it:
 
 | Commit | Steps that ended | Outcome |
 |---|---|---|
 | `537bb3a` | 27 | *failed*: the record above |
 | `7599f9f` | 24 | *inconclusive*: the terminal the gate ran in was closed. It runs apart from one now (`scripts/gate/detached.sh`) |
 | `8184dc3` | 40 | *failed*: two steps, one test. Knowledge entry 0005 named a test that this commit renames |
+| `c7f752a` | 0 | *not executed*: `full-gate.sh` had no executable bit in a fresh checkout |
+| `62ee308` | 3 | *inconclusive*: the gate's Cargo shim took a test's missing storage guard for a full disk and stopped the run |
+| `45f562c` | 67 of 67 | ***passed***: 2,622 of 2,622 workspace tests, 3,282 in all steps, 1,601 seconds. No candidate all the same: the third reading below had found two ways to a masked secret by then |
 
 **The second review** ([`c4-acceptance.md`](evidence/framework-09/acceptance/c4-acceptance.md), read at `4865d74` by
 somebody who had built none of it) confirms F1, F3, F5, F7, F8 and F12, and most of F2, F4 and F6. It found ten things,
@@ -1754,21 +1757,29 @@ four of which it would not release with, and the gravest were in the newest scri
 | 2: setup script | A download with a wrong checksum is deleted and nothing of it runs. Bash ignores `set -e` in a condition, so it was installed. `rustup` has a recorded checksum too | Three of four tests failed on the reviewed script |
 | 3: C4 | It was described as something that exists. The table above and §8 say what is so | |
 | 4: signing | An Android key counts as a debug key only by the three names that the Android SDK and Scion give theirs. `scion build`, `deploy` and `phonycode build` refuse a certificate for distribution: they run none of the checks a distributed build is owed, and `scion ship` does | A table of names; an `.app` that stays unsigned with a stand-in certificate for distribution. *Not executed*: a real one |
-| 5: secrets in `search` | A private key is masked from its first line to its last, whatever is put in between. Values below their name (YAML, TOML, JSON, code broken over lines) and in an XML element are masked. `patch_apply` refuses a patch after which a masked line could be read | Tests of these forms and of such patches, which failed on the reviewed code |
+| 5: secrets in `search` | A private key is masked from its first line to its last, whatever is put in between, also right behind a certificate. Masked too: values below their name (YAML, TOML, JSON, code broken over lines), beside a name that is a value (`name: DB_PASSWORD`, `value: …`), in XML elements, and in single quotes in JavaScript. `patch_apply` refuses a patch after which more of a masked line could be read, under whatever name the disk opens the file | Tests of these forms and of such patches, which failed on the reviewed code. It stays a guess by name and shape: `--read-only`, and no secrets in the tree, is what protects them |
 | 6: picked documents | One that could not be copied is a failure with its reason, as a photo was already, and no half of it stays | On a desktop JVM. On a phone: *not executed* |
 | 7: dependency audit | An answer without a list of vulnerabilities counts as "did not run" | A test of the reading |
 | 8: acceptance of a new machine | The signing rows look at what `scion ship` really says; *blocked* no longer exits 0; the installation is added up over all runs of the setup script | Five tests with stand-in commands |
 | 10: smaller | An exit that only travels gets a fade when motion is reduced on its way. The sentence on time limits above and three in the guides were too wide | The exit's test failed on the reviewed engine |
 
+**A third reading,** of these fixes ([`c4-fixes-review.md`](evidence/framework-09/acceptance/c4-fixes-review.md),
+`4865d74..45f562c`), found seven of the ten closed, the one on C4 open and now said to be, and those on `search` and on
+the restore closed in part. It would not release with the first of these two. A Mac's disk opens `a.yaml` as `a.YAML` too,
+and under that name a patch could uncover a masked value; and a key joined to a certificate without a line break was shown
+whole. It also found that the new masking hid most of some source files, that the restore guide failed for the main
+checkout, and that the backup missed what git had been told not to look at. All of it is fixed, with tests that failed on
+what was read. The table above describes the code after that.
+
 **Found on the way:** every run of the two labs' tests left a few hundred folders in the system's temporary
 directory, 3,331 of them in one day on this machine. They remove their own now, also when a test fails, and so do two
 test files of `scion-platform` that were found the same way afterwards.
 
-**The gate's own scripts would have hung it.** When they moved into the repository, the shim that puts Cargo under the
-storage guard was changed to look for the real Cargo in `PATH`. A test of `scion ship` puts a Cargo of its own in front,
-which hands over to the next one; the shim handed back to it, and the two called each other for ever. A run of the
-tests ahead of the gate stood still and showed it. The shim looks behind its own place now, and the gate's self-test
-has the case.
+**The gate's own scripts had three faults** from their move into the repository, and running them from there found all
+three. The shim that puts Cargo under the storage guard looked for the real Cargo in `PATH` and took the stand-in of a
+test, which handed back to it, for ever. It took a storage guard that was not there for a full disk. And
+`full-gate.sh` was not executable, which the self-test hid by starting it through `bash`. The self-test has all three
+cases now.
 
 **A machine that can be set up again** (30 December). The gate ran under a lock, a storage guard and a self-test
 that existed on one machine, two scripts looked for a JDK on one external disk, and nothing said how to begin
@@ -1981,15 +1992,15 @@ effort are reported **separately**, never combined into one figure.
 
 ## 8. Remaining production blockers
 
-**Production readiness: NO-GO** (30 December 2026). No published commit has passed the whole gate at the time of writing;
-the first that does is candidate C4. A green gate does not change the verdict: the gate compiles, lints and tests on this
-Mac and runs nothing on a phone.
+**Production readiness: NO-GO** (30 December 2026). `45f562c` is the first published commit that passed the whole gate, and
+a reading of it found two ways to a masked secret; the next one that passes, with both closed, is candidate C4. A green
+gate does not change the verdict: the gate compiles, lints and tests on this Mac and runs nothing on a phone.
 
 ### 8.1 What stands between C4 and a release
 
 | Blocker | State | What would lift it |
 |---|---|---|
-| **The last fixes have not been reviewed** | C3 was not accepted (`docs/evidence/framework-09/acceptance/c3-acceptance.md`). The second review (`c4-acceptance.md`, read at `4865d74`) confirms those fixes and found ten things more. They are fixed, and nobody but who fixed them has looked | a reader who built none of it, on C4 |
+| **The last fixes have not been reviewed** | C3 was not accepted (`docs/evidence/framework-09/acceptance/c3-acceptance.md`). The second review (`c4-acceptance.md`, read at `4865d74`) confirms those fixes and found ten things more, and the third (`c4-fixes-review.md`, up to `45f562c`) confirms most of the fixes for these and found two ways to a masked secret. They are closed, and nobody but who closed them has looked | a reader who built none of it, on C4 |
 | **Independent gate rounds** | C3: one round *void* (the checkout folder was renamed under it), then three rounds **passed** and agree, 56 of 56 steps each (`docs/evidence/framework-09/c3-gate-rounds.md`). **A cold build of C3: *not executed***: every round restored its units from the shared store. C4: *not executed* | for C4: three rounds that agree, by a workstream that built none of it, the first after the workspace's build root has been emptied |
 | **No emulator evidence on the candidate's own packages** | *not executed* at C4, and at C3 beyond `device-power`: the motion app, the job service and the backup ran on earlier builds with other runners. The fix for a task's database has run on no device | one emulator session on C4's packages |
 | **Nothing has been seen on iOS** | *blocked*: no Simulator may be created on this machine and no iPhone is attached | a device, or the owner's leave to use one. Eleven rows of the Apple UI work, every fade and gesture of the motion work, and every SDK module wait for it |
