@@ -1,7 +1,8 @@
 //! Pictures compared with stored ones.
 //!
-//! UIKit smooths edges and text, and a new system does it a little differently. So a pixel has changed only when its
-//! colour is far off and no pixel next to it has that colour, and a picture only when enough pixels have.
+//! UIKit smooths edges and text, and a new system does it a little differently. A smoothed pixel has a colour between
+//! those next to it. So a pixel has changed only when its colour is far off and outside what was around it, and a picture
+//! only when enough pixels have.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -147,17 +148,25 @@ fn difference_of(before: &Image, now: &Image) -> Option<(Found, Image)> {
         return Some((Found { percent: 100.0, inside: [0, 0, now.width, now.height], reason: Some(reason) }, now.clone()));
     }
     let (width, height) = (now.width, now.height);
-    // A smoothed edge that moved by a part of a pixel has the old colour beside the new one, both ways round.
-    let beside = |picture: &Image, x: usize, y: usize, colour: [u8; 4]| {
-        (y.saturating_sub(1)..=(y + 1).min(height - 1))
-            .any(|y| (x.saturating_sub(1)..=(x + 1).min(width - 1)).any(|x| near(picture.pixels[y * width + x], colour)))
+    // Whether `colour` lies, in every channel, between the pixels around this place. On an edge that is only smoothed in
+    // another way the old colour does so in the new picture and the new one in the old. What went or came does not.
+    let between = |picture: &Image, x: usize, y: usize, colour: [u8; 4]| {
+        let (mut low, mut high) = ([255_u8; 4], [0_u8; 4]);
+        for y in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+            for x in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                for (channel, value) in picture.pixels[y * width + x].into_iter().enumerate() {
+                    (low[channel], high[channel]) = (low[channel].min(value), high[channel].max(value));
+                }
+            }
+        }
+        (0..4).all(|c| (low[c].saturating_sub(NEAR)..=high[c].saturating_add(NEAR)).contains(&colour[c]))
     };
     let mut marked = Image { width, height, pixels: Vec::with_capacity(now.pixels.len()) };
     let (mut count, mut left, mut top, mut right, mut bottom) = (0_usize, width, height, 0, 0);
     for y in 0..height {
         for x in 0..width {
             let (old, new) = (before.pixels[y * width + x], now.pixels[y * width + x]);
-            if !near(old, new) && !(beside(now, x, y, old) && beside(before, x, y, new)) {
+            if !near(old, new) && !(between(now, x, y, old) && between(before, x, y, new)) {
                 count += 1;
                 (left, right, top, bottom) = (left.min(x), right.max(x + 1), top.min(y), bottom.max(y + 1));
                 marked.pixels.push([230, 0, 40, 255]);
@@ -206,6 +215,14 @@ mod tests {
         assert!(difference_of(&block(50, 40, 90), &block(50, 1, 255)).is_some());
         // As small as a full stop in body text, at two pixels a point.
         assert!(difference_of(&block(50, 4, 0), &block(50, 0, 0).clone()).is_some());
+    }
+
+    /// A hairline of one pixel has no inside, and must still be missed when it goes.
+    #[test]
+    fn a_hairline_that_went_is_a_change() {
+        let line = |there: bool| Image::square(200, |_, y| if there && y == 100 { [200, 200, 200, 255] } else { [255; 4] });
+        assert!(difference_of(&line(true), &line(false)).is_some());
+        assert!(difference_of(&line(false), &line(true)).is_some());
     }
 
     #[test]

@@ -431,8 +431,16 @@ fn source_no_controller_is_given_a_stack_or_tabs() {
 fn source_native_components_settle_after_a_flush_that_changed_nothing() {
     let app = include_str!("../src/app.rs");
     let ops = app.find("self.mounter.apply_ops(&ops, &self.runtime);").unwrap();
-    let settle = app.find("if !APP_STATE.with(HostCell::pending) {\n            self.mounter.settle_native(&self.runtime);").unwrap();
+    let settle = app.find("self.unsettled = true;\n        self.settle_native();").unwrap();
     assert!(ops < settle);
+    // Not while input waits, and then again after it was delivered and on every frame: it need not lead to a flush.
+    assert!(app.contains("if self.unsettled && !APP_STATE.with(HostCell::pending) {"));
+    for (after, what) in [("for (handler, payload) in pending.drain_events()", "a delivery"), ("self.advance_vsync(target_s);", "a frame")] {
+        let rest = &app[app.find(after).unwrap()..];
+        let body = &rest[..rest.find("\n    }\n").unwrap()];
+        assert!(body.contains("self.settle_native();"), "after {what}");
+    }
+    assert_eq!(app.matches("self.mounter.settle_native(").count(), 1, "nothing goes around that");
 }
 
 #[test]
