@@ -518,6 +518,23 @@ fn play_pays_back_what_nobody_acknowledges() {
     assert!(faults.len() == 1 && faults[0].contains("not acknowledged in time"), "{faults:?}");
 }
 
+/// Play does not say until when. Whoever stopped a yearly plan has it for a week after it was last listed, and not for
+/// another year.
+#[test]
+fn what_play_stops_to_list_ends_within_a_week() {
+    let mut app = App::open(FakeStore::play(&catalog()).answers(Answer::Buys));
+    app.buy("yearly").unwrap();
+    app.with(|_, fake| fake.cancel_renewal("yearly"));
+    for _ in 0..73 {
+        app.pass(5 * DAY);
+        app.with(|store, _| store.look());
+    }
+    app.pass(DAY);
+    assert!(app.access().is_open(), "a week without a connection is no loss");
+    app.pass(7 * DAY);
+    assert_eq!(app.access(), Access::None(Without::Expired));
+}
+
 /// The appearance changes while the sheet is open. The tree is built again, and the purchase goes on.
 #[test]
 fn a_purchase_outlives_the_screens_it_was_started_in() {

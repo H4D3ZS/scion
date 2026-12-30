@@ -6,6 +6,7 @@
 //! sends its server.
 //!
 //! - **A price is text to show and a decimal string to compute with, never a float.** See [`Price`].
+//! - **What is counted is given once.** [`tally::Tally`] is the same on the phone and on the server.
 //! - **A purchase is not access.** [`access::Facts`] says what follows from every purchase that is known.
 //! - **An empty answer of a store takes nothing away.** There is no way to tell [`access::Facts`] about it.
 
@@ -14,11 +15,13 @@
 
 pub mod access;
 pub mod apple;
+pub mod catalog;
 pub mod claim;
 mod money;
 pub mod play;
 mod product;
 mod purchase;
+pub mod tally;
 
 pub use money::{Period, Price, Unit};
 pub use product::{Offer, OfferKind, Payment, Phase, Product, ProductId, ProductKind, Terms};

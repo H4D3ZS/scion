@@ -1,0 +1,12 @@
+[package]
+name = "scion-plugin-stripe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Paying for goods and services outside the app on Stripe's hosted page. No SDK, no card data and no key in the app."
+
+[dependencies]
+scion-core.workspace = true
+scion-plugin-store.workspace = true

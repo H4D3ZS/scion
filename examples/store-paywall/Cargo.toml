@@ -1,0 +1,15 @@
+[package]
+name = "store-paywall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "A subscription, a purchase for good and coins, over the App Store and Google Play, with a paywall in every state."
+
+[lib]
+name = "store_paywall"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion.workspace = true
+scion-plugin-store.workspace = true

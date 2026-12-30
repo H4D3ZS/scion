@@ -1,20 +1,21 @@
 //! When to ask the store, whom to believe, and when to finish.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::Poll;
 
 use scion_core::{Bloc, Effect, LifecycleEvent, Signal, UiContext};
+use scion_store_contract::catalog::{Catalog, Line};
 use scion_store_contract::access::{Entitlement, Fact};
 use scion_store_contract::claim::{Claim, Claimed};
+use scion_store_contract::tally::key;
 use scion_store_contract::{Checked, Period, Product, ProductId, ProductKind, Purchase, Shop as Which};
 
-use crate::catalog::{Catalog, Line};
 use crate::error::{StoreError, Why};
 use crate::jobs::Jobs;
-use crate::ledger::{Granted, Keep, Ledger, Open, SecureKeep, is_paid, key};
+use crate::ledger::{Granted, Keep, Ledger, Open, SecureKeep, is_paid};
 use crate::server::Server;
 use crate::shop::{Event, Later, Order, Shelf, Shop};
 
@@ -31,7 +32,8 @@ pub enum Window {
     /// The store was asked.
     #[default]
     Loading,
-    /// It answered. A shelf without products is a fault in the store's console.
+    /// It answered. **An empty shelf has two reasons**: a fault in the store's console, or no connection, for which Apple
+    /// has no error. Offer to try again.
     Open(Shelf),
     /// It did not.
     Closed(StoreError),
@@ -68,6 +70,8 @@ struct Inner {
     given_now: RefCell<BTreeSet<String>>,
     /// The purchases that the store is being told of now.
     settling: RefCell<BTreeSet<String>>,
+    /// How often the server was asked for nothing, by purchase.
+    asked: RefCell<BTreeMap<String, u32>>,
     /// The groups of the subscriptions that were seen.
     groups: RefCell<BTreeSet<String>>,
     is_looking: Cell<bool>,
@@ -123,6 +127,18 @@ impl Bloc for Return {
 }
 
 impl Store {
+    /// Opens the store of the platform for `[store.products]` of a `scion.toml`: `include_str!("../scion.toml")`.
+    ///
+    /// A line that means nothing stops a debug build, with the line. `scion check` refuses it before a release, which
+    /// would sell nothing.
+    pub fn selling(cx: &mut UiContext<'_>, scion_toml: &str) -> Self {
+        let catalog = Catalog::read(scion_toml).unwrap_or_else(|why| {
+            debug_assert!(false, "{why}");
+            Catalog::default()
+        });
+        Self::open(cx, catalog)
+    }
+
     /// Opens the store of the platform for what `catalog` sells.
     pub fn open(cx: &mut UiContext<'_>, catalog: Catalog) -> Self {
         Self::open_with(cx, catalog, Setup::default())
@@ -149,6 +165,7 @@ impl Store {
                 jobs: Jobs::default(),
                 given_now: RefCell::default(),
                 settling: RefCell::default(),
+                asked: RefCell::default(),
                 groups: RefCell::default(),
                 is_looking: Cell::new(false),
                 turn,
@@ -391,7 +408,11 @@ impl Store {
                     let _ = self.take(purchase).await;
                 }
                 Ok(Event::Status(fact)) => self.learn(fact),
-                Ok(Event::PricesChanged) => self.reload(),
+                // Apple says it once at every start. What is in the window stays there until there is something newer.
+                Ok(Event::PricesChanged) => {
+                    let store = self.clone();
+                    self.0.jobs.push(async move { store.load().await });
+                }
                 Ok(Event::Asked(product)) => {
                     if let Some(line) = self.0.catalog.of_store(self.shop(), &product) {
                         self.buy(line.id.clone());
@@ -491,8 +512,7 @@ impl Store {
     }
 
     fn items(&self, purchase: &Purchase) -> Vec<(Line, u32)> {
-        let line = |item: &scion_store_contract::Item| Some((self.0.catalog.of_store(purchase.shop, &item.product)?.clone(), item.quantity));
-        purchase.items.iter().filter_map(line).collect()
+        self.0.catalog.items(purchase)
     }
 
     fn learn(&self, fact: Fact) {
@@ -595,8 +615,10 @@ impl Store {
         if !self.0.settling.borrow_mut().insert(claim.clone()) {
             return;
         }
+        let times = *self.0.asked.borrow_mut().entry(claim.clone()).and_modify(|times| *times += 1).or_insert(0);
         self.0.jobs.push(async move {
-            store.0.shop.sleep(30_000).await;
+            // Half a minute, and twice as long each time, up to an hour. Coming back to the app asks at once.
+            store.0.shop.sleep(30_000 << times.min(7)).await;
             store.0.settling.borrow_mut().remove(&claim);
             let _ = store.take(purchase).await;
         });
@@ -616,7 +638,12 @@ impl Store {
                     Ok(()) => break,
                     // It is not among the unfinished any more, so somebody was faster.
                     Err(error) if error.why == Why::NotFound => break,
-                    Err(_) => {}
+                    Err(error) => {
+                        // Play pays it back when it hears nothing for three days. A developer should see that early.
+                        if cfg!(debug_assertions) && wait > 60_000 && store.shop() == Which::Play {
+                            eprintln!("scion-plugin-store: Play has not been told of {:?} for a minute: {}", granted.id(), error.text);
+                        }
+                    }
                 }
                 store.0.shop.sleep(wait).await;
                 wait = (wait * 2).min(3_600_000);

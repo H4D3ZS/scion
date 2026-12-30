@@ -1,0 +1,5 @@
+# Stripe's hosted page. It has no native half, no permission and no library.
+
+[plugin]
+name = "scion-plugin-stripe"
+version = "0.1.0"

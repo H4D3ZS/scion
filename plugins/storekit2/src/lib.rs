@@ -186,7 +186,8 @@ impl Storekit2 {
         self.native.support()
     }
 
-    /// The products with these ids. **One that Apple does not know is left out without an error.**
+    /// The products with these ids. **One that Apple does not know is left out without an error, and offline all of them
+    /// are**: that is what StoreKit does in Xcode 26.3.
     pub fn products(&self, ids: &[&str]) -> Reply<Vec<Value>> {
         self.native.ask("products", &json!({ "ids": ids }), |reply| wire::list(&reply, "products"))
     }

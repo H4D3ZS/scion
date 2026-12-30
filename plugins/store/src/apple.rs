@@ -3,10 +3,10 @@
 use std::task::{Context, Poll};
 
 use scion_plugin_storekit2::{self as storekit, ApplyOffer, Signed, Storekit2};
+use scion_store_contract::catalog::Line;
 use scion_store_contract::access::{Fact, Source};
 use scion_store_contract::{Purchase, PurchaseId, Shop as Which, apple};
 
-use crate::catalog::Line;
 use crate::error::{StoreError, Why};
 use crate::ledger::Granted;
 use crate::shop::{Event, Events, Later, OfferChoice, Order, Shelf, Shop, now};

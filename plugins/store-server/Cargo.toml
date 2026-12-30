@@ -1,0 +1,18 @@
+[package]
+name = "scion-store-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The server's half of purchases: Apple's signed payloads and Google's answers, checked and written down once. No framework and no HTTP client."
+
+[dependencies]
+base64 = "0.22"
+# Both were in the lockfile already, for the CLI's TLS and signing.
+ring = "0.17"
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+scion-store-contract.workspace = true
+serde.workspace = true
+serde_json.workspace = true

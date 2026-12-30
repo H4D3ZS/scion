@@ -6,11 +6,11 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use scion_store_contract::catalog::Line;
 use scion_store_contract::access::Fact;
 use scion_store_contract::{Product, ProductId, Purchase, PurchaseId};
 use sha2::{Digest, Sha256};
 
-use crate::catalog::Line;
 use crate::error::{StoreError, Why};
 use crate::ledger::Granted;
 
@@ -30,7 +30,7 @@ pub fn now<T: 'static>(answer: Result<T, StoreError>) -> Later<T> {
 pub struct Shelf {
     /// What it has, by the names of the app.
     pub products: Vec<Product>,
-    /// What it does not have. Usually a fault in the store's console, and never one of the customer's.
+    /// What it did not bring. Some of them: a fault in the store's console. All of them: that, or no connection.
     pub missing: Vec<ProductId>,
 }
 

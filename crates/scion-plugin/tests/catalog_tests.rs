@@ -407,7 +407,7 @@ fn every_entry_has_a_standing_and_none_is_verified_on_every_phone() {
 /// so where they were not.
 #[test]
 fn a_vendor_sdk_is_not_listed_as_the_operating_system() {
-    assert_eq!(entry("revenuecat").android_maven_deps, ["com.revenuecat.purchases:purchases:11.11.2"]);
+    assert_eq!(entry("revenuecat").android_maven_deps, ["com.revenuecat.purchases:purchases:11.12.0"]);
     assert_eq!(entry("onesignal").android_maven_deps, ["com.onesignal:OneSignal:5.11.2"]);
     for slug in ["adapty", "qonversion"] {
         assert!(entry(slug).android_maven_deps.is_empty(), "{slug}: Play Billing is not the vendor's library");

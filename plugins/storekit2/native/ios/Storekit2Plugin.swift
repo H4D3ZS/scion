@@ -93,7 +93,8 @@ public final class ScionPluginStorekit2: NSObject {
             return call.blocked("payments_restricted", "this device may not buy")
         }
         guard let product = try await Product.products(for: [call.text("product")]).first else {
-            return call.blocked("not_for_sale", "the App Store has no product \(call.text("product"))")
+            // Offline, StoreKit brings an empty list too, and no error. Nothing was bought either way.
+            return call.blocked("not_for_sale", "the App Store did not bring the product \(call.text("product"))")
         }
         var options: Set<Product.PurchaseOption> = []
         if let quantity = call.args["quantity"] as? Int, quantity > 1 { options.insert(.quantity(quantity)) }

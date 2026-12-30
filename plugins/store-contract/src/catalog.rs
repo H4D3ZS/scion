@@ -1,9 +1,10 @@
-//! `[store.products]` of `scion.toml`: what the app sells, and what each product opens.
+//! `[store.products]` of `scion.toml`: what the app sells, and what each product opens. The app and its server read
+//! the same lines, so they cannot disagree about it.
 
 use std::fmt;
 
-use scion_store_contract::access::PartialRefund;
-use scion_store_contract::{Period, ProductId, ProductKind, Shop};
+use crate::access::PartialRefund;
+use crate::{Item, Period, ProductId, ProductKind, Purchase, Shop};
 
 /// One product of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl Catalog {
     /// Reads the text of a `scion.toml`: `Catalog::read(include_str!("../scion.toml"))`.
     ///
     /// ```
-    /// use scion_plugin_store::{Catalog, ProductKind};
+    /// use scion_store_contract::{ProductKind, catalog::Catalog};
     /// let catalog = Catalog::read(r#"
     /// [store.products]
     /// pro_monthly = "subscription pro P1M"            # opens `pro`
@@ -123,6 +124,13 @@ impl Catalog {
             Shop::AppStore => line.apple == id.as_str(),
             Shop::Play => line.play == id.as_str(),
         })
+    }
+
+    /// What is in `purchase`, as the app sells it, with how many there are of each.
+    #[must_use]
+    pub fn items(&self, purchase: &Purchase) -> Vec<(Line, u32)> {
+        let line = |item: &Item| Some((self.of_store(purchase.shop, &item.product)?.clone(), item.quantity));
+        purchase.items.iter().filter_map(line).collect()
     }
 
     /// Whether `product` opens `name`.

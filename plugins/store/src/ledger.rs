@@ -13,10 +13,11 @@ use std::rc::Rc;
 use scion_platform::secure;
 use scion_store_contract::access::{Entitlement, Fact, Facts, PartialRefund, Source};
 use scion_store_contract::claim::Claimed;
-use scion_store_contract::{Environment, Period, ProductId, ProductKind, Purchase, PurchaseId, Share, Shop, Stage, play};
+use scion_store_contract::catalog::Line;
+use scion_store_contract::tally::{Tally, key};
+use scion_store_contract::{Period, ProductId, ProductKind, Purchase, PurchaseId, Shop, Stage, play};
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Line;
 use crate::error::{StoreError, Why};
 
 /// Where the book is kept.
@@ -92,7 +93,7 @@ impl MemoryKeep {
     #[must_use]
     pub fn has(&self, purchase: &Purchase) -> bool {
         let book: Option<Book> = self.text.borrow().as_deref().and_then(|text| serde_json::from_str(text).ok());
-        book.is_some_and(|book| book.given.contains_key(&key(purchase)))
+        book.is_some_and(|book| book.tally.has(purchase))
     }
 }
 
@@ -111,15 +112,9 @@ impl Keep for MemoryKeep {
     }
 }
 
-/// What was given for one purchase.
+/// What is left to tell a store about a purchase that was given.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Given {
-    /// What is counted, and how much of it was given.
-    units: BTreeMap<String, i64>,
-    /// How much of that was taken back.
-    taken: BTreeMap<String, i64>,
-    /// When the store said what this rests on.
-    said_at: u64,
+struct Told {
     /// Whether the store knows.
     is_settled: bool,
     /// Until when it wants to know, if it gives the money back otherwise.
@@ -140,20 +135,10 @@ pub enum Open {
 #[serde(default)]
 struct Book {
     facts: Facts,
-    given: BTreeMap<String, Given>,
-    balances: BTreeMap<String, i64>,
+    tally: Tally,
+    told: BTreeMap<String, Told>,
     open: BTreeMap<ProductId, (Open, u64)>,
     server_version: u64,
-}
-
-/// The name of a purchase in the book. The ids of two worlds of a store can be the same, and **Xcode counts from
-/// nothing again** each time its transactions are deleted, so there the time is a part of it.
-pub(crate) fn key(purchase: &Purchase) -> String {
-    let id = purchase.id.as_str();
-    match purchase.environment {
-        Environment::Xcode => format!("{:?}:Xcode:{id}@{}", purchase.shop, purchase.bought_at),
-        environment => format!("{:?}:{environment:?}:{id}", purchase.shop),
-    }
 }
 
 /// Proof that a purchase was given and written down. Nothing else can finish one.
@@ -252,31 +237,13 @@ impl Ledger {
                 }
                 book.open.remove(&line.id);
             }
-            let mut given = book.given.get(&key(purchase)).cloned().unwrap_or_default();
-            // Without units and known: it was refunded before it arrived. Only newer news can give it after all.
-            if given.units.is_empty() && !purchase.is_taken() && purchase.signed_at >= given.said_at {
-                for (line, quantity) in items.iter().filter(|(line, _)| line.kind == ProductKind::Consumable) {
-                    let units = i64::from(line.units) * i64::from(*quantity);
-                    *given.units.entry(line.opens.clone()).or_default() += units;
-                    *book.balances.entry(line.opens.clone()).or_default() += units;
-                }
-            }
-            if purchase.signed_at >= given.said_at {
-                given.said_at = purchase.signed_at;
-                for (name, units) in &given.units {
-                    let is_due = share(*units, purchase, partial);
-                    let was = given.taken.insert(name.clone(), is_due).unwrap_or(0);
-                    // The difference, so that the second message about a refund takes nothing, and its reversal
-                    // gives back what was taken.
-                    *book.balances.entry(name.clone()).or_default() += was - is_due;
-                }
-            }
-            given.is_settled |= purchase.is_settled;
-            if purchase.shop == Shop::Play && !given.is_settled && given.settle_by.is_none() {
+            book.tally.give(purchase, items, partial);
+            let told = book.told.entry(key(purchase)).or_default();
+            told.is_settled |= purchase.is_settled;
+            if purchase.shop == Shop::Play && !told.is_settled && told.settle_by.is_none() {
                 let prepaid = items.iter().find(|(line, _)| line.is_prepaid).and_then(|(line, _)| line.period);
-                given.settle_by = Some(play::settle_by(purchase.bought_at, prepaid));
+                told.settle_by = Some(play::settle_by(purchase.bought_at, prepaid));
             }
-            book.given.insert(key(purchase), given);
         })?;
         // What the list says that it came in, and not what the book says: Apple brings a purchase again that nobody
         // finished, and the book may think that somebody had.
@@ -306,7 +273,7 @@ impl Ledger {
                 book.facts.learn(Fact { source: Source::Server, heard_at: now, ..fact.clone() });
             }
             for (name, balance) in &claimed.balances {
-                book.balances.insert(name.clone(), *balance);
+                book.tally.set(name, *balance);
             }
         })
     }
@@ -317,8 +284,8 @@ impl Ledger {
     /// As [`Self::give`]. The store is then told again, which does no harm.
     pub fn settled(&mut self, granted: &Granted) -> Result<(), StoreError> {
         self.change(|book| {
-            if let Some(given) = book.given.get_mut(&granted.key) {
-                (given.is_settled, given.settle_by) = (true, None);
+            if let Some(told) = book.told.get_mut(&granted.key) {
+                (told.is_settled, told.settle_by) = (true, None);
             }
         })
     }
@@ -352,20 +319,13 @@ impl Ledger {
     /// # Errors
     /// As [`Self::give`]. Then nothing was spent.
     pub fn spend(&mut self, name: &str, units: u32) -> Result<bool, StoreError> {
-        let units = i64::from(units);
-        self.change(|book| match book.balances.get_mut(name) {
-            Some(balance) if *balance >= units => {
-                *balance -= units;
-                true
-            }
-            _ => units == 0,
-        })
+        self.change(|book| book.tally.spend(name, units))
     }
 
     /// What is left of `name`. It is below zero when something was refunded that had been spent.
     #[must_use]
     pub fn balance(&self, name: &str) -> i64 {
-        self.book.as_ref().and_then(|book| book.balances.get(name).copied()).unwrap_or(0)
+        self.book.as_ref().map_or(0, |book| book.tally.balance(name))
     }
 
     /// Whether somebody has one of the products that `opens` names. See [`Facts::entitlement`].
@@ -396,26 +356,15 @@ impl Ledger {
     /// Whether the purchase was given.
     #[must_use]
     pub fn has(&self, purchase: &Purchase) -> bool {
-        self.book.as_ref().is_some_and(|book| book.given.contains_key(&key(purchase)))
+        self.book.as_ref().is_some_and(|book| book.tally.has(purchase))
     }
 
     /// The purchases that were given and that Play does not know of, with the time at which it gives the money
     /// back. Anything here for more than a minute is a fault worth looking at.
     #[must_use]
     pub fn owed_to_play(&self) -> Vec<(String, u64)> {
-        let given = self.book.iter().flat_map(|book| &book.given);
-        given.filter(|(_, given)| !given.is_settled).filter_map(|(key, given)| Some((key.clone(), given.settle_by?))).collect()
-    }
-}
-
-/// How much of `units` a purchase has lost, in all.
-fn share(units: i64, purchase: &Purchase, partial: PartialRefund) -> i64 {
-    let Some(taken) = purchase.taken.filter(|_| purchase.is_taken()) else { return 0 };
-    match (taken.share, partial) {
-        (Share::Whole, _) | (Share::Part(_), PartialRefund::EndAccess) => units,
-        (Share::Part(_), PartialRefund::KeepAll) => 0,
-        // Rounded down: in doubt the customer keeps one.
-        (Share::Part(share), PartialRefund::TakeShare) => units * i64::from(share) / 100_000,
+        let told = self.book.iter().flat_map(|book| &book.told);
+        told.filter(|(_, told)| !told.is_settled).filter_map(|(key, told)| Some((key.clone(), told.settle_by?))).collect()
     }
 }
 
@@ -427,10 +376,11 @@ pub(crate) const fn is_paid(purchase: &Purchase) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scion_store_contract::{Checked, Item, Loss, Ownership, Proof, Taken};
+    use scion_store_contract::catalog::Catalog;
+    use scion_store_contract::{Checked, Environment, Item, Loss, Ownership, Proof, Share, Taken};
 
     fn coins() -> Vec<(Line, u32)> {
-        let catalog = crate::Catalog::read("[store.products]\ncoins = \"consumable coins 100\"\n").unwrap();
+        let catalog = Catalog::read("[store.products]\ncoins = \"consumable coins 100\"\n").unwrap();
         vec![(catalog.lines()[0].clone(), 3)]
     }
 

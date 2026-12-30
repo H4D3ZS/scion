@@ -5,11 +5,10 @@
 //! use scion_plugin_store::{Answer, Catalog, FakeStore, Setup, Store};
 //! use std::rc::Rc;
 //!
-//! // In an app: Catalog::read(include_str!("../scion.toml"))
 //! let catalog = Catalog::read("[store.products]\nlifetime = \"unlock pro\"\n").unwrap();
 //! let mut rt = Runtime::new();
 //! let store = rt.build(|cx| {
-//!     // In an app: Store::open(cx, catalog)
+//!     // In an app: Store::selling(cx, include_str!("../scion.toml"))
 //!     let fake = FakeStore::app_store(&catalog).answers(Answer::Buys);
 //!     let store = Store::open_with(cx, catalog, Setup { shop: Some(Rc::new(fake)), ..Setup::default() });
 //!     let (shown, bought) = (store.clone(), store.clone());
@@ -41,13 +40,13 @@
 #![warn(missing_docs)]
 
 mod apple;
-mod catalog;
 mod engine;
 mod error;
 #[cfg(any(debug_assertions, feature = "fake-store"))]
 mod fake;
 mod jobs;
 mod ledger;
+mod paywall;
 mod play;
 mod server;
 mod shop;
@@ -55,15 +54,16 @@ mod shop;
 use std::rc::Rc;
 
 pub use apple::AppStore;
-pub use catalog::{Catalog, CatalogError, Line};
 pub use engine::{Bought, Deliver, Said, Setup, Store, Window, on_sale};
 pub use error::{StoreError, Why};
 #[cfg(any(debug_assertions, feature = "fake-store"))]
 pub use fake::{Answer, FakeStore, START_MS};
 pub use ledger::{Granted, Keep, Ledger, MemoryKeep, Open, SecureKeep};
+pub use paywall::{Note, Paywall, PaywallState, Words, offer_of, paywall, paywall_state};
 pub use play::Play;
 pub use scion_plugin::Outcome;
 pub use scion_store_contract::access::{Access, Basis, Entitlement, Fact, PartialRefund, Source, Standing, Without};
+pub use scion_store_contract::catalog::{Catalog, CatalogError, Line};
 pub use scion_store_contract::claim::{Claim, Claimed, Refusal, Refused};
 pub use scion_store_contract::{
     Checked, Environment, Item, Loss, Offer, OfferKind, Ownership, Payment, Period, Phase, Price, Product, ProductId, ProductKind, Proof, Purchase,

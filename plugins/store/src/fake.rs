@@ -15,13 +15,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use scion_store_contract::catalog::{Catalog, Line};
 use scion_store_contract::access::{Fact, Source, Standing};
 use scion_store_contract::{
     Checked, Environment, Item, Loss, Offer, OfferKind, Ownership, Payment, Period, Phase, Price, Product, ProductId, ProductKind, Proof,
     Purchase, PurchaseId, Share, Shop as Which, Stage, Taken, Terms, play,
 };
 
-use crate::catalog::{Catalog, Line};
 use crate::error::{StoreError, Why};
 use crate::ledger::{Granted, MemoryKeep};
 use crate::shop::{Event, Events, Later, Order, Shelf, Shop, Wait, now};
@@ -82,6 +82,7 @@ struct World {
     /// What was bought later than this has not reached the phone.
     offline_since: Option<u64>,
     is_silent: bool,
+    is_slow: bool,
     is_paying: bool,
     is_repeating: bool,
     refuses_to_settle: usize,
@@ -165,6 +166,44 @@ impl FakeStore {
     #[must_use]
     pub fn with_grace(self, grace: Period) -> Self {
         self.world.borrow_mut().grace = Some(grace);
+        self
+    }
+
+    /// Somebody bought `product` this long before the store opened. With `renews` it went on by itself until then, unless
+    /// there was no money: [`Self::without_money`].
+    #[must_use]
+    pub fn bought_before(self, product: &str, ago_ms: u64, renews: bool) -> Self {
+        let at = START_MS - ago_ms;
+        if self.make_at(at, &Order::new(product), Checked::Verified, Ownership::Purchased).is_some() {
+            let mut world = self.world.borrow_mut();
+            *world.charges.entry(product.into()).or_default() += 1;
+            for plan in world.plans.iter_mut().filter(|plan| plan.product.as_str() == product) {
+                plan.renews = renews;
+            }
+        }
+        self
+    }
+
+    /// Payments for renewals fail from the start.
+    #[must_use]
+    pub fn without_money(self) -> Self {
+        self.world.borrow_mut().is_paying = false;
+        self
+    }
+
+    /// Never answers when it is asked for its products.
+    #[must_use]
+    pub fn slow(self) -> Self {
+        self.world.borrow_mut().is_slow = true;
+        self
+    }
+
+    /// There is no connection from the start.
+    #[must_use]
+    pub fn offline(self) -> Self {
+        let mut world = self.world.borrow_mut();
+        (world.is_offline, world.offline_since) = (true, Some(START_MS));
+        drop(world);
         self
     }
 
@@ -393,7 +432,10 @@ impl FakeStore {
     }
 
     fn make(&self, order: &Order, checked: Checked, ownership: Ownership) -> Option<Purchase> {
-        let at = self.time();
+        self.make_at(self.time(), order, checked, ownership)
+    }
+
+    fn make_at(&self, at: u64, order: &Order, checked: Checked, ownership: Ownership) -> Option<Purchase> {
         let mut world = self.world.borrow_mut();
         let line = world.lines.iter().find(|line| line.id == order.product)?.clone();
         let until = match (line.kind, line.period) {
@@ -524,7 +566,7 @@ impl FakeStore {
         list
     }
 
-    fn offline<T: 'static>() -> Later<T> {
+    fn no_connection<T: 'static>() -> Later<T> {
         now(Err(StoreError::new(Why::Offline, "the fake store is offline")))
     }
 }
@@ -611,7 +653,10 @@ impl Shop for FakeStore {
     fn products(&self, lines: &[Line]) -> Later<Shelf> {
         let world = self.world.borrow();
         if world.is_offline {
-            return Self::offline();
+            return Self::no_connection();
+        }
+        if world.is_slow {
+            return Box::pin(std::future::pending());
         }
         let mut shelf = Shelf::default();
         for line in lines {
@@ -626,7 +671,7 @@ impl Shop for FakeStore {
     fn purchase(&self, line: &Line, order: &Order) -> Later<Purchase> {
         self.catch_up();
         if self.world.borrow().is_offline {
-            return Self::offline();
+            return Self::no_connection();
         }
         let answer = {
             let mut world = self.world.borrow_mut();
@@ -689,7 +734,7 @@ impl Shop for FakeStore {
     fn owned(&self) -> Later<Vec<Purchase>> {
         let is_offline = self.world.borrow().is_offline;
         if is_offline && self.shop == Which::Play {
-            return Self::offline();
+            return Self::no_connection();
         }
         now(Ok(self.asked(|world| {
             if is_offline {
@@ -718,7 +763,7 @@ impl Shop for FakeStore {
     fn statuses(&self, _: &[String]) -> Later<Vec<Fact>> {
         self.catch_up();
         if self.world.borrow().is_offline {
-            return Self::offline();
+            return Self::no_connection();
         }
         // Play tells a phone nothing of the kind.
         now(Ok(if self.shop == Which::Play { Vec::new() } else { self.facts() }))
@@ -737,7 +782,7 @@ impl Shop for FakeStore {
         }
         if world.is_offline || world.refuses_to_settle > 0 {
             world.refuses_to_settle = world.refuses_to_settle.saturating_sub(1);
-            return Self::offline();
+            return Self::no_connection();
         }
         world.settled.insert(granted.id().clone());
         now(Ok(()))
@@ -745,7 +790,7 @@ impl Shop for FakeStore {
 
     fn restore(&self) -> Later<Vec<Purchase>> {
         if self.world.borrow().is_offline {
-            return Self::offline();
+            return Self::no_connection();
         }
         self.owned()
     }

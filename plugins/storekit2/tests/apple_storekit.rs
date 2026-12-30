@@ -46,7 +46,7 @@ fn the_adapter_compiles_for_every_target() {
         if target.ends_with("macabi") {
             // UIKit for a Mac is in a place of its own.
             let support = Path::new(run(Command::new("xcrun").args(["--sdk", sdk, "--show-sdk-path"])).trim()).join("System/iOSSupport");
-            swiftc.arg("-Fsystem").arg(support.join("System/Library/Frameworks")).arg("-isystem").arg(support.join("usr/include"));
+            swiftc.arg("-Fsystem").arg(support.join("System/Library/Frameworks"));
         }
         run(swiftc.arg(here("native/ios/Storekit2Plugin.swift")).arg("-o").arg(&object));
         let symbols = run(Command::new("nm").arg("-U").arg(&object));
@@ -90,7 +90,7 @@ fn the_adapter_says_what_apples_storekit_does() {
     let said = run(&mut Command::new(&host));
     print!("{said}");
     let passed = said.lines().filter(|line| line.starts_with("passed ")).count();
-    assert_eq!(passed, 16, "a scenario did not run");
+    assert_eq!(passed, 17, "a scenario did not run");
     // A process that ends without finishing, and the next one.
     run(Command::new(&host).arg("leave"));
     let found = run(Command::new(&host).arg("find"));

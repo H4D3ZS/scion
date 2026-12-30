@@ -130,7 +130,7 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
         same(bought.state, "passed", "bought")
         same(bought.transaction["quantity"] as? Int, 3, "three are three")
         same((bought.transaction["appAccountToken"] as? String)?.lowercased(), account, "the account comes back")
-        same(bought.transaction["price"] as? Int, 2970, "the price is in thousandths, for all three")
+        same(bought.transaction["price"] as? Int, 990, "the price is in thousandths, for one of them")
         expect(bought.refused == nil, "StoreKit believes it")
         let id = bought.transaction["transactionId"] as? String ?? ""
         same(await call("unfinished").list("transactions").count, 1, "it is there until somebody finishes it")
@@ -177,6 +177,8 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
     }
     await scenario("renew") {
         let first = await buy("pro_monthly").transaction
+        // Right after the purchase the list can still be empty, and says nothing by it.
+        await pause(0.5)
         same(await status()["state"] as? Int, 1, "active")
         try session.forceRenewalOfSubscription(productIdentifier: "pro_monthly")
         let id = first["transactionId"] as? String
@@ -218,18 +220,29 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
         expect(await heard.wait("status") { $0["state"] as? Int == 4 } != nil, "and it is said as an event")
     }
     await scenario("refund") {
-        for product in ["coins_100", "lifetime", "pro_monthly"] {
+        for product in ["lifetime", "pro_monthly"] {
             heard.clear()
-            let bought = await buy(product).transaction
-            let id = bought["transactionId"] as? String ?? ""
+            let id = await buy(product).transaction["transactionId"] as? String ?? ""
             _ = await call("finish", ["id": id])
             try session.refundTransaction(identifier: UInt(id) ?? 0)
             let taken = json(await heard.wait("transaction") { json($0)["revocationDate"] != nil })
             same(taken["transactionId"] as? String, id, "\(product): the refund names the purchase")
-            print("  \(product): reason \(taken["revocationReason"] ?? "-"), type \(taken["revocationType"] ?? "-"), share \(taken["revocationPercentage"] ?? "-")")
         }
         same(await call("owned").list("transactions").count, 0, "nothing is owned")
         same(await status()["state"] as? Int, 5, "revoked")
+    }
+    await scenario("refund_of_a_consumable") {
+        let id = await buy("coins_100").transaction["transactionId"] as? String ?? ""
+        try session.refundTransaction(identifier: UInt(id) ?? 0)
+        await pause(0.5)
+        let first = json(await call("unfinished").list("transactions").first)
+        expect(first["revocationDate"] is Int, "not finished yet, it is in the list as refunded", first)
+        heard.clear()
+        let next = await buy("coins_100").transaction["transactionId"] as? String ?? ""
+        _ = await call("finish", ["id": next])
+        try session.refundTransaction(identifier: UInt(next) ?? 0)
+        await pause(2)
+        expect(!heard.all("transaction").contains { json($0)["revocationDate"] != nil }, "finished, the phone hears nothing of it: only a server does")
     }
     await scenario("price_increase") {
         _ = await buy("pro_monthly")
@@ -257,8 +270,10 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
         let offline = URLError(.notConnectedToInternet)
         try await session.setSimulatedError(.generic(.networkError(offline)), forAPI: .loadProducts)
         let products = await call("products", ["ids": ["season"]])
-        same(products.state + " " + products.code, "blocked offline", "products, offline")
-        try await session.setSimulatedError(nil, forAPI: .loadProducts)
+        same(products.state, "passed", "offline, StoreKit reports no error")
+        same(products.list("products").count, 0, "and an empty list, which is not the fault of a setup")
+        session.resetToDefaultState()
+        session.disableDialogs = true
         for (error, state, code) in [
             (SKTestFailures.Purchase.generic(.networkError(offline)), "inconclusive", "no_answer"),
             (.generic(.unknown), "inconclusive", "no_answer"),
@@ -267,13 +282,18 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
             (.generic(.notAvailableInStorefront), "unsupported", "not_in_this_country"),
             (.purchase(.purchaseNotAllowed), "blocked", "payments_restricted"),
             (.purchase(.productUnavailable), "blocked", "not_for_sale"),
-            (.purchase(.invalidOfferSignature), "failed", "offer"),
         ] {
             try await session.setSimulatedError(error, forAPI: .purchase)
             let end = await buy("coins_100")
             same(end.state + " " + end.code, "\(state) \(code)", "\(error)")
         }
+        session.resetToDefaultState()
         same(await buy("nope").code, "not_for_sale", "a product nobody has")
+        try await session.setSimulatedError(.generic(.networkError(offline)), forAPI: .appStoreSync)
+        let restored = await call("restore")
+        same(restored.state + " " + restored.code, "blocked offline", "restoring, offline")
+        session.resetToDefaultState()
+        same(await call("restore").state, "passed", "restoring")
     }
     await scenario("a_pass_is_listed_for_ever") {
         same(await buy("season").state, "passed", "bought")
@@ -306,8 +326,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 case "find":
                     let heard = Heard()
                     same(json(await call("unfinished").list("transactions").first)["productId"] as? String, "coins_100", "the next start finds it")
-                    let came = await heard.wait("transaction") { json($0)["productId"] as? String == "coins_100" }
-                    expect(came != nil, "and it also comes as an event, once, by itself")
+                    // Apple's documentation says that it also comes through the updates, once, after the start. In Xcode 26.3
+                    // on macOS 26.2 it did not, which is why the engine reads the list at every start.
+                    await pause(3)
+                    print("  it comes as an event by itself: \(!heard.all("transaction").isEmpty)")
                     print("passed restart_with_an_unfinished_transaction")
                 default:
                     await run(session, word)

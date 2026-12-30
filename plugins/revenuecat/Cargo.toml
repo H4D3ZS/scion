@@ -1,0 +1,17 @@
+[package]
+name = "scion-plugin-revenuecat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "RevenueCat as the store behind `scion-plugin-store`: the same paywall and the same questions, with RevenueCat keeping the books."
+
+[dependencies]
+scion-plugin.workspace = true
+scion-plugin-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+scion-core.workspace = true

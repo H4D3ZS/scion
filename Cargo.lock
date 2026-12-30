@@ -2793,6 +2793,7 @@ dependencies = [
  "scion-ota",
  "scion-plugin",
  "scion-router",
+ "scion-store-contract",
  "scion-ui",
  "scion-wasm-abi",
  "scion-web",
@@ -3048,10 +3049,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-plugin-revenuecat"
+version = "0.1.0"
+dependencies = [
+ "scion-core",
+ "scion-plugin",
+ "scion-plugin-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-plugin-store"
 version = "0.1.0"
 dependencies = [
  "scion-core",
+ "scion-framework",
  "scion-layout",
  "scion-net",
  "scion-platform",
@@ -3059,7 +3072,6 @@ dependencies = [
  "scion-plugin-play-billing",
  "scion-plugin-storekit2",
  "scion-store-contract",
- "scion-ui",
  "serde",
  "serde_json",
  "sha2",
@@ -3073,6 +3085,14 @@ dependencies = [
  "scion-store-contract",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-stripe"
+version = "0.1.0"
+dependencies = [
+ "scion-core",
+ "scion-plugin-store",
 ]
 
 [[package]]
@@ -3097,6 +3117,19 @@ dependencies = [
 name = "scion-store-contract"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-store-server"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ring",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "scion-store-contract",
  "serde",
  "serde_json",
 ]
@@ -3462,6 +3495,14 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "store-paywall"
+version = "0.1.0"
+dependencies = [
+ "scion-framework",
+ "scion-plugin-store",
+]
 
 [[package]]
 name = "string-interner"

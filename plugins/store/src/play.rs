@@ -3,9 +3,9 @@
 use std::task::{Context, Poll};
 
 use scion_plugin_play_billing::{self as billing, Flow, PlayBilling, PlayPurchase, Replacement};
+use scion_store_contract::catalog::Line;
 use scion_store_contract::{ProductKind, Purchase, Shop as Which};
 
-use crate::catalog::Line;
 use crate::error::{StoreError, Why};
 use crate::ledger::Granted;
 use crate::shop::{Event, Events, Later, Move, OfferChoice, Order, Shelf, Shop, now};

@@ -13,6 +13,8 @@ description = "Purchases, subscriptions and what they open, over the App Store a
 fake-store = []
 
 [dependencies]
+# The paywall is drawn with the crate that apps have. Its other parts are on the crates below it.
+scion.workspace = true
 scion-core.workspace = true
 scion-layout.workspace = true
 scion-net = { workspace = true, features = ["json"] }
@@ -21,7 +23,6 @@ scion-plugin.workspace = true
 scion-plugin-play-billing.workspace = true
 scion-plugin-storekit2.workspace = true
 scion-store-contract.workspace = true
-scion-ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

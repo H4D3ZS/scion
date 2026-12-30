@@ -55,6 +55,10 @@ pub enum PartialRefund {
     EndAccess,
 }
 
+/// For how long a subscription without a date is good after the store listed it: a week without a connection. Play
+/// tells a phone that somebody has one, and not until when.
+pub const SEEN_MS: u64 = 7 * 86_400_000;
+
 /// The newest that is known about one line of purchases.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fact {
@@ -89,8 +93,9 @@ impl Fact {
     /// consumable, whose balance is counted, and a purchase nobody has paid yet.
     ///
     /// `lasts` is how long one period is, in milliseconds. It gives an end to what the store left without one:
-    /// a pass, counted from the purchase, and a subscription of Play, counted from `now` each time it is seen.
-    /// Without that a subscription that Play stopped to list would be open for ever.
+    /// a pass, counted from the purchase, and a subscription of Play, counted from `now` each time it is seen and
+    /// good for [`SEEN_MS`] at most. Without that a subscription that Play stopped to list would be open for ever,
+    /// and a yearly one for up to a year after its end.
     #[must_use]
     pub fn of(purchase: &Purchase, product: &ProductId, kind: ProductKind, lasts: Option<u64>, partial: PartialRefund, now: u64) -> Option<Self> {
         if kind == ProductKind::Consumable || purchase.stage == Stage::Pending {
@@ -99,7 +104,7 @@ impl Fact {
         let until = match (purchase.until, kind) {
             (Some(until), _) => Some(until),
             (None, ProductKind::Pass) => Some(purchase.bought_at.saturating_add(lasts?)),
-            (None, ProductKind::Subscription) => Some(now.saturating_add(lasts?)),
+            (None, ProductKind::Subscription) => Some(now.saturating_add(lasts?.min(SEEN_MS))),
             (None, _) => None,
         };
         let is_lost = purchase.taken.is_some_and(|taken| match (taken.loss, taken.share) {

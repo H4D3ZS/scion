@@ -1,0 +1,15 @@
+# RevenueCat's own SDKs. Written by hand: `scion plugin add revenuecat` uses this crate as it is, and an app that does
+# not ask for it gets none of it.
+
+[plugin]
+name = "scion-plugin-revenuecat"
+version = "0.1.0"
+native = ["ios", "android"]
+
+[ios]
+frameworks = ["StoreKit"]
+swift_packages = ["https://github.com/RevenueCat/purchases-ios-spm 5.116.0 RevenueCat"]
+
+[android]
+permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
+maven = ["com.revenuecat.purchases:purchases:11.12.0"]

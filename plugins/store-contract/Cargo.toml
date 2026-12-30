@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
 description = "Products, prices, purchases and access, as the app and its server both read them. No framework, no network, no clock."
 
 [dependencies]
@@ -12,6 +11,3 @@ serde.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-
-[package.metadata.scion]
-layer = "contract"

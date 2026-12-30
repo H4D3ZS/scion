@@ -1,0 +1,34 @@
+// Apple's store, as a test wants it: it has the bundle id of the app, and what it sets up with StoreKitTest is what the
+// app then finds. The app itself knows nothing of a test. `../catalyst.rs` compiles and calls it.
+
+import StoreKit
+import StoreKitTest
+
+let session = try SKTestSession(contentsOf: Bundle.main.url(forResource: "Shop", withExtension: "storekit")!)
+let words = CommandLine.arguments.dropFirst()
+let product = words.dropFirst().first ?? ""
+func last(_ product: String) -> UInt {
+    session.allTransactions().filter { $0.productIdentifier == product }.map(\.identifier).max() ?? 0
+}
+switch words.first {
+case "open":
+    session.resetToDefaultState(); session.clearTransactions(); session.disableDialogs = true
+    // The system's agent has a copy, and hears of it a moment later. Until then the app would find what is gone.
+    for _ in 0..<100 {
+        var left = 0
+        for await _ in Transaction.currentEntitlements { left += 1 }
+        for await _ in Transaction.unfinished { left += 1 }
+        if left == 0 { break }
+        try await Task.sleep(nanoseconds: 100_000_000)
+    }
+case "ask": session.askToBuyEnabled = true
+case "approve": try session.approveAskToBuyTransaction(identifier: last(product)); session.askToBuyEnabled = false
+case "renew": try session.forceRenewalOfSubscription(productIdentifier: product)
+case "fail": session.billingGracePeriodIsEnabled = true; session.shouldEnterBillingRetryOnRenewal = true
+case "expire": try session.expireSubscription(productIdentifier: product)
+case "refund": try session.refundTransaction(identifier: last(product))
+case "buy": if #available(macOS 14.0, *) { try await session.buyProduct(identifier: product, options: []) }
+case "unfinished": break
+default: fatalError("what?")
+}
+print("transactions: \(session.allTransactions().count)")
