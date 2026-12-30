@@ -617,6 +617,9 @@ pub(crate) fn app_bar_inner<'a>(
     theme: Theme,
     back: Option<(String, impl Fn() + 'static)>,
 ) -> NodeBuilder<'a> {
+    // Side by side the two were pressed at large type until both broke inside a word. Where the button leaves the title less
+    // than this, the title gets a line of its own.
+    let title_room = (150.0 * cx.viewport().font_scale).min(260.0);
     cx.hstack(move |cx| {
         if let Some((label, back)) = back {
             let spoken = label.clone();
@@ -626,6 +629,7 @@ pub(crate) fn app_bar_inner<'a>(
                     .mount(cx)
                     .a11y_hidden(true);
                 cx.text(label)
+                    .max_lines(1)
                     .font_size(theme.body)
                     .font_weight(600)
                     .text_color(theme.accent);
@@ -647,8 +651,10 @@ pub(crate) fn app_bar_inner<'a>(
             .font_size(theme.title)
             .font_weight(700)
             .text_color(theme.ink)
+            .width(Dimension::Px(title_room))
             .flex_grow(1.0);
     })
+    .flex_wrap(true)
     .align_items(Align::Center)
     .gap(theme.s)
     .min_height(theme.min_hit)
@@ -3425,11 +3431,22 @@ impl StatTile {
         let delta = self.delta;
 
         cx.vstack(move |cx| {
+            cx.text(label)
+                .font_size(theme.meta)
+                .font_weight(600)
+                .text_color(theme.ink_secondary)
+                .width(Dimension::Percent(100.0));
+
+            // The icon stands beside the figure. Beside the label it took the end of "Countries" to a second line, with three
+            // tiles on an ordinary phone.
             cx.hstack(move |cx| {
-                cx.text(label)
-                    .font_size(theme.meta)
-                    .font_weight(600)
-                    .text_color(theme.ink_secondary)
+                cx.text(value)
+                    .font_size(theme.title)
+                    .font_weight(700)
+                    .font_family("scion:tnum")
+                    // A figure is one line: "$2.3k" broken after the "3" is a different number.
+                    .max_lines(1)
+                    .text_color(theme.ink)
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0));
                 if let Some(sym) = icon {
@@ -3437,17 +3454,9 @@ impl StatTile {
                 }
             })
             .align_items(Align::Center)
-            .gap(theme.s)
+            .gap(theme.xs)
             .width(Dimension::Percent(100.0))
             .min_width(Dimension::Px(0.0));
-
-            cx.text(value)
-                .font_size(theme.title)
-                .font_weight(700)
-                .font_family("scion:tnum")
-                // A figure is one line: "$2.3k" broken after the "3" is a different number.
-                .max_lines(1)
-                .text_color(theme.ink);
 
             if let Some((text, color)) = delta {
                 cx.text(text)

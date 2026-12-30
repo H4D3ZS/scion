@@ -385,6 +385,41 @@ fn has_accessible_name(rt: &Runtime, id: NodeId) -> bool {
     n.children.iter().any(|&c| has_accessible_name(rt, c))
 }
 
+/// At large type the back button and the title pressed each other until both broke inside a word: "Bac", and "k" below it.
+#[test]
+fn an_app_bar_breaks_neither_its_button_nor_a_word_of_its_title() {
+    use scion_layout::TextMeasurer;
+    for (width, font_scale, is_beside) in
+        [(320.0, 1.0, true), (393.0, 1.0, true), (1024.0, 3.1, true), (320.0, 1.5, false), (393.0, 1.75, false), (393.0, 3.1, false)]
+    {
+        let mut rt = Runtime::with_viewport(Viewport { width, height: 852.0, font_scale, ..Viewport::default() });
+        rt.build(|cx| {
+            let theme = Theme::light();
+            cx.screen(|cx| {
+                app_bar_with_back(cx, "New transaction", theme, || {});
+            })
+            .padding(Theme::inset(16.0));
+        });
+        let _ = rt.flush_mutations();
+        let mut layout = LayoutEngine::new();
+        let mut measurer = MockTextMeasurer::new();
+        let _ = layout.compute(&mut rt, &mut measurer);
+        let text = |wanted: &str| {
+            let (id, node) = rt.nodes().find(|(_, n)| n.text.as_deref() == Some(wanted)).unwrap();
+            (layout.frame(id).unwrap(), node.text_style.font_size * font_scale, node.text_style.weight)
+        };
+        let what = format!("{width} pt at {font_scale}x");
+        let (back, size, weight) = text("Back");
+        let whole = measurer.measure("Back", size, weight, None);
+        assert!(back.width + 0.5 >= whole.0 && back.height <= whole.1 + 0.5, "{what}: the button is {back:?} and wants {whole:?}");
+        let (title, size, weight) = text("New transaction");
+        let word = measurer.measure("transaction", size, weight, None).0;
+        assert!(title.width + 0.5 >= word.min(width - 32.0), "{what}: {title:?} has no room for a word of {word}");
+        assert!(title.x + title.width <= width - 15.5, "{what}: {title:?} leaves the screen");
+        assert_eq!(title.x > back.x + back.width, is_beside, "{what}: {back:?} {title:?}");
+    }
+}
+
 #[test]
 fn every_component_fits_all_four_viewports_with_zero_overflow() {
     for &vp in VIEWPORTS {
