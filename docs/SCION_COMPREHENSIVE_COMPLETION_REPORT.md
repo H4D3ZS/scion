@@ -22,7 +22,7 @@ milestone narrative, every finding with its workstream and commit), `docs/eviden
 | Frozen regression candidate (08.3) | `431a793` | four rounds (P9): **not green, not repeatable** — one deterministic failure, one 10% race; `docs/evidence/framework-08/audit/gate-repeatability.md` |
 | Integrated candidate C1 (08.4) | `d2c3133` | three rounds (C1-rounds): **not green, not repeatable** — stale generated docs and a 65% test race; `docs/evidence/framework-08/audit/c1-gate-rounds.md` |
 | Integrated candidate **C3** | **`c0be972`** | cut 30 December after every step of the integration map and `scion docs --write`. The assembler's own run of the whole gate: 56 of 56 stepped commands, `full-gate: passed`, 2,570 of 2,570 workspace tests — one run, warm, **not the acceptance**. Independent cold and warm rounds by a workstream that built none of it: the first round is **void** (the checkout folder was renamed under it, §1.2); **three further rounds passed and agree**, 56 of 56 steps each with the same 3,243 test results, and none of them was a cold build (`docs/evidence/framework-09/c3-gate-rounds.md`). **An independent review by reading does not accept C3 as a candidate to release from** (§1.2) |
-| Candidate **C4** | the first commit after `537bb3a` that passes the whole gate | C3 plus the fixes for the review's findings (§1.2). The joined tree passed the whole gate before it was published: 63 of 63 steps, 2,609 of 2,609 workspace tests — one run, **not the acceptance**. The published commit `537bb3a` itself **failed one test** (the hand-over record of a branch that changes every knowledge entry was too large), which is fixed. *Not executed*: independent rounds, a build from nothing, the emulator session on its own packages, `scion verify` on the labs, a second review |
+| Candidate **C4** | **not cut yet**: it will be the first published commit that passes the whole gate | C3 plus the fixes for the findings of two reviews (§1.2). The joined tree passed the whole gate before it was published: 63 of 63 steps, 2,609 of 2,609 workspace tests — one run, **not the acceptance**. **No published commit has passed it so far:** `537bb3a` failed one test (the hand-over record of a branch that changes every knowledge entry was too large); on `7599f9f` the run was cut off (*inconclusive*); `8184dc3` failed two steps on one test (a knowledge entry named a test that had been renamed). All three causes are fixed. A second review, read at `4865d74`, found ten more defects |
 
 **The integration map, as landed on `feat/scion-stability-04`** (29–30 December; every step was written
 without a compiler by one workstream and built, linted and tested by another or by the coordinator):
@@ -65,7 +65,8 @@ section as first written: "every landing" was not true of those two commits; ste
 820 passed and 2 failed, not 820 of 821; and the networking step's fault-patch self-test ran before that
 step's last rebase, not on the exact tree (later runs cover it).*
 
-All commits are authored `H4D3ZS`, carry no trailers, and nothing has been pushed or merged to `main`.
+All commits are authored `H4D3ZS` and carry no trailers. The work is published on `feat/scion-stability-04` since
+30 December; nothing has been merged to `main`.
 
 ### 1.2 Candidate C3 after its cut: a round that does not count, and a review that does not accept it
 
@@ -86,9 +87,9 @@ Its findings in the code are not a matter of wording, and the first four make C3
 | 9 | C3 has no emulator evidence of its own beyond `device-power`: the motion app, the job service and the backup ran on earlier builds with other runners | *not executed*, at C3 and at C4 |
 | 10 | The labs' failing routes were measured on the tree of step 2 | *not executed*, at C3 and at C4 |
 
-**C3 will not be released from. C4 is C3 with these fixes.** Each finding was confirmed against the code
-before it was changed, and each fix has a test that failed first, or is named in the milestone report as
-one that has none. C4 still needs independent rounds and an emulator session of its own. One reading was made without the owner
+**C3 will not be released from. C4 will be C3 with these fixes** and those of the second review. Each finding was
+confirmed against the code before it was changed, and each fix has a test that failed first, or is named in the
+milestone report as one that has none. C4 then needs independent rounds and an emulator session of its own. One reading was made without the owner
 and is theirs to overrule: a `post-dev` build (TestFlight, Play Internal Testing) is distribution-signed
 and store-bound, so under the ruling on strict validation it is checked strictly, not exempted and not
 refused.
@@ -200,12 +201,11 @@ lint clean (a slow test that no gate had ever run, now a step). SDLC (A16, `5ab3
 eight JSON record kinds outside every crate; approvals computed from SSH signatures, never typed;
 **Hybrid approved for Scion**; implementation of the records and signed approvals *not started*.
 
-**The gate.** Its step list is in the repository (`scripts/gate/full-gate.sh`, `52cbe5b`) and the gate's
-first step is that the machine's copy is the same file. Three slow tests that were in no step are steps
-now, as are lints of both hosts with every SDK feature on and a release-only motion budget (56 stepped
-commands). Still in no step: the Android host's `hot-reload`, `ota`, `devtools`, `motion-acceptance` and
-`voice` features and the iOS host's `motion-acceptance` (§1.2, finding 8). The lock, the storage guard and the self-test that plants a failure in every
-step stay with the machine. The whole gate was run three times before a candidate was cut, and each run
+**The gate.** All of it is in the repository since 30 December (`scripts/gate/`): the steps, the machine-wide
+lock, the storage guard's shim, the lookup of a JDK that works and of the Android tools, the independent
+rounds with the watcher that decides whether one counts, and the self-tests, which are its first steps. Only
+its state is on the machine. Three slow tests that were in no step are steps now, as are lints of both hosts
+with every feature and a release-only motion budget. The whole gate was run three times before a candidate was cut, and each run
 found something that the lints and tests of a single step could not: fault patches that no longer
 applied, a scaffold template that no longer compiled, a licence check (§1).
 

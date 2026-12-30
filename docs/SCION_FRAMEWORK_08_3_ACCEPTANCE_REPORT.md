@@ -205,7 +205,7 @@ cause and is fixed with it. The pruning error was always **on the safe side**: a
 it was allowed to delete, never delete what it should have kept.
 
 **Two corrections P0-FLAKE made to my brief, both accepted.** I had it from the 08.2 summary that each
-failure was seen *once*; transcripts show the verify test failing on 9, 10, 23, 24 and 28 December,
+failure was seen *once*; the logs show the verify test failing on 9, 10, 23, 24 and 28 December,
 and at least one of those (28 December 01:25) was a genuinely different defect — an OTA fuel budget
 overrun — wearing the same uninformative message. And D2 saw both under a plain `cargo test`, not
 under the gate's invocation as I had assumed. Both corrections matter: the first means the old

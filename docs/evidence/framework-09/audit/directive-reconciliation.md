@@ -4,8 +4,8 @@ Written by A1 against code at **`431a793`**.
 
 ## 1. What the directives are, and where they are not
 
-**No directive text is in the repository.** `docs/` holds the reports only. I read the owner's messages
-themselves, in the coordinator's thread and its transcript. Paraphrases below follow those texts.
+**No directive text is in the repository.** `docs/` holds the reports only. I read the owner's texts
+themselves, which are kept privately. Paraphrases below follow them.
 
 | Directive | Received (UTC) | Its report |
 |---|---|---|

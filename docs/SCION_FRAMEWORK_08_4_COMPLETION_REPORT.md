@@ -1699,7 +1699,9 @@ things unrun, which the rounds list: eight ignored tests that are in no step, ro
 configured), and everything on a device. (4) It tests none of the review's findings. For C4 the first
 round will be made cold by emptying the workspace's build root first, with nobody else building.
 
-**The fixes of the review: candidate C4** (30 December). Three workstreams took the findings, confirmed each
+**The fixes of the review, for a candidate C4** (30 December). C4 is the name of the first published commit that
+will pass the whole gate. **There is none yet at the commit this sentence is in**; its hash and its evidence are added
+afterwards, by commits that change documents alone. Three workstreams took the findings, confirmed each
 against the code, and changed it. A fix has a test that was seen to fail first, unless the table says
 otherwise. The coordinator joined them, added the lint steps, corrected `AGENTS.md` and regenerated the
 documents.
@@ -1714,7 +1716,7 @@ documents.
 | 8: lint steps | Every feature of both hosts is in a lint step: seven steps more, 63 in all | All seven were clean the first time |
 | 11: guessing a secret | `search` matches the masked line. Worse than reported: `password = "…"` with spaces around the sign was never masked, so `search` printed it. Three more tools could show a credential and are fixed | Left as it is: `patch_apply` still confirms a guess at a *whole* line |
 | 12: smaller ones | `get_stores` of a release build says *unsupported*; `scion sdk status` exits non-zero; the receipt of `scion check` names what it did not read and says that the phones were not compiled; `aps-environment` follows the signature; a store package may not carry the motion probe; two types of `scion-net` print lengths and not content | Release builds of the browser host and the wasm guest gave the same empty answer, and say *unsupported* now |
-| 9, 10 | Nothing: they are about evidence | *Not executed* at C4 as at C3 |
+| 9, 10 | Nothing: they are about evidence | *Not executed* so far |
 
 **Evidence.** The whole gate on the joined tree (`1b37a8f`): 63 of 63 steps, `full-gate: passed`, 2,609 of
 2,609 workspace tests, 1,531 seconds. One run, by the coordinator who joined it. After it the process
@@ -1724,8 +1726,9 @@ name of the gate's own directory.
 **A run that hung, and why.** A later partial run stood still for 37 minutes. It had been started without the
 project's JDK, so the signing tests called this machine's default one, whose `keytool` starts and never
 ends (knowledge entry 0020). `scion ship` waited for it without a limit. The gate sets the JDK itself and is
-not affected. A tool that reads a key now has one minute and one that signs has five; then it is stopped, and
-the error says that the JDK may not work and how to pick another.
+not affected. A tool of the JDK or the Android SDK now has one minute to read a key and five to sign; then it is
+stopped, and the error says that the JDK may not work and how to pick another. Apple's `codesign` has no limit: it can
+wait for a person at a Keychain dialog.
 
 **The first public commit did not pass the gate.** The work was published as one commit, `537bb3a`, and the gate
 ran on that commit too, although its code had passed. One test failed: `scion handoff` keeps the record of a
@@ -1733,10 +1736,57 @@ branch under 20,000 bytes, and a commit that changes all 49 knowledge entries ma
 been right all along; no earlier commit had asked that much of it. The record now gives the newest five entries
 in full, the others by title and marked so, and says how many commits it does not list, where it used to report
 the 40 it showed as all there were. The gate was stopped after 27 of 63 steps. **`537bb3a` is therefore not a
-candidate**: C4 is the first commit after it that passes the whole gate.
+candidate**, and neither are the two that were tried after it:
+
+| Commit | Steps that ended | Outcome |
+|---|---|---|
+| `537bb3a` | 27 | *failed*: the record above |
+| `7599f9f` | 24 | *inconclusive*: the terminal the gate ran in was closed. It runs apart from one now (`scripts/gate/detached.sh`) |
+| `8184dc3` | 40 | *failed*: two steps, one test. Knowledge entry 0005 named a test that this commit renames |
+
+**The second review** ([`c4-acceptance.md`](evidence/framework-09/acceptance/c4-acceptance.md), read at `4865d74` by
+somebody who had built none of it) confirms F1, F3, F5, F7, F8 and F12, and most of F2, F4 and F6. It found ten things,
+four of which it would not release with, and the gravest were in the newest scripts:
+
+| Finding | What the code does now | What holds it |
+|---|---|---|
+| 1, 9: backup | A worktree that git cannot read stops the backup; it used to count as clean, and the backup then proved itself *passed* without that work. Links are followed, no two folders share an archive, what comes back is compared byte for byte, and what is not in the backup is named | A test that breaks one worktree's link, seen failing first, and six more |
+| 2: setup script | A download with a wrong checksum is deleted and nothing of it runs. Bash ignores `set -e` in a condition, so it was installed. `rustup` has a recorded checksum too | Three of four tests failed on the reviewed script |
+| 3: C4 | It was described as something that exists. The table above and §8 say what is so | |
+| 4: signing | An Android key counts as a debug key only by the three names that the Android SDK and Scion give theirs. `scion build`, `deploy` and `phonycode build` refuse a certificate for distribution: they run none of the checks a distributed build is owed, and `scion ship` does | A table of names; an `.app` that stays unsigned with a stand-in certificate for distribution. *Not executed*: a real one |
+| 5: secrets in `search` | A private key is masked from its first line to its last, whatever is put in between. Values below their name (YAML, TOML, JSON, code broken over lines) and in an XML element are masked. `patch_apply` refuses a patch after which a masked line could be read | Tests of these forms and of such patches, which failed on the reviewed code |
+| 6: picked documents | One that could not be copied is a failure with its reason, as a photo was already, and no half of it stays | On a desktop JVM. On a phone: *not executed* |
+| 7: dependency audit | An answer without a list of vulnerabilities counts as "did not run" | A test of the reading |
+| 8: acceptance of a new machine | The signing rows look at what `scion ship` really says; *blocked* no longer exits 0; the installation is added up over all runs of the setup script | Five tests with stand-in commands |
+| 10: smaller | An exit that only travels gets a fade when motion is reduced on its way. The sentence on time limits above and three in the guides were too wide | The exit's test failed on the reviewed engine |
 
 **Found on the way:** every run of the two labs' tests left a few hundred folders in the system's temporary
-directory, 3,331 of them in one day on this machine. They remove their own now, also when a test fails.
+directory, 3,331 of them in one day on this machine. They remove their own now, also when a test fails, and so do two
+test files of `scion-platform` that were found the same way afterwards.
+
+**The gate's own scripts would have hung it.** When they moved into the repository, the shim that puts Cargo under the
+storage guard was changed to look for the real Cargo in `PATH`. A test of `scion ship` puts a Cargo of its own in front,
+which hands over to the next one; the shim handed back to it, and the two called each other for ever. A run of the
+tests ahead of the gate stood still and showed it. The shim looks behind its own place now, and the gate's self-test
+has the case.
+
+**A machine that can be set up again** (30 December). The gate ran under a lock, a storage guard and a self-test
+that existed on one machine, two scripts looked for a JDK on one external disk, and nothing said how to begin
+on a new Mac. Now:
+
+- `scripts/setup/bootstrap.sh` installs the versions in `versions.env`, from their publishers and
+  checked, and says what only a person can do. `scripts/setup/acceptance.py` then does a developer's work,
+  measures it, and gives each check one of the six states. `scripts/setup/rehearse.sh` runs that in a clone from
+  the network with an empty home folder, an empty environment and Cargo as Rust ships it.
+- `scripts/gate/` holds all of the gate. `env.sh` takes a JDK only when it can make a key.
+- **The Android runner builds to the same bytes** on any day and in any time zone, so whoever builds it can
+  compare it with `scion.lock`. The archive carried its date; `classes.dex` is unchanged.
+- `scripts/recovery/backup.py` puts what is on no server into one encrypted image and proves it by restoring:
+  every ref, every file by its SHA-256, and the uncommitted work of each worktree. `RESTORE.md` is the way
+  back, and `PRIVATE_HISTORY_SYNC.md` the plan for a private repository, which waits for the owner to name one.
+
+*Not executed:* the bootstrap's downloads, which only a fresh machine tests. The results are in
+`SCION_MACHINE_RECOVERY_REPORT.md`.
 
 **What the integration cost the plan's assumption that code written without a compiler is the risk.**
 Eleven workstreams were written without one. They built with very little change — one missing `match`
@@ -1931,22 +1981,23 @@ effort are reported **separately**, never combined into one figure.
 
 ## 8. Remaining production blockers
 
-**Production readiness: NO-GO.** As of candidate C4, the first commit after `537bb3a` that passes the whole gate (30 December 2026). A green gate does not
-change this: the gate compiles, lints and tests on this Mac and runs nothing on a phone.
+**Production readiness: NO-GO** (30 December 2026). No published commit has passed the whole gate at the time of writing;
+the first that does is candidate C4. A green gate does not change the verdict: the gate compiles, lints and tests on this
+Mac and runs nothing on a phone.
 
 ### 8.1 What stands between C4 and a release
 
 | Blocker | State | What would lift it |
 |---|---|---|
-| **C4 has not been reviewed** | C3 was not accepted (`docs/evidence/framework-09/acceptance/c3-acceptance.md`). Its findings are fixed in C4, and nobody but those who fixed them has looked | a second review by a reader who built none of it |
-| **Independent gate rounds** | C3: one round *void* (the checkout folder was renamed under it), then three rounds **passed** and agree, 56 of 56 steps each (`docs/evidence/framework-09/c3-gate-rounds.md`). **A cold build of C3: *not executed***: every round restored its units from the shared store. C4: *not executed*, one run by its assembler | for C4: three rounds that agree, by a workstream that built none of it, the first after the workspace's build root has been emptied |
+| **The last fixes have not been reviewed** | C3 was not accepted (`docs/evidence/framework-09/acceptance/c3-acceptance.md`). The second review (`c4-acceptance.md`, read at `4865d74`) confirms those fixes and found ten things more. They are fixed, and nobody but who fixed them has looked | a reader who built none of it, on C4 |
+| **Independent gate rounds** | C3: one round *void* (the checkout folder was renamed under it), then three rounds **passed** and agree, 56 of 56 steps each (`docs/evidence/framework-09/c3-gate-rounds.md`). **A cold build of C3: *not executed***: every round restored its units from the shared store. C4: *not executed* | for C4: three rounds that agree, by a workstream that built none of it, the first after the workspace's build root has been emptied |
 | **No emulator evidence on the candidate's own packages** | *not executed* at C4, and at C3 beyond `device-power`: the motion app, the job service and the backup ran on earlier builds with other runners. The fix for a task's database has run on no device | one emulator session on C4's packages |
 | **Nothing has been seen on iOS** | *blocked*: no Simulator may be created on this machine and no iPhone is attached | a device, or the owner's leave to use one. Eleven rows of the Apple UI work, every fade and gesture of the motion work, and every SDK module wait for it |
 | **A real iOS archive** | *blocked*: Xcode answers that the iOS 26.2 platform is not installed | the owner's leave to download it (several GB). Until then every staged or production iOS build on this Mac is refused by Xcode, and the archive and dSYM test runs with stand-in tools |
 | **Android beyond one emulator** | *not executed*: one AVD, Android 16, arm64. No phone, no older Android, no restart, no TalkBack | a phone |
 | **Signing, stores, commerce, push** | *blocked*: no Apple or Google account, no Firebase project, no Play Console; no purchase can be made on any path | accounts, and the owner's decisions of §4.1 |
 | **Native plugins** | one of 150 catalogue entries has run, on the emulator. On iOS all are *blocked*: no build compiles a Swift adapter | an iOS adapter build path, which needs the two rows above |
-| **Both reference apps fail `scion verify`** | Finance 25 of 33 routes, Travel 37 of 40, measured on the tree of step 2 (29 December). At C3 and C4: *not executed*, and no step of the gate verifies a lab | their migration to native navigation, tab bars and glass chrome, which the owner ordered for after the gates pass |
+| **Both reference apps fail `scion verify`** | Finance 25 of 33 routes, Travel 37 of 40, measured on the tree of step 2 (29 December). Since then: *not executed*, and no step of the gate verifies a lab | their migration to native navigation, tab bars and glass chrome, which the owner ordered for after the gates pass |
 | **One motion check on the emulator is *inconclusive*** | 1 failure in 6 runs after the motion work, 0 in 6 before | the check's interval taken from the engine, then thirty runs of each |
 | **Legal** | *blocked pending review*: Apple's SDK off a Mac, a virtual iPhone on any host | counsel, by the owner's ruling. The CLI blocks both by construction |
 | **Performance** | nothing measured on a phone; no 60 or 120 FPS is claimed | a device |
@@ -1964,12 +2015,14 @@ change this: the gate compiles, lints and tests on this Mac and runs nothing on 
 | **`scion ai init` refuses** for every backend | it wrote an entitlement a store build is then signed for, for engines that do not exist | `cd87101` |
 | **Java is the default language of a generated Android adapter** | the build without Gradle has no Kotlin compiler | `0105c26` |
 | **Unpublished crates of the workspace are exempt from the licence list** | a generated plugin crate carries no licence field, rightly | `c0be972` |
-| **The gate's step list is in the repository**, and thirteen steps were added to it | slow tests, feature sets and a release-only budget that no gate had ever run | `52cbe5b` and after |
+| **The whole gate is in the repository**, its lock, guard and rounds too, and sixteen steps were added to it | slow tests, feature sets and a release-only budget that no gate had ever run | `52cbe5b` and after |
 | **A `post-dev` build gets the strict store checks**, so a DEGRADED check now stops it too; with `--ad-hoc` it stays advisory | it is distribution-signed and store-bound, and the ruling is strict validation for every such artifact. As first built, the stage was advisory and the late refusal made it unable to finish | review of C3, finding 3 |
 | **The main checkout folder was renamed back** by the coordinator, 15 minutes after stray keyboard input renamed it, without waiting for an answer | a second folder had been renamed the same way, every worktree, the build cache and the workstreams' shells depended on the name, and the rename is undone in one step | the passage on C3's void round, above §4.1 |
 | **An iOS build refuses a plugin adapter it cannot compile**, in `ship`, `dev`, `deploy`, `build`, `open` and `bench` | left out, it only showed on a phone. `scion plugin new` keeps its Swift as a template, so that a new plugin does not stop every iOS build | `efedc20` and after |
 | **An app with `sdk-sqlite` and without `sdk-filesystem` keeps its databases in `files/` on Android**, which is backed up; turning the second on later opens new, empty ones | changing it moves an app's data. The proposal: let the first imply the second, as on iOS, and adopt a database that is there | `native-ui/android.md` |
 | **When some of several picked items cannot be read, the rest arrive as a success** | the callback has a place for items or for an error, and is frozen | `native-ui/android.md` |
+| **`scion build`, `deploy` and `phonycode build` sign nothing with a certificate for distribution** | the ruling is strict validation for every distribution-signed artifact, and these commands run no checks. `scion ship` makes the package, and `scion deploy --app <ipa> --no-sign` installs it | second review, finding 4 |
+| **An Android key without a name, or with "debug" in it, counts as a release key** | only the names of the Android SDK's key and Scion's own say that a key is worth nothing | second review, finding 4 |
 | **`patch_apply` still confirms a guess at a whole line** that holds a credential | refusing it would refuse valid patches, and a writable server runs code anyway; `--read-only` is what protects files | `cf718b3` |
 
 ### 8.3 Still open from earlier in this report
