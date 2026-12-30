@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Proves that the gate hides no failure. Compiles nothing and touches nothing outside a temporary home. Under a minute.
+
+1. full-gate.sh runs with a stand-in for every tool: once with all of them succeeding, when it must exit 0, and then once
+   for each command it ran, with that one failing, when it must not.
+2. Its output goes into a pipe, which would report the status of the pipe: it has to warn, and its last line to say FAILED.
+3. run.sh, storage.sh and the Cargo shim run against a disk that is full before the start, or in the middle of a suite:
+   that is exit 75 and says so, and is not a failed test.
+"""
+import os, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+# What reports, cleans up or asks, and so may fail without failing the gate. Formatting is a documented exception.
+MAY_FAIL = re.compile(r"^(pgrep|sleep|df|du|cargo (--version|metadata|fmt)|rustup)\b")
+TOOLS = "cargo rustc python3 rustup java keytool curl sleep caffeinate".split()
+STAND_IN = r'''#!/bin/bash
+name=$(basename "$0"); all="$*"
+line=$(sed -E "s#$HOME#~#g; s#tmp\.[A-Za-z0-9]+#TMP#g" <<< "$name ${all//$'\n'/ }"); echo "$line" >> "$HOME/ran"
+[ "$line" = "${FAIL:-}" ] && [ "$(grep -cxF -e "$line" "$HOME/ran")" = "$NTH" ] && { echo "error: planted"; exit 9; }
+[ "$name $1" = "rustup which" ] && echo "$HOME/tools/cargo"
+exit 0
+'''
+REFUSED = ("scion storage guard: refused: 12.00 GiB are free and 10.00 GiB must stay free: no new builds below 15.00 GiB; "
+           "see `scion storage`")
+GUARD = f'''#!/bin/bash
+case "$*" in *--json*) echo '{{ "free_before": 12884901888, "reserve_bytes": 10737418240, }}'; exit 75;; esac
+full=${{FULL:-}}; [ "$full" = start ] || {{ [ "$full" = inside ] && [[ "$*" != *" -- "* ]]; }} && {{ echo '{REFUSED}' >&2; exit 75; }}
+while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; [ $# = 0 ] && exit 0
+"$@" & child=$!; trap 'kill $child; exit 143' TERM; wait $child
+'''
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+def home(stand_in_shim):
+    """A home with stand-ins for the tools, a JDK and an SDK, and a clean checkout that holds this directory's scripts."""
+    h = Path(tempfile.mkdtemp(prefix="scion-selftest-")).resolve()
+    repo = h / "checkout"
+    for name in TOOLS:
+        write(h / "tools" / name, STAND_IN)
+    sdk = h / "Library/Android/sdk"
+    write(sdk / "platform-tools/adb", STAND_IN)
+    write(sdk / "ndk/1.0/toolchains/llvm/prebuilt/host/bin/aarch64-linux-android37-clang", STAND_IN)
+    (h / "tmp").mkdir()
+    shutil.copytree(HERE, repo / "scripts/gate", ignore=shutil.ignore_patterns("__pycache__"))
+    if stand_in_shim:
+        write(repo / "scripts/gate/bin/cargo", STAND_IN)
+    write(h / ".scion-gate/jdk", f"{h}/jdk\n")  # env.sh has found it before.
+    write(h / "jdk/bin/keytool", STAND_IN)
+    write(h / ".scion-gate/bin/scion-guard", GUARD)
+    (h / "gitconfig").write_text("[user]\n name = a\n email = a@example.com\n[init]\n defaultBranch = main\n")
+    (repo / ".gitignore").write_text("*\n")
+    for command in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "a"]):
+        subprocess.run(["git", *command], cwd=repo, env=env(h), check=True)
+    return h
+
+
+def env(h, **more):
+    return {"HOME": str(h), "TMPDIR": f"{h}/tmp", "PATH": f"{h}/tools:/usr/bin:/bin:/usr/sbin:/sbin", "JAVA_HOME": f"{h}/jdk",
+            "GIT_CONFIG_GLOBAL": f"{h}/gitconfig", **more}
+
+
+def gate(fail="", nth=0):
+    h = home(True)
+    try:
+        done = subprocess.run(["bash", str(h / "checkout/scripts/gate/full-gate.sh")], cwd=h, env=env(h, FAIL=fail, NTH=str(nth)),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120)
+        ran = h / "ran"
+        return done.returncode, ran.read_text().splitlines() if ran.exists() else [], done.stdout
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+def full_disk(command, when):
+    h = home(False)
+    try:
+        write(h / "tools/cargo", '#!/bin/bash\n[ "$1" = test ] && exec cargo build\nexit ${CARGO_EXIT:-0}\n')
+        done = subprocess.run([str(h / "checkout/scripts/gate/run.sh"), "t", *command], cwd=h, env=env(h, FULL=when, CARGO_EXIT="1" if when == "failed" else "0"),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        return done.returncode, done.stdout
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
+def main():
+    faults = []
+
+    def judge(good, passed, failed):
+        print(f"ok    {passed}" if good else f"FAIL  {failed}", flush=True)
+        if not good:
+            faults.append(failed)
+
+    code, ran, out = gate()
+    if code or not ran:
+        sys.exit(f"FAIL  the gate exits {code} though nothing failed, after {len(ran)} commands\n{out[-1500:]}\nselftest: FAILED")
+    each = [(command, ran[:at].count(command)) for at, command in enumerate(ran, 1) if not MAY_FAIL.search(command)]
+    with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+        codes = list(pool.map(lambda one: gate(*one)[0], each))
+    hidden = [command[:140] for (command, _), code in zip(each, codes) if code == 0]
+    judge(not hidden and len(each) > 50, f"{len(each)} commands: a failure of each reaches the exit status",
+          f"{len(hidden)} of {len(each)} commands can fail unseen:\n        " + "\n        ".join(hidden))
+
+    out = gate("cargo audit", 1)[2]  # It is read through a pipe.
+    judge(out.startswith("WARNING: the output is a pipe") and out.rstrip().split("\n")[-1].startswith("full-gate: FAILED, 1 step"),
+          "into a pipe: it warns, and its last line says FAILED", "a pipe hides the result\n" + out[-600:])
+
+    suite = ["bash", "-c", "cargo build || { echo 'test a ... FAILED'; exit 101; }"]  # A runner that turns Cargo's words into a failed test.
+    for what, when, want, storage in (("a full disk before the start", "start", 75, True), ("a full disk in the middle of a suite", "inside", 75, True),
+                                      ("a failed build", "failed", 101, False), ("a good build", "", 0, False)):
+        got, out = full_disk(suite, when)
+        said = "=== STORAGE EXHAUSTED (exit 75)" in out
+        told = all(t in out for t in ("free now 12.0 GiB", "below 15.0 GiB", "debug/incremental", "scion-verify-harness", "storage clean --build"))
+        judge(got == want and said == storage and (told or not storage), f"{what}: exit {got}" + (", and it says so" if storage else ""),
+              f"{what}: exit {got}, expected {want}\n{out[-1500:]}")
+    print(f"selftest: FAILED, {len(faults)}" if faults else "selftest: passed")
+    return 1 if faults else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

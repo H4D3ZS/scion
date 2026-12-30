@@ -1,0 +1,30 @@
+#!/bin/bash
+# usage: scripts/gate/reclaim.sh [minutes]   Frees build files with the machine's build lock held.
+#
+# It takes only what Cargo makes again by itself: incremental caches, the build files of the `scion verify` harness and
+# of projects that tests made, and build units of this workspace that nothing has touched for [minutes], 60 by default.
+# run.sh refuses to start when the disk is nearly full, which is when this is needed, so it takes the lock itself.
+set -u
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); . "$here/env.sh"
+if [ "${1:-}" != --locked ]; then
+  if [ -x /usr/bin/lockf ]; then exec /usr/bin/lockf -k "$SCION_GATE_HOME/cargo.lock" "$here/reclaim.sh" --locked "${1:-60}"; fi
+  exec flock "$SCION_GATE_HOME/cargo.lock" "$here/reclaim.sh" --locked "${1:-60}"
+fi
+min=${2:-60}; case $min in ''|*[!0-9]*) echo "minutes, not $min"; exit 2;; esac
+pgrep -x rustc >/dev/null && { echo "a compiler is running outside the lock; nothing deleted"; exit 1; }
+free() { df -k "$HOME" | awk 'NR==2{printf "%d", $4 / 1048576}'; }
+before=$(free); units=0
+cd "$here/../.." && own=$(cargo metadata --format-version 1 --no-deps --offline 2>/dev/null | python3 -c 'import json,sys; m=json.load(sys.stdin); print(m.get("build_directory") or m["target_directory"])')
+[ -n "$own" ] && [ -d "$own" ] || { echo "Cargo does not say where it builds; nothing deleted"; exit 1; }
+find "$own" -type d -name incremental -prune -exec rm -rf {} +
+roots=$(cd "$HOME/.cargo/targets" 2>/dev/null && pwd)
+if [ -n "$roots" ] && [ "$(dirname "$own")" = "$roots" ]; then  # The fork's store: one directory for each project.
+  for build in "$own"/*/build "$own"/*/*/build; do
+    [ -d "$build" ] || continue
+    old=$(find "$build" -mindepth 2 -maxdepth 2 -type d -mmin +"$min" | wc -l); units=$((units + old))
+    find "$build" -mindepth 2 -maxdepth 2 -type d -mmin +"$min" -exec rm -rf {} +
+  done
+  find "$roots" -mindepth 1 -maxdepth 1 -type d ! -path "$own" ! -name shared-deps -mmin +"$min" \
+    \( -name 'scion-verify-harness-*' -o -name 'scion_*' -o -name 'plugin-fixture*' -o -name 'verified-app-*' -o -name 'alone-*' \) -exec rm -rf {} +
+fi
+echo "reclaimed the incremental caches and $units build units untouched for $min min; free $before -> $(free) GiB"

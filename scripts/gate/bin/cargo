@@ -1,0 +1,24 @@
+#!/bin/bash
+# Cargo under Scion's storage reserve, so that a test or a script which starts a build of its own asks too. run.sh and
+# full-gate.sh put this directory first in PATH. Fails closed: without the guard nothing is built.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); guard=${SCION_GATE_HOME:-$HOME/.scion-gate}/bin/scion-guard
+real=; IFS=:; for at in $PATH; do  # The next cargo in PATH that is not such a shim itself.
+  [ -x "$at/cargo" ] && [ ! "$at" -ef "$here" ] && ! head -c 400 "$at/cargo" | grep -qa 'storage reserve' && { real=$at/cargo; break; }
+done; unset IFS
+[ -n "$real" ] || { echo "no cargo in PATH" >&2; exit 127; }
+for a in "$@"; do case "$a" in -*|+*) ;; *) sub=$a; break;; esac; done
+case "${sub:-}" in
+  build|b|check|c|test|t|run|r|clippy|bench|doc|d|rustc|rustdoc|install|fix|package|publish) ;;
+  *) exec "$real" "$@";;
+esac
+if [ "${SCION_STORAGE_GUARDED:-}" = 1 ]; then  # An outer guard watches the disk; ask before this build.
+  # A refusal ends the whole session: a grader must not take exit 75 for a build error of the answer. The mark is how the
+  # gate knows afterwards that the 143 of this kill, or a test that failed on it, was the disk.
+  said=$("$guard" storage guard 2>&1 >/dev/null) || {
+    echo "=== STORAGE EXHAUSTED (exit 75), not a build or test failure: $said" >&2
+    [ -n "${SCION_STORAGE_MARK:-}" ] && echo "$said" >> "$SCION_STORAGE_MARK"
+    [ -n "${SCION_STORAGE_GUARD_PID:-}" ] && kill -TERM "$SCION_STORAGE_GUARD_PID" && sleep 30; exit 75; }
+  exec "$real" "$@"
+fi
+export SCION_STORAGE_GUARDED=1
+exec "$guard" storage guard --log "$(dirname "$guard")/../logs/guard.jsonl" -- "$real" "$@"

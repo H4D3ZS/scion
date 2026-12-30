@@ -5,38 +5,33 @@
 #   #  NEVER RUN THIS AS  full-gate.sh | tee log   OR PIPE IT INTO ANYTHING.                  #
 #   #  The shell then reports the status of tee, which is 0: a round with two failed steps    #
 #   #  announced itself as a pass that way. Run it as                                         #
-#   #      ~/.scion-gate/gate <name> bash ~/.scion-gate/full-gate.sh                        #
-#   #  which keeps the log in ~/.scion-gate/logs/<name>.log and exits as this script does.   #
+#   #      scripts/gate/run.sh <name> scripts/gate/full-gate.sh                               #
+#   #  which waits for the machine's build lock, keeps the log in                             #
+#   #  ~/.scion-gate/logs/<name>.log and exits as this script does.                           #
 #   #  Whatever the shell says, only a last line "full-gate: passed" is a pass.               #
 #   ##########################################################################################
 #
-# selftest.sh proves that a failure in each step reaches the exit status.
-#
-# This file is kept twice, and the two must be the same: in the repository as scripts/gate/full-gate.sh, which is
-# the one that is reviewed and changed, and on the machine that runs the gate. Its first step compares them, so a
-# checkout is judged by the gate it carries and by no other. The lock (`gate`), the storage guard and the Cargo
-# shim it runs under are the machine's own and are not in the repository.
-export PATH=$HOME/.scion-gate/bin:$PATH  # Cargo under the storage guard
-# P10: every step's exit code is kept.
-export SCION_REQUIRE_JVM=1  # A missing JDK is a failure here, not a skipped test
+# A checkout is judged by the gate it carries: this script changes into its own checkout and uses the scripts beside it.
+# Until 30 December 2026 a copy on the machine was run and compared with this one; the lock, the storage guard and the
+# Cargo shim were the machine's own. Now there is nothing but the checkout, and `setup.sh` prepares a machine for it.
+# Its first step, selftest.py, proves that a failure in each step reaches the exit status.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); cd "$here/../.." || exit 2
+. "$here/env.sh"; . "$here/storage.sh"
+export PATH=$here/bin:$PATH  # Cargo under the storage guard
+export SCION_REQUIRE_JVM=1 PYTHONDONTWRITEBYTECODE=1  # A missing JDK is a failure here, not a skipped test
 [ -p /dev/stdout ] && echo "WARNING: the output is a pipe. The exit status you will see is that of its last command, not of this gate."
-rc=0; failed=0; . ~/.scion-gate/storage.sh
+rc=0; failed=0  # Every step's exit code is kept.
 [ -n "${SCION_STORAGE_MARK:-}" ] || { export SCION_STORAGE_MARK=$(mktemp -u); trap 'rm -f "$SCION_STORAGE_MARK"' EXIT; }
 step(){
   echo "=== $*"; "$@"; c=$?
   storage_hit $c && { echo "=== exit $c"; storage_note; echo "full-gate: STOPPED, storage exhausted; $failed step(s) had failed before; not a result"; exit 75; }
   echo "=== exit $c"; [ $c = 0 ] || { rc=1; failed=$((failed + 1)); }
 }
-export ANDROID_HOME=$HOME/Library/Android/sdk JAVA_HOME=$HOME/Library/Java/JavaVirtualMachines/jdk-21.0.13+9-x64/Contents/Home PYTHONDONTWRITEBYTECODE=1
-export PATH=$JAVA_HOME/bin:$PATH
-N=$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin
-export CC_aarch64_linux_android=$(ls $N/aarch64-linux-android*-clang | sort -V | tail -1)
-export AR_aarch64_linux_android=$N/llvm-ar CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
 S="cargo run -q -p scion-cli --bin scion --"
 echo "HEAD $(git rev-parse HEAD)"; df -k / | tail -1; du -sk target ~/.cargo/targets 2>/dev/null
-# A gate that differs from the one in this checkout was changed without the repository, or the checkout is older
-# than the gate. Either way it is not the gate this checkout was written against.
-step cmp -s "$0" scripts/gate/full-gate.sh
+step python3 scripts/gate/selftest.py
+step python3 scripts/gate/test_watch.py
+step python3 scripts/recovery/test_backup.py
 step cargo clippy --workspace --all-targets --no-deps -- -D warnings
 # The last of the feature sets, added 2026-12-30: every `sdk-*` feature, `voice` and `background`. No lint had
 # compiled them, and the first time one did it found a deprecated call. A feature added to the crate goes here.
@@ -78,7 +73,7 @@ step python3 scripts/run-tests.py --min 1 -- --release -p scion-android --test m
 # Added 2026-12-30: what each kind of motion costs. Only a release build is held to the frame budget.
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-cli --lib motion_cost -- --nocapture
 # Upstream Cargo, in a directory of its own.
-UP=$(rustup which cargo --toolchain stable); UPT=$(mktemp -d)
+UP=$(rustup which cargo); UPT=$(mktemp -d)
 step $UP --version
 step env CARGO_TARGET_DIR=$UPT PATH=$(dirname $UP):$PATH $UP test -p scion-core -p scion-layout
 step env CARGO_TARGET_DIR=$UPT PATH=$(dirname $UP):$PATH $UP check -p scion-cli

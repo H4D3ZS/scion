@@ -65,21 +65,33 @@ the self-tests of the benchmarks, the dependency audits, release builds for a ph
 own `check --strict`, `verify`, `sdk verify`, `knowledge validate` and `docs --write`, after which the
 checkout must be clean.
 
-- **It is kept twice and compares itself.** The copy in the repository is the one that is reviewed and
-  changed. The machine that runs the gate has its own copy, and the gate's first step is that the two are the
-  same: a checkout is judged by the gate it carries, and a gate that was changed outside the repository
-  fails at once.
+- **A checkout is judged by the gate it carries.** The lock, the storage guard, the Cargo shim and the self-tests are
+  beside it in `scripts/gate/`, and nothing of it is on the machine but its state. `scripts/gate/setup.sh` prepares a
+  machine, once.
+- **It is run through the lock:** `scripts/gate/run.sh <log-name> scripts/gate/full-gate.sh`. Builds of all checkouts on a
+  machine share Cargo's files and its memory, so they wait for each other. The log is in `~/.scion-gate/logs/`
+  (`SCION_GATE_HOME` moves it).
 - **It is never piped.** `full-gate.sh | tee log` exits with the status of `tee`. Only a last line
   `full-gate: passed` is a pass; the script warns when its output is a pipe.
 - **A full disk is not a failed test.** It ends the run with exit 75 and says so.
 - **One run is not a result.** A candidate passes when independent rounds, cold and warm, pass on the same
   commit, run by somebody other than who built it.
+  `scripts/gate/round.sh <name> <worktree> <commit>` runs one, and `watch.py` beside it decides from outside whether
+  the round counts, without reading its result. A void round is kept and repeated under a new name.
 - A slow test that is ignored by default and is in no step of the gate is *not executed*, however green the
   rest is. Two were found that way in December 2026 and are steps now. When you write an `#[ignore]`d test,
   add its step.
 
-The lock that serialises builds on one machine, the storage guard and the self-test that proves each step's
-failure reaches the exit status are the machine's own and are not in the repository.
+| Script in `scripts/gate/` | What it is for |
+| --- | --- |
+| `full-gate.sh` | the steps |
+| `run.sh`, `bin/cargo`, `storage.sh` | one heavy job at a time, under the storage guard, with its log and exit status kept |
+| `env.sh` | finds the JDK, the Android SDK and the NDK of this machine; a JDK has to make a key to be taken |
+| `setup.sh` | the directories, and a storage guard built from this checkout |
+| `reclaim.sh` | frees build files with the lock held |
+| `detached.sh` | a long command in a session of its own, which a closed terminal does not end |
+| `round.sh`, `watch.py` | one independent round, and whether it counts |
+| `selftest.py`, `test_watch.py` | that a failure in each step reaches the exit status, and that each reason voids a round. The first two steps |
 
 ## Formatting
 
