@@ -534,7 +534,7 @@ fn up_to_date(
     }
     let mut cargo = runner.command();
     cargo
-        .args([linked.verb(), "-v", "--release", "--locked", "--offline", "--message-format=json", "--target", triple])
+        .args([linked.verb(), "-v", "--release", "--offline", "--message-format=json", "--target", triple])
         .args(["-p", &artifact.package_id])
         .args(&artifact.selector)
         .args(&unit.features)

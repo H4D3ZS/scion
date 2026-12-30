@@ -170,6 +170,9 @@ pub fn build_debug_apk(opts: &ShipOptions, abi: &str, features: Option<&str>) ->
 
     let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
     let _ = fs::create_dir_all(runner.target_dir());
+    if let Some(features) = features {
+        crate::lockfile::require_features(&opts.project_root, &opts.package, features, triple)?;
+    }
     // Held until the library is packaged.
     let _lock = build_lock::hold(&opts.project_root, Some(runner.target_dir()), "scion dev")?;
     let mut build = runner.command();

@@ -330,12 +330,14 @@ fn build_ios(opts: &BenchOptions) -> Result<(), String> {
     let mut cmd = runner.command();
     cmd.args([adapters.verb(), "--target", triple, "-p", &opts.package]).current_dir(&opts.project_root);
     if !opts.debug {
-        cmd.args(["--release", "--features", &devtools_feature(&opts.project_root, &opts.package)]);
+        let feature = devtools_feature(&opts.project_root, &opts.package);
+        crate::lockfile::require_features(&opts.project_root, &opts.package, &feature, triple)?;
+        cmd.args(["--release", "--features", &feature]);
     }
     adapters.finish(&mut cmd, &opts.package);
     let _lock = crate::build_lock::hold(&opts.project_root, Some(runner.target_dir()), "scion bench")?;
     if !crate::build_lock::status(&mut cmd).map_err(|e| format!("cargo: {e}"))?.success() {
-        return Err("iOS Simulator build failed".to_string());
+        return Err(crate::lockfile::why(&opts.project_root, "iOS Simulator build failed".to_string()));
     }
     let profile = if opts.debug { "debug" } else { "release" };
     let bin = runner.target_dir().join("aarch64-apple-ios-sim").join(profile).join(&opts.package);

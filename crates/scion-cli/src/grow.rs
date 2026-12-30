@@ -218,7 +218,7 @@ impl Plan {
         );
     }
 
-    fn carry_out(self, next: String) -> Result<Added, String> {
+    fn carry_out(self, mut next: String) -> Result<Added, String> {
         if let Some((file, _)) = self.created.iter().find(|(file, _)| self.root.join(file).exists()) {
             return Err(format!("{file} already exists: nothing was changed"));
         }
@@ -229,8 +229,14 @@ impl Plan {
             }
             fs::write(&path, contents).map_err(|e| format!("failed to write {file}: {e}"))?;
         }
-        let names = |files: Vec<(String, String)>| files.into_iter().map(|(file, _)| file).collect();
-        Ok(Added { created: names(self.created), changed: names(self.changed), next })
+        let names = |files: Vec<(String, String)>| files.into_iter().map(|(file, _)| file).collect::<Vec<_>>();
+        let mut changed = names(self.changed);
+        // A build takes what the lockfile has, and a feature is a crate.
+        if changed.iter().any(|file| file.ends_with("Cargo.toml")) {
+            next = format!("{}{next}", crate::lockfile::after_a_change(&self.root));
+            changed.push("Cargo.lock".to_string());
+        }
+        Ok(Added { created: names(self.created), changed, next })
     }
 }
 

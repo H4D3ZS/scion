@@ -192,7 +192,8 @@ impl ScionCargoRunner {
         self.linker.as_ref()
     }
 
-    /// Returns a `cargo` command carrying this policy; callers append the subcommand and flags.
+    /// Returns a `cargo` command carrying this policy; callers append the subcommand and flags. It changes no lockfile
+    /// ([`crate::lockfile`]).
     pub fn command(&self) -> Command {
         let mut cmd = match (&self.linker, self.kind) {
             // `mold -run` intercepts every `ld` a child spawns, including the NDK's, so it is
@@ -204,6 +205,7 @@ impl ScionCargoRunner {
             }
             _ => Command::new("cargo"),
         };
+        cmd.arg("--locked");
         if self.fork_layout {
             // The fork would only warn about `CARGO_TARGET_DIR`. Its GC deletes other targets'
             // artifacts, and a project created on an upstream host has no config guard against it.

@@ -178,6 +178,9 @@ const MCP_JSON: &str = r#"{
 }
 "#;
 
+/// What `scion dev` turns on in a debug build. As a feature of the app it is in the app's `Cargo.lock`, with all it brings.
+const HOT_RELOAD: &str = "# For `scion dev`, in debug builds. It stands here so that Cargo.lock has what it brings.\nhot-reload = [\"scion/hot-reload\"]";
+
 /// Build output, packages, and what Scion generates; plugins in `.scion/` are the app's own.
 const GITIGNORE: &str = "/target\n/dist\n.scion/*\n!.scion/plugins/\n";
 
@@ -241,6 +244,9 @@ edition = "2024"
 [lib]
 name = "{lib_ident}"
 crate-type = ["cdylib", "rlib"]
+
+[features]
+{HOT_RELOAD}
 
 [dependencies]
 {scion_dep}
@@ -329,6 +335,9 @@ edition = "2024"
 [lib]
 name = "{lib_ident}"
 crate-type = ["cdylib", "rlib"]
+
+[features]
+{HOT_RELOAD}
 
 [dependencies]
 scion.workspace = true
@@ -424,21 +433,12 @@ fn main() {{
 /// Starts the app on the versions the framework is built and tested with, and not on the newest of the day. Those can be missing
 /// on this machine, and then neither a build without a network nor `scion check` can say what the app compiles.
 ///
-/// Cargo fits the framework's lockfile to the app from what is here. Where it cannot, the app has none until its first build.
+/// Every build holds the app to its lockfile, so it begins with one. Where Cargo cannot make it, which takes a computer without a
+/// network that never built the framework, the first build says `scion lock`.
 fn with_versions_of(source: &ScionSource, mut made: ScaffoldResult) -> ScaffoldResult {
     let ScionSource::LocalPath(framework) = source else { return made };
-    let Ok(versions) = fs::read(framework.join("Cargo.lock")) else { return made };
-    let lock = made.root.join("Cargo.lock");
-    let fitted = fs::write(&lock, versions).is_ok()
-        && Command::new("cargo")
-            .args(["update", "--workspace", "--offline", "--quiet"])
-            .current_dir(&made.root)
-            .output()
-            .is_ok_and(|done| done.status.success());
-    if fitted {
+    if framework.join("Cargo.lock").is_file() && crate::lockfile::bring_along(&made.root).is_ok() {
         made.files.push("Cargo.lock".to_string());
-    } else {
-        let _ = fs::remove_file(&lock);
     }
     made
 }

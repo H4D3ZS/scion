@@ -1374,6 +1374,7 @@ fn add_command(args: &[String]) -> Result<String, String> {
         }
     }
     out.push_str("Updated Cargo.toml and scion.toml.\n");
+    out.push_str(&crate::lockfile::after_a_change(dir));
     Ok(out)
 }
 
@@ -1544,10 +1545,11 @@ fn new_command(args: &[String]) -> Result<String, String> {
         AndroidLanguage::Kotlin => ("kt", "every Android build compiles it, with Gradle"),
     };
     Ok(format!(
-        "+ {slug}: scaffolded {path}\n    - Rust API: {path}/src/lib.rs ({ty}::linked())\n    - iOS adapter: {path}/native/ios/{ty}Plugin.swift (every iOS build compiles it)\n    - Android adapter: {path}/native/android/{ty}Plugin.{extension} ({compiled})\n    - Guide: {path}/README.md\nUpdated Cargo.toml and scion.toml.\n",
+        "+ {slug}: scaffolded {path}\n    - Rust API: {path}/src/lib.rs ({ty}::linked())\n    - iOS adapter: {path}/native/ios/{ty}Plugin.swift (every iOS build compiles it)\n    - Android adapter: {path}/native/android/{ty}Plugin.{extension} ({compiled})\n    - Guide: {path}/README.md\nUpdated Cargo.toml and scion.toml.\n{lock}",
         slug = entry.slug,
         path = added,
         ty = pascal_case(&entry.slug),
+        lock = crate::lockfile::after_a_change(dir),
     ))
 }
 

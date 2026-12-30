@@ -5,7 +5,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::{CheckDiagnostic, Severity};
 use crate::scion_toml::ScionToml;
@@ -144,7 +143,7 @@ fn apps(root: &Path) -> Result<Vec<App>, String> {
 fn compiled_modules(root: &Path, package: &str) -> Result<BTreeSet<String>, String> {
     let args = [
         "tree", "--package", package, "--edges", "normal", "--target", "all", "--prefix", "none", "--format", "{p}|{f}",
-        "--offline", "--locked",
+        "--offline",
     ];
     let out = cargo(root, &args)
         .map_err(|e| format!("which sdk features `{package}` compiles is not known: {e}; run `cargo fetch` once, and check again"))?;
@@ -164,7 +163,7 @@ fn modules_in(tree: &str) -> BTreeSet<String> {
 }
 
 fn cargo(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("cargo").args(args).current_dir(root).output().map_err(|e| format!("cargo: {e}"))?;
+    let out = crate::lockfile::cargo().args(args).current_dir(root).output().map_err(|e| format!("cargo: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }

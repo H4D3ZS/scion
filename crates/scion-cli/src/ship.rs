@@ -2564,7 +2564,7 @@ pub(crate) fn cargo_artifact(
     build.stdout(file);
     let status = build_lock::status(&mut build).map_err(|e| format!("{failed}: {e}"))?;
     if !status.success() {
-        return Err(failed.to_string());
+        return Err(crate::lockfile::why(build.get_current_dir().unwrap_or(Path::new(".")), failed.to_string()));
     }
     let messages = fs::read_to_string(&messages)
         .map_err(|e| format!("failed to read {}: {e}", messages.display()))?;

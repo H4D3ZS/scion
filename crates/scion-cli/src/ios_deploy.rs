@@ -1152,7 +1152,10 @@ pub fn build_ios_app_bundle(
     let target = crate::xcode::adapters::Target { triple: "aarch64-apple-ios", optimized: true, minimum };
     let adapters = crate::xcode::adapters::prepare("scion deploy", &root, &app, target)?;
 
-    let mut cmd = Command::new("cargo");
+    if let Some(features) = features {
+        crate::lockfile::require_features(&root, &app, features, "aarch64-apple-ios")?;
+    }
+    let mut cmd = crate::lockfile::cargo();
     cmd.args([
         adapters.verb(),
         "--target",
@@ -1187,10 +1190,11 @@ pub fn build_ios_app_bundle(
     let output = crate::build_lock::output(&mut cmd)
         .map_err(|e| format!("failed to invoke cargo build for aarch64-apple-ios: {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "cargo build --target aarch64-apple-ios failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if crate::lockfile::is_stale(&stderr) {
+            return Err(crate::lockfile::refusal(&root));
+        }
+        return Err(format!("cargo build --target aarch64-apple-ios failed:\n{stderr}"));
     }
 
     let mut executable: Option<PathBuf> = None;

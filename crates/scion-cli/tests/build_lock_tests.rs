@@ -91,7 +91,7 @@ impl Sandbox {
         let metadata = json!({"workspace_root": app, "target_directory": format!("{app}/target")});
         self.tool(
             "cargo",
-            &format!("if [ \"$1\" = metadata ]; then echo '{metadata}'; exit; fi\n{script}"),
+            &format!("[ \"$1\" = --locked ] && shift\nif [ \"$1\" = metadata ]; then echo '{metadata}'; exit; fi\n{script}"),
         );
     }
 
@@ -646,10 +646,10 @@ fn no_cargo_call_bypasses_the_lock() {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
-        for (at, _) in text.match_indices("Command::new(\"cargo\")").chain(text.match_indices(".command()")) {
+        for (at, _) in text.match_indices("Command::new(\"cargo\")").chain(text.match_indices(".command()")).chain(text.match_indices("lockfile::cargo()")) {
             let call = &text[at..text.len().min(at + 200)];
-            // `update` writes a lockfile and compiles nothing.
-            let harmless = ["\"metadata\"", "\"--version\"", "\"audit\"", "\"update\""].iter().any(|arg| call.contains(arg));
+            // `update` writes a lockfile and compiles nothing. The last makes the command that is looked for here.
+            let harmless = ["\"metadata\"", "\"--version\"", "\"audit\"", "\"update\"", "\"locate-project\"", "command.arg(\"--locked\");"].iter().any(|arg| call.contains(arg));
             let function = text[..at].rfind("\nfn ").max(text[..at].rfind("\npub"));
             let end = text[at..].find("\n}\n").map_or(text.len(), |end| at + end);
             let body = &text[function.unwrap_or(0)..end];

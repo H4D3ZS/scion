@@ -300,10 +300,9 @@ fn build(app: &super::ProjectApp, udid: Option<&str>) -> Result<(Host, HarnessSl
     );
     let main = include_str!("native/harness.rs.txt").replace("{{app}}", &app.lib).replace("{{mark}}", MARK);
     super::write_harness(harness, &manifest, &main)?;
-    let kept = app.kept_in.join("native-Cargo.lock");
-    super::take_versions(app, harness, &kept)?;
+    super::take_versions(app, harness)?;
 
-    let mut cargo = Command::new("cargo");
+    let mut cargo = crate::lockfile::cargo();
     let target = if udid.is_some() { crate::dev::SIMULATOR_TARGET } else { mac_host::TARGET };
     // The native halves of the app's plugins, as in the app itself. Without them a screen over a plugin shows that it is blocked.
     let adapters = adapters::prepare("scion verify --native", &app.root, &app.package, Target::new(target, false))?;
@@ -313,7 +312,6 @@ fn build(app: &super::ProjectApp, udid: Option<&str>) -> Result<(Host, HarnessSl
         let _lock = crate::build_lock::hold(harness, None, "scion verify --native")?;
         crate::ship::cargo_artifact(&mut cargo, "scion-verify-harness", None, "the app does not build for UIKit here")?
     };
-    super::keep_versions(harness, &kept);
     let host = match udid {
         None => Host::Mac(mac_host::stage_as(&app.root, &app.package, &bin, &harness.join(format!("{}.app", app.package)))?),
         Some(udid) => Host::Simulator { udid: udid.to_string(), app: crate::dev::install_on(udid, &app.root, &app.package, &bin)? },

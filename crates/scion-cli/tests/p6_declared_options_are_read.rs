@@ -31,6 +31,7 @@ const OWNERS: &[(&str, &[&str])] = &[
     ("build", &["main.rs", "build_cache.rs", "release.rs", "ios_deploy.rs", "android_package.rs"]),
     ("check", &["main.rs", "check.rs"]),
     ("dev", &["main.rs", "dev.rs", "hot_dev.rs"]),
+    ("lock", &["lockfile.rs"]),
     ("device boot", &["main.rs"]),
     ("device list", &["main.rs"]),
     ("device screenshot", &["main.rs"]),

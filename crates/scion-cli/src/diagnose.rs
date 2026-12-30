@@ -975,7 +975,7 @@ pub const SIGNATURES: &[Signature] = &[
         subsystem: "cargo",
         needles: &["lock file", "because --locked was passed"],
         cause: "Cargo.lock is missing or does not match Cargo.toml, and `--locked` forbids updating it.",
-        fix: "Run the command once without `--locked`, review the Cargo.lock change and commit it.",
+        fix: "Run `scion lock`: it brings Cargo.lock along and shows what comes in. Look at it, and commit Cargo.lock.",
         ..BASE
     },
     Signature {

@@ -150,7 +150,7 @@ fn run_test(args: &[String]) -> Result<()> {
     if status.success() {
         Ok(())
     } else {
-        Err("scion ai test failed".into())
+        Err(crate::lockfile::why(root, "scion ai test failed".to_string()).into())
     }
 }
 

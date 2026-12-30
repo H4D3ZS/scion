@@ -97,6 +97,7 @@ const OPTIONS: &[(&str, &[&str], usize)] = &[
     ("go", &["--dir=", "--package=", "--host=", "--port#", "--once"], 1),
     ("identity", &["--tolerance#", "--width#", "--json"], 0),
     ("mcp", &["--root=", "--read-only", "--host=", "--port#"], 0),
+    ("lock", &["--dir="], 0),
     ("new", &["--dir=", "--scion-path=", "--template=", "--architecture=", "--with-skills"], 1),
     ("new feature", &[], 1),
     ("new screen", &["--feature="], 1),

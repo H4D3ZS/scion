@@ -33,6 +33,7 @@ impl Sandbox {
             "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n\
              [profile.release]\nopt-level = \"z\"\nlto = \"thin\"\nstrip = \"symbols\"\n",
         );
+        sandbox.write("app/Cargo.lock", "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n");
         sandbox.write("app/src/lib.rs", "//! Demo.\n");
         sandbox.write("app/scion.toml", "[app]\nname = \"Demo\"\n\n[links]\nscheme = \"demo\"\n");
         sandbox.write("home/.keep", "");
@@ -362,6 +363,8 @@ fn fingerprint_covers_the_workspace_around_the_app() {
     let other = |version: &str| format!("[package]\nname = \"other\"\nversion = \"{version}\"\n");
     sandbox.write("other/Cargo.toml", other("0.1.0"));
     sandbox.write("other/src/lib.rs", "");
+    let lock = || scion_cli::lockfile::bring_along(&sandbox.app()).unwrap();
+    lock();
     let mut seen = BTreeSet::from([sandbox.fingerprint(|_| {})]);
     assert!(
         !seen.insert(sandbox.fingerprint(|_| {})),
@@ -370,6 +373,7 @@ fn fingerprint_covers_the_workspace_around_the_app() {
 
     // A member the app does not use shows in the shared lockfile only.
     sandbox.write("other/Cargo.toml", other("0.2.0"));
+    lock();
     assert!(seen.insert(sandbox.fingerprint(|_| {})), "Cargo.lock");
     sandbox.write(
         "Cargo.toml",
@@ -815,6 +819,7 @@ mod cli {
             self.write("app/src/lib.rs", read("examples/hello-lippie/src/lib.rs"));
             // The versions this workspace builds with, so that Cargo has them all.
             self.write("app/Cargo.lock", read("Cargo.lock"));
+            scion_cli::lockfile::bring_along(&self.app()).unwrap();
             // `scion check` looks for an Android SDK, and a store build is refused where it finds none.
             self.write("home/Library/Android/sdk/.keep", "");
             self.audit_finds(false);
@@ -988,7 +993,6 @@ mod cli {
             "app/scion.toml",
             "[app]\nbundle_id = \"com.scion.demo\"\n[ios]\nteam_id = \"TEAM123456\"\nsigning_identity = \"Me\"\n",
         );
-        sandbox.fingerprint(|_| {}); // Has Cargo write its lockfile.
         let before = sandbox.app_files();
         // TestFlight is a store, so the app is one that passes the strict checks. Only production keeps
         // `App.xcarchive` and its dSYMs, which the next test covers.
@@ -1099,8 +1103,9 @@ mod cli {
         sandbox.tool(
             "cargo",
             &format!(
-                "case \"$1 $2\" in\n\"metadata --no-deps\") '{real}' \"$@\" | {filter} ;;\n\
-                 build*) echo '{built}' ;;\n*) exec '{real}' \"$@\" ;;\nesac"
+                "locked=; [ \"$1\" = --locked ] && {{ locked=$1; shift; }}\n\
+                 case \"$1 $2\" in\n\"metadata --no-deps\") '{real}' \"$@\" | {filter} ;;\n\
+                 build*) echo '{built}' ;;\n*) exec '{real}' $locked \"$@\" ;;\nesac"
             ),
         );
     }
@@ -1238,7 +1243,7 @@ mod cli {
         }
 
         fn builds(&self) -> usize {
-            self.sandbox.log().matches("cargo build").count()
+            self.sandbox.log().matches("cargo --locked build").count()
         }
     }
 
@@ -1351,7 +1356,7 @@ mod cli {
         }
         assert!(got_through.is_empty(), "{got_through:#?}");
         let log = sandbox.log();
-        let built = log.lines().find(|line| ["cargo build", "xcodebuild archive", "tart ", "codesign"].iter().any(|tool| line.starts_with(tool)));
+        let built = log.lines().find(|line| ["cargo --locked build", "xcodebuild archive", "tart ", "codesign"].iter().any(|tool| line.starts_with(tool)));
         assert_eq!(built, None, "{log}");
         assert_eq!(sandbox.app_files().difference(&before).filter(|path| !path.ends_with("Cargo.lock")).count(), 0);
 
@@ -1626,7 +1631,7 @@ mod cli {
         let script = read("build-native.sh");
         for expected in [
             "target=aarch64-apple-ios ",
-            "cargo rustc --target \"$target\" --release",
+            "cargo rustc --locked --target \"$target\" --release",
             "--crate-type staticlib",
             "--print native-static-libs",
             ".scion/cache/target/",
@@ -2133,8 +2138,8 @@ mod cli {
         sandbox.tool(
             "cargo",
             &format!(
-                "if [ \"$1\" = metadata ]; then echo \"{metadata}\"; exit; fi\n[ \"$1\" = rustc ] || exit 1\nscion build-lock status --json > '{}'\n\
-                 mkdir -p \"$CARGO_TARGET_DIR/$3/release\"\necho lib > \"$CARGO_TARGET_DIR/$3/release/libdemo.a\"\n\
+                "if [ \"$1\" = metadata ]; then echo \"{metadata}\"; exit; fi\n[ \"$1 $2\" = \"rustc --locked\" ] || exit 1\nscion build-lock status --json > '{}'\n\
+                 mkdir -p \"$CARGO_TARGET_DIR/$4/release\"\necho lib > \"$CARGO_TARGET_DIR/$4/release/libdemo.a\"\n\
                  echo 'note: native-static-libs: -framework \"Metal\"' >&2",
                 held.display()
             ),

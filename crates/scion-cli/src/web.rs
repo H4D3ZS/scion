@@ -23,6 +23,7 @@ fn wasm_runner() -> ScionCargoRunner {
 }
 
 fn guest_in(root: &Path, package: &str, features: &str, runner: &ScionCargoRunner) -> Result<Vec<u8>> {
+    crate::lockfile::require_features(root, package, features, "wasm32-unknown-unknown")?;
     let mut cmd = runner.command();
     cmd.current_dir(root).args([
         "build",
@@ -40,6 +41,9 @@ fn guest_in(root: &Path, package: &str, features: &str, runner: &ScionCargoRunne
     }
     let _lock = build_lock::hold(root, Some(runner.target_dir()), "scion web guest build")?;
     let out = build_lock::output(cmd.env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "z"))?;
+    if crate::lockfile::is_stale(&String::from_utf8_lossy(&out.stderr)) {
+        return Err(crate::lockfile::refusal(root).into());
+    }
     if !out.status.success() {
         return Err(format!(
             "Cargo failed: {} {}",

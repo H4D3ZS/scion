@@ -780,7 +780,7 @@ fn build_wasm_fixture(workspace: &Path) -> Result<Vec<u8>, String> {
         .unwrap_or_else(|| workspace.join("target/wasm-fixture"))
         .join(&sha256_hex(workspace.to_string_lossy().as_bytes())[..16]);
     let _lock = crate::build_lock::hold(workspace, Some(&target_dir), "scion verify (wasm guest)")?;
-    let mut cargo = Command::new("cargo");
+    let mut cargo = crate::lockfile::cargo();
     cargo
         .args(["build", "--release", "--target", TARGET, "-p", "hello-lippie-wasm", "--message-format=json"])
         .current_dir(workspace)
@@ -2441,8 +2441,8 @@ fn checkout_of(dependency: Option<&str>, asked: Option<&str>) -> Result<PathBuf,
 /// Runs the full audit against the user project at `root`: the root package's `build_app`
 /// (re-exported from its library crate) is mounted on every device-matrix scenario through a
 /// small harness crate generated in `~/.scion/cache/verify`, which depends on the project and on the
-/// Scion checkout the project builds against. It starts from the `Cargo.lock` of the project, so that the app
-/// is audited in the versions it ships with, and its own is kept in the workspace, under [`PROJECT_HARNESS_DIR`].
+/// Scion checkout the project builds against. It is built from the `Cargo.lock` of the project, so that
+/// the app is audited in the versions it ships with.
 /// Returns the harness's JSON report, where `framework` is that checkout.
 ///
 /// # Errors
@@ -2459,7 +2459,7 @@ pub fn run_verify_project(root: &Path, screen: Option<&str>) -> Result<serde_jso
 /// As [`run_verify_project`].
 pub fn run_verify_project_scoped(root: &Path, scope: &VerifyScope) -> Result<serde_json::Value, String> {
     let app = project_app(root)?;
-    let ProjectApp { package, lib, checkout, root, kept_in, .. } = &app;
+    let ProjectApp { package, lib, checkout, root, .. } = &app;
     let slots = crate::storage::reclaim::harness_dir();
     let slot = HarnessSlot::take(&slots).map_err(|e| format!("{}: {e}", slots.display()))?;
     let harness = &slot.dir;
@@ -2496,11 +2496,10 @@ fn main() {{
 "#
     );
     write_harness(harness, &manifest, &main)?;
-    let kept = kept_in.join("Cargo.lock");
-    take_versions(&app, harness, &kept)?;
+    take_versions(&app, harness)?;
 
     let _lock = crate::build_lock::hold(harness, None, "scion verify")?;
-    let mut cmd = Command::new("cargo");
+    let mut cmd = crate::lockfile::cargo();
     cmd.args(["run", "--quiet", "--manifest-path"])
         .arg(harness.join("Cargo.toml"))
         .arg("--")
@@ -2518,7 +2517,6 @@ fn main() {{
         cmd.arg(APP_DATA_ARG).arg(&app_data).env(APP_DATA_ENV, &app_data);
     }
     let out = crate::build_lock::output(&mut cmd).map_err(|e| format!("cannot run the verify harness: {e}"))?;
-    keep_versions(harness, &kept);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let report = stdout
         .lines()
@@ -2613,28 +2611,13 @@ fn write_harness(harness: &Path, manifest: &str, main: &str) -> Result<(), Strin
 }
 
 /// Gives a harness the versions of `app`: it is looked at in those it is built with. What only the harness needs is as the
-/// framework has it, and what neither has as the last run did, which `kept` holds. Another project's versions, which the
-/// slot may still hold, must not leak into this one.
-fn take_versions(app: &ProjectApp, harness: &Path, kept: &Path) -> Result<(), String> {
-    let resolved = harness.join("Cargo.lock");
-    match crate::lockfile::joined(&[&app.workspace.join("Cargo.lock"), &app.checkout.join("Cargo.lock"), kept]) {
-        Some(versions) => fs::write(&resolved, versions).map_err(|e| format!("{}: {e}", resolved.display())),
-        None => {
-            drop(fs::remove_file(&resolved));
-            Ok(())
-        }
-    }
-}
-
-/// Keeps the versions a harness was resolved to, for the next run.
-fn keep_versions(harness: &Path, kept: &Path) {
-    if let Some(dir) = kept.parent().filter(|dir| fs::create_dir_all(dir).is_ok()) {
-        // Two runs for one project may end together, so the file is replaced as a whole.
-        let partial = dir.join(format!("Cargo.lock.{}", std::process::id()));
-        if fs::copy(harness.join("Cargo.lock"), &partial).and_then(|_| fs::rename(&partial, kept)).is_err() {
-            let _ = fs::remove_file(&partial);
-        }
-    }
+/// framework has it. A crate that neither lockfile has is refused: its build script would run here, before the build that
+/// refuses it.
+fn take_versions(app: &ProjectApp, harness: &Path) -> Result<(), String> {
+    crate::lockfile::fit(harness, &[&app.workspace.join("Cargo.lock"), &app.checkout.join("Cargo.lock")])?;
+    // For whoever asks what was audited. Nothing reads it again.
+    let _ = fs::create_dir_all(&app.kept_in).and_then(|()| fs::copy(harness.join("Cargo.lock"), app.kept_in.join("Cargo.lock")));
+    Ok(())
 }
 
 #[cfg(test)]

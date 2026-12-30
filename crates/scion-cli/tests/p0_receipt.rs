@@ -25,6 +25,7 @@ impl Project {
             "crates/domain-cart/Cargo.toml",
             "[package]\nname = \"domain-cart\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         );
+        project.write("Cargo.lock", "version = 4\n\n[[package]]\nname = \"domain-cart\"\nversion = \"0.1.0\"\n");
         project.write("crates/domain-cart/src/lib.rs", "pub fn total(cents: i64) -> i64 {\n    cents\n}\n");
         project.write("scion.toml", "[sdk]\nenabled = [\"haptics\"]\n");
         project

@@ -25,6 +25,7 @@ use scion_core::hot::protocol::{DiagnosticKind, HotDiagnostic, HotMessage, Shade
 use crate::android_package;
 use crate::build_lock;
 use crate::devtools::{self, Client};
+use crate::lockfile;
 use crate::mac_host;
 use crate::ship::ShipPlatform;
 
@@ -261,6 +262,8 @@ struct Package {
     dir: PathBuf,
     /// The names the package has for its direct dependencies.
     deps: Vec<String>,
+    /// Whether it has a feature `hot-reload` of its own, as `scion new` writes it.
+    has_hot_reload: bool,
 }
 
 /// What `scion dev` needs to know about the project.
@@ -270,6 +273,8 @@ pub struct Project {
     app: Package,
     /// `path = ...` or `version = ...` for `scion-wasm-abi` in the generated guest.
     abi_source: String,
+    /// The lockfiles that the generated guest is built from: the project's, and that of the Scion checkout it uses.
+    locks: Vec<PathBuf>,
     /// Source directories to watch: the app and its local path dependencies.
     watch: Vec<PathBuf>,
 }
@@ -282,9 +287,12 @@ impl Project {
     pub fn load(root: &Path, package: &str) -> Result<Self, String> {
         // The platform of the guest. Without one Cargo wants the sources of every platform, downloads crates
         // that no build here uses, and fails without a network.
-        let mut cmd = Command::new("cargo");
+        let mut cmd = lockfile::cargo();
         cmd.args(["metadata", "--format-version", "1", "--filter-platform", "wasm32-unknown-unknown"]).current_dir(root);
         let out = run_cargo(&mut cmd, Command::output).map_err(|e| format!("cargo metadata: {e}"))?;
+        if lockfile::is_stale(&String::from_utf8_lossy(&out.stderr)) {
+            return Err(lockfile::refusal(root));
+        }
         if !out.status.success() {
             return Err(format!("cargo metadata failed:\n{}", String::from_utf8_lossy(&out.stderr)));
         }
@@ -311,6 +319,10 @@ impl Project {
             Some(p) => format!("version = \"={}\"", p["version"].as_str().unwrap_or("*")),
             None => return Err(format!("`{package}` does not depend on Scion")),
         };
+        let workspace = PathBuf::from(meta["workspace_root"].as_str().unwrap_or(&root.display().to_string()));
+        let mut locks = vec![workspace.join("Cargo.lock")];
+        let core = by_name("scion-core").filter(|p| p["source"].is_null());
+        locks.extend(core.and_then(|p| Some(dir_of(p).ancestors().nth(2)?.join("Cargo.lock"))));
         // Local path dependencies (no registry source) are watched too: edits to a shared crate
         // reload like edits to the app.
         let mut watch: Vec<PathBuf> = packages
@@ -328,15 +340,20 @@ impl Project {
         watch.sort();
         watch.dedup();
         Ok(Self {
-            root: PathBuf::from(meta["workspace_root"].as_str().unwrap_or(&root.display().to_string())),
-            app: Package { dir: dir_of(app), deps },
+            root: workspace,
+            app: Package { dir: dir_of(app), deps, has_hot_reload: app["features"].get("hot-reload").is_some() },
             abi_source,
+            locks,
             watch,
         })
     }
 
-    /// The UI crate whose `hot-reload` feature the native app is built with.
+    /// The feature that the native app is built with: its own, or that of its UI crate. What its own brings is in its
+    /// lockfile, and what the other brings may not be.
     fn hot_feature(&self) -> Option<String> {
+        if self.app.has_hot_reload {
+            return Some("hot-reload".to_string());
+        }
         ["scion-framework", "scion", "scion-ui"]
             .into_iter()
             .find(|d| self.app.deps.iter().any(|x| x == d))
@@ -373,24 +390,20 @@ debug = false
     )
 }
 
-/// Starts the guest from the project's lockfile, so that both resolve the same versions. A copy from an earlier
-/// session may be out of date, and then Cargo needs a network to complete it.
-fn copy_lockfile(project: &Path, guest: &Path) {
-    let _ = std::fs::copy(project.join("Cargo.lock"), guest.join("Cargo.lock"));
-}
-
 /// Builds the guest module.
 struct GuestBuilder {
     manifest: PathBuf,
     crate_name: String,
-    /// A generated crate (its own workspace) rather than a package of the project.
-    generated: bool,
+    /// The lockfiles a generated crate (its own workspace) is built from. None for a package of the project.
+    locks: Vec<PathBuf>,
+    /// What they said when the crate got its versions, once it has them.
+    fitted: std::cell::RefCell<Option<String>>,
 }
 
 impl GuestBuilder {
     fn new(project: &Project, opts: &HotDevOptions) -> Result<Self, String> {
         if let Some(guest) = &opts.guest {
-            return Ok(Self { manifest: project.root.join("Cargo.toml"), crate_name: guest.clone(), generated: false });
+            return Ok(Self { manifest: project.root.join("Cargo.toml"), crate_name: guest.clone(), locks: Vec::new(), fitted: Default::default() });
         }
         let digest = scion_ota::sha256_hex(project.app.dir.display().to_string().as_bytes());
         let dir = crate::paths::scion_home().join("cache").join("dev-guest").join(format!("{}-{}", opts.package, &digest[..10]));
@@ -404,28 +417,50 @@ impl GuestBuilder {
         };
         write_if_changed("Cargo.toml", &guest_manifest(&opts.package, &project.app.dir, &project.abi_source))?;
         write_if_changed("lib.rs", &format!("//! Generated by `scion dev`.\nscion_wasm_abi::export_guest_app!(app::{});\n", opts.entry))?;
-        copy_lockfile(&project.root, &dir);
-        Ok(Self { manifest: dir.join("Cargo.toml"), crate_name: format!("{}-scion-dev-guest", opts.package), generated: true })
+        let builder = Self {
+            manifest: dir.join("Cargo.toml"),
+            crate_name: format!("{}-scion-dev-guest", opts.package),
+            locks: project.locks.clone(),
+            fitted: Default::default(),
+        };
+        builder.fit()?;
+        Ok(builder)
+    }
+
+    /// Gives the generated crate the versions of the project, again whenever the project's change.
+    fn fit(&self) -> Result<(), String> {
+        let now: String = self.locks.iter().filter_map(|lock| std::fs::read_to_string(lock).ok()).collect();
+        if self.locks.is_empty() || self.fitted.borrow().as_ref() == Some(&now) {
+            return Ok(());
+        }
+        let locks: Vec<&Path> = self.locks.iter().map(PathBuf::as_path).collect();
+        lockfile::fit(self.manifest.parent().unwrap_or(Path::new(".")), &locks)?;
+        *self.fitted.borrow_mut() = Some(now);
+        Ok(())
     }
 
     /// Compiles the guest; `Ok` holds the module, `Err` the first error.
     fn build(&self) -> Result<Vec<u8>, (HotDiagnostic, String)> {
-        let mut cmd = Command::new("cargo");
+        let failed = |text: String| (HotDiagnostic::new(DiagnosticKind::Build, text), String::new());
+        self.fit().map_err(failed)?;
+        let mut cmd = lockfile::cargo();
         cmd.arg("build").arg("--manifest-path").arg(&self.manifest).args(["--lib", "--target", "wasm32-unknown-unknown", "--message-format=json-diagnostic-rendered-ansi"]);
         cmd.current_dir(self.manifest.parent().unwrap_or(Path::new(".")));
-        if !self.generated {
+        if self.locks.is_empty() {
             cmd.args(["-p", &self.crate_name]);
             // As the generated guest's own profile: no DWARF (a debug guest is ~15x larger and
             // every byte crosses the socket) and light optimization (it runs interpreted).
             cmd.env("CARGO_PROFILE_DEV_DEBUG", "false").env("CARGO_PROFILE_DEV_OPT_LEVEL", "1");
         }
-        let failed = |text: String| (HotDiagnostic::new(DiagnosticKind::Build, text), String::new());
         let project = self.manifest.parent().unwrap_or(Path::new("."));
         let _lock = build_lock::hold(project, None, "scion dev").map_err(|e| failed(e.to_string()))?;
         let output = run_cargo(&mut cmd, build_lock::output).map_err(|e| failed(format!("could not run cargo: {e}")))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let target = self.crate_name.replace('-', "_");
         let parsed = parse_cargo_messages(&stdout, &target, Some(".wasm"));
+        if lockfile::is_stale(&String::from_utf8_lossy(&output.stderr)) {
+            return Err(failed(lockfile::refusal(self.locks.first().and_then(|lock| lock.parent()).unwrap_or(project))));
+        }
         if !output.status.success() || parsed.artifact.is_none() {
             let diag = parsed.error.unwrap_or_else(|| {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -840,9 +875,10 @@ fn connect(opts: &HotDevOptions, app: Option<&mac_host::Running>) -> Result<Clie
 fn build_ios(project: &Project, opts: &HotDevOptions, target: &str, place: &str) -> Result<PathBuf, String> {
     let feature = project.hot_feature().ok_or("the app depends on neither `scion` nor `scion-ui`; pass --no-install and build it with hot-reload yourself")?;
     let adapters = crate::xcode::adapters::prepare("scion dev", &project.root, &opts.package, crate::xcode::adapters::Target::new(target, false))?;
+    lockfile::require_features(&project.root, &opts.package, &feature, target)?;
     say(&format!("Building {} for {place} ({feature}) ...", opts.package));
     let _lock = build_lock::hold(&project.root, None, "scion dev")?;
-    let mut cargo = Command::new("cargo");
+    let mut cargo = lockfile::cargo();
     cargo
         .args([adapters.verb(), "--target", target, "-p", &opts.package, "--bin", &opts.package, "--features", &feature, "--message-format=json-diagnostic-rendered-ansi"])
         .current_dir(&project.root);
@@ -851,6 +887,7 @@ fn build_ios(project: &Project, opts: &HotDevOptions, target: &str, place: &str)
     let parsed = parse_cargo_messages(&String::from_utf8_lossy(&out.stdout), &opts.package, None);
     match (out.status.success(), parsed.artifact) {
         (true, Some(bin)) => Ok(bin),
+        _ if lockfile::is_stale(&String::from_utf8_lossy(&out.stderr)) => Err(lockfile::refusal(&project.root)),
         _ => Err(parsed.rendered.unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())),
     }
 }
@@ -1087,7 +1124,7 @@ mod tests {
             std::fs::write(dir.join(name).join("Cargo.toml"), manifest).unwrap();
         }
         let app = dir.join("app");
-        copy_lockfile(core.ancestors().nth(2).unwrap(), &app);
+        lockfile::fit(&app, &[&core.ancestors().nth(2).unwrap().join("Cargo.lock")]).unwrap();
         let project = Project::load(&app, "app");
         let _ = std::fs::remove_dir_all(&dir);
         let watch = project.unwrap().watch;
@@ -1108,10 +1145,16 @@ mod tests {
             crates.join("scion")
         );
         std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
-        copy_lockfile(crates.parent().unwrap(), &dir);
+        lockfile::fit(&dir, &[&crates.join("../Cargo.lock")]).unwrap();
         let project = Project::load(&dir, "app");
+        // As `scion new` writes it: the feature is the app's own, and so is in its lockfile with all it brings.
+        let own = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap() + "[features]\nhot-reload = [\"scion/hot-reload\"]\n";
+        std::fs::write(dir.join("Cargo.toml"), own).unwrap();
+        lockfile::fit(&dir, &[&crates.join("../Cargo.lock")]).unwrap();
+        let written = Project::load(&dir, "app");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(project.unwrap().hot_feature().as_deref(), Some("scion/hot-reload"));
+        assert_eq!(written.unwrap().hot_feature().as_deref(), Some("hot-reload"));
     }
 
     #[test]
@@ -1130,18 +1173,31 @@ mod tests {
         assert!(!needs_offline("error: could not compile `app`"));
     }
 
+    /// The guest has the versions of the project, and gets them again when the project's lockfile changes in a session.
     #[test]
-    fn every_session_starts_from_the_lockfile_of_the_project() {
+    fn a_guest_follows_the_lockfile_of_the_project() {
         let dir = std::env::temp_dir().join(format!("scion_dev_guest_{}", std::process::id()));
-        let guest = dir.join("guest");
-        std::fs::create_dir_all(&guest).unwrap();
-        let seen = ["first", "changed"].map(|text| {
-            std::fs::write(dir.join("Cargo.lock"), text).unwrap();
-            copy_lockfile(&dir, &guest);
-            std::fs::read_to_string(guest.join("Cargo.lock")).unwrap()
-        });
+        std::fs::create_dir_all(dir.join("guest")).unwrap();
+        std::fs::write(dir.join("guest/lib.rs"), "").unwrap();
+        std::fs::write(dir.join("guest/Cargo.toml"), "[package]\nname = \"guest\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[lib]\npath = \"lib.rs\"\n[workspace]\n").unwrap();
+        let guest = GuestBuilder {
+            manifest: dir.join("guest/Cargo.toml"),
+            crate_name: "guest".into(),
+            locks: vec![dir.join("Cargo.lock")],
+            fitted: Default::default(),
+        };
+        assert!(guest.fit().unwrap_err().contains("scion lock"), "a project without a lockfile");
+        let lock = |more: &str| std::fs::write(dir.join("Cargo.lock"), format!("version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n{more}")).unwrap();
+        let theirs = || std::fs::metadata(dir.join("guest/Cargo.lock")).unwrap().modified().unwrap();
+        lock("");
+        guest.fit().unwrap();
+        let first = theirs();
+        guest.fit().unwrap();
+        assert_eq!(theirs(), first, "nothing changed, and it was written again");
+        lock("\n[[package]]\nname = \"other\"\nversion = \"0.1.0\"\n");
+        guest.fit().unwrap();
+        assert_ne!(theirs(), first);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(seen, ["first", "changed"]);
     }
 
     #[test]

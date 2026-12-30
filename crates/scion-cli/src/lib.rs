@@ -1,6 +1,6 @@
 //! `scion-cli` — Project Scion developer toolchain (`scion new`, `scion doctor`,
 //! `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`,
-//! `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`,
+//! `scion verify`, `scion ship`, `scion lock`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`,
 //! `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`).
 
 #![forbid(unsafe_code)]
@@ -46,7 +46,7 @@ pub mod intelligence;
 pub mod ios_deploy;
 pub mod knowledge;
 pub mod links;
-mod lockfile;
+pub mod lockfile;
 pub mod doctor;
 pub mod fingerprint;
 mod google_services;

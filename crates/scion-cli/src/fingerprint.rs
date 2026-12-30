@@ -139,8 +139,7 @@ pub fn collect_inputs(
 ) -> Result<FingerprintInputs, String> {
     let root = &opts.project_root;
     let mut inputs = FingerprintInputs::default();
-    // Resolving the crates can create or update `Cargo.lock`, so it comes before reading it.
-    let (workspace, crates) = local_crates(root, &opts.package).unwrap_or_else(|| {
+    let (workspace, crates) = local_crates(root, &opts.package)?.unwrap_or_else(|| {
         (
             workspace_root(root),
             BTreeMap::from([(opts.package.clone(), root.clone())]),
@@ -320,14 +319,22 @@ fn workspace_root(root: &Path) -> PathBuf {
 
 /// The workspace root, and the directories of `package` and the path dependencies it reaches, by
 /// crate name. `None` when Cargo cannot resolve the project offline.
-fn local_crates(root: &Path, package: &str) -> Option<(PathBuf, BTreeMap<String, PathBuf>)> {
-    let output = Command::new("cargo")
-        .args(["metadata", "--offline", "--format-version", "1"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|out| out.status.success())?;
-    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+///
+/// # Errors
+/// When the lockfile does not have what a manifest asks for: the fingerprint would be of another app than the one that is built.
+#[allow(clippy::type_complexity)]
+fn local_crates(root: &Path, package: &str) -> Result<Option<(PathBuf, BTreeMap<String, PathBuf>)>, String> {
+    let output = crate::lockfile::cargo().args(["metadata", "--offline", "--format-version", "1"]).current_dir(root).output();
+    let Ok(output) = output else { return Ok(None) };
+    if crate::lockfile::is_stale(&String::from_utf8_lossy(&output.stderr)) {
+        return Err(crate::lockfile::refusal(root));
+    }
+    Ok(output.status.success().then(|| reached(&output.stdout, package)).flatten())
+}
+
+/// The workspace and the crates in what `cargo metadata` wrote.
+fn reached(metadata: &[u8], package: &str) -> Option<(PathBuf, BTreeMap<String, PathBuf>)> {
+    let metadata: serde_json::Value = serde_json::from_slice(metadata).ok()?;
     let packages = metadata["packages"].as_array()?;
     let nodes = metadata["resolve"]["nodes"].as_array()?;
 

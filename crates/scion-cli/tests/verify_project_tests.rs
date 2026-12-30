@@ -39,8 +39,8 @@ impl Fixture {
              scion = { package = \"scion-framework\", path = \"../../used/crates/scion\" }\n",
         );
         fixture.write("ws/app/src/lib.rs", "");
-        // Builds no harness, and is Cargo for everything else.
-        let cargo = format!("#!/bin/sh\n[ \"$1\" = run ] && exit 1\nexec '{}' \"$@\"\n", env!("CARGO"));
+        // Builds no harness, and is Cargo for everything else. It keeps the lockfile that a harness began with.
+        let cargo = format!("#!/bin/sh\ncase \"$*\" in \"--locked run \"*) exit 1;; \"update --workspace --offline\") cp Cargo.lock began.lock;; esac\nexec '{}' \"$@\"\n", env!("CARGO"));
         fixture.write("bin/cargo", &cargo);
         fs::set_permissions(fixture.0.join("bin/cargo"), fs::Permissions::from_mode(0o755)).unwrap();
         fixture
@@ -90,6 +90,7 @@ impl Drop for Fixture {
 #[test]
 fn an_app_is_verified_with_the_checkout_it_compiles() {
     let fixture = Fixture::new("compiled");
+    fixture.write("used/Cargo.lock", "version = 4\n");
     for scion_src in [None, Some("used")] {
         fixture.verify(scion_src);
         let expected = format!("scion-cli = {{ path = {:?} }}", fixture.0.join("used/crates/scion-cli"));
@@ -99,7 +100,8 @@ fn an_app_is_verified_with_the_checkout_it_compiles() {
 }
 
 /// The harness resolved versions of its own, the newest of the day: an app was audited with 52 of 360 crates in other versions
-/// than it shipped with, and kept them when its lockfile changed.
+/// than it shipped with, and kept them when its lockfile changed. Now it begins with the lockfiles of the app and of the framework,
+/// and an app that has neither is not audited.
 #[test]
 fn an_app_is_verified_in_the_versions_it_is_built_with() {
     let fixture = Fixture::new("versions");
@@ -108,7 +110,7 @@ fn an_app_is_verified_in_the_versions_it_is_built_with() {
         let blocks = packages.iter().map(|(name, version)| format!("\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n"));
         format!("version = 4\n{}", blocks.collect::<String>())
     };
-    let started_from = || fs::read_to_string(fixture.0.join("home/.scion/cache/verify/0/Cargo.lock")).ok();
+    let started_from = || fs::read_to_string(fixture.0.join("home/.scion/cache/verify/0/began.lock")).ok();
     fixture.write("used/Cargo.lock", &lock(&[("jni", "0.22.4"), ("rand", "0.9.9")]));
     fixture.verify(None);
     assert_eq!(started_from(), Some(lock(&[("jni", "0.22.4"), ("rand", "0.9.9")])), "an app that was never built");
@@ -122,8 +124,9 @@ fn an_app_is_verified_in_the_versions_it_is_built_with() {
     for path in ["ws/Cargo.lock", "used/Cargo.lock"] {
         fs::remove_file(fixture.0.join(path)).unwrap();
     }
-    fs::remove_dir_all(fixture.0.join("ws").join(PROJECT_HARNESS_DIR)).unwrap();
-    fixture.verify(None);
+    fs::remove_file(fixture.0.join("home/.scion/cache/verify/0/began.lock")).unwrap();
+    let error = fixture.verify(None);
+    assert!(error.contains("no Cargo.lock to build with") && error.contains("scion lock"), "{error}");
     assert_eq!(started_from(), None);
 }
 
@@ -131,6 +134,7 @@ fn an_app_is_verified_in_the_versions_it_is_built_with() {
 #[test]
 fn verifying_a_member_leaves_nothing_inside_it() {
     let fixture = Fixture::new("member");
+    fixture.write("used/Cargo.lock", "version = 4\n");
     fixture.verify(None);
     assert!(fixture.harness().is_some());
     assert!(!fixture.0.join("ws/app/target").exists());

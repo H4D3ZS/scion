@@ -227,9 +227,12 @@ rm -f "$out/native_fingerprint"
 cd {root}
 # A static library carries no word of what it needs, and rustc has one: every framework that a crate names.
 status=0
-cargo rustc --target "$target" --release -p {package} --lib --crate-type staticlib \
+cargo rustc --locked --target "$target" --release -p {package} --lib --crate-type staticlib \
     -- --print native-static-libs 2> "$out/cargo.log" || status=$?
 cat "$out/cargo.log" >&2
+if grep -q "because --locked was passed" "$out/cargo.log"; then
+    echo "error: Cargo.lock does not have what Cargo.toml asks for. Run \`scion lock\` in "{root}", look at what it shows, and commit it" >&2
+fi
 [ "$status" = 0 ] || exit "$status"
 sed -n 's/^note: native-static-libs: //p' "$out/cargo.log" | tail -n 1 > "$SRCROOT/{NATIVE_LIBS}"
 if [ ! -s "$SRCROOT/{NATIVE_LIBS}" ]; then

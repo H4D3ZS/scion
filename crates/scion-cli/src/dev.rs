@@ -171,7 +171,7 @@ fn dev_ios(opts: &DevOptions, use_cranelift: bool) -> Result<(), String> {
 
     let mut cmd = runner.command();
     if use_cranelift {
-        cmd.arg("+nightly").env("RUSTFLAGS", "-Zcodegen-backend=cranelift");
+        cmd.env("RUSTUP_TOOLCHAIN", "nightly").env("RUSTFLAGS", "-Zcodegen-backend=cranelift");
     }
     cmd.args([adapters.verb(), "--target", triple, "-p", &opts.package]).current_dir(&opts.project_root);
     adapters.finish(&mut cmd, &opts.package);

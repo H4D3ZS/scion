@@ -93,6 +93,13 @@ fn dispatch() -> ExitCode {
             }
         }
         "new" => cmd_new(&args[1..]),
+        "lock" => match scion_cli::lockfile::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         "add" => match scion_cli::sdk_modules::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -185,6 +192,8 @@ COMMANDS:
                                         adds crates for its layers: standard has the rules (domain),
                                         enterprise also ports and stores (app-core, infra-device),
                                         fullstack also a server (backend, api-contract, infra-api)
+    lock [--dir <app>]                  Bring Cargo.lock along with a Cargo.toml that was changed by hand,
+                                        and show what comes in. No build of an app changes it
     add <module...> | add --list        Enable native SDK modules (push, camera, photos, audio,
                                         biometrics, location, secure-store, sqlite, ...): writes the
                                         [sdk] block in scion.toml and reports the Cargo features,

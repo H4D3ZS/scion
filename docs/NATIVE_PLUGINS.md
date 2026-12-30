@@ -1,8 +1,5 @@
 # Native plugins: reaching an iOS or Android SDK from a Scion app
 
-> **Plugins with a Maven library or with Kotlin are for development only, 31 December 2026.** Gradle holds every library to a checksum now, but its Android plugin can still fetch parts of the Android SDK by itself that are held to none in a repository.
-> A second independent reading proved it. For every kind of plugin: look at a changed `Cargo.lock` before you commit it, because no build refuses one yet. Both are being corrected.
-
 An app is safe Rust. What only Swift, Objective-C, Java or Kotlin can do goes into a **plugin**: a small Rust crate
 with one native file per phone. Both carry the same table of methods, and Scion compares the two when the app starts.
 A method that one side lacks is *unsupported* from then on, and is never called.
@@ -77,13 +74,15 @@ stops it with file and line, and so does a missing tool, by name.
 | a pinned `aar_url` with `aar_sha256` | Gradle | |
 | a pinned `xcframework_url` with `xcframework_sha256` | a build with Xcode | |
 
-- Versions are exact. `scion plugin lock` has Xcode and Gradle resolve them and writes the two files on the right:
-  commit them. A build takes what they pin or does not begin.
+- Versions are exact. `scion plugin lock` has Xcode and Gradle resolve them, says who publishes each new library and since
+  when, and writes the two files on the right: commit them. A build takes what they pin or does not begin.
 - **Gradle runs only for the last three rows of Android, and loads nothing without a SHA-256.** Scion brings the list
   for the Android Gradle plugin and Kotlin on macOS, Linux and Windows; your file has what your libraries bring, and
   nothing else may be in it: a trust rule or a switched-off check is refused by name. Gradle itself is 9.4.1, compared
-  with its release before it starts. Other apps are packaged without it, for a store as well. A script of your own in
-  `~/.gradle/init.d` still runs with every Gradle on your computer.
+  with its release before it starts, and has a home of its own: scripts and properties in `~/.gradle` are not read. It
+  installs nothing of the Android SDK. Other apps are packaged without it, for a store as well.
+- What is held to a checksum, and what is not, is in [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md). A plugin is a crate: when its
+  `Cargo.toml` asks for one more, every build is refused until `scion lock` has shown it to you.
 - `[plugins.<name>.ios.info_plist]` and the like in `scion.toml` stand in the place of the plugin's own table, so that
   an app can leave something out. Each build names what is left out; `without = ["CAMERA"]` under `[plugins.<name>]`
   says that it is meant.
