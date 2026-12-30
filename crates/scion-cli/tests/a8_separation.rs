@@ -327,7 +327,7 @@ fn a_starter_app_has_no_file_and_no_rule_of_a_larger_one() {
     let mut files: Vec<&str> = app.files.iter().map(String::as_str).collect();
     files.sort_unstable();
     assert_eq!(files, [
-        ".cargo/config.toml", ".gitignore", ".mcp.json", "Cargo.toml", "README.md", "crates/app-shell/Cargo.toml",
+        ".cargo/config.toml", ".gitignore", ".mcp.json", "Cargo.lock", "Cargo.toml", "README.md", "crates/app-shell/Cargo.toml",
         "crates/app-shell/src/lib.rs", "crates/design-tokens/Cargo.toml", "crates/design-tokens/src/lib.rs",
         "crates/features/home/Cargo.toml", HOME_LIB, HOME, "scion.toml", "src/lib.rs", "src/main.rs", "tests/app.rs",
     ]);

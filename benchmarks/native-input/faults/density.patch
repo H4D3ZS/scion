@@ -1,8 +1,8 @@
 diff --git a/crates/scion-android/src/jni_bridge.rs b/crates/scion-android/src/jni_bridge.rs
-index 9549062..8ef5cba 100644
+index 941d688..b25b7bd 100644
 --- a/crates/scion-android/src/jni_bridge.rs
 +++ b/crates/scion-android/src/jni_bridge.rs
-@@ -673,7 +673,7 @@ impl AndroidAppState {
+@@ -698,7 +698,7 @@ impl AndroidAppState {
          if self.runtime.needs_restyle() {
              scion_layout::lifecycle::request_rebuild();
          }
@@ -12,7 +12,7 @@ index 9549062..8ef5cba 100644
              // Text was measured in the old pixels.
              self.glyphs.clear();
 diff --git a/crates/scion-android/src/pack.rs b/crates/scion-android/src/pack.rs
-index ec16774..c010b9a 100644
+index c9a9be2..4a8fea0 100644
 --- a/crates/scion-android/src/pack.rs
 +++ b/crates/scion-android/src/pack.rs
 @@ -1988,7 +1988,7 @@ impl AndroidFramePacker {
@@ -25,15 +25,16 @@ index ec16774..c010b9a 100644
  
      /// Resolves screen-space frames into parent-relative Android dp coordinates and encodes
 diff --git a/crates/scion-core/src/runtime.rs b/crates/scion-core/src/runtime.rs
-index 2bc02a6..aa6f9e5 100644
+index 566b0a0..9c8dbf9 100644
 --- a/crates/scion-core/src/runtime.rs
 +++ b/crates/scion-core/src/runtime.rs
-@@ -1056,13 +1056,12 @@ impl Runtime {
+@@ -1057,14 +1057,13 @@ impl Runtime {
          let viewport = Viewport { dark_mode: self.appearance.is_dark(viewport.dark_mode), ..viewport };
          if self.viewport != viewport {
              let font_rescaled = self.viewport.font_scale != viewport.font_scale;
 -            let redensified = self.viewport.scale_factor != viewport.scale_factor;
-             self.needs_restyle |= self.root.is_some() && self.viewport.dark_mode != viewport.dark_mode;
+             // The builder chose colors by the one and computes sizes from the other, and it ran once.
+             self.needs_restyle |= self.root.is_some() && (font_rescaled || self.viewport.dark_mode != viewport.dark_mode);
              self.viewport = viewport;
              self.layout_dirty = true;
              let mut store = self.signals.borrow_mut();
@@ -43,7 +44,7 @@ index 2bc02a6..aa6f9e5 100644
                      store.mark_node_dirty(id);
                  }
              }
-@@ -2535,7 +2534,7 @@ impl Runtime {
+@@ -2537,7 +2536,7 @@ impl Runtime {
          // The platform multiplies sizes by these scales when it applies an op, so a new scale needs
          // the op again. `scion-layout` does the same for frames.
          let scales = (self.viewport.font_scale, self.viewport.scale_factor);
@@ -52,7 +53,7 @@ index 2bc02a6..aa6f9e5 100644
  
          if redensified || node.transform != snapshot.transform {
              if let Some(transform) = node.transform {
-@@ -2569,7 +2568,7 @@ impl Runtime {
+@@ -2571,7 +2570,7 @@ impl Runtime {
          let resolved_text_style = node.resolved_text_style(&self.viewport);
          // As at mount: a node with nothing of its own is left with the native look.
          let has_text_style = node.is_text_bearing() || resolved_text_style != ResolvedTextStyle::default();

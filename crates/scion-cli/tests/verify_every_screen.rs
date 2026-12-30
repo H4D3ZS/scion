@@ -80,7 +80,8 @@ fn planted_screen(cx: &mut UiContext<'_>, id: &str) {
             cx.button("Send").a11y_hint("Send").min_height(48.0);
         }
         "truncated" => {
-            cx.text("Three things to do before the end of the month").width(120.0).height(10.0);
+            // Wide enough for every word at every size, so that the height is its one fault.
+            cx.text("Three things to do before the end of the month").width(280.0).height(10.0);
         }
         "faint" => {
             cx.vstack(|cx| {

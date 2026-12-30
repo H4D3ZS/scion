@@ -648,7 +648,8 @@ fn no_cargo_call_bypasses_the_lock() {
         let text = fs::read_to_string(&path).unwrap();
         for (at, _) in text.match_indices("Command::new(\"cargo\")").chain(text.match_indices(".command()")) {
             let call = &text[at..text.len().min(at + 200)];
-            let harmless = ["\"metadata\"", "\"--version\"", "\"audit\""].iter().any(|arg| call.contains(arg));
+            // `update` writes a lockfile and compiles nothing.
+            let harmless = ["\"metadata\"", "\"--version\"", "\"audit\"", "\"update\""].iter().any(|arg| call.contains(arg));
             let function = text[..at].rfind("\nfn ").max(text[..at].rfind("\npub"));
             let end = text[at..].find("\n}\n").map_or(text.len(), |end| at + end);
             let body = &text[function.unwrap_or(0)..end];
