@@ -346,7 +346,9 @@ impl Workspace {
             {
                 return Err(format!("renames are not supported ({old} -> {new})"));
             }
-            if plan.iter().any(|(p, ..)| p == &rel) {
+            // `./a.rs` is `a.rs`, and so is `A.rs` where the disk ignores case. The second would undo the first.
+            let on_disk = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            if plan.iter().any(|(_, planned, ..)| on_disk(planned) == on_disk(&path)) {
                 return Err(format!("{rel} appears twice in the diff"));
             }
             let is_create = file.old.is_none();
@@ -386,6 +388,8 @@ impl Workspace {
         for (rel, path, content, action, hunks) in plan {
             let previous = fs::read_to_string(&path).ok();
             let result = match &content {
+                // Two new names can be one file, too, and that shows when the first is there.
+                Some(_) if action == "created" && path.symlink_metadata().is_ok() => Err("it exists by now".to_string()),
                 Some(text) => atomic_write(&path, text),
                 None => fs::remove_file(&path).map_err(|e| e.to_string()),
             };
@@ -961,6 +965,29 @@ mod tests {
         assert!(fs::read_to_string(root.join("src/main.rs"))
             .unwrap()
             .starts_with("fn main() {\n"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The names were compared as they were written, so the second part was applied to the file as it was before the first.
+    #[test]
+    fn patch_apply_knows_one_file_by_each_of_its_names() {
+        let root = temp_root("twonames");
+        let ws = Workspace::open(&root, false).unwrap();
+        let ignores_case = root.join("CARGO.TOML").exists();
+        let edit = |name: &str| format!("--- a/{name}\n+++ b/{name}\n@@ -1,1 +1,1 @@\n-[package]\n+[package] # {name}\n");
+        let create = |name: &str| format!("--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,1 @@\n+{name}\n");
+        let before = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        for (first, second, is_one_file) in [("Cargo.toml", "./Cargo.toml", true), ("Cargo.toml", "CARGO.TOML", ignores_case)] {
+            if is_one_file {
+                let err = ws.patch_apply(&(edit(first) + &edit(second))).unwrap_err();
+                assert!(err.contains("appears twice"), "{second}: {err}");
+                assert_eq!(fs::read_to_string(root.join("Cargo.toml")).unwrap(), before);
+            }
+        }
+        assert!(ws.patch_apply(&(create("new.txt") + &create("./new.txt"))).unwrap_err().contains("appears twice"));
+        let both = ws.patch_apply(&(create("new.txt") + &create("NEW.txt")));
+        assert_eq!(both.is_err(), ignores_case, "{both:?}");
+        assert_eq!(root.join("new.txt").exists(), !ignores_case, "the first is taken back");
         let _ = fs::remove_dir_all(&root);
     }
 
