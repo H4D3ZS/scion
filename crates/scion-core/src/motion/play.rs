@@ -8,7 +8,7 @@
 use std::cell::Cell;
 
 use super::{
-    color_at, lands_at, step_leaf, Channel, Curve, Driver, DriverState, Lane, MotionColor, MotionEngine,
+    color_at, lands_at, step_leaf, Channel, Curve, Driver, DriverState, GhostId, Lane, MotionColor, MotionEngine,
     MotionPriority, Over, RepeatCount, SpringConfig, Timing, Track, MIN_CYCLE_SECS,
 };
 use crate::id::NodeId;
@@ -449,8 +449,27 @@ impl MotionEngine {
 
     /// Ends the motion of the tracks `which` picks because motion is reduced now: at once, except
     /// that the opacity and color of a play and the opacity of an entrance or an exit fade.
+    ///
+    /// An exit that only travels has no opacity to fade with, and would be gone at once. It gets one.
     pub(super) fn land(&mut self, which: impl Fn(&Track) -> bool) {
+        let opacity = Lane::Channel(Channel::Opacity);
+        let fades = |ghost| self.tracks.iter().any(|t| t.active && t.exit_ghost == Some(ghost) && t.lane == opacity);
+        let mut bare: Vec<(GhostId, MotionPriority)> = Vec::new();
+        for track in self.tracks.iter().filter(|t| t.active && which(t)) {
+            if let Some(ghost) = track.exit_ghost
+                && !fades(ghost)
+                && !bare.iter().any(|(known, _)| *known == ghost)
+            {
+                bare.push((ghost, track.priority));
+            }
+        }
         self.land_over(REDUCED_FADE_SECS, which);
+        for (ghost, priority) in bare {
+            let shown = self.pose(ghost.0).copied().unwrap_or_else(|| self.declared(ghost.0)).opacity;
+            let driver = Driver::Timing(Timing::new(0.0, Curve::linear()));
+            let id = self.start_exit(ghost, Channel::Opacity, shown, 0.0, 0.0, driver, priority);
+            self.tracks[id.index as usize].land(REDUCED_FADE_SECS);
+        }
     }
 
     /// Sends the tracks `which` picks to where they would have ended, with `fade` seconds for the

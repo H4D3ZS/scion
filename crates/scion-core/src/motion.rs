@@ -2960,28 +2960,36 @@ mod tests {
 
     #[test]
     fn an_exit_that_is_playing_when_motion_is_reduced_fades_on_and_stays_where_it_is() {
-        let mut e = MotionEngine::new();
-        let row = node(1);
-        e.exit(row, &Preset::FadeOutDown(24.0), (100.0, 40.0));
-        for _ in 0..4 {
-            e.step(1.0 / 60.0);
-        }
-        let before = *e.pose(row).unwrap();
-        assert!(before.opacity > 0.2 && before.opacity < 0.95 && before.translate_y > 1.0, "{before:?}");
-        e.set_system_reduce_motion(true);
-        let mut frames = 0;
-        loop {
-            e.step(1.0 / 60.0);
-            let pose = *e.pose(row).expect("it is on screen");
-            assert_eq!(pose.translate_y, before.translate_y, "it goes on travelling");
-            assert!(pose.opacity < before.opacity);
-            frames += 1;
-            if !e.take_completed_exits().is_empty() {
-                break;
+        // One that fades, and two that only travel: a way of their own, and their width.
+        for preset in [Preset::FadeOutDown(24.0), Preset::SlideOutRight(80.0), Preset::SlideOutRight(0.0)] {
+            let mut e = MotionEngine::new();
+            let row = node(1);
+            e.exit(row, &preset, (100.0, 40.0));
+            for _ in 0..4 {
+                e.step(1.0 / 60.0);
             }
-            assert!(frames < 600, "it never ends");
+            let before = *e.pose(row).unwrap();
+            let place = |pose: &MotionFrame| (pose.translate_x, pose.translate_y);
+            assert!(before.opacity > 0.2 && place(&before).0.abs() + place(&before).1.abs() > 1.0, "{preset:?}: {before:?}");
+            e.set_system_reduce_motion(true);
+            let (mut frames, mut shown) = (0, before.opacity);
+            loop {
+                e.step(1.0 / 60.0);
+                let pose = *e.pose(row).expect("it is on screen");
+                assert_eq!(place(&pose), place(&before), "{preset:?} goes on travelling");
+                assert!(pose.opacity < shown, "{preset:?}: {} after {shown}", pose.opacity);
+                shown = pose.opacity;
+                frames += 1;
+                let gone = e.take_completed_exits();
+                if !gone.is_empty() {
+                    assert_eq!(gone, [GhostId(row)]);
+                    break;
+                }
+                assert!(frames < 600, "{preset:?} never ends");
+            }
+            assert!((8..=11).contains(&frames), "{preset:?} took {frames} frames");
+            assert!(shown <= 0.001 && e.is_idle(), "{preset:?} ended at {shown}");
         }
-        assert!((8..=11).contains(&frames), "{frames} frames");
     }
 
     #[test]
