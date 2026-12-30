@@ -202,6 +202,19 @@ public final class PlayBillingTest {
                 same(test.play.opens + third.end(), "1nothing", "and opens the screen");
             }
         });
+        scenario("a_service_that_goes_away_while_it_connects_ends_all_who_wait", () -> {
+            PlayBillingTest test = new PlayBillingTest(false);
+            Asked first = test.new Asked("owned", "{}"), second = test.buyCoins();
+            test.play.connecting.onBillingServiceDisconnected();
+            same(first.end() + ", " + second.end(), "blocked offline, blocked offline", "nobody waits for ever");
+            Asked third = test.buyCoins();
+            same(test.play.connections, 2, "it connects again");
+            test.play.connect(BillingResponseCode.OK);
+            same(test.play.opens + third.end(), "1nothing", "and opens the screen");
+            // Later the library does it by itself, and nobody is told of it.
+            test.play.connecting.onBillingServiceDisconnected();
+            same(third.end(), "nothing", "the screen is open, and the customer has not answered");
+        });
         scenario("products_with_every_offer", () -> {
             PlayBillingTest test = new PlayBillingTest(true);
             JSONObject found = test.new Asked("products", "{\"one_time\":[\"coins\"],\"subscriptions\":[\"pro\"]}").passed();

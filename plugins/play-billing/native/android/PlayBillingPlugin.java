@@ -149,6 +149,17 @@ public final class PlayBillingPlugin extends ScionPlugin implements PurchasesUpd
         client.startConnection(new BillingClientStateListener() {
             @Override
             public void onBillingSetupFinished(BillingResult result) {
+                end(result);
+            }
+
+            @Override
+            public void onBillingServiceDisconnected() {
+                // The library connects again at the next call. Whoever waited for this connection must not wait for ever: nothing was
+                // sent for them yet, so they can ask again.
+                end(BillingResult.newBuilder().setResponseCode(BillingResponseCode.SERVICE_DISCONNECTED).build());
+            }
+
+            private void end(BillingResult result) {
                 List<Runnable> work;
                 List<Call> calls;
                 synchronized (PlayBillingPlugin.this) {
@@ -165,11 +176,6 @@ public final class PlayBillingPlugin extends ScionPlugin implements PurchasesUpd
                         refuse(calls.get(i), result, false);
                     }
                 }
-            }
-
-            @Override
-            public void onBillingServiceDisconnected() {
-                // The library connects again at the next call.
             }
         });
     }

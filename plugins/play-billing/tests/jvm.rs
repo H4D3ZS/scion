@@ -93,5 +93,5 @@ fn the_adapter_says_what_the_library_says() {
     let mut java = jdk("java");
     let said = run(java.args(["-Dfile.encoding=UTF-8", "-cp"]).arg(paths(&[&stubs, &classes, &json, &billing, &android])).arg("dev.scion.runner.PlayBillingTest"));
     print!("{said}");
-    assert_eq!(said.lines().filter(|line| line.starts_with("passed ")).count(), 15, "a scenario did not run");
+    assert_eq!(said.lines().filter(|line| line.starts_with("passed ")).count(), 16, "a scenario did not run");
 }
