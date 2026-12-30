@@ -187,6 +187,13 @@ impl Workspace {
         Ok(())
     }
 
+    /// The name of the file at a [resolved](Self::resolve) `path` below the root, as the disk has it. A disk can open
+    /// `a.plist` under other names too: in another case, and on a Mac with a `ſ` for the `s`.
+    fn name_on_disk(&self, path: &Path) -> String {
+        let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        real.strip_prefix(&self.root).unwrap_or(&real).to_string_lossy().into_owned()
+    }
+
     /// Reads a text file inside the root.
     ///
     /// # Errors
@@ -198,7 +205,8 @@ impl Workspace {
 
     /// The `text` of the file `rel` as an agent may see it: the same lines, with the credentials masked.
     pub fn masked(&self, rel: &str, text: &str) -> String {
-        redact::mask_file(rel, text, &self.secrets)
+        let name = self.resolve(rel).map_or_else(|_| rel.to_string(), |path| self.name_on_disk(&path));
+        redact::mask_file(&name, text, &self.secrets)
     }
 
     /// Takes credentials out of every string in `value`, which was read from a file of the project.
@@ -355,7 +363,7 @@ impl Workspace {
                 fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?
             };
             let patched = apply_hunks(&current, &file.hunks, &rel)?;
-            if redact::uncovers(&rel, &current, &patched, &self.secrets) {
+            if redact::uncovers(&self.name_on_disk(&path), &current, &patched, &self.secrets) {
                 return Err(format!("{rel}: with this patch a line could be read that is masked as a secret now; edit the file yourself"));
             }
             if is_delete {
@@ -836,6 +844,12 @@ mod tests {
         ] {
             let err = patch(file, body).unwrap_err();
             assert!(err.contains("masked as a secret") && !err.contains("hunter2"), "{body}: {err}");
+        }
+        // Under another name for the same file. Where the disk has no such file, there is nothing to patch.
+        for name in ["a.YAML", "A.yaml", "a.yaml/.", "./a.yaml"] {
+            let err = patch(name, "@@ -2,1 +2,1 @@\n-  password: |\n+  note: |\n").unwrap_err();
+            assert!(err.contains("masked as a secret") || !root.join(name).exists(), "{name}: {err}");
+            assert!(ws.read_text(name).is_err() || !ws.masked(name, yaml).contains("hunter2"), "{name}");
         }
         assert_eq!(fs::read_to_string(root.join("k.txt")).unwrap(), key);
         assert_eq!(fs::read_to_string(root.join("a.yaml")).unwrap(), yaml);

@@ -440,6 +440,32 @@ fn last_name(text: &str) -> &str {
     text.rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))).next().unwrap_or_default()
 }
 
+/// The end of `text`, at most `len` bytes of it: a line can be a whole file long.
+fn tail(text: &str, len: usize) -> &str {
+    let start = (text.len().saturating_sub(len)..).find(|at| text.is_char_boundary(*at));
+    &text[start.unwrap_or(text.len())..]
+}
+
+/// Ranges in the order in which they begin, asked for one place after another.
+struct Cover<I: Iterator<Item = std::ops::Range<usize>>> {
+    ranges: std::iter::Peekable<I>,
+    to: usize,
+}
+
+impl<I: Iterator<Item = std::ops::Range<usize>>> Cover<I> {
+    fn new(ranges: impl IntoIterator<IntoIter = I>) -> Self {
+        Self { ranges: ranges.into_iter().peekable(), to: 0 }
+    }
+
+    /// Whether one of them holds `at`, which is not before the last place that was asked for.
+    fn holds(&mut self, at: usize) -> bool {
+        while let Some(range) = self.ranges.next_if(|range| range.start <= at) {
+            self.to = self.to.max(range.end);
+        }
+        at < self.to
+    }
+}
+
 /// Where the signs are in `line`, `=` or `:`, that give a value to the name of a secret.
 fn names_before_signs(line: &str) -> impl Iterator<Item = usize> {
     let signs = line.char_indices().filter(|(_, c)| matches!(c, '=' | ':'));
@@ -448,8 +474,8 @@ fn names_before_signs(line: &str) -> impl Iterator<Item = usize> {
         let compares = right.starts_with(['=', '>']) || left.ends_with(['=', '!', '<', '>']);
         let in_a_path = sign == ':' && (right.starts_with(':') || left.ends_with(':'));
         // `API_KEY: &str`: the name stands before the type.
-        let before_type = left.rfind(": ").map_or("", |colon| &left[..colon]);
-        let named = names_a_secret(last_name(left)) || (sign == '=' && names_a_secret(last_name(before_type)));
+        let before_type = || tail(left, 200).rsplit_once(": ").map_or("", |(name, _)| name);
+        let named = names_a_secret(last_name(left)) || (sign == '=' && names_a_secret(last_name(before_type())));
         (named && !compares && !in_a_path).then_some(at)
     })
 }
@@ -491,20 +517,46 @@ fn mask_line_secrets(line: &str) -> String {
     if values.is_empty() {
         return masked;
     }
+    let mut values = Cover::new(values);
     let pairs = line.char_indices().zip(masked.chars());
-    pairs.map(|((at, c), hidden)| if !values.iter().any(|value| value.contains(&at)) || c.is_whitespace() || matches!(c, '"' | '\'') { hidden } else { '*' }).collect()
+    pairs.map(|((at, c), hidden)| if !values.holds(at) || c.is_whitespace() || matches!(c, '"' | '\'') { hidden } else { '*' }).collect()
 }
 
-/// Whether files with this extension are programs. There a name and a type look like a label and its value.
-fn is_program(extension: &str) -> bool {
-    matches!(extension, "rs" | "java" | "kt" | "swift" | "m" | "h" | "js" | "ts" | "css" | "html")
+/// What the name of a file says about what stands in it. A disk may ignore case, so this does.
+struct FileKind {
+    /// An `.env` file, in which every value is taken for a secret.
+    is_env: bool,
+    extension: String,
 }
 
-/// A line of the file `path` without the credentials in it. In a program a name and a type look like a
+impl FileKind {
+    fn of(path: &str) -> Self {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+        let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_string()).unwrap_or_default();
+        Self { is_env: name.starts_with(".env"), extension }
+    }
+
+    /// Whether it is a program. There a name and a type look like a label and its value.
+    fn is_program(&self) -> bool {
+        const PROGRAMS: &[&str] = &["rs", "java", "kt", "swift", "m", "h", "js", "ts", "css", "html"];
+        PROGRAMS.contains(&self.extension.as_str())
+    }
+
+    fn is_yaml(&self) -> bool {
+        matches!(self.extension.as_str(), "yaml" | "yml")
+    }
+
+    /// What can stand around a text in it. In most programs `'` stands around one character, or before a lifetime.
+    fn quotes(&self) -> &'static [char] {
+        let one = self.is_program() && !matches!(self.extension.as_str(), "js" | "ts" | "css" | "html");
+        if one { &['"'] } else { &['"', '\'', '`'] }
+    }
+}
+
+/// A line of a file of this `kind` without the credentials in it. In a program a name and a type look like a
 /// label and its value (`token: &str`), so there only string literals and recognisable tokens are masked.
-pub(crate) fn mask_file_line(path: &str, line: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    if name.starts_with(".env") {
+fn mask_file_line(kind: &FileKind, line: &str) -> String {
+    if kind.is_env {
         return match line.split_once('=') {
             Some((key, value)) if !value.trim().is_empty() => format!("{key}={REDACTION_PLACEHOLDER}"),
             // A comment can hold one too.
@@ -512,28 +564,28 @@ pub(crate) fn mask_file_line(path: &str, line: &str) -> String {
         };
     }
     let masked = mask_line_secrets(line);
-    let extension = name.rsplit_once('.').map(|(_, extension)| extension).unwrap_or_default();
-    if !is_program(extension) {
+    if !kind.is_program() {
         return masked;
     }
     let tokens = bare_tokens(line);
-    let (mut in_literal, mut previous) = (false, ' ');
+    let (mut quote, mut escaped) = (None, false);
     let pairs = line.char_indices().zip(masked.chars());
     pairs
         .map(|((at, c), hidden)| {
-            if c == '"' && previous != '\\' {
-                in_literal = !in_literal;
+            let in_literal = quote.is_some();
+            if !escaped && quote.is_none_or(|quote| quote == c) && kind.quotes().contains(&c) {
+                quote = if in_literal { None } else { Some(c) };
             }
-            previous = c;
+            escaped = c == '\\' && !escaped;
             let is_token = tokens.iter().any(|(start, end)| (*start..*end).contains(&at));
             if in_literal || is_token { hidden } else { c }
         })
         .collect()
 }
 
-/// The lines of the file `path` without `known` secrets and without those that [stand on several](over_lines).
-fn lines_without_known<'a>(path: &str, text: &'a str, known: &'a [String]) -> impl Iterator<Item = String> + 'a {
-    let hidden = over_lines::find(path, text);
+/// The lines of a file of this `kind` without `known` secrets and without those that [stand on several](over_lines).
+fn lines_without_known<'a>(kind: &FileKind, text: &'a str, known: &'a [String]) -> impl Iterator<Item = String> + use<'a> {
+    let hidden = over_lines::find(kind, text);
     over_lines::lines(text).into_iter().map(move |range| {
         let line = &text[range.clone()];
         let first = hidden.partition_point(|part| part.end <= range.start);
@@ -542,16 +594,20 @@ fn lines_without_known<'a>(path: &str, text: &'a str, known: &'a [String]) -> im
             return known.iter().fold(line.to_string(), |shown, secret| shown.replace(secret.as_str(), REDACTION_PLACEHOLDER));
         }
         // With asterisks in it, a known secret would no longer be found.
-        let known: Vec<_> = known.iter().flat_map(|secret| line.match_indices(secret.as_str())).map(|(at, secret)| at..at + secret.len()).collect();
-        let is_hidden = |at: usize| parts.iter().any(|part| part.contains(&(range.start + at))) || known.iter().any(|part| part.contains(&at));
-        line.char_indices().map(|(at, c)| if !is_hidden(at) || c.is_whitespace() || matches!(c, '"' | '\'') { c } else { '*' }).collect()
+        let known = known.iter().flat_map(|secret| line.match_indices(secret.as_str())).map(|(at, secret)| range.start + at..range.start + at + secret.len());
+        let mut parts: Vec<_> = parts.into_iter().cloned().chain(known).collect();
+        parts.sort_by_key(|part| part.start);
+        let mut parts = Cover::new(parts);
+        let shown = |(at, c): (usize, char)| if !parts.holds(range.start + at) || c.is_whitespace() || matches!(c, '"' | '\'') { c } else { '*' };
+        line.char_indices().map(shown).collect()
     })
 }
 
 /// The text of the file `path` as an agent may see it: every line through [`mask_file_line`], and without
 /// private keys, values that stand on several lines and `known` secrets.
 pub(crate) fn mask_file(path: &str, text: &str, known: &[String]) -> String {
-    let lines = lines_without_known(path, text, known).map(|line| mask_file_line(path, &line));
+    let kind = FileKind::of(path);
+    let lines = lines_without_known(&kind, text, known).map(|line| mask_file_line(&kind, &line));
     lines.collect::<Vec<_>>().join("\n")
 }
 
@@ -560,13 +616,14 @@ pub(crate) fn mask_file(path: &str, text: &str, known: &[String]) -> String {
 pub(crate) fn find_in_file(path: &str, text: &str, known: &[String], query: &str) -> Vec<(usize, String)> {
     // Masking puts asterisks over a line, and only in `.env` files other text. So a line without the query has
     // it after masking only if the query has an asterisk, and the slow part can be left out.
-    let masking_adds_no_hit = !query.contains('*') && !path.rsplit('/').next().unwrap_or(path).starts_with(".env");
+    let kind = FileKind::of(path);
+    let masking_adds_no_hit = !query.contains('*') && !kind.is_env;
     let mut found = Vec::new();
-    for (at, line) in lines_without_known(path, text, known).enumerate() {
+    for (at, line) in lines_without_known(&kind, text, known).enumerate() {
         if masking_adds_no_hit && !line.contains(query) {
             continue;
         }
-        let shown = mask_file_line(path, &line);
+        let shown = mask_file_line(&kind, &line);
         if shown.contains(query) {
             found.push((at, shown));
         }
@@ -582,9 +639,19 @@ pub(crate) fn uncovers(path: &str, old: &str, new: &str, known: &[String]) -> bo
     for (line, shown) in old.lines().zip(was.lines()) {
         shown_as.entry(line).or_default().insert(shown);
     }
-    // A line that could be read somewhere before is no secret.
-    let shows_more = |line: &str, shown: &str| shown_as.get(line).is_some_and(|before| !before.contains(line) && !before.contains(shown));
-    new.lines().zip(is.lines()).any(|(line, shown)| shows_more(line, shown))
+    // What could be read of the same line anywhere before is no secret.
+    let is_new = |line: &str, shown: &str| shown_as.get(line).is_some_and(|before| before.iter().all(|before| shows_more(line, before, shown)));
+    new.lines().zip(is.lines()).any(|(line, shown)| is_new(line, shown))
+}
+
+/// Whether `shown` has a character of `line` that is hidden in `before`. Masking puts an asterisk in the place of
+/// each. Where it put a word instead, any other text counts.
+fn shows_more(line: &str, before: &str, shown: &str) -> bool {
+    let len = |text: &str| text.chars().count();
+    if before == shown || len(before) != len(line) || len(shown) != len(line) {
+        return before != shown;
+    }
+    line.chars().zip(before.chars()).zip(shown.chars()).any(|((c, before), shown)| before != c && shown == c)
 }
 
 /// Takes the credentials and `known` secrets out of every string in `value`.
@@ -608,6 +675,10 @@ pub(crate) fn mask_value(value: &mut Value, known: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mask_file_line(path: &str, line: &str) -> String {
+        super::mask_file_line(&FileKind::of(path), line)
+    }
 
     #[test]
     fn a_debug_text_keeps_no_value_named_after_a_secret() {
@@ -696,6 +767,21 @@ mod tests {
         // A program that only names the first line of a key goes on being a program.
         let code = "let first = \"-----BEGIN PRIVATE KEY-----\";\nlet next = first.len();";
         assert_eq!(mask_file("a.rs", code, &[]), code);
+    }
+
+    #[test]
+    fn a_change_uncovers_a_line_only_if_more_of_it_is_shown() {
+        let uncovers = |old: &str, new: &str| super::uncovers("a.yaml", old, new, &[]);
+        let block = "password: |\n  a b\nuser: x\n";
+        assert!(uncovers(block, "note: |\n  a b\nuser: x\n"));
+        assert!(!uncovers(block, "token: >\n  a b\nuser: x\n"));
+        assert!(!uncovers(block, "password: |\n  a c\nuser: y\n"));
+        // The same line could be read elsewhere.
+        assert!(!uncovers("password: |\n  a b\nnote: |\n  a b\n", "note: |\n  a b\n"));
+        // Masked in part before, and as a whole after it.
+        let part = "note: |\n  ada token=hunter2\n";
+        assert!(!uncovers(part, "secret: |\n  ada token=hunter2\n"));
+        assert!(uncovers("secret: |\n  ada token=hunter2\n", part));
     }
 
     #[test]
