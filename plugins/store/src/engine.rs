@@ -2,28 +2,32 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::Poll;
 
 use scion_core::{Bloc, Effect, LifecycleEvent, Signal, UiContext};
 use scion_store_contract::catalog::{Catalog, Line};
-use scion_store_contract::access::{Entitlement, Fact};
-use scion_store_contract::claim::{Claim, Claimed};
+use scion_store_contract::access::{Entitlement, Fact, Source};
+use scion_store_contract::claim::{Act, Ask, Claim, Held, MOST_NAMES, Refusal, Spend};
 use scion_store_contract::tally::key;
-use scion_store_contract::{Checked, Period, Product, ProductId, ProductKind, Purchase, Shop as Which};
+use scion_store_contract::{Checked, Environment, Product, ProductId, ProductKind, Purchase, Shop as Which};
 
 use crate::error::{StoreError, Why};
 use crate::jobs::Jobs;
-use crate::ledger::{Granted, Keep, Ledger, Open, SecureKeep, is_paid};
+use crate::ledger::{At, Granted, Keep, Ledger, Open, SecureKeep, Step, is_paid};
 use crate::server::Server;
-use crate::shop::{Event, Later, Order, Shelf, Shop};
+use crate::shop::{Account, Event, Later, Move, Order, Shelf, Shop};
+
+const HOUR: u64 = 3_600_000;
 
 /// What the app does itself for a purchase, such as a line in its own database.
 ///
-/// It is called before the purchase is written down and finished. **It can be called twice for one purchase**, when the
-/// app ends in between, so it has to look for [`Purchase::id`] first. Coins and access need none of this: the book of
-/// the store has them.
+/// It is called once for a purchase, before that is written down and finished: when somebody paid, and again when a refund was
+/// reversed. **It is called a second time if the app ends in between**, so it has to look for [`Purchase::id`] first. An
+/// error means that it was not delivered: the purchase is not finished and comes again. Coins and access need none of this:
+/// the book of the store has them.
 pub type Deliver = Rc<dyn Fn(&Purchase) -> Later<()>>;
 
 /// What is in the shop window.
@@ -46,6 +50,8 @@ pub enum Bought {
     Given,
     /// The store took it, and the app's server has not said that it is stored. It goes on asking.
     Confirming,
+    /// The change of the plan is arranged, and begins when the plan of now ends. Nothing new is open yet.
+    Later,
 }
 
 /// The last thing that happened after somebody tapped.
@@ -53,7 +59,7 @@ pub enum Bought {
 pub enum Said {
     /// A purchase ended.
     Purchase(ProductId, Result<Bought, StoreError>),
-    /// The purchases were asked for again. How many there are.
+    /// The purchases were asked for again. How many things there are: 0 only if everybody who has to know said so.
     Restore(Result<usize, StoreError>),
 }
 
@@ -62,12 +68,18 @@ struct Inner {
     shop: Rc<dyn Shop>,
     server: Option<Rc<dyn Server>>,
     deliver: Option<Deliver>,
+    take_back: Option<Deliver>,
+    account: RefCell<Option<Account>>,
     ledger: RefCell<Ledger>,
     /// Since when what is heard is not cached.
     opened: u64,
     jobs: Jobs,
     /// The purchases that are being given now.
     given_now: RefCell<BTreeSet<String>>,
+    /// Whether a question to the server is under way.
+    is_asking: Cell<bool>,
+    /// The spendings that somebody waits for.
+    spending: RefCell<BTreeSet<String>>,
     /// The purchases that the store is being told of now.
     settling: RefCell<BTreeSet<String>>,
     /// How often the server was asked for nothing, by purchase.
@@ -75,11 +87,37 @@ struct Inner {
     /// The groups of the subscriptions that were seen.
     groups: RefCell<BTreeSet<String>>,
     is_looking: Cell<bool>,
+    /// Somebody signed in while it looked.
+    looks_again: Cell<bool>,
     /// Set by each change of the book, and read by whoever shows something of it.
     turn: Signal<u64>,
     window: Signal<Window>,
     buying: Signal<Option<ProductId>>,
     said: Signal<Option<Said>>,
+}
+
+/// What the server is known to have said about a purchase before it is taken.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Word {
+    /// Nothing yet: ask.
+    Ask,
+    /// It has it.
+    Has,
+    /// It did not answer a moment ago.
+    Silent,
+}
+
+/// What became of a list of purchases.
+#[derive(Default)]
+struct Swept {
+    /// The products of the store in what was new and is not taken back.
+    new: BTreeSet<String>,
+    /// How many are there and were given.
+    given: usize,
+    /// Why one of them was not.
+    refused: Option<StoreError>,
+    /// Why the server did not say what the account has.
+    silent: Option<StoreError>,
 }
 
 /// The purchases of the app. Its clones are the same one.
@@ -107,8 +145,13 @@ pub struct Setup {
     pub server: Option<Rc<dyn Server>>,
     /// Where the book is kept. Without one, in the Keychain or the Keystore.
     pub keep: Option<Rc<dyn Keep>>,
-    /// What the app does itself.
+    /// The account of the app that is signed in. An app with accounts names it here and in [`Store::sign_in`]: every purchase
+    /// is made in its name, and each account has a book of its own. Without one the purchases are whoever's who has the phone.
+    pub account: Option<Account>,
+    /// What the app does itself for a purchase.
     pub deliver: Option<Deliver>,
+    /// What the app does itself when the store took one back that was delivered. Under the same rules.
+    pub take_back: Option<Deliver>,
 }
 
 /// Has a store look again when the app comes back. A purchase can end while it is away.
@@ -155,19 +198,28 @@ impl Store {
         let store = known.unwrap_or_else(|| {
             let shop = setup.shop.unwrap_or_else(crate::of_this_platform);
             let ledger = Ledger::open(setup.keep.unwrap_or_else(|| Rc::new(SecureKeep)));
+            let mut ledger = ledger;
+            if let Some(account) = &setup.account {
+                let _ = ledger.adopt(account);
+            }
             Self(Rc::new(Inner {
                 catalog,
                 opened: shop.now_ms(),
                 shop,
                 server: setup.server,
                 deliver: setup.deliver,
+                take_back: setup.take_back,
+                account: RefCell::new(setup.account),
                 ledger: RefCell::new(ledger),
                 jobs: Jobs::default(),
                 given_now: RefCell::default(),
+                is_asking: Cell::new(false),
+                spending: RefCell::default(),
                 settling: RefCell::default(),
                 asked: RefCell::default(),
                 groups: RefCell::default(),
                 is_looking: Cell::new(false),
+                looks_again: Cell::new(false),
                 turn,
                 window,
                 buying,
@@ -192,7 +244,7 @@ impl Store {
     pub fn entitlement(&self, name: &str) -> Entitlement {
         let _ = self.0.turn.get();
         let Inner { catalog, shop, opened, ledger, .. } = &*self.0;
-        ledger.borrow().entitlement(|product| catalog.opens(product, name), shop.now_ms(), *opened)
+        ledger.borrow().entitlement(&self.at(), |product| catalog.opens(product, name), shop.now_ms(), *opened)
     }
 
     /// Whether to open the door of `name`.
@@ -205,7 +257,7 @@ impl Store {
     #[must_use]
     pub fn balance(&self, name: &str) -> i64 {
         let _ = self.0.turn.get();
-        self.0.ledger.borrow().balance(name)
+        self.0.ledger.borrow().balance(&self.at(), name)
     }
 
     /// What the store shows, for everything that is sold.
@@ -231,7 +283,7 @@ impl Store {
     #[must_use]
     pub fn is_open(&self, product: &ProductId) -> Option<Open> {
         let _ = self.0.turn.get();
-        self.0.ledger.borrow().is_open(product)
+        self.0.ledger.borrow().is_open(&self.at(), product)
     }
 
     /// What is sold.
@@ -258,7 +310,35 @@ impl Store {
         self.0.ledger.borrow().owed_to_play()
     }
 
+    /// Whose purchases these are.
+    #[must_use]
+    pub fn account(&self) -> Option<Account> {
+        let _ = self.0.turn.get();
+        self.0.account.borrow().clone()
+    }
+
     // ---- What a person asks for ----
+
+    /// Another account of the app is signed in, or none. **Call it together with the change of the session**: from now on this is
+    /// what is shown, and whoever was there before finds theirs again when they come back.
+    ///
+    /// The first account that signs in gets what was bought on this phone before anybody had. What names somebody else, or
+    /// was somebody else's first, is neither given nor finished.
+    pub fn sign_in(&self, account: Option<Account>) {
+        if *self.0.account.borrow() == account {
+            return;
+        }
+        if let Some(account) = &account {
+            let _ = self.0.ledger.borrow_mut().adopt(account);
+        }
+        self.0.account.replace(account);
+        self.0.said.set(None);
+        self.changed();
+        if self.0.is_looking.get() {
+            self.0.looks_again.set(true);
+        }
+        self.look();
+    }
 
     /// Buys, from a tap. What becomes of it is in [`Self::said`], [`Self::entitlement`] and [`Self::balance`].
     ///
@@ -281,21 +361,55 @@ impl Store {
         });
     }
 
-    /// Asks the store for what was bought before, from a tap. Apple wants a button for it, and asks for the password.
+    /// Moves to another plan, from a tap. Apple does that itself inside a group. Play has to be told which plan is left and `how`,
+    /// or both of them go on and are paid; the store finds the one that runs. Later is [`Bought::Later`].
+    pub fn change_plan(&self, product: impl Into<ProductId>, how: Move) {
+        let order = Order::new(product);
+        if self.shop() != Which::Play {
+            return self.buy(order);
+        }
+        let running = self.0.catalog.get(order.product.as_str()).and_then(|line| self.running_plan(line));
+        match running {
+            Some((_, fact)) => self.buy(order.replaces(fact.purchase, how)),
+            None => self.say(Said::Purchase(order.product, Err(StoreError::new(Why::NotFound, "no plan of Play runs that this could take the place of")))),
+        }
+    }
+
+    /// The plan at Play that `to` would take the place of: one that opens the same, or the only one there is.
+    fn running_plan(&self, to: &Line) -> Option<(Line, Fact)> {
+        let facts = self.0.ledger.borrow().open_facts(&self.at(), self.now_ms());
+        let plan = |fact: Fact| Some((self.0.catalog.get(fact.product.as_str())?.clone(), fact));
+        let is_plan = |(line, fact): &(Line, Fact)| fact.shop == Which::Play && line.kind == ProductKind::Subscription;
+        let mut plans: Vec<(Line, Fact)> = facts.into_iter().filter_map(plan).filter(is_plan).collect();
+        plans.sort_by_key(|(_, fact)| std::cmp::Reverse(fact.bought_at));
+        let same = plans.iter().position(|(line, _)| line.opens == to.opens);
+        let one_purchase = plans.iter().all(|(_, fact)| fact.purchase == plans[0].1.purchase);
+        same.or((one_purchase && !plans.is_empty()).then_some(0)).map(|at| plans.swap_remove(at))
+    }
+
+    /// Asks the store and the app's server for what was bought before, from a tap. Apple wants a button for it, and asks for
+    /// the password.
     pub fn restore(&self) {
         let store = self.clone();
         self.0.jobs.push(async move {
-            let end = match store.0.shop.restore().await {
-                Ok(purchases) => {
-                    let count = purchases.len();
-                    store.take_all(purchases).await;
-                    store.look_at_statuses().await;
-                    Ok(count)
-                }
-                Err(error) => Err(error),
-            };
+            let end = store.restored().await;
             store.say(Said::Restore(end));
         });
+    }
+
+    async fn restored(&self) -> Result<usize, StoreError> {
+        let mut purchases = self.0.shop.restore().await?;
+        purchases.extend(self.0.shop.refunded().await.unwrap_or_default());
+        let swept = self.take_all(purchases).await;
+        self.look_at_statuses().await;
+        let (at, now) = (self.at(), self.now_ms());
+        let there = self.0.ledger.borrow().open_facts(&at, now).iter().filter(|fact| fact.source == Source::Server).count();
+        let count = swept.given.max(there).max(usize::from(self.0.ledger.borrow().has_a_balance(&at)));
+        // "There is nothing" is said only when nobody had a reason not to know.
+        match swept.refused.or(swept.silent) {
+            Some(error) if count == 0 => Err(error),
+            _ => Ok(count),
+        }
     }
 
     /// Loads the products again, such as after the connection came back.
@@ -312,25 +426,67 @@ impl Store {
         }
         let store = self.clone();
         self.0.jobs.push(async move {
-            store.sweep().await;
-            store.look_at_statuses().await;
+            loop {
+                store.sweep().await;
+                store.look_at_statuses().await;
+                if !store.0.looks_again.replace(false) {
+                    break;
+                }
+            }
             store.0.is_looking.set(false);
         });
     }
 
-    /// Spends `units` of what is counted, if there are so many.
+    /// Spends `units` of what is counted. `then` hears `true` when they are spent, and only then gives what they were for;
+    /// `false`: there are not so many.
     ///
-    /// # Errors
-    /// When it could not be written down. Then nothing was spent.
-    pub fn spend(&self, name: &str, units: u32) -> Result<bool, StoreError> {
-        let spent = self.0.ledger.borrow_mut().spend(name, units);
-        self.changed();
-        spent
+    /// Without a server that is at once. With one, **the server counts**, and `then` hears it when the server has answered. If no
+    /// answer comes, `then` hears the error, and nobody knows whether they were spent. The next spending of as many is the same
+    /// one again: it is not taken twice, also after the app was closed.
+    pub fn spend(&self, name: &str, units: u32, then: impl FnOnce(Result<bool, StoreError>) + 'static) {
+        let at = self.at();
+        let own = if self.0.server.is_some() { self.0.ledger.borrow().own(&at, name).min(units) } else { units };
+        if own == units {
+            let spent = self.0.ledger.borrow_mut().spend(&at, name, units);
+            self.changed();
+            return then(spent);
+        }
+        // Written down before it is sent.
+        let begun = self.0.ledger.borrow_mut().begin_spend(&at, name, units - own, &self.0.spending.borrow(), new_id);
+        let (spend, is_paid) = match begun {
+            Ok(begun) => begun,
+            Err(error) => return then(Err(error)),
+        };
+        self.0.spending.borrow_mut().insert(spend.id.clone());
+        let store = self.clone();
+        self.0.jobs.push(async move {
+            let end = store.spent(&at, &spend, own, is_paid).await;
+            store.0.spending.borrow_mut().remove(&spend.id);
+            store.changed();
+            then(end);
+        });
+    }
+
+    async fn spent(&self, at: &At, spend: &Spend, own: u32, is_paid: bool) -> Result<bool, StoreError> {
+        let name = spend.name();
+        if !is_paid {
+            let act = Act::Spend(spend.clone());
+            let held = self.ask(at, Some(act.clone()), vec![name.clone()]).await?;
+            if !held.known.contains(&name) {
+                self.0.ledger.borrow_mut().end_spend(at, spend, 0)?;
+                return Ok(false);
+            }
+            self.0.ledger.borrow_mut().hand(at, name, act)?;
+        }
+        // Before `then` gives something for it: an error here leaves it paid, and the next one costs nothing.
+        self.0.ledger.borrow_mut().end_spend(at, spend, own)?;
+        Ok(true)
     }
 
     /// Stops saying that a purchase of `product` waits. If it comes, it is given all the same.
     pub fn dismiss(&self, product: &ProductId) {
-        let _ = self.0.ledger.borrow_mut().dismiss(product);
+        let at = self.at();
+        let _ = self.0.ledger.borrow_mut().dismiss(&at, [product]);
         self.changed();
     }
 
@@ -346,7 +502,7 @@ impl Store {
 
     /// Apple's sheet to ask for the money back. `then` hears whether Apple has the request, which is **not** a refund.
     pub fn request_refund(&self, product: &ProductId, then: impl FnOnce(Result<(), StoreError>) + 'static) {
-        let latest = self.0.ledger.borrow().latest(product);
+        let latest = self.0.ledger.borrow().latest(&self.at(), product);
         let store = self.clone();
         self.0.jobs.push(async move {
             let asked = match latest {
@@ -367,7 +523,32 @@ impl Store {
 
     // ---- The engine ----
 
+    /// The book of whoever is signed in, in the world the app is in.
+    fn at(&self) -> At {
+        let place = (self.shop() == Which::AppStore).then(|| self.0.ledger.borrow().place());
+        At { account: self.0.account.borrow().clone(), place }
+    }
+
+    /// The store said in which world it is.
+    fn is_in(&self, place: Environment) {
+        if self.shop() == Which::AppStore && self.0.ledger.borrow().place() != place {
+            let account = self.0.account.borrow().clone();
+            let _ = self.0.ledger.borrow_mut().move_to(account.as_ref(), place);
+            self.changed();
+        }
+    }
+
     fn start(&self) {
+        let store = self.clone();
+        self.0.jobs.push(async move {
+            let place = store.0.ledger.borrow().place();
+            match store.0.shop.is_test().await {
+                // Xcode's world looks like the real one from here. Whoever was in it can sign the app, and stays there.
+                Ok(Some(false)) if place != Environment::Xcode => store.is_in(Environment::Production),
+                Ok(Some(true)) if place == Environment::Production => store.is_in(Environment::Sandbox),
+                _ => {}
+            }
+        });
         let store = self.clone();
         // First, so that nothing is missed while the rest is asked for.
         self.0.jobs.push(async move { store.listen().await });
@@ -401,40 +582,62 @@ impl Store {
     }
 
     async fn listen(&self) {
-        let mut events = self.0.shop.events();
-        while let Some(event) = poll_fn(|cx| events.poll_next(cx)).await {
-            match event {
-                Ok(Event::Purchase(purchase)) => {
-                    let _ = self.take(purchase).await;
-                }
-                Ok(Event::Status(fact)) => self.learn(fact),
-                // Apple says it once at every start. What is in the window stays there until there is something newer.
-                Ok(Event::PricesChanged) => {
-                    let store = self.clone();
-                    self.0.jobs.push(async move { store.load().await });
-                }
-                Ok(Event::Asked(product)) => {
-                    if let Some(line) = self.0.catalog.of_store(self.shop(), &product) {
-                        self.buy(line.id.clone());
+        const FIRST: u64 = 5_000;
+        let mut wait = FIRST;
+        loop {
+            let mut events = self.0.shop.events();
+            let error = loop {
+                match poll_fn(|cx| events.poll_next(cx)).await {
+                    Some(Ok(event)) => {
+                        wait = FIRST;
+                        self.hear(event).await;
                     }
+                    Some(Err(error)) => break error,
+                    None => return,
                 }
-                // The stream is over. What it would have said is found when the app comes back.
-                Err(_) => return,
+            };
+            drop(events);
+            // A build without the native half does not get one.
+            if matches!(error.why, Why::AdapterMissing | Why::Unsupported) {
+                return;
+            }
+            eprintln!("scion-plugin-store: the store stopped to say what happens, and is asked again: {}", error.text);
+            self.0.shop.sleep(wait).await;
+            wait = (wait * 2).min(HOUR);
+            // What it would have said meanwhile is in the lists.
+            self.look();
+        }
+    }
+
+    async fn hear(&self, event: Event) {
+        match event {
+            Event::Purchase(purchase) => {
+                let _ = self.take(purchase, Word::Ask).await;
+            }
+            Event::Status(fact) => self.learn(fact),
+            // Apple says it once at every start. What is in the window stays there until there is something newer.
+            Event::PricesChanged => {
+                let store = self.clone();
+                self.0.jobs.push(async move { store.load().await });
+            }
+            Event::Asked(product) => {
+                if let Some(line) = self.0.catalog.of_store(self.shop(), &product) {
+                    self.buy(line.id.clone());
+                }
             }
         }
     }
 
     /// Looks again when something ends by itself. The date is the store's, and it may have a newer one.
     async fn watch_the_clock(&self) {
-        const HOUR: u64 = 3_600_000;
         loop {
             let now = self.now_ms();
-            let end = self.0.ledger.borrow().next_end(now);
+            let end = self.0.ledger.borrow().next_end(&self.at(), now);
             // The book can learn of an earlier end, so it is read again when it changes.
             let turn = self.0.turn.get_untracked();
             let mut sleep = self.0.shop.sleep(end.map_or(24 * HOUR, |end| end - now));
             let is_over = poll_fn(|cx| {
-                if self.0.turn.get_untracked() != turn && self.0.ledger.borrow().next_end(self.now_ms()) != end {
+                if self.0.turn.get_untracked() != turn && self.0.ledger.borrow().next_end(&self.at(), self.now_ms()) != end {
                     return Poll::Ready(false);
                 }
                 sleep.as_mut().poll(cx).map(|()| true)
@@ -454,12 +657,33 @@ impl Store {
         };
         // Read first: what could not be written down afterwards had better not be bought.
         self.0.ledger.borrow_mut().read()?;
-        let is_doubtful = self.0.ledger.borrow().is_open(&line.id).is_some();
+        let at = self.at();
+        // Every purchase carries the name of who made it. Nobody else can have it then.
+        let order = Order { account: at.account.clone(), ..order };
+        let is_doubtful = self.0.catalog.plans_of(self.shop(), &line).any(|line| self.0.ledger.borrow().is_open(&at, &line.id).is_some());
         if is_doubtful && self.came_after_all(&line).await {
             return Ok(Bought::Given);
         }
+        if self.shop() == Which::Play
+            && line.kind == ProductKind::Subscription
+            && order.replaces.is_none()
+            && let Some((running, _)) = self.running_plan(&line).filter(|(running, _)| running.opens == line.opens && running.play != line.play)
+        {
+            return Err(StoreError::new(Why::PlanRuns, format!("`{}` runs and opens the same; change_plan moves to `{}`", running.id, line.id)));
+        }
         let error = match self.0.shop.purchase(&line, &order).await {
-            Ok(purchase) => return self.take(purchase).await,
+            Ok(purchase) => {
+                // Play sends the plan of now along until the new one begins.
+                let is_later = order.replaces.is_some() && purchase.items.iter().all(|item| item.product.as_str() != line.at(purchase.shop));
+                let is_new = order.replaces.as_ref().is_some_and(|(old, _)| *old != purchase.id);
+                let bought = self.take(purchase, Word::Ask).await?;
+                if let Some((old, _)) = order.replaces.filter(|_| is_new) {
+                    // What is left of it went over to the new one.
+                    let _ = self.0.ledger.borrow_mut().replaced(&at, &old, self.now_ms());
+                    self.changed();
+                }
+                return Ok(if is_later && bought == Bought::Given { Bought::Later } else { bought });
+            }
             Err(error) => error,
         };
         let open = match error.why {
@@ -468,7 +692,7 @@ impl Store {
             _ => None,
         };
         if let Some(open) = open {
-            let _ = self.0.ledger.borrow_mut().mark_open(&line.id, open, self.now_ms());
+            let _ = self.0.ledger.borrow_mut().mark_open(&at, &line.id, open, self.now_ms());
             self.changed();
         }
         // The store may know more than its answer said. Play says "cancelled" also when its screen was closed by
@@ -484,31 +708,73 @@ impl Store {
         Err(error)
     }
 
-    /// Whether the store has a purchase of `line` that nobody had heard of.
+    /// Whether the store has a purchase of `line` that nobody had heard of. Play does not say which plan of a product it is.
     async fn came_after_all(&self, line: &Line) -> bool {
-        self.sweep().await.contains(&line.id)
+        self.sweep().await.new.contains(line.at(self.shop()))
     }
 
-    /// Takes everything the store has. Returns the products of what was new.
-    async fn sweep(&self) -> BTreeSet<ProductId> {
-        let mut new = BTreeSet::new();
-        for list in [self.0.shop.unfinished().await, self.0.shop.owned().await] {
+    /// Takes everything the store has.
+    async fn sweep(&self) -> Swept {
+        let mut all: Vec<Purchase> = Vec::new();
+        for list in [self.0.shop.unfinished().await, self.0.shop.owned().await, self.0.shop.refunded().await] {
             // An error and an empty list are the same here: nobody said anything.
-            new.extend(self.take_all(list.unwrap_or_default()).await);
+            all.extend(list.unwrap_or_default());
         }
-        new
+        self.take_all(all).await
     }
 
-    async fn take_all(&self, purchases: Vec<Purchase>) -> BTreeSet<ProductId> {
-        let mut new = BTreeSet::new();
+    /// Takes a list of the store, after the server has said what it knows of it and what the account has beside.
+    async fn take_all(&self, purchases: Vec<Purchase>) -> Swept {
+        let mut swept = Swept::default();
+        if let Some(purchase) = purchases.first() {
+            self.is_in(purchase.environment);
+        }
+        let at = self.at();
+        let held = match &self.0.server {
+            Some(_) => Some(self.ask(&at, None, purchases.iter().map(key).collect()).await),
+            None => None,
+        };
+        match &held {
+            Some(Ok(held)) => self.resolve_spendings(&at, held),
+            Some(Err(error)) => swept.silent = Some(error.clone()),
+            None => {}
+        }
         for purchase in purchases {
-            let was_known = self.0.ledger.borrow().has(&purchase);
-            let products: Vec<ProductId> = self.items(&purchase).into_iter().map(|(line, _)| line.id).collect();
-            if self.take(purchase).await.is_ok() && !was_known {
-                new.extend(products);
+            let was_known = self.0.ledger.borrow().has(&self.at(), &purchase);
+            let ids: Vec<String> = purchase.items.iter().map(|item| item.product.as_str().to_owned()).collect();
+            let is_there = !purchase.is_taken();
+            let word = match &held {
+                Some(Ok(held)) if self.is_done(&at, held, &purchase) => Word::Has,
+                Some(Err(_)) => Word::Silent,
+                _ => Word::Ask,
+            };
+            match self.take(purchase, word).await {
+                Ok(_) if is_there => {
+                    swept.given += 1;
+                    if !was_known {
+                        swept.new.extend(ids);
+                    }
+                }
+                Err(error) if is_there => swept.refused = Some(error),
+                // Whoever's it was, there is nothing of it left.
+                _ => {}
             }
         }
-        new
+        swept
+    }
+
+    /// Whether `purchase` need not be handed in again.
+    fn is_done(&self, at: &At, held: &Held, purchase: &Purchase) -> bool {
+        // The same token is another month later, and only Google can say so: have the server ask it.
+        let can_change = purchase.shop == Which::Play && self.items(purchase).iter().any(|(line, _)| line.kind == ProductKind::Subscription);
+        held.known.contains(&key(purchase)) && !can_change && !self.0.ledger.borrow().is_refund_new(at, purchase)
+    }
+
+    fn resolve_spendings(&self, at: &At, held: &Held) {
+        let asked = self.0.ledger.borrow().asked(at);
+        for spend in asked.iter().filter(|spend| !self.0.spending.borrow().contains(&spend.id)) {
+            let _ = self.0.ledger.borrow_mut().resolve_spend(at, spend, held.known.contains(&spend.name()));
+        }
     }
 
     fn items(&self, purchase: &Purchase) -> Vec<(Line, u32)> {
@@ -518,7 +784,8 @@ impl Store {
     fn learn(&self, fact: Fact) {
         let Some(line) = self.0.catalog.of_store(fact.shop, &fact.product) else { return };
         let fact = Fact { product: line.id.clone(), ..fact };
-        let _ = self.0.ledger.borrow_mut().learn(fact);
+        let (at, now) = (self.at(), self.now_ms());
+        let _ = self.0.ledger.borrow_mut().learn(&at, fact, now);
         self.changed();
     }
 
@@ -530,88 +797,168 @@ impl Store {
     }
 
     /// Gives a purchase, whichever way it came: believe it, ask the server, write it down, and only then finish it.
-    async fn take(&self, purchase: Purchase) -> Result<Bought, StoreError> {
+    async fn take(&self, purchase: Purchase, word: Word) -> Result<Bought, StoreError> {
         let name = key(&purchase);
         // The same purchase comes from the sheet and as an event, and while the first asks the server the second waits.
         poll_fn(|_| if self.0.given_now.borrow().contains(&name) { Poll::Pending } else { Poll::Ready(()) }).await;
         self.0.given_now.borrow_mut().insert(name.clone());
-        let _turn = Turn { store: self, name };
+        let _turn = Turn { store: self, name: name.clone() };
         if let Some(group) = &purchase.group {
             self.0.groups.borrow_mut().insert(group.clone());
         }
+        // A store hands over purchases of its own world only.
+        self.is_in(purchase.environment);
+        let (at, partial) = (self.at(), self.0.catalog.partial_refund);
 
         let items = self.items(&purchase);
-        if items.is_empty() {
-            let what = purchase.product().map_or_else(String::new, ToString::to_string);
-            return Err(StoreError::new(Why::NotInCatalog, format!("bought `{what}`, which [store.products] does not have; it is not finished")));
+        if !self.0.catalog.knows(&purchase) {
+            let what: Vec<&str> = purchase.items.iter().map(|item| item.product.as_str()).collect();
+            return Err(StoreError::new(Why::NotInCatalog, format!("bought {what:?}, and [store.products] does not have all of it; it is not finished")));
+        }
+        let has_server = self.0.server.is_some();
+        // What a server has said is this account's is that. Before it was asked, nobody hands in what another account of this phone had
+        // first. An app that names no account leaves it to its server.
+        let is_said = has_server && (word == Word::Has || at.account.is_none());
+        if !is_said && !self.0.ledger.borrow().is_theirs(&at, &purchase) {
+            return Err(StoreError::new(Why::Refused(Refusal::BelongsToAnotherAccount), "it was bought by another account of this app; it is not finished"));
         }
         if !is_paid(&purchase) {
             for (line, _) in &items {
-                let _ = self.0.ledger.borrow_mut().mark_open(&line.id, Open::Waiting, self.now_ms());
+                let _ = self.0.ledger.borrow_mut().mark_open(&at, &line.id, Open::Waiting, self.now_ms());
             }
             self.changed();
             return Err(StoreError::new(Why::Waiting, "the store waits for the money"));
         }
-        let confirmed = match &self.0.server {
-            Some(_) => Some(self.claim(&purchase, items[0].0.kind).await),
-            None => None,
-        };
-        match (&confirmed, &purchase.checked) {
-            (Some(Ok(claimed)), _) => {
-                // Written down before anything is finished, as the rest.
-                self.0.ledger.borrow_mut().hear(claimed, self.now_ms())?;
-            }
-            (Some(Err(error)), _) if matches!(error.why, Why::Refused(_)) => return Err(error.clone()),
-            (_, Checked::Refused(why)) => {
-                return Err(StoreError::new(Why::Verification(why.clone()), "the store's signature is not right; nothing was given or finished"));
-            }
-            (Some(Err(_)), checked) => {
-                self.ask_the_server_again(&purchase);
-                // What the phone checked itself opens the door meanwhile. What is counted waits, and so does the end.
-                if *checked == Checked::Verified {
-                    self.learn_from(&purchase, &items);
+        let not_genuine = |why: &String| StoreError::new(Why::Verification(why.clone()), "the store's signature is not right; nothing was given or finished");
+        if has_server {
+            let handed = match word {
+                Word::Has => Ok(true),
+                Word::Silent => Ok(false),
+                Word::Ask => self.hand_in(&at, &purchase, &items).await,
+            };
+            match (handed, &purchase.checked) {
+                (Ok(true), _) => {}
+                (Err(error), _) if matches!(error.why, Why::Refused(_)) => {
+                    self.0.ledger.borrow_mut().refuse(&at, &purchase)?;
+                    self.changed();
+                    return Err(error);
                 }
-                return Ok(Bought::Confirming);
+                (Err(error), _) if error.why == Why::NotStored => return Err(error),
+                (_, Checked::Refused(why)) => return Err(not_genuine(why)),
+                (_, checked) => {
+                    self.ask_the_server_again(&purchase);
+                    let _ = self.0.ledger.borrow_mut().seen(&at, &purchase);
+                    // What the phone checked itself opens the door meanwhile. What is counted waits, and so does the end.
+                    let is_theirs = self.0.ledger.borrow().is_theirs(&at, &purchase);
+                    if *checked == Checked::Verified && is_theirs {
+                        let _ = self.0.ledger.borrow_mut().open_meanwhile(&at, &purchase, &items, partial, self.now_ms());
+                        self.changed();
+                    }
+                    return Ok(Bought::Confirming);
+                }
             }
-            (None, _) => {}
+        } else if let Checked::Refused(why) = &purchase.checked {
+            self.0.ledger.borrow_mut().refuse(&at, &purchase)?;
+            self.changed();
+            return Err(not_genuine(why));
         }
-        if let Some(deliver) = &self.0.deliver {
-            deliver(&purchase).await?;
+        // No store lists it again once it is finished, and the server can lose it. Everything else is in the lists.
+        if has_server && !purchase.is_taken() && items.iter().any(|(line, _)| line.kind == ProductKind::Consumable) {
+            let act = Act::Purchase(Claim::of(&purchase, items[0].0.kind));
+            self.0.ledger.borrow_mut().hand(&at, name, act)?;
         }
-        // The server counts what an account has, if there is one, and its number has just been written down.
-        let is_counted_there = matches!(&confirmed, Some(Ok(claimed)) if !claimed.balances.is_empty());
-        let counted: Vec<(Line, u32)> = if is_counted_there { uncounted(&items) } else { items };
-        let granted = self.0.ledger.borrow_mut().give(&purchase, &counted, self.0.catalog.partial_refund, self.now_ms())?;
+        let step = self.0.ledger.borrow().step(&at, &purchase, partial);
+        let own_part = match step {
+            Step::Deliver => &self.0.deliver,
+            Step::TakeBack => &self.0.take_back,
+            Step::Nothing => &None,
+        };
+        if let Some(own_part) = own_part {
+            // Whatever went wrong there: the money was paid, and the purchase comes again.
+            own_part(&purchase).await.map_err(|error| StoreError::new(Why::NotStored, format!("the app could not deliver it: {}", error.text)))?;
+        }
+        let granted = self.0.ledger.borrow_mut().give(&at, &purchase, &items, partial, has_server, self.now_ms())?;
+        // A phone does not hear which plan of a product it is, so the doubt about each of them is over.
+        let plans: Vec<ProductId> = items.iter().flat_map(|(line, _)| self.0.catalog.plans_of(purchase.shop, line)).map(|line| line.id.clone()).collect();
+        let _ = self.0.ledger.borrow_mut().dismiss(&at, &plans);
         self.changed();
-        if matches!(&confirmed, Some(Ok(claimed)) if claimed.is_settled) {
-            let _ = self.0.ledger.borrow_mut().settled(&granted);
-        } else if !granted.is_settled() {
+        self.is_confirmed(&plans);
+        if !granted.is_settled() {
             self.settle(granted);
         }
         Ok(Bought::Given)
     }
 
-    fn learn_from(&self, purchase: &Purchase, items: &[(Line, u32)]) {
-        for (line, _) in items {
-            let lasts = line.period.map(Period::about_ms);
-            if let Some(fact) = Fact::of(purchase, &line.id, line.kind, lasts, self.0.catalog.partial_refund, self.now_ms()) {
-                let _ = self.0.ledger.borrow_mut().learn(fact);
-            }
+    /// Somebody still reads that their purchase is being confirmed, and it was.
+    fn is_confirmed(&self, products: &[ProductId]) {
+        let waits = self.0.said.with_untracked(|said| match said {
+            Some(Said::Purchase(product, Ok(Bought::Confirming))) if products.contains(product) => Some(product.clone()),
+            _ => None,
+        });
+        if let Some(product) = waits {
+            self.say(Said::Purchase(product, Ok(Bought::Given)));
         }
-        self.changed();
     }
 
-    async fn claim(&self, purchase: &Purchase, kind: ProductKind) -> Result<Claimed, StoreError> {
-        match &self.0.server {
-            Some(server) => server.claim(Claim::of(purchase, kind)).await,
-            None => Err(StoreError::new(Why::NoAnswer, "there is no server")),
+    /// Hands `purchase` to the server. Whether it has it now.
+    async fn hand_in(&self, at: &At, purchase: &Purchase, items: &[(Line, u32)]) -> Result<bool, StoreError> {
+        let name = key(purchase);
+        let held = self.ask(at, Some(Act::Purchase(Claim::of(purchase, items[0].0.kind))), vec![name.clone()]).await?;
+        Ok(held.known.contains(&name))
+    }
+
+    /// Asks the server, one question after another, and writes down what it answers. What it was told before and does not have any
+    /// more is handed in again: it came back from a backup.
+    async fn ask(&self, at: &At, act: Option<Act>, mut about: Vec<String>) -> Result<Held, StoreError> {
+        let Some(server) = &self.0.server else { return Err(StoreError::new(Why::NoAnswer, "there is no server")) };
+        poll_fn(|_| if self.0.is_asking.get() { Poll::Pending } else { Poll::Ready(()) }).await;
+        self.0.is_asking.set(true);
+        let _question = Question(self);
+        let (handed, asked) = (self.0.ledger.borrow().handed(at), self.0.ledger.borrow().asked(at));
+        // Whatever is left out is taken for unknown, and is handed in one by one.
+        about.truncate(MOST_NAMES * 3 / 4);
+        about.extend(handed.iter().map(|(name, _)| name.clone()).chain(asked.iter().map(Spend::name)));
+        about.truncate(MOST_NAMES);
+        let put = |act| {
+            let account = at.account.as_ref().map(|account| account.as_str().to_owned());
+            let ask = Ask { account, world: self.0.ledger.borrow().world(at), about: about.clone(), act };
+            server.ask(ask)
+        };
+        let mut held = put(act.clone()).await?;
+        self.0.ledger.borrow_mut().hear(at, &held, self.now_ms())?;
+        let mut was_lost = false;
+        for (name, act) in handed {
+            if held.known.contains(&name) {
+                continue;
+            }
+            match put(Some(act.clone())).await {
+                Ok(newer) => {
+                    self.0.ledger.borrow_mut().hear(at, &newer, self.now_ms())?;
+                    // There is not so much there any more.
+                    if matches!(act, Act::Spend(_)) && !newer.known.contains(&name) {
+                        self.0.ledger.borrow_mut().drop_handed(at, &name)?;
+                    }
+                    (held, was_lost) = (newer, true);
+                }
+                Err(error) if matches!(error.why, Why::Refused(_)) => self.0.ledger.borrow_mut().drop_handed(at, &name)?,
+                Err(_) => break,
+            }
         }
+        // There may be enough now.
+        if let (true, Some(Act::Spend(spend))) = (was_lost, &act)
+            && !held.known.contains(&spend.name())
+        {
+            held = put(act).await?;
+            self.0.ledger.borrow_mut().hear(at, &held, self.now_ms())?;
+        }
+        self.changed();
+        Ok(held)
     }
 
     /// Brings the purchase again in a while, for as long as it takes. The claim can be repeated.
     fn ask_the_server_again(&self, purchase: &Purchase) {
         let (store, purchase) = (self.clone(), purchase.clone());
-        let claim = format!("claim {}", purchase.id.as_str());
+        let claim = format!("claim {}", key(&purchase));
         if !self.0.settling.borrow_mut().insert(claim.clone()) {
             return;
         }
@@ -620,7 +967,8 @@ impl Store {
             // Half a minute, and twice as long each time, up to an hour. Coming back to the app asks at once.
             store.0.shop.sleep(30_000 << times.min(7)).await;
             store.0.settling.borrow_mut().remove(&claim);
-            let _ = store.take(purchase).await;
+            // If somebody else is signed in now, it is not taken for them. Whoever comes back looks at once.
+            let _ = store.take(purchase, Word::Ask).await;
         });
     }
 
@@ -646,7 +994,7 @@ impl Store {
                     }
                 }
                 store.0.shop.sleep(wait).await;
-                wait = (wait * 2).min(3_600_000);
+                wait = (wait * 2).min(HOUR);
             }
             let _ = store.0.ledger.borrow_mut().settled(&granted);
             store.0.settling.borrow_mut().remove(&id);
@@ -654,10 +1002,20 @@ impl Store {
     }
 }
 
-/// `items` without what is counted, for a phone whose server counts.
-fn uncounted(items: &[(Line, u32)]) -> Vec<(Line, u32)> {
-    let without = |line: &Line| if line.kind == ProductKind::Consumable { 0 } else { line.units };
-    items.iter().map(|(line, quantity)| (Line { units: without(line), ..line.clone() }, *quantity)).collect()
+/// The right to ask the server. It ends with the question, also when that is dropped half way.
+struct Question<'a>(&'a Store);
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        self.0.0.is_asking.set(false);
+        self.0.0.jobs.wake();
+    }
+}
+
+/// A name that nobody else has: 128 bits that the system chose.
+fn new_id() -> String {
+    let random = || RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", random(), random())
 }
 
 /// The right to give one purchase. It ends with the task that has it, also when that is dropped half way.

@@ -2,6 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use scion_store_contract::PurchaseId;
 use serde::Deserialize;
 
 use crate::{Doubt, Wrong};
@@ -12,21 +13,21 @@ pub enum Notice {
     /// A subscription changed. The number of its type says how, and new numbers come every year.
     Subscription {
         /// Its token.
-        token: String,
+        token: PurchaseId,
         /// 2 renewed, 3 cancelled, 5 on hold, 12 revoked, 13 expired, 20 a purchase that waited was cancelled, ...
         kind: i64,
     },
     /// Something that is bought once was bought (1), or was cancelled while it waited (2).
     OneTime {
         /// Its token.
-        token: String,
+        token: PurchaseId,
         /// Which of the two.
         kind: i64,
     },
     /// It was paid back.
     Voided {
         /// Its token.
-        token: String,
+        token: PurchaseId,
         /// Whether it is a subscription.
         is_subscription: bool,
     },
@@ -39,7 +40,8 @@ pub enum Notice {
 /// One message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
-    /// Pub/Sub's number for it. The same one arrives more than once.
+    /// Pub/Sub's number for it. The same one arrives more than once. **It is not signed**, so nothing may be left out because a
+    /// number was seen before.
     pub id: String,
     /// The app.
     pub package: String,
@@ -80,8 +82,9 @@ struct About {
 
 /// Reads the body that Pub/Sub posts.
 ///
-/// **Anybody can post one.** It costs a question to Google and gives nothing by itself, and still the server should check
-/// the token that Pub/Sub signs its requests with, or keep a secret in the address.
+/// **Anybody can post one.** It gives nothing by itself, because Google is asked, and each one costs a question to Google. So turn
+/// on authentication for the push subscription, and check the token in `Authorization` before this: Google's signature, the
+/// audience, and the service account in `email` with `email_verified`. A secret in the address is the least.
 ///
 /// # Errors
 /// When it is no such body, or about another app.
@@ -94,9 +97,9 @@ pub fn message(body: &str, package: &str) -> Result<Message, Doubt> {
         return Err(Wrong::App(said.package_name).into());
     }
     let notice = match said {
-        Developer { subscription_notification: Some(about), .. } => Notice::Subscription { token: about.purchase_token, kind: about.notification_type },
-        Developer { one_time_product_notification: Some(about), .. } => Notice::OneTime { token: about.purchase_token, kind: about.notification_type },
-        Developer { voided_purchase_notification: Some(about), .. } => Notice::Voided { token: about.purchase_token, is_subscription: about.product_type == 1 },
+        Developer { subscription_notification: Some(about), .. } => Notice::Subscription { token: about.purchase_token.into(), kind: about.notification_type },
+        Developer { one_time_product_notification: Some(about), .. } => Notice::OneTime { token: about.purchase_token.into(), kind: about.notification_type },
+        Developer { voided_purchase_notification: Some(about), .. } => Notice::Voided { token: about.purchase_token.into(), is_subscription: about.product_type == 1 },
         Developer { test_notification: Some(_), .. } => Notice::Test,
         _ => Notice::Other,
     };

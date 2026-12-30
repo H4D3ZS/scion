@@ -12,6 +12,11 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - `FakeStore`, in debug builds, plays the App Store or Play on the virtual clock and lists what an app did that would have cost somebody
   money. A release that has it is refused (SCION031).
 - `scion-store-server`: Apple's signed payloads against a pinned root, Google's answers, and three routes that write each purchase down once.
+- The app and its server have one question and one answer, `Ask` and `Held`. Every answer is everything that the account has, and a purchase
+  is finished only when its name is in it. So a new phone has the coins, a refund that only the server heard of closes the door, and a server
+  that lost something is told again. `Store::spend` goes through the server and tells a closure whether the units were spent.
+- Each account of an app has a book of its own on the phone: `Setup::account` and `Store::sign_in`. `Store::change_plan` moves to another plan
+  on both stores.
 - RevenueCat behind the same API, and Stripe's hosted page for what is used outside the app.
 - `scion_core::now_ms()` is the time that `sleep_ms` waits on.
 

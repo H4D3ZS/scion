@@ -9,7 +9,7 @@ use scion_plugin::{NativeFailure, Outcome, ScriptedNative};
 use scion_plugin_play_billing::PlayBilling;
 use scion_plugin_storekit2::Storekit2;
 use scion_plugin_store::{
-    AppStore, Bought, Catalog, MemoryKeep, OfferChoice, Open, Order, Play, Said, Setup, Shop, Store, StoreError, Why, Window, Without, Access,
+    AppStore, Bought, Catalog, MemoryKeep, Move, OfferChoice, Open, Order, Play, Said, Setup, Shop, Store, StoreError, Why, Window, Without, Access,
 };
 use serde_json::{Value, json};
 
@@ -17,7 +17,8 @@ const PRODUCTS: &str = "[store.products]\n\
     monthly = \"subscription pro P1M play=pro/monthly apple=com.shop.monthly\"\n\
     yearly = \"subscription pro P1Y play=pro/yearly apple=com.shop.yearly\"\n\
     coins = \"consumable coins 100\"\n\
-    lifetime = \"unlock pro\"\n";
+    lifetime = \"unlock pro\"\n\
+    basic = \"subscription basic P1M\"\n";
 
 struct App {
     rt: Runtime,
@@ -27,8 +28,12 @@ struct App {
 
 impl App {
     fn open(shop: Rc<dyn Shop>, native: Arc<ScriptedNative>) -> Self {
+        Self::over(shop, native, &MemoryKeep::default())
+    }
+
+    fn over(shop: Rc<dyn Shop>, native: Arc<ScriptedNative>, keep: &MemoryKeep) -> Self {
         let mut rt = Runtime::new();
-        let setup = Setup { shop: Some(shop), keep: Some(Rc::new(MemoryKeep::default())), ..Setup::default() };
+        let setup = Setup { shop: Some(shop), keep: Some(Rc::new(keep.clone())), ..Setup::default() };
         let store = rt.build(|cx| Store::open_with(cx, Catalog::read(PRODUCTS).unwrap(), setup));
         let mut app = Self { rt, store, native };
         app.settle();
@@ -36,14 +41,22 @@ impl App {
     }
 
     fn apple(native: ScriptedNative) -> Self {
-        let native = native.stays_open("events").answers("products", json!({ "products": [] })).answers("owned", json!({ "transactions": [] }));
+        Self::apple_with(native, &MemoryKeep::default())
+    }
+
+    fn apple_with(native: ScriptedNative, keep: &MemoryKeep) -> Self {
+        let native = native.stays_open("events").answers("products", json!({ "products": [] })).answers("owned", json!({ "transactions": [] })).answers("is_test", json!({ "yes": null }));
         let (kit, native) = Storekit2::scripted(native);
-        Self::open(Rc::new(AppStore::over(kit)), native)
+        Self::over(Rc::new(AppStore::over(kit)), native, keep)
     }
 
     fn play(native: ScriptedNative) -> Self {
+        Self::play_with(native, &MemoryKeep::default())
+    }
+
+    fn play_with(native: ScriptedNative, keep: &MemoryKeep) -> Self {
         let (billing, native) = PlayBilling::scripted(native.stays_open("events").answers("products", json!({ "products": [], "missing": [] })));
-        Self::open(Rc::new(Play::over(billing)), native)
+        Self::over(Rc::new(Play::over(billing)), native, keep)
     }
 
     fn settle(&mut self) {
@@ -161,19 +174,103 @@ fn play_uses_coins_up_and_acknowledges_the_rest() {
     }
 }
 
-/// Play's screen can be closed by something else than the customer, and Play then says "cancelled" too.
+/// Play's screen can be closed by something else than the customer, and Play then says "cancelled" too. The list knows better.
 #[test]
-fn a_cancelled_purchase_at_play_is_looked_up() {
-    let native = ScriptedNative::new()
-        .answers("owned", json!({ "purchases": [play_purchase("t", "lifetime", 1, false)] }))
-        .refuses("acknowledge", NativeFailure::new(Outcome::Blocked, "offline", "x"));
-    let app = App::play(native);
-    assert_eq!(app.asked("owned").len(), 1, "once, when the app opens");
-    let cancelled = NativeFailure::new(Outcome::NotExecuted, "user_cancelled", "1");
-    let native = ScriptedNative::new().answers("owned", json!({ "purchases": [] })).refuses("purchase", cancelled);
+fn a_cancelled_purchase_at_play_is_looked_up_and_given() {
+    let cancelled = || NativeFailure::new(Outcome::NotExecuted, "user_cancelled", "1");
+    let native = ScriptedNative::new().answers("owned", json!({ "purchases": [] })).refuses("purchase", cancelled());
     let mut app = App::play(native);
+    assert_eq!(app.asked("owned").len(), 1, "once, when the app opens");
     assert_eq!(app.buy("lifetime").unwrap_err().why, Why::Cancelled);
     assert_eq!(app.asked("owned").len(), 2);
+    let native = ScriptedNative::new()
+        .answers("owned", json!({ "purchases": [play_purchase("t", "lifetime", 1, false)] }))
+        .refuses("purchase", cancelled())
+        .answers("acknowledge", Value::Null);
+    // The phone was full when the app opened, so nothing was given then.
+    let keep = MemoryKeep::default();
+    keep.break_down(true);
+    let mut app = App::play_with(native, &keep);
+    assert!(!app.with(|store| store.has("pro")));
+    keep.break_down(false);
+    assert_eq!(app.buy("lifetime"), Ok(Bought::Given));
+    assert!(app.with(|store| store.has("pro")));
+    assert_eq!(app.asked("acknowledge"), [json!({ "token": "t" })]);
+}
+
+/// Google: with `DEFERRED` the new token comes with the **old** product until the renewal.
+#[test]
+fn a_change_at_the_renewal_is_arranged_and_not_unclear() {
+    let native = ScriptedNative::new()
+        .answers("owned", json!({ "purchases": [play_purchase("old", "pro", 1, true)] }))
+        .answers("purchase", json!({ "purchases": [play_purchase("new", "pro", 1, false)] }))
+        .answers("acknowledge", Value::Null);
+    let mut app = App::play(native);
+    app.with(|store| store.change_plan("basic", Move::AtRenewal));
+    assert!(matches!(app.with(Store::said), Some(Said::Purchase(_, Ok(Bought::Later)))), "{:?}", app.with(Store::said));
+    assert_eq!((&app.asked("purchase")[0]["replaces"], app.asked("acknowledge").len()), (&json!("old"), 1));
+    assert_eq!(app.with(|store| (store.has("pro"), store.has("basic"))), (true, false));
+    // The renewal: the same token has the other product now, and the dear plan is over.
+    assert!(app.native.emit("events", json!({ "purchases": [play_purchase("new", "basic", 1, true)] })));
+    app.settle();
+    assert!(app.with(|store| store.has("basic")));
+}
+
+/// Google and Apple tell of refunds that happened while the app was closed only if they are asked.
+#[test]
+fn a_refund_while_the_app_was_closed_is_found_in_the_history() {
+    let coins = |more| transaction("7", "coins", "Consumable", more);
+    let native = ScriptedNative::new()
+        .answers("unfinished", json!({ "transactions": [] }))
+        .answers("purchase", json!({ "transaction": coins(json!({})) }))
+        .answers("finish", Value::Null)
+        .answers("refunded", json!({ "transactions": [] }));
+    let keep = MemoryKeep::default();
+    let mut app = App::apple_with(native, &keep);
+    app.buy("coins").unwrap();
+    assert_eq!(app.with(|store| store.balance("coins")), 100);
+    drop(app);
+    let refunded = coins(json!({ "revocationDate": 5_000, "revocationReason": 0, "signedDate": 5_000 }));
+    let native = ScriptedNative::new().answers("unfinished", json!({ "transactions": [] })).answers("refunded", json!({ "transactions": [refunded] }));
+    let mut app = App::apple_with(native, &keep);
+    assert_eq!(app.with(|store| store.balance("coins")), 0);
+}
+
+/// StoreKit says of a transaction that its signature is not right, and of the status with the same transaction too.
+#[test]
+fn a_status_opens_nothing_that_was_not_believed() {
+    let far = 4_000_000_000_000_u64;
+    let mut bad = transaction("1", "com.shop.monthly", "Auto-Renewable Subscription", json!({ "expiresDate": far, "subscriptionGroupIdentifier": "g" }));
+    bad["refused"] = "invalidSignature".into();
+    let status = |refused: Value| json!({ "statuses": [{ "state": 1, "transaction": bad["json"], "renewal": { "autoRenewStatus": 1, "signedDate": 2_000 }, "refused": refused }] });
+    // An adapter that forgets to say so does not open it either: the purchase itself was refused.
+    for refused in ["invalidSignature".into(), Value::Null] {
+        let native = ScriptedNative::new().answers("unfinished", json!({ "transactions": [bad] })).answers("statuses", status(refused));
+        let mut app = App::apple(native);
+        assert!(!app.asked("statuses").is_empty());
+        assert!(!app.with(|store| store.has("pro")), "{:?}", app.with(|store| store.entitlement("pro")));
+        assert_eq!(app.asked("finish"), Vec::<Value>::new());
+    }
+}
+
+/// One that a newer system writes differently does not hide the others, and does not end the stream.
+#[test]
+fn one_that_cannot_be_read_does_not_silence_the_rest() {
+    let good = |id: &str, product: &str, kind: &str| transaction(id, product, kind, json!({}));
+    let mut bad = good("2", "lifetime", "Non-Consumable");
+    bad["json"]["quantity"] = json!(1.5);
+    let native = ScriptedNative::new().answers("unfinished", json!({ "transactions": [bad, good("1", "coins", "Consumable")] })).answers("finish", Value::Null);
+    let mut app = App::apple(native);
+    assert_eq!(app.with(|store| store.balance("coins")), 100);
+    for event in [json!({ "kind": "status", "value": { "state": 1 } }), json!({ "kind": "transaction", "value": bad }), json!({ "value": 5 })] {
+        assert!(app.native.emit("events", event));
+        app.settle();
+    }
+    assert!(app.native.emit("events", json!({ "kind": "transaction", "value": good("3", "lifetime", "Non-Consumable") })), "it still listens");
+    app.settle();
+    assert!(app.with(|store| store.has("pro")));
+    let native = ScriptedNative::new().answers("owned", json!({ "purchases": [{ "token": 5 }, play_purchase("t", "lifetime", 1, true)] }));
+    assert!(App::play(native).with(|store| store.has("pro")));
 }
 
 #[test]
@@ -194,7 +291,7 @@ fn a_purchase_that_waits_for_cash_gives_nothing_and_is_not_acknowledged() {
 fn each_plan_is_asked_for_by_its_name() {
     let native = ScriptedNative::new().answers("owned", json!({ "purchases": [] }));
     let mut app = App::play(native);
-    assert_eq!(app.asked("products"), [json!({ "one_time": ["coins", "lifetime"], "subscriptions": ["pro"] })], "one id for two plans");
+    assert_eq!(app.asked("products"), [json!({ "one_time": ["coins", "lifetime"], "subscriptions": ["basic", "pro"] })], "one id for two plans");
     let _ = app.buy(Order::new("yearly").offer(OfferChoice::Play("trial".into())));
     let asked = &app.asked("purchase")[0];
     assert_eq!((&asked["product"], &asked["base_plan"], &asked["offer_token"]), (&json!("pro"), &json!("yearly"), &json!("trial")));

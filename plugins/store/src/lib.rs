@@ -58,13 +58,13 @@ pub use engine::{Bought, Deliver, Said, Setup, Store, Window, on_sale};
 pub use error::{StoreError, Why};
 #[cfg(any(debug_assertions, feature = "fake-store"))]
 pub use fake::{Answer, FakeStore, START_MS};
-pub use ledger::{Granted, Keep, Ledger, MemoryKeep, Open, SecureKeep};
+pub use ledger::{Granted, Keep, MemoryKeep, Open, SecureKeep};
 pub use paywall::{Note, Paywall, PaywallState, Words, offer_of, paywall, paywall_state};
 pub use play::Play;
 pub use scion_plugin::Outcome;
 pub use scion_store_contract::access::{Access, Basis, Entitlement, Fact, PartialRefund, Source, Standing, Without};
 pub use scion_store_contract::catalog::{Catalog, CatalogError, Line};
-pub use scion_store_contract::claim::{Claim, Claimed, Refusal, Refused};
+pub use scion_store_contract::claim::{Act, Ask, Claim, Held, Refusal, Refused, Spend};
 pub use scion_store_contract::{
     Checked, Environment, Item, Loss, Offer, OfferKind, Ownership, Payment, Period, Phase, Price, Product, ProductId, ProductKind, Proof, Purchase,
     PurchaseId, Share, Shop as Which, Stage, Taken, Terms, Unit,

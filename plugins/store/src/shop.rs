@@ -111,7 +111,7 @@ pub struct Order {
     pub product: ProductId,
     /// How many. **Only Apple lets the app say so**; at Play the customer chooses, and one is asked for.
     pub quantity: u32,
-    /// Whose it will be.
+    /// Whose it will be. **The store sets it** to the account it was opened for, whatever is here.
     pub account: Option<Account>,
     /// With which offer.
     pub offer: Option<OfferChoice>,
@@ -124,13 +124,6 @@ impl Order {
     #[must_use]
     pub fn new(product: impl Into<ProductId>) -> Self {
         Self { product: product.into(), quantity: 1, account: None, offer: None, replaces: None }
-    }
-
-    /// For this account.
-    #[must_use]
-    pub fn account(mut self, account: Account) -> Self {
-        self.account = Some(account);
-        self
     }
 
     /// With this offer.
@@ -147,7 +140,7 @@ impl Order {
         self
     }
 
-    /// In place of the plan bought with `purchase`.
+    /// In place of the plan bought with `purchase`. [`Store::change_plan`](crate::Store::change_plan) finds that by itself.
     #[must_use]
     pub fn replaces(mut self, purchase: PurchaseId, how: Move) -> Self {
         self.replaces = Some((purchase, how));
@@ -222,6 +215,16 @@ pub trait Shop {
 
     /// What the store says this account has. **An empty list says nothing**: Apple's cannot report an error.
     fn owned(&self) -> Later<Vec<Purchase>>;
+
+    /// What was taken back, as far as this store lists it: also what was finished long ago, and while the app was closed.
+    fn refunded(&self) -> Later<Vec<Purchase>> {
+        now(Ok(Vec::new()))
+    }
+
+    /// Whether this copy of the app buys in the sandbox, such as one from TestFlight. `None`: nobody can tell.
+    fn is_test(&self) -> Later<Option<bool>> {
+        now(Ok(None))
+    }
 
     /// How the subscriptions of these groups stand. The products are under the ids of the store.
     fn statuses(&self, groups: &[String]) -> Later<Vec<Fact>> {

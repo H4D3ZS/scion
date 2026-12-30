@@ -35,6 +35,10 @@ pub static CONTRACT: Contract = Contract {
         Method::new("unfinished call -> transactions:json[]"),
         Method::new("finish call id:text -> nothing"),
         Method::new("owned call -> transactions:json[]"),
+        // Finished long ago, or while the app was closed.
+        Method::new("refunded call -> transactions:json[]"),
+        // Whether it was installed for a test. Without an answer nobody can tell.
+        Method::new("is_test call -> yes:bool?"),
         Method::new("statuses call groups:text[] -> statuses:json[]"),
         // Apple asks for the password.
         Method::new("restore call -> transactions:json[]").on_main().for_a_person(),
@@ -50,6 +54,13 @@ pub static CONTRACT: Contract = Contract {
 
 fn unreadable(what: &str) -> NativeFailure {
     NativeFailure::new(Outcome::Inconclusive, "unreadable_reply", format!("the adapter sent {what} that nobody can read"))
+}
+
+/// Those that can be read. **One that cannot must not hide the others**: it is said in the log, and it was not finished, so Apple
+/// brings it again to a newer version of the app.
+fn readable<T>(all: impl Iterator<Item = Result<T, NativeFailure>>) -> Vec<T> {
+    let or_say = |one: Result<T, NativeFailure>| one.map_err(|failure| eprintln!("scion-plugin-storekit2: {}", failure.message)).ok();
+    all.filter_map(or_say).collect()
 }
 
 /// A transaction with the proof that came with it.
@@ -74,7 +85,7 @@ impl Signed {
     }
 
     fn list(reply: Value) -> Result<Vec<Self>, NativeFailure> {
-        wire::list::<Value>(&reply, "transactions")?.iter().map(Self::read).collect()
+        Ok(readable(wire::list::<Value>(&reply, "transactions")?.iter().map(Self::read)))
     }
 
     /// The purchase in it.
@@ -96,6 +107,9 @@ pub struct Status {
     pub transaction: Transaction,
     /// What happens next.
     pub renewal: Renewal,
+    /// Why StoreKit does not believe one of the two. `None`: it does. **Open nothing on one that has this.**
+    #[serde(default)]
+    pub refused: Option<String>,
 }
 
 impl Status {
@@ -115,21 +129,28 @@ pub enum Event {
     Storefront,
     /// Somebody tapped this product in the App Store. iOS 16.4.
     Intent(ProductId),
+    /// Something of this kind that nobody can read. The next one may be fine.
+    Unreadable(String),
     /// Something a newer adapter says.
     Other(String),
 }
 
 impl Event {
     fn read(event: Value) -> Result<Self, NativeFailure> {
-        let kind: String = wire::field(&event, "kind")?;
+        let kind: String = wire::field(&event, "kind").unwrap_or_default();
         let value = event["value"].clone();
-        Ok(match kind.as_str() {
-            "transaction" => Self::Transaction(Box::new(Signed::read(&value)?)),
-            "status" => Self::Status(Box::new(Status::read(value)?)),
-            "storefront" => Self::Storefront,
-            "intent" => Self::Intent(value.as_str().ok_or_else(|| unreadable("an intent"))?.into()),
-            _ => Self::Other(kind),
-        })
+        let read = match kind.as_str() {
+            "transaction" => Signed::read(&value).map(|signed| Self::Transaction(Box::new(signed))),
+            "status" => Status::read(value).map(|status| Self::Status(Box::new(status))),
+            "storefront" => Ok(Self::Storefront),
+            "intent" => value.as_str().map(|product| Self::Intent(product.into())).ok_or_else(|| unreadable("an intent")),
+            _ => Ok(Self::Other(kind.clone())),
+        };
+        // An error would end the stream.
+        Ok(read.unwrap_or_else(|failure| {
+            eprintln!("scion-plugin-storekit2: {}", failure.message);
+            Self::Unreadable(kind)
+        }))
     }
 }
 
@@ -218,10 +239,22 @@ impl Storekit2 {
         self.native.ask("owned", &json!({}), Signed::list)
     }
 
+    /// Everything that Apple took back, also consumables that were finished. In Apple's words it is in the history of this
+    /// customer, whether the app was open then or not.
+    pub fn refunded(&self) -> Reply<Vec<Signed>> {
+        self.native.ask("refunded", &json!({}), Signed::list)
+    }
+
+    /// Whether this copy of the app buys in the sandbox, as one from TestFlight does. `None`: it has no receipt that would say so.
+    /// **In Xcode's own world of tests it is `false`**, as in the App Store.
+    pub fn is_test(&self) -> Reply<Option<bool>> {
+        self.native.ask("is_test", &json!({}), |reply| wire::field(&reply, "yes"))
+    }
+
     /// How the subscriptions of these groups stand, one for each member of the family. The one that gives most counts.
     pub fn statuses(&self, groups: &[String]) -> Reply<Vec<Status>> {
         self.native.ask("statuses", &json!({ "groups": groups }), |reply| {
-            wire::list::<Value>(&reply, "statuses")?.into_iter().map(Status::read).collect()
+            Ok(readable(wire::list::<Value>(&reply, "statuses")?.into_iter().map(Status::read)))
         })
     }
 

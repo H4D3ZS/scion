@@ -55,8 +55,9 @@ fn unreadable(what: &str) -> NativeFailure {
 }
 
 fn purchases(reply: Value) -> Result<Vec<PlayPurchase>, NativeFailure> {
-    let read = |value| serde_json::from_value(value).map_err(|_| unreadable("a purchase"));
-    wire::list::<Value>(&reply, "purchases")?.into_iter().map(read).collect()
+    // One that nobody can read must not hide the others. It is not acknowledged, so Play goes on listing it.
+    let read = |value| serde_json::from_value(value).map_err(|_| eprintln!("scion-plugin-play-billing: {}", unreadable("a purchase").message)).ok();
+    Ok(wire::list::<Value>(&reply, "purchases")?.into_iter().filter_map(read).collect())
 }
 
 /// What Play has of what was asked for.

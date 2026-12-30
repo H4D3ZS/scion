@@ -1,11 +1,13 @@
 //! What Google Play gives a phone, and the deadline it sets.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{Checked, Environment, Item, Ownership, Period, ProductKind, Proof, Purchase, Shop, Stage};
+use crate::{Checked, Environment, Item, Ownership, Period, ProductKind, Proof, Purchase, PurchaseId, Shop, Stage};
 
 /// One purchase, as the adapter reads it from the billing library.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlayPurchase {
     /// The key, and the only one: a purchase can lack an order id.
@@ -32,6 +34,21 @@ pub struct PlayPurchase {
     pub json: String,
     /// Google's signature over it.
     pub signature: String,
+}
+
+/// Without the token, the text and the signature: who has them can ask about the purchase.
+impl fmt::Debug for PlayPurchase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlayPurchase")
+            .field("token", &PurchaseId::from(self.token.as_str()))
+            .field("products", &self.products)
+            .field("quantity", &self.quantity)
+            .field("state", &self.state)
+            .field("acknowledged", &self.acknowledged)
+            .field("suspended", &self.suspended)
+            .field("time", &self.time)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PlayPurchase {
@@ -93,6 +110,13 @@ mod tests {
 
     fn purchase(state: i64) -> PlayPurchase {
         PlayPurchase { token: "t".into(), products: vec!["coins".into()], quantity: 3, state, time: 5, ..PlayPurchase::default() }
+    }
+
+    #[test]
+    fn what_opens_a_purchase_is_not_printed() {
+        let secret = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let purchase = PlayPurchase { token: secret.into(), json: secret.into(), signature: secret.into(), ..purchase(1) };
+        assert!(!format!("{purchase:?}").contains("ijkl"), "{purchase:?}");
     }
 
     #[test]

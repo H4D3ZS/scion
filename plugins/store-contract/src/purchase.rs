@@ -139,7 +139,7 @@ pub enum Loss {
     Withdrawn,
 }
 
-/// How much of a purchase was taken back.
+/// How much of a purchase was taken back. Everything but [`Self::Whole`] is a part, and `[store] partial_refund` says what follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Share {
@@ -147,6 +147,13 @@ pub enum Share {
     Whole,
     /// Some, in thousandths of a percent: 50000 is half. What access follows is the app's decision.
     Part(u32),
+    /// So many of the items that were bought together. Play refunds two packs of three that way.
+    Items {
+        /// How many went back.
+        gone: u32,
+        /// How many there were.
+        of: u32,
+    },
 }
 
 /// That a store took a purchase back.

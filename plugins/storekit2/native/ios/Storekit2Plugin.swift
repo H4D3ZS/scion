@@ -36,6 +36,20 @@ public final class ScionPluginStorekit2: NSObject {
             call.fail("not_found", "it is not among the unfinished transactions")
         },
         "owned call -> transactions:json[]": { call in call.pass(["transactions": await owned()]) },
+        "refunded call -> transactions:json[]": { call in
+            // The history has finished consumables only if they were taken back, which is what is asked for here.
+            var found: [[String: Any]] = []
+            for await result in Transaction.all where result.unsafePayloadValue.revocationDate != nil { found.append(describe(result)) }
+            call.pass(["transactions": found])
+        },
+        "is_test call -> yes:bool?": { call in
+            // By the name of the receipt. AppTransaction says it too, and can ask for a password when the app opens.
+            // Xcode's own world has a receipt with the name of the App Store's, and without one nothing is said.
+            let receipt = Bundle.main.appStoreReceiptURL
+            let isTest = receipt?.lastPathComponent == "sandboxReceipt"
+            let isThere = receipt.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            call.pass(["yes": isTest || isThere ? isTest as Any : NSNull()])
+        },
         "statuses call groups:text[] -> statuses:json[]": { call in
             var found: [[String: Any]] = []
             for group in call.args["groups"] as? [String] ?? [] {
@@ -185,8 +199,12 @@ public final class ScionPluginStorekit2: NSObject {
     }
 
     private static func describe(_ status: Product.SubscriptionInfo.Status) -> [String: Any] {
-        ["state": status.state.rawValue, "transaction": object(status.transaction.unsafePayloadValue.jsonRepresentation),
-         "renewal": object(status.renewalInfo.unsafePayloadValue.jsonRepresentation)]
+        var described: [String: Any] = ["state": status.state.rawValue, "transaction": object(status.transaction.unsafePayloadValue.jsonRepresentation),
+                                        "renewal": object(status.renewalInfo.unsafePayloadValue.jsonRepresentation)]
+        // Two proofs, and a status is worth no more than the weaker one.
+        if case .unverified(_, let why) = status.transaction { described["refused"] = "\(why)" }
+        if case .unverified(_, let why) = status.renewalInfo { described["refused"] = "\(why)" }
+        return described
     }
 
     private static func describe(_ product: Product) async -> [String: Any] {

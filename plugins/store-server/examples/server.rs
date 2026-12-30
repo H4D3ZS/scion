@@ -1,5 +1,5 @@
 //! `cargo run -p scion-store-server --example server`: the three routes on this computer, for development. It listens to
-//! this computer only, answers one request at a time, forgets everything when it ends, and has no TLS and no accounts:
+//! this computer only, answers one request at a time, forgets everything when it ends (a phone hands in again what it has), and has no TLS and no accounts:
 //! the header `X-Account` says who is asking, which a real server reads from a session it checked.
 //!
 //! For purchases from Xcode, put its certificate into `XCODE_CERTIFICATE` (base64, the one of `x5c` in the header).
@@ -15,7 +15,7 @@ use scion_store_contract::catalog::Catalog;
 use scion_store_server::Doubt;
 use scion_store_server::apple::Verifier;
 use scion_store_server::book::Book;
-use scion_store_server::route::{CLAIM_PATH, Desk, Reply};
+use scion_store_server::route::{ACCOUNT_PATH, Desk, Reply};
 
 const ADDRESS: &str = "127.0.0.1:8787";
 /// More than a notification with everything in it.
@@ -32,7 +32,7 @@ fn main() -> io::Result<()> {
     let mut desk = Desk { catalog, apple, package: "dev.scion.paywall".to_owned(), google, book: Book::default() };
 
     let listener = TcpListener::bind(ADDRESS)?;
-    println!("http://{ADDRESS}{CLAIM_PATH}");
+    println!("http://{ADDRESS}{ACCOUNT_PATH}");
     for stream in listener.incoming() {
         if let Err(why) = stream.and_then(|stream| serve(stream, &mut desk)) {
             eprintln!("{why}");

@@ -37,7 +37,11 @@ fn purchases(signed: Vec<Signed>, is_settled: bool) -> Vec<Purchase> {
     signed.into_iter().filter_map(purchase).collect()
 }
 
+/// `None` also for one that StoreKit does not believe: it says nothing.
 fn fact(status: storekit::Status, at: u64) -> Option<Fact> {
+    if status.refused.is_some() {
+        return None;
+    }
     apple::status(status.state, status.transaction, &status.renewal, at, Source::Device).ok()
 }
 
@@ -89,6 +93,17 @@ impl Shop for AppStore {
         let reply = self.kit.owned();
         // What is not finished is in the other list too.
         Box::pin(async move { Ok(purchases(reply.await?, true)) })
+    }
+
+    fn refunded(&self) -> Later<Vec<Purchase>> {
+        let reply = self.kit.refunded();
+        // Whoever has not finished one finds it in the other list.
+        Box::pin(async move { Ok(purchases(reply.await?, true)) })
+    }
+
+    fn is_test(&self) -> Later<Option<bool>> {
+        let reply = self.kit.is_test();
+        Box::pin(async move { Ok(reply.await?) })
     }
 
     fn statuses(&self, groups: &[String]) -> Later<Vec<Fact>> {
@@ -147,7 +162,7 @@ impl Events for Listener {
                 storekit::Event::Status(status) => fact(*status, AppStore::default().now_ms()).map(Event::Status),
                 storekit::Event::Storefront => Some(Event::PricesChanged),
                 storekit::Event::Intent(product) => Some(Event::Asked(product)),
-                storekit::Event::Other(_) => None,
+                storekit::Event::Unreadable(_) | storekit::Event::Other(_) => None,
             };
             if let Some(ours) = ours {
                 return Poll::Ready(Some(Ok(ours)));

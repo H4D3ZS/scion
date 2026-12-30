@@ -2,6 +2,7 @@
 
 use scion_core::Failure;
 use scion_plugin::{NativeFailure, Outcome};
+use scion_store_contract::claim::Refusal;
 
 /// What happened, for code. Each one has exactly one state, so the two cannot disagree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,8 +18,8 @@ pub enum Why {
     UnknownAnswer(String),
     /// The signature is not right, or not for this device. Nothing is granted and nothing is finished.
     Verification(String),
-    /// The app's server said no.
-    Refused(String),
+    /// It is not this account's, or the app's server does not believe it.
+    Refused(Refusal),
     /// Screen Time, or a managed device. Hide the store.
     PaymentsRestricted,
     /// Not cleared for sale, not in this country, or not set up in the store's console.
@@ -39,6 +40,9 @@ pub enum Why {
     ChooseOffer,
     /// A sheet is open already.
     Busy,
+    /// Another plan for the same thing runs at Play. Buying a second product would leave both of them running, and both are
+    /// paid: use [`Store::change_plan`](crate::Store::change_plan).
+    PlanRuns,
     /// `[store.products]` in `scion.toml` does not have it.
     NotInCatalog,
     /// The store has no such purchase.
@@ -81,7 +85,7 @@ impl StoreError {
         match self.why {
             Why::Verification(_) | Why::Refused(_) | Why::NotFound | Why::Rejected(_) | Why::NotStored => Outcome::Failed,
             Why::Unsupported => Outcome::Unsupported,
-            Why::Cancelled | Why::ChooseOffer | Why::Busy | Why::NotInCatalog | Why::Unscripted => Outcome::NotExecuted,
+            Why::Cancelled | Why::ChooseOffer | Why::Busy | Why::PlanRuns | Why::NotInCatalog | Why::Unscripted => Outcome::NotExecuted,
             Why::PaymentsRestricted
             | Why::NotForSale
             | Why::NotEntitled

@@ -53,7 +53,7 @@ impl Key {
 }
 
 /// A request to send, with `Authorization: Bearer <token>`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Call {
     /// `GET`, `POST` or `PUT`.
     pub method: &'static str,
@@ -61,6 +61,14 @@ pub struct Call {
     pub url: String,
     /// JSON, if there is a body.
     pub body: Option<String>,
+}
+
+/// The address up to the token of a purchase in it: a log is read by more people than may ask about a purchase.
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let url = self.url.split_inclusive("/tokens/").next().unwrap_or_default();
+        f.debug_struct("Call").field("method", &self.method).field("url", &url).finish_non_exhaustive()
+    }
 }
 
 /// An id of Apple's, which is a number. Nothing else gets into an address.

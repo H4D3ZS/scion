@@ -7,6 +7,8 @@ use std::rc::Rc;
 
 use scion_core::{Align, ContainerKind, Dimension, NodeBuilder, UiContext};
 use scion_store_contract::access::{Access, Entitlement, Without};
+use scion_store_contract::catalog::Line;
+use scion_store_contract::claim::Refusal;
 use scion_store_contract::{Offer, OfferKind, Payment, Period, Product, ProductId, ProductKind, Shop as Which, Unit};
 use scion::scion_ui::components::{Button, ButtonVariant, StatusBanner, card, empty_state, skeleton};
 use scion::scion_ui::fit::{Fit, in_room, title_that_fits};
@@ -33,6 +35,8 @@ pub enum Note {
     Unpaid,
     /// The store said no, and nothing was charged.
     Refused,
+    /// It was bought by another account of this app, which has to sign in.
+    OtherAccount,
     /// The store took it, and it could not be confirmed or written down. It may have been charged, and it comes again.
     Unconfirmed,
     /// There was nothing to restore.
@@ -113,11 +117,17 @@ pub fn paywall_state(store: &Store, name: &str) -> PaywallState {
             ours(product).filter(|product| product.kind == ProductKind::Consumable).map(|_| Note::Thanks)
         }
         // They closed the sheet themselves, or it waits, which is said above.
+        (_, Some(Why::Refused(Refusal::BelongsToAnotherAccount))) => Some(Note::OtherAccount),
         (_, Some(Why::Cancelled | Why::Busy | Why::Waiting | Why::NoAnswer | Why::UnknownAnswer(_))) => None,
         (_, Some(Why::Verification(_) | Why::Refused(_) | Why::NotStored | Why::NotInCatalog)) => Some(Note::Unconfirmed),
         (_, Some(_)) => Some(Note::Refused),
         (Some(Said::Restore(Ok(0))), _) => Some(Note::NothingToRestore),
-        (Some(Said::Restore(Err(error))), _) if error.why != Why::Cancelled => Some(Note::NotRestored),
+        (Some(Said::Restore(Err(error))), _) => match error.why {
+            Why::Cancelled => None,
+            Why::Refused(Refusal::BelongsToAnotherAccount) => Some(Note::OtherAccount),
+            Why::Refused(_) | Why::Verification(_) | Why::NotStored | Why::NotInCatalog => Some(Note::Unconfirmed),
+            _ => Some(Note::NotRestored),
+        },
         _ => None,
     };
     let from_before = match entitlement.access {
@@ -130,13 +140,18 @@ pub fn paywall_state(store: &Store, name: &str) -> PaywallState {
 
 /// The offer that a tap buys with, if there is one for this customer.
 ///
-/// Apple applies the introductory one by itself, to new customers. Play lists only those that are open to the customer,
-/// and wants one to be named.
+/// Apple applies the introductory one by itself, to new customers. At Play it is the one that `scion.toml` names with
+/// `offer=`, whenever Play lists it. **No other one is taken**: Play leaves out what is not for this customer only for offers
+/// to new customers and for upgrades. One that the app has to decide about comes for everybody, and looks the same.
 #[must_use]
-pub fn offer_of(product: &Product, shop: Which) -> Option<&Offer> {
+pub fn offer_of<'a>(product: &'a Product, line: &Line, shop: Which) -> Option<&'a Offer> {
     let terms = product.terms.as_ref()?;
-    let is_open = shop == Which::Play || terms.is_new_customer == Some(true);
-    terms.offers.iter().filter(|_| is_open).find(|offer| offer.kind == OfferKind::Introductory)
+    let mut offers = terms.offers.iter().filter(|offer| offer.kind == OfferKind::Introductory);
+    match shop {
+        Which::Play => offers.find(|offer| line.offer.is_some() && offer.id == line.offer),
+        Which::AppStore if terms.is_new_customer == Some(true) => offers.next(),
+        Which::AppStore => None,
+    }
 }
 
 type Say<A, B> = Rc<dyn Fn(A, B) -> String>;
@@ -183,7 +198,8 @@ impl Default for Words {
         Self {
             restore: text("Restore purchases"),
             try_again: text("Try again"),
-            manage: text("Manage subscription"),
+            // Short, because a button cannot break a word, at any size of type.
+            manage: text("Manage plan"),
             subscribe: text("Subscribe"),
             buy: text("Buy"),
             bought: text("It is yours"),
@@ -195,6 +211,7 @@ impl Default for Words {
                     Note::Expired => "Your access has ended. Choose a plan to go on.",
                     Note::Unpaid => "Your last payment did not go through. Update your payment method in the store to go on.",
                     Note::Refused => "The purchase did not go through. You were not charged.",
+                    Note::OtherAccount => "This was bought by another account of this app. Sign in with that one, or contact us.",
                     Note::Unconfirmed => "We could not confirm your purchase yet. If you were charged, it is not lost: open the app again later, or contact us.",
                     Note::NothingToRestore => "There is nothing to restore for this account.",
                     Note::NotRestored => "Your purchases could not be restored. Please try again.",
@@ -331,7 +348,8 @@ impl Paywall {
         let paywall = Rc::new(self);
         cx.vstack(move |cx| {
             if let Some(title) = &paywall.title {
-                cx.text(title.clone()).text_style(TextStyle::headline(theme)).width(Dimension::Percent(100.0));
+                let style = title_that_fits(cx.viewport(), TextStyle::headline(theme), title);
+                cx.text(title.clone()).text_style(style).width(Dimension::Percent(100.0));
             }
             for feature in &paywall.features {
                 cx.text(format!("✓  {feature}")).text_style(TextStyle::body(theme)).width(Dimension::Percent(100.0));
@@ -401,7 +419,7 @@ impl Paywall {
             // Only while a sheet is open. A purchase that waits for somebody locks nothing.
             let is_buying = cx.use_derived(move || open.buying().is_some());
             for product in products {
-                let offer = offer_of(&product, store.shop()).cloned();
+                let offer = store.catalog().get(product.id.as_str()).and_then(|line| offer_of(&product, line, store.shop())).cloned();
                 let price = product.terms.as_ref().map_or_else(|| product.price.display.clone(), |terms| (words.each)(&product.price.display, terms.period));
                 let price = offer.as_ref().map_or_else(|| price.clone(), |offer| (words.offer)(offer, &price));
                 let verb = if product.kind == ProductKind::Subscription { &words.subscribe } else { &words.buy };
@@ -411,15 +429,18 @@ impl Paywall {
                     order = order.offer(OfferChoice::Play(token));
                 }
                 let (buys, id) = (store.clone(), format!("paywall.buy.{}", product.id));
+                let room = Fit::of(cx.viewport()).in_card(theme).room();
                 card(cx, theme, move |cx| {
-                    let room = Fit::of(cx.viewport()).in_card(theme).room();
-                    let name = in_room(cx, room, |cx| title_that_fits(cx.viewport(), TextStyle::title(theme), &product.name));
-                    cx.text(product.name).text_style(name).width(Dimension::Percent(100.0));
-                    cx.text(price).text_style(TextStyle::body(theme)).width(Dimension::Percent(100.0));
-                    if !product.description.is_empty() {
-                        cx.text(product.description).text_style(TextStyle::caption(theme)).width(Dimension::Percent(100.0));
-                    }
-                    Button::new(verb, theme).disabled(is_buying).mount(cx, move || buys.buy(order.clone())).a11y_label(label).test_id(id);
+                    in_room(cx, room, |cx| {
+                        // The words are the store's, in the language of the account, and some are long.
+                        for (text, style) in [(product.name, TextStyle::title(theme)), (price, TextStyle::body(theme)), (product.description, TextStyle::caption(theme))] {
+                            if !text.is_empty() {
+                                let style = title_that_fits(cx.viewport(), style, &text);
+                                cx.text(text).text_style(style).width(Dimension::Percent(100.0));
+                            }
+                        }
+                        Button::new(verb, theme).disabled(is_buying).mount(cx, move || buys.buy(order.clone())).a11y_label(label).test_id(id);
+                    });
                 });
             }
             let restores = store.clone();
@@ -449,7 +470,7 @@ fn tell(cx: &mut UiContext<'_>, store: &Store, words: &Words, note: &Note, theme
         Note::Thanks => {
             StatusBanner::success(text, theme).mount(cx);
         }
-        Note::Refused | Note::Unconfirmed | Note::NotRestored => {
+        Note::Refused | Note::Unconfirmed | Note::OtherAccount | Note::NotRestored => {
             StatusBanner::danger(text, theme).mount(cx);
         }
         Note::Unpaid => {
@@ -467,13 +488,34 @@ pub fn paywall<'a>(cx: &'a mut UiContext<'_>, store: &Store, name: &str, theme: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scion_store_contract::{Phase, Price};
+    use scion_store_contract::catalog::Catalog;
+    use scion_store_contract::{Phase, Price, Terms};
 
     #[test]
     fn the_calendar_is_the_calendar() {
         for (at, text) in [(0, "1 January 1970"), (951_825_600_000, "29 February 2000"), (1_798_600_000_000, "30 December 2026"), (1_835_481_599_999, "29 February 2028")] {
             assert_eq!(day(at), text);
         }
+    }
+
+    /// Play lists an offer that the app has to decide about to everybody.
+    #[test]
+    fn an_offer_of_play_is_taken_only_by_its_name() {
+        let price = Price::from_micros("$4.99", 4_990_000, "USD");
+        let offer = |id: Option<&str>| Offer {
+            id: id.map(str::to_owned),
+            base_plan: Some("monthly".into()),
+            token: Some(format!("token {id:?}")),
+            kind: if id.is_some() { OfferKind::Introductory } else { OfferKind::BasePlan },
+            phases: vec![],
+        };
+        let terms = Terms { group: "pro".into(), period: Period::new(1, Unit::Month), offers: vec![offer(Some("students")), offer(Some("trial")), offer(None)], is_new_customer: None };
+        let product = Product { id: "pro".into(), kind: ProductKind::Subscription, name: String::new(), description: String::new(), price, is_family_shareable: false, terms: Some(terms) };
+        let id = |line: &str| {
+            let catalog = Catalog::read(&format!("[store.products]\npro = \"subscription pro P1M play=pro/monthly {line}\"\n")).unwrap();
+            offer_of(&product, &catalog.lines()[0], Which::Play).and_then(|offer| offer.id.clone())
+        };
+        assert_eq!((id(""), id("offer=trial"), id("offer=over")), (None, Some("trial".to_owned()), None));
     }
 
     #[test]

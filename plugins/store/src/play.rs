@@ -94,10 +94,15 @@ impl Shop for Play {
             replaces: order.replaces.as_ref().map(|(purchase, how)| (purchase.as_str().to_owned(), mode(*how))),
         });
         let (id, at) = (line.play.clone(), self.now_ms());
+        let old = order.replaces.as_ref().map(|(purchase, _)| purchase.clone());
         Box::pin(async move {
             let all = purchases(reply.await?, at);
-            // Something from another device can come along. The events have it too.
-            let ours = all.into_iter().find(|purchase| purchase.items.iter().any(|item| item.product.as_str() == id));
+            // Something from another device can come along. The events have it too. A change at the renewal comes with a new
+            // token and **the old product** until then.
+            let is_ours = |purchase: &Purchase| purchase.items.iter().any(|item| item.product.as_str() == id);
+            let is_change = |purchase: &Purchase| old.as_ref().is_some_and(|old| purchase.id != *old);
+            let at = all.iter().position(is_ours).or_else(|| all.iter().position(is_change));
+            let ours = at.and_then(|at| all.into_iter().nth(at));
             ours.ok_or_else(|| StoreError::new(Why::NoAnswer, "Play named another purchase"))
         })
     }

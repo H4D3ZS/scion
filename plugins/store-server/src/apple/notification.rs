@@ -19,6 +19,25 @@ pub struct Notification {
     pub signed_date: u64,
     /// What it is about. Absent in a summary and in a few others.
     pub data: Option<Data>,
+    /// The customer's download of the app, in place of a purchase. In `RESCIND_CONSENT`.
+    pub app_data: Option<AppData>,
+}
+
+/// Which customer's app a notification is about.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppData {
+    /// The number of the app. Absent in the sandbox.
+    pub app_apple_id: Option<u64>,
+    /// The app.
+    pub bundle_id: String,
+    /// `Production` or `Sandbox`.
+    pub environment: String,
+    /// The app transaction, signed by itself.
+    pub signed_app_transaction_info: Option<String>,
+    /// The customer, from the app transaction, after it was checked. Every purchase of theirs has the same one.
+    #[serde(skip)]
+    pub customer: Option<String>,
 }
 
 /// What a notification is about.
@@ -50,11 +69,11 @@ pub struct Data {
 pub enum Means {
     /// Write it down. The transaction and the status in it say everything about access.
     Record,
-    /// A parent took back the consent to the app itself. Access has to end, and what else follows is a question of
-    /// law and not only of code.
+    /// A parent took back the consent to a child's use of the app. What has to follow is a question of law and not of code, so it
+    /// waits for a person: [`Matter`](crate::book::Matter).
     ConsentWithdrawn,
     /// A customer asks for the money back, and Apple asks what they used. Answer only if they agreed to that, within
-    /// twelve hours.
+    /// twelve hours. It waits for a person too.
     AsksAboutUse,
     /// Nothing about access. Store it, and let somebody look at a kind that is new.
     Nothing,

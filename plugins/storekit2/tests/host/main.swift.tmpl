@@ -126,12 +126,17 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
     func status() async -> Json { await call("statuses", ["groups": ["20000001"]]).list("statuses").first ?? [:] }
     func state() async -> Int? { await status()["state"] as? Int }
     func renewal() async -> Json { await status()["renewal"] as? Json ?? [:] }
+    func refunded() async -> Int { await call("refunded").list("transactions").filter { json($0)["revocationDate"] is Int }.count }
     func owned() async -> Int { await call("owned").list("transactions").count }
     /// Everything as at the start, and nobody asked for a password: `AppStore.sync()` waits for a person otherwise.
     func reset() { session.resetToDefaultState(); session.disableDialogs = true }
     func last() -> UInt { session.allTransactions().map(\.identifier).max() ?? 0 }
 
     await scenario("products") {
+        let test = await call("is_test")
+        same(test.state, "passed", "whether it is a test")
+        // Xcode's world has a receipt too, with the name of the App Store's. So a "no" does not say that it is the App Store.
+        print("  is_test, in Xcode's world: \((test.value as? Json)?["yes"] ?? "nothing")")
         let products = await call("products", ["ids": ["coins_100", "lifetime", "pro_monthly", "pro_yearly", "season", "nope"]]).list("products")
         same(products.count, 5, "the one Apple does not know is left out, without an error")
         let price = products.first { $0["id"] as? String == "lifetime" }?["price"] as? Json
@@ -246,6 +251,8 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
         }
         same(await eventually(0, owned), 0, "nothing is owned")
         same(await eventually(5, state), 5, "revoked")
+        // Somebody whose app was closed then asks for it.
+        same(await eventually(2, refunded), 2, "both are in the history of what was taken back")
     }
     await scenario("refund_of_a_consumable") {
         let id = await buy("coins_100").transaction["transactionId"] as? String ?? ""
@@ -257,7 +264,11 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
         _ = await call("finish", ["id": next])
         try await kit { try session.refundTransaction(identifier: UInt(next) ?? 0) }
         await pause(2)
-        expect(!heard.all("transaction").contains { json($0)["revocationDate"] != nil }, "finished, the phone hears nothing of it: only a server does")
+        expect(!heard.all("transaction").contains { json($0)["revocationDate"] != nil }, "finished, no event comes of it")
+        // Apple's documentation: the history has "finished consumables that are refunded or revoked". What Xcode's world does is
+        // said here and not asked for.
+        let ids = await call("refunded").list("transactions").compactMap { json($0)["transactionId"] as? String }
+        print("  a finished consumable that was refunded is in the history: \(ids.contains(next)); one that was not finished: \(ids.contains(id))")
     }
     await scenario("price_increase") {
         _ = await buy("pro_monthly")
@@ -279,6 +290,9 @@ func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == wa
         same(end.state, "passed", "the transaction is handed on")
         same(end.refused, "invalidSignature", "with the reason why nobody should believe it")
         expect(await call("unfinished").list("transactions").allSatisfy { $0["refused"] is String }, "also in the list")
+        same(await buy("pro_monthly").refused, "invalidSignature", "and so is a subscription")
+        func doubted() async -> Bool? { await status()["refused"] is String }
+        same(await eventually(true, doubted), true, "whose status is not worth more than its transaction")
     }
     await scenario("errors") {
         let offline = URLError(.notConnectedToInternet)

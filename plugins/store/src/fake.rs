@@ -88,6 +88,8 @@ struct World {
     /// What was bought later than this has not reached the phone.
     offline_since: Option<u64>,
     is_silent: bool,
+    is_test: Option<bool>,
+    breaks_events: bool,
     is_slow: bool,
     is_paying: bool,
     is_repeating: bool,
@@ -172,14 +174,29 @@ impl FakeStore {
         self
     }
 
-    /// Every purchase as the store has it now, for the part of the store that a server asks. The end of a subscription is in
-    /// it at Play too, which tells it to a server and not to a phone.
+    /// Counts its purchases from here on. Two customers of one store never have the same number.
+    pub fn begin_with(&self, number: u64) {
+        self.world.borrow_mut().next = number;
+    }
+
+    /// Every purchase as the store has it now, for the part of the store that a server asks. At Play the end of a subscription is in
+    /// it too, and which plan it is, as in `pro/yearly`: a phone is told neither.
     #[must_use]
     pub fn purchases(&self) -> Vec<Purchase> {
         self.catch_up();
         let world = self.world.borrow();
-        let ends = |purchase: &Purchase| world.plans.iter().find(|plan| plan.line == purchase.line).map(|plan| plan.until);
-        world.purchases.iter().map(|purchase| Purchase { until: purchase.until.or_else(|| ends(purchase)), ..purchase.clone() }).collect()
+        let whole = |purchase: &Purchase| {
+            let mut purchase = purchase.clone();
+            if let Some(plan) = world.plans.iter().find(|plan| plan.line == purchase.line) {
+                purchase.until = Some(plan.until);
+                let name = world.lines.iter().find(|line| line.id == plan.product).and_then(|line| line.base_plan.as_deref());
+                if let (Which::Play, Some(name), Some(item)) = (self.shop, name, purchase.items.first_mut()) {
+                    item.product = format!("{}/{name}", item.product).as_str().into();
+                }
+            }
+            purchase
+        };
+        world.purchases.iter().map(whole).collect()
     }
 
     /// `purchase` as it leaves the store.
@@ -256,6 +273,11 @@ impl FakeStore {
         self.world.borrow_mut().is_silent = is_silent;
     }
 
+    /// Whether it says that this copy of the app is for tests, or nothing about it.
+    pub fn set_test(&self, is_test: Option<bool>) {
+        self.world.borrow_mut().is_test = is_test;
+    }
+
     /// Whether everything is said twice, and what the sheet answered also comes as an event.
     pub fn set_repeating(&self, is_repeating: bool) {
         self.world.borrow_mut().is_repeating = is_repeating;
@@ -321,9 +343,25 @@ impl FakeStore {
         }
     }
 
-    /// The money for the last purchase of `product` goes back, all of it or a part.
+    /// The money for the last purchase of `product` goes back, all of it or a part. At Play the phone hears nothing of it.
     pub fn refund(&self, product: &str, share: Share) {
         self.take_back(product, Loss::Refund, share);
+    }
+
+    /// What nobody has listened to is never said. A store does not repeat what happened while the app was closed.
+    pub fn forget_events(&self) {
+        self.catch_up();
+        self.world.borrow_mut().events.clear();
+    }
+
+    /// The stream of events ends with an error, once.
+    pub fn break_events(&self) {
+        let readers = {
+            let mut world = self.world.borrow_mut();
+            world.breaks_events = true;
+            std::mem::take(&mut world.readers)
+        };
+        readers.into_iter().for_each(Waker::wake);
     }
 
     /// The customer moves to a bundle that has `product` in it. Apple says "revoked", with reason 2, and sends the
@@ -354,7 +392,8 @@ impl FakeStore {
             }
             taken
         };
-        if let Some(purchase) = taken {
+        // Play stops to list it, and tells only a server.
+        if let Some(purchase) = taken.filter(|_| self.shop == Which::AppStore) {
             self.tell(Event::Purchase(purchase));
         }
     }
@@ -483,7 +522,12 @@ impl FakeStore {
             _ => None,
         };
         let purchase = world.record(self.shop, &line, None, at, until, order.quantity, checked, ownership);
-        let purchase = Purchase { account: order.account.as_ref().map(|account| account.as_str().to_owned()), ..purchase };
+        // The store has the name too, and says it each time.
+        let account = order.account.as_ref().map(|account| account.as_str().to_owned());
+        for known in world.purchases.iter_mut().filter(|known| known.id == purchase.id) {
+            known.account.clone_from(&account);
+        }
+        let purchase = Purchase { account, ..purchase };
         if let Some(until) = until {
             let plan = Plan {
                 line: purchase.line.clone(),
@@ -803,6 +847,18 @@ impl Shop for FakeStore {
         now(Ok(owned.into_iter().map(|purchase| self.sealed(purchase)).collect()))
     }
 
+    fn is_test(&self) -> Later<Option<bool>> {
+        now(Ok(self.world.borrow().is_test))
+    }
+
+    fn refunded(&self) -> Later<Vec<Purchase>> {
+        if self.shop == Which::Play || self.world.borrow().is_offline {
+            return now(Ok(Vec::new()));
+        }
+        let refunded = self.asked(|world| world.purchases.iter().filter(|purchase| purchase.is_taken()).cloned().collect());
+        now(Ok(refunded.into_iter().map(|purchase| self.sealed(Purchase { is_settled: true, ..purchase })).collect()))
+    }
+
     fn statuses(&self, _: &[String]) -> Later<Vec<Fact>> {
         self.catch_up();
         if self.world.borrow().is_offline {
@@ -855,6 +911,9 @@ impl Events for Listener {
             self.store.catch_up();
             let next = {
                 let mut world = self.store.world.borrow_mut();
+                if std::mem::take(&mut world.breaks_events) {
+                    return Poll::Ready(Some(Err(StoreError::new(Why::NoAnswer, "the stream broke"))));
+                }
                 if !world.is_offline
                     && let Some(event) = world.events.pop_front()
                 {

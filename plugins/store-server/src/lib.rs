@@ -4,7 +4,7 @@
 //! the phone sends is believed only as far as the store signed it, or says the same when it is asked.
 //!
 //! ```text
-//! phone ── POST /store/purchases ──┐
+//! phone ── POST /store/account ────┐
 //! Apple ── POST /store/apple ──────┼─► checked ─► book ─► what the account has
 //! Google ─ POST /store/play ───────┘
 //! ```

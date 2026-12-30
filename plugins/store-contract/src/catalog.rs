@@ -27,6 +27,41 @@ pub struct Line {
     pub play: String,
     /// Its base plan at Play. A subscription there can have a monthly and a yearly one.
     pub base_plan: Option<String>,
+    /// The offer at Play that the paywall sells it with, whenever Play lists it for the customer. Without one it is sold at its
+    /// ordinary price: **Play also lists offers that the app has to decide about, and does not say which they are.**
+    pub offer: Option<String>,
+}
+
+impl Line {
+    /// Its id in `shop`.
+    #[must_use]
+    pub fn at(&self, shop: Shop) -> &str {
+        match shop {
+            Shop::AppStore => &self.apple,
+            Shop::Play => &self.play,
+        }
+    }
+}
+
+/// Why two lines cannot stand beside each other. A purchase has the id of the store in it, and has to mean one thing.
+fn clash(one: &Line, other: &Line) -> Option<String> {
+    if one.apple == other.apple {
+        return Some(format!("the App Store has one product `{}`, and `{}` is that already; give this one another with apple=", one.apple, one.id));
+    }
+    if one.play != other.play {
+        return None;
+    }
+    if one.base_plan == other.base_plan || one.base_plan.is_none() || other.base_plan.is_none() {
+        return Some(format!("Play has one product `{}`, and `{}` is that already; name the plan of each, as in play={}/monthly", one.play, one.id, one.play));
+    }
+    if (one.kind, &one.opens) != (other.kind, &other.opens) {
+        return Some(format!(
+            "it opens something else than `{}`, which is a plan of the same product at Play. A phone hears which product was bought and not which plan, so \
+             make it a product of its own",
+            one.id
+        ));
+    }
+    None
 }
 
 /// What the app sells.
@@ -88,6 +123,9 @@ impl Catalog {
                     if catalog.get(key).is_some() {
                         return Err(wrong(key, text, "it is there twice"));
                     }
+                    if let Some(other) = catalog.lines.iter().find_map(|other| clash(other, &line)) {
+                        return Err(wrong(key, text, &other));
+                    }
                     catalog.lines.push(line);
                 }
                 "store" if key == "partial_refund" => {
@@ -116,14 +154,28 @@ impl Catalog {
         self.lines.iter().find(|line| line.id.as_str() == id)
     }
 
-    /// The product that `shop` knows as `id`. Two plans of one product at Play are the first of the two lines here,
-    /// because a purchase there does not say which plan it is.
+    /// The product that `shop` knows as `id`. A server says `pro/yearly` of a plan at Play. A phone hears `pro`, because a purchase
+    /// there does not say which plan it is, and that is the first line with it: all of them open the same.
     #[must_use]
     pub fn of_store(&self, shop: Shop, id: &ProductId) -> Option<&Line> {
-        self.lines.iter().find(|line| match shop {
-            Shop::AppStore => line.apple == id.as_str(),
-            Shop::Play => line.play == id.as_str(),
-        })
+        let (product, plan) = match shop {
+            Shop::Play => id.as_str().split_once('/').map_or((id.as_str(), None), |(product, plan)| (product, Some(plan))),
+            Shop::AppStore => (id.as_str(), None),
+        };
+        let mut lines = self.lines.iter().filter(|line| line.at(shop) == product);
+        plan.and_then(|plan| lines.clone().find(|line| line.base_plan.as_deref() == Some(plan))).or_else(|| lines.next())
+    }
+
+    /// Whether every product in `purchase` is sold here. **An app and a server that lack one must not say that they have taken the
+    /// purchase**: one of them is older than the other.
+    #[must_use]
+    pub fn knows(&self, purchase: &Purchase) -> bool {
+        !purchase.items.is_empty() && purchase.items.iter().all(|item| self.of_store(purchase.shop, &item.product).is_some())
+    }
+
+    /// Everything that `shop` sells under the same id as `line`, that one included.
+    pub fn plans_of<'a>(&'a self, shop: Shop, line: &'a Line) -> impl Iterator<Item = &'a Line> {
+        self.lines.iter().filter(move |other| other.at(shop) == line.at(shop))
     }
 
     /// What is in `purchase`, as the app sells it, with how many there are of each.
@@ -182,6 +234,7 @@ fn product(id: &str, text: &str) -> Result<Line, String> {
         apple: id.to_owned(),
         play: id.to_owned(),
         base_plan: None,
+        offer: None,
     };
     for word in words {
         if let Some(apple) = word.strip_prefix("apple=") {
@@ -189,6 +242,8 @@ fn product(id: &str, text: &str) -> Result<Line, String> {
         } else if let Some(play) = word.strip_prefix("play=") {
             let (play, plan) = play.split_once('/').map_or((play, None), |(play, plan)| (play, Some(plan.to_owned())));
             (line.play, line.base_plan) = (play.to_owned(), plan);
+        } else if let (ProductKind::Subscription, Some(offer)) = (kind, word.strip_prefix("offer=")) {
+            line.offer = Some(offer.to_owned());
         } else if word == "prepaid" && kind == ProductKind::Subscription {
             line.is_prepaid = true;
         } else if let (ProductKind::Consumable, Ok(units)) = (kind, word.parse::<u32>()) {
@@ -243,6 +298,25 @@ mod tests {
         }
         assert!(Catalog::read("[store.products]\na = \"unlock pro\"\na = \"unlock pro\"\n").is_err());
         assert!(Catalog::read("[store]\npartial_refund = \"maybe\"\n").is_err());
+    }
+
+    #[test]
+    fn a_purchase_means_one_line() {
+        let read = |lines: &str| Catalog::read(&format!("[store.products]\n{lines}"));
+        let two = |one: &str, other: &str| read(&format!("a = \"{one}\"\nb = \"{other}\"\n")).map_err(|error| error.0);
+        let plans = two("subscription pro P1M play=pro/monthly", "subscription pro P1Y play=pro/yearly").unwrap();
+        for (id, line) in [("pro", "a"), ("pro/yearly", "b"), ("pro/weekly", "a")] {
+            assert_eq!(plans.of_store(Shop::Play, &id.into()).unwrap().id.as_str(), line, "{id}");
+        }
+        for (one, other, part) in [
+            ("subscription basic P1M play=x/basic", "subscription pro P1M play=x/pro", "opens something else"),
+            ("subscription pro P1M play=x/monthly", "subscription pro P1Y play=x", "name the plan"),
+            ("unlock pro play=x", "consumable coins 5 play=x", "name the plan"),
+            ("unlock pro apple=x play=one", "unlock max apple=x play=two", "App Store has one"),
+        ] {
+            let error = two(one, other).unwrap_err();
+            assert!(error.contains(part) && error.contains("b = "), "{one}, {other}: {error}");
+        }
     }
 
     #[test]

@@ -110,7 +110,7 @@ impl Fact {
         let is_lost = purchase.taken.is_some_and(|taken| match (taken.loss, taken.share) {
             (Loss::Upgrade, _) => false,
             (_, Share::Whole) => true,
-            (_, Share::Part(_)) => partial == PartialRefund::EndAccess,
+            (_, Share::Part(_) | Share::Items { .. }) => partial == PartialRefund::EndAccess,
         });
         let standing = match purchase.stage {
             _ if is_lost => Standing::Revoked,
@@ -157,6 +157,12 @@ impl Fact {
             return false;
         }
         new.said_at >= self.said_at
+    }
+
+    /// Whether it opens something at `now`.
+    #[must_use]
+    pub fn is_open(&self, now: u64) -> bool {
+        self.access(now).is_open()
     }
 
     fn access(&self, now: u64) -> Access {
@@ -294,6 +300,26 @@ impl Facts {
         !same
     }
 
+    /// Forgets everything about one line of purchases, because it is not this account's after all.
+    pub fn forget(&mut self, shop: Shop, line: &PurchaseId) {
+        self.0.retain(|fact| fact.shop != shop || fact.line != *line);
+    }
+
+    /// Forgets what a phone itself made of one line at Play, because a server has said how it stands. Play tells a phone neither the
+    /// plan nor the date.
+    pub fn yield_to_server(&mut self, line: &PurchaseId) {
+        self.0.retain(|fact| fact.shop != Shop::Play || fact.line != *line || fact.source == Source::Server);
+    }
+
+    /// Ends what a purchase at Play gave beside `products`, which is everything that is in it now. After a change of plan at the
+    /// renewal the same token has another product.
+    pub fn only(&mut self, line: &PurchaseId, products: &[ProductId], now: u64) {
+        let is_gone = |fact: &&mut Fact| fact.shop == Shop::Play && fact.line == *line && !products.contains(&fact.product);
+        for fact in self.0.iter_mut().filter(is_gone).filter(|fact| fact.access(now).is_open()) {
+            (fact.standing, fact.said_at, fact.heard_at) = (Standing::Expired, now, now);
+        }
+    }
+
     /// Whether somebody has one of the products that `opens` names, at `now`. What was heard before `opened` is
     /// cached. **Any grant wins**: one person can have a purchase that ended and the share of a family.
     #[must_use]
@@ -307,6 +333,11 @@ impl Facts {
         };
         let (product, ownership, renews) = (Some(fact.product.clone()), fact.ownership, fact.renews);
         Entitlement { access: fact.access(now), basis, product, ownership, renews }
+    }
+
+    /// The facts that open something at `now`.
+    pub fn open(&self, now: u64) -> impl Iterator<Item = &Fact> {
+        self.0.iter().filter(move |fact| fact.access(now).is_open())
     }
 
     /// The next moment after `now` at which something ends by itself.

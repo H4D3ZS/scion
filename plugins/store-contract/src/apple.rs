@@ -18,6 +18,10 @@ pub struct Transaction {
     pub original_transaction_id: String,
     /// The app.
     pub bundle_id: String,
+    /// The customer's download of the app, the same in every purchase of theirs. Apple names it, and no account of the app, when a
+    /// parent takes back the consent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_transaction_id: Option<String>,
     /// The product.
     pub product_id: String,
     /// The subscription group.

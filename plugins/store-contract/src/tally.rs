@@ -6,16 +6,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::PartialRefund;
 use crate::catalog::Line;
-use crate::{Environment, ProductKind, Purchase, Share};
+use crate::{Environment, ProductKind, Purchase, Share, Shop};
 
-/// The name of a purchase in a book. The ids of two worlds of a store can be the same, and **Xcode counts from nothing
-/// again** each time its transactions are deleted, so there the time is a part of it.
+/// The name of a purchase in a book, the same on the phone and on the server. The ids of two worlds of Apple can be the same,
+/// and **Xcode counts from nothing again** each time its transactions are deleted, so there the time is a part of it. A token
+/// of Play is the only one of its kind, and a phone does not know which world it is from.
 #[must_use]
 pub fn key(purchase: &Purchase) -> String {
     let id = purchase.id.as_str();
     match purchase.environment {
-        Environment::Xcode => format!("{:?}:Xcode:{id}@{}", purchase.shop, purchase.bought_at),
-        environment => format!("{:?}:{environment:?}:{id}", purchase.shop),
+        _ if purchase.shop == Shop::Play => format!("Play:{id}"),
+        Environment::Xcode => format!("AppStore:Xcode:{id}@{}", purchase.bought_at),
+        environment => format!("AppStore:{environment:?}:{id}"),
     }
 }
 
@@ -67,7 +69,41 @@ impl Tally {
     /// Whether the purchase was given.
     #[must_use]
     pub fn has(&self, purchase: &Purchase) -> bool {
-        self.given.contains_key(&key(purchase))
+        self.knows(&key(purchase))
+    }
+
+    /// Whether the purchase with this name was given.
+    #[must_use]
+    pub fn knows(&self, name: &str) -> bool {
+        self.given.contains_key(name)
+    }
+
+    /// Stops counting what the purchase with this name gave, because somebody else counts it from now on. It stays known.
+    pub fn let_go(&mut self, name: &str) {
+        let Some(given) = self.given.get_mut(name) else { return };
+        for (what, units) in std::mem::take(&mut given.units) {
+            *self.balances.entry(what.clone()).or_default() -= units - given.taken.get(&what).copied().unwrap_or(0);
+        }
+        given.taken.clear();
+    }
+
+    /// Takes in everything that `other` counts. A purchase that both have is counted once.
+    pub fn join(&mut self, other: Self) {
+        let mut both = BTreeMap::new();
+        for (name, given) in other.given {
+            if let Some(ours) = self.given.get(&name) {
+                for (what, units) in &given.units {
+                    if ours.units.contains_key(what) {
+                        *both.entry(what.clone()).or_insert(0) += units - given.taken.get(what).copied().unwrap_or(0);
+                    }
+                }
+            } else {
+                self.given.insert(name, given);
+            }
+        }
+        for (what, balance) in other.balances {
+            *self.balances.entry(what.clone()).or_default() += balance - both.remove(&what).unwrap_or(0);
+        }
     }
 
     /// Takes `units` of `name` out of the balance, or says that there are not so many.
@@ -88,11 +124,6 @@ impl Tally {
         self.balances.get(name).copied().unwrap_or(0)
     }
 
-    /// Replaces a balance, for a phone whose server counts.
-    pub fn set(&mut self, name: &str, balance: i64) {
-        self.balances.insert(name.to_owned(), balance);
-    }
-
     /// Every balance.
     pub fn balances(&self) -> impl Iterator<Item = (&str, i64)> {
         self.balances.iter().map(|(name, balance)| (name.as_str(), *balance))
@@ -103,8 +134,9 @@ impl Tally {
 fn lost(units: i64, purchase: &Purchase, partial: PartialRefund) -> i64 {
     let Some(taken) = purchase.taken.filter(|_| purchase.is_taken()) else { return 0 };
     match (taken.share, partial) {
-        (Share::Whole, _) | (Share::Part(_), PartialRefund::EndAccess) => units,
-        (Share::Part(_), PartialRefund::KeepAll) => 0,
+        (Share::Whole, _) | (_, PartialRefund::EndAccess) => units,
+        (_, PartialRefund::KeepAll) => 0,
+        (Share::Items { gone, of }, PartialRefund::TakeShare) => units * i64::from(gone.min(of)) / i64::from(of.max(1)),
         // Rounded down: in doubt the customer keeps one.
         (Share::Part(share), PartialRefund::TakeShare) => units * i64::from(share) / 100_000,
     }

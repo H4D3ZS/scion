@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY, UnparsedPublicKey};
 use scion_store_contract::access::{Fact, Source, Standing};
-use scion_store_contract::{Checked, Environment, Item, Loss, Ownership, ProductKind, Proof, Purchase, Share, Shop, Stage, Taken};
+use scion_store_contract::{Checked, Environment, Item, Loss, Ownership, ProductId, ProductKind, Proof, Purchase, Share, Shop, Stage, Taken};
 use serde::Deserialize;
 
 use crate::apple::api::{Call, escaped};
@@ -109,6 +109,26 @@ pub struct LineItem {
     pub expiry_time: Option<String>,
     /// Absent for a prepaid plan.
     pub auto_renewing_plan: Option<AutoRenewing>,
+    /// Which of its plans it is.
+    pub offer_details: Option<PlanDetails>,
+}
+
+/// Which plan of a product somebody has.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlanDetails {
+    /// The base plan.
+    pub base_plan_id: Option<String>,
+}
+
+impl LineItem {
+    /// `pro/yearly`, as [`Catalog::of_store`](scion_store_contract::catalog::Catalog::of_store) reads it.
+    fn product(&self) -> ProductId {
+        match self.offer_details.as_ref().and_then(|details| details.base_plan_id.as_deref()) {
+            Some(plan) => format!("{}/{plan}", self.product_id).as_str().into(),
+            None => self.product_id.as_str().into(),
+        }
+    }
 }
 
 /// Whether a plan renews.
@@ -155,12 +175,14 @@ pub struct ProductLine {
     pub product_offer_details: Option<ProductOffer>,
 }
 
-/// How many were bought.
+/// How many were bought, and how many of them are left.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProductOffer {
     /// Up to ten.
     pub quantity: Option<u32>,
+    /// How many were not refunded.
+    pub refundable_quantity: Option<u32>,
 }
 
 /// How far a purchase is.
@@ -246,8 +268,8 @@ pub fn standing(state: &str) -> Standing {
 pub struct Told {
     /// The purchase.
     pub purchase: Purchase,
-    /// How it stands, for a subscription.
-    pub status: Option<Fact>,
+    /// How each plan in it stands, for a subscription.
+    pub status: Vec<Fact>,
     /// The token of the plan it took the place of. That one ends now, or two people share one subscription.
     pub replaces: Option<String>,
 }
@@ -258,39 +280,46 @@ impl Subscription {
     /// # Errors
     /// *Failed* when there is no product in it, and *inconclusive* while it waits for the money.
     pub fn told(self, token: &str, now: u64) -> Result<Told, Doubt> {
-        // The one that lasts longest: an app that sells add-ons sees every line in `line_items`.
-        let ends = |item: &LineItem| item.expiry_time.as_deref().and_then(time::parse);
-        let first = self.line_items.iter().max_by_key(|item| ends(item)).ok_or(Doubt::Failed(Wrong::Form("a subscription without a product")))?;
+        if self.line_items.is_empty() {
+            return Err(Wrong::Form("a subscription without a product").into());
+        }
         let standing = standing(&self.subscription_state);
         if standing == Standing::Unknown {
             return Err(Doubt::Inconclusive(format!("the subscription is in {}", self.subscription_state)));
         }
-        let items = self.line_items.iter().map(|item| Item { product: item.product_id.as_str().into(), quantity: 1 }).collect();
-        let (until, renews) = (ends(first), first.auto_renewing_plan.as_ref().is_some_and(|plan| plan.auto_renew_enabled));
+        // **Each plan ends by itself.** After a change at the renewal the old one is still in the list, with a date in the past.
+        // One without a date is not theirs yet: it begins when the other ends.
+        let ends = |item: &LineItem| item.expiry_time.as_deref().and_then(time::parse);
+        let theirs: Vec<(&LineItem, u64)> = self.line_items.iter().filter_map(|item| Some((item, ends(item)?))).collect();
+        let Some(until) = theirs.iter().map(|(_, until)| *until).max() else {
+            return Err(Doubt::Inconclusive("the subscription does not say when it ends".to_owned()));
+        };
+        let items = theirs.iter().map(|(item, _)| Item { product: item.product(), quantity: 1 }).collect();
         let purchase = Purchase {
             environment: world(self.test_purchase.is_some()),
             kind: Some(ProductKind::Subscription),
             bought_at: self.start_time.as_deref().and_then(time::parse).unwrap_or(now),
-            until,
+            until: Some(until),
             account: self.external_account_identifiers.and_then(|identifiers| identifiers.obfuscated_external_account_id),
             is_settled: self.acknowledgement_state == ACKNOWLEDGED,
             ..blank(token, items, now)
         };
-        let fact = Fact {
+        let fact = |(item, until): &(&LineItem, u64)| Fact {
             shop: Shop::Play,
             line: purchase.line.clone(),
             purchase: purchase.id.clone(),
-            product: first.product_id.as_str().into(),
+            product: item.product(),
             standing,
-            until,
-            renews: Some(renews),
+            until: Some(*until),
+            renews: Some(item.auto_renewing_plan.as_ref().is_some_and(|plan| plan.auto_renew_enabled)),
             ownership: Ownership::Purchased,
             bought_at: purchase.bought_at,
             said_at: now,
             heard_at: now,
             source: Source::Server,
         };
-        Ok(Told { purchase, status: Some(fact), replaces: self.linked_purchase_token })
+        let status = theirs.iter().map(fact).collect();
+        Ok(Told { purchase, status, replaces: self.linked_purchase_token })
     }
 }
 
@@ -307,8 +336,12 @@ impl OneTime {
         }
         let bought_at = self.purchase_completion_time.as_deref().and_then(time::parse).unwrap_or(now);
         let state = self.purchase_state_context.map(|context| context.purchase_state).unwrap_or_default();
+        let left = |line: &ProductLine| line.product_offer_details.as_ref().and_then(|offer| offer.refundable_quantity).unwrap_or(u32::MAX).min(quantity(line));
+        let of: u32 = items.iter().map(|item| item.quantity).sum();
+        let gone = of - self.product_line_item.iter().map(left).sum::<u32>();
         let taken = match state.as_str() {
-            "PURCHASED" => None,
+            "PURCHASED" if gone == 0 => None,
+            "PURCHASED" => Some(Taken { at: now, loss: Loss::Refund, share: if gone == of { Share::Whole } else { Share::Items { gone, of } } }),
             "CANCELLED" => Some(Taken { at: now, loss: Loss::Refund, share: Share::Whole }),
             other => return Err(Doubt::Inconclusive(format!("the purchase is in the state `{other}`"))),
         };
@@ -320,6 +353,6 @@ impl OneTime {
             is_settled: self.acknowledgement_state == ACKNOWLEDGED,
             ..blank(token, items, now)
         };
-        Ok(Told { purchase, status: None, replaces: None })
+        Ok(Told { purchase, status: Vec::new(), replaces: None })
     }
 }

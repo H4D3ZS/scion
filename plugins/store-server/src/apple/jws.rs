@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use webpki::ring::{ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P384_SHA256, ECDSA_P384_SHA384};
 use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 
-use super::notification::Notification;
+use super::notification::{AppData, Notification};
 use crate::der::has_extension;
 use crate::{Doubt, Wrong};
 
@@ -31,9 +31,11 @@ const LONGEST: usize = 256 * 1024;
 /// At which time the certificates have to be good.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
-    /// At this one, in milliseconds since 1970. For what has just arrived.
+    /// At this one, in milliseconds since 1970. For what Apple sends by itself, which it has just signed.
     Now(u64),
-    /// At the one that the message was signed. For a text that was stored long ago.
+    /// At the one that the message was signed. **For what a phone hands in**: StoreKit can keep a transaction for longer than the
+    /// certificate that signed it is good, and somebody paid for it. Apple's own library does the same when it does not ask
+    /// whether a certificate was taken back; [`Verifier::asking_revocation`] asks.
     Signed,
 }
 
@@ -72,6 +74,14 @@ struct Header {
 #[serde(rename_all = "camelCase", default)]
 struct Claims {
     signed_date: Option<u64>,
+}
+
+/// What of an app transaction is needed here.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct AppTransaction {
+    bundle_id: String,
+    app_transaction_id: Option<String>,
 }
 
 impl Verifier {
@@ -147,18 +157,32 @@ impl Verifier {
     /// As [`Self::transaction`].
     pub fn notification(&self, signed_payload: &str, at: At) -> Result<Notification, Doubt> {
         let mut notification: Notification = self.payload(signed_payload, at)?;
+        if let Some(data) = &mut notification.app_data {
+            self.is_ours(&data.bundle_id, &data.environment)?;
+            self.is_this_app(data.app_apple_id)?;
+            data.customer = self.customer(data, at);
+        }
         if let Some(data) = &mut notification.data {
             self.is_ours(&data.bundle_id, &data.environment)?;
-            // It is absent in the sandbox.
-            if let (Some(theirs), Some(ours)) = (data.app_apple_id, self.app_apple_id)
-                && theirs != ours
-            {
-                return Err(Wrong::App(theirs.to_string()).into());
-            }
+            self.is_this_app(data.app_apple_id)?;
             data.transaction = data.signed_transaction_info.as_deref().map(|jws| self.transaction(jws, at)).transpose()?;
             data.renewal = data.signed_renewal_info.as_deref().map(|jws| self.renewal(jws, at)).transpose()?;
         }
         Ok(notification)
+    }
+
+    /// Whose app it is. Without an answer the notification is still Apple's, and somebody has to see it.
+    fn customer(&self, data: &AppData, at: At) -> Option<String> {
+        let app: AppTransaction = self.payload(data.signed_app_transaction_info.as_deref()?, at).ok()?;
+        (app.bundle_id == self.bundle_id).then_some(app.app_transaction_id).flatten()
+    }
+
+    /// The number is absent in the sandbox.
+    fn is_this_app(&self, theirs: Option<u64>) -> Result<(), Doubt> {
+        match (theirs, self.app_apple_id) {
+            (Some(theirs), Some(ours)) if theirs != ours => Err(Wrong::App(theirs.to_string()).into()),
+            _ => Ok(()),
+        }
     }
 
     fn is_ours(&self, bundle_id: &str, environment: &str) -> Result<(), Doubt> {

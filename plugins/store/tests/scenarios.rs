@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use scion_core::{LifecycleEvent, Runtime, Viewport};
 use scion_plugin_store::{
-    Access, Answer, Basis, Bought, Catalog, Claim, Claimed, Deliver, FakeStore, Later, MemoryKeep, Open, Order, Outcome, Ownership, Period, Said, Server,
-    Setup, Share, Store, StoreError, Unit, Why, Window, Without, now,
+    Access, Account, Answer, Ask, Basis, Bought, Catalog, Deliver, Environment, FakeStore, Held, Later, MemoryKeep, Move, Open, Order, Outcome, Ownership, PaywallState, Period, Refusal, Said, Server,
+    Setup, Share, Store, StoreError, Unit, Why, Window, Without, now, paywall_state,
 };
 
 const PRODUCTS: &str = r#"
@@ -564,6 +564,24 @@ fn a_purchase_outlives_the_screens_it_was_started_in() {
     assert_eq!(fake.unsettled(), 0);
 }
 
+/// The stream of the store ends with an error, as when Play's service goes away. It is opened again, and what it would have said
+/// is looked up.
+#[test]
+fn a_stream_that_broke_is_opened_again() {
+    let mut app = App::open(FakeStore::app_store(&catalog()));
+    app.with(|_, fake| fake.break_events());
+    app.with(|_, fake| {
+        fake.buy_elsewhere("coins");
+        fake.forget_events();
+    });
+    assert_eq!(app.coins(), 0, "nobody listens");
+    app.pass(5_000);
+    assert_eq!(app.coins(), 100);
+    app.with(|_, fake| fake.buy_elsewhere("coins"));
+    assert_eq!(app.coins(), 200, "and it listens again");
+    app.is_clean();
+}
+
 #[test]
 fn one_sheet_at_a_time() {
     let mut app = App::open(FakeStore::app_store(&catalog()).answers(Answer::Buys));
@@ -582,7 +600,150 @@ fn a_tap_in_the_app_store_opens_the_sheet_here() {
     assert!(app.access().is_open());
 }
 
+/// Buying the dearer plan beside the one that runs would leave both of them running, and both are paid.
+#[test]
+fn a_second_plan_at_play_is_not_bought_beside_the_first() {
+    const TWO: &str = "[store.products]\nsmall = \"subscription pro P1M\"\nbig = \"subscription pro P1Y\"\nmax = \"subscription max P1M\"\n";
+    let sells = Catalog::read(TWO).unwrap();
+    let fake = FakeStore::play(&sells).always(Answer::Buys);
+    let mut rt = Runtime::new();
+    let setup = Setup { shop: Some(Rc::new(fake.clone())), keep: Some(Rc::new(MemoryKeep::default())), ..Setup::default() };
+    let store = rt.build(|cx| Store::open_with(cx, sells, setup));
+    let mut act = |what: &dyn Fn(&Store)| {
+        (0..8).for_each(|_| drop(rt.flush_mutations()));
+        rt.enter(|| what(&store));
+        (0..8).for_each(|_| drop(rt.flush_mutations()));
+        rt.enter(|| store.said())
+    };
+    assert!(matches!(act(&|store| store.change_plan("big", Move::WithTime)), Some(Said::Purchase(_, Err(error))) if error.why == Why::NotFound), "nothing runs");
+    assert!(matches!(act(&|store| store.buy("small")), Some(Said::Purchase(_, Ok(_)))));
+    assert!(matches!(act(&|store| store.buy("big")), Some(Said::Purchase(_, Err(error))) if error.why == Why::PlanRuns && error.text.contains("change_plan")));
+    assert_eq!(fake.charges("big"), 0);
+    for (plan, how) in [("big", Move::WithTime), ("max", Move::PayTheDifference)] {
+        assert!(matches!(act(&|store| store.change_plan(plan, how)), Some(Said::Purchase(_, Ok(Bought::Given)))), "{plan}");
+        assert_eq!(fake.charges(plan), 1);
+    }
+}
+
+/// A lost answer for one plan is found under the name of the product, which is all that Play says.
+#[test]
+fn a_lost_answer_for_the_second_plan_of_a_product_is_found() {
+    const PLANS: &str = "[store.products]\nmonthly = \"subscription pro P1M play=pro/monthly\"\nyearly = \"subscription pro P1Y play=pro/yearly\"\n";
+    let sells = Catalog::read(PLANS).unwrap();
+    let fake = FakeStore::play(&sells).answers(Answer::SaysNothing { bought: true });
+    let mut rt = Runtime::new();
+    let setup = Setup { shop: Some(Rc::new(fake.clone())), keep: Some(Rc::new(MemoryKeep::default())), ..Setup::default() };
+    let store = rt.build(|cx| Store::open_with(cx, sells, setup));
+    (0..8).for_each(|_| drop(rt.flush_mutations()));
+    rt.enter(|| store.buy("yearly"));
+    (0..8).for_each(|_| drop(rt.flush_mutations()));
+    assert!(matches!(rt.enter(|| store.said()), Some(Said::Purchase(_, Ok(Bought::Given)))));
+    assert_eq!(rt.enter(|| (store.is_open(&"yearly".into()), store.has("pro"))), (None, true));
+}
+
+/// Bought for nothing in TestFlight, on a phone that gets the app from the App Store later.
+#[test]
+fn what_was_bought_in_a_test_world_opens_nothing_in_the_real_one() {
+    let keep = MemoryKeep::default();
+    let store = |environment| FakeStore::app_store(&catalog()).always(Answer::Buys).signed_by(environment, |_| scion_plugin_store::Proof::None);
+    let mut test = App::over(store(Environment::Sandbox), keep.clone(), Setup::default());
+    test.buy("lifetime").unwrap();
+    test.buy("coins").unwrap();
+    assert_eq!((test.access().is_open(), test.coins()), (true, 100));
+    drop(test);
+    let real = store(Environment::Production);
+    real.set_test(Some(false));
+    let mut real = App::over(real, keep.clone(), Setup::default());
+    assert_eq!((real.access(), real.coins()), (Access::None(Without::Never), 0));
+    real.buy("coins").unwrap();
+    assert_eq!(real.coins(), 100);
+    drop(real);
+    // And back.
+    let test = store(Environment::Sandbox);
+    test.set_test(Some(true));
+    let mut test = App::over(test, keep, Setup::default());
+    assert_eq!((test.access().is_open(), test.coins()), (true, 100));
+}
+
+// ---- Accounts, without a server ----
+
+const ADA: &str = "6f9619ff-8b86-4011-b42d-00c04fc964ff";
+const BOB: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+
+/// The store of the phone goes on listing what Ada bought. It names her.
+#[test]
+fn each_account_has_a_book_of_its_own() {
+    both(|fake| {
+        let mut app = App::open(fake.always(Answer::Buys));
+        let sign_in = |app: &mut App, who: Option<&str>| app.with(|store, _| store.sign_in(who.and_then(Account::issued)));
+        // Bought before anybody had an account: whoever signs in first has it.
+        app.buy("coins").unwrap();
+        app.buy("season").unwrap();
+        sign_in(&mut app, Some(ADA));
+        assert_eq!((app.coins(), app.access().is_open()), (100, true));
+        app.buy("lifetime").unwrap();
+        for other in [None, Some(BOB)] {
+            sign_in(&mut app, other);
+            assert_eq!((app.coins(), app.access().is_open()), (0, false), "{other:?}");
+            app.with(|store, _| store.restore());
+            assert!(matches!(app.with(|store, _| store.said()), Some(Said::Restore(Err(error))) if error.why == Why::Refused(Refusal::BelongsToAnotherAccount)));
+            assert_eq!((app.coins(), app.access().is_open()), (0, false), "{other:?}");
+        }
+        app.buy("coins").unwrap();
+        assert_eq!(app.coins(), 100);
+        sign_in(&mut app, Some(ADA));
+        assert_eq!((app.coins(), app.access().is_open()), (100, true));
+        assert_eq!(app.fake.unsettled(), 0);
+    });
+}
+
 // ---- The app's own part ----
+
+/// The purchases that the app was told to deliver, and those it was told to take back.
+type Log = Rc<RefCell<Vec<String>>>;
+
+fn with_own_part(fake: FakeStore) -> (App, Log) {
+    let log = Log::default();
+    let note = |what: &'static str| -> Deliver {
+        let log = Rc::clone(&log);
+        Rc::new(move |purchase| {
+            log.borrow_mut().push(format!("{what} {}", purchase.items[0].product));
+            now(Ok(()))
+        })
+    };
+    let setup = Setup { deliver: Some(note("give")), take_back: Some(note("take")), ..Setup::default() };
+    (App::over(fake, MemoryKeep::default(), setup), log)
+}
+
+#[test]
+fn the_app_delivers_once_and_hears_of_a_refund_as_one() {
+    let (mut app, log) = with_own_part(FakeStore::app_store(&catalog()).always(Answer::Buys));
+    app.buy("lifetime").unwrap();
+    app.buy("coins").unwrap();
+    for _ in 0..3 {
+        app.with(|store, _| store.look());
+        app.with(|store, _| store.restore());
+    }
+    assert_eq!(*log.borrow(), ["give lifetime", "give coins"]);
+    app.with(|_, fake| fake.refund("coins", Share::Part(50_000)));
+    assert_eq!(log.borrow().len(), 2, "a part of the price back takes nothing back");
+    app.with(|_, fake| fake.refund("coins", Share::Whole));
+    app.with(|store, _| store.look());
+    assert_eq!(log.borrow()[2..], ["take coins"]);
+}
+
+/// The money is gone, so nobody reads "you were not charged", whatever the app's own error was.
+#[test]
+fn a_delivery_that_failed_is_no_purchase_that_failed() {
+    for why in [Why::Offline, Why::Cancelled, Why::Unsupported, Why::NotForSale] {
+        let deliver: Deliver = Rc::new(move |_| now(Err(StoreError::new(why.clone(), "the app's own server"))));
+        let mut app = App::over(FakeStore::app_store(&catalog()).answers(Answer::Buys), MemoryKeep::default(), Setup { deliver: Some(deliver), ..Setup::default() });
+        assert_eq!(app.buy("coins").unwrap_err().why, Why::NotStored);
+        let state = app.with(|store, _| paywall_state(store, "coins"));
+        assert!(matches!(state, PaywallState::Selling { note: Some(scion_plugin_store::Note::Unconfirmed), .. }), "{state:?}");
+        assert_eq!(app.fake.unsettled(), 1);
+    }
+}
 
 #[test]
 fn what_the_app_cannot_deliver_is_not_finished_and_comes_again() {
@@ -606,46 +767,61 @@ fn what_the_app_cannot_deliver_is_not_finished_and_comes_again() {
     app.is_clean();
 }
 
-// ---- The app's server ----
-
-/// A server that answers as it is told, and counts what it is asked.
-#[derive(Clone)]
-struct FakeServer {
-    answer: Rc<RefCell<Result<Claimed, StoreError>>>,
-    claims: Rc<Cell<usize>>,
+/// Without a server the phone counts, and whoever spends hears it at once.
+#[test]
+fn coins_are_spent_once_and_not_below_nothing() {
+    let mut app = App::open(FakeStore::app_store(&catalog()).answers(Answer::Buys));
+    app.buy("coins").unwrap();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    for units in [70, 40, 30] {
+        let hears = Rc::clone(&heard);
+        app.with(|store, _| store.spend("coins", units, move |end| hears.borrow_mut().push(end)));
+    }
+    assert_eq!(*heard.borrow(), [Ok(true), Ok(false), Ok(true)]);
+    assert_eq!(app.coins(), 0);
 }
 
-impl FakeServer {
-    fn new(answer: Result<Claimed, StoreError>) -> Self {
-        Self { answer: Rc::new(RefCell::new(answer)), claims: Rc::default() }
-    }
+// ---- The app's server. `joined.rs` has the real one; here it answers what a test says ----
+
+/// A server that answers as it is told, and counts what it is asked. It has everything it is asked about, if it answers.
+#[derive(Clone)]
+struct FakeServer {
+    answer: Rc<RefCell<Result<Held, StoreError>>>,
+    knows: Rc<Cell<bool>>,
+    asked: Rc<Cell<usize>>,
+}
+
+fn held(coins: Option<i64>) -> Held {
+    Held { world: Environment::Fake, facts: vec![], balances: coins.map(|coins| ("coins".to_owned(), coins)).into_iter().collect(), known: vec![] }
 }
 
 impl Server for FakeServer {
-    fn claim(&self, _: Claim) -> Later<Claimed> {
-        self.claims.set(self.claims.get() + 1);
-        now(self.answer.borrow().clone())
+    fn ask(&self, ask: Ask) -> Later<Held> {
+        self.asked.set(self.asked.get() + 1);
+        let known = if self.knows.get() { ask.about } else { vec![] };
+        now(self.answer.borrow().clone().map(|held| Held { known, ..held }))
     }
 }
 
-fn with_server(fake: FakeStore, answer: Result<Claimed, StoreError>) -> (App, FakeServer) {
-    let server = FakeServer::new(answer);
+fn with_server(fake: FakeStore, answer: Result<Held, StoreError>) -> (App, FakeServer) {
+    let server = FakeServer { answer: Rc::new(RefCell::new(answer)), knows: Rc::new(Cell::new(true)), asked: Rc::default() };
     let app = App::over(fake.answers(Answer::Buys), MemoryKeep::default(), Setup { server: Some(Rc::new(server.clone())), ..Setup::default() });
     (app, server)
 }
 
+/// "200" is not enough: only the name of the purchase in the answer says that somebody has it.
 #[test]
-fn nothing_is_finished_before_the_server_has_it() {
-    let offline = || Err(StoreError::new(Why::Offline, "on a train"));
+fn an_answer_that_does_not_name_the_purchase_finishes_nothing() {
     both(|fake| {
-        let (mut app, server) = with_server(fake, offline());
+        let (mut app, server) = with_server(fake, Ok(held(Some(5))));
+        server.knows.set(false);
         assert_eq!(app.buy("coins"), Ok(Bought::Confirming));
-        assert_eq!((app.coins(), app.fake.unsettled()), (0, 1), "what is counted waits for the server");
-        *server.answer.borrow_mut() = Ok(Claimed::default());
-        app.pass(30_000);
-        assert_eq!(app.coins(), 100);
-        assert!(server.claims.get() >= 2);
-        app.is_clean();
+        app.pass(DAY);
+        assert_eq!((app.coins(), app.fake.unsettled()), (5, 1));
+        server.knows.set(true);
+        *server.answer.borrow_mut() = Ok(held(Some(105)));
+        app.with(|store, _| store.look());
+        assert_eq!((app.coins(), app.fake.unsettled()), (105, 0), "its number, and not that number and a hundred");
     });
 }
 
@@ -662,22 +838,25 @@ fn what_the_phone_verified_opens_the_door_meanwhile() {
 }
 
 #[test]
+fn a_server_that_is_away_is_asked_again_and_less_often_each_time() {
+    let (mut app, server) = with_server(FakeStore::app_store(&catalog()), Err(StoreError::new(Why::Offline, "on a train")));
+    app.buy("coins").unwrap();
+    let before = server.asked.get();
+    app.pass(30_000);
+    assert!(server.asked.get() > before);
+    for _ in 0..24 {
+        app.pass(DAY / 24);
+    }
+    assert!(server.asked.get() < before + 60, "{}", server.asked.get());
+    assert_eq!((app.coins(), app.fake.unsettled()), (0, 1), "what is counted waits for the server");
+}
+
+#[test]
 fn what_the_server_refuses_is_not_given_and_not_finished() {
     both(|fake| {
-        let refused = StoreError::new(Why::Refused("BelongsToAnotherAccount".into()), "409");
+        let refused = StoreError::new(Why::Refused(Refusal::BelongsToAnotherAccount), "409");
         let (mut app, _) = with_server(fake, Err(refused.clone()));
         assert_eq!(app.buy("lifetime"), Err(refused));
         assert_eq!((app.access().is_open(), app.fake.unsettled()), (false, 1));
     });
-}
-
-#[test]
-fn the_server_counts_and_an_old_answer_of_it_does_not() {
-    let answer = |coins, version| Ok(Claimed { is_settled: true, balances: [("coins".to_owned(), coins)].into(), version, ..Claimed::default() });
-    let (mut app, server) = with_server(FakeStore::app_store(&catalog()), answer(1_100, 7));
-    app.buy("coins").unwrap();
-    assert_eq!(app.coins(), 1_100, "its number, and not that number and a hundred");
-    *server.answer.borrow_mut() = answer(5, 6);
-    app.with(|store, _| store.look());
-    assert_eq!(app.coins(), 1_100);
 }

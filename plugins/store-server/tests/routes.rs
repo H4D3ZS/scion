@@ -10,12 +10,13 @@ use base64::engine::general_purpose::STANDARD;
 use common::{Shape, Signer};
 use scion_store_contract::access::{Access, Without};
 use scion_store_contract::catalog::Catalog;
-use scion_store_contract::claim::{Claim, Claimed};
+use scion_store_contract::claim::{Act, Ask, Claim, Held, Spend};
+use scion_store_contract::tally::key;
 use scion_store_contract::{Environment, ProductKind, Proof, Shop};
 use scion_store_server::apple::Verifier;
 use scion_store_server::book::Book;
 use scion_store_server::play::{OneTime, Subscription, Told};
-use scion_store_server::route::{APPLE_PATH, CLAIM_PATH, Desk, PLAY_PATH, Reply};
+use scion_store_server::route::{APPLE_PATH, ACCOUNT_PATH, Desk, PLAY_PATH, Reply};
 use scion_store_server::{Doubt, Wrong};
 use serde_json::{Value, json};
 
@@ -78,13 +79,15 @@ impl Server {
     }
 
     fn claim(&mut self, account: &str, jws: &str) -> Reply {
-        let claim = Claim { shop: Shop::AppStore, proof: Proof::Jws(jws.to_owned()), token: String::new(), products: Vec::new(), kind: ProductKind::Consumable };
-        self.post(Some(account), CLAIM_PATH, &serde_json::to_string(&claim).unwrap())
+        self.hand_in(account, Claim { shop: Shop::AppStore, proof: Proof::Jws(jws.to_owned()), token: None, kind: ProductKind::Consumable })
     }
 
     fn claim_play(&mut self, account: &str, token: &str, kind: ProductKind) -> Reply {
-        let claim = Claim { shop: Shop::Play, proof: Proof::None, token: token.into(), products: Vec::new(), kind };
-        self.post(Some(account), CLAIM_PATH, &serde_json::to_string(&claim).unwrap())
+        self.hand_in(account, Claim { shop: Shop::Play, proof: Proof::None, token: Some(token.into()), kind })
+    }
+
+    fn hand_in(&mut self, account: &str, claim: Claim) -> Reply {
+        self.post(Some(account), ACCOUNT_PATH, &ask(Some(Act::Purchase(claim)), &[]))
     }
 
     fn apple(&mut self, uuid: &str, kind: &str, status: Option<i64>, jws: &str, renewal: Value) -> Reply {
@@ -106,12 +109,25 @@ impl Server {
     }
 
     fn coins(&self, account: &str) -> i64 {
-        self.desk.book.of(account, Environment::Production).balances.get("coins").copied().unwrap_or(0)
+        self.desk.book.balance(account, Environment::Production, "coins")
     }
 
     fn access(&self, account: &str) -> Access {
         self.desk.book.entitlement(&self.desk.catalog, account, Environment::Production, "pro", NOW).access
     }
+}
+
+fn ask(act: Option<Act>, about: &[&str]) -> String {
+    let about = about.iter().map(|name| (*name).to_owned()).collect();
+    serde_json::to_string(&Ask { account: None, world: Environment::Production, about, act }).unwrap()
+}
+
+fn spend(id: &str, units: u32) -> Spend {
+    Spend { id: id.into(), what: "coins".into(), units }
+}
+
+fn held(reply: &Reply) -> Held {
+    serde_json::from_str(&reply.body).unwrap_or_else(|error| panic!("{} {}: {error}", reply.status, reply.body))
 }
 
 fn renewal() -> Value {
@@ -125,7 +141,7 @@ fn one_purchase_three_ways_is_one_grant() {
     for _ in 0..3 {
         let reply = server.claim(ADA, &jws);
         assert_eq!(reply.status, 200, "{}", reply.body);
-        assert_eq!(serde_json::from_str::<Claimed>(&reply.body).unwrap().balances["coins"], 100);
+        assert_eq!(held(&reply).balances["coins"], 100);
     }
     for uuid in ["n-1", "n-1", "n-2"] {
         assert_eq!(server.apple(uuid, "ONE_TIME_CHARGE", None, &jws, renewal()).status, 200);
@@ -153,13 +169,13 @@ fn a_refund_is_taken_once_and_given_back_when_it_is_reversed() {
     let mut server = Server::new();
     let jws = server.transaction("7", "coins", json!({}));
     server.claim(ADA, &jws);
-    assert!(server.desk.book.spend(ADA, Environment::Production, "coins", 30));
+    assert!(server.desk.book.spend(ADA, Environment::Production, &spend("a", 30)));
     let refunded = server.transaction("7", "coins", json!({ "revocationDate": NOW + 5, "revocationReason": 0, "signedDate": NOW + 5 }));
     for uuid in ["r-1", "r-1", "r-2"] {
         server.apple(uuid, "REFUND", None, &refunded, renewal());
     }
     assert_eq!(server.coins(ADA), -30, "it was spent before it was refunded");
-    assert!(!server.desk.book.spend(ADA, Environment::Production, "coins", 1));
+    assert!(!server.desk.book.spend(ADA, Environment::Production, &spend("b", 1)));
     // The phone sends its old copy again, days later.
     server.claim(ADA, &jws);
     assert_eq!(server.coins(ADA), -30);
@@ -242,7 +258,7 @@ fn the_sandbox_has_a_book_of_its_own() {
     let mut server = Server::new();
     let jws = server.transaction("7", "coins", json!({ "environment": "Sandbox" }));
     let reply = server.claim(ADA, &jws);
-    assert_eq!(serde_json::from_str::<Claimed>(&reply.body).unwrap().balances["coins"], 100);
+    assert_eq!(held(&reply).balances["coins"], 100);
     assert_eq!(server.coins(ADA), 0);
     // The same number in the real world is another purchase.
     let real = server.transaction("7", "coins", json!({}));
@@ -256,14 +272,14 @@ fn what_is_not_signed_gets_nothing() {
     let stranger = Signer::new(&Shape::default()).sign(&json!({ "transactionId": "1", "bundleId": "dev.scion.demo", "environment": "Production" }));
     assert_eq!((server.claim(ADA, &stranger).status, server.claim(ADA, "a.b.c").status), (422, 422));
     // The claim of the fake store.
-    let fake = Claim { shop: Shop::AppStore, proof: Proof::None, token: String::new(), products: vec!["lifetime".into()], kind: ProductKind::Unlock };
-    assert_eq!(server.post(Some(ADA), CLAIM_PATH, &serde_json::to_string(&fake).unwrap()).status, 422);
+    let fake = Claim { shop: Shop::AppStore, proof: Proof::None, token: None, kind: ProductKind::Unlock };
+    assert_eq!(server.hand_in(ADA, fake.clone()).status, 422);
     let jws = server.transaction("1", "lifetime", json!({}));
-    let claim = serde_json::to_string(&Claim { proof: Proof::Jws(jws), ..fake }).unwrap();
-    assert_eq!(server.post(None, CLAIM_PATH, &claim).status, 401);
-    assert_eq!(server.post(Some(ADA), CLAIM_PATH, "{").status, 400);
+    let claim = ask(Some(Act::Purchase(Claim { proof: Proof::Jws(jws), ..fake })), &[]);
+    assert_eq!(server.post(None, ACCOUNT_PATH, &claim).status, 401);
+    assert_eq!(server.post(Some(ADA), ACCOUNT_PATH, "{").status, 400);
     assert_eq!(server.post(None, APPLE_PATH, &json!({ "signedPayload": "a.b.c" }).to_string()).status, 400);
-    assert_eq!(server.desk.answer(Some(ADA), "GET", CLAIM_PATH, "", NOW).status, 405);
+    assert_eq!(server.desk.answer(Some(ADA), "GET", ACCOUNT_PATH, "", NOW).status, 405);
     assert_eq!(server.access(ADA), Access::None(Without::Never));
 }
 
@@ -309,7 +325,7 @@ fn a_new_plan_ends_the_one_it_replaces() {
     let yearly = json!({ "linkedPurchaseToken": "old", "lineItems": [{ "productId": "yearly", "expiryTime": "2027-12-30T00:00:00Z", "autoRenewingPlan": {} }] });
     *server.google.lock().unwrap() = Some(subscription("SUBSCRIPTION_STATE_ACTIVE", "", yearly));
     assert_eq!(server.play("m-1", json!({ "subscriptionNotification": { "notificationType": 4, "purchaseToken": "new" } })).status, 200);
-    let claimed = server.desk.book.of(ADA, Environment::Production);
+    let claimed = server.desk.book.held(ADA, Environment::Production, &[]);
     let open: Vec<&str> = claimed.facts.iter().filter(|fact| fact.standing == scion_store_contract::access::Standing::Active).map(|fact| fact.product.as_str()).collect();
     assert_eq!(open, ["yearly"]);
 }
@@ -353,7 +369,7 @@ fn a_test_purchase_of_play_is_in_the_other_book() {
     said["testPurchaseContext"] = json!({ "fopType": "TEST" });
     *server.google.lock().unwrap() = Some(said);
     assert_eq!(server.claim_play(ADA, "t", ProductKind::Consumable).status, 200);
-    assert_eq!((server.coins(ADA), server.desk.book.of(ADA, Environment::Sandbox).balances["coins"]), (0, 100));
+    assert_eq!((server.coins(ADA), server.desk.book.balance(ADA, Environment::Sandbox, "coins")), (0, 100));
 }
 
 #[test]
@@ -361,7 +377,7 @@ fn a_message_for_another_app_is_refused_and_a_new_kind_is_kept() {
     let mut server = Server::new();
     assert_eq!(server.play("m", json!({ "packageName": "com.other" })).status, 400);
     assert_eq!(server.play("m", json!({ "testNotification": { "version": "1.0" } })).status, 200);
-    assert_eq!(server.play("n", json!({ "somethingOf2028": {} })).status, 200);
+    assert_eq!(server.play("n", json!({ "pendingRefundReviewNotification": {} })).status, 200);
     assert_eq!(server.post(None, PLAY_PATH, "{}").status, 400);
 }
 
@@ -376,4 +392,195 @@ fn the_book_survives_a_restart() {
     server.apple("n-1", "ONE_TIME_CHARGE", None, &jws, renewal());
     server.claim(ADA, &jws);
     assert_eq!(server.coins(ADA), 100);
+}
+
+// ---- What the phone and the server say to each other. `plugins/store/tests/joined.rs` has both halves ----
+
+#[test]
+fn the_answer_names_what_this_server_has() {
+    let mut server = Server::new();
+    let jws = server.transaction("7", "coins", json!({}));
+    let names = ["AppStore:Production:7", "AppStore:Production:8"];
+    let claim = Claim { shop: Shop::AppStore, proof: Proof::Jws(jws.clone()), token: None, kind: ProductKind::Consumable };
+    let reply = server.post(Some(ADA), ACCOUNT_PATH, &ask(Some(Act::Purchase(claim)), &names));
+    let transaction = server.desk.apple.transaction(&jws, scion_store_server::apple::At::Signed).unwrap();
+    let purchase = transaction.into_purchase(jws, scion_store_contract::Checked::Verified).unwrap();
+    assert_eq!(held(&reply).known, [key(&purchase)], "the phone computes the same name");
+    let reply = server.post(Some(BOB), ACCOUNT_PATH, &ask(None, &names));
+    assert_eq!((held(&reply).known.len(), held(&reply).balances.len()), (0, 0), "and it is nobody else's to know");
+}
+
+#[test]
+fn coins_are_spent_once_for_each_name() {
+    let mut server = Server::new();
+    let jws = server.transaction("7", "coins", json!({}));
+    server.claim(ADA, &jws);
+    let mut spends = |id: &str, units: u32| {
+        let spend = spend(id, units);
+        let name = spend.name();
+        let held = held(&server.post(Some(&ADA.to_uppercase()), ACCOUNT_PATH, &ask(Some(Act::Spend(spend)), &[&name])));
+        (!held.known.is_empty(), held.balances["coins"])
+    };
+    assert_eq!([spends("a", 60), spends("a", 60), spends("b", 60), spends("a", 61), spends("b", 40)], [(true, 40), (true, 40), (false, 40), (false, 40), (true, 0)]);
+    // Whoever calls the book directly hears the same, although nothing is left.
+    assert!(server.desk.book.spend(ADA, Environment::Production, &spend("a", 60)));
+}
+
+#[test]
+fn a_question_for_another_account_than_the_sessions_does_nothing() {
+    let mut server = Server::new();
+    let claim = Claim { shop: Shop::AppStore, proof: Proof::Jws(server.transaction("7", "coins", json!({ "appAccountToken": null }))), token: None, kind: ProductKind::Consumable };
+    let ask = |account: &str| serde_json::to_string(&Ask { account: Some(account.into()), world: Environment::Production, about: vec![], act: Some(Act::Purchase(claim.clone())) }).unwrap();
+    assert_eq!(server.post(Some(BOB), ACCOUNT_PATH, &ask(ADA)).status, 401);
+    assert_eq!((server.coins(ADA), server.coins(BOB)), (0, 0));
+    assert_eq!(server.post(Some(ADA), ACCOUNT_PATH, &ask(&ADA.to_uppercase())).status, 200);
+}
+
+/// Swift writes a UUID in capitals.
+#[test]
+fn an_account_in_capitals_is_the_same_account() {
+    let mut server = Server::new();
+    let big = ADA.to_uppercase();
+    let jws = server.transaction("7", "coins", json!({}));
+    server.apple("n-1", "ONE_TIME_CHARGE", None, &jws, renewal());
+    assert_eq!(server.claim(&big, &jws).status, 200);
+    let unnamed = server.transaction("8", "coins", json!({ "appAccountToken": null }));
+    assert_eq!((server.claim(&big, &unnamed).status, server.claim(ADA, &unnamed).status), (200, 200));
+    assert_eq!((server.coins(ADA), server.coins(&big)), (200, 200));
+}
+
+/// The app is newer than the server. A yes would have the phone finish what nobody wrote down, and a refund that was thrown away
+/// would be given later.
+#[test]
+fn a_product_that_this_server_does_not_know_comes_again() {
+    let mut server = Server::new();
+    let jws = server.transaction("7", "coins_500", json!({ "type": "Consumable" }));
+    assert_eq!((server.claim(ADA, &jws).status, server.apple("n", "ONE_TIME_CHARGE", None, &jws, renewal()).status), (503, 503));
+    let mut said = one_time("PURCHASED", 1);
+    said["productLineItem"][0]["productId"] = "coins_500".into();
+    *server.google.lock().unwrap() = Some(said);
+    let about = json!({ "oneTimeProductNotification": { "notificationType": 1, "purchaseToken": "t" } });
+    assert_eq!((server.claim_play(ADA, "t", ProductKind::Consumable).status, server.play("m", about).status), (503, 503));
+    server.desk.catalog = Catalog::read("[store.products]\ncoins_500 = \"consumable coins 500\"\n").unwrap();
+    assert_eq!((server.claim(ADA, &jws).status, server.coins(ADA)), (200, 500));
+}
+
+/// StoreKit kept it for longer than the certificate was good. Apple's own library takes it too, when it does not ask Apple.
+#[test]
+fn an_old_genuine_transaction_outlives_the_certificate_that_signed_it() {
+    let mut server = Server::new();
+    let signer = Signer::new(&Shape { signer_valid: ("240101000000Z", "250101000000Z"), ..Shape::default() });
+    server.desk.apple = Verifier::new("dev.scion.demo", 42).with_root(&signer.root);
+    server.signer = signer;
+    let at = |server: &Server, ms: u64| server.transaction("7", "lifetime", json!({ "purchaseDate": ms, "signedDate": ms }));
+    let (good, late) = (at(&server, 1_718_000_000_000), at(&server, NOW));
+    assert_eq!(server.claim(ADA, &late).status, 422, "signed after the certificate was over");
+    assert_eq!(server.claim(ADA, &good).status, 200);
+    assert_eq!(server.apple("n", "ONE_TIME_CHARGE", None, &good, renewal()).status, 400, "what Apple sends by itself was signed just now");
+}
+
+/// As Google documents both moments of a replacement with `DEFERRED`.
+#[test]
+fn after_a_change_at_the_renewal_each_plan_has_its_own_end() {
+    let mut server = Server::new();
+    server.desk.catalog = Catalog::read("[store.products]\npro = \"subscription pro P1M\"\nbasic = \"subscription basic P1M play=basic/monthly\"\nmore = \"subscription basic P1Y play=basic/yearly\"\n").unwrap();
+    let opens = |server: &Server| ["pro", "basic"].map(|name| server.desk.book.entitlement(&server.desk.catalog, ADA, Environment::Production, name, NOW).access.is_open());
+    let says = |server: &mut Server, lines: Value| {
+        *server.google.lock().unwrap() = Some(subscription("SUBSCRIPTION_STATE_ACTIVE", "", json!({ "linkedPurchaseToken": "old", "lineItems": lines })));
+        assert_eq!(server.claim_play(ADA, "new", ProductKind::Subscription).status, 200);
+    };
+    let old = |until: &str, more: Value| json!({ "productId": "pro", "expiryTime": until, "autoRenewingPlan": {}, "deferredItemReplacement": more });
+    says(&mut server, json!([old("2027-01-10T00:00:00Z", json!({ "productId": "basic" })), { "productId": "basic", "autoRenewingPlan": { "autoRenewEnabled": true } }]));
+    assert_eq!(opens(&server), [true, false], "until the old one ends");
+    let new = json!({ "productId": "basic", "expiryTime": "2027-12-20T00:00:00Z", "autoRenewingPlan": { "autoRenewEnabled": true }, "offerDetails": { "basePlanId": "yearly" } });
+    says(&mut server, json!([old("2026-12-20T00:00:00Z", Value::Null), new]));
+    assert_eq!(opens(&server), [false, true]);
+    let entitlement = server.desk.book.entitlement(&server.desk.catalog, ADA, Environment::Production, "basic", NOW);
+    assert_eq!((entitlement.product, entitlement.renews), (Some("more".into()), Some(true)), "Google says which plan it is");
+    // Later the old one is not in the list at all.
+    says(&mut server, json!([new]));
+    assert_eq!(opens(&server), [false, true]);
+}
+
+/// The owner's ruling holds for a pack of three as for a part of a price: nothing is taken back unless the app says so.
+#[test]
+fn packs_that_play_paid_back_are_taken_if_the_app_says_so() {
+    use scion_store_contract::access::PartialRefund;
+    for (partial, left) in [(PartialRefund::KeepAll, [300, 300, 0]), (PartialRefund::TakeShare, [200, 100, 0]), (PartialRefund::EndAccess, [0, 0, 0])] {
+        let mut server = Server::new();
+        server.desk.catalog.partial_refund = partial;
+        *server.google.lock().unwrap() = Some(one_time("PURCHASED", 3));
+        server.claim_play(ADA, "t", ProductKind::Consumable);
+        assert_eq!(server.coins(ADA), 300);
+        for (refundable, left) in [2, 1, 0].into_iter().zip(left) {
+            let mut said = one_time("PURCHASED", 3);
+            said["productLineItem"][0]["productOfferDetails"]["refundableQuantity"] = refundable.into();
+            *server.google.lock().unwrap() = Some(said);
+            for _ in 0..2 {
+                server.play("m-3", json!({ "voidedPurchaseNotification": { "purchaseToken": "t", "productType": 2, "refundType": 2 } }));
+            }
+            assert_eq!(server.coins(ADA), left, "{partial:?}, {refundable} left");
+        }
+    }
+}
+
+/// Nobody signs the number of a message, so it proves nothing that one was here before.
+#[test]
+fn a_forged_push_does_not_swallow_a_refund() {
+    let mut server = Server::new();
+    *server.google.lock().unwrap() = Some(one_time("PURCHASED", 1));
+    server.claim_play(ADA, "t", ProductKind::Consumable);
+    for about in [json!({ "testNotification": {} }), json!({ "oneTimeProductNotification": { "notificationType": 1, "purchaseToken": "t" } })] {
+        assert_eq!(server.play("136969346945", about).status, 200);
+    }
+    *server.google.lock().unwrap() = Some(one_time("CANCELLED", 1));
+    server.play("136969346945", json!({ "voidedPurchaseNotification": { "purchaseToken": "t", "productType": 2, "refundType": 1 } }));
+    assert_eq!(server.coins(ADA), 0);
+}
+
+/// `RESCIND_CONSENT` has no purchase in it. It names the customer's app, and every purchase of theirs has that number too.
+#[test]
+fn what_no_code_can_decide_waits_for_a_person() {
+    use scion_store_server::book::MatterKind;
+    let mut server = Server::new();
+    let jws = server.transaction("7", "lifetime", json!({ "appTransactionId": "704" }));
+    server.claim(ADA, &jws);
+    let app = server.signer.sign(&json!({ "bundleId": "dev.scion.demo", "appTransactionId": "704", "receiptType": "Production" }));
+    let payload = server.signer.sign(&json!({
+        "notificationType": "RESCIND_CONSENT", "notificationUUID": "n-9", "signedDate": NOW,
+        "appData": { "bundleId": "dev.scion.demo", "appAppleId": 42, "environment": "Production", "signedAppTransactionInfo": app },
+    }));
+    for _ in 0..2 {
+        assert_eq!(server.post(None, APPLE_PATH, &json!({ "signedPayload": payload }).to_string()).status, 200);
+    }
+    server.apple("n-10", "CONSUMPTION_REQUEST", None, &jws, renewal());
+    // It is in the book, also after a restart, until somebody has seen to it.
+    server.desk.book = serde_json::from_str(&serde_json::to_string(&server.desk.book).unwrap()).unwrap();
+    let mut matters: Vec<(String, MatterKind, Vec<String>)> = server.desk.book.matters().map(|(id, matter)| (id.to_owned(), matter.kind, matter.accounts.clone())).collect();
+    matters.sort_by_key(|(id, ..)| id.len());
+    assert_eq!(matters, [("n-9".to_owned(), MatterKind::ConsentWithdrawn, vec![ADA.to_owned()]), ("n-10".to_owned(), MatterKind::AsksAboutUse, vec![ADA.to_owned()])]);
+    assert!(server.desk.book.close_matter("n-9").is_some());
+    assert_eq!(server.desk.book.matters().count(), 1);
+}
+
+#[test]
+fn nobody_sends_this_server_a_novel() {
+    let mut server = Server::new();
+    let long = "x".repeat(scion_store_server::route::LONGEST_BODY + 1);
+    for path in [ACCOUNT_PATH, APPLE_PATH, PLAY_PATH] {
+        assert_eq!(server.post(Some(ADA), path, &long).status, 413);
+    }
+    let names: Vec<String> = (0..300).map(|n| n.to_string()).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(server.post(Some(ADA), ACCOUNT_PATH, &ask(None, &names)).status, 400);
+}
+
+/// A log is read by more people than may ask about a purchase.
+#[test]
+fn what_opens_a_purchase_is_not_printed() {
+    let token = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let call = scion_store_server::play::subscription("dev.scion.demo", token);
+    let notice = scion_store_server::play::Notice::OneTime { token: token.into(), kind: 1 };
+    assert!(!format!("{call:?} {notice:?}").contains("ijkl"), "{call:?} {notice:?}");
+    assert!(call.url.ends_with(token));
 }
