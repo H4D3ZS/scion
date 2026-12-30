@@ -383,6 +383,22 @@ pub fn virtual_list_variable<'a>(
     )
 }
 
+/// [`virtual_list_variable`] that also says how far it is scrolled, in points from the top: for a header of the app's own
+/// that stays in place and names what is under it.
+#[allow(clippy::too_many_arguments)]
+pub fn virtual_list_scrolled<'a>(
+    cx: &'a mut UiContext<'_>,
+    count: impl Fn() -> usize + 'static,
+    height_of: impl Fn(usize) -> f32 + 'static,
+    min_row_height: f32,
+    viewport_height: f32,
+    on_scroll_y: impl Fn(f32) + 'static,
+    cell: impl Fn(&mut UiContext<'_>, Signal<usize>) + 'static,
+) -> NodeBuilder<'a> {
+    let (count, height_of, on_scroll_y, cell) = (Rc::new(count), Rc::new(height_of), Rc::new(on_scroll_y), Rc::new(cell));
+    virtual_list_variable_inner(cx, count, height_of, min_row_height, 0.0, viewport_height, None, Some(on_scroll_y), cell)
+}
+
 type BuildCell = Rc<dyn Fn(&mut UiContext<'_>, Signal<usize>)>;
 
 #[allow(clippy::too_many_arguments)]

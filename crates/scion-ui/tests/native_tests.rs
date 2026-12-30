@@ -969,15 +969,41 @@ fn a_page_under_a_large_title_begins_below_it() {
     tap_named(&mut rt, "Add");
 }
 
+/// A small title takes the height of a bar and no more, and stands below the status bar.
+#[test]
+fn a_page_under_a_small_title_begins_below_it() {
+    let page = |cx: &mut UiContext<'_>| {
+        NativeAppBar::new("New trip", theme()).inline().back("Trips", || {}).page(cx, |cx| {
+            cx.text("Where to?");
+        });
+    };
+    let (rt, engine, ()) = on_host(&[native::NAV_BAR], page);
+    let (id, model) = request(&rt);
+    assert!(!model.flag("large"));
+    let bar = engine.frame(id).unwrap();
+    let clear = rt.viewport().safe_insets.top;
+    assert_eq!((bar.x, bar.y, bar.width, bar.height), (0.0, clear, 390.0, 44.0));
+    let text = rt.nodes().find(|(_, n)| n.text.as_deref() == Some("Where to?")).map(|(id, _)| id).unwrap();
+    let first = engine.frame(text).unwrap();
+    assert!(first.y >= clear + 44.0 && first.y < clear + 68.0, "{}", first.y);
+    assert_eq!(first.x, Fit::of(rt.viewport()).margin(), "its margin is that of every other page");
+
+    let (mut rt, ..) = on_host(&[], page);
+    assert!(requests(&rt).is_empty());
+    tap_named(&mut rt, "Trips");
+}
+
 /// The page ends in its scroll view, although the bar is its last child: the last row can be scrolled clear of
 /// a tab bar over it.
 #[test]
 fn a_page_under_a_large_title_leaves_room_for_the_tab_bar() {
-    let height = |bar: bool| {
+    let height = |bar: bool, inline: bool| {
         let (rt, ..) = on_host(&[native::NAV_BAR, native::TAB_BAR], |cx| {
             cx.zstack(|cx| {
                 cx.vstack(|cx| {
-                    NativeAppBar::new("Trips", theme()).page(cx, |cx| {
+                    let title = NativeAppBar::new("Trips", theme());
+                    let title = if inline { title.inline() } else { title };
+                    title.page(cx, |cx| {
                         cx.view(|_| {}).height(900.0);
                     });
                 })
@@ -992,7 +1018,9 @@ fn a_page_under_a_large_title_leaves_room_for_the_tab_bar() {
         let scroller = rt.nodes().find(|(_, n)| n.kind == WidgetKind::ScrollView).unwrap().1;
         scroller.content_size.unwrap().height
     };
-    assert_eq!(height(true) - height(false), 49.0, "the inset is there either way");
+    for inline in [false, true] {
+        assert_eq!(height(true, inline) - height(false, inline), 49.0, "the inset is there either way, inline: {inline}");
+    }
 }
 
 #[test]

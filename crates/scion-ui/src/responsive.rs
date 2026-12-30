@@ -368,11 +368,11 @@ pub struct PageScaffold {
     scroll_y: Option<Signal<f32>>,
 }
 
-/// The margin [`PageScaffold`] keeps on each side of a window `width` points wide: on phones 16 below 390 points (SE, mini)
-/// and 20 from there (Pro, Pro Max, landscape), but 16 again where the type is so large that a word needs the difference.
+/// The margin [`PageScaffold`] keeps on each side of a window `width` points wide: on phones 16 below 414 points and 20
+/// from there (Plus, Pro Max, landscape), which is where the system puts its own titles, but 16 again where the type is so large that a word needs the difference.
 pub(crate) fn page_gutter(width: f32, font_scale: f32) -> f32 {
     match Breakpoint::from_width(width) {
-        Breakpoint::Compact if width >= 390.0 && font_scale < LARGE_TYPE => Breakpoint::MEDIUM_GUTTER,
+        Breakpoint::Compact if width >= 414.0 && font_scale < LARGE_TYPE => Breakpoint::MEDIUM_GUTTER,
         size => size.gutter(),
     }
 }

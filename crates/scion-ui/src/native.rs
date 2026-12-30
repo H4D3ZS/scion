@@ -139,15 +139,18 @@ fn labeled_row<'a>(
     theme: Theme,
     control: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
+    let wraps = cx.viewport().font_scale >= STACKS_FROM;
     cx.hstack(move |cx| {
         cx.text(label)
             .text_style(TextStyle::body(theme).weight(600))
             // The control beside it says the name.
             .a11y_hidden(true)
             .flex_grow(1.0)
-            .min_width(Dimension::Px(0.0));
+            .min_width(if wraps { Dimension::Auto } else { Dimension::Px(0.0) });
         control(cx);
     })
+    // Large type leaves no room for a word beside the control, which then goes under it. At a usual size the label wraps.
+    .flex_wrap(wraps)
     .align_items(Align::Center)
     .gap(theme.s)
     .min_height(theme.min_hit)
@@ -320,6 +323,8 @@ impl BottomSheet {
                     cx.view(|_| {}).tag(scion_layout::SAFE_BOTTOM_TAG);
                 })
                 .flex_shrink(0.0)
+                // The sheet around it has its own edge. This one would end where the content does, as a line across the sheet.
+                .border(0.0, theme.transparent)
                 .reactive(move |patch| patch.set_hidden(!visible.get()));
             })
             .a11y_label(name)
@@ -581,8 +586,7 @@ fn drawn_date_row<'a>(
             Icon::system("calendar", 18.0, theme.ink_secondary).mount(cx);
             cx.text(label)
                 .text_style(TextStyle::body(theme).weight(600))
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
+                .flex_grow(1.0);
             cx.reactive_text(move || value.get().display()).text_style(TextStyle::label(theme).tabular());
             Icon::system("chevron.down", 12.0, theme.ink_secondary).mount(cx);
         })
@@ -591,6 +595,7 @@ fn drawn_date_row<'a>(
         .reactive(move |patch| {
             patch.set_a11y_state(A11yState { value: Some(value.get().display()), ..A11yState::expanded(expanded.get()) });
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .gap(theme.s)
         .min_height(theme.min_hit)
@@ -788,6 +793,8 @@ impl<'s> NativeTabs<'s> {
 /// ```
 pub struct NativeAppBar {
     title: String,
+    inline: bool,
+    width: f32,
     subtitle: Option<String>,
     theme: Theme,
     back: Option<Back>,
@@ -809,7 +816,31 @@ impl NativeAppBar {
     /// A bar that says `title`.
     #[must_use]
     pub fn new(title: impl Into<String>, theme: Theme) -> Self {
-        Self { title: title.into(), subtitle: None, theme, back: None, items: Vec::new(), on_action: Rc::new(|_| {}) }
+        Self {
+            title: title.into(),
+            inline: false,
+            width: crate::responsive::PageScaffold::DEFAULT_MAX_WIDTH,
+            subtitle: None,
+            theme,
+            back: None,
+            items: Vec::new(),
+            on_action: Rc::new(|_| {}),
+        }
+    }
+
+    /// Has [`Self::page`] keep the title small and in the bar from the start: for a form, or a page that has a
+    /// headline of its own.
+    #[must_use]
+    pub const fn inline(mut self) -> Self {
+        self.inline = true;
+        self
+    }
+
+    /// How wide the content of [`Self::page`] is at most. It is in the middle of a wider window.
+    #[must_use]
+    pub const fn max_content_width(mut self, points: f32) -> Self {
+        self.width = points;
+        self
     }
 
     /// Adds a line under the title, where the platform has room for one: on iOS from 26.
@@ -837,7 +868,7 @@ impl NativeAppBar {
 
     /// Mounts the bar at the top of the safe area.
     pub fn mount<'a>(self, cx: &'a mut UiContext<'_>) -> NodeBuilder<'a> {
-        let Self { title, subtitle, theme, back, items, on_action } = self;
+        let Self { title, subtitle, theme, back, items, on_action, .. } = self;
         if !native::supports(native::NAV_BAR) {
             return cx
                 .hstack(move |cx| {
@@ -875,11 +906,21 @@ impl NativeAppBar {
     /// Where the host has no such bar, the title, the way back and the actions are drawn, and the title
     /// collapses there as well.
     pub fn page<'a>(self, cx: &'a mut UiContext<'_>, body: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'a> {
-        let Self { title, subtitle, theme, back, items, on_action } = self;
-        if !native::supports(native::NAV_BAR) {
+        let is_native = native::supports(native::NAV_BAR);
+        if self.inline && !is_native {
+            return crate::responsive::PageScaffold::new(self.theme).max_content_width(self.width).mount_with_header(
+                cx,
+                move |cx| {
+                    self.mount(cx);
+                },
+                body,
+            );
+        }
+        let Self { title, inline, width, subtitle, theme, back, items, on_action } = self;
+        if !is_native {
             let scrolled = cx.create_signal(0.0f32);
             let small = title.clone();
-            return crate::responsive::PageScaffold::new(theme).track_scroll(scrolled).mount_with_header(
+            return crate::responsive::PageScaffold::new(theme).max_content_width(width).track_scroll(scrolled).mount_with_header(
                 cx,
                 move |cx| {
                     cx.hstack(move |cx| {
@@ -906,8 +947,10 @@ impl NativeAppBar {
         }
         let vp = cx.viewport();
         let line = LARGE_TITLE_LINE * vp.font_scale.clamp(1.0, LARGE_TITLE_SCALE);
-        let height = LARGE_BAR_ROW + line + if subtitle.is_some() { SUBTITLE_LINE } else { 0.0 };
-        let gutter = if vp.width >= 390.0 { theme.l } else { theme.m };
+        let large = LARGE_BAR_ROW + line + if subtitle.is_some() { SUBTITLE_LINE } else { 0.0 };
+        let height = if inline { BAR_HEIGHT } else { large };
+        // The margin of every other page, which is the one that `Fit` reckons with.
+        let gutter = crate::responsive::page_gutter(vp.width, vp.font_scale);
         let room = move |cx: &mut UiContext<'_>| {
             cx.view(|_| {}).tag(scion_layout::SAFE_TOP_TAG);
             cx.view(|_| {}).height(height).flex_shrink(0.0);
@@ -920,13 +963,25 @@ impl NativeAppBar {
                         .gap(theme.m)
                         .padding(Insets { top: theme.s, bottom: theme.l, left: gutter, right: gutter })
                         .width(Dimension::Percent(100.0))
-                        .max_width(Dimension::Px(crate::responsive::PageScaffold::DEFAULT_MAX_WIDTH))
+                        .max_width(Dimension::Px(width))
                         .align_self(Align::Center);
                     cx.view(|_| {}).tag(scion_layout::SAFE_BOTTOM_TAG);
                 })
                 .width(Dimension::Percent(100.0))
                 .height(Dimension::Percent(100.0));
                 // The last child, so that it is over the page. `scion-layout` knows that a page does not end in it.
+                if inline {
+                    cx.vstack(move |cx| {
+                        cx.view(|_| {}).tag(scion_layout::SAFE_TOP_TAG);
+                        embedded(cx, native::NAV_BAR, theme, move |cx| bar_parts(cx, title, subtitle, back, &items, &on_action))
+                            .width(Dimension::Percent(100.0))
+                            .height(BAR_HEIGHT);
+                    })
+                    .tag(scion_layout::OVER_PAGE_TAG)
+                    .width(Dimension::Percent(100.0))
+                    .align_self(Align::Start);
+                    return;
+                }
                 embedded(cx, format!("{}:large", native::NAV_BAR), theme, move |cx| {
                     bar_parts(cx, title, subtitle, back, &items, &on_action);
                     room(cx);

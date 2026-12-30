@@ -524,13 +524,14 @@ pub struct ParallaxHeader {
     title: String,
     theme: Theme,
     chrome: f32,
+    collapsed: Option<Signal<bool>>,
 }
 
 impl ParallaxHeader {
     /// A header `header_height` points tall whose compact bar reads `title`.
     #[must_use]
     pub fn new(header_height: f32, title: impl Into<String>, theme: Theme) -> Self {
-        Self { header_height, title: title.into(), theme, chrome: 0.0 }
+        Self { header_height, title: title.into(), theme, chrome: 0.0, collapsed: None }
     }
 
     /// Keeps `points` clear at each end of the compact bar for the controls floating over it, and
@@ -541,6 +542,14 @@ impl ParallaxHeader {
         self
     }
 
+    /// Keeps `collapsed` true while the compact bar has taken the place of the header. What stands over both, such as the
+    /// clock of the status bar, is on a picture before that and on the bar after it.
+    #[must_use]
+    pub const fn track_collapse(mut self, collapsed: Signal<bool>) -> Self {
+        self.collapsed = Some(collapsed);
+        self
+    }
+
     /// Mounts the scroll view, its stretchy `header`, and the `body` under it.
     pub fn mount<'a>(
         self,
@@ -548,19 +557,17 @@ impl ParallaxHeader {
         header: impl FnOnce(&mut UiContext<'_>),
         body: impl FnOnce(&mut UiContext<'_>),
     ) -> NodeBuilder<'a> {
-        parallax_header(cx, self.header_height, self.title, self.theme, self.chrome, header, body)
+        parallax_header(cx, self, header, body)
     }
 }
 
 fn parallax_header<'a>(
     cx: &'a mut UiContext<'_>,
-    header_height: f32,
-    title: String,
-    theme: Theme,
-    chrome: f32,
+    settings: ParallaxHeader,
     header: impl FnOnce(&mut UiContext<'_>),
     body: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
+    let ParallaxHeader { header_height, title, theme, chrome, collapsed } = settings;
     let ids: Rc<Cell<Option<(NodeId, NodeId, NodeId)>>> = Rc::new(Cell::new(None));
     let slot = Rc::clone(&ids);
     let root = cx
@@ -578,8 +585,18 @@ fn parallax_header<'a>(
                     cx.vstack(body).width(Dimension::Percent(100.0));
                 })
                 .width(Dimension::Percent(100.0))
-                .height(Dimension::Percent(100.0))
-                .id();
+                .height(Dimension::Percent(100.0));
+            let scroll = match collapsed {
+                Some(collapsed) => scroll
+                    .tag(crate::virtualize::LIVE_SCROLL_TAG)
+                    .on_event(scion_core::EventKind::Scroll, move |payload| {
+                        if let scion_core::EventPayload::Scroll { y, .. } = payload {
+                            collapsed.set_if_changed(y > header_height - 2.0 * theme.min_hit);
+                        }
+                    }),
+                None => scroll,
+            }
+            .id();
             let bar = cx
                 .vstack(move |cx| {
                     // On an immersive screen the page owns the status-bar strip, so the bar that
@@ -591,7 +608,8 @@ fn parallax_header<'a>(
                         .a11y_hidden(true);
                     cx.hstack(move |cx| {
                         cx.text(title)
-                            .text_style(TextStyle::title(theme))
+                            // Between buttons it is as large as a bar has it.
+                            .text_style(if chrome > 0.0 { TextStyle::title(theme).size(17.0).weight(600) } else { TextStyle::title(theme) })
                             // One line: the whole title stands large in the header that has scrolled away.
                             .max_lines(1)
                             .text_align(if chrome > 0.0 { TextAlign::Center } else { TextAlign::Start })
