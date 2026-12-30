@@ -5,12 +5,27 @@ use std::path::{Path, PathBuf};
 
 use scion_platform::storage::{Loaded, SaveFile, StorageFault, kv_at};
 
-/// An empty directory for one test.
-fn dir(name: &str) -> PathBuf {
+/// An empty directory for one test. It goes when the test ends, also when it fails.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("scion-p5-save-file-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    dir
+    Scratch(dir)
 }
 
 fn open(dir: &Path) -> SaveFile {
@@ -45,11 +60,11 @@ fn missing_found_and_unusable_are_three_answers() {
     assert_eq!(open(&dir).load::<Vec<u32>>(), Loaded::Found(vec![1, 2]));
 
     // Somebody else's keys in the same file outlive a document of ours that could not be read.
-    kv_at(&dir).set("other", &7u32).unwrap();
+    kv_at(&*dir).set("other", &7u32).unwrap();
     let file = open(&dir);
     assert!(matches!(file.load::<String>(), Loaded::Unusable(StorageFault::SetAside { .. })));
     file.save(&"new").unwrap();
-    assert_eq!(kv_at(&dir).get::<u32>("other").unwrap(), Some(7));
+    assert_eq!(kv_at(&*dir).get::<u32>("other").unwrap(), Some(7));
     assert_eq!(open(&dir).load::<String>(), Loaded::Found("new".into()));
 }
 

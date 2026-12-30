@@ -5,7 +5,7 @@
    for each command it ran, with that one failing, when it must not.
 2. Its output goes into a pipe, which would report the status of the pipe: it has to warn, and its last line to say FAILED.
 3. run.sh, storage.sh and the Cargo shim run against a disk that is full before the start, or in the middle of a suite:
-   that is exit 75 and says so, and is not a failed test.
+   that is exit 75 and says so, and is not a failed test. The shim also finds the real Cargo behind a test's stand-in.
 """
 import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -88,6 +88,23 @@ def full_disk(command, when):
         shutil.rmtree(h, ignore_errors=True)
 
 
+def handed_over(command):
+    """How often the real cargo runs when a stand-in before the shim in PATH hands over to it, as some tests make one."""
+    h = home(False)
+    try:
+        shim = h / "checkout/scripts/gate/bin"
+        write(h / "own/cargo", f'#!/bin/bash\nexec "{shim}/cargo" "$@"\n')
+        try:
+            subprocess.run([str(h / "own/cargo"), command], cwd=h, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+                           env=env(h, PATH=f"{h}/own:{shim}:{h}/tools:/usr/bin:/bin:/usr/sbin:/sbin", SCION_STORAGE_GUARDED="1"))
+        except subprocess.TimeoutExpired:
+            return "no end"
+        ran = h / "ran"
+        return ran.read_text().splitlines().count(f"cargo {command}") if ran.exists() else 0
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     faults = []
 
@@ -109,6 +126,10 @@ def main():
     out = gate("cargo audit", 1)[2]  # It is read through a pipe.
     judge(out.startswith("WARNING: the output is a pipe") and out.rstrip().split("\n")[-1].startswith("full-gate: FAILED, 1 step"),
           "into a pipe: it warns, and its last line says FAILED", "a pipe hides the result\n" + out[-600:])
+
+    times = [handed_over(command) for command in ("audit", "build")]
+    judge(times == [1, 1], "a stand-in for cargo hands over to the shim: the real one runs once",
+          f"a stand-in for cargo hands over to the shim: the real one ran {times} times")
 
     suite = ["bash", "-c", "cargo build || { echo 'test a ... FAILED'; exit 101; }"]  # A runner that turns Cargo's words into a failed test.
     for what, when, want, storage in (("a full disk before the start", "start", 75, True), ("a full disk in the middle of a suite", "inside", 75, True),

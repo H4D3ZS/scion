@@ -3,7 +3,7 @@
 clean one. Each case has a scratch repository, a gate home and a compiler's name of its own, so they run side by side and
 beside a real build. Nothing is compiled. About ten seconds.
 """
-import json, os, pathlib, shutil, subprocess, sys, tempfile, time, unittest
+import json, os, pathlib, platform, shutil, subprocess, sys, tempfile, time, unittest
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -70,6 +70,7 @@ def case(what):
         shutil.rmtree(home, ignore_errors=True)
 
 
+@unittest.skipUnless(platform.system() == "Darwin", "the rounds run on a Mac: `ps` names processes differently elsewhere")
 class Watch(unittest.TestCase):
     def test_each_reason_voids_a_round_and_a_clean_one_stands(self):
         want = {

@@ -50,6 +50,13 @@ jobs:
           python3 scripts/check-codesign-upstream.py
           python3 benchmarks/motion/test_collect.py
           python3 benchmarks/native-input/test_checks.py
+          # The acceptance gate, the setup and the backup are run on a Mac; that they hide nothing is tested here too,
+          # as far as a test needs nothing of macOS.
+          python3 scripts/gate/selftest.py
+          python3 scripts/gate/test_watch.py
+          python3 scripts/recovery/test_backup.py
+          python3 scripts/setup/test_bootstrap.py
+          python3 scripts/setup/test_acceptance.py
       - name: scion check --strict
         run: cargo run -p scion-cli -- check --strict
       - name: scion verify

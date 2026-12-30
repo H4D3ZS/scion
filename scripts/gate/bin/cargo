@@ -2,10 +2,14 @@
 # Cargo under Scion's storage reserve, so that a test or a script which starts a build of its own asks too. run.sh and
 # full-gate.sh put this directory first in PATH. Fails closed: without the guard nothing is built.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); guard=${SCION_GATE_HOME:-$HOME/.scion-gate}/bin/scion-guard
-real=; IFS=:; for at in $PATH; do  # The next cargo in PATH that is not such a shim itself.
-  [ -x "$at/cargo" ] && [ ! "$at" -ef "$here" ] && ! head -c 400 "$at/cargo" | grep -qa 'storage reserve' && { real=$at/cargo; break; }
+# The next cargo in PATH behind this directory that is not such a shim itself. One before it can be the stand-in of a test
+# that hands over to this shim: the two would call each other for ever. Called by its path, the shim takes any.
+listed=; IFS=:; for at in $PATH; do [ "$at" -ef "$here" ] && listed=1; done
+real=; for at in $PATH; do
+  if [ "$at" -ef "$here" ]; then listed=
+  elif [ -z "$listed" ] && [ -x "$at/cargo" ] && ! head -c 400 "$at/cargo" | grep -qa 'storage reserve'; then real=$at/cargo; break; fi
 done; unset IFS
-[ -n "$real" ] || { echo "no cargo in PATH" >&2; exit 127; }
+[ -n "$real" ] || { echo "no cargo in PATH behind $here" >&2; exit 127; }
 for a in "$@"; do case "$a" in -*|+*) ;; *) sub=$a; break;; esac; done
 case "${sub:-}" in
   build|b|check|c|test|t|run|r|clippy|bench|doc|d|rustc|rustdoc|install|fix|package|publish) ;;

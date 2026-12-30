@@ -32,6 +32,8 @@ echo "HEAD $(git rev-parse HEAD)"; df -k / | tail -1; du -sk target ~/.cargo/tar
 step python3 scripts/gate/selftest.py
 step python3 scripts/gate/test_watch.py
 step python3 scripts/recovery/test_backup.py
+step python3 scripts/setup/test_bootstrap.py
+step python3 scripts/setup/test_acceptance.py
 step cargo clippy --workspace --all-targets --no-deps -- -D warnings
 # The last of the feature sets, added 2026-12-30: every `sdk-*` feature, `voice` and `background`. No lint had
 # compiled them, and the first time one did it found a deprecated call. A feature added to the crate goes here.
