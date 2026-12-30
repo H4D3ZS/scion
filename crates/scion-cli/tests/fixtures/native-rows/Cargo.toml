@@ -1,0 +1,12 @@
+# The rows of docs/evidence/framework-09/native-ui/apple.md, §3, a screen for each. `scion verify --native --dir <here>`
+# photographs them. A workspace of its own: no build and no gate step compiles it.
+[package]
+name = "native-rows"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+scion = { package = "scion-framework", path = "../../../../scion" }

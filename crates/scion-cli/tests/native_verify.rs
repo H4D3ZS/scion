@@ -1,6 +1,6 @@
 //! `scion verify --native` finds the faults it says it finds.
 //!
-//! The first tests plant each fault in a tree as the host writes it, beside a near miss. The last two are ignored by
+//! The first tests plant each fault in a tree as the host writes it, beside a near miss. The last three are ignored by
 //! default, because they need a Mac with the target and some minutes to build:
 //! `cargo test -p scion-cli --test native_verify -- --ignored`.
 
@@ -230,4 +230,61 @@ fn planted_faults_are_found_in_uikit() {
     assert_eq!(wrong.kinds.get("picture_changed"), Some(&1));
     assert!(!wrong.passed);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// All views of a tree that `keep` wants.
+fn views<'a>(view: &'a Value, keep: &dyn Fn(&Value) -> bool, found: &mut Vec<&'a Value>) {
+    if view["hidden"] == true {
+        return;
+    }
+    if keep(view) {
+        found.push(view);
+    }
+    for child in view["children"].as_array().into_iter().flatten() {
+        views(child, keep, found);
+    }
+}
+
+/// UIKit's own bars, the appearance of its controls and its sheet, which the host brings in line after a flush. It left
+/// them out whenever UIKit had reported a viewport meanwhile that turned out to be the old one, and that is every launch.
+#[test]
+#[ignore = "slow: builds an app for this Mac and shows it"]
+fn what_uikit_draws_is_there_on_the_first_frame() {
+    use scion_cli::verify::native::{NativeOptions, verify_native};
+    if let Err(why) = scion_cli::mac_host::check_target() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("scion-native-rows-{}", std::process::id()));
+    let rows = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-rows");
+    let options = NativeOptions { looks: vec!["phone-light".to_string()], out: Some(out.clone()), ..NativeOptions::default() };
+    verify_native(&rows, &options).unwrap();
+    let tree = |page: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(out.join(page).join("phone-light.json")).unwrap()).unwrap()
+    };
+
+    let bars = tree("BarsWhite");
+    for class in ["UINavigationBar", "UITabBar"] {
+        let mut found = Vec::new();
+        views(&bars["tree"], &|view| view["class"] == class, &mut found);
+        assert_eq!(found.len(), 1, "{class}");
+    }
+
+    let dark = tree("DarkApp");
+    let mut switches = Vec::new();
+    views(&dark["tree"], &|view| view["node"]["kind"] == "Switch", &mut switches);
+    assert_eq!(switches.len(), 2);
+    assert!(switches.iter().all(|switch| switch["node"]["dark"] == true), "a dark app on a light phone: {switches:#?}");
+
+    // On a Mac it is in a window of its own.
+    let sheet = tree("SheetHalf");
+    let mut text = Vec::new();
+    views(&sheet["sheet"]["tree"], &|view| view["label"] == "A sheet at half height", &mut text);
+    assert_eq!(text.len(), 1, "UIKit shows the sheet with its content");
+
+    let task = tree("SlowTask");
+    let mut done = Vec::new();
+    views(&task["tree"], &|view| view["label"].as_str().is_some_and(|text| text.starts_with("The task is done")), &mut done);
+    assert_eq!(done.len(), 1, "the result of a task shows by itself");
+    let _ = std::fs::remove_dir_all(&out);
 }

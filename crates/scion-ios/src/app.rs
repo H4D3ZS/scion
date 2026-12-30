@@ -89,6 +89,9 @@ struct IosAppState {
     exits: scion_core::ExitPool,
     /// Whether the tree was replaced since the last flush, so its motion must be posed on mount.
     replaced: bool,
+    /// Whether a flush left the bars, the sheet and the appearance of UIKit's own views for later, because input
+    /// was still waiting ([`Self::settle_native`]).
+    unsettled: bool,
     /// Retained ProMotion-paced vsync run loop; kept alive for the app's lifetime.
     _display_link: Option<Retained<CADisplayLink>>,
     _display_target: Option<Retained<ScionDisplayLinkTarget>>,
@@ -264,11 +267,8 @@ impl IosAppState {
         // Kinetic motion (pops, rolls, entrances, swipe / parallax attachments) plays after the
         // frame's ops, outside the animation-disabled mount transaction.
         self.mounter.apply_motions(&self.runtime, &mut self.motion_engine);
-        // With input still waiting (a swipe that closed a sheet, a tab), another flush follows, and only
-        // then does the arena have the app's answer to it.
-        if !APP_STATE.with(HostCell::pending) {
-            self.mounter.settle_native(&self.runtime);
-        }
+        self.unsettled = true;
+        self.settle_native();
         // Pose what this flush started in the same commit: waiting for the next vsync would show an
         // entrance at its end pose, or a moved view at its new place, for one frame.
         self.drain_motion_requests();
@@ -302,6 +302,17 @@ impl IosAppState {
         let _ = log_tap_timing;
     }
 
+    /// Brings what UIKit draws in line with the arena: bars, the sheet, and light or dark. With input still waiting (a
+    /// swipe that closed a sheet, a tab) the arena does not have the app's answer to it yet, so this waits too. That
+    /// input need not lead to another flush: a viewport that UIKit reported and that did not change does not. So it is
+    /// tried again after every delivery, and on every frame.
+    fn settle_native(&mut self) {
+        if self.unsettled && !APP_STATE.with(HostCell::pending) {
+            self.unsettled = false;
+            self.mounter.settle_native(&self.runtime);
+        }
+    }
+
     /// Drives [`VirtualClock`](scion_core::VirtualClock)-based timers, debouncers, and spring
     /// transition clocks from the ProMotion `CADisplayLink`. Advances deterministic virtual time
     /// by the real inter-frame delta only when timers are pending, so an idle UI stays at zero
@@ -315,6 +326,7 @@ impl IosAppState {
         let _ = timestamp_s;
         // Clocks advance on the presentation timestamp of the frame being prepared.
         self.advance_vsync(target_s);
+        self.settle_native();
         // Drain builder-enqueued motion requests (`.entering`/`.exiting`/`.layout_transition`) into
         // the engine, then step the engine on the same vsync and mutate layers directly. An idle
         // engine makes the step a no-op (zero per-frame cost); the clock re-bases `dt` on resume.
@@ -370,6 +382,7 @@ impl IosAppState {
             || self.runtime.pending_restyles() > 0
             || scion_layout::lifecycle::rebuild_requested()
             || deferred
+            || self.unsettled
             || input_recent
             || !self.motion_engine.is_idle()
             || scion_core::pending_requests() > 0
@@ -812,6 +825,7 @@ impl IngressSink<()> for IosAppState {
         if flush {
             self.flush_all(false);
         }
+        self.settle_native();
         if traits || pending.take_display() {
             self.refresh_display(mtm);
         }
@@ -1657,6 +1671,7 @@ fn boot_state(
         motion_clock: scion_core::MotionClock::new(),
         exits: scion_core::ExitPool::default(),
         replaced: false,
+        unsettled: false,
         _display_link: Some(display_link),
         _display_target: Some(display_target),
         builder,
