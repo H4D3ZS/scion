@@ -27,6 +27,10 @@ SCION = os.environ.get("SCION_BIN", str(REPO / "target/debug/scion"))
 UNKNOWN_API = {"E0405", "E0412", "E0422", "E0423", "E0425", "E0432", "E0433", "E0559", "E0560", "E0599", "E0609"}
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
+# Rules of `scion verify` that are younger than the tasks. The tasks and their solutions are frozen, so they are held to the
+# rules they were written under, as a frozen run is. Every other rule counts. Take a kind out when tasks are frozen anew.
+YOUNGER_RULES = {"word_broken"}  # blocks since 30 December 2026
+
 # The frozen graders import this file from the checkout they grade against. This copy is not the frozen one.
 if __name__ != "__main__" and os.environ.get("SCION_BENCH_UNFROZEN") != "1":
     sys.exit(f"{HERE}/bench.py is not the frozen benchmark. Grade with `freeze.py grade -- <options>` (README, Frozen runs);\n"
@@ -91,6 +95,18 @@ def prepare(task, run_dir):
     print(f"prompt: {run_dir}/PROMPT.md\nworking directory: {run_dir}/app\nrun the agent with PATH={run_dir}/bin:{Path(SCION).parent}:$PATH")
 
 
+def refused_by_younger_rules_alone(out):
+    """Whether `scion verify` refused an app for nothing but [`YOUNGER_RULES`]."""
+    try:
+        report = json.loads(out)
+    except ValueError:
+        return False
+    blocking = [v["kind"] for v in report["violations"] if v["tier"] == "floor" or (v["tier"] == "reflex" and not v["justified"])]
+    seen = len(report["routes"]["observed"]) == len(report["routes"]["requested"])
+    rest = seen and all(report[part]["passed"] for part in ("parity", "interaction", "perf"))
+    return rest and 0 < len(blocking) == report["total_violations"] and set(blocking) <= YOUNGER_RULES
+
+
 def judge(task, app, stop_early=False):
     """Runs the gates in order; `failed_at` is the first that failed, or None."""
     accept = (TASKS / task / "accept.rs").read_text()
@@ -117,6 +133,8 @@ def judge(task, app, stop_early=False):
                 # Every test in accept.rs has to have run: a manifest could switch test targets off.
                 ran = sum(int(n) for n in re.findall(r"test result: ok\. (\d+) passed", out))
                 gate["passed"] = gate["passed"] and ran == accept.count("#[test]")
+            if name == "verify" and not gate["passed"] and refused_by_younger_rules_alone(out):
+                gate.update(passed=True, not_counted=sorted(YOUNGER_RULES))
             if not gate["passed"]:
                 failed_at = failed_at or name
                 gate["output"] = (out + err)[-3000:]
@@ -197,7 +215,9 @@ def selftest(names, work):
             got = judge(task, app, stop_early=True)
             good = got["failed_at"] == want
             ok &= good
-            print(f"{'ok  ' if good else 'BAD '} {task}/{label}: failed_at={got['failed_at']} expected={want}", flush=True)
+            younger = got["gates"].get("verify", {}).get("not_counted")
+            note = f" (refused today, not counted: {', '.join(younger)})" if younger else ""
+            print(f"{'ok  ' if good else 'BAD '} {task}/{label}: failed_at={got['failed_at']} expected={want}{note}", flush=True)
             if got["failed_at"]:
                 output = got["gates"][got["failed_at"]]["output"]
                 print(why(output) if good else output, flush=True)

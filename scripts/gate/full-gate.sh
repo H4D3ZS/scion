@@ -97,6 +97,7 @@ step env CARGO_TARGET_DIR=$UPT PATH=$(dirname $UP):$PATH $UP check -p scion-cli
 rm -rf $UPT
 # Documented exception (docs/TESTING.md): recorded, not a gate.
 echo "=== cargo fmt --all --check (documented exception)"; F=$(cargo fmt --all --check 2>/dev/null | grep -c '^Diff in'); echo "=== $F differences"
+step python3 benchmarks/agentic/bench_test.py
 step python3 benchmarks/agentic/bench.py selftest
 step python3 benchmarks/devenv/test_devenv.py
 step python3 benchmarks/motion/test_collect.py

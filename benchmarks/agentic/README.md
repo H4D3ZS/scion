@@ -72,6 +72,9 @@ Each `reference/` and each solution under `good/` has to pass every gate, and ea
 failure is its first error: check that it is the one the case is about. `repair`'s
 starting point has to fail `build`. Run it after changing a task or the framework API.
 
+The tasks and their solutions are frozen. A rule of `scion verify` that is younger than they are (`YOUNGER_RULES` in `bench.py`)
+is not counted against them, and the line of such a case says so.
+
 ## Frozen runs
 
 The recorded model benchmarks are graded against the framework at `b051007`, not against this checkout. This
