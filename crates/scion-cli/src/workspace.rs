@@ -309,7 +309,8 @@ impl Workspace {
     ///
     /// # Errors
     /// In read-only mode, for malformed diffs, for paths rejected by [`Self::resolve`] or inside
-    /// `.git` or `.cargo`, and when a hunk's context does not match the file on disk (nothing is written then).
+    /// `.git` or `.cargo`, when a hunk's context does not match the file on disk, and when `search` would show
+    /// something of the patched file that it [masks](Self::masked) now (nothing is written then).
     pub fn patch_apply(&self, diff: &str) -> Result<PatchReport, String> {
         if self.read_only {
             return Err("workspace is read-only: patch_apply is disabled".to_string());
@@ -354,6 +355,9 @@ impl Workspace {
                 fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?
             };
             let patched = apply_hunks(&current, &file.hunks, &rel)?;
+            if redact::uncovers(&rel, &current, &patched, &self.secrets) {
+                return Err(format!("{rel}: with this patch a line could be read that is masked as a secret now; edit the file yourself"));
+            }
             if is_delete {
                 if !patched.is_empty() {
                     return Err(format!(
@@ -808,6 +812,42 @@ mod tests {
                 .all(|e| !e.file_name().to_string_lossy().contains(".tmp")),
             "no temp files left behind"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// What hides a line can be the line above it, which says nothing secret and can be changed.
+    #[test]
+    fn a_patch_does_not_uncover_what_search_masks() {
+        let root = temp_root("uncover");
+        let key = "# ours\n-----BEGIN PRIVATE KEY-----\nMIIhunter2\nhunter2==\n-----END PRIVATE KEY-----\nuser = 1\n";
+        let yaml = "a:\n  password: |\n    hunter2\n  user: ada\n";
+        fs::write(root.join("k.txt"), key).unwrap();
+        fs::write(root.join("a.yaml"), yaml).unwrap();
+        fs::write(root.join("two.txt"), key).unwrap();
+        let ws = Workspace::open(&root, false).unwrap();
+        let seen = || ws.search("hunter2", None, None, None).unwrap().hits.len();
+        assert_eq!(seen(), 0);
+        let patch = |file: &str, body: &str| ws.patch_apply(&format!("--- a/{file}\n+++ b/{file}\n{body}"));
+        for (file, body) in [
+            ("k.txt", "@@ -2,1 +2,1 @@\n------BEGIN PRIVATE KEY-----\n+x\n"),
+            ("k.txt", "@@ -2,1 +2,2 @@\n -----BEGIN PRIVATE KEY-----\n+-----END PRIVATE KEY-----\n"),
+            ("a.yaml", "@@ -2,1 +2,1 @@\n-  password: |\n+  note: |\n"),
+            ("a.yaml", "@@ -2,1 +2,2 @@\n   password: |\n+  note: |\n"),
+        ] {
+            let err = patch(file, body).unwrap_err();
+            assert!(err.contains("masked as a secret") && !err.contains("hunter2"), "{body}: {err}");
+        }
+        assert_eq!(fs::read_to_string(root.join("k.txt")).unwrap(), key);
+        assert_eq!(fs::read_to_string(root.join("a.yaml")).unwrap(), yaml);
+        // A line that is put into the key hides nothing less, and the rest of the file is free.
+        patch("k.txt", "@@ -2,1 +2,2 @@\n -----BEGIN PRIVATE KEY-----\n+# a note\n").unwrap();
+        patch("k.txt", "@@ -1,1 +1,1 @@\n-# ours\n+# theirs\n").unwrap();
+        patch("a.yaml", "@@ -4,1 +4,1 @@\n-  user: ada\n+  user: bob\n").unwrap();
+        // In two steps: the first alone uncovers nothing.
+        patch("two.txt", "@@ -2,1 +2,1 @@\n------BEGIN PRIVATE KEY-----\n+-----BEGIN PRIVATE KEY----- x y\n").unwrap();
+        let second = patch("two.txt", "@@ -2,1 +2,2 @@\n -----BEGIN PRIVATE KEY----- x y\n+# a note\n");
+        assert!(second.unwrap_err().contains("masked as a secret"));
+        assert_eq!(seen(), 0);
         let _ = fs::remove_dir_all(&root);
     }
 

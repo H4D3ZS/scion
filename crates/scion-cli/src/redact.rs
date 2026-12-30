@@ -11,7 +11,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use std::collections::BTreeMap;
+mod over_lines;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scion_core::REDACTION_PLACEHOLDER;
 use serde::{Deserialize, Serialize};
@@ -438,24 +440,33 @@ fn last_name(text: &str) -> &str {
     text.rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))).next().unwrap_or_default()
 }
 
-/// Where the values stand that `line` gives to names of secrets with spaces around the sign: `password = ".."`,
-/// `const API_KEY: &str = ".."`, `password : ..`. `mask_secrets` looks for the forms of a log, without them.
-fn assigned_secrets(line: &str) -> Vec<std::ops::Range<usize>> {
+/// Where the signs are in `line`, `=` or `:`, that give a value to the name of a secret.
+fn names_before_signs(line: &str) -> impl Iterator<Item = usize> {
     let signs = line.char_indices().filter(|(_, c)| matches!(c, '=' | ':'));
-    let value_after = |(at, sign): (usize, char)| {
+    signs.filter_map(|(at, sign)| {
         let (left, right) = (&line[..at], &line[at + 1..]);
-        let (before, after) = (left.ends_with(char::is_whitespace), right.starts_with(char::is_whitespace));
-        let spaced = if sign == '=' { before || after } else { before && after };
         let compares = right.starts_with(['=', '>']) || left.ends_with(['=', '!', '<', '>']);
+        let in_a_path = sign == ':' && (right.starts_with(':') || left.ends_with(':'));
         // `API_KEY: &str`: the name stands before the type.
         let before_type = left.rfind(": ").map_or("", |colon| &left[..colon]);
         let named = names_a_secret(last_name(left)) || (sign == '=' && names_a_secret(last_name(before_type)));
+        (named && !compares && !in_a_path).then_some(at)
+    })
+}
+
+/// Where the values stand that `line` gives to names of secrets with spaces around the sign: `password = ".."`,
+/// `const API_KEY: &str = ".."`, `password : ..`. `mask_secrets` looks for the forms of a log, without them.
+fn assigned_secrets(line: &str) -> Vec<std::ops::Range<usize>> {
+    let value_after = |at: usize| {
+        let (left, right) = (&line[..at], &line[at + 1..]);
+        let (before, after) = (left.ends_with(char::is_whitespace), right.starts_with(char::is_whitespace));
+        let spaced = if line[at..].starts_with('=') { before || after } else { before && after };
         let value = right.trim_start();
         let is_value = !value.is_empty() && !value.starts_with(['<', '$']);
         let start = line.len() - value.len();
-        (spaced && !compares && named && is_value).then(|| start..start + assigned_len(value))
+        (spaced && is_value).then(|| start..start + assigned_len(value))
     };
-    signs.filter_map(value_after).collect()
+    names_before_signs(line).filter_map(value_after).collect()
 }
 
 /// The length of the value that `text` starts with. A quoted one ends with its quote, if nothing is done with it
@@ -484,6 +495,11 @@ fn mask_line_secrets(line: &str) -> String {
     pairs.map(|((at, c), hidden)| if !values.iter().any(|value| value.contains(&at)) || c.is_whitespace() || matches!(c, '"' | '\'') { hidden } else { '*' }).collect()
 }
 
+/// Whether files with this extension are programs. There a name and a type look like a label and its value.
+fn is_program(extension: &str) -> bool {
+    matches!(extension, "rs" | "java" | "kt" | "swift" | "m" | "h" | "js" | "ts" | "css" | "html")
+}
+
 /// A line of the file `path` without the credentials in it. In a program a name and a type look like a
 /// label and its value (`token: &str`), so there only string literals and recognisable tokens are masked.
 pub(crate) fn mask_file_line(path: &str, line: &str) -> String {
@@ -497,7 +513,7 @@ pub(crate) fn mask_file_line(path: &str, line: &str) -> String {
     }
     let masked = mask_line_secrets(line);
     let extension = name.rsplit_once('.').map(|(_, extension)| extension).unwrap_or_default();
-    if !matches!(extension, "rs" | "java" | "kt" | "swift" | "m" | "h" | "js" | "ts" | "css" | "html") {
+    if !is_program(extension) {
         return masked;
     }
     let tokens = bare_tokens(line);
@@ -515,40 +531,27 @@ pub(crate) fn mask_file_line(path: &str, line: &str) -> String {
         .collect()
 }
 
-/// The first line of a private key that goes on below it.
-fn begins_key(line: &str) -> bool {
-    line.contains("-----BEGIN ") && line.contains("PRIVATE KEY") && !line.contains("-----END ")
-}
-
-/// Whether `line` can be one of the lines between the first and the last of a private key, also where a
-/// program quotes it.
-fn is_key_body(line: &str) -> bool {
-    let line = line.trim().trim_matches(['"', '\'', ',', '+', ' ', '\\']).trim_end_matches("\\n");
-    let header = ["Proc-Type:", "DEK-Info:", "Version:", "Comment:", "Hash:"].iter().any(|name| line.starts_with(name));
-    header || line.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-}
-
-/// The lines of the file `path` without `known` secrets, and whether the rest of the masking is done: a line
-/// inside a private key cannot be recognised by itself.
-fn lines_without_known(text: &str, known: &[String]) -> Vec<(String, bool)> {
-    let mut in_key = false;
-    let mut line_of = |line: &str| {
-        let hidden = in_key && is_key_body(line);
-        in_key = hidden || begins_key(line);
-        if hidden && !line.trim().is_empty() {
-            return (REDACTION_PLACEHOLDER.to_string(), true);
+/// The lines of the file `path` without `known` secrets and without those that [stand on several](over_lines).
+fn lines_without_known<'a>(path: &str, text: &'a str, known: &'a [String]) -> impl Iterator<Item = String> + 'a {
+    let hidden = over_lines::find(path, text);
+    over_lines::lines(text).into_iter().map(move |range| {
+        let line = &text[range.clone()];
+        let first = hidden.partition_point(|part| part.end <= range.start);
+        let parts: Vec<_> = hidden[first..].iter().take_while(|part| part.start < range.end).collect();
+        if parts.is_empty() {
+            return known.iter().fold(line.to_string(), |shown, secret| shown.replace(secret.as_str(), REDACTION_PLACEHOLDER));
         }
-        let shown = known.iter().fold(line.to_string(), |shown, secret| shown.replace(secret.as_str(), REDACTION_PLACEHOLDER));
-        (shown, false)
-    };
-    text.lines().map(&mut line_of).collect()
+        // With asterisks in it, a known secret would no longer be found.
+        let known: Vec<_> = known.iter().flat_map(|secret| line.match_indices(secret.as_str())).map(|(at, secret)| at..at + secret.len()).collect();
+        let is_hidden = |at: usize| parts.iter().any(|part| part.contains(&(range.start + at))) || known.iter().any(|part| part.contains(&at));
+        line.char_indices().map(|(at, c)| if !is_hidden(at) || c.is_whitespace() || matches!(c, '"' | '\'') { c } else { '*' }).collect()
+    })
 }
 
 /// The text of the file `path` as an agent may see it: every line through [`mask_file_line`], and without
-/// private keys and `known` secrets.
+/// private keys, values that stand on several lines and `known` secrets.
 pub(crate) fn mask_file(path: &str, text: &str, known: &[String]) -> String {
-    let lines = lines_without_known(text, known).into_iter();
-    let lines = lines.map(|(line, done)| if done { line } else { mask_file_line(path, &line) });
+    let lines = lines_without_known(path, text, known).map(|line| mask_file_line(path, &line));
     lines.collect::<Vec<_>>().join("\n")
 }
 
@@ -559,16 +562,29 @@ pub(crate) fn find_in_file(path: &str, text: &str, known: &[String], query: &str
     // it after masking only if the query has an asterisk, and the slow part can be left out.
     let masking_adds_no_hit = !query.contains('*') && !path.rsplit('/').next().unwrap_or(path).starts_with(".env");
     let mut found = Vec::new();
-    for (at, (line, done)) in lines_without_known(text, known).into_iter().enumerate() {
+    for (at, line) in lines_without_known(path, text, known).enumerate() {
         if masking_adds_no_hit && !line.contains(query) {
             continue;
         }
-        let shown = if done { line } else { mask_file_line(path, &line) };
+        let shown = mask_file_line(path, &line);
         if shown.contains(query) {
             found.push((at, shown));
         }
     }
     found
+}
+
+/// Whether [`mask_file`] would show more of a line of `old` once the file is `new`. What hides a line can be another
+/// one, such as the first of a private key, and that one can be changed by somebody who does not know the secret.
+pub(crate) fn uncovers(path: &str, old: &str, new: &str, known: &[String]) -> bool {
+    let (was, is) = (mask_file(path, old, known), mask_file(path, new, known));
+    let mut shown_as: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (line, shown) in old.lines().zip(was.lines()) {
+        shown_as.entry(line).or_default().insert(shown);
+    }
+    // A line that could be read somewhere before is no secret.
+    let shows_more = |line: &str, shown: &str| shown_as.get(line).is_some_and(|before| !before.contains(line) && !before.contains(shown));
+    new.lines().zip(is.lines()).any(|(line, shown)| shows_more(line, shown))
 }
 
 /// Takes the credentials and `known` secrets out of every string in `value`.
