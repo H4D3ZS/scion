@@ -18,8 +18,8 @@
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); cd "$here/../.." || exit 2
 . "$here/env.sh"; . "$here/storage.sh"
 export PATH=$here/bin:$PATH  # Cargo under the storage guard
-# A missing JDK or iOS target is a failure here, not a skipped test.
-export SCION_REQUIRE_JVM=1 SCION_REQUIRE_IOS=1 PYTHONDONTWRITEBYTECODE=1
+# A missing JDK, iOS target or Xcode is a failure here, not a skipped test.
+export SCION_REQUIRE_JVM=1 SCION_REQUIRE_IOS=1 SCION_REQUIRE_XCODE=1 PYTHONDONTWRITEBYTECODE=1
 [ -p /dev/stdout ] && echo "WARNING: the output is a pipe. The exit status you will see is that of its last command, not of this gate."
 rc=0; failed=0  # Every step's exit code is kept.
 [ -n "${SCION_STORAGE_MARK:-}" ] || { export SCION_STORAGE_MARK=$(mktemp -u); trap 'rm -f "$SCION_STORAGE_MARK"' EXIT; }
@@ -70,13 +70,22 @@ step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test hot_release_aud
 # The first builds, tests and lints every scaffolded profile; the second tests a server with the app deleted.
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test c4_architecture_profiles -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test a8_separation -- --ignored
-# Added 2026-12-30 with the app-extension target: Xcode itself reads the generated project and builds the
-# extension, unsigned and for a device. It needs Xcode, and neither an account nor a simulator.
-step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test release_tests -- --ignored
+# Added 2026-12-30 with the app-extension target: Xcode itself reads the generated project, builds the extension,
+# links an adapter and archives an app, unsigned and for a device. It needs Xcode, and neither an account nor a simulator.
+step python3 scripts/run-tests.py --min 3 -- -p scion-cli --test release_tests -- --ignored
 # Added 2026-12-30: what only UIKit can say, in a window on this Mac, so somebody has to be logged in. Faults planted in
 # an app are found there, its bars and sheet are there on the first frame, and a release build has nothing of all this.
 step python3 scripts/run-tests.py --min 4 -- -p scion-cli --test native_verify -- --ignored
 step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit
+# Added 2026-12-30 with the native halves of the plugins: Scion's own commands compile their Swift, Java and Kotlin, and an
+# app on this Mac gets answers from them. Gradle and the two Java tests below load pinned libraries from Google and Maven.
+step python3 scripts/run-tests.py --min 3 -- -p scion-cli --lib xcode::adapters -- --ignored
+step python3 scripts/run-tests.py --min 1 -- -p scion-cli --lib gradle -- --ignored
+# Purchases against Apple's own StoreKit code and the real classes of Play Billing. No account, and no money moves.
+step python3 scripts/run-tests.py --min 2 -- -p scion-plugin-storekit2 --test apple_storekit -- --ignored
+step python3 scripts/run-tests.py --min 1 -- -p store-paywall --test catalyst -- --ignored
+step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-play-billing --test jvm -- --ignored
+step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-revenuecat --test compiles -- --ignored
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture
 # Added 2026-12-30: what each kind of motion costs. Only a release build is held to the frame budget.
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-cli --lib motion_cost -- --nocapture
@@ -112,6 +121,8 @@ step $S verify --summary
 # `--all-screens`: without it an app that declares no screen passes on its first one alone.
 step $S verify --dir examples/scion-finance --all-screens --summary
 step $S verify --dir examples/scion-travel --all-screens --summary
+step $S verify --dir examples/store-paywall --all-screens --summary
+step $S verify --dir examples/scion-gallery --summary
 step $S sdk verify
 step $S knowledge validate
 step $S docs --write

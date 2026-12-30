@@ -81,20 +81,22 @@ name and reason of each ignored test.
 | `release_app_binaries_carry_no_hot_reload_code` | builds the gallery for the iOS Simulator in release | `cargo test -p scion-cli --test hot_release_audit -- --ignored` |
 | `every_profile_builds_and_passes_its_own_tests` | scaffolds the `standard`, `enterprise` and `fullstack` profiles, runs each one's tests and lints it | `cargo test -p scion-cli --test c4_architecture_profiles -- --ignored` |
 | `a_server_is_tested_without_the_app_and_its_contract_without_either` | builds a server with the app deleted | `cargo test -p scion-cli --test a8_separation -- --ignored` |
-| `xcode_builds_the_app_extension` | has Xcode read the generated project and build the extension, unsigned, for a device | `cargo test -p scion-cli --test release_tests -- --ignored` |
+| `xcode_builds_the_app_extension`, `xcode_links_what_a_crate_needs_and_an_adapter`, `xcode_archives_the_gallery` | have Xcode read the generated project and build the extension, link a plugin's Swift and make an archive, unsigned, for a device | `cargo test -p scion-cli --test release_tests -- --ignored` |
 | `a_release_build_has_nothing_of_it`, `planted_faults_are_found_in_uikit`, `what_uikit_draws_is_there_on_the_first_frame`, `an_app_in_a_window_is_built_for_the_size_and_insets_of_the_phone` | build apps for this Mac and show them in its UIKit; they need the target `aarch64-apple-ios-macabi` and a logged-in Mac | `cargo test -p scion-cli --test native_verify -- --ignored` |
 | `mac_exit` | needs UIKit on the main thread, so it has no harness and is not run by default | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit` |
 | `what_a_with_and_a_delivery_cost` | prints timings of the event ingress and asserts nothing about them | `cargo test --release -p scion-core --lib what_a_with_and_a_delivery_cost -- --ignored --nocapture` |
 | `frame_cost_by_node_count` | prints timings and asserts nothing about them | `cargo test --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture` |
 | `print_the_calls` | prints the runner calls that `p6_runner_calls.rs` reads, for an audit, and asserts nothing | `cargo test -p scion-android --test p6_runner_calls -- --ignored --nocapture` |
 | `launch` in Travel's `tests/cold_launch.rs` | must start in a process of its own, so the other tests of that file run it and it never runs by itself | `cargo test -p scion-travel --test cold_launch` (through those tests) |
+| `the_probe_calls_its_swift_adapter_on_uikit`, `the_tour_of_the_written_plugins_answers_on_uikit`, `a_new_plugin_works_on_uikit_before_a_line_of_it_is_written` | build an app with plugins, open it on this Mac and read what every call ended in | `cargo test -p scion-cli --lib xcode::adapters -- --ignored` |
+| `gradle_makes_the_shell_of_an_app_with_a_library_and_kotlin` | runs Gradle, which loads its plugins and the libraries | `cargo test -p scion-cli --lib gradle -- --ignored` |
 | two tests in `apple_storekit.rs` | need Xcode, and macOS 15 to run: the Swift adapter for every target, and against Apple's own StoreKit code | `cargo test -p scion-plugin-storekit2 --test apple_storekit -- --ignored` |
 | `the_app_sells_over_apples_storekit` | the same for a whole app, as a Mac Catalyst app; opens a window | `cargo test -p store-paywall --test catalyst -- --ignored` |
 | `the_adapter_says_what_the_library_says` | fetches Google's billing library, held to its SHA-256; needs a JDK and an Android platform | `cargo test -p scion-plugin-play-billing --test jvm -- --ignored` |
 | `the_java_half_compiles_against_the_library` | the same for RevenueCat's library; it only compiles | `cargo test -p scion-plugin-revenuecat --test compiles -- --ignored` |
 | five doc examples marked `ignore` (`AiSkill`, `DeepLinkTable`, `hero`, `rich`, `shader`) | fragments that need an app around them | not runnable |
 
-The first seven are steps of the acceptance gate. The third and the fourth were in no step until December 2026, so no gate had ever run them. The gate sets `SCION_REQUIRE_JVM` and `SCION_REQUIRE_IOS`: a JDK or a target that is missing is a failure there. Without them such a test says `not executed` and ends well, so read what it wrote.
+All of them are steps of the acceptance gate but `what_a_with_and_a_delivery_cost` and `print_the_calls`, which assert nothing, and the examples. The third and the fourth were in no step until December 2026, so no gate had ever run them. The gate sets `SCION_REQUIRE_JVM`, `SCION_REQUIRE_IOS` and `SCION_REQUIRE_XCODE`: a JDK, a target or an Xcode that is missing is a failure there. Without them such a test says `not executed` and ends well, so read what it wrote.
 
 ## The harness the example apps share
 
