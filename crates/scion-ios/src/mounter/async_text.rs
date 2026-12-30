@@ -272,7 +272,7 @@ fn render_title(job: &Job) -> Option<Retained<UIImage>> {
 }
 
 /// How a text sits in its view.
-#[cfg(scion_mac)]
+#[cfg(scion_capture)]
 pub(crate) struct Fit {
     /// Width of the widest line and height of all that are shown, padding included.
     pub needs: (f32, f32),
@@ -285,7 +285,7 @@ pub(crate) struct Fit {
 }
 
 /// The word around `end`, when a line ends inside one. Scripts that are written without spaces break anywhere.
-#[cfg(scion_mac)]
+#[cfg(scion_capture)]
 fn word_across(units: &[u16], end: usize) -> Option<String> {
     let letter = |unit: &u16| char::from_u32(u32::from(*unit)).is_some_and(|c| c.is_alphanumeric() && u32::from(c) < 0x2E80);
     if end == 0 || end >= units.len() || !letter(&units[end - 1]) || !letter(&units[end]) {
@@ -579,7 +579,7 @@ impl TextViews {
 
     /// How the text of `id` sits in the view it is drawn into: from the lines that are drawn, not from what was measured
     /// for the layout.
-    #[cfg(scion_mac)]
+    #[cfg(scion_capture)]
     pub(crate) fn fit(&self, id: NodeId, mtm: MainThreadMarker) -> Option<Fit> {
         let entry = self.entries.get(&id).filter(|entry| entry.rich_label.is_none())?;
         let font = &entry.font.as_ref()?.0;

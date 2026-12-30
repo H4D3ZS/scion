@@ -56,8 +56,8 @@ pub(super) fn describe(state: &IosAppState, window: &UIWindow, look: &Look, mtm:
         walk.out,
         "{{\"look\":{},\"asked\":[{},{}],\"window\":[{},{}],\"insets\":[{},{}],\"dark\":{},\"font_scale\":{},\"rtl\":{},\"tree\":",
         json::string(&look.name),
-        look.width,
-        look.height,
+        if look.width > 0.0 { look.width } else { viewport.width },
+        if look.width > 0.0 { look.height } else { viewport.height },
         viewport.width,
         viewport.height,
         viewport.safe_insets.top,
@@ -66,6 +66,12 @@ pub(super) fn describe(state: &IosAppState, window: &UIWindow, look: &Look, mtm:
         viewport.font_scale,
         viewport.direction.is_rtl(),
     );
+    #[cfg(scion_mac)]
+    if let Some((width, height)) = crate::mac::built_for() {
+        // Before the tree, which is the last key.
+        let at = walk.out.len() - "\"tree\":".len();
+        walk.out.insert_str(at, &format!("\"built_for\":[{width},{height}],"));
+    }
     walk.view(window, Some(window.bounds()), false, None);
     if let Some(sheet) = super::sheet_window(state) {
         let size = sheet.bounds().size;

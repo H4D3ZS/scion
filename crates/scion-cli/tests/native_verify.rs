@@ -1,6 +1,6 @@
 //! `scion verify --native` finds the faults it says it finds.
 //!
-//! The first tests plant each fault in a tree as the host writes it, beside a near miss. The last three are ignored by
+//! The first tests plant each fault in a tree as the host writes it, beside a near miss. The last four are ignored by
 //! default, because they need a Mac with the target and some minutes to build:
 //! `cargo test -p scion-cli --test native_verify -- --ignored`.
 
@@ -119,7 +119,7 @@ fn a_tab_whose_title_uikit_cuts_is_found() {
 /// Strings that only the host in a window on a Mac has, and what looks at it.
 const MARKERS: [&str; 3] = ["SCION_MAC_WINDOW", "scion-picture-wanted", "touch_reaches"];
 
-fn hello(release: bool) -> Vec<u8> {
+fn hello(release: bool) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut cargo = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cargo.current_dir(&root).args(["build", "-p", "hello-lippie", "--message-format=json", "--target", scion_cli::mac_host::TARGET]);
@@ -128,13 +128,12 @@ fn hello(release: bool) -> Vec<u8> {
     }
     let out = cargo.output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let program = String::from_utf8_lossy(&out.stdout)
+    String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|line| line["target"]["name"] == "hello-lippie")
         .find_map(|line| line["executable"].as_str().map(PathBuf::from))
-        .expect("the program");
-    std::fs::read(program).unwrap()
+        .expect("the program")
 }
 
 #[test]
@@ -144,11 +143,12 @@ fn a_release_build_has_nothing_of_it() {
         eprintln!("skipped: {why}");
         return;
     }
-    let found = |program: &[u8]| -> Vec<&str> {
+    let found = |program: PathBuf| -> Vec<&str> {
+        let program = std::fs::read(program).unwrap();
         MARKERS.into_iter().filter(|m| program.windows(m.len()).any(|w| w == m.as_bytes())).collect()
     };
-    assert_eq!(found(&hello(false)), MARKERS, "the debug build has it, so the search finds it");
-    assert_eq!(found(&hello(true)), [""; 0]);
+    assert_eq!(found(hello(false)), MARKERS, "the debug build has it, so the search finds it");
+    assert_eq!(found(hello(true)), [""; 0]);
 }
 
 /// An app with one screen: a fault of each kind when `faulty`, and the same things done right when not.
@@ -174,13 +174,13 @@ pub fn build_app(rt: &mut Runtime) {{
             cx.vstack(|cx| {{
                 let text = cx.text("Three lines of text in a frame that has room for a single one of them, and no more than that.").width(300.0).tag("low");
                 if FAULTY {{ text.height(20.0); }}
-                let silent = cx.vstack(|_| {{}}).width(60.0).height(60.0).background(0x336699FF).on_tap(|_| {{}}).tag("silent");
+                let silent = cx.vstack(|_| {{}}).width(60.0).height(60.0).background(0x336699FF).on_tap(|| {{}}).tag("silent");
                 if !FAULTY {{ silent.a11y_label("Refresh"); }}
                 let side = if FAULTY {{ 20.0 }} else {{ 48.0 }};
-                cx.vstack(|_| {{}}).width(side).height(side).background(0x993366FF).a11y_label("Close").on_tap(|_| {{}}).tag("tiny");
+                cx.vstack(|_| {{}}).width(side).height(side).background(0x993366FF).a11y_label("Close").on_tap(|| {{}}).tag("tiny");
                 cx.zstack(|cx| {{
-                    cx.vstack(|_| {{}}).width(100.0).height(60.0).background(0x669933FF).a11y_label("Below").on_tap(|_| {{}}).tag("below");
-                    let over = cx.vstack(|_| {{}}).width(100.0).height(60.0).a11y_label("Above").on_tap(|_| {{}}).tag("over");
+                    cx.vstack(|_| {{}}).width(100.0).height(60.0).background(0x669933FF).a11y_label("Below").on_tap(|| {{}}).tag("below");
+                    let over = cx.vstack(|_| {{}}).width(100.0).height(60.0).a11y_label("Above").on_tap(|| {{}}).tag("over");
                     if !FAULTY {{ over.hidden(true); }}
                 }});
             }}).gap(16.0);
@@ -287,4 +287,34 @@ fn what_uikit_draws_is_there_on_the_first_frame() {
     views(&task["tree"], &|view| view["label"].as_str().is_some_and(|text| text.starts_with("The task is done")), &mut done);
     assert_eq!(done.len(), 1, "the result of a task shows by itself");
     let _ = std::fs::remove_dir_all(&out);
+}
+
+/// The scene opens as wide as the screen and shrinks, and the title bar gets its inset later than the window. The app
+/// was built for 1440 points once, and its status bar was 100 high.
+#[test]
+#[ignore = "slow: builds an app for this Mac and shows it"]
+fn an_app_in_a_window_is_built_for_the_size_and_insets_of_the_phone() {
+    use scion_cli::mac_host::{Running, Window, check_target, screenshot, stage};
+    if let Err(why) = check_target() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let bundle = stage(&root, "hello-lippie", &hello(false)).unwrap();
+    let dir = std::env::temp_dir().join(format!("scion-window-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = Running::start(&bundle, Window::parse("small").unwrap(), &[("SCION_DEVTOOLS", "0".to_string())], None).unwrap();
+    // Until the window is on the screen and has settled.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    screenshot(&dir.join("app.png")).unwrap();
+    assert!(app.is_running());
+    drop(app);
+    let tree: Value = serde_json::from_slice(&std::fs::read(dir.join("app.json")).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let number = |value: &Value| value.as_f64().unwrap();
+    assert_eq!([number(&tree["built_for"][0]), number(&tree["built_for"][1])], [375.0, 667.0]);
+    // A Mac draws the window at 0.77 of its size and rounds it to whole points of its own.
+    assert!((number(&tree["window"][0]) - 375.0).abs() <= 2.0, "{}", tree["window"]);
+    // The title bar takes 41 points, and the phone's status bar 20.
+    assert!(number(&tree["insets"][0]) <= 42.0, "{}", tree["insets"]);
 }

@@ -237,6 +237,8 @@ pub(crate) fn read_viewport_from_window(
         ..viewport
     };
     #[cfg(scion_mac)]
+    let viewport = if crate::app::capture::is_running() { viewport } else { crate::mac::soon(viewport) };
+    #[cfg(scion_capture)]
     let viewport = crate::app::capture::seen(viewport);
     viewport
 }

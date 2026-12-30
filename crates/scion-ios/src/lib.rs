@@ -67,7 +67,7 @@ pub(crate) mod launch;
 // `scion dev --device mac`: a debug build for Mac Catalyst, and never one for a phone.
 #[cfg(scion_mac)]
 pub(crate) mod mac;
-#[cfg(scion_mac)]
+#[cfg(scion_capture)]
 pub use app::capture;
 #[cfg(target_os = "ios")]
 pub mod measure;

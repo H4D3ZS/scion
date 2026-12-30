@@ -32,7 +32,7 @@ use scion_core::ingress::{HostCell, Ingress, IngressSink};
 
 #[cfg(feature = "motion-acceptance")]
 mod probe;
-#[cfg(scion_mac)]
+#[cfg(scion_capture)]
 pub mod capture;
 
 #[cfg(debug_assertions)]
@@ -936,7 +936,7 @@ impl scion_core::MainThreadWaker for IosWaker {
 fn run_tasks_in_background(runtime: &Runtime) {
     runtime.set_waker(std::sync::Arc::new(IosWaker));
     runtime.set_task_spawner(std::sync::Arc::new(|task: Box<dyn FnOnce() + Send>| {
-        #[cfg(scion_mac)]
+        #[cfg(scion_capture)]
         let task = capture::counted(task);
         std::thread::spawn(task);
     }));
@@ -1152,6 +1152,10 @@ define_class!(
             // SAFETY: Calling superclass `viewSafeAreaInsetsDidChange` on the main thread.
             unsafe {
                 let _: () = msg_send![super(self), viewSafeAreaInsetsDidChange];
+            }
+            #[cfg(scion_mac)]
+            if let Some(window) = self.viewIfLoaded().and_then(|view| view.window()) {
+                crate::mac::inset(self, &window);
             }
             handle_view_controller_viewport_change(MainThreadMarker::from(self), None);
         }
@@ -1498,7 +1502,7 @@ fn bootstrap_window_for_scene(
     let previous = APP_STATE.with(|cell| cell.uninstall().ok().flatten());
     drop(previous);
     SHOWN.with(|shown| shown.set(Shown::Window));
-    #[cfg(scion_mac)]
+    #[cfg(scion_capture)]
     capture::begin(&window, &root_view, &nav_vc);
     let state = boot_state(window.clone(), root_view, Some(nav_vc), builder, mtm);
     APP_STATE.with(|cell| {

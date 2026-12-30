@@ -18,7 +18,13 @@ fn start_over() {
 
 fn main() {
     let (mut looks, mut only, mut out, mut skip) = (Vec::new(), None, PathBuf::from("."), 0);
-    let mut args = std::env::args().skip(1);
+    // On a Simulator an app is opened without arguments, and finds them beside its program.
+    let mut given: Vec<String> = std::env::args().skip(1).collect();
+    if given.is_empty() {
+        let beside = std::env::current_exe().ok().and_then(|program| std::fs::read_to_string(program.with_file_name("capture-args")).ok());
+        given.extend(beside.iter().flat_map(|text| text.lines()).map(str::to_string));
+    }
+    let mut args = given.into_iter();
     while let Some(arg) = args.next() {
         let value = args.next().unwrap_or_default();
         match arg.as_str() {

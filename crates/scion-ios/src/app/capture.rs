@@ -5,13 +5,16 @@
 //! stepped by hand, a fixed number of them, so that motion and timers end where they end every time. Core Animation is
 //! made to finish at once, the cursor of a text field is not drawn, and a picture counts when two in a row are equal.
 //!
-//! Debug builds for Mac Catalyst only (`cfg(scion_mac)`): no build for a phone has this, and no release build.
+//! Debug builds for Mac Catalyst and for a Simulator only (`cfg(scion_capture)`): no build for a phone has this, and no
+//! release build. On a Simulator nothing starts it but a program that was generated for it.
 
 mod tree;
 
 use std::cell::RefCell;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(scion_mac)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -38,7 +41,7 @@ use scion_core::ingress::HostCell;
 pub struct Look {
     /// Its name, and that of the files.
     pub name: String,
-    /// Size of the window in points.
+    /// Width of the window in points. Zero leaves the size and the safe area to the device.
     pub width: f32,
     /// Height of it.
     pub height: f32,
@@ -119,7 +122,7 @@ pub fn run(looks: Vec<Look>, screens: Vec<Screen>, out: PathBuf, skip: usize) ->
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         before(panic);
-        crate::mac::quit(101);
+        quit(101);
     }));
     let run = Run {
         looks,
@@ -150,12 +153,22 @@ pub(crate) fn seen(viewport: Viewport) -> Viewport {
         Some(look) => Viewport {
             font_scale: look.font_scale,
             dark_mode: look.dark,
-            safe_insets: Insets { top: look.top, bottom: look.bottom, left: 0.0, right: 0.0 },
+            safe_insets: if look.width > 0.0 {
+                Insets { top: look.top, bottom: look.bottom, left: 0.0, right: 0.0 }
+            } else {
+                viewport.safe_insets
+            },
             direction: if look.rtl { LayoutDirection::Rtl } else { LayoutDirection::Ltr },
             ..viewport
         },
         None => viewport,
     })
+}
+
+/// Whether [`run`] was called.
+#[cfg(scion_mac)]
+pub(crate) fn is_running() -> bool {
+    LOOK.with(|look| look.borrow().is_some()) || RUN.with(|run| run.borrow().is_some())
 }
 
 /// The window is there. Takes it over, if [`run`] was called.
@@ -197,7 +210,7 @@ impl Run {
             Phase::Show => {
                 if self.looks.is_empty() || screen >= self.screens.len() {
                     say("{\"done\":true}");
-                    crate::mac::quit(0);
+                    quit(0);
                 }
                 let look = self.looks[look].clone();
                 // Said first: when the app ends here, this is the screen it was.
@@ -258,8 +271,10 @@ impl Run {
 
         let style = if look.dark { UIUserInterfaceStyle::Dark } else { UIUserInterfaceStyle::Light };
         window.setOverrideUserInterfaceStyle(style);
-        let size = CGSize { width: f64::from(look.width), height: f64::from(look.height) };
-        window.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size });
+        if look.width > 0.0 {
+            let size = CGSize { width: f64::from(look.width), height: f64::from(look.height) };
+            window.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size });
+        }
         // The bars and system controls of UIKit have text of their own.
         let category = NSString::from_str(category(look.font_scale));
         // SAFETY: `traitOverrides` of a window takes any content size category, from iOS 17.
@@ -267,7 +282,9 @@ impl Run {
             let overrides: Retained<objc2_foundation::NSObject> = msg_send![&window, traitOverrides];
             let _: () = msg_send![&overrides, setPreferredContentSizeCategory: &*category];
         }
-        if let Some(controller) = nav.topViewController() {
+        if look.width > 0.0
+            && let Some(controller) = nav.topViewController()
+        {
             controller.setAdditionalSafeAreaInsets(UIEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 });
             window.layoutIfNeeded();
             let has = window.safeAreaInsets();
@@ -407,8 +424,17 @@ fn category(scale: f32) -> &'static str {
 }
 
 /// Writes a picture and the tree of the app as it runs, for `scion device screenshot --platform ios --id mac`.
+#[cfg(scion_mac)]
 pub(crate) fn as_it_is(to: &Path) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    // macOS stops the display link of a window that others cover, and an entrance then stands at its first frame.
+    with_state(|state| {
+        let mut left = FRAMES;
+        while left > 0 && !state.motion_engine.is_idle() {
+            state.step_motion(FRAME_S as f32);
+            left -= 1;
+        }
+    });
     let window = APP_STATE.with(|cell| cell.read(|state| state.window.clone())).ok().flatten().ok_or("no window")?;
     let size = window.bounds().size;
     let viewport = APP_STATE.with(|cell| cell.read(|state| state.runtime.viewport())).ok().flatten().unwrap_or_default();
@@ -428,4 +454,13 @@ pub(crate) fn as_it_is(to: &Path) -> Result<(), String> {
     // Last, and under its name only when it is whole: whoever asked waits for it.
     let partial = to.with_extension("partial");
     std::fs::write(&partial, picture(&window)).and_then(|()| std::fs::rename(&partial, to)).map_err(fail)
+}
+
+/// Ends the process now. `exit` would destroy the thread's app state while UIKit still calls into it.
+pub(crate) fn quit(code: i32) -> ! {
+    unsafe extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    // SAFETY: ends the process; there is nothing to keep.
+    unsafe { _exit(code) }
 }

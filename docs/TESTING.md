@@ -6,6 +6,7 @@
 | Cross-target checks | `cargo clippy -p scion-ios --target aarch64-apple-ios …` | the platform code compiles | that it runs |
 | Headless audit | `scion verify` | layout and rules in the headless runtime, with a mock text measurer. In this checkout it audits `hello-lippie`; in an app, that app | what the OS draws, or that real text fits |
 | iOS on a Mac | `scion dev --platform ios --device mac` | the UIKit host runs: real text, controls and materials, in a window (tier "catalyst") | anything about an iPhone: its keyboard, status bar, gestures, speed |
+| Native audit | `scion verify --native` | every declared screen in the real UIKit host on a Mac: a picture, the tree of native views, and what is cut, covered or too small there (tier "catalyst") | an iPhone's idiom, keyboard and sheets, motion, speed |
 | Runtime acceptance | [MOTION_ACCEPTANCE.md](MOTION_ACCEPTANCE.md) | native views on a simulator, emulator, browser or device | performance or touch feel, unless it ran on a device |
 | Native input | [MOTION_ACCEPTANCE.md](MOTION_ACCEPTANCE.md#real-input-the-second-layer) | real touches and system settings reach the native views and come out right | touch feel, or anything marked `synthetic` or `not_run` |
 
@@ -24,6 +25,40 @@ when no Simulator is booted and no iPhone is attached, and the command says so.
 - The app ends when its window is closed or the command ends. With `--once` the command stays until then.
 - UIKit runs with the idiom of an iPad there. The insets of the status bar and the home indicator are added, but neither
   is drawn, and no keyboard comes up.
+
+`scion device screenshot --platform ios --id mac --out app.png` has the running app write a picture of its window, and the
+tree of its native views beside it as `app.json`. The app draws it itself, so macOS asks for no permission.
+
+## Every screen in UIKit
+
+`scion verify --native --dir <app>` generates a small program that opens each route of `Route::every_route`, and shows it
+in eleven looks: four sizes, light and dark, text at 1.0, 1.75 and 3.1 times its size, and right to left. For each it
+writes `<screen>/<look>.png` and `.json`, and all of them on one page, `index.html`, into `target/scion-verify/native` or
+`--out`. `--screen` and `--look phone-light,phone-dark` take some of them. 33 screens in 11 looks took 73 seconds on an M1.
+
+| Finding | What it is in the native tree |
+| --- | --- |
+| `text_truncation`, `value_cut` | the text needs more height than its view has, a title of a button or tab loses its middle, an amount is cut |
+| `word_broken` | a line of Apple's own layout ends inside a word |
+| `touch_target_too_small` | a finger reaches the control on less than 44 points, asked of the window with a hit test |
+| `control_covered` | a touch in the middle of the control reaches something else, and neither scrolling nor a swipe frees it |
+| `missing_a11y_label` | VoiceOver has nothing to say for the control |
+| `off_screen` | a text or control reaches out of the window, and nothing there scrolls |
+| `native_frame_differs` | UIKit has the view elsewhere than Rust put it |
+| `picture_changed` | the picture is not the one in `--baseline` |
+
+`measuring` in the report compares the mock that the headless audit measures text with, and Apple, for every text shown.
+
+- **Pictures to compare with** are written only when asked for: `--baseline <dir> --write-baseline`. Then `--baseline
+  <dir>` compares, passes over smoothed edges, and writes `<look>.diff.png`. A screen without a stored picture fails, and
+  is named. They belong to one version of macOS; keep them out of Git, or few.
+- **It is repeatable.** The clock of the app is stepped a fixed number of frames, motion has ended, the cursor is not
+  drawn, and a picture counts when two in a row are equal. A screen that never holds still is `inconclusive`. The date is
+  the real one: an app that shows today has to fix it for itself.
+- **A screen that ends the app** is reported as failed, and the others are still shown.
+- **What a picture shows:** all that UIKit draws in the window, Liquid Glass, bars and blur included. A sheet is in a
+  window of its own on a Mac, with a picture of its own, `<look>.sheet.png`; how high it stands says nothing about a phone.
+- None of this is in a build for a phone, or in any release build (`native_verify.rs` searches one).
 
 ## Counting what ran
 
@@ -47,13 +82,15 @@ name and reason of each ignored test.
 | `every_profile_builds_and_passes_its_own_tests` | scaffolds the `standard`, `enterprise` and `fullstack` profiles, runs each one's tests and lints it | `cargo test -p scion-cli --test c4_architecture_profiles -- --ignored` |
 | `a_server_is_tested_without_the_app_and_its_contract_without_either` | builds a server with the app deleted | `cargo test -p scion-cli --test a8_separation -- --ignored` |
 | `xcode_builds_the_app_extension` | has Xcode read the generated project and build the extension, unsigned, for a device | `cargo test -p scion-cli --test release_tests -- --ignored` |
+| `a_release_build_has_nothing_of_it`, `planted_faults_are_found_in_uikit`, `what_uikit_draws_is_there_on_the_first_frame`, `an_app_in_a_window_is_built_for_the_size_and_insets_of_the_phone` | build apps for this Mac and show them in its UIKit; they need the target `aarch64-apple-ios-macabi` and a logged-in Mac | `cargo test -p scion-cli --test native_verify -- --ignored` |
+| `mac_exit` | needs UIKit on the main thread, so it has no harness and is not run by default | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit` |
 | `what_a_with_and_a_delivery_cost` | prints timings of the event ingress and asserts nothing about them | `cargo test --release -p scion-core --lib what_a_with_and_a_delivery_cost -- --ignored --nocapture` |
 | `frame_cost_by_node_count` | prints timings and asserts nothing about them | `cargo test --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture` |
 | `print_the_calls` | prints the runner calls that `p6_runner_calls.rs` reads, for an audit, and asserts nothing | `cargo test -p scion-android --test p6_runner_calls -- --ignored --nocapture` |
 | `launch` in Travel's `tests/cold_launch.rs` | must start in a process of its own, so the other tests of that file run it and it never runs by itself | `cargo test -p scion-travel --test cold_launch` (through those tests) |
 | five doc examples marked `ignore` (`AiSkill`, `DeepLinkTable`, `hero`, `rich`, `shader`) | fragments that need an app around them | not runnable |
 
-The first five are steps of the acceptance gate. The third and the fourth were in no step until December 2026, so no gate had ever run them.
+The first five are steps of the acceptance gate. The two rows for a Mac are not yet. The third and the fourth were in no step until December 2026, so no gate had ever run them.
 
 ## The harness the example apps share
 
