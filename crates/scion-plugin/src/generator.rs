@@ -1200,13 +1200,12 @@ fn bridge_roundtrip(entry: &PluginEntry) -> String {
     }
     // A name of its own, because a loop over a list with one name in it is a warning in many a workspace.
     let _ = write!(out, "\n/// The native halves that this crate comes with.\nconst ADAPTERS: [&str; {}] = [{}];\n", sources.len(), sources.join(", "));
-    let sources = "ADAPTERS";
     let _ = write!(
         out,
         r#"
 #[test]
 fn the_halves_have_the_same_table() {{
-    for source in {0} {{
+    for source in ADAPTERS {{
         let (plugin, _) = {ty}::scripted(ScriptedNative::new().with_table_of(source));
         let support = plugin.support();
         assert_eq!((support.gaps(), support.extra()), (&[][..], &[][..]));
@@ -1218,12 +1217,11 @@ fn a_build_without_the_native_half_is_blocked() {{
     let failure = {ty}::linked().err().map(|failure| failure.outcome);
     assert_eq!(failure, Some(Outcome::Blocked));
 }}
-"#,
-        sources
+"#
     );
     for op in &entry.operations {
         let OperationKind::Typed(signature) = &op.kind else { continue };
-        out.push_str(&typed_roundtrip(&op.name, signature, &ty, &sources));
+        out.push_str(&typed_roundtrip(&op.name, signature, &ty));
     }
     if !entry.env_secrets.is_empty() {
         let loads: String = entry.env_secrets.iter().map(|key| format!(".with_item(\"{key}\", \"secret-{key}\")")).collect();
@@ -1247,8 +1245,8 @@ fn credentials_reach_the_native_half_and_no_log() {{
     out
 }
 
-/// `sources` are the constants with the adapters, whose tables the scripted native half has.
-fn typed_roundtrip(name: &str, signature: &Signature, ty: &str, sources: &str) -> String {
+/// The tests of one operation. The scripted native half has the table of each adapter in `ADAPTERS`.
+fn typed_roundtrip(name: &str, signature: &Signature, ty: &str) -> String {
     let arguments: Vec<String> = signature.args.iter().map(|arg| sample(arg, false)).collect();
     let sent: Vec<String> = signature.args.iter().map(|arg| format!("{}: {}", quote(&arg.name), wire_sample(arg))).collect();
     let reply: Vec<String> = signature.returns.iter().map(|field| format!("{}: {}", quote(&field.name), wire_sample(field))).collect();
@@ -1282,7 +1280,7 @@ fn typed_roundtrip(name: &str, signature: &Signature, ty: &str, sources: &str) -
         r#"
 #[test]
 fn {name}_crosses_and_comes_back() {{
-    for source in {sources} {{
+    for source in ADAPTERS {{
         {name}_over(source);
     }}
 }}
@@ -1294,7 +1292,7 @@ fn {name}_over(source: &str) {{
 
 #[test]
 fn {name}_is_unsupported_when_the_native_table_loses_it() {{
-    for source in {sources} {{
+    for source in ADAPTERS {{
         let (plugin, native) = {ty}::scripted({script}.with_table_of(source).without("{name}"));
         assert_eq!(plugin.support().check(Part::Method, "{name}").unwrap_err().outcome, Outcome::Unsupported);
         let end: Result<(), NativeFailure> = {first};
