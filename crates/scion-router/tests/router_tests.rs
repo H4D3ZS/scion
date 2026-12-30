@@ -359,6 +359,10 @@ impl Route for SavedRoute {
                 .map(Self::Order),
         }
     }
+
+    fn parse_deep_link(url: &str) -> Option<Self> {
+        Self::from_route_id(url.strip_prefix("shop://")?)
+    }
 }
 
 #[test]
@@ -494,6 +498,49 @@ fn a_locked_app_comes_back_locked_and_opens_where_it_was() {
         assert!(router.is_modal(), "a screen that was presented comes back as one");
         router.dismiss();
         assert_eq!(router.current(), SavedRoute::Order(1));
+    });
+}
+
+/// The system ended the app with a sheet open, and a tapped notification starts it: its screen is what the user sees,
+/// over what was left, and behind the lock until it is opened.
+#[test]
+fn a_link_opens_over_what_was_left_and_closes_its_sheet() {
+    let tabs = || vec![SavedRoute::Home, SavedRoute::Account];
+    let rt = Runtime::new();
+    let router = Router::with_tabs(&rt, tabs());
+    rt.enter(|| {
+        router.push(SavedRoute::Order(1));
+        router.present_sheet("filters", vec![0.5]);
+    });
+    let saved = rt.snapshot_state(|_| None);
+
+    for locked in [false, true] {
+        let mut rt = Runtime::new();
+        rt.restore_state(&saved);
+        let router = Router::with_tabs(&rt, tabs());
+        rt.enter(|| {
+            assert_eq!(router.active_sheet().map(|sheet| sheet.id).as_deref(), Some("filters"));
+            if locked {
+                OPEN.set(false);
+                router.gate(|| OPEN.get(), SavedRoute::Gone);
+            }
+            assert!(router.handle_deep_link("shop://order:2"));
+            assert_eq!(router.is_gated(), locked);
+            if locked {
+                assert_eq!(router.current(), SavedRoute::Gone, "the link waits, too");
+                OPEN.set(true);
+                router.refresh_gate();
+            }
+            assert_eq!((router.current(), router.depth(), router.active_sheet()), (SavedRoute::Order(2), 3, None));
+            router.pop();
+            assert_eq!(router.current(), SavedRoute::Order(1));
+        });
+    }
+
+    // A link that names no screen closes nothing.
+    rt.enter(|| {
+        assert!(!router.handle_deep_link("shop://nowhere"));
+        assert!(router.active_sheet().is_some());
     });
 }
 

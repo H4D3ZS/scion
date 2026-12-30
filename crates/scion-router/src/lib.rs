@@ -836,6 +836,10 @@ impl<R: Route> Bloc for RouterBloc<R> {
                     && !target.routes.is_empty()
                 {
                     state.last_deep_link_matched = true;
+                    // Whoever follows a link wants to see its screen, not a sheet that was open over another one.
+                    if state.active_sheet.take().is_some() {
+                        state.pending_ops.push(MutationOp::DismissSheet { animated: true });
+                    }
                     let tab_idx = target
                         .tab
                         .filter(|&i| i < state.tabs.len())
@@ -1291,7 +1295,7 @@ impl<R: Route> Router<R> {
     }
 
     /// Attempts to parse `url` via [`Route::parse_deep_link_stack`] (falling back to
-    /// [`Route::parse_deep_link`]) and navigate to the resolved target.
+    /// [`Route::parse_deep_link`]) and navigate to the resolved target. The sheet of [`Self::present_sheet`] closes.
     ///
     /// Returns `true` if `url` matched a valid route, or `false` if ignored.
     pub fn handle_deep_link(self, url: &str) -> bool {
