@@ -3,9 +3,10 @@
 
 The seal needs macOS and is tested there. Everything happens in a temporary folder.
 """
-import json, os, pathlib, platform, shutil, subprocess, sys, tarfile, tempfile, unittest
+import json, os, pathlib, platform, re, shutil, subprocess, sys, tarfile, tempfile, unittest
 
 SCRIPT = pathlib.Path(__file__).with_name("backup.py")
+GUIDE = SCRIPT.parents[2] / "docs/RESTORE.md"
 sys.path.insert(0, str(SCRIPT.parent))
 WHO = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@example.com", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@example.com"}
 
@@ -99,8 +100,9 @@ class Backup(unittest.TestCase):
         report = json.loads(self.backup("verify", folder))
         told = "\n".join(report["not_in_the_backup"])
         self.assertIn("~/not-there", told)
-        self.assertIn(".env", told)
+        self.assertIn("ignored files of checkout: .env", told)
         self.assertNotIn("target", told)
+        self.assertIn("in the gate's state, a key or made again by a build: remote.env", told)
         inside = {}
         for tar in (folder / "extra").iterdir():
             with tarfile.open(tar) as archive:
@@ -126,6 +128,18 @@ class Backup(unittest.TestCase):
         self.assertIn("app/.env", told)
         self.assertIn("what the links in ~/private lead to: away", told)
         self.assertNotIn("near", told)
+
+    def test_an_ignored_folder_that_was_asked_for_is_not_called_missing(self):
+        (self.repo / ".gitignore").write_text(".env\ndist/\n")
+        (self.repo / ".env").write_text("LOCAL=1\n")
+        (self.repo / "dist/symbols").mkdir(parents=True)
+        (self.repo / "dist/symbols/app").write_text("symbols\n")
+        (self.home / "extra.txt").write_text("checkout/dist\nnot-there\n")
+        folder = self.make()
+        told = json.loads((folder / "MANIFEST.json").read_text())["not_in_it"]
+        self.assertIn("ignored files of checkout: .env", told)
+        with tarfile.open(folder / "extra/01-checkout_dist.tar") as archive:
+            self.assertIn("checkout/dist/symbols/app", archive.getnames())
 
     def test_what_git_was_told_not_to_look_at_is_saved(self):
         """`git status` says nothing about such a change, and the backup passed without it."""
@@ -170,6 +184,45 @@ class Backup(unittest.TestCase):
         log.write_bytes(kept)
         (folder / "extra/01-private.tar").unlink()
         self.assertIn("missing: extra/01-private.tar", self.backup("verify", folder, want=1))
+
+    def test_damage_that_stops_the_restoration_is_in_the_list(self):
+        """With a damaged bundle `verify` ended in git's own message, and the list that names the file was never printed."""
+        folder = self.make()
+        bundle, refs, trees = folder / "repo/scion-all.bundle", folder / "repo/refs.txt", folder / "repo/worktrees.json"
+        damaged = bytearray(bundle.read_bytes())
+        damaged[-200:-100] = bytes(100)
+        for file, broken, fault in ((bundle, bytes(damaged), "changed: repo/scion-all.bundle"), (bundle, None, "missing: repo/scion-all.bundle"),
+                                    (refs, b"", "changed: repo/refs.txt"), (refs, None, "missing: repo/refs.txt"),
+                                    (trees, b"[", "changed: repo/worktrees.json")):
+            kept = file.read_bytes()
+            file.unlink() if broken is None else file.write_bytes(broken)
+            report = json.loads(self.backup("verify", folder, want=1))
+            self.assertEqual(report["result"], "failed")
+            self.assertEqual(report["faults"][0], fault)
+            self.assertIn("the restoration stopped: ", report["faults"][-1])
+            file.write_bytes(kept)
+        self.assertEqual(json.loads(self.backup("verify", folder))["result"], "passed")
+        (folder / "MANIFEST.json").write_text("{")
+        self.assertIn("nothing can be compared without it", self.backup("verify", folder, want=1))
+
+    def test_the_guide_brings_back_every_ref(self):
+        """Its commands left out the refs an editor had made by itself: they were in the bundle, and nobody was told."""
+        for name in ("feat/scion-stability-04", "history/scion-stability-04", "wip/one"):
+            self.git("branch", name)
+        self.git("commit", "-qm", "a checkpoint", "--allow-empty", at=self.side)
+        self.git("update-ref", "refs/t3/checkpoints/1", self.git("rev-parse", "HEAD", at=self.side).strip())
+        folder = self.make()
+        published, clone = self.home / "published.git", self.home / "scion"
+        self.git("clone", "-q", "--bare", "--single-branch", "-b", "feat/scion-stability-04", str(self.repo), str(published))
+        self.git("clone", "-q", str(published), str(clone))
+        step = re.search(r"## 2\. The repository.*?```sh\n(.*?)```", GUIDE.read_text(), re.S).group(1)
+        step = step.replace("cd ~/scion ", f"cd '{clone}' ").replace("/Volumes/scion-backup-<time>", str(folder))
+        done = subprocess.run(["bash", "-euc", step], env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, step + done.stderr)
+        want = {line for line in (folder / "repo/refs.txt").read_text().splitlines() if " refs/remotes/" not in line}
+        have = set(self.git("for-each-ref", "--format=%(objectname) %(refname)", at=clone).splitlines())
+        self.assertEqual(want - have, set())
+        self.assertTrue(any("refs/t3/" in line for line in want))
 
     def test_a_ref_that_the_bundle_lacks_is_found(self):
         folder = self.make()

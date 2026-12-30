@@ -27,12 +27,17 @@ HOME = pathlib.Path.home()
 GATE_HOME = pathlib.Path(os.environ.get("SCION_GATE_HOME", HOME / ".scion-gate"))
 # Large and made again by a build, or a key that must not travel.
 LEFT_OUT = {"wt", "backup", "fresh", "bin", "remote.env"}
+GUIDES = ("RESTORE.md", "SETUP.md", "FRESH_MACHINE_ACCEPTANCE.md", "PRIVATE_HISTORY_SYNC.md", "SCION_MACHINE_RECOVERY_REPORT.md")
+
+
+class Failed(Exception):
+    """A command that had to work."""
 
 
 def run(*command, cwd=None, check=True, **more):
     done = subprocess.run([str(c) for c in command], cwd=cwd, capture_output=True, text=True, errors="replace", **more)
     if check and done.returncode:
-        sys.exit(f"{' '.join(map(str, command))[:200]}: exit {done.returncode}\n{done.stderr.strip()[-800:]}")
+        raise Failed(f"{' '.join(map(str, command))[:200]}: exit {done.returncode}\n{done.stderr.strip()[-800:]}")
     return done.stdout
 
 
@@ -80,6 +85,11 @@ def pack(target, base, names, follow=False):
         for name in names:
             tar.add((base / name).resolve() if follow else base / name, arcname=name)
     return True
+
+
+def within(path, folders):
+    path = path.resolve()
+    return any(folder == path or folder in path.parents for folder in folders)
 
 
 def links_out(folder):
@@ -144,6 +154,10 @@ def create(args):
         sys.exit("No backup was made. The uncommitted work of these worktrees cannot be read, so it would be missing:\n" + "\n".join(unread)
                  + "\nRepair them, or name each with --without if you know that nothing is lost.")
 
+    wanted = [line.strip() for line in pathlib.Path(args.extra).expanduser().read_text().splitlines()] if args.extra else []
+    wanted = [line for line in wanted if line and not line.startswith("#")]
+    asked_for = [(HOME / line).resolve() for line in wanted if (HOME / line).exists()]
+
     os.umask(0o077)  # It is readable by its owner alone until it is sealed.
     out = pathlib.Path(args.out).expanduser() / f"scion-backup-{now:%Y-%m-%dT%H%MZ}"
     out.mkdir(parents=True)
@@ -166,7 +180,8 @@ def create(args):
         if tree["status"] is not None:
             # Whole folders at once, and never what a build makes: thousands of files that nobody misses.
             ignored = git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z").split("\0")
-            tree["ignored_and_not_saved"] = sorted(n for n in ignored if n and not {"target", "node_modules", "__pycache__"} & set(pathlib.PurePath(n).parts))
+            tree["ignored_and_not_saved"] = sorted(n for n in ignored if n and not {"target", "node_modules", "__pycache__"} & set(pathlib.PurePath(n).parts)
+                                                   and not within(path / n, asked_for))
         if not tree["status"]:
             continue
         at = out / "uncommitted" / tree["name"]
@@ -184,14 +199,14 @@ def create(args):
     real = GATE_HOME.resolve()
     if not (GATE_HOME.is_dir() and pack(out / "gate/gate-home.tar", real, sorted(p.name for p in real.iterdir() if p.name not in LEFT_OUT))):
         missing.append(f"the gate's state, {GATE_HOME}")
-    if args.extra:
-        wanted = [line.strip() for line in pathlib.Path(args.extra).expanduser().read_text().splitlines()]
-        for number, line in enumerate((line for line in wanted if line and not line.startswith("#")), 1):
-            name = "".join(c if c.isalnum() or c in "-." else "_" for c in line).strip("._") or "extra"
-            if not pack(out / "extra" / f"{number:02}-{name}.tar", HOME, [line], follow=True):
-                missing.append(f"~/{line}")
-            elif links_out(HOME / line):
-                missing.append(f"what the links in ~/{line} lead to: {', '.join(links_out(HOME / line))}")
+    elif LEFT_OUT & {p.name for p in real.iterdir()}:
+        missing.append(f"in the gate's state, a key or made again by a build: {', '.join(sorted(LEFT_OUT & {p.name for p in real.iterdir()}))}")
+    for number, line in enumerate(wanted, 1):
+        name = "".join(c if c.isalnum() or c in "-." else "_" for c in line).strip("._") or "extra"
+        if not pack(out / "extra" / f"{number:02}-{name}.tar", HOME, [line], follow=True):
+            missing.append(f"~/{line}")
+        elif links_out(HOME / line):
+            missing.append(f"what the links in ~/{line} lead to: {', '.join(links_out(HOME / line))}")
 
     facts = out / "machine/facts.txt"
     facts.parent.mkdir()
@@ -208,7 +223,7 @@ def create(args):
         for part in ("platforms", "build-tools", "ndk", "system-images", "cmdline-tools"):
             f.write(f"android {part}: {', '.join(sorted(p.name for p in (sdk / part).glob('*')) or ['none'])}\n")
 
-    for name in ("RESTORE.md", "SCION_MACHINE_RECOVERY_REPORT.md"):
+    for name in GUIDES:
         if (repo / "docs" / name).is_file():
             shutil.copy2(repo / "docs" / name, out / name)
     shutil.copy2(__file__, out / "backup.py")
@@ -283,9 +298,56 @@ def seal(args):
     return code
 
 
+def restore(folder, manifest, work, report, faults):
+    """The repository from the bundle alone, and the uncommitted work on top of it, into `work`."""
+    repo = work / "scion"
+    refs = [line.split(" ", 1) for line in (folder / "repo/refs.txt").read_text().splitlines()]
+    run("git", "init", "--quiet", f"--object-format={'sha256' if len(refs[0][0]) == 64 else 'sha1'}", repo)
+    # The repository is new and nothing is checked out in it, so every ref goes to its own name.
+    git(repo, "fetch", "--quiet", folder / "repo/scion-all.bundle", "+refs/*:refs/*", "--update-head-ok")
+    have = dict(reversed(line.split(" ", 1)) for line in git(repo, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
+    lost = [name for sha, name in refs if have.get(name) != sha]
+    faults += [f"ref differs: {name}" for name in lost]
+    report["refs"] = f"{len(refs) - len(lost)} of {len(refs)} are at the recorded commit"
+    for kind, prefix in (("branches", "refs/heads/"), ("tags", "refs/tags/"), ("worktree_heads", "refs/backup/worktree/")):
+        named = [name for _, name in refs if name.startswith(prefix)]
+        report[kind] = f"{sum(name not in lost for name in named)} of {len(named)}"
+    checked = subprocess.run(["git", "-C", str(repo), "fsck", "--connectivity-only", "--no-dangling"], capture_output=True, text=True)
+    report["object_graph"] = "complete" if checked.returncode == 0 else "broken"
+    if checked.returncode:
+        faults.append(f"git fsck: exit {checked.returncode}: {checked.stderr.strip()[-300:]}")
+    report["commits"] = int(git(repo, "rev-list", "--count", "--all"))
+
+    put_back = 0
+    for tree in json.loads((folder / "repo/worktrees.json").read_text()):
+        if not tree["status"]:
+            continue
+        at, saved = work / "worktrees" / tree["name"], folder / "uncommitted" / tree["name"]
+        git(repo, "worktree", "add", "--quiet", "--detach", at, tree["HEAD"])
+        if (saved / "changes.diff").stat().st_size:
+            done = subprocess.run(["git", "-C", str(at), "apply", "--binary", "--whitespace=nowarn", str(saved / "changes.diff")], capture_output=True, text=True)
+            if done.returncode:
+                faults.append(f"{tree['name']}: the saved changes do not apply: {done.stderr.strip()[-200:]}")
+        if (saved / "untracked.tar").is_file():
+            with tarfile.open(saved / "untracked.tar") as tar:
+                tar.extractall(at)
+        # What was staged comes back unstaged; the content is what counts. The untracked files are the tar's own bytes.
+        names = lambda rows: sorted(row[3:].split(" -> ")[-1] for row in rows)
+        status = git(at, "status", "--porcelain", "--untracked-files=all").splitlines()
+        again = subprocess.run(["git", "-C", str(at), "diff", "HEAD", "--binary"], capture_output=True).stdout
+        if names(status) == names(tree["status"]) and again == (saved / "changes.diff").read_bytes():
+            put_back += 1
+        else:
+            faults.append(f"{tree['name']}: what came back is not what was there: {len(status)} changed files of {len(tree['status'])}")
+    report["uncommitted_work"] = f"{put_back} of {len(manifest['worktrees_with_uncommitted_work'])} worktrees put back"
+
+
 def verify(args):
     folder = pathlib.Path(args.folder).resolve()
-    manifest = json.loads((folder / "MANIFEST.json").read_text())
+    try:
+        manifest = json.loads((folder / "MANIFEST.json").read_text())
+    except (OSError, ValueError) as why:
+        sys.exit(f"{folder / 'MANIFEST.json'} cannot be read, and nothing can be compared without it: {why}")
     faults, report = [], {"made_utc": manifest["made_utc"], "commit": manifest["commit"]}
 
     there = {str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()} - {"MANIFEST.json"}
@@ -306,56 +368,19 @@ def verify(args):
                 members = sum(1 for _ in tar)
             if not members:
                 faults.append(f"empty: {name}")
-        except (tarfile.TarError, OSError) as error:
+        except Exception as error:
             faults.append(f"unreadable: {name}: {error}")
     report["archives"] = f"{len(tars)} read to the end"
     report["not_in_the_backup"] = manifest["not_in_it"]
 
     work = pathlib.Path(args.into).expanduser() if args.into else pathlib.Path(tempfile.mkdtemp(prefix="scion-restore-"))
     work.mkdir(parents=True, exist_ok=True)
+    if (work / "scion").exists():
+        sys.exit(f"{work / 'scion'} exists")
     try:
-        repo = work / "scion"
-        if repo.exists():
-            sys.exit(f"{repo} exists")
-        refs = [line.split(" ", 1) for line in (folder / "repo/refs.txt").read_text().splitlines()]
-        run("git", "init", "--quiet", f"--object-format={'sha256' if len(refs[0][0]) == 64 else 'sha1'}", repo)
-        # Into a namespace of their own first, so that nothing here depends on what is checked out.
-        git(repo, "fetch", "--quiet", folder / "repo/scion-all.bundle", "+refs/*:refs/*", "--update-head-ok")
-        have = dict(reversed(line.split(" ", 1)) for line in git(repo, "for-each-ref", "--format=%(objectname) %(refname)").splitlines())
-        lost = [name for sha, name in refs if have.get(name) != sha]
-        faults += [f"ref differs: {name}" for name in lost]
-        report["refs"] = f"{len(refs) - len(lost)} of {len(refs)} are at the recorded commit"
-        for kind, prefix in (("branches", "refs/heads/"), ("tags", "refs/tags/"), ("worktree_heads", "refs/backup/worktree/")):
-            named = [name for _, name in refs if name.startswith(prefix)]
-            report[kind] = f"{sum(name not in lost for name in named)} of {len(named)}"
-        checked = subprocess.run(["git", "-C", str(repo), "fsck", "--connectivity-only", "--no-dangling"], capture_output=True, text=True)
-        report["object_graph"] = "complete" if checked.returncode == 0 else "broken"
-        if checked.returncode:
-            faults.append(f"git fsck: exit {checked.returncode}: {checked.stderr.strip()[-300:]}")
-        report["commits"] = int(git(repo, "rev-list", "--count", "--all"))
-
-        put_back = 0
-        for tree in json.loads((folder / "repo/worktrees.json").read_text()):
-            if not tree["status"]:
-                continue
-            at, saved = work / "worktrees" / tree["name"], folder / "uncommitted" / tree["name"]
-            git(repo, "worktree", "add", "--quiet", "--detach", at, tree["HEAD"])
-            if (saved / "changes.diff").stat().st_size:
-                done = subprocess.run(["git", "-C", str(at), "apply", "--binary", "--whitespace=nowarn", str(saved / "changes.diff")], capture_output=True, text=True)
-                if done.returncode:
-                    faults.append(f"{tree['name']}: the saved changes do not apply: {done.stderr.strip()[-200:]}")
-            if (saved / "untracked.tar").is_file():
-                with tarfile.open(saved / "untracked.tar") as tar:
-                    tar.extractall(at)
-            # What was staged comes back unstaged; the content is what counts. The untracked files are the tar's own bytes.
-            names = lambda rows: sorted(row[3:].split(" -> ")[-1] for row in rows)
-            status = git(at, "status", "--porcelain", "--untracked-files=all").splitlines()
-            again = subprocess.run(["git", "-C", str(at), "diff", "HEAD", "--binary"], capture_output=True).stdout
-            if names(status) == names(tree["status"]) and again == (saved / "changes.diff").read_bytes():
-                put_back += 1
-            else:
-                faults.append(f"{tree['name']}: what came back is not what was there: {len(status)} changed files of {len(tree['status'])}")
-        report["uncommitted_work"] = f"{put_back} of {len(manifest['worktrees_with_uncommitted_work'])} worktrees put back"
+        restore(folder, manifest, work, report, faults)
+    except Exception as why:  # Whatever stops it is one more fault: the list that names the damaged file is printed all the same.
+        faults.append(f"the restoration stopped: {type(why).__name__}: {' '.join(str(why).split())[-600:]}")
     finally:
         if not args.into:
             shutil.rmtree(work, ignore_errors=True)
@@ -385,7 +410,10 @@ def main():
     three.add_argument("--into")
     three.add_argument("--report")
     args = parser.parse_args()
-    return {"create": create, "seal": seal, "verify": verify}[args.command](args)
+    try:
+        return {"create": create, "seal": seal, "verify": verify}[args.command](args)
+    except Failed as why:
+        sys.exit(str(why))
 
 
 if __name__ == "__main__":

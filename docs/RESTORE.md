@@ -29,10 +29,13 @@ cd /Volumes/scion-backup-<time>
 | `extra/<number>-<name>.tar` | private folders that were named when the backup was made; paths are relative to the home folder | step 5 |
 | `machine/facts.txt` | toolchain and SDK versions of the old machine | |
 | `backup.py` | the script that made it, and checks it | step 4 |
+| `RESTORE.md`, `SETUP.md` and others | this guide and the ones it refers to, for a Mac without a network | |
 
 **What is not in it** stands in `MANIFEST.json` under `not_in_it`, and step 4 prints it again: files that git ignores, such
-as an `.env`, are listed there by name and were not saved, and so is every folder that was asked for and was not there, and
-every link in a private folder that leads out of it.
+as an `.env`, are listed there by name and were not saved, and so is every folder that was asked for and was not there,
+every link in a private folder that leads out of it, and the parts of the gate's state that are a key or that a build makes
+again. **It cannot name what nobody asked for:** the keychain, signing keys, other projects, and the data of your apps are
+yours to save.
 
 ## 2. The repository
 
@@ -42,7 +45,7 @@ First set the machine up: [`SETUP.md`](SETUP.md), steps 1 to 3. Then bring the u
 cd ~/scion                                             # your clone from GitHub
 B=/Volumes/scion-backup-<time>/repo/scion-all.bundle
 git switch --detach                                    # git does not fetch into a branch that is checked out
-git fetch "$B" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' 'refs/backup/*:refs/backup/*'
+git fetch "$B" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' 'refs/backup/*:refs/backup/*' 'refs/t3/*:refs/t3/*'
 git switch feat/scion-stability-04
 git log --oneline -1 history/scion-stability-04        # the detailed history is back
 ```
@@ -62,8 +65,9 @@ done                                                   # it refuses the branch y
   the reports are found only there.
 - `refs/backup/worktree/<name>` is the commit that worktree was on, also when no branch had it.
 - `refs/backup/stash/<number>` are the stashes, 0 the newest, if there were any: `git stash apply refs/backup/stash/0`.
+- `refs/t3/*` are checkpoints that an editor made by itself. Several hundred commits are found only there.
 - **What is not public stays so.** `git push` with no refspec pushes the current branch alone. Do not push `history/*`,
-  `wip/*`, `lane04/*`, `t3/*` or `refs/backup/*` to the public repository.
+  `wip/*`, `lane04/*`, `t3/*`, `refs/t3/*` or `refs/backup/*` to the public repository.
   [`PRIVATE_HISTORY_SYNC.md`](PRIVATE_HISTORY_SYNC.md) says how the whole of it goes to a private one.
 - Set `git config user.name` and `user.email` as before, or new commits have another author.
 
@@ -90,7 +94,8 @@ python3 /Volumes/scion-backup-<time>/backup.py verify /Volumes/scion-backup-<tim
 
 It hashes every file, restores the repository from the bundle into an empty folder, compares every ref with the list,
 checks that the history is complete, and puts the uncommitted work back into fresh worktrees. It has to end with
-`"result": "passed"` and an empty list of faults. It changes nothing outside a temporary folder.
+`"result": "passed"` and an empty list of faults. A damaged file is named in that list, also when it stops the restoration.
+It changes nothing outside a temporary folder.
 
 Then the machine itself: `scripts/setup/acceptance.py` ([`FRESH_MACHINE_ACCEPTANCE.md`](FRESH_MACHINE_ACCEPTANCE.md)).
 
@@ -102,6 +107,14 @@ for t in /Volumes/scion-backup-<time>/extra/*.tar; do tar -tf "$t" | head -3; do
 tar -xf /Volumes/scion-backup-<time>/extra/<number>-<name>.tar -C ~
 scripts/gate/setup.sh                                                                    # a storage guard of the new machine
 ```
+
+**An archive replaces what is there.** One that holds `.cargo/bin/cargo` or `.cargo/config.toml` has the old machine's own
+Cargo and its settings. `SETUP.md` has just installed the one this project is accepted with, so leave those packed unless
+you want the old one back.
+
+Paths are relative to the home folder, and they name the old user and the old place of the checkout. Where yours differ,
+unpack into an empty folder and move what you need. Some evidence was made read-only on purpose: `chmod -R u+w <folder>`
+before you delete a copy of it.
 
 The Android virtual device is made again by `scripts/setup/bootstrap.sh --emulator`.
 
