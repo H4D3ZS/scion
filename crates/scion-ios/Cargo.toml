@@ -95,3 +95,8 @@ name = "mac_push"
 harness = false
 test = false
 required-features = ["sdk-background-push"]
+
+[[test]]
+name = "mac_answers"
+harness = false
+test = false

@@ -168,12 +168,13 @@ impl BarContent {
 }
 
 impl BarContent {
-    /// Whether `shown` differs in its badges alone. Those are written on the items there are: new items would have
-    /// the chosen tab light up again each time a message comes.
+    /// Whether `shown` has the same items, and only its badges, its accent or its appearance differ. Those are written on the
+    /// items there are: new items would have the chosen tab light up again each time a message comes or the page behind the bar
+    /// changes its colour.
     #[must_use]
-    pub fn only_badges(&self, shown: &Self) -> bool {
+    pub fn has_the_items_of(&self, shown: &Self) -> bool {
         let bare = |content: &Self| {
-            let mut content = content.clone();
+            let mut content = Self { tint: None, dark: false, ..content.clone() };
             content.buttons.iter_mut().for_each(|button| button.badge = None);
             content
         };

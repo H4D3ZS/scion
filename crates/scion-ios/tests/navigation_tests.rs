@@ -242,9 +242,14 @@ fn a_badge_is_written_on_the_tabs_there_are() {
     rt.flush_mutations();
     let after = content(&rt);
     assert_eq!(after.buttons[1].badge.as_deref(), Some("3"));
-    assert!(after.only_badges(&before) && !after.only_badges(&after));
+    assert!(after.has_the_items_of(&before) && !after.has_the_items_of(&after), "nothing to write when nothing differs");
     let renamed = BarContent { title: Some("x".into()), ..before.clone() };
-    assert!(!renamed.only_badges(&before));
+    assert!(!renamed.has_the_items_of(&before));
+    // The page behind it turns black: other colours, and the same tabs.
+    let mut night = BarContent { tint: Some(0x1D24_33FF), ..before.clone() };
+    let day = night.clone().over(Some(0xFFFF_FFFF));
+    night = night.over(Some(0x0000_00FF));
+    assert!(night != day && night.has_the_items_of(&day));
 }
 
 /// Only a navigation bar has somewhere to go back from: anywhere else the item is a button like others.
@@ -478,10 +483,7 @@ fn source_a_controller_that_is_there_for_its_bar_has_empty_pages() {
     assert_eq!(chrome.matches("UINavigationController::").count(), 1);
     assert_eq!(chrome.matches("initWithRootViewController(mtm.alloc(), &page)").count(), 1);
     assert_eq!(chrome.matches("UIViewController::new(").count(), 1, "every page is `empty_page`");
-    let select = include_str!("../src/mounter/native.rs").split_once("fn should_select(").unwrap().1;
-    let select = select.split_once("\n        }\n").unwrap().0;
-    let (asks, answers) = (select.find("self.press(").unwrap(), select.find("self.ivars().wanted.get() == Some(index)").unwrap());
-    assert!(asks < answers, "the router first");
+    // That the router is asked first, and what happens when it says no, is pressed in UIKit: `mac_answers`.
 }
 
 #[test]

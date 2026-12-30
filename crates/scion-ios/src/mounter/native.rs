@@ -142,18 +142,6 @@ define_class!(
         }
     }
 
-    unsafe impl UITabBarControllerDelegate for ScionBarTarget {
-        /// The router is asked first. It has answered when the press returns, and only a tab it went to is
-        /// selected. Where the answer has to wait, the flush that brings it selects the tab.
-        #[unsafe(method(tabBarController:shouldSelectTab:))]
-        fn should_select(&self, tabs: &UITabBarController, tab: &UITab) -> bool {
-            place(tabs, tab).is_some_and(|index| {
-                self.press(index as isize);
-                self.ivars().wanted.get() == Some(index)
-            })
-        }
-    }
-
     impl ScionBarTarget {
         #[unsafe(method(pressItem:))]
         fn press_item(&self, item: &UIBarButtonItem) {
@@ -161,6 +149,40 @@ define_class!(
         }
     }
 );
+
+define_class!(
+    /// Answers a `UITabBarController`. A class of its own, because its method came with iOS 18: a debug build ends when a class
+    /// is made that has a method of a protocol the system does not know, and every bar has a [`ScionBarTarget`].
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScionTabsTarget"]
+    #[ivars = Retained<ScionBarTarget>]
+    pub(super) struct ScionTabsTarget;
+
+    unsafe impl NSObjectProtocol for ScionTabsTarget {}
+
+    unsafe impl UITabBarControllerDelegate for ScionTabsTarget {
+        /// The router is asked first. It has answered when the press returns, and only a tab it went to is selected. Where the
+        /// answer has to wait, the flush that brings it selects the tab.
+        ///
+        /// The flush may also have given the bar other tabs. UIKit ends the app when it is told to select one that is gone.
+        #[unsafe(method(tabBarController:shouldSelectTab:))]
+        fn should_select(&self, tabs: &UITabBarController, tab: &UITab) -> bool {
+            place(tabs, tab).is_some_and(|index| {
+                self.ivars().press(index as isize);
+                self.ivars().ivars().wanted.get() == Some(index) && place(tabs, tab) == Some(index)
+            })
+        }
+    }
+);
+
+impl ScionTabsTarget {
+    fn new(bar: &Retained<ScionBarTarget>, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(bar.clone());
+        // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
 
 impl ScionBarTarget {
     fn new(position: UIBarPosition, mtm: MainThreadMarker) -> Retained<Self> {
@@ -222,7 +244,7 @@ impl MountedBar {
                 BarView::Title(TitleChrome::new(parent, room, frame, mtm))
             }
             (Bar::Tabs, Some(parent)) if searches && TabChrome::is_available(mtm) => {
-                let delegate = ProtocolObject::from_ref(&*target);
+                let delegate = ScionTabsTarget::new(&target, mtm);
                 BarView::TabsPlus(TabChrome::new(parent, room, frame, delegate, mtm))
             }
             (Bar::Tabs, _) => {
@@ -296,7 +318,8 @@ impl MountedBar {
 
     fn show(&mut self, content: BarContent, wanted: Option<usize>, mtm: MainThreadMarker) {
         let wanted = wanted.filter(|_| self.kind == Bar::Tabs);
-        if self.shown.as_ref().is_some_and(|shown| content.only_badges(shown)) {
+        if self.shown.as_ref().is_some_and(|shown| content.has_the_items_of(shown)) {
+            self.dress(&content);
             self.badge(&content);
             self.shown = Some(content.clone());
         }
@@ -319,17 +342,21 @@ impl MountedBar {
         }
     }
 
-    fn rebuild(&self, content: &BarContent, mtm: MainThreadMarker) {
-        let tint = content.tint.map(uicolor_from_rgba);
+    /// Light or dark, and its accent.
+    fn dress(&self, content: &BarContent) {
         let bar = self.bar();
         bar.setOverrideUserInterfaceStyle(user_interface_style(content.dark));
+        // SAFETY: a live color, or none for the system's.
+        unsafe { bar.setTintColor(content.tint.map(uicolor_from_rgba).as_deref()) };
+    }
+
+    fn rebuild(&self, content: &BarContent, mtm: MainThreadMarker) {
         match &self.view {
             BarView::Title(chrome) => chrome.show(content, &self.target, mtm),
             BarView::TabsPlus(chrome) => chrome.show(content, mtm),
             _ => {}
         }
-        // SAFETY: a live color, or none for the system's.
-        unsafe { bar.setTintColor(tint.as_deref()) };
+        self.dress(content);
         let buttons = || content.buttons.iter().map(|button| self.target.button(button, mtm));
         match &self.view {
             BarView::Tabs(bar) => {
@@ -565,6 +592,9 @@ impl IosMounter {
         }
         if let Some(hosted) = &self.native.hosted {
             set_appearance(&hosted.controller, style);
+        }
+        if let Some(talk) = &self.native.talk {
+            talk.wear(style);
         }
     }
 

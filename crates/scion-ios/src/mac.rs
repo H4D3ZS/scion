@@ -17,6 +17,8 @@ use scion_core::Viewport;
 const WINDOW: &str = "SCION_MAC_WINDOW";
 /// `<top>,<bottom>` in points: the safe area of the phone the window stands for.
 const INSETS: &str = "SCION_MAC_INSETS";
+/// `phone` for the bars an iPhone has. A window has the idiom of an iPad.
+const BARS: &str = "SCION_MAC_BARS";
 /// Set by the terminal that started the app: the app ends when that process does.
 const TIED: &str = "SCION_MAC_TIED";
 
@@ -30,6 +32,11 @@ fn pair(name: &str, between: char) -> Option<(f64, f64)> {
     let text = std::env::var(name).ok()?;
     let (first, second) = text.split_once(between)?;
     Some((first.trim().parse().ok()?, second.trim().parse().ok()?))
+}
+
+/// Whether the bars are to be those of a phone.
+pub(crate) fn has_bars_of_a_phone() -> bool {
+    std::env::var(BARS).is_ok_and(|bars| bars == "phone")
 }
 
 /// Gives the window of `scene` the size it is to have, and no title over the app.

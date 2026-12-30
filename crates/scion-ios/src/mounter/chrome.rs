@@ -17,13 +17,15 @@ use objc2::runtime::{AnyClass, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSArray, NSObjectProtocol, NSString};
+#[cfg(scion_mac)]
+use objc2_ui_kit::UIMutableTraits;
 use objc2_ui_kit::{
     NSDirectionalRectEdge, UIDevice, UIEvent, UINavigationBar, UINavigationController,
     UINavigationItemLargeTitleDisplayMode, UIRectEdge, UIScrollEdgeElementContainerInteraction, UIScrollView, UISearchTab, UITab, UITabBar, UITabBarController,
-    UITabBarControllerDelegate, UIUserInterfaceIdiom, UIView, UIViewController,
+    UIUserInterfaceIdiom, UIView, UIViewController,
 };
 
-use super::native::ScionBarTarget;
+use super::native::{ScionBarTarget, ScionTabsTarget};
 use super::pickers::symbol;
 use crate::navigation::{BarButton, BarContent};
 
@@ -166,27 +168,37 @@ impl TitleChrome {
 /// A tab bar with what only its controller can do.
 pub(super) struct TabChrome {
     tabs: Retained<UITabBarController>,
+    /// The controller does not retain it.
+    delegate: Retained<ScionTabsTarget>,
 }
 
 impl TabChrome {
     /// Whether this system has any of it. On an iPad the controller puts its bar at the top of the window, which
     /// is not where Rust has made room for it.
     pub(super) fn is_available(mtm: MainThreadMarker) -> bool {
-        super::glass::liquid_glass_available()
-            && UIDevice::currentDevice(mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Phone
+        let phone = UIDevice::currentDevice(mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Phone;
+        #[cfg(scion_mac)]
+        let phone = phone || crate::mac::has_bars_of_a_phone();
+        phone && super::glass::liquid_glass_available()
     }
 
     pub(super) fn new(
         parent: &UIViewController,
         room: &UIView,
         frame: CGRect,
-        delegate: &ProtocolObject<dyn UITabBarControllerDelegate>,
+        delegate: Retained<ScionTabsTarget>,
         mtm: MainThreadMarker,
     ) -> Self {
         let tabs = UITabBarController::new(mtm);
-        tabs.setDelegate(Some(delegate));
+        #[cfg(scion_mac)]
+        if crate::mac::has_bars_of_a_phone() {
+            let traits = tabs.traitOverrides();
+            traits.setUserInterfaceIdiom(UIUserInterfaceIdiom::Phone);
+            traits.setHorizontalSizeClass(objc2_ui_kit::UIUserInterfaceSizeClass::Compact);
+        }
+        tabs.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         adopt(&tabs, parent, room, frame);
-        Self { tabs }
+        Self { tabs, delegate }
     }
 
     pub(super) fn view(&self) -> Option<Retained<UIView>> {
@@ -222,6 +234,8 @@ impl TabChrome {
     pub(super) fn detach(&self) {
         self.tabs.setDelegate(None);
         release(&self.tabs);
+        // It may be answering right now, and what it was asked is why the bar goes.
+        let _ = Retained::autorelease_ptr(self.delegate.clone());
     }
 }
 

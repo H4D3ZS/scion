@@ -12,7 +12,8 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIAlertAction, UIAlertActionStyle, UIAlertController, UIAlertControllerStyle,
-    UIPopoverArrowDirection, UITraitEnvironment, UIUserInterfaceIdiom, UIViewController,
+    UIPopoverArrowDirection, UITraitEnvironment, UIUserInterfaceIdiom, UIUserInterfaceStyle,
+    UIViewController,
 };
 use scion_core::native::{self, NativeModel};
 use scion_core::{EventPayload, NodeId, Runtime};
@@ -29,6 +30,13 @@ pub(super) struct Talk {
     id: NodeId,
     controller: Retained<UIAlertController>,
     target: Retained<ScionPickTarget>,
+}
+
+impl Talk {
+    /// Shows the dialog light or dark.
+    pub(super) fn wear(&self, style: UIUserInterfaceStyle) {
+        set_appearance(&self.controller, style);
+    }
 }
 
 fn text(text: Option<&str>) -> Option<Retained<NSString>> {
