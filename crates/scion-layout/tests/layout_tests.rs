@@ -1,6 +1,6 @@
 use scion_core::{
-    Align, ContentMode, Dimension, Frame, ImageSource, Insets, KeyboardBehavior, MutationOp,
-    NodeId, Runtime, ScrollAxis, Size, SizeClass, TransitionSpec, Viewport,
+    Align, ContentMode, Dimension, Frame, ImageSource, Insets, Justify, KeyboardBehavior, LayoutDirection,
+    MutationOp, NodeId, Runtime, ScrollAxis, Size, SizeClass, TransitionSpec, Viewport,
 };
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 
@@ -469,6 +469,48 @@ fn zstack_overlap_and_deterministic_hit_testing() {
     // Point outside viewport returns None.
     assert_eq!(engine.hit_test(&rt, 350.0, 10.0), None);
     assert_ne!(engine.hit_test(&rt, 10.0, 10.0), Some(hidden_id));
+}
+
+/// `justify_content` moves the columns of a grid, and the only column of a ZStack fills it: an icon that was asked into the
+/// middle of its circle stood at the left edge, on every screen of both reference apps that has one.
+#[test]
+fn a_zstack_places_its_children_across_it() {
+    use LayoutDirection::{Ltr, Rtl};
+    for (justify, direction, x) in [
+        (Justify::Start, Ltr, 0.0),
+        (Justify::Center, Ltr, 11.0),
+        (Justify::End, Ltr, 22.0),
+        (Justify::Start, Rtl, 22.0),
+        (Justify::Center, Rtl, 11.0),
+        (Justify::End, Rtl, 0.0),
+    ] {
+        let mut rt = Runtime::with_viewport(Viewport { width: 300.0, height: 300.0, scale_factor: 1.0, direction, ..Viewport::default() });
+        let (mut icon, mut behind, mut count) = (NodeId::default(), NodeId::default(), NodeId::default());
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                cx.zstack(|cx| {
+                    behind = cx.view(|_| {}).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0)).id();
+                    icon = cx.view(|_| {}).width(18.0).height(18.0).id();
+                    count = cx.text("9").id();
+                })
+                .width(40.0)
+                .height(40.0)
+                .align_items(Align::Center)
+                .justify_content(justify);
+            });
+        });
+        let mut engine = LayoutEngine::new();
+        let _ = engine.compute(&mut rt, &mut MockTextMeasurer::new());
+        let at = |id| engine.relative_frame(id).map(|f| (f.x, f.y, f.width, f.height)).unwrap();
+        assert_eq!(at(icon), (x, 11.0, 18.0, 18.0), "{justify:?} {direction:?}");
+        assert_eq!(at(behind), (0.0, 0.0, 40.0, 40.0), "what fills the stack still does");
+        let count = at(count);
+        if justify == Justify::Center {
+            assert!(count.2 < 40.0 && (count.0 + count.2 / 2.0 - 20.0).abs() <= 1.0, "a text is in the middle, too: {count:?}");
+        } else if justify == Justify::Start {
+            assert_eq!(count.2, 40.0, "stretched, as before");
+        }
+    }
 }
 
 #[test]

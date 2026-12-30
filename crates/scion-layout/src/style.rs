@@ -28,6 +28,7 @@ use taffy::{Direction, Overflow, Point};
 ///   cleanly without pushing sibling controls off-screen.
 /// - A `Slider` in a row takes the space its siblings leave. A `Switch` or `Spinner` is never
 ///   stretched: it has one size.
+/// - `justify_content` places the children of a `ZStack` across it, `align_items` from top to bottom.
 /// - [`scion_core::LayoutDirection::Rtl`] mirrors rows, grids, and start/end alignment. Safe-area
 ///   insets stay physical.
 pub(crate) fn to_taffy_style(
@@ -235,6 +236,16 @@ pub(crate) fn to_taffy_style(
             }
         }
         _ => {}
+    }
+
+    // The only column of a ZStack fills it, so its `justify-content` has nothing to move. What it asks for is where the
+    // children are across the stack. One without a width of its own is then as wide as its content, as with `align-items`.
+    if let Some(parent) = parent_layout.filter(|parent| parent.container == ContainerKind::ZStack) {
+        match parent.justify_content {
+            Justify::Center => style.justify_self = Some(AlignSelf::CENTER),
+            Justify::End => style.justify_self = Some(AlignSelf::END),
+            _ => {}
+        }
     }
 
     // Children of a ScrollView or LazyList should keep their natural size along the scroll axis

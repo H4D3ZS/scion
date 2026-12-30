@@ -3075,7 +3075,8 @@ impl<'a> UiContext<'a> {
             .align_self(Align::Center)
     }
 
-    /// Creates an overlapping stack (`WidgetKind::View` + `ContainerKind::ZStack`).
+    /// Creates an overlapping stack (`WidgetKind::View` + `ContainerKind::ZStack`). `justify_content` places
+    /// its children across it, and `align_items` from top to bottom.
     pub fn zstack(&mut self, children: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'_> {
         self.container(WidgetKind::View, ContainerKind::ZStack, children)
     }
@@ -3805,7 +3806,8 @@ impl<'a> NodeBuilder<'a> {
         self
     }
 
-    /// Sets main-axis justification.
+    /// Sets main-axis justification. In a `zstack` it places every child across the stack: `Center` and
+    /// `align_items(Align::Center)` put an icon in the middle of its circle.
     pub fn justify_content(self, justify: Justify) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.layout.justify_content = justify;
