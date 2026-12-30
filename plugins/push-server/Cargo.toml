@@ -1,0 +1,15 @@
+[package]
+name = "scion-push-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The server's half of notifications: typed payloads for Apple's push service and Firebase, their keys, and what each answer means. No framework and no HTTP client."
+
+[dependencies]
+base64 = "0.22"
+# In the lockfile already, for the store server and the CLI's TLS and signing.
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true

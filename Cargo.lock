@@ -3207,6 +3207,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-push-server"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-remote"
 version = "0.1.0"
 dependencies = [

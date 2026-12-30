@@ -275,8 +275,8 @@ pub fn framework_layer_of(package: &str, dir: &str) -> Option<FrameworkLayer> {
         "scion-ui" => FrameworkLayer::Ui,
         "scion-framework" => FrameworkLayer::Facade,
         "scion-agent-protocol" | "scion-agent-cockpit" | "scion-plugin-store" | "scion-plugin-revenuecat" | "scion-plugin-stripe" => FrameworkLayer::Product,
-        // The last is a server's, and no app may link it.
-        "scion-cli" | "scion-codesign" | "scion-ios-deploy" | "scion-store-server" => FrameworkLayer::Tool,
+        // The last two are a server's, and no app may link them.
+        "scion-cli" | "scion-codesign" | "scion-ios-deploy" | "scion-push-server" | "scion-store-server" => FrameworkLayer::Tool,
         _ => return None,
     })
 }
