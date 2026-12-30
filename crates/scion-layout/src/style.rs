@@ -443,6 +443,9 @@ pub const ABOVE_BAR_TAG: &str = "scion:above-bar";
 ///
 /// With [`KeyboardBehavior::PadBottom`] it is the bar or the keyboard, whichever is taller.
 pub const UNDER_BAR_TAG: &str = "scion:under-bar=";
+/// A bar that lies over the start of the page beside it, as its last child, so that it is painted last. The page does not
+/// end in it: what scrolls beside it is what leaves room for the bottom inset.
+pub const OVER_PAGE_TAG: &str = "scion:over-page";
 
 /// What `node` keeps clear of.
 pub(crate) struct Edges {
@@ -518,7 +521,7 @@ fn bottom_scroller(runtime: &Runtime, screen: &UiNode, viewport: &Viewport) -> O
         }
         let mut shown = at.children.iter().rev().filter_map(|&id| runtime.get_node(id)).filter(|child| {
             !child.is_overlay
-                && child.tag.as_deref() != Some(SAFE_BOTTOM_TAG)
+                && !matches!(child.tag.as_deref(), Some(SAFE_BOTTOM_TAG | OVER_PAGE_TAG))
                 // It lies over the start of the page, and is the last child to be painted over it.
                 && !child.tag.as_deref().is_some_and(|tag| tag.starts_with(scion_core::native::NAV_BAR))
                 && !child.resolved_visibility(viewport).hidden
