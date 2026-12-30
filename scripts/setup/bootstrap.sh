@@ -24,6 +24,12 @@ while [ $# -gt 0 ]; do case $1 in
   *) sed -n '2p' "${BASH_SOURCE[0]}" | cut -c3-; exit 2;;
 esac; shift; done
 
+parts="base xcode rust cargo-tools jdk android cli gate"
+if [ -n "$only" ]; then
+  [ "$only" != ,, ] || { echo "--only wants one or more of: ${parts// /, }"; exit 2; }
+  for name in ${only//,/ }; do case " $parts " in *" $name "*) ;; *) echo "there is no part '$name', only: ${parts// /, }"; exit 2;; esac; done
+fi
+
 home=${SCION_GATE_HOME:-$HOME/.scion-gate}; stamp=$(date -u +%Y-%m-%dT%H%M%SZ); mkdir -p "$home/setup"; record=$home/setup/bootstrap-$stamp.tsv
 export PATH=$HOME/.cargo/bin:$PATH ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager

@@ -262,6 +262,7 @@ def main():
     wanted = args.only.split(",") if args.only else list(PARTS)
     if set(wanted) - set(PARTS):
         parser.error(f"unknown part, not one of {', '.join(PARTS)}")
+    args.gate = args.gate or bool(args.only) and "gate" in wanted  # Who names it wants it.
     m = Machine(args)
     m.commit = ""
 

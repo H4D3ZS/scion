@@ -89,6 +89,13 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(self.run_it("--only", "rust")[0], 1)  # The stand-in installs nothing, which is said too.
         self.assertTrue(ran.exists())
 
+    def test_a_part_that_does_not_exist_is_not_ready(self):
+        for only in ("cargo_tools", "rust,jdk21", ""):
+            code, said = self.run_it("--check", "--only", only)
+            self.assertEqual(code, 2, said)
+            self.assertIn("cargo-tools, jdk", said)
+            self.assertNotIn("ready", said)
+
     def test_looking_installs_nothing(self):
         code, said = self.run_it("--check", "--only", "rust,jdk,android,cli,gate")
         self.assertEqual(code, 2, said)
