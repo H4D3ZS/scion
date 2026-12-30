@@ -79,11 +79,12 @@ def gate(fail="", nth=0):
         shutil.rmtree(h, ignore_errors=True)
 
 
-def full_disk(command, when):
+def full_disk(command, when, room="0"):
     h = home(False)
     try:
+        write(h / "checkout/scripts/gate/reclaim.sh", '#!/bin/bash\necho "reclaim $*"\n')
         write(h / "tools/cargo", '#!/bin/bash\n[ "$1" = test ] && exec cargo build\nexit ${CARGO_EXIT:-0}\n')
-        done = subprocess.run([str(h / "checkout/scripts/gate/run.sh"), "t", *command], cwd=h, env=env(h, FULL=when, CARGO_EXIT="1" if when == "failed" else "0"),
+        done = subprocess.run([str(h / "checkout/scripts/gate/run.sh"), "t", *command], cwd=h, env=env(h, FULL=when, CARGO_EXIT="1" if when == "failed" else "0", SCION_GATE_ROOM=room),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         return done.returncode, done.stdout
     finally:
@@ -236,6 +237,10 @@ def main():
         told = all(t in out for t in ("free now 12.0 GiB", "below 15.0 GiB", "debug/incremental", "scion-verify-harness", "storage clean --build"))
         judge(got == want and said == storage and (told or not storage), f"{what}: exit {got}" + (", and it says so" if storage else ""),
               f"{what}: exit {got}, expected {want}\n{out[-1500:]}")
+    for when, want in (("start", 75), ("failed", 101), ("", 0)):  # What the job says stays what the job said.
+        (got, much), (_, enough) = full_disk(suite, when, "1000000"), full_disk(suite, when)
+        judge(got == want and "reclaim --locked 60" in much and "reclaim --" not in enough, f"too little room after exit {want}: it makes room for the next one, and exits {got}",
+              f"too little room after exit {want}: exit {got}\n{much[-800:]}")
     print(f"selftest: FAILED, {len(faults)}" if faults else "selftest: passed")
     return 1 if faults else 0
 

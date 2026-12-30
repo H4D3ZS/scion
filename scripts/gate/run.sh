@@ -7,6 +7,7 @@
 #
 # Exits as the command does, 75 when the disk was too full, or 124 when the job did nothing for ten minutes (idle.py): then it waits
 # for somebody, and all the others for it. SCION_GATE_IDLE takes other seconds. Never pipe it: a pipe hides the exit status.
+# When it leaves less than 25 GiB free, or the number in SCION_GATE_ROOM, it runs reclaim.sh for the next one.
 # `scripts/gate/setup.sh` prepares a machine for it, once.
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -61,4 +62,6 @@ kill $watch 2>/dev/null; trap - TERM INT HUP
 note=; storage_hit $code "$log" && { code=75; note=$(storage_note "$log"); echo "$note" >> "$log"; }
 echo "gate: exit=$code secs=$(( $(date +%s) - start )) free=$(df -k "$HOME" | awk 'NR==2{printf "%d", $4 / 1048576}')GiB log=$log"
 if [ -n "$note" ]; then echo "$note"; elif [ $code -ne 0 ]; then tail -40 "$log"; fi
+# The next one shall not find a full disk: an hour of a few checkouts writes some twenty gigabytes. The lock is still held.
+[ "$(df -k "$HOME" | awk 'NR==2{printf "%d", $4 / 1048576}')" -lt "${SCION_GATE_ROOM:-25}" ] && "$here/reclaim.sh" --locked 60
 exit $code

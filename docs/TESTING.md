@@ -147,7 +147,7 @@ checkout must be clean.
 | `idle.py` | ends a job that did nothing for ten minutes (exit 124) and says what it waited for, such as a window that nobody closes |
 | `env.sh` | finds the JDK, the Android SDK and the NDK of this machine; a JDK has to make a key to be taken |
 | `setup.sh` | the directories, and a storage guard built from this checkout |
-| `reclaim.sh` | frees build files with the lock held |
+| `reclaim.sh` | frees build files with the lock held. `run.sh` calls it after a job that leaves less than 25 GiB free |
 | `detached.sh` | a long command in a session of its own, which a closed terminal does not end |
 | `round.sh`, `watch.py` | one independent round, and whether it counts. Exits 0 when it counts and the gate passed, 1 when it counts and the gate did not, 3 when it does not count |
 | `selftest.py`, `test_watch.py` | that a failure in each step reaches the exit status, and that each reason voids a round. The first two steps |
