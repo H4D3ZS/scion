@@ -2579,6 +2579,8 @@ impl ToggleSwitch {
                 });
             });
         })
+        // The switch goes below a word that needs the whole line.
+        .flex_wrap(true)
         .a11y_label(a11y)
         .a11y_role(A11yRole::Switch)
         // The role alone says what it is; without this a screen reader cannot say whether it is on.

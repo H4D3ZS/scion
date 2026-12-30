@@ -240,11 +240,15 @@ impl ResponsiveGrid {
             let cols = Breakpoint::from_width(available_width).select(compact, medium, expanded);
             return cols.max(1);
         }
+        Self::fitting(available_width, self.min_item_width, self.gap, self.max_columns)
+    }
+
+    fn fitting(available_width: f32, min_item_width: f32, gap: f32, max_columns: usize) -> usize {
         let w = available_width.max(1.0);
-        let min_w = self.min_item_width.max(1.0);
-        let g = self.gap.max(0.0);
+        let min_w = min_item_width.max(1.0);
+        let g = gap.max(0.0);
         let fit = ((w + g) / (min_w + g)).floor().max(1.0) as usize;
-        fit.min(self.max_columns.max(1))
+        fit.min(max_columns.max(1))
     }
 
     /// Computes the column count for the current viewport, accounting for standard page gutters.
@@ -255,7 +259,13 @@ impl ResponsiveGrid {
                 .select(compact, medium, expanded)
                 .max(1);
         }
-        self.resolve_columns(Fit::of(*viewport).room().max(1.0))
+        Self::fitting(Fit::of(*viewport).room(), self.min_cell(viewport), self.gap, self.max_columns)
+    }
+
+    /// The least width of a cell in the type size in force. It is given for the usual one, and a card that holds "Court Classic" there
+    /// holds up to a third more. Beyond that the card grows with its words, and there are fewer columns.
+    fn min_cell(self, viewport: &Viewport) -> f32 {
+        self.min_item_width * if viewport.font_scale > 1.34 { viewport.font_scale } else { 1.0 }
     }
 
     /// The width of one of `columns` cells in `inner` points.
@@ -281,7 +291,7 @@ impl ResponsiveGrid {
                 let total_gap = self.gap.max(0.0) * (cols - 1.0);
                 ((inner - total_gap) / cols).floor().max(1.0)
             }
-            None => self.min_item_width.max(1.0).min(inner),
+            None => self.min_cell(&vp).max(1.0).min(inner),
         };
         let cell = self.cell_width(self.columns_for_viewport(&vp), inner);
         let builder = cx

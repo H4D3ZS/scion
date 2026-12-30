@@ -12,6 +12,9 @@ measured by a mock) and **catalyst** (`scion verify --native`, eleven looks a sc
 | `word_broken`, catalyst, before | 220 | 188 | *not executed* |
 | `word_broken`, catalyst, after | 0 | 0 | *not executed* |
 
+The demo (`hello-lippie`) had 12 and the starters of `scion new` 47, which nobody had counted. A new app would have failed its own audit. They have none, and the test of the starters looks at large type now. `scion verify --dir` cannot open
+`scion-remote` and `scion-go` (no `build_app`): *unsupported*.
+
 `word_broken` is a finding of the tier "reflex" now: it blocks, unless the text carries a `justify:` tag.
 
 ## How

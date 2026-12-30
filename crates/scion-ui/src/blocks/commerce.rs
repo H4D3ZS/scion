@@ -11,6 +11,7 @@ use scion_core::{
 use scion_layout::GridColumns;
 
 use super::{Tone, grouped, hairline, ink_on, status_pill};
+use crate::fit::Fit;
 use crate::components::{button, ButtonVariant};
 use crate::controls::{CalendarDate, day_chip};
 use crate::hero::{self, Heroic};
@@ -539,6 +540,7 @@ pub fn price_breakdown_card<'a>(
                 cx.text(line.amount)
                     .text_style(TextStyle::body(theme).color(color).weight(600).tabular());
             })
+            .flex_wrap(true)
             .align_items(Align::Center)
             .gap(theme.m)
             .width(Dimension::Percent(100.0));
@@ -551,6 +553,7 @@ pub fn price_breakdown_card<'a>(
             cx.text(total)
                 .text_style(TextStyle::title(theme).weight(800).tabular());
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .gap(theme.m)
         .width(Dimension::Percent(100.0));
@@ -712,6 +715,12 @@ fn star_symbol(position: u16, average_tenths: u16) -> &'static str {
 pub fn review_summary<'a>(cx: &'a mut UiContext<'_>, stats: ReviewStats, theme: Theme) -> NodeBuilder<'a> {
     let total = stats.total();
     let max = stats.histogram.iter().copied().max().unwrap_or(0).max(1);
+    // The columns beside the bars are as wide as their widest figure, so that the bars begin and end together.
+    let fit = Fit::of(cx.viewport());
+    let figure = TextStyle::caption(theme).tabular();
+    let star_room = fit.line("5", figure).max(10.0);
+    let bars_room = star_room + 72.0 + 2.0 * theme.s + fit.line(&grouped(u64::from(max)), figure).max(32.0);
+    let count_room = fit.line(&grouped(u64::from(max)), figure).max(32.0);
     cx.hstack(move |cx| {
         cx.vstack(move |cx| {
             cx.text(format!("{}.{}", stats.average_tenths / 10, stats.average_tenths % 10))
@@ -746,8 +755,9 @@ pub fn review_summary<'a>(cx: &'a mut UiContext<'_>, stats: ReviewStats, theme: 
                 let pct = count as f32 / max as f32 * 100.0;
                 cx.hstack(move |cx| {
                     cx.text(stars.to_string())
-                        .text_style(TextStyle::caption(theme).tabular())
-                        .width(Dimension::Px(10.0));
+                        .text_style(figure)
+                        .flex_shrink(0.0)
+                        .width(Dimension::Px(star_room));
                     cx.hstack(move |cx| {
                         cx.view(|_| {})
                             .width(Dimension::Percent(pct))
@@ -761,8 +771,9 @@ pub fn review_summary<'a>(cx: &'a mut UiContext<'_>, stats: ReviewStats, theme: 
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0));
                     cx.text(grouped(u64::from(count)))
-                        .text_style(TextStyle::caption(theme).tabular())
-                        .min_width(Dimension::Px(32.0));
+                        .text_style(figure)
+                        .flex_shrink(0.0)
+                        .width(Dimension::Px(count_room));
                 })
                 .align_items(Align::Center)
                 .gap(theme.s)
@@ -771,10 +782,13 @@ pub fn review_summary<'a>(cx: &'a mut UiContext<'_>, stats: ReviewStats, theme: 
         })
         .justify_content(Justify::Center)
         .gap(6.0)
+        .width(Dimension::Px(bars_room))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
     })
     .tag("review-summary")
+    // The bars go below the average where large type leaves them too little to be compared.
+    .flex_wrap(true)
     .align_items(Align::Center)
     .gap(theme.l)
     .padding(Insets::all(theme.l))
@@ -800,8 +814,7 @@ pub fn sticky_checkout_bar<'a>(
             cx.reactive_text(total)
                 .text_style(TextStyle::title(theme).weight(800).tabular());
         })
-        .gap(2.0)
-        .flex_shrink(0.0);
+        .gap(2.0);
         button(cx, cta, ButtonVariant::Primary, theme)
             .width(Dimension::Auto)
             .flex_grow(1.0)
@@ -809,6 +822,8 @@ pub fn sticky_checkout_bar<'a>(
             .on_tap(on_checkout);
     })
     .tag("sticky-checkout-bar")
+    // The button goes below the total where its word has no room beside it.
+    .flex_wrap(true)
     .align_items(Align::Center)
     .gap(theme.l)
     .padding(Insets {

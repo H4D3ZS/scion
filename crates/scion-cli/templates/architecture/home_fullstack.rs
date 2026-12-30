@@ -44,6 +44,7 @@ pub fn home_screen<'a>(
                     .min_width(Dimension::Px(0.0))
                     .on_tap(move || cleared.reset());
             })
+            .flex_wrap(true)
             .gap(theme.s)
             .width(Dimension::Percent(100.0));
         });

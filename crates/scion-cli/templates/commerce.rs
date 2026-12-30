@@ -87,16 +87,14 @@ fn shop(cx: &mut UiContext<'_>, theme: Theme, bag: Signal<u32>) {
     );
     let filter = cx.create_signal(0usize);
     filter_chip_rail(cx, &["All", "Shoes", "Apparel", "Bags"], filter, theme);
-    cx.vstack(move |cx| {
+    // As many cards side by side as fit, two on a phone, and fewer in large type.
+    ResponsiveGrid::with_min_width(138.0).gap(theme.m).mount(cx, move |cx| {
         for listing in catalog() {
             let fav = cx.create_signal(false);
             let color = cx.create_signal(0usize);
             listing_card(cx, &listing, fav, color, theme, || {}, move || bag.update(|n| *n += 1));
         }
-    })
-    .tag(GridColumns::new(2, 3, 4).tag())
-    .gap(theme.m)
-    .width(Dimension::Percent(100.0));
+    });
 }
 
 fn search(cx: &mut UiContext<'_>, theme: Theme) {

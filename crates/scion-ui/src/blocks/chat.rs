@@ -12,6 +12,7 @@ use scion_layout::TextTraits;
 
 use super::icon_button;
 use super::social::{MediaTile, TileFit, media_tile};
+use crate::fit::card_inset;
 use crate::components::avatar;
 use crate::icon::Icon;
 use crate::motion::{self, Kinetic, SwipeAction, swipe_action_row};
@@ -325,6 +326,7 @@ pub fn conversation_row<'a>(
     } else {
         format!("{}, {}", c.name, c.last_message)
     };
+    let side = card_inset(cx.viewport(), theme);
     cx.hstack(move |cx| {
         cx.zstack(|cx| {
             avatar(cx, c.initials.clone(), 52.0, theme);
@@ -357,6 +359,7 @@ pub fn conversation_row<'a>(
                         .color(if unread { theme.accent } else { theme.ink_secondary }),
                 );
             })
+            .flex_wrap(true)
             .align_items(Align::Center)
             .gap(theme.s)
             .width(Dimension::Percent(100.0));
@@ -383,6 +386,7 @@ pub fn conversation_row<'a>(
                     .flex_shrink(0.0);
                 }
             })
+            .flex_wrap(true)
             .align_items(Align::Center)
             .gap(theme.s)
             .width(Dimension::Percent(100.0));
@@ -392,12 +396,14 @@ pub fn conversation_row<'a>(
         .min_width(Dimension::Px(0.0));
     })
     .tag("conversation-row")
+    // The picture goes above the words where one of them needs the whole line.
+    .flex_wrap(true)
     .a11y_label(a11y)
     .a11y_role(A11yRole::Button)
     .align_items(Align::Center)
     .gap(theme.m)
     .min_height(72.0)
-    .padding(Insets::symmetric(theme.s, theme.l))
+    .padding(Insets::symmetric(theme.s, side))
     .width(Dimension::Percent(100.0))
     .haptic(HapticStyle::Light)
 }

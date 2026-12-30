@@ -57,6 +57,7 @@ pub fn build_app(rt: &mut Runtime) {
                                 .min_width(Dimension::Px(0.0))
                                 .on_tap(move || count.set(0));
                         })
+                        .flex_wrap(true)
                         .gap(theme.s)
                         .width(Dimension::Percent(100.0));
                     });
@@ -105,6 +106,7 @@ pub fn build_app(rt: &mut Runtime) {
                             .flex_grow(1.0);
                         })
                         .align_items(Align::Center)
+                        .flex_wrap(true)
                         .gap(theme.m)
                         .width(Dimension::Percent(100.0));
 

@@ -72,7 +72,7 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
         ("Flat Arena", "SlotMap<NodeId, UiNode> with generational FFI handles."),
         ("Copy Signals", "Fine-grained dependency tracking with zero Rc::clone."),
         ("Taffy 0.16.1", "Single geometry authority with DPI pixel snapping."),
-        ("Native Views", "Direct OS views on iOS & Android — zero transpilation."),
+        ("Native Views", "Direct OS views on iOS & Android — nothing is transpiled."),
     ];
 
     rt.build(|cx| {
@@ -154,11 +154,16 @@ pub fn build_hello_lippie(rt: &mut Runtime) -> HelloLippieHandles {
                                     .id();
                             })
                             .tag("action_row")
+                            // Large type puts the second button below the first, before a word of either breaks.
+                            .flex_wrap(true)
                             .fluid_gap(10.0, 2.5, 14.0)
                             .width_pct(100.0)
                             .id();
 
-                        cx.auto_grid(180.0, |cx| {
+                        // A card grows with the type, up to the whole width, so its longest word keeps a line.
+                        let vp = cx.viewport();
+                        let card = (180.0 * vp.font_scale.max(1.0)).min((vp.usable_width() - 48.0).max(180.0));
+                        cx.auto_grid(card, |cx| {
                             for (idx, (heading, body)) in card_specs.iter().enumerate() {
                                 let card_id = cx
                                     .vstack(|cx| {

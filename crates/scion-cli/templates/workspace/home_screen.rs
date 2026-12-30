@@ -43,6 +43,7 @@ pub fn home_screen<'a>(cx: &'a mut UiContext<'_>, theme: Theme) -> NodeBuilder<'
                     .min_width(Dimension::Px(0.0))
                     .on_tap(move || count.set(0));
             })
+            .flex_wrap(true)
             .gap(theme.s)
             .width(Dimension::Percent(100.0));
         });
