@@ -152,9 +152,14 @@ impl Timeline {
                         let progress = if step.secs > 0.0 { (st.elapsed + run - lead - at) / step.secs } else { 1.0 };
                         let there = progress >= AT_THE_END;
                         let curve = if st.phase { curve.reversed() } else { curve };
+                        if !inner.phase {
+                            inner.phase = true;
+                            inner.carried = curve.carries(*velocity, to - start, step.secs);
+                        }
+                        let carried = super::carried_on(inner.carried, progress * step.secs, progress);
                         let was = std::mem::replace(
                             value,
-                            if there { to } else { start + (to - start) * curve.eval(progress) },
+                            if there { to } else { start + (to - start) * curve.eval(progress) + carried },
                         );
                         if there {
                             *velocity = 0.0;
@@ -580,6 +585,43 @@ mod tests {
     #[track_caller]
     fn near(found: f32, wanted: f32) {
         assert!((found - wanted).abs() < 0.6, "{found} is not {wanted}");
+    }
+
+    /// A curve took over at rest, and the view stood still for a moment before it went on.
+    #[test]
+    fn a_curve_that_takes_over_goes_on_at_the_speed_there_was() {
+        for (curve, to) in [
+            (Curve::ease_in_out(), 200.0),
+            (Curve::ease_out(), 200.0),
+            (Curve::linear(), 200.0),
+            (Curve::ease_in_out(), 0.0),
+        ] {
+            let mut e = MotionEngine::new();
+            play(&mut e, vec![track(1, X, once(vec![spring(0.0, 0.5, 100.0)]))]);
+            run(&mut e, 0.1);
+            let places: Vec<f32> = (0..3)
+                .map(|step| {
+                    if step == 1 {
+                        let ease = Ease::Curve(curve);
+                        play(&mut e, vec![track(1, X, once(vec![TimelineStep { at: 0.0, secs: 0.4, to, ease }]))]);
+                    }
+                    let was = at(&e, 1, X);
+                    e.step(DT);
+                    (at(&e, 1, X) - was) / DT
+                })
+                .collect();
+            assert!(places[0] > 300.0, "it moves: {places:?}");
+            if curve == Curve::ease_out() {
+                // It leaps by itself, and must not hold the view back for that.
+                assert!(places[1] > places[0] * 0.9 && places[2] > 0.0, "{places:?}");
+            } else {
+                assert!((places[1] - places[0]).abs() < places[0] * 0.12, "{curve:?} to {to}: {places:?}");
+            }
+            run(&mut e, 0.6);
+            assert_eq!(at(&e, 1, X), to);
+            assert_eq!(e.take_ended().len(), 2);
+            assert!(e.is_idle());
+        }
     }
 
     #[test]

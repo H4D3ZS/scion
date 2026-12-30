@@ -107,6 +107,37 @@ impl Curve {
         3.0 * mt * mt * self.x1 + 6.0 * mt * t * (self.x2 - self.x1) + 3.0 * t * t * (1.0 - self.x2)
     }
 
+    /// How steep the curve is where it begins: `1` for a straight line, `0` for one that starts from rest.
+    fn sets_out_at(&self) -> f32 {
+        let slope = if self.x1 > 1e-4 {
+            self.y1 / self.x1
+        } else if self.y1.abs() < 1e-4 && self.x2 > 1e-4 {
+            self.y2 / self.x2
+        } else {
+            0.0
+        };
+        slope.clamp(-20.0, 20.0)
+    }
+
+    /// The speed that something moving at `velocity` keeps on top of this curve, when the curve takes it `way` further in
+    /// `secs`. Nothing for what rests, which sets out as the curve does.
+    fn carries(&self, velocity: f32, way: f32, secs: f32) -> f32 {
+        if velocity == 0.0 || secs <= 0.0 {
+            return 0.0;
+        }
+        let slope = self.sets_out_at();
+        let own = slope * way / secs;
+        if slope.abs() <= STEEP {
+            // It goes on at exactly the speed it has.
+            velocity - own
+        } else if own * velocity > 0.0 && own.abs() >= velocity.abs() {
+            // A curve that starts with a leap is the faster one, and loses that speed too soon to be corrected by it.
+            0.0
+        } else {
+            velocity
+        }
+    }
+
     /// Evaluates the curve's eased progress `y` for a linear progress `x` in `0..=1`.
     ///
     /// Solves `sample_x(t) == x` with Newton-Raphson (bisection fallback), then returns
@@ -380,6 +411,8 @@ struct DriverState {
     phase: bool,
     /// Where the running segment of a `Sequence` or step of a `Timeline` started.
     start: Option<f32>,
+    /// How much faster than its curve a `Timing` set out, because it took over from something that moved.
+    carried: f32,
     /// Whether a `Repeat` around this driver is on its way back, so that a `Sequence` has to play
     /// its segments backwards.
     reversed: bool,
@@ -406,7 +439,7 @@ impl DriverState {
     fn restart(&mut self) {
         let mut next = Some(self);
         while let Some(st) = next {
-            (st.elapsed, st.cursor, st.passes, st.phase, st.start) = (0.0, 0, 0, false, None);
+            (st.elapsed, st.cursor, st.passes, st.phase, st.start, st.carried) = (0.0, 0, 0, false, None, 0.0);
             next = st.inner.as_deref_mut();
         }
     }
@@ -611,6 +644,16 @@ fn into_bounds(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     value.max(min.unwrap_or(f32::NEG_INFINITY)).min(max.unwrap_or(f32::INFINITY))
 }
 
+/// A curve that sets out steeper than this has spent its speed before the speed something brought along has run out.
+const STEEP: f32 = 1.5;
+
+/// How far something is from its curve that came to it faster by `carried`, after `secs` and that `part` of its way. The speed runs
+/// out on the way, and nothing of it is left at the end.
+fn carried_on(carried: f32, secs: f32, part: f32) -> f32 {
+    let left = (1.0 - part).max(0.0);
+    carried * secs * left * left
+}
+
 /// Advances a leaf (non-combinator) driver by `dt`, integrating `value`/`velocity` toward `to`.
 ///
 /// `None` while it is still going. Once it has settled, the part of `dt` it did not need, so that
@@ -649,6 +692,9 @@ fn step_leaf(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &
             None
         }
         Driver::Timing(t) => {
+            if st.elapsed == 0.0 {
+                st.carried = t.curve.carries(*velocity, to - from, t.duration_secs);
+            }
             st.elapsed += dt;
             if st.elapsed >= t.duration_secs {
                 *value = to;
@@ -656,7 +702,9 @@ fn step_leaf(driver: &Driver, st: &mut DriverState, value: &mut f32, velocity: &
                 return Some((st.elapsed - t.duration_secs).min(dt));
             }
             let prev = *value;
-            *value = from + (to - from) * t.curve.eval(st.elapsed / t.duration_secs);
+            let part = st.elapsed / t.duration_secs;
+            *value = from + (to - from) * t.curve.eval(part);
+            *value += carried_on(st.carried, st.elapsed, part);
             if dt > 0.0 {
                 *velocity = (*value - prev) / dt;
             }
