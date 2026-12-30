@@ -88,6 +88,10 @@ name and reason of each ignored test.
 | `frame_cost_by_node_count` | prints timings and asserts nothing about them | `cargo test --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture` |
 | `print_the_calls` | prints the runner calls that `p6_runner_calls.rs` reads, for an audit, and asserts nothing | `cargo test -p scion-android --test p6_runner_calls -- --ignored --nocapture` |
 | `launch` in Travel's `tests/cold_launch.rs` | must start in a process of its own, so the other tests of that file run it and it never runs by itself | `cargo test -p scion-travel --test cold_launch` (through those tests) |
+| two tests in `apple_storekit.rs` | need Xcode, and macOS 15 to run: the Swift adapter for every target, and against Apple's own StoreKit code | `cargo test -p scion-plugin-storekit2 --test apple_storekit -- --ignored` |
+| `the_app_sells_over_apples_storekit` | the same for a whole app, as a Mac Catalyst app; opens a window | `cargo test -p store-paywall --test catalyst -- --ignored` |
+| `the_adapter_says_what_the_library_says` | fetches Google's billing library, held to its SHA-256; needs a JDK and an Android platform | `cargo test -p scion-plugin-play-billing --test jvm -- --ignored` |
+| `the_java_half_compiles_against_the_library` | the same for RevenueCat's library; it only compiles | `cargo test -p scion-plugin-revenuecat --test compiles -- --ignored` |
 | five doc examples marked `ignore` (`AiSkill`, `DeepLinkTable`, `hero`, `rich`, `shader`) | fragments that need an app around them | not runnable |
 
 The first seven are steps of the acceptance gate. The third and the fourth were in no step until December 2026, so no gate had ever run them. The gate sets `SCION_REQUIRE_JVM` and `SCION_REQUIRE_IOS`: a JDK or a target that is missing is a failure there. Without them such a test says `not executed` and ends well, so read what it wrote.

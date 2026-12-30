@@ -4,6 +4,17 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 
 ## [Unreleased]
 
+### Purchases (`plugins/`, `scion-cli`)
+- `scion plugin add store`: purchases, subscriptions and what they open, over StoreKit 2 and Google Play Billing 9.2.1, with a paywall
+  that has every state. `[store.products]` in `scion.toml` says what is sold, for the app, its server and `scion check`.
+- What finishes a purchase can only be made by the ledger after it was saved, the same purchase is given once whichever way it comes, and
+  an answer that was lost is asked about before anybody can buy again.
+- `FakeStore`, in debug builds, plays the App Store or Play on the virtual clock and lists what an app did that would have cost somebody
+  money. A release that has it is refused (SCION031).
+- `scion-store-server`: Apple's signed payloads against a pinned root, Google's answers, and three routes that write each purchase down once.
+- RevenueCat behind the same API, and Stripe's hosted page for what is used outside the app.
+- `scion_core::now_ms()` is the time that `sleep_ms` waits on.
+
 ### Networking, storage and offline work (`scion-net`, `scion-platform`)
 - **Breaking**: `NetError` can no longer be printed with `{}` and is no `std::error::Error`. `?` took it into a
   `Failure` as *failed*, a timeout too, and what failed may be sent again: `load_with_retry` repeated a request
