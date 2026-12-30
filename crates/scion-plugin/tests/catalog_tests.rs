@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scion_plugin::catalog::{OperationKind, PlistValue};
-use scion_plugin::{Category, Defect, Phone, PluginCatalog, PluginEntry, PluginTier, Standing};
+use scion_plugin::{Category, Defect, Phone, Place, PluginCatalog, PluginEntry, PluginTier, Run, Standing};
 
 fn catalog() -> &'static PluginCatalog {
     PluginCatalog::builtin().expect("embedded catalog parses")
@@ -365,7 +365,7 @@ fn every_entry_has_a_standing() {
             *defects.entry(defect.key()).or_default() += 1;
         }
     }
-    let expected = [("delegated", 14), ("missing", 82), ("partial", 44), ("unsupported", 2), ("verified", 3), ("verified-ios", 5)];
+    let expected = [("delegated", 14), ("missing", 82), ("partial", 44), ("ran", 3), ("ran-ios", 5), ("unsupported", 2)];
     assert_eq!(counts, BTreeMap::from(expected));
     assert_eq!(counts.values().sum::<usize>(), 150);
     assert_eq!(defects, BTreeMap::new(), "the 24 entries that were wrong are corrected");
@@ -404,16 +404,22 @@ fn every_entry_has_a_standing() {
     // Both hosts bring its native half, and nobody has run it against a phone's keychain from here.
     assert_eq!(entry("secure-storage").standing(), Standing::Partial);
     assert_eq!(entry("health-connect").android_min_sdk, Some(26));
-    // It has a half on both phones, and one of them has run. The word `verified` alone would cover the other.
+    // It has a half on both phones, one of them has run, and on no phone. A shorter word would cover all three.
     let contacts = entry("contacts").standing();
-    let Standing::VerifiedOn { phone: Phone::Ios, not_on: Phone::Android, .. } = &contacts else { panic!("{contacts:?}") };
-    assert!(contacts.text().starts_with("verified on iOS only (") && contacts.text().ends_with("on Android nothing of it has run"));
+    assert!(matches!(&contacts, Standing::Ran { not_on: Some(Phone::Android), .. }), "{contacts:?}");
+    assert_eq!(
+        contacts.text(),
+        "ran: the iOS half on the iOS Simulator and on no phone (docs/evidence/framework-10/native-adapters.md); on Android nothing of it has run"
+    );
+    let power = entry("device-power").standing();
+    assert!(matches!(&power, Standing::Ran { not_on: None, .. }), "{power:?}");
+    assert_eq!(power.text().matches(" and on no phone").count(), 2, "{}", power.text());
     assert!(contacts.can_be_added());
-    let verified: Vec<&str> = catalog().entries().iter().filter(|e| matches!(e.standing(), Standing::Verified { .. })).map(|e| e.slug.as_str()).collect();
-    assert_eq!(verified, ["apple-mapkit", "vision-ocr", "device-power"]);
+    let ran: Vec<&str> = catalog().entries().iter().filter(|e| e.standing().key() == "ran").map(|e| e.slug.as_str()).collect();
+    assert_eq!(ran, ["apple-mapkit", "vision-ocr", "device-power"]);
     // The evidence that is named is there.
     for e in catalog().entries() {
-        for (_, evidence) in &e.caveats.verified_on {
+        for Run { evidence, .. } in &e.caveats.ran_on {
             assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(evidence).is_file(), "{}: there is no {evidence}", e.slug);
         }
     }
@@ -455,26 +461,34 @@ fn a_caveat_the_entry_contradicts_is_refused() {
         let error = refused(from, to).unwrap_err();
         assert!(error.contains(why), "{to}: {error}");
     }
-    // What ran on one phone is never written as if it had run on both.
-    let line = "\nverified_on = [\"android ";
+    // What ran on one phone is never written as if it had run on both, and a simulator is no phone.
+    let line = "\nran_on = [\"android ";
     let at = source.find(line).unwrap() + 1;
     let end = at + source[at..].find('\n').unwrap();
     let with = |text: &str| PluginCatalog::parse(&format!("{}{text}{}", &source[..at], &source[end..])).map_err(|e| e.to_string());
     for (text, why) in [
         ("verified = \"docs/x.md\"", "phone by phone"),
-        ("verified_on = [\"docs/x.md\"]", "is not \"ios\" or \"android\" and where the evidence is"),
-        ("verified_on = [\"android\"]", "where the evidence is"),
-        ("verified_on = [\"android a.md\", \"android b.md\"]", "listed twice"),
-        ("verified_on = []", "an array that says something"),
+        ("ran_on = [\"docs/x.md\"]", "is not \"ios\" or \"android\", where it ran"),
+        ("ran_on = [\"android docs/x.md\"]", "where it ran"),
+        ("ran_on = [\"android emulator\"]", "where the evidence is"),
+        ("ran_on = [\"android simulator a.md\"]", "where it ran"),
+        ("ran_on = [\"ios emulator a.md\"]", "where it ran"),
+        ("ran_on = [\"ios mac+mac a.md\"]", "where it ran"),
+        ("ran_on = [\"android phone a.md\", \"android emulator b.md\"]", "listed twice"),
+        ("ran_on = []", "an array that says something"),
     ] {
         let error = with(text).unwrap_err();
         assert!(error.contains(why), "{text}: {error}");
     }
-    let both = with("verified_on = [\"android a.md\", \"ios b.md\"]").unwrap();
-    assert_eq!(both.get("device-power").unwrap().standing(), Standing::Verified { evidence: "a.md, b.md".into() });
+    let standing = |text: &str| with(text).unwrap().get("device-power").unwrap().standing();
+    assert_eq!(standing("ran_on = [\"android phone a.md\", \"ios simulator+phone b.md\"]"), Standing::Verified { evidence: "a.md, b.md".into() });
+    let run = |phone, place, evidence: &str| Run { phone, places: vec![place], evidence: evidence.into() };
+    let half = [run(Phone::Android, Place::Phone, "a.md"), run(Phone::Ios, Place::Simulator, "b.md")];
+    assert_eq!(standing("ran_on = [\"android phone a.md\", \"ios simulator b.md\"]"), Standing::Ran { runs: half.to_vec(), not_on: None });
+    assert_eq!(standing("ran_on = [\"android phone a.md\"]").key(), "ran-android");
     for (from, to, why) in [
-        ("slug = \"paymongo\"\n", "slug = \"paymongo\"\nverified_on = [\"android a.md\"]\n", "no native half"),
-        ("slug = \"play-billing\"\n", "slug = \"play-billing\"\nverified_on = [\"ios a.md\"]\n", "which the entry is not for"),
+        ("slug = \"paymongo\"\n", "slug = \"paymongo\"\nran_on = [\"android phone a.md\"]\n", "no native half"),
+        ("slug = \"play-billing\"\n", "slug = \"play-billing\"\nran_on = [\"ios phone a.md\"]\n", "which the entry is not for"),
     ] {
         let error = refused(from, to).unwrap_err();
         assert!(error.contains(why), "{to}: {error}");
@@ -491,9 +505,10 @@ fn the_readme_gives_the_standing_of_the_catalogue_as_it_is() {
     let line = readme.lines().find(|line| line.starts_with("**Where the catalogue stands.**")).expect("the README says where it stands");
     let count = |key: &str| catalog().entries().iter().filter(|e| e.standing().key() == key).count();
     for (key, words) in [
-        ("verified", "are verified on every phone they are for"),
-        ("verified-android", "is verified on Android only"),
-        ("verified-ios", "are verified on iOS only"),
+        ("verified", "are verified, which takes a phone or the real service"),
+        ("ran", "ran for every phone they are for"),
+        ("ran-android", "ran for Android only"),
+        ("ran-ios", "ran for iOS only"),
         ("partial", "are partial"),
         ("missing", "are missing"),
         ("defective", "are defective"),
@@ -501,7 +516,7 @@ fn the_readme_gives_the_standing_of_the_catalogue_as_it_is() {
         ("unsupported", "are unsupported"),
     ] {
         // A sentence about none that ran on one phone alone would only puzzle.
-        if key.starts_with("verified-") && count(key) == 0 {
+        if key.starts_with("ran-") && count(key) == 0 {
             continue;
         }
         let said = format!(" {} {words}", count(key));

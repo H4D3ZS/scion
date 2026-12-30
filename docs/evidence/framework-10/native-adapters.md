@@ -35,21 +35,21 @@ by a test. What the apps print is checked by three tests that open them on this 
 
 | Plugin | On UIKit: Catalyst, and the Simulator (iPhone 17 Pro, iOS 26.3.1) where it says so | Standing |
 |---|---|---|
-| `device-power` | Both calls and the stream passed on both; under Catalyst the level and the charging state agree with `pmset`, and the Simulator, which has no battery, answers "unknown". The app with one method taken out of the adapter: that one **unsupported**, the others passed. Without the adapter: **blocked** | verified |
-| `text-to-speech` | Spoke to the end, with started, two words and finished in the stream; stopped at once, it says it did not finish. 41 English voices on the Mac, 25 on the Simulator. A voice that does not exist: failed | verified-ios |
-| `vision-ocr` | Read the three lines of a picture, "Corner Bakery \| Bread 4.50 \| TOTAL 42.00", on both. A file that is not there: failed | verified |
-| `pdf-kit` | Two pages counted, the text of the second read, the first drawn, and `vision-ocr` reads "Scion manual" off that drawing. The view shows the document, was sent to the second page, and said so. A page that is not there: failed | verified-ios |
-| `image-editor` | Cropped, resized and turned to the sizes asked for, five filters; a part outside the picture failed, a filter that does not exist unsupported. The pictures were not compared with anything | verified-ios |
-| `apple-mapkit` | The view shows Paris with the marker, and said where it is once it was drawn; 25 museums; a walk of 3,738 m over 102 points | verified |
-| `contacts` | Simulator, permission given: created, found with name and number, listed, deleted, and deleted again: failed. In the system's picker a person was chosen, and once it was cancelled: **not executed**. Without the permission: **blocked** | verified-ios |
-| `calendar` | Simulator, permission given: created, found with title, time and place, deleted, and deleted again: failed. Without the permission: **blocked** | verified-ios |
+| `device-power` | Both calls and the stream passed on both; under Catalyst the level and the charging state agree with `pmset`, and the Simulator, which has no battery, answers "unknown". The app with one method taken out of the adapter: that one **unsupported**, the others passed. Without the adapter: **blocked** | ran |
+| `text-to-speech` | Spoke to the end, with started, two words and finished in the stream; stopped at once, it says it did not finish. 41 English voices on the Mac, 25 on the Simulator. A voice that does not exist: failed | ran-ios |
+| `vision-ocr` | Read the three lines of a picture, "Corner Bakery \| Bread 4.50 \| TOTAL 42.00", on both. A file that is not there: failed | ran |
+| `pdf-kit` | Two pages counted, the text of the second read, the first drawn, and `vision-ocr` reads "Scion manual" off that drawing. The view shows the document, was sent to the second page, and said so. A page that is not there: failed | ran-ios |
+| `image-editor` | Cropped, resized and turned to the sizes asked for, five filters; a part outside the picture failed, a filter that does not exist unsupported. The pictures were not compared with anything | ran-ios |
+| `apple-mapkit` | The view shows Paris with the marker, and said where it is once it was drawn; 25 museums; a walk of 3,738 m over 102 points | ran |
+| `contacts` | Simulator, permission given: created, found with name and number, listed, deleted, and deleted again: failed. In the system's picker a person was chosen, and once it was cancelled: **not executed**. Without the permission: **blocked** | ran-ios |
+| `calendar` | Simulator, permission given: created, found with title, time and place, deleted, and deleted again: failed. Without the permission: **blocked** | ran-ios |
 | `app-tracking` | Simulator: the system's question was shown and declined, and the app was told `Denied`; no identifier. With the permission: not executed | partial |
 | `rating-prompt` | Simulator: the system's sheet was shown, and closed without a rating. Opening the App Store: not executed, there is none | partial |
 | `passkeys` | Simulator: options without a challenge failed; a sign-in was **blocked** with the system's reason, an app without an identity. With an account: not executed | partial |
 | `apple-fm` | Mac: not available, because Apple Intelligence is off, and asking anyway was **blocked**. Simulator: said it was available, and the answer failed with the system's error. An answer of the model: not executed | partial |
 
-An entry is verified on iOS when every one of its calls has run on one of the two. The Simulator is no phone, as the emulator is none; no phone has run any of
-this. The Java halves of `text-to-speech`, `pdf-kit`, `image-editor`, `contacts` and `calendar` are compiled against the platform and have not
+`ran` says that every call has run on one of the two, and `scion plugin info` names which. The Simulator is no phone, as the emulator is none; no phone has run any
+of this, so nothing here is `verified`. The Java halves of `text-to-speech`, `pdf-kit`, `image-editor`, `contacts` and `calendar` are compiled against the platform and have not
 run. Those of `passkeys` and `rating-prompt` need a Maven library each and are not compiled.
 
 What `scion plugin new greeter` writes, before anybody touches it, was built into an app and answered.
@@ -63,5 +63,6 @@ What `scion plugin new greeter` writes, before anybody touches it, was built int
 - **A page of a PDF outlived its document.** PDFKit wrote "unsupported" to the log and drew it all the same. The adapter keeps the document now.
 - **A static library that links a Swift package swallows it**, and the app then had it twice. The library depends on the package, and the app alone links it.
 - `[ios] frameworks` stood in every manifest and nobody read it.
-- A call that was cancelled before it reached its thread began on iOS all the same. The Android half had this corrected before.
+- A call that was cancelled before it reached its thread began all the same. It was corrected on iOS here and on Android after the
+  [review](native-adapters-review.md), which showed it.
 

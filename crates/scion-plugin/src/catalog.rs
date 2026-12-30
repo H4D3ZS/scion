@@ -644,6 +644,78 @@ impl Phone {
     }
 }
 
+/// Where a native half ran. Only [`Place::Phone`] is the real thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    /// UIKit on a Mac (Catalyst).
+    Mac,
+    /// The iOS Simulator.
+    Simulator,
+    /// The Android emulator.
+    Emulator,
+    /// A phone.
+    Phone,
+}
+
+impl Place {
+    /// Those that `phone`'s half can run on.
+    const fn of(phone: Phone) -> &'static [Self] {
+        match phone {
+            Phone::Ios => &[Self::Mac, Self::Simulator, Self::Phone],
+            Phone::Android => &[Self::Emulator, Self::Phone],
+        }
+    }
+
+    /// The word for it in `catalog.toml`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Mac => "mac",
+            Self::Simulator => "simulator",
+            Self::Emulator => "emulator",
+            Self::Phone => "phone",
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Mac => "a Mac",
+            Self::Simulator => "the iOS Simulator",
+            Self::Emulator => "the Android emulator",
+            Self::Phone => "a phone",
+        }
+    }
+}
+
+/// One line of `ran_on`: the half for a phone, where it ran, and where that is written down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// Whose half it is.
+    pub phone: Phone,
+    /// Where it ran.
+    pub places: Vec<Place>,
+    /// Where the evidence is.
+    pub evidence: String,
+}
+
+impl Run {
+    /// Reads `ios mac+simulator docs/evidence.md`.
+    fn parse(text: &str) -> Result<Self, String> {
+        let wrong = || format!("'{text}' is not \"ios\" or \"android\", where it ran (mac, simulator, emulator or phone, joined by +) and where the evidence is");
+        let [phone, places, evidence] = text.split_whitespace().collect::<Vec<_>>()[..] else { return Err(wrong()) };
+        let phone = [Phone::Ios, Phone::Android].into_iter().find(|it| it.key() == phone).ok_or_else(wrong)?;
+        let mut found = Vec::new();
+        for word in places.split('+') {
+            let place = Place::of(phone).iter().find(|it| it.key() == word && !found.contains(*it));
+            found.push(*place.ok_or_else(wrong)?);
+        }
+        Ok(Self { phone, places: found, evidence: evidence.to_string() })
+    }
+
+    fn was_on_a_phone(&self) -> bool {
+        self.places.contains(&Place::Phone)
+    }
+}
+
 /// What the catalogue says of an entry beyond its other fields: each is a line of `catalog.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Caveats {
@@ -655,8 +727,9 @@ pub struct Caveats {
     pub defects: Vec<Defect>,
     /// `verified`: where the evidence is that an HTTP client ran against the real service.
     pub verified: Option<String>,
-    /// `verified_on`: the same for a native half, phone by phone. What ran on one says nothing of the other.
-    pub verified_on: Vec<(Phone, String)>,
+    /// `ran_on`: the same for a native half, phone by phone and with the places. What ran on one says nothing of the
+    /// other, and what ran on a simulator says little of a phone.
+    pub ran_on: Vec<Run>,
     /// `note`: what somebody should know before choosing it, and no other field says.
     pub note: Option<String>,
 }
@@ -665,20 +738,18 @@ pub struct Caveats {
 /// what nobody has run is not [`Standing::Verified`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
-    /// It ran against the real service, or against the SDK of every phone it is for, and the evidence is on
-    /// record.
+    /// It ran against the real service, or on a phone of every kind it is for, and the evidence is on record.
     Verified {
         /// Where the evidence is.
         evidence: String,
     },
-    /// It ran against the SDK of one phone, and on the other nothing of it has.
-    VerifiedOn {
-        /// The phone it ran on.
-        phone: Phone,
-        /// The one it did not run on.
-        not_on: Phone,
-        /// Where the evidence is.
-        evidence: String,
+    /// Every call of it ran, and not on every phone it is for: on a simulator, an emulator or a Mac, or on one phone
+    /// of the two.
+    Ran {
+        /// Where, with the evidence.
+        runs: Vec<Run>,
+        /// The one it is for as well and on which nothing of it ran.
+        not_on: Option<Phone>,
     },
     /// It is written and works as far as it was tried: an HTTP client against a mock that the same generator
     /// writes, a native half that both hosts bring, or one that compiles. Nobody has run it against the real thing.
@@ -704,8 +775,9 @@ impl Standing {
     pub const fn key(&self) -> &'static str {
         match self {
             Self::Verified { .. } => "verified",
-            Self::VerifiedOn { phone: Phone::Android, .. } => "verified-android",
-            Self::VerifiedOn { phone: Phone::Ios, .. } => "verified-ios",
+            Self::Ran { not_on: None, .. } => "ran",
+            Self::Ran { not_on: Some(Phone::Ios), .. } => "ran-android",
+            Self::Ran { not_on: Some(Phone::Android), .. } => "ran-ios",
             Self::Partial => "partial",
             Self::Defective(_) => "defective",
             Self::Missing => "missing",
@@ -723,10 +795,16 @@ impl Standing {
     /// One sentence for a person.
     pub fn text(&self) -> String {
         match self {
-            Self::Verified { evidence } => format!("verified against the real thing ({evidence})"),
-            Self::VerifiedOn { phone, not_on, evidence } => {
-                let (on, off) = (phone.name(), not_on.name());
-                format!("verified on {on} only ({evidence}): on {off} nothing of it has run")
+            Self::Verified { evidence } => format!("verified: it ran on a phone or against the service ({evidence})"),
+            Self::Ran { runs, not_on } => {
+                let one = |run: &Run| {
+                    let places: Vec<&str> = run.places.iter().map(|place| place.name()).collect();
+                    let phone = if run.was_on_a_phone() { "" } else { " and on no phone" };
+                    format!("the {} half on {}{phone} ({})", run.phone.name(), places.join(" and "), run.evidence)
+                };
+                let runs: Vec<String> = runs.iter().map(one).collect();
+                let off = not_on.map(|phone| format!("; on {} nothing of it has run", phone.name())).unwrap_or_default();
+                format!("ran: {}{off}", runs.join(", "))
             }
             Self::Partial => "partial: it is written and was tried against a generated mock, and not all of it has run against the real thing".to_string(),
             Self::Defective(defects) => {
@@ -830,7 +908,7 @@ impl PluginEntry {
             Standing::Defective(defects)
         } else if let Some(evidence) = &self.caveats.verified {
             Standing::Verified { evidence: evidence.clone() }
-        } else if let Some(standing) = self.verified_on() {
+        } else if let Some(standing) = self.ran() {
             standing
         } else if self.tier == PluginTier::TierA || self.slug == BUILT_IN || crate::generator::is_written(self) {
             Standing::Partial
@@ -845,16 +923,18 @@ impl PluginEntry {
         phones.into_iter().filter_map(|(on, phone)| on.then_some(phone))
     }
 
-    /// What the evidence phone by phone comes to. It is [`Standing::Verified`] when there is some for each.
-    fn verified_on(&self) -> Option<Standing> {
-        let on = &self.caveats.verified_on;
-        let (phone, evidence) = on.first()?.clone();
-        Some(match self.phones().find(|phone| on.iter().all(|(ran, _)| ran != phone)) {
-            Some(not_on) => Standing::VerifiedOn { phone, not_on, evidence },
-            None => {
-                let evidence: Vec<&str> = on.iter().map(|(_, evidence)| evidence.as_str()).collect();
-                Standing::Verified { evidence: evidence.join(", ") }
-            }
+    /// What the evidence phone by phone comes to. It is [`Standing::Verified`] when each half ran on a phone.
+    fn ran(&self) -> Option<Standing> {
+        let runs = &self.caveats.ran_on;
+        if runs.is_empty() {
+            return None;
+        }
+        let not_on = self.phones().find(|phone| runs.iter().all(|run| run.phone != *phone));
+        Some(if not_on.is_none() && runs.iter().all(Run::was_on_a_phone) {
+            let evidence: Vec<&str> = runs.iter().map(|run| run.evidence.as_str()).collect();
+            Standing::Verified { evidence: evidence.join(", ") }
+        } else {
+            Standing::Ran { runs: runs.clone(), not_on }
         })
     }
 
@@ -901,13 +981,13 @@ impl PluginEntry {
         }
         let http = self.tier == PluginTier::TierA;
         if self.caveats.verified.is_some() && !http {
-            return Err("a native half is verified phone by phone: write verified_on = [\"android docs/..\"]".to_string());
+            return Err("a native half runs phone by phone: write ran_on = [\"android emulator docs/..\"]".to_string());
         }
-        if http && !self.caveats.verified_on.is_empty() {
-            return Err("an HTTP entry has no native half to verify on a phone: write 'verified'".to_string());
+        if http && !self.caveats.ran_on.is_empty() {
+            return Err("an HTTP entry has no native half to run on a phone: write 'verified'".to_string());
         }
-        if let Some((phone, _)) = self.caveats.verified_on.iter().find(|(ran, _)| self.phones().all(|phone| phone != *ran)) {
-            return Err(format!("verified on {}, which the entry is not for", phone.key()));
+        if let Some(run) = self.caveats.ran_on.iter().find(|run| self.phones().all(|phone| phone != run.phone)) {
+            return Err(format!("it ran on {}, which the entry is not for", run.phone.key()));
         }
         if self.caveats.delegated_to.is_some() && self.caveats.unsupported.is_some() {
             return Err("an entry is delegated or unsupported, not both".to_string());
@@ -1222,25 +1302,21 @@ impl Table {
             Some(Field::Text(_)) => return Err("'defects' must be an array".into()),
             None => {}
         }
-        let mut verified_on: Vec<(Phone, String)> = Vec::new();
-        match self.take("verified_on") {
+        let mut ran_on: Vec<Run> = Vec::new();
+        match self.take("ran_on") {
             Some(Field::List(items)) if !items.is_empty() => {
                 for item in items {
-                    let (word, evidence) = item.split_once(' ').unwrap_or((&item, ""));
-                    let phone = [Phone::Ios, Phone::Android].into_iter().find(|phone| phone.key() == word);
-                    let (Some(phone), false) = (phone, evidence.trim().is_empty()) else {
-                        return Err(format!("'{item}' is not \"ios\" or \"android\" and where the evidence is"));
-                    };
-                    if verified_on.iter().any(|(listed, _)| *listed == phone) {
-                        return Err(format!("'{word}' is listed twice in 'verified_on'"));
+                    let run = Run::parse(&item)?;
+                    if ran_on.iter().any(|listed| listed.phone == run.phone) {
+                        return Err(format!("'{}' is listed twice in 'ran_on'", run.phone.key()));
                     }
-                    verified_on.push((phone, evidence.trim().to_string()));
+                    ran_on.push(run);
                 }
             }
-            Some(_) => return Err("'verified_on' must be an array that says something".into()),
+            Some(_) => return Err("'ran_on' must be an array that says something".into()),
             None => {}
         }
-        Ok(Caveats { delegated_to, unsupported, defects, verified, verified_on, note })
+        Ok(Caveats { delegated_to, unsupported, defects, verified, ran_on, note })
     }
 }
 

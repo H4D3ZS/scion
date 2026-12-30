@@ -451,13 +451,19 @@ fn add_completes_a_partial_registration_without_duplicating_tables() {
 fn search_filters_by_query_category_and_tier() {
     let all = stdout(&["plugin", "search"]);
     assert!(all.contains("150 plugin(s)"), "{all}");
-    assert!(all.contains("None is verified on every phone it is for; `verified-android` ran on Android and nowhere else."), "{all}");
+    // The line below the table is counted from it.
+    let rows = |standing: &str| all.lines().filter(|line| line.split_whitespace().nth(2) == Some(standing)).count();
+    for standing in ["ran", "ran-ios", "partial", "missing", "delegated", "unsupported"] {
+        assert!(rows(standing) > 0 && all.contains(&format!(" {} {standing}", rows(standing))), "{standing}: {all}");
+    }
+    assert!(rows("verified") == 0 && all.contains("is not verified on a phone"), "{all}");
     for column in ["SLUG", "TIER", "STANDING", "OVERHEAD", "PLATFORMS", "0 KB", "Native Artifact"] {
         assert!(all.contains(column), "missing {column}");
     }
 
     let tier_c = stdout(&["plugin", "search", "--category", "payments", "--tier", "c"]);
     assert!(tier_c.contains("stripe") && !tier_c.contains("paymongo") && !tier_c.contains("0 KB"));
+    assert!(!tier_c.contains("on a phone"), "nothing of these ran: {tier_c}");
     assert!(stdout(&["plugin", "search", "zzzz"]).contains("No plugins match"));
 
     let json = stdout(&["plugin", "search", "face", "id", "--tier", "B", "--json"]);

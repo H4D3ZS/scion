@@ -20,6 +20,17 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - RevenueCat behind the same API, and Stripe's hosted page for what is used outside the app.
 - `scion_core::now_ms()` is the time that `sleep_ms` waits on.
 
+### Native plugins (`scion-cli`, `scion-plugin`, the Android runner)
+- **Breaking**: an unknown key in `scion-plugin.toml`, a half that `native` does not name and a source that no build takes are errors.
+- **Breaking**: only an app with a Maven library, Kotlin or a pinned `.aar` is built with Gradle. Every other one is packaged without
+  it, also with `scion ship --stage` where Gradle is installed.
+- Gradle loads nothing without a SHA-256: Scion has the list for its Android plugin on macOS, Linux and Windows, and
+  `verification-metadata.xml` has what the app's libraries bring. A rule in it that trusts something is refused.
+- A build names what the app's table in `scion.toml` leaves out of a plugin's; `without = [..]` says that it is meant.
+- A finished package without the class of a plugin does not ship.
+- A call that the app stopped before it began does nothing and is `not_executed`, on Android too.
+- A standing in the catalogue says where something ran. `verified` takes a phone or the real service, and no entry has it.
+
 ### Networking, storage and offline work (`scion-net`, `scion-platform`)
 - **Breaking**: `NetError` can no longer be printed with `{}` and is no `std::error::Error`. `?` took it into a
   `Failure` as *failed*, a timeout too, and what failed may be sent again: `load_with_retry` repeated a request

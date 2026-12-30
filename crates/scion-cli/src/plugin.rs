@@ -1199,7 +1199,7 @@ struct SearchHit<'a> {
     #[serde(flatten)]
     entry: &'a PluginEntry,
     overhead: &'static str,
-    /// `verified`, `verified-android`, `verified-ios`, `partial`, `defective`, `missing`, `delegated` or `unsupported`.
+    /// `verified`, `ran`, `ran-android`, `ran-ios`, `partial`, `defective`, `missing`, `delegated` or `unsupported`.
     standing: &'static str,
     /// The standing in a sentence.
     standing_text: String,
@@ -1257,11 +1257,18 @@ fn search_command(args: &[String]) -> Result<String, String> {
             e.summary
         );
     }
+    let mut standings: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in &hits {
+        *standings.entry(e.standing().key()).or_default() += 1;
+    }
+    let ran = standings.keys().any(|key| key.starts_with("ran"));
+    let standings: Vec<String> = standings.iter().map(|(key, count)| format!("{count} {key}")).collect();
     let _ = writeln!(
         out,
-        "\n{} plugin(s). None is verified on every phone it is for; `verified-android` ran on Android and nowhere else. \
-         Details: scion plugin info <slug>",
-        hits.len()
+        "\n{} plugin(s): {}.{} Details: scion plugin info <slug>",
+        hits.len(),
+        standings.join(", "),
+        if ran { " What `ran` was on a Mac, a simulator or an emulator, and is not verified on a phone." } else { "" }
     );
     Ok(out)
 }

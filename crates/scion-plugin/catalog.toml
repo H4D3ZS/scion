@@ -40,8 +40,10 @@
 #                                  too, and are read from the entry
 #   android_min_sdk = "26"         the lowest Android its library runs on, when that is not Scion's own lowest
 #   verified     = "docs/..."      where the evidence is that an HTTP client ran against the real service. No entry has it
-#   verified_on  = ["android docs/..."]  the same for a native half, phone by phone: what ran on Android says
-#                                  nothing of iOS, and the standing then says "verified on Android only"
+#   ran_on       = ["android emulator docs/..."]  the same for a native half, phone by phone: where every call of
+#                                  it ran (mac, simulator, emulator or phone, joined by +) and the evidence. The
+#                                  standing is "verified" once that was a phone of every kind the entry is for, and
+#                                  before that it is "ran" and names the places
 #   note         = "..."           what somebody should know before choosing it
 
 [[plugin]]
@@ -1995,7 +1997,7 @@ category = "maps"
 tier = "B"
 summary = "Native MKMapView maps, annotations and local search on iOS"
 platforms = ["ios"]
-verified_on = ["ios docs/evidence/framework-10/native-adapters.md"]
+ran_on = ["ios mac+simulator docs/evidence/framework-10/native-adapters.md"]
 note = "The view's parameters are JSON: latitude, longitude, span_meters, markers, style, shows_user, name. For shows_user ask with `sdk::location` first."
 ios_frameworks = ["MapKit", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
@@ -2389,7 +2391,7 @@ category = "media"
 tier = "B"
 summary = "On-device image crop, rotate, resize and filter"
 platforms = ["ios", "android"]
-verified_on = ["ios docs/evidence/framework-10/native-adapters.md"]
+ran_on = ["ios mac+simulator docs/evidence/framework-10/native-adapters.md"]
 note = "The filters are grayscale, sepia, invert, brightness and contrast. `sdk::media_library` saves the result among the photos."
 ios_frameworks = ["CoreImage"]
 ios_plist_keys = []
@@ -2608,7 +2610,7 @@ category = "media"
 tier = "B"
 summary = "PDF rendering, page thumbnails and text extraction"
 platforms = ["ios", "android"]
-verified_on = ["ios docs/evidence/framework-10/native-adapters.md"]
+ran_on = ["ios mac+simulator docs/evidence/framework-10/native-adapters.md"]
 note = "The view's parameters are JSON: path, and page counted from 0. Android has the text of a page since Android 15."
 ios_frameworks = ["PDFKit"]
 ios_plist_keys = []
@@ -2949,7 +2951,7 @@ category = "ai"
 tier = "B"
 summary = "On-device text recognition with Apple Vision"
 platforms = ["ios"]
-verified_on = ["ios docs/evidence/framework-10/native-adapters.md"]
+ran_on = ["ios mac+simulator docs/evidence/framework-10/native-adapters.md"]
 note = "It reads a picture that is a file. A live camera picture is not in it: `sdk::camera` takes the picture."
 ios_frameworks = ["Vision"]
 ios_plist_keys = []
@@ -3027,7 +3029,7 @@ category = "ai"
 tier = "B"
 summary = "Speech synthesis with the system voices"
 platforms = ["ios", "android"]
-verified_on = ["ios docs/evidence/framework-10/native-adapters.md"]
+ran_on = ["ios mac+simulator docs/evidence/framework-10/native-adapters.md"]
 note = "`rate` and `pitch` are multiples of the voice's own. `voice` is a voice's id or a language such as en-US."
 ios_frameworks = ["AVFAudio"]
 ios_plist_keys = []
@@ -3730,7 +3732,7 @@ category = "hardware"
 tier = "B"
 summary = "Address book reading, search and contact picker"
 platforms = ["ios", "android"]
-verified_on = ["ios docs/evidence/framework-10/native-adapters.md"]
+ran_on = ["ios simulator docs/evidence/framework-10/native-adapters.md"]
 note = "A contact is JSON: id, given, family, phones, emails. The picker is iOS only and needs no permission."
 ios_frameworks = ["Contacts", "ContactsUI"]
 ios_plist_keys = ["NSContactsUsageDescription=Your contacts are used to find and invite people you know."]
@@ -3758,7 +3760,7 @@ category = "hardware"
 tier = "B"
 summary = "Calendar events"
 platforms = ["ios", "android"]
-verified_on = ["ios docs/evidence/framework-10/native-adapters.md"]
+ran_on = ["ios simulator docs/evidence/framework-10/native-adapters.md"]
 note = "An event is JSON: id, title, starts_ms, ends_ms, is_all_day, place, calendar. Reminders are not in it: Android has none."
 ios_frameworks = ["EventKit"]
 ios_plist_keys = ["NSCalendarsFullAccessUsageDescription=Your calendar is used to show and add events that you choose.", "NSCalendarsUsageDescription=Your calendar is used to show and add events that you choose."]
@@ -3864,7 +3866,7 @@ category = "hardware"
 tier = "B"
 summary = "Battery level, charging, thermal state and low-power mode"
 platforms = ["ios", "android"]
-verified_on = ["android docs/evidence/framework-09/plugin-bridge/device-power-android.md", "ios docs/evidence/framework-10/native-adapters.md"]
+ran_on = ["android emulator docs/evidence/framework-09/plugin-bridge/device-power-android.md", "ios mac+simulator docs/evidence/framework-10/native-adapters.md"]
 ios_frameworks = ["UIKit"]
 ios_plist_keys = []
 ios_entitlements = []

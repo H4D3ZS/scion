@@ -24,7 +24,7 @@ pub mod rest;
 mod scripted;
 pub mod wire;
 
-pub use catalog::{Caveats, Category, Defect, PluginCatalog, Phone, PluginEntry, PluginTier, Standing};
+pub use catalog::{Caveats, Category, Defect, PluginCatalog, Phone, Place, PluginEntry, PluginTier, Run, Standing};
 pub use client::{MockPluginClient, PluginClient, SecureStorageClient, StreamControl, base64, link, link_secure_storage, linked, linked_to};
 pub use error::PluginError;
 #[cfg(feature = "sqlite")]

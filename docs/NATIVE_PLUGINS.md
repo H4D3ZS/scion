@@ -25,7 +25,7 @@ scion plugin add device-power        # one of them
   line may also say `main` (call it on the main thread), `deadline=none` (a person answers; otherwise 60 seconds) and
   what a stream may lose: `ordered`, `latest` or `samples`.
 - **Return at once and end the call later** if you like, from any thread. `onStop` runs when the app no longer waits:
-  stop the work there. A method that needs a newer system is `missing("needs iOS 17")`.
+  stop the work there. A call that the app stopped before it began never reaches you. A method that needs a newer system is `missing("needs iOS 17")`.
 - `ScionBridge.swift` beside the Swift is Scion's half, and there is nothing to change in it.
 - A **view** is one more line, `map view`; a **permission** is `camera permission NSCameraUsageDescription
   android.permission.CAMERA`. `crates/scion-plugin/src/adapters/` has twelve plugins to copy from.
@@ -69,17 +69,28 @@ stops it with file and line, and so does a missing tool, by name.
 | Swift, Objective-C, C | Xcode; no project | |
 | Java | a JDK; no Gradle | |
 | `swift_packages = ["https://github.com/a/b 1.2.0 Product"]` | a build with Xcode: `scion open ios`, or `scion ship --stage` with `[ios] team_id` | `Package.resolved` |
-| `maven = ["group:name:1.2.0"]`, or Kotlin | Gradle, once until something native changes | `verification-metadata.xml` |
+| `maven = ["group:name:1.2.0"]` | Gradle, once until something native changes | `verification-metadata.xml` |
+| Kotlin | Gradle, the same way | |
 | a pinned `aar_url` with `aar_sha256` | Gradle | |
 | a pinned `xcframework_url` with `xcframework_sha256` | a build with Xcode | |
 
 - Versions are exact. `scion plugin lock` has Xcode and Gradle resolve them and writes the two files on the right:
-  commit them. A build takes what they pin or does not begin. An app without such a plugin never comes to Gradle.
+  commit them. A build takes what they pin or does not begin.
+- **Gradle runs only for the last three rows of Android, and loads nothing without a SHA-256.** Scion brings the list
+  for the Android Gradle plugin and Kotlin on macOS, Linux and Windows; your file has what your libraries bring, and
+  nothing else may be in it: a trust rule or a switched-off check is refused by name. Gradle itself is 9.4.1, compared
+  with its release before it starts. Other apps are packaged without it, for a store as well. A script of your own in
+  `~/.gradle/init.d` still runs with every Gradle on your computer.
+- `[plugins.<name>.ios.info_plist]` and the like in `scion.toml` stand in the place of the plugin's own table, so that
+  an app can leave something out. Each build names what is left out; `without = ["CAMERA"]` under `[plugins.<name>]`
+  says that it is meant.
+- An unknown key in `scion-plugin.toml`, a source that no build takes (`.metal`, `.s`, `.cpp` on Android) and a half
+  that `native` does not name are errors. A finished package without a plugin's class does not ship.
 - `[ios] frameworks` are linked weakly: say `if #available` before you use what is newer than iOS 15.
   `[ios.info_plist]`, `[ios.entitlements]`, `[android] permissions`, `activities`, `queries` and `min_sdk` go into the app.
 - `scion dev` compiles adapters when it starts: start it again after you change one. After a hot reload the app's Rust
   runs in the interpreter, which has no bridge, and every plugin is *blocked*.
-- `scion check` lets Swift and Objective-C into `native/ios/` and Kotlin and Java into `native/android/` of a crate whose
+- `scion check` lets Swift, Objective-C and Objective-C++ into `native/ios/` and Kotlin and Java into `native/android/` of a crate whose
   `scion-plugin.toml` names that phone under `[plugin] native`, and nowhere else.
 
 ## The catalogue
@@ -88,8 +99,9 @@ stops it with file and line, and so does a missing tool, by name.
 
 | Standing | Means | `scion plugin add` |
 |---|---|---|
-| `verified` | It ran on every phone it is for, or against the real service, and the evidence is named | adds it |
-| `verified-ios`, `verified-android` | It ran on that one, and on the other nothing of it has | adds it, and says so |
+| `verified` | It ran on a phone of every kind it is for, or against the real service, and the evidence is named. No entry has this yet | adds it |
+| `ran` | Every call of it ran for every phone it is for, on a Mac, the iOS Simulator or the Android emulator, which are named with the evidence | adds it, and says so |
+| `ran-ios`, `ran-android` | The same for that one, and for the other nothing of it has run | adds it, and says so |
 | `partial` | It is written, and not every call of it has run against the real thing | adds it, and says so |
 | `missing` | The contract is there, and nobody has written the native half: templates are in `adapters/` | adds it, and says what to do |
 | `defective` | The entry itself is wrong | adds it, with each defect |
