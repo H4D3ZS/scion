@@ -17,7 +17,7 @@ after opening the encrypted backup from a place that is not this Mac.**
 | | |
 |---|---|
 | Repository and branch | `github.com/H4D3ZS/scion`, `feat/scion-stability-04` |
-| Latest verified remote commit | `bbe9ad8d28d6cbd07aa26b6993218dfcaf3e0f5ca527568fd918d1646e57da5d`, read back with `git ls-remote` on 30 December 2026, 13:53 (UTC+8). The commit with this report follows it |
+| Latest verified remote commit | `50c3de60fd5b6e2c3facbd7dd9a1293c46bd98b08a96584c779552a806a04564`, read back with `git ls-remote` on 30 December 2026, 15:21 (UTC+8). The commit with this report follows it and changes documents alone |
 | Candidate C4 | `2cdbf8fc74b1f5da49048d54f2dd9ad5ad9b4d45d260913eec0515f4f8db8511`, an ancestor of it |
 | Base of the published line | `75a7f0b`, the head of `feat/scion-motion-responsive` |
 
@@ -32,8 +32,7 @@ repository, with the commands and the checks. Nothing of it is uploaded until th
 
 ## 2. Candidate C4
 
-**`2cdbf8f`.** What is said here is about this commit and no later one. Up to `bbe9ad8` the later ones change documents, the backup
-script and the script that runs a round of the gate, each with its own tests, and nothing of the product.
+**`2cdbf8f`.** What the table says is about this commit and no later one.
 
 | Gate | Result |
 |---|---|
@@ -43,23 +42,29 @@ script and the script that runs a round of the gate, each with its own tests, an
 | Independent rounds by a verifier who built none of it | *passed*, three of three, 69 of 69 steps each: from nothing in 2,299 seconds, warm in 784, restored in 782. All agree on 3,313 test results ([`c4-gate-rounds.md`](evidence/framework-09/c4-gate-rounds.md)) |
 | A phone, iOS, a store, a real signing identity | *not executed* or *blocked* |
 
+**After C4.** The commits up to `50c3de6` repair what the rounds, a fourth review and a look at both reference apps on the emulator
+had found. The whole gate passed on `50c3de6`: 69 of 69 steps, 2,644 of 2,644 workspace tests, 3,309 in all steps, 842 seconds with a
+warm store. It is one run, by who wrote the commits. The run before it, on `48e1c9b`, *failed* in three steps, for four reasons that are in
+`50c3de6`. No independent round has been run on either, so C4 is still the accepted candidate.
+
 **Production readiness is still NO-GO.** What stands between C4 and a release is listed in
 `SCION_FRAMEWORK_08_4_COMPLETION_REPORT.md` §8.1.
 
 ## 3. The backup
 
-Made on 30 December 2026 at 13:49 (05:49:18 UTC) with [`scripts/recovery/backup.py`](../scripts/recovery/backup.py), at commit `bbe9ad8`.
+Made on 30 December 2026 at 15:23 (07:23:17 UTC) with [`scripts/recovery/backup.py`](../scripts/recovery/backup.py), at commit `50c3de6`.
+It replaces the ones made earlier that day, and has the logs and pictures of both gate runs after C4.
 
 | | |
 |---|---|
-| Folder | `scion-backup-2026-12-30T0549Z`, 61 files and a manifest, 3.22 GiB (3,457,157,626 bytes) |
-| SHA-256 of `MANIFEST.json`, which names the SHA-256 of every other file | `04769e698dde4145cb71cd1ccfef9cbefc6601b5e084e20a5f08c4e78afd7c14` |
-| Encrypted image and its SHA-256 | ***not executed***: made by the command below, which writes `scion-backup-2026-12-30T0549Z.dmg` and a `.sha256` file beside it. Its SHA-256 differs with every sealing, so it stands in that file and not here |
-| The same sealing, rehearsed on a copy with a passphrase that was thrown away | *passed*: 1.12 GiB in 70 seconds, a wrong passphrase refused, everything restored from the inside |
+| Folder | `scion-backup-2026-12-30T0723Z`, 60 files and a manifest, 3.25 GiB (3,492,545,427 bytes) |
+| SHA-256 of `MANIFEST.json`, which names the SHA-256 of every other file | `8b058a1b3d135c4604fd625d100e479888c38b0c1e9ab0779f1f4725f88ea78b` |
+| Encrypted image and its SHA-256 | ***not executed***: made by the command below, which writes `scion-backup-2026-12-30T0723Z.dmg` and a `.sha256` file beside it. Its SHA-256 differs with every sealing, so it stands in that file and not here |
+| The same sealing, rehearsed on a copy of the backup before this one, with a passphrase that was thrown away | *passed*: 1.12 GiB in 70 seconds, a wrong passphrase refused, everything restored from the inside |
 
-**What a restoration from the folder alone brought back,** into an empty repository: 594 of 594 refs at the recorded commit, among them
-20 of 20 branches, 3 of 3 tags and 35 of 35 worktree heads; a complete object graph with 1,492 commits; the uncommitted work of 3 of 3
-worktrees, file by file; 61 of 61 files with the recorded SHA-256. *Passed*, no fault. What is not in it, it says: one ignored build
+**What a restoration from the folder alone brought back,** into an empty repository: 596 of 596 refs at the recorded commit, among them
+20 of 20 branches, 3 of 3 tags and 35 of 35 worktree heads; a complete object graph with 1,507 commits; the uncommitted work of 3 of 3
+worktrees, file by file; 60 of 60 files with the recorded SHA-256. *Passed*, no fault. What is not in it, it says: one ignored build
 folder, and of the gate's state a credential and what is made again.
 
 **To seal it,** on the Mac that has it: this takes the newest backup there is. It asks for a passphrase twice, encrypts with
