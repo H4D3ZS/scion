@@ -17,6 +17,10 @@ iPhone. How to write and build a plugin is in [NATIVE_PLUGINS.md](../../NATIVE_P
 | A Swift package (swift-algorithms 1.2.0): locked, built with Xcode, its adapter in the app; without the lock and with another version refused | passed, by hand | compiled |
 | A Maven library (androidx.exifinterface 1.4.1) and a Kotlin adapter: locked, packaged by Gradle 9.4.1 with plugin 9.2.1 | passed | compiled |
 | A mistake in Java and in Kotlin, a missing lock, and a library whose checksum is not the one in the lock | refused, each by name | compiled |
+| The check switched off in Gradle's properties and one changed checksum of its Android plugin: Gradle alone goes on, Scion's call stops | refused, by name | compiled |
+| A lock with a trust rule, with the switch in a comment, without a SHA-256, and 15 more of that kind | refused, each by name | headless |
+| Gradle's 639 files on this Mac against the index of the released archive: the same names, sizes and CRC-32. The archive's own SHA-256 is Gradle's and was not computed here (137 MB) | passed, by hand | |
+| `examples/plugin-tour` packaged over the libraries it locks; what they add to the manifest is named, 5 activities and 3 permissions among it | passed | compiled |
 | `scion ship --format apk` of the probe with both of those: 104 s the first time, 12 s the second, without Gradle | passed, by hand | compiled |
 | Signing for a store, upload | blocked: an account | |
 | Any of the Android adapters on a device | not executed: the emulator is not installed | |
@@ -50,7 +54,8 @@ by a test. What the apps print is checked by three tests that open them on this 
 
 `ran` says that every call has run on one of the two, and `scion plugin info` names which. The Simulator is no phone, as the emulator is none; no phone has run any
 of this, so nothing here is `verified`. The Java halves of `text-to-speech`, `pdf-kit`, `image-editor`, `contacts` and `calendar` are compiled against the platform and have not
-run. Those of `passkeys` and `rating-prompt` need a Maven library each and are not compiled.
+run. Those of `passkeys` and `rating-prompt` are compiled over
+Google's libraries, 80 components that are locked in `examples/plugin-tour/verification-metadata.xml`, and have not run either.
 
 What `scion plugin new greeter` writes, before anybody touches it, was built into an app and answered.
 
