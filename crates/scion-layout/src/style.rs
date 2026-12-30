@@ -141,6 +141,9 @@ fn to_taffy_style(
             style.min_size.height = length(viewport.safe_insets.bottom);
             style.flex_shrink = 0.0;
         }
+        Some(OVER_KEYBOARD_TAG) => {
+            style.margin.bottom = length(layout.margin.bottom.max(viewport.keyboard_height + 12.0));
+        }
         _ => {}
     }
 
@@ -419,6 +422,9 @@ pub const SAFE_NO_BOTTOM_TAG: &str = "scion:safe-no-bottom";
 pub const SAFE_TOP_TAG: &str = "scion:safe-top";
 /// Spacer tag sized to the live bottom safe-area inset (home indicator).
 pub const SAFE_BOTTOM_TAG: &str = "scion:safe-bottom";
+/// Tag on what floats at the foot of the window, such as a message: its bottom margin is at least the height of the keyboard and
+/// 12 points, so that it is never behind it.
+pub const OVER_KEYBOARD_TAG: &str = "scion:over-keyboard";
 /// Spacer tag sized to the top inset **only on a screen that does not already keep it clear**.
 ///
 /// A component that pins something to the top edge — the compact bar of a parallax header, a

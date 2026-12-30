@@ -205,6 +205,12 @@ fn a_message_covers_no_more_than_itself() {
         assert!(frame.y + frame.height <= 874.0 - 34.0 - 49.0, "it lies over the tab bar: {frame:?}");
         assert!(frame.x >= 0.0 && frame.x + frame.width <= 402.0, "{frame:?}");
     }
+    // "That is not a number" is said while somebody types.
+    rt.set_viewport(Viewport { keyboard_height: 336.0, ..rt.viewport() });
+    rt.flush_mutations();
+    let _ = layout.compute(&mut rt, &mut scion_layout::MockTextMeasurer::new());
+    let frame = layout.frame(pill).expect("laid out");
+    assert!(frame.y > 300.0 && frame.y + frame.height <= 874.0 - 336.0, "it is behind the keyboard: {frame:?}");
 }
 
 /// A timer ends with what started it, so a message that a form sent as it closed never went away again.

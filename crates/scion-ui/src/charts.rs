@@ -232,6 +232,7 @@ pub fn line_chart<'a>(
     );
     let (min_v, step) = scale(min_v, max_v);
     let (max_v, span) = (min_v + 2.0 * step, 2.0 * step);
+    let is_rtl = cx.viewport().direction.is_rtl();
     let palette = [theme.accent, theme.info, theme.success, theme.warning];
     let legend_series = series.clone();
     // A label belongs under its tick, so they grow with the type only until they fill the line together.
@@ -285,7 +286,8 @@ pub fn line_chart<'a>(
                             .iter()
                             .enumerate()
                             .map(|(i, &v)| {
-                                let x = i as f32 / last;
+                                // Time runs the way one reads, as the labels under it do.
+                                let x = if is_rtl { 1.0 - i as f32 / last } else { i as f32 / last };
                                 let y = 1.0 - ((v - min_v) / span).clamp(0.0, 1.0);
                                 (x, y)
                             })

@@ -609,7 +609,7 @@ pub fn empty_state<'a>(
 /// A navigation bar row: a bold title (a header for VoiceOver / TalkBack). For a pushed screen
 /// use [`app_bar_with_back`].
 pub fn app_bar<'a>(cx: &'a mut UiContext<'_>, title: impl Into<String>, theme: Theme) -> NodeBuilder<'a> {
-    app_bar_inner(cx, title.into(), theme, None::<(String, fn())>)
+    app_bar_inner(cx, title.into(), theme, 0.0, None::<(String, fn())>)
 }
 
 /// [`app_bar`] with an accent "Back" ghost button that runs `on_back` (typically `router.pop()`).
@@ -619,7 +619,7 @@ pub fn app_bar_with_back<'a>(
     theme: Theme,
     on_back: impl Fn() + 'static,
 ) -> NodeBuilder<'a> {
-    app_bar_inner(cx, title.into(), theme, Some(("Back".to_string(), on_back)))
+    app_bar_inner(cx, title.into(), theme, 0.0, Some(("Back".to_string(), on_back)))
 }
 
 /// [`app_bar`], and the label and handler of its back button if it has one.
@@ -627,10 +627,13 @@ pub(crate) fn app_bar_inner<'a>(
     cx: &'a mut UiContext<'_>,
     title: String,
     theme: Theme,
+    // How much of the line the buttons at its end take.
+    taken: f32,
     back: Option<(String, impl Fn() + 'static)>,
 ) -> NodeBuilder<'a> {
     let style = TextStyle::label(theme).size(theme.title).weight(700).color(theme.ink);
-    let style = title_that_fits(cx.viewport(), style, &title);
+    let longest = title.split(scion_layout::ends_a_line).max_by_key(|word| word.chars().count()).unwrap_or("");
+    let style = fixed_place(style, longest, Fit::of(cx.viewport()).room() - taken);
     cx.hstack(move |cx| {
         if let Some((label, back)) = back {
             let spoken = label.clone();
@@ -1807,6 +1810,7 @@ pub fn toast_host_over<'a>(
     cx.vstack(move |cx| {
         toast_pill(cx, queue, theme);
     })
+    .tag(scion_layout::OVER_KEYBOARD_TAG)
     .align_self(Align::End)
     .align_items(Align::Center)
     .padding(Insets::symmetric(0.0, theme.l))

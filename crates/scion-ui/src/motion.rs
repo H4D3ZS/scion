@@ -568,6 +568,13 @@ fn parallax_header<'a>(
     body: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
     let ParallaxHeader { header_height, title, theme, chrome, collapsed } = settings;
+    // Over a header with controls on it the bar comes as the last of the header goes under it, and not before: a dark title on a
+    // photograph cannot be read, and the controls stand there already.
+    // It takes 16 points to come, and somebody may stop in the middle of them.
+    const EARLY: f32 = 4.0;
+    const LATE: f32 = 12.0;
+    let bar_height = cx.viewport().safe_insets.top + theme.min_hit + 2.0 * theme.s;
+    let full = (header_height - bar_height).max(EARLY);
     let ids: Rc<Cell<Option<(NodeId, NodeId, NodeId)>>> = Rc::new(Cell::new(None));
     let slot = Rc::clone(&ids);
     let root = cx
@@ -591,7 +598,7 @@ fn parallax_header<'a>(
                     .tag(crate::virtualize::LIVE_SCROLL_TAG)
                     .on_event(scion_core::EventKind::Scroll, move |payload| {
                         if let scion_core::EventPayload::Scroll { y, .. } = payload {
-                            collapsed.set_if_changed(y > header_height - 2.0 * theme.min_hit);
+                            collapsed.set_if_changed(y > full + EARLY);
                         }
                     }),
                 None => scroll,
@@ -645,10 +652,15 @@ fn parallax_header<'a>(
             scroll,
             MotionKind::AttachParallax {
                 header,
-                title: Some(bar),
+                title: (chrome == 0.0).then_some(bar),
                 header_height,
             },
         );
+        if chrome > 0.0 {
+            let fade = ScrollStop::new(Channel::Opacity, vec![full - EARLY, full + LATE], vec![0.0, 1.0]);
+            let binding = ScrollMotionBinding::new(bar, ScrollAxis::Vertical, vec![fade]);
+            scion_core::request_motion(MotionRequest::ScrollMotion { node: scroll, binding });
+        }
     }
     root
 }
@@ -706,6 +718,27 @@ mod tests {
             .collect();
         seen.sort_by(|a, b| a.0.cmp(&b.0));
         seen
+    }
+
+    /// The dark title of a page came while its photograph was still under it.
+    #[test]
+    fn a_bar_over_a_picture_comes_when_the_picture_has_gone() {
+        let _ = scion_core::motion::drain_requests();
+        let _ = scion_layout::motion::drain();
+        let safe_insets = Insets { top: 62.0, ..Insets::ZERO };
+        let mut rt = Runtime::with_viewport(Viewport { width: 402.0, height: 874.0, safe_insets, ..Viewport::default() });
+        rt.build(|cx| {
+            ParallaxHeader::new(460.0, "Coastal Portugal", Theme::light()).room_for_chrome(114.0).mount(cx, |_| {}, |_| {});
+        });
+        let _ = rt.flush_mutations();
+        let parallax = scion_layout::motion::drain();
+        assert!(parallax.iter().any(|c| matches!(c.kind, MotionKind::AttachParallax { title: None, .. })), "the host fades nothing itself");
+        let fades = scion_core::motion::drain_requests().into_iter().find_map(|request| match request {
+            MotionRequest::ScrollMotion { binding, .. } => Some(binding.maps),
+            _ => None,
+        });
+        let bar = 62.0 + 44.0 + 2.0 * Theme::light().s;
+        assert_eq!(fades.expect("a fade")[0].input, [460.0 - bar - 4.0, 460.0 - bar + 12.0]);
     }
 
     #[test]

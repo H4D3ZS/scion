@@ -41,11 +41,21 @@ pub const NATIVE_TAB_BAR_HEIGHT: f32 = 49.0;
 /// Height of a [`NativeAppBar`], and of a [`native_toolbar`] above the bottom inset.
 const BAR_HEIGHT: f32 = 44.0;
 /// Height of a [`NativeAppBar::page`]'s bar below the top inset, with its large title: the row of buttons and the
-/// line of the title. The title grows with the user's text up to [`LARGE_TITLE_SCALE`].
+/// line of the title, which grows with the user's text as [`large_title_scale`] says.
 const LARGE_BAR_ROW: f32 = 54.0;
 const LARGE_TITLE_LINE: f32 = 52.0;
-/// UIKit's large title is 34 points, and 60 at the largest text size.
-const LARGE_TITLE_SCALE: f32 = 60.0 / 34.0;
+
+/// How much larger UIKit's large title is where body text is `font_scale` times as large. It is 34 points at the usual size and 60 at
+/// the largest, and grows more slowly than the body all the way.
+fn large_title_scale(font_scale: f32) -> f32 {
+    // Body and large title at each of the system's text sizes.
+    const SIZES: [(f32, f32); 9] =
+        [(17.0, 34.0), (19.0, 36.0), (21.0, 38.0), (23.0, 40.0), (28.0, 44.0), (33.0, 48.0), (40.0, 52.0), (47.0, 56.0), (53.0, 60.0)];
+    let body = (font_scale * 17.0).clamp(17.0, 53.0);
+    let above = SIZES.iter().position(|(size, _)| *size >= body).unwrap_or(SIZES.len() - 1).max(1);
+    let ((from, low), (to, high)) = (SIZES[above - 1], SIZES[above]);
+    (low + (high - low) * (body - from) / (to - from)) / 34.0
+}
 /// What a subtitle adds.
 const SUBTITLE_LINE: f32 = 19.0;
 /// Room for a month: the weekdays, six weeks and the header.
@@ -137,9 +147,9 @@ fn labeled_row<'a>(
     cx: &'a mut UiContext<'_>,
     label: String,
     theme: Theme,
+    wraps: bool,
     control: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
-    let wraps = cx.viewport().font_scale >= STACKS_FROM;
     cx.hstack(move |cx| {
         cx.text(label)
             .text_style(TextStyle::body(theme).weight(600))
@@ -149,7 +159,7 @@ fn labeled_row<'a>(
             .min_width(if wraps { Dimension::Auto } else { Dimension::Px(0.0) });
         control(cx);
     })
-    // Large type leaves no room for a word beside the control, which then goes under it. At a usual size the label wraps.
+    // Large type leaves no room for a word beside a control with a width of its own, which then goes under it.
     .flex_wrap(wraps)
     .align_items(Align::Center)
     .gap(theme.s)
@@ -183,7 +193,7 @@ fn half_row<'a>(
             .gap(theme.xs)
             .width(Dimension::Percent(100.0));
     }
-    labeled_row(cx, label, theme, move |cx| {
+    labeled_row(cx, label, theme, false, move |cx| {
         embedded(cx, tag, theme, parts)
             .a11y_label(name)
             .width(Dimension::Percent(50.0))
@@ -622,14 +632,15 @@ pub fn native_stepper<'a>(
 ) -> NodeBuilder<'a> {
     cx.restores(value);
     let label = label.into();
+    let wraps = cx.viewport().font_scale >= 1.4;
     if !native::supports(native::STEPPER) {
         let names = [format!("Decrease, {label}"), format!("Increase, {label}")];
-        return labeled_row(cx, label, theme, |cx| {
+        return labeled_row(cx, label, theme, wraps, |cx| {
             stepper_named(cx, value, min, max, names, theme);
         });
     }
     let name = label.clone();
-    labeled_row(cx, label, theme, move |cx| {
+    labeled_row(cx, label, theme, wraps, move |cx| {
         // The platform's control shows no number, and speaks it.
         cx.reactive_text(move || value.get().to_string())
             .text_style(TextStyle::body(theme).weight(700).tabular())
@@ -870,9 +881,10 @@ impl NativeAppBar {
     pub fn mount<'a>(self, cx: &'a mut UiContext<'_>) -> NodeBuilder<'a> {
         let Self { title, subtitle, theme, back, items, on_action, .. } = self;
         if !native::supports(native::NAV_BAR) {
+            let taken = theme.min_hit * items.len() as f32;
             return cx
                 .hstack(move |cx| {
-                    app_bar_inner(cx, title, theme, back)
+                    app_bar_inner(cx, title, theme, taken, back)
                         .width(Dimension::Auto)
                         .min_width(Dimension::Px(0.0))
                         .flex_grow(1.0);
@@ -946,7 +958,7 @@ impl NativeAppBar {
             );
         }
         let vp = cx.viewport();
-        let line = LARGE_TITLE_LINE * vp.font_scale.clamp(1.0, LARGE_TITLE_SCALE);
+        let line = LARGE_TITLE_LINE * large_title_scale(vp.font_scale);
         let large = LARGE_BAR_ROW + line + if subtitle.is_some() { SUBTITLE_LINE } else { 0.0 };
         let height = if inline { BAR_HEIGHT } else { large };
         // The margin of every other page, which is the one that `Fit` reckons with.

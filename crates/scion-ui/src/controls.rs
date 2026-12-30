@@ -818,6 +818,8 @@ pub fn time_picker<'a>(
 ) -> NodeBuilder<'a> {
     cx.restores(value);
     let label = label.into();
+    // The button has the size of a finger, and the sign on it stops growing where it fills that.
+    let sign = TextStyle::title(theme).size(theme.title).weight(700).color(theme.ink).max_scale(1.4);
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
             Icon::system("clock", 18.0, theme.ink_secondary)
@@ -840,9 +842,7 @@ pub fn time_picker<'a>(
             cx.hstack(move |cx| {
                 cx.button("-")
                     .a11y_label("Decrease hour")
-                    .font_size(theme.title)
-                    .font_weight(700)
-                    .text_color(theme.ink)
+                    .text_style(sign)
                     .background(theme.chip_bg)
                     .corner_radius(theme.radius_pill)
                     .width(Dimension::Px(theme.min_hit))
@@ -854,12 +854,12 @@ pub fn time_picker<'a>(
                     format!("{:02}", if h == 0 { 12 } else { h })
                 })
                 .text_style(TextStyle::title(theme).tabular())
-                .padding(Insets::symmetric(0.0, theme.xs));
+                .padding(Insets::symmetric(0.0, theme.xs))
+                .max_lines(1)
+                .flex_shrink(0.0);
                 cx.button("+")
                     .a11y_label("Increase hour")
-                    .font_size(theme.title)
-                    .font_weight(700)
-                    .text_color(theme.ink)
+                    .text_style(sign)
                     .background(theme.chip_bg)
                     .corner_radius(theme.radius_pill)
                     .width(Dimension::Px(theme.min_hit))
@@ -876,9 +876,7 @@ pub fn time_picker<'a>(
             cx.hstack(move |cx| {
                 cx.button("-")
                     .a11y_label("Decrease minute")
-                    .font_size(theme.title)
-                    .font_weight(700)
-                    .text_color(theme.ink)
+                    .text_style(sign)
                     .background(theme.chip_bg)
                     .corner_radius(theme.radius_pill)
                     .width(Dimension::Px(theme.min_hit))
@@ -887,12 +885,12 @@ pub fn time_picker<'a>(
                     .on_tap(move || value.update(|t| *t = t.add_minutes(-5)));
                 cx.reactive_text(move || format!("{:02}", value.get().minute))
                     .text_style(TextStyle::title(theme).tabular())
-                    .padding(Insets::symmetric(0.0, theme.xs));
+                    .padding(Insets::symmetric(0.0, theme.xs))
+                    .max_lines(1)
+                    .flex_shrink(0.0);
                 cx.button("+")
                     .a11y_label("Increase minute")
-                    .font_size(theme.title)
-                    .font_weight(700)
-                    .text_color(theme.ink)
+                    .text_style(sign)
                     .background(theme.chip_bg)
                     .corner_radius(theme.radius_pill)
                     .width(Dimension::Px(theme.min_hit))

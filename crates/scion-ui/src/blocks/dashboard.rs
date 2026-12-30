@@ -6,6 +6,7 @@ use scion_core::{
 };
 
 use super::{Tone, status_pill};
+use crate::fit::{Fit, fixed_place};
 use crate::motion::{self, Kinetic, MotionKind, animated_counter};
 use crate::icon::Icon;
 use crate::theme::{Elevated, Elevation, Theme};
@@ -328,9 +329,12 @@ pub fn key_value_row<'a>(
 ) -> NodeBuilder<'a> {
     let key = key.into();
     let value = value.into();
+    // Such a row stands in a card, and a word of its key stays whole there.
+    let word = key.split(' ').max_by_key(|word| word.chars().count()).unwrap_or("");
+    let key_style = fixed_place(TextStyle::body(theme).color(theme.ink_secondary), word, Fit::of(cx.viewport()).in_card(theme).room());
     cx.hstack(move |cx| {
         cx.text(key)
-            .text_style(TextStyle::body(theme).color(theme.ink_secondary))
+            .text_style(key_style)
             .flex_grow(1.0);
         let style = TextStyle::body(theme).weight(600);
         cx.text(value).text_style(if tabular { style.tabular() } else { style });
