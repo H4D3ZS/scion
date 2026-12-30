@@ -8,16 +8,26 @@ use scion_ios::capture::{Look, Screen, directory, run};
 use scion_router::ScreenState;
 use scion_router::probe::{RouterProbe, record};
 
+/// The home that may be emptied between two screens. On a Simulator an app has one of its own. On a Mac it is the one that
+/// `scion verify --native` made, marked and named, if this runs in it. Anybody can open this program like any other, with a double
+/// click or with "Reopen" after a crash, and then the home is theirs: nothing is deleted, and nothing is shown.
+fn home_to_empty(told: Option<PathBuf>) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?).canonicalize().ok()?;
+    if cfg!(target_env = "sim") {
+        return Some(home);
+    }
+    (told?.canonicalize().ok()? == home && home.join("{{mark}}").is_file()).then_some(home)
+}
+
 /// Forgets what the app saved, so that a screen does not show what the one before it did.
-fn start_over() {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+fn start_over(home: &std::path::Path) {
     for kept in ["Library/Application Support/scion", "Documents", "Library/Preferences"] {
         let _ = std::fs::remove_dir_all(home.join(kept));
     }
 }
 
 fn main() {
-    let (mut looks, mut only, mut out, mut skip) = (Vec::new(), None, PathBuf::from("."), 0);
+    let (mut looks, mut only, mut out, mut skip, mut told) = (Vec::new(), None, PathBuf::from("."), 0, None);
     // On a Simulator an app is opened without arguments, and finds them beside its program.
     let mut given: Vec<String> = std::env::args().skip(1).collect();
     if given.is_empty() {
@@ -30,6 +40,7 @@ fn main() {
         match arg.as_str() {
             "--screen" => only = Some(value),
             "--out" => out = PathBuf::from(value),
+            "--home" => told = Some(PathBuf::from(value)),
             "--skip" => skip = value.parse().unwrap_or(0),
             "--look" => {
                 let parts: Vec<&str> = value.split(';').collect();
@@ -49,7 +60,11 @@ fn main() {
         }
     }
 
-    start_over();
+    let Some(home) = home_to_empty(told) else {
+        eprintln!("This program belongs to `scion verify --native`, which starts it. By itself it does nothing.");
+        std::process::exit(2);
+    };
+    start_over(&home);
     let mut rt = Runtime::with_viewport(Viewport::default());
     let ((), routers) = record(|| {{app}}::build_app(&mut rt));
     let mut screens = Vec::new();
@@ -74,11 +89,11 @@ fn main() {
                 continue;
             }
             let made: Rc<RefCell<Vec<RouterProbe>>> = Rc::default();
-            let opened = made.clone();
+            let (opened, home) = (made.clone(), home.clone());
             screens.push(Screen {
                 name,
                 build: Rc::new(move |rt| {
-                    start_over();
+                    start_over(&home);
                     let ((), routers) = record(|| {{app}}::build_app(rt));
                     *made.borrow_mut() = routers;
                 }),
@@ -95,6 +110,6 @@ fn main() {
         println!("{{\"declared\":\"launch\",\"id\":null,\"dir\":\"launch\",\"unsupported\":null}}");
         screens.push(Screen { name: "launch".to_string(), build: Rc::new(|rt| {{app}}::build_app(rt)), open: None });
     }
-    start_over();
+    start_over(&home);
     run(looks, screens, out, skip);
 }

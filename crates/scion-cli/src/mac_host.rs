@@ -173,11 +173,16 @@ pub(crate) fn stage_as(project_root: &Path, package: &str, bin: &Path, bundle: &
     Ok(bundle.to_path_buf())
 }
 
+/// The home that the program of `bundle` has when Scion starts it.
+pub(crate) fn home_of(bundle: &Path) -> PathBuf {
+    bundle.with_extension("home")
+}
+
 /// The program of `bundle`, to be run in `window` with a home of its own: what the container is on a phone, so that the
 /// app never writes into the home of whoever runs it. The app ends with this process.
 pub(crate) fn command(bundle: &Path, window: Window) -> Result<Command, String> {
     let mut command = Command::new(bundle.join("Contents").join("MacOS").join(bundle.file_stem().unwrap_or_default()));
-    let home = bundle.with_extension("home");
+    let home = home_of(bundle);
     fs::create_dir_all(home.join("tmp")).map_err(|e| format!("{}: {e}", home.display()))?;
     command.env("HOME", &home).env("CFFIXED_USER_HOME", &home).env("TMPDIR", home.join("tmp"));
     command.envs(window.environment()).env("SCION_MAC_TIED", "1").stdin(Stdio::null());

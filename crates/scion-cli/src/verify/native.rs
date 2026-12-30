@@ -61,6 +61,9 @@ pub const LOOKS: [Look; 11] = [
     look("tablet-dark-1.75x", 3, true, 1.75, false),
 ];
 
+/// The file that marks a home as one the program may empty. It empties no other.
+const MARK: &str = ".scion-verify-may-empty-this";
+
 /// How long a screen may keep the program from saying anything.
 const SILENCE: Duration = Duration::from_secs(45);
 
@@ -98,6 +101,15 @@ enum Host {
     Mac(PathBuf),
     /// On the Simulator with this id, as the app of this bundle id.
     Simulator { udid: String, app: String },
+}
+
+impl Drop for Host {
+    /// Nobody needs the program afterwards, and macOS offers every app it has seen to whoever looks for one by its name.
+    fn drop(&mut self) {
+        if let Self::Mac(bundle) = self {
+            let _ = fs::remove_dir_all(bundle);
+        }
+    }
 }
 
 /// One screen in one look.
@@ -286,7 +298,7 @@ fn build(app: &super::ProjectApp, udid: Option<&str>) -> Result<(Host, HarnessSl
         krate("scion-router"),
         package = app.package,
     );
-    let main = include_str!("native/harness.rs.txt").replace("{{app}}", &app.lib);
+    let main = include_str!("native/harness.rs.txt").replace("{{app}}", &app.lib).replace("{{mark}}", MARK);
     super::write_harness(harness, &manifest, &main)?;
     let kept = app.kept_in.join("native-Cargo.lock");
     super::take_versions(app, harness, &kept)?;
@@ -343,7 +355,12 @@ fn photograph(host: &Host, looks: &[Look], screen: Option<&str>, out: &Path) -> 
 /// One run of the program. Returns how it ended.
 fn run_once(host: &Host, args: &[String], told: &mut Told) -> Result<String, String> {
     let mut command = match host {
-        Host::Mac(bundle) => mac_host::command(bundle, WINDOWS[0].1)?,
+        Host::Mac(bundle) => {
+            let (mut program, home) = (mac_host::command(bundle, WINDOWS[0].1)?, mac_host::home_of(bundle));
+            fs::write(home.join(MARK), "`scion verify --native` made this home and empties it.\n").map_err(|e| format!("{}: {e}", home.display()))?;
+            program.arg("--home").arg(home);
+            program
+        }
         Host::Simulator { udid, app } => {
             let mut launch = Command::new("xcrun");
             // It stays until the app has ended, and passes on what the app writes.
@@ -537,7 +554,45 @@ fn judge(app: &str, looks: &[Look], told: &Told, out: &Path, options: &NativeOpt
 
 #[cfg(test)]
 mod tests {
-    use super::too_old;
+    use super::*;
+
+    /// Anybody can open the program like any other, with a double click or with "Reopen" after a crash. It then runs in their own
+    /// home, and used to delete their documents and settings.
+    #[test]
+    #[ignore = "slow: builds an app for this Mac"]
+    fn the_program_empties_no_home_but_the_one_made_for_it() {
+        if let Err(why) = mac_host::check_target() {
+            assert!(std::env::var_os("SCION_REQUIRE_IOS").is_none(), "SCION_REQUIRE_IOS is set, and nothing was executed: {why}");
+            eprintln!("not executed: {why}");
+            return;
+        }
+        let rows = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-rows");
+        let app = super::super::project_app(&rows).unwrap();
+        let (host, _slot) = build(&app, None).unwrap();
+        let Host::Mac(bundle) = &host else { panic!("it was built for a Mac") };
+        let program = bundle.join("Contents/MacOS").join(bundle.file_stem().unwrap());
+
+        let somebody = crate::ship::TempDirGuard::new("somebodys_home").unwrap();
+        let kept = ["Documents/letter.txt", "Library/Preferences/com.example.plist"].map(|name| somebody.path().join(name));
+        for file in &kept {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "mine").unwrap();
+        }
+        let home = somebody.path().display().to_string();
+        let look = "phone-light;393;852;59;34;0;1;0";
+        for args in [&[][..], &["--look", look, "--out", &home], &["--look", look, "--out", &home, "--home", &home]] {
+            let ended = Command::new(&program).args(args).env("HOME", &home).stdin(Stdio::null()).output().unwrap();
+            let said = String::from_utf8_lossy(&ended.stderr);
+            assert!(kept.iter().all(|file| file.is_file()), "{args:?} deleted something: {said}");
+            assert!(ended.status.code() == Some(2) && said.contains("scion verify --native"), "{args:?}: {} {said}", ended.status);
+        }
+        // Where Scion starts it, the home is its own and has the mark.
+        run_once(&host, &["--out".into(), home.clone(), "--screen".into(), "none".into()], &mut Told::default()).unwrap();
+        assert!(mac_host::home_of(bundle).join(MARK).is_file());
+        let bundle = bundle.clone();
+        drop(host);
+        assert!(!bundle.exists(), "nothing is left that somebody could open");
+    }
 
     #[test]
     fn a_macos_without_text_sizes_is_refused_by_name() {
