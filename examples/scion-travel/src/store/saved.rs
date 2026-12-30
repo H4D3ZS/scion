@@ -4,8 +4,7 @@ use scion::storage::StorageFault;
 use serde::Deserialize;
 
 use crate::data::{
-    Alert, Atlas, Attraction, City, Collection, Country, Day, Document, Journey, PlaceRef, TravelList, Traveller,
-    generate,
+    Alert, Atlas, Day, Document, Journey, PlaceRef, TravelList, Traveller, generate,
 };
 
 use crate::domain::trip::reschedule;
@@ -27,15 +26,6 @@ pub(super) struct SavedAtlas {
     alerts: Vec<Alert>,
     #[serde(default)]
     recent_searches: Vec<String>,
-    // The world is the application's own, so a part that is missing is filled in from it.
-    #[serde(default)]
-    countries: Option<Vec<Country>>,
-    #[serde(default)]
-    cities: Option<Vec<City>>,
-    #[serde(default)]
-    attractions: Option<Vec<Attraction>>,
-    #[serde(default)]
-    collections: Option<Vec<Collection>>,
 }
 
 impl SavedAtlas {
@@ -47,12 +37,15 @@ impl SavedAtlas {
             let start = journey.start;
             reschedule(journey, start);
         }
+        // The world is the application's own, and nobody changes it. So it is the one this version knows, whatever the save
+        // says: what points at it does so by an id, and an id stays.
+        let Atlas { countries, cities, attractions, collections, .. } = generate(today);
         Atlas {
             traveller: self.traveller,
-            countries: self.countries.unwrap_or_else(|| generate(today).countries),
-            cities: self.cities.unwrap_or_else(|| generate(today).cities),
-            attractions: self.attractions.unwrap_or_else(|| generate(today).attractions),
-            collections: self.collections.unwrap_or_else(|| generate(today).collections),
+            countries,
+            cities,
+            attractions,
+            collections,
             saved: self.saved,
             lists: self.lists,
             journeys: self.journeys,
@@ -98,10 +91,7 @@ mod tests {
         let Atlas { traveller, saved, lists, mut journeys, documents, alerts, recent_searches, .. } =
             generate(today);
         journeys[0].start = Day::new(2027, 4, 1);
-        let (countries, cities, attractions, collections) = (None, None, None, None);
-        let save = SavedAtlas {
-            traveller, saved, lists, journeys, documents, alerts, recent_searches, countries, cities, attractions, collections,
-        };
+        let save = SavedAtlas { traveller, saved, lists, journeys, documents, alerts, recent_searches };
         let opened = save.open(today);
         assert_eq!(opened.journeys[0].end(), Day::new(2027, 4, 4));
         assert_eq!(opened.journeys[1..], generate(today).journeys[1..], "a sound one is as it was");

@@ -81,6 +81,26 @@ fn is_selected(h: &Harness, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A long press on the first control whose name begins with `label`.
+fn press_long(h: &mut Harness, label: &str) -> bool {
+    let is_it = |n: &UiNode| n.a11y_label.as_deref().is_some_and(|l| l.starts_with(label)) && n.event_handlers.contains_key(&EventKind::LongPress);
+    let held = h.rt.nodes().find(|(id, n)| is_it(n) && !h.hidden(*id)).and_then(|(_, n)| n.event_handlers.get(&EventKind::LongPress).copied());
+    let Some(held) = held else { return false };
+    h.rt.dispatch_event(held, EventPayload::Click);
+    h.relayout();
+    true
+}
+
+/// A tap on the last control that reads `text`: the one in the sheet, where the page under it has one as well.
+fn tap_on_top(h: &mut Harness, text: &str) -> bool {
+    let taps = |n: &UiNode| n.event_handlers.get(&EventKind::Tap).copied();
+    let found = h.rt.nodes().filter(|(id, n)| n.text.as_deref() == Some(text) && !h.hidden(*id)).filter_map(|(_, n)| taps(n)).last();
+    let Some(handler) = found else { return false };
+    h.rt.dispatch_event(handler, EventPayload::Click);
+    h.relayout();
+    true
+}
+
 #[test]
 fn a_form_refuses_an_empty_submission_and_keeps_what_was_typed() {
     // The journey form: a name and a budget, both required, and nothing is created until both
@@ -127,9 +147,9 @@ fn every_form_of_the_specification_refuses_an_empty_submission() {
         (Route::Taste, |h| h.enter("Name", ""), "Start exploring", "We need something to call you"),
         (Route::JourneyForm(None), |_| true, "Create", "A journey needs a name"),
         (Route::AddStop(1, 0), |_| true, "Add it", "Choose somewhere to go"),
-        (Route::Lists, |h| h.tap_text("Start a list"), "Create", "A list needs a name"),
-        (Route::ListDetail(1), |h| h.enter("Name", ""), "Rename", "A list needs a name"),
-        (Route::Checklist(1), |h| h.tap_text("Add something"), "Add", "Something to pack"),
+        (Route::Lists, |h| h.tap("Start a list", A11yRole::Button), "Create", "A list needs a name"),
+        (Route::ListDetail(1), |h| h.tap("Rename", A11yRole::Button) && h.enter("Name", ""), "Save", "A list needs a name"),
+        (Route::Checklist(1), |h| h.tap("Add something", A11yRole::Button), "Add", "Something to pack"),
         (
             Route::Traveller,
             |h| {
@@ -158,13 +178,11 @@ fn saving_a_place_is_a_toggle_the_control_itself_reports() {
     let (mut h, store) = driven(Route::City(1), phone());
     let lisbon = PlaceRef::new(PlaceKind::City, 1);
     assert!(!store.is_saved(lisbon), "Lisbon is not saved in a fresh world");
-    assert!(!is_selected(&h, "Save Lisbon"), "the bookmark starts full");
     assert!(h.tap("Save Lisbon", A11yRole::Button), "no bookmark on the city screen");
     assert!(store.is_saved(lisbon), "the bookmark saved nothing");
-    assert!(is_selected(&h, "Save Lisbon"), "the bookmark did not follow the atlas");
-    assert!(h.tap("Save Lisbon", A11yRole::Button));
+    assert!(h.tap("Remove Lisbon from saved", A11yRole::Button), "the bookmark did not follow the atlas");
     assert!(!store.is_saved(lisbon), "tapping it again did not remove it");
-    assert!(!is_selected(&h, "Save Lisbon"));
+    assert!(h.tap("Save Lisbon", A11yRole::Button), "and it says so again");
 }
 
 #[test]
@@ -173,13 +191,14 @@ fn a_place_saved_on_one_screen_is_listed_on_another() {
     let (mut h, store, app) = whole_app(phone());
     let kyoto = PlaceRef::new(PlaceKind::City, 4);
     assert!(h.tap("Saved", A11yRole::Tab), "no Saved tab");
-    assert!(h.shows("CITIES") && h.shows("Your lists"), "{:?}", h.texts());
+    assert!(h.shows("Cities"), "{:?}", h.texts());
     assert!(!h.shows("Kyoto"), "Kyoto is not saved in a fresh world: {:?}", h.texts());
 
     assert!(h.tap("Discover", A11yRole::Tab));
-    assert!(h.tap("Save Kyoto", A11yRole::Button), "no bookmark on a card of Discover");
-    assert!(store.is_saved(kyoto), "the bookmark on the card saved nothing");
-    assert_eq!(app.router.current(), Route::Discover, "the bookmark opened the card it is on");
+    // A poster has the rest of what can be done with it in the menu of a long press.
+    assert!(press_long(&mut h, "Kyoto, ") && h.tap_text("Save or remove"), "no way to save from a poster: {:?}", h.texts());
+    assert!(store.is_saved(kyoto), "the menu of the poster saved nothing");
+    assert_eq!(app.router.current(), Route::Discover, "the menu opened the poster it is on");
     assert!(h.tap("Saved", A11yRole::Tab));
     assert!(h.shows("Kyoto"), "the Saved screen never heard of it: {:?}", h.texts());
 }
@@ -192,7 +211,7 @@ fn a_saved_place_can_be_removed_from_the_screen_that_lists_it() {
     // The screen groups by kind, so the first row is the first saved country, not the first
     // saved anything.
     let first = store.saved_of(PlaceKind::Country).first().copied().expect("a saved country");
-    let (name, _, _) = store.describe(first);
+    let (name, _) = store.describe(first);
     assert!(h.shows(&name), "the first saved place is not on the screen: {:?}", h.texts());
 
     assert!(h.tap_text("Delete"), "no delete on a saved row");
@@ -240,7 +259,7 @@ fn a_journey_gains_a_day_and_a_stop_without_being_left_behind() {
 
     // A stop can be moved, and the screen follows it.
     let (mut day, store) = driven(Route::Day(1, 0), phone());
-    assert!(day.tap("Half an hour later", A11yRole::Button), "no way to move a stop later");
+    assert!(day.tap("Change Bel\u{e9}m Tower", A11yRole::Button) && day.tap_text("Half an hour later"), "no way to move a stop later");
     let moved = store.journey_day(1, 0).expect("the day").stops[0].at_minute;
     assert_eq!(moved, 9 * 60 + 30, "the first stop did not move");
     assert!(day.shows("09:30"), "the time on the screen is stale: {:?}", day.texts());
@@ -256,13 +275,12 @@ fn a_stop_is_added_from_the_day_it_is_for_and_lands_in_time_order() {
     };
     assert_eq!(times(store), [9 * 60, 12 * 60 + 30, 17 * 60]);
 
-    assert!(h.tap_text("Add a stop"));
+    assert!(h.tap("Add a stop", A11yRole::Button));
     assert_eq!(app.router.current(), Route::AddStop(1, 0));
-    assert!(h.enter("Search for somewhere", "Lisbon Hill"), "nowhere to search: {:?}", h.texts());
-    assert!(h.tap("Lisbon Hill, Viewpoint \u{b7} Lisbon", A11yRole::Button), "{:?}", h.texts());
-    assert!(h.tap("Increase", A11yRole::None) || h.tap_text("+"), "no way to set the hour");
-    assert!(h.tap_text("Half past"));
-    assert!(h.shows("10:30"), "{:?}", h.texts());
+    assert!(h.enter("Countries, cities, sights", "Senhora"), "nowhere to search: {:?}", h.texts());
+    assert!(h.tap("Senhora do Monte, Lisbon", A11yRole::Button), "{:?}", h.texts());
+    assert!(h.tap("Increase hour", A11yRole::None), "no way to set the hour");
+    assert!(h.tap("30 minutes", A11yRole::None), "nor the minute");
     assert!(h.enter("Note", "Bring water") && h.tap_text("Add it"));
 
     assert_eq!(app.router.current(), Route::Day(1, 0), "adding it goes back to the day");
@@ -356,15 +374,15 @@ fn both_appearances_are_built_from_the_same_screen() {
 fn the_gallery_pages_and_counts() {
     // Clause 7: a paged full-screen gallery with captions and a counter.
     let (mut h, _) = driven(Route::Gallery(1), phone());
-    assert!(h.shows("1 of 6"), "no counter: {:?}", h.texts());
-    assert!(h.shows("Lisbon, first light"), "no caption: {:?}", h.texts());
+    assert!(h.shows("1 of 4"), "no counter: {:?}", h.texts());
+    assert!(h.shows("Lisbon") && h.shows("CC"), "no caption, or nobody is named: {:?}", h.texts());
     let pages =
         h.rt.nodes()
             .filter(|(id, n)| {
                 !h.hidden(*id) && n.a11y_label.as_deref().is_some_and(|l| l.starts_with("Picture "))
             })
             .count();
-    assert_eq!(pages, 6, "six plates, each announced");
+    assert_eq!(pages, 4, "the city and its three sights, each announced");
 
     // Swiping settles the scroller on a page, and the counter and the caption go with it.
     let settled = h.rt.nodes().find_map(|(id, n)| {
@@ -374,11 +392,11 @@ fn the_gallery_pages_and_counts() {
     let settled = settled.expect("the pages report no scrolling");
     h.rt.dispatch_event(settled, EventPayload::Scroll { x: 750.0, y: 0.0 });
     h.relayout();
-    assert!(h.shows("3 of 6"), "the counter did not follow the page: {:?}", h.texts());
-    assert!(h.shows("Lisbon, the middle of the day"), "nor did the caption: {:?}", h.texts());
+    assert!(h.shows("3 of 4"), "the counter did not follow the page: {:?}", h.texts());
+    assert!(h.shows("Ribeira Market"), "nor did the caption: {:?}", h.texts());
     // The dots are the way there without a swipe.
-    assert!(h.tap("Slide 6 of 6", A11yRole::Button), "no dots");
-    assert!(h.shows("6 of 6") && h.shows("Lisbon, after dark"), "{:?}", h.texts());
+    assert!(h.tap("Slide 4 of 4", A11yRole::Button), "no dots");
+    assert!(h.shows("4 of 4") && h.shows("Senhora do Monte"), "{:?}", h.texts());
 }
 
 /// `id` and everything under it.
@@ -419,7 +437,8 @@ fn the_collapsing_hero_is_wired_to_the_scroll_it_collapses_with() {
     let bar = title.expect("nothing fades in as the hero collapses");
     let said: Vec<_> = below(&h, bar).iter().filter_map(|id| h.rt.get_node(*id)?.text.clone()).collect();
     assert_eq!(said, ["Lisbon"], "the compact bar does not name the city");
-    assert!((*header_height - 360.0).abs() < 0.5, "the header is {header_height}pt");
+    let usual = scion_travel::ui::hero_height(phone(), theme_for(false), "Portugal", "Lisbon", "Seven hills and a river that acts like a sea");
+    assert!((*header_height - usual).abs() < 0.5, "the header is {header_height}pt");
 }
 
 #[test]
@@ -442,8 +461,12 @@ fn a_swipe_row_is_attached_to_the_content_it_slides() {
         .saved()
         .into_iter()
         .map(|place| {
-            let (name, what, _) = store.describe(place);
-            format!("{name}, {what}")
+            let line = match place.kind {
+                PlaceKind::Country => store.country(place.id).expect("it").tagline,
+                PlaceKind::City => store.city(place.id).expect("it").tagline,
+                PlaceKind::Attraction => store.attraction(place.id).expect("it").tagline,
+            };
+            format!("{}, {line}", store.describe(place).0)
         })
         .collect();
     saved.sort();
@@ -476,27 +499,27 @@ fn the_taste_screen_will_not_start_without_an_answer() {
 fn the_search_screen_finds_things_and_remembers_what_was_asked() {
     let (mut h, store) = driven(Route::Search, phone());
     assert!(h.shows("Kyoto"), "the recent searches are not shown: {:?}", h.texts());
-    assert!(h.enter("Countries, cities, places", "Lisbon"), "the search box is not reachable");
-    assert!(h.shows("Old Lisbon"), "an attraction did not turn up: {:?}", h.texts());
-    assert!(h.shows("CITIES") && h.shows("PLACES"), "the results are not grouped: {:?}", h.texts());
+    assert!(h.enter("Countries, cities, sights", "Lisbon"), "the search box is not reachable");
+    assert!(h.shows("Bel\u{e9}m Tower"), "what there is to see in it did not turn up: {:?}", h.texts());
+    assert!(h.shows("Cities") && h.shows("Sights"), "the results are not grouped: {:?}", h.texts());
     // A country is found by its own name, and comes back under its own heading.
-    assert!(h.enter("Countries, cities, places", "Portugal"));
-    assert!(h.shows("COUNTRIES"), "a country search is not grouped: {:?}", h.texts());
+    assert!(h.enter("Countries, cities, sights", "Portugal"));
+    assert!(h.shows("Countries"), "a country search is not grouped: {:?}", h.texts());
     assert!(h.shows("Europe"), "the country's region is not shown: {:?}", h.texts());
 
-    assert!(h.enter("Countries, cities, places", "qqqq"));
+    assert!(h.enter("Countries, cities, sights", "qqqq"));
     assert!(h.shows("Nothing matched"), "{:?}", h.texts());
 
     // Typing is not asking: the store is unchanged until something that was found is opened.
     assert_eq!(store.recent_searches(), ["Kyoto", "coast", "Lisbon"]);
-    assert!(h.enter("Countries, cities, places", "Porto"));
-    assert!(h.tap("Porto Market, Market \u{b7} 1h 15m \u{b7} Free", A11yRole::Button), "{:?}", h.texts());
+    assert!(h.enter("Countries, cities, sights", "Porto"));
+    assert!(h.tap("Bolh\u{e3}o Market, Two floors of what is for dinner", A11yRole::Button), "{:?}", h.texts());
     assert_eq!(store.recent_searches(), ["Porto", "Kyoto", "coast", "Lisbon"], "the search was forgotten");
 
     // Emptying the box offers it again, and picking it searches for it.
-    assert!(h.enter("Countries, cities, places", ""));
-    assert!(h.shows("RECENTLY") && h.tap("Porto", A11yRole::Button), "{:?}", h.texts());
-    assert!(h.shows("Porto Market"), "{:?}", h.texts());
+    assert!(h.enter("Countries, cities, sights", ""));
+    assert!(h.shows("Recent") && h.tap_text("Porto"), "{:?}", h.texts());
+    assert!(h.shows("Bolh\u{e3}o Market"), "{:?}", h.texts());
 }
 
 #[test]
@@ -535,11 +558,8 @@ fn the_settings_screen_writes_what_it_offers() {
     app.router.push(Route::Settings);
     h.relayout();
     assert!(h.tap_text("Dark"), "no Dark segment");
-    assert!(h.tap_text("Imperial"), "no Imperial segment");
+    assert!(h.tap("Units", A11yRole::Button) && h.tap("Imperial", A11yRole::Button), "no units picker");
     assert!(h.tap("Currency", A11yRole::Button) && h.tap("GBP", A11yRole::Button), "no currency picker");
-    let me = store.traveller();
-    assert_eq!((me.currency.as_str(), me.units.label()), ("USD", "Metric"), "nothing changes before Save");
-    assert!(h.tap_text("Save"));
     let me = store.traveller();
     assert_eq!((me.appearance.label(), me.units.label(), me.currency.as_str()), ("Dark", "Imperial", "GBP"));
 
@@ -555,7 +575,7 @@ fn city_cards(h: &Harness, store: Store) -> Vec<String> {
     store.with(|a| {
         a.cities
             .iter()
-            .filter(|c| labels.contains(&format!("{}, {}", c.name, store.country_name(c.country))))
+            .filter(|c| labels.iter().any(|label| label.starts_with(&format!("{}, ", c.name)) && label.ends_with(" a day")))
             .map(|c| c.name.clone())
             .collect()
     })
@@ -568,9 +588,9 @@ const EUROPE: [&str; 8] =
 #[test]
 fn show_places_shows_the_places_the_filter_promised() {
     let (mut h, store) = driven(Route::Discover, phone());
-    assert!(h.shows("SOMEWHERE NEW"), "the editorial home is what an unfiltered Discover shows");
+    assert!(h.shows("Somewhere new"), "the editorial home is what an unfiltered Discover shows");
     assert!(h.tap("Filters", A11yRole::Button), "no filter button");
-    assert!(h.tap_text("Europe"), "no Europe chip");
+    assert!(tap_on_top(&mut h, "Europe"), "no Europe chip");
     assert!(h.shows("8 cities match"), "{:?}", h.texts());
     assert!(h.tap_text("Show places"), "no way to apply the filter");
 
@@ -579,7 +599,7 @@ fn show_places_shows_the_places_the_filter_promised() {
 
     // Undoing it is on the same screen, and puts the editorial home back.
     assert!(h.tap_text("Clear the filter"), "no way out of the filter: {:?}", h.texts());
-    assert!(h.shows("SOMEWHERE NEW") && h.shows("Marrakesh"), "{:?}", h.texts());
+    assert!(h.shows("Somewhere new") && h.shows("Marrakesh"), "{:?}", h.texts());
 }
 
 #[test]
@@ -587,13 +607,13 @@ fn a_filter_that_matches_nothing_says_so_and_offers_a_way_out() {
     let (mut h, store) = driven(Route::Discover, phone());
     assert!(h.tap("Filters", A11yRole::Button));
     // Nowhere in the catalogue costs that much.
-    assert!(h.tap_text("Europe") && h.tap_text("Lavish"));
+    assert!(tap_on_top(&mut h, "Europe") && h.tap_text("Lavish"));
     assert!(h.shows("Nothing matches that"), "{:?}", h.texts());
     assert!(h.tap_text("Show places"));
     assert!(city_cards(&h, store).is_empty(), "{:?}", h.texts());
     assert!(h.shows("Nowhere matches all of that"), "an empty screen explains nothing: {:?}", h.texts());
     assert!(h.tap_text("Clear the filter"));
-    assert!(h.shows("SOMEWHERE NEW"));
+    assert!(h.shows("Somewhere new"));
 }
 
 #[test]
@@ -601,20 +621,20 @@ fn the_filter_set_from_search_narrows_what_search_finds() {
     let (mut h, _store, app) = whole_app(phone());
     app.router.push(Route::Search);
     h.relayout();
-    assert!(h.enter("Countries, cities, places", "market"));
-    assert!(h.shows("Marrakesh Market") && h.shows("Lisbon Market"), "{:?}", h.texts());
+    assert!(h.enter("Countries, cities, sights", "market"));
+    assert!(h.shows("Nishiki Market") && h.shows("Bolh\u{e3}o Market"), "{:?}", h.texts());
 
     app.router.push(Route::Filters);
     h.relayout();
     assert!(h.tap_text("Europe") && h.tap_text("Show places"));
     assert_eq!(app.router.current(), Route::Search, "applying it goes back to the search");
-    assert!(h.shows("Lisbon Market"), "{:?}", h.texts());
-    assert!(!h.shows("Marrakesh Market"), "the search ignores the filter: {:?}", h.texts());
+    assert!(h.shows("Bolh\u{e3}o Market"), "{:?}", h.texts());
+    assert!(!h.shows("Nishiki Market"), "the search ignores the filter: {:?}", h.texts());
 
     // With nothing typed, "Show places" still has to show places.
-    assert!(h.enter("Countries, cities, places", ""));
+    assert!(h.enter("Countries, cities, sights", ""));
     assert!(h.shows("Reykjavik"), "a filter on its own shows nothing: {:?}", h.texts());
-    assert!(h.enter("Countries, cities, places", "Kyoto"));
+    assert!(h.enter("Countries, cities, sights", "Kyoto"));
     assert!(h.shows("Nothing matched") && h.shows("filter"), "it does not say why: {:?}", h.texts());
 }
 
@@ -643,13 +663,12 @@ fn a_journey_cannot_be_planned_for_a_day_that_has_gone() {
     let (mut h, store) = driven(Route::JourneyForm(None), phone());
     let before = store.journeys().len();
     assert!(h.enter("Name", "Yesterday's trip"));
-    // The form opens on 11 January, thirty days out.
+    // The form opens on 11 January, thirty days out. The calendar goes back to today and no further, whatever is touched.
     assert!(h.tap("Previous month", A11yRole::Button) && h.tap("Fri, Dec 11, 2026", A11yRole::Button));
     assert!(h.tap_text("Create"));
-    assert_eq!(store.journeys().len(), before, "a journey was planned for yesterday");
-    assert!(h.shows("That day has gone"), "{:?}", h.texts());
-    assert!(h.tap("Sat, Dec 12, 2026", A11yRole::Button) && h.tap_text("Create"));
-    assert_eq!(store.journeys().len(), before + 1, "leaving today is allowed");
+    let journeys = store.journeys();
+    assert!(journeys.iter().all(|journey| journey.start >= TODAY), "a journey was planned for yesterday");
+    assert_eq!(journeys.len(), before + 1, "leaving today is allowed");
 }
 
 #[test]
@@ -676,7 +695,7 @@ fn a_note_is_what_the_traveller_wrote() {
     let (mut h, store) = driven(Route::Day(1, 0), phone());
     let note = |store: Store| store.journey_day(1, 0).expect("the day").stops[0].note.clone();
     assert_eq!(note(store), "Before the queue.");
-    assert!(h.tap("Write a note", A11yRole::Button), "no way to write a note");
+    assert!(h.tap("Change Bel\u{e9}m Tower", A11yRole::Button) && h.tap_text("Write a note"), "no way to write a note");
     assert_eq!(note(store), "Before the queue.", "opening the note threw away what was written");
     assert!(h.enter("Note", "Tickets are in the blue folder"), "nowhere to write it: {:?}", h.texts());
     assert!(h.tap_text("Save the note"));
@@ -684,7 +703,6 @@ fn a_note_is_what_the_traveller_wrote() {
     assert!(h.shows("Tickets are in the blue folder"), "{:?}", h.texts());
 
     // The second stop's note is its own, and the editor opens on it.
-    assert!(h.rt.nodes().filter(|(_, n)| n.a11y_label.as_deref() == Some("Write a note")).count() >= 3);
     assert_eq!(store.journey_day(1, 0).expect("the day").stops[1].note, "Lunch here.");
 }
 
@@ -700,7 +718,7 @@ fn a_city_prices_what_there_is_to_see_in_the_travellers_currency() {
 fn a_pin_counts_the_pins_that_are_there() {
     let (h, _) = prepared(Route::Map(1), phone(), |s| s.update(|a| a.attractions.retain(|x| x.id != 3)));
     let labels: Vec<String> = h.rt.nodes().filter_map(|(_, n)| n.a11y_label.clone()).collect();
-    assert!(labels.contains(&"Old Lisbon, pin 1 of 2".to_string()), "{labels:?}");
+    assert!(labels.contains(&"Bel\u{e9}m Tower, pin 1 of 2".to_string()), "{labels:?}");
 }
 
 #[test]
@@ -723,12 +741,13 @@ fn the_profile_sheet_holds_to_the_rule_the_introduction_set() {
 fn a_list_is_renamed_under_the_rule_it_was_named_under() {
     let long = "x".repeat(41);
     let (mut h, store) = driven(Route::ListDetail(1), phone());
+    assert!(h.tap("Rename", A11yRole::Button), "no way to rename it");
     for (name, message) in [(long.as_str(), "Too long for a list"), ("  ", "A list needs a name")] {
-        assert!(h.enter("Name", name) && h.tap_text("Rename"));
+        assert!(h.enter("Name", name) && h.tap_text("Save"));
         assert_eq!(store.list(1).expect("the list").name, "Someday", "renamed to {name:?}");
         assert!(h.shows(message), "{:?}", h.texts());
     }
-    assert!(h.enter("Name", "Sooner") && h.tap_text("Rename"));
+    assert!(h.enter("Name", "Sooner") && h.tap_text("Save"));
     assert_eq!(store.list(1).expect("the list").name, "Sooner");
 }
 
@@ -752,15 +771,16 @@ fn a_half_typed_form_outlives_a_change_to_the_atlas() {
 fn a_screen_is_as_sound_with_its_sheet_open_or_its_message_showing() {
     // `screens.rs` audits every screen as it opens. These are the states a tap puts them in.
     type Reach = fn(&mut Harness) -> bool;
-    let cases: [(&str, Route, Reach); 6] = [
+    let cases: [(&str, Route, Reach); 7] = [
         ("narrowed", Route::Discover, |h| {
-            h.tap("Filters", A11yRole::Button) && h.tap_text("Europe") && h.tap_text("Show places")
+            h.tap("Filters", A11yRole::Button) && tap_on_top(h, "Europe") && h.tap_text("Show places")
         }),
         ("nothing matches", Route::Discover, |h| {
             h.tap("Filters", A11yRole::Button) && h.tap_text("Lavish") && h.tap_text("Show places")
         }),
         ("filter sheet", Route::Discover, |h| h.tap("Filters", A11yRole::Button)),
-        ("note", Route::Day(1, 0), |h| h.tap("Write a note", A11yRole::Button)),
+        ("menu", Route::Day(1, 0), |h| h.tap("Change Bel\u{e9}m Tower", A11yRole::Button)),
+        ("note", Route::Day(1, 0), |h| h.tap("Change Bel\u{e9}m Tower", A11yRole::Button) && h.tap_text("Write a note")),
         ("past day", Route::JourneyForm(None), |h| {
             h.tap("Previous month", A11yRole::Button) && h.tap("Fri, Dec 11, 2026", A11yRole::Button)
         }),
@@ -780,4 +800,63 @@ fn a_screen_is_as_sound_with_its_sheet_open_or_its_message_showing() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn a_part_of_the_world_is_one_tap_away() {
+    let (mut h, store) = driven(Route::Discover, phone());
+    assert!(h.tap("Only Europe", A11yRole::Button), "no quick filter");
+    assert_eq!(city_cards(&h, store), EUROPE);
+    assert!(is_selected(&h, "Only Europe") && is_selected(&h, "Filters"), "nothing says that a filter is on");
+    assert!(h.tap("Only Europe", A11yRole::Button));
+    assert!(h.shows("Somewhere new"), "a second tap takes it back: {:?}", h.texts());
+}
+
+/// A swipe is easily made by mistake.
+#[test]
+fn what_is_taken_away_can_be_brought_back() {
+    type Take = fn(&mut Harness) -> bool;
+    let cases: [(Route, Take); 3] = [
+        (Route::Saved, |h| h.tap_text("Delete")),
+        (Route::Lists, |h| h.tap_text("Delete")),
+        (Route::Day(1, 0), |h| h.tap("Change Bel\u{e9}m Tower", A11yRole::Button) && h.tap_text("Take it off")),
+    ];
+    for (route, take) in cases {
+        let (mut h, store, app) = whole_app(phone());
+        app.router.push(route);
+        h.relayout();
+        let counts = |store: Store| {
+            let stops = store.journey_day(1, 0).expect("the day").stops.len();
+            (store.saved().len(), store.lists().len(), stops)
+        };
+        let before = counts(store);
+        assert!(take(&mut h), "{route:?}: {:?}", h.texts());
+        assert_ne!(counts(store), before, "{route:?}: nothing was taken away");
+        assert!(h.tap_text("Undo"), "{route:?}: no way back: {:?}", h.texts());
+        assert_eq!(counts(store), before, "{route:?}");
+    }
+}
+
+/// The page and the fields of a screen, which have to be the same ones after the atlas has changed: a page that is made again
+/// is back at its top, and a field that is made again is empty.
+#[test]
+fn a_change_takes_nobodys_place_on_a_page_away() {
+    let held = |h: &Harness| -> Vec<NodeId> {
+        let is_kept = |n: &UiNode| {
+            n.kind == WidgetKind::TextInput || (n.kind == WidgetKind::ScrollView && n.layout.scroll_axis == ScrollAxis::Vertical)
+        };
+        h.rt.nodes().filter(|(id, n)| is_kept(n) && !h.hidden(*id)).map(|(id, _)| id).collect()
+    };
+    for route in [
+        Route::Discover, Route::Search, Route::City(1), Route::Country(1), Route::Saved, Route::Journeys, Route::Journey(1),
+        Route::Day(1, 0), Route::Checklist(1), Route::Taste, Route::Filters, Route::AddStop(1, 0), Route::JourneyForm(None),
+    ] {
+        let (mut h, store) = driven(route, phone());
+        let before = held(&h);
+        assert!(!before.is_empty(), "{route:?} has no page");
+        store.toggle_saved(PlaceRef::new(PlaceKind::City, 5));
+        store.toggle_packed(1, 4);
+        h.relayout();
+        assert_eq!(held(&h), before, "{route:?} was built again");
+    }
 }

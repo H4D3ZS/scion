@@ -1,6 +1,7 @@
 //! Every screen the application can be on, and the text each one is saved and restored as.
 
-use scion::prelude::{Route as RouteTrait, RouteFixture, ScreenState};
+use scion::prelude::{Route as RouteTrait, RouteFixture, Runtime, ScreenState};
+use scion::storage::StorageFault;
 
 /// An id that names nothing in the atlas.
 const GONE: u32 = u32::MAX;
@@ -60,41 +61,46 @@ pub enum Route {
     Settings,
     /// 26 — who is travelling: where they have been, and what they like.
     Traveller,
+    /// 27 — the photographs and who took them. It is not in the frozen list: it came with the photographs, which ask for it.
+    Credits,
 }
 
 impl Route {
-    /// Whether this screen is worked out from the atlas, and so has to be built again when the
-    /// atlas changes. The others hold something of their own that a rebuild would throw away:
-    /// what is half-typed into a form, the page a gallery is on, the pin a map has selected.
+    /// Whether this screen begins with a picture under the status bar.
     #[must_use]
-    pub const fn follows_the_atlas(&self) -> bool {
-        !matches!(
+    pub const fn begins_with_a_picture(&self) -> bool {
+        matches!(
             self,
             Self::Welcome
-                | Self::Taste
-                | Self::Search
-                | Self::Filters
-                | Self::Compare
+                | Self::Collection(_)
+                | Self::Country(_)
+                | Self::City(_)
+                | Self::Attraction(_)
                 | Self::Gallery(_)
-                | Self::Map(_)
-                | Self::AddStop(_, _)
-                | Self::JourneyForm(_)
+                | Self::ListDetail(_)
+                | Self::Journey(_)
         )
     }
 
-    /// The four tab roots, in dock order.
+    /// The five tab roots, in dock order.
     #[must_use]
     pub fn tab_roots() -> Vec<Self> {
-        vec![Self::Discover, Self::Saved, Self::Journeys, Self::Traveller]
+        vec![Self::Discover, Self::Saved, Self::Journeys, Self::Traveller, Self::Search]
     }
 
     /// `(symbol, label)` for each tab, for the dock.
-    pub const TABS: [(&'static str, &'static str); 4] = [
+    pub const TABS: [(&'static str, &'static str); 5] = [
         ("safari", "Discover"),
         ("bookmark", "Saved"),
         ("airplane", "Journeys"),
         ("person.crop.circle", "You"),
+        ("magnifyingglass", "Search"),
     ];
+
+    /// The tab of the traveller, which has a badge while there is news.
+    pub const YOU_TAB: usize = 3;
+    /// The tab that searches. It stands apart on a new iPhone.
+    pub const SEARCH_TAB: usize = 4;
 
     /// The title its bar shows.
     #[must_use]
@@ -126,6 +132,7 @@ impl Route {
             Self::Notifications => "Alerts".into(),
             Self::Settings => "Settings".into(),
             Self::Traveller => "You".into(),
+            Self::Credits => "Photographs".into(),
         }
     }
 }
@@ -160,6 +167,7 @@ impl RouteTrait for Route {
             Self::Notifications => "alerts".into(),
             Self::Settings => "settings".into(),
             Self::Traveller => "traveller".into(),
+            Self::Credits => "photographs".into(),
         }
     }
 
@@ -190,6 +198,7 @@ impl RouteTrait for Route {
             "alerts" => Some(Self::Notifications),
             "settings" => Some(Self::Settings),
             "traveller" => Some(Self::Traveller),
+            "photographs" => Some(Self::Credits),
             _ => in_a_day("/add")
                 .map(|(j, d)| Self::AddStop(j, d))
                 .or_else(|| in_a_day("").map(|(j, d)| Self::Day(j, d)))
@@ -207,39 +216,44 @@ impl RouteTrait for Route {
         }
     }
 
-    /// The twenty-six screens, the journey form being one for a new journey and one for editing it, and then
-    /// what the screens with a parameter show when what it names has gone. The atlas is generated or loaded
-    /// before the first frame, so no screen is ever waiting for it: there is no loading state to list.
+    /// The screens, the journey form being one for a new journey and one for editing it, then what the screens with a parameter
+    /// show when what it names has gone, then what somebody sees who has kept and planned nothing yet, and the notice that a
+    /// change could not be saved. The atlas and its pictures are on the device and are there before the first frame, so no screen
+    /// ever waits for them or needs a network: there is no loading and no offline state to list. The one thing that is fetched is
+    /// the ground of the system's map, by the system, which shows its pins and cards without it.
     fn every_route() -> Vec<RouteFixture<Self>> {
         let gone = |route| RouteFixture::new(route).state(ScreenState::Error);
+        let blank = |route| RouteFixture::new(route).state(ScreenState::Empty).prepare(nothing_kept);
+        let begun = |route| RouteFixture::new(route).state(ScreenState::Empty).prepare(only_begun);
         vec![
             RouteFixture::new(Self::Welcome).signed_out(),
             RouteFixture::new(Self::Taste).signed_out(),
             Self::Discover.into(),
             Self::Search.into(),
-            Self::Filters.into(),
+            RouteFixture::new(Self::Filters).modal(),
             Self::Collection(1).into(),
             Self::Compare.into(),
             Self::Country(1).into(),
             Self::City(1).into(),
             Self::Attraction(1).into(),
-            Self::Gallery(1).into(),
-            Self::Map(1).into(),
+            RouteFixture::new(Self::Gallery(1)).modal(),
+            RouteFixture::new(Self::Map(1)).modal(),
             Self::Saved.into(),
             Self::Lists.into(),
             Self::ListDetail(1).into(),
             Self::Journeys.into(),
             Self::Journey(1).into(),
             Self::Day(1, 0).into(),
-            Self::AddStop(1, 0).into(),
-            Self::JourneyForm(None).into(),
-            Self::JourneyForm(Some(1)).into(),
+            RouteFixture::new(Self::AddStop(1, 0)).modal(),
+            RouteFixture::new(Self::JourneyForm(None)).modal(),
+            RouteFixture::new(Self::JourneyForm(Some(1))).modal(),
             Self::Checklist(1).into(),
             Self::Budget(1).into(),
             Self::Documents.into(),
             Self::Notifications.into(),
             Self::Settings.into(),
             Self::Traveller.into(),
+            Self::Credits.into(),
             gone(Self::Collection(GONE)),
             gone(Self::Country(GONE)),
             gone(Self::City(GONE)),
@@ -253,8 +267,67 @@ impl RouteTrait for Route {
             gone(Self::JourneyForm(Some(GONE))),
             gone(Self::Checklist(GONE)),
             gone(Self::Budget(GONE)),
+            blank(Self::Discover),
+            blank(Self::Search),
+            blank(Self::Saved),
+            blank(Self::Lists),
+            blank(Self::Journeys),
+            blank(Self::Documents),
+            blank(Self::Notifications),
+            blank(Self::Traveller),
+            begun(Self::ListDetail(1)),
+            begun(Self::Journey(1)),
+            begun(Self::Day(1, 0)),
+            begun(Self::Checklist(1)),
+            begun(Self::Budget(1)),
+            RouteFixture::new(Self::Notifications).state(ScreenState::Error).prepare(the_disk_is_full),
         ]
     }
+}
+
+/// The application of somebody who has just begun: a world, and nothing kept of it.
+fn nothing_kept(rt: &mut Runtime) {
+    crate::with_mounted(rt, |store| {
+        store.pretend(
+            |atlas| {
+                atlas.saved.clear();
+                atlas.lists.clear();
+                atlas.journeys.clear();
+                atlas.documents.clear();
+                atlas.alerts.clear();
+                atlas.recent_searches.clear();
+            },
+            None,
+        );
+    });
+}
+
+/// A list and a journey that have a name so far.
+fn only_begun(rt: &mut Runtime) {
+    crate::with_mounted(rt, |store| {
+        store.pretend(
+            |atlas| {
+                for list in &mut atlas.lists {
+                    list.places.clear();
+                }
+                for journey in &mut atlas.journeys {
+                    journey.checklist.clear();
+                    journey.spent.clear();
+                    journey.planned.clear();
+                    for day in &mut journey.days {
+                        day.stops.clear();
+                    }
+                }
+            },
+            None,
+        );
+    });
+}
+
+/// The application on a device that has no room for its last change.
+fn the_disk_is_full(rt: &mut Runtime) {
+    let fault = StorageFault::NotSaved { reason: "No space left on device".into() };
+    crate::with_mounted(rt, |store| store.pretend(|_| {}, Some(fault)));
 }
 
 #[cfg(test)]
@@ -291,12 +364,19 @@ mod tests {
             Route::Notifications => 24,
             Route::Settings => 25,
             Route::Traveller => 26,
+            Route::Credits => 27,
         }
     }
-    const SCREENS: usize = 26;
+    const SCREENS: usize = 27;
 
     fn every_route() -> Vec<Route> {
         <Route as RouteTrait>::every_route().into_iter().map(|fixture| fixture.route).collect()
+    }
+
+    /// Whether this is a screen that is listed already, in a state that had to be made.
+    fn is_prepared(fixture: &RouteFixture<Route>) -> bool {
+        fixture.screen_state() == ScreenState::Empty
+            || (fixture.screen_state() == ScreenState::Error && fixture.route == Route::Notifications)
     }
 
     #[test]
@@ -323,27 +403,16 @@ mod tests {
 
     #[test]
     fn no_two_screens_share_an_address() {
-        let ids: Vec<String> = every_route().iter().map(Route::route_id).collect();
+        // A screen that is shown in another state is at the address it always has.
+        let ids: Vec<String> =
+            <Route as RouteTrait>::every_route().iter().filter(|fixture| !is_prepared(fixture)).map(|f| f.route.route_id()).collect();
         for (i, id) in ids.iter().enumerate() {
             assert!(!ids[..i].contains(id), "`{id}` twice");
         }
         // The journey form is one screen used twice (new and edit), and thirteen screens are also shown for
         // something that has gone.
         assert_eq!(ids.len(), SCREENS + 1 + 13);
+        assert_eq!(<Route as RouteTrait>::every_route().len(), ids.len() + 14, "and these in another state");
         assert_eq!(Route::tab_roots().len(), Route::TABS.len());
-    }
-
-    #[test]
-    fn the_screens_that_hold_their_own_state_are_not_rebuilt_under_the_traveller() {
-        for route in [Route::Welcome, Route::Taste, Route::Search, Route::Filters, Route::Compare] {
-            assert!(!route.follows_the_atlas(), "{route:?}");
-        }
-        for route in [Route::Gallery(1), Route::Map(1), Route::AddStop(1, 0), Route::JourneyForm(None)] {
-            assert!(!route.follows_the_atlas(), "{route:?}");
-        }
-        for route in [Route::Discover, Route::Saved, Route::Journeys, Route::Journey(1), Route::Checklist(1)]
-        {
-            assert!(route.follows_the_atlas(), "{route:?}");
-        }
     }
 }

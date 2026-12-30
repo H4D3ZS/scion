@@ -4,21 +4,30 @@ use std::collections::BTreeMap;
 
 use scion::prelude::*;
 
-use crate::data::{Appearance, Pace, Units};
+use crate::data::{Appearance, Pace, PlaceKind, PlaceRef, Units};
 use crate::domain::discovery::Filter;
 use crate::domain::traveller::{Badge, Tally, Validity};
 use crate::domain::trip::days_planned;
 use crate::format::{and_list, countdown, initials, long_date};
 use crate::restart;
 use crate::routes::Route;
-use crate::ui::{App, InterestPicker, nothing_here, prose, section_heading};
+use crate::ui::{App, InterestPicker, card, live, nothing_here, prose, section_heading};
+
+use super::action;
+
+/// What a row does.
+type Run = Box<dyn Fn()>;
 
 /// 23 — passports, visas and bookings, soonest to expire first.
 pub fn documents(cx: &mut UiContext<'_>, app: App) {
+    super::pushed(cx, app, "Documents", move |cx| {
+        live(cx, app, move |cx| document_list(cx, app));
+    });
+}
+
+fn document_list(cx: &mut UiContext<'_>, app: App) {
     let (theme, store) = (app.theme, app.store);
     let all = store.documents();
-
-    super::pushed(cx, app, "Documents", move |cx| {
         prose(
             cx,
             "What you would be stuck without, with the date it stops being any use. Reference numbers here are made up.",
@@ -78,11 +87,9 @@ pub fn documents(cx: &mut UiContext<'_>, app: App) {
             .width(Dimension::Percent(100.0))
             .corner_radius(theme.radius_card)
             .background(theme.surface_elevated)
-            .border(theme.hairline_width, theme.hairline)
             .a11y_group()
             .a11y_label(spoken);
         }
-    });
 }
 
 /// The symbol a kind of document wears.
@@ -97,11 +104,15 @@ fn symbol_for(kind: &str) -> &'static str {
 
 /// 24 — price alerts, document reminders and countdowns; read, unread, and swipe to dismiss.
 pub fn notifications(cx: &mut UiContext<'_>, app: App) {
+    super::pushed(cx, app, "Alerts", move |cx| {
+        live(cx, app, move |cx| alert_list(cx, app));
+    });
+}
+
+fn alert_list(cx: &mut UiContext<'_>, app: App) {
     let (theme, store) = (app.theme, app.store);
     let all = store.alerts();
     let unread = store.unread_alerts();
-
-    super::pushed(cx, app, "Alerts", move |cx| {
         if all.is_empty() {
             nothing_here(cx, "bell.slash", "Nothing to tell you", "You are up to date.", theme, None);
             return;
@@ -129,7 +140,7 @@ pub fn notifications(cx: &mut UiContext<'_>, app: App) {
             grouped.entry(alert.group.clone()).or_default().push(alert);
         }
         for (heading, alerts) in grouped {
-            section_heading(cx, &heading.to_uppercase(), theme, None);
+            section_heading(cx, &heading, theme, None);
             for alert in alerts {
                 let (id, title, detail, read) =
                     (alert.id, alert.title.clone(), alert.detail.clone(), alert.read);
@@ -174,13 +185,12 @@ pub fn notifications(cx: &mut UiContext<'_>, app: App) {
                 });
             }
         }
-    });
 }
 
 /// The currencies settings offers, in the order the picker lists them.
 const CURRENCIES: [&str; 6] = ["USD", "EUR", "GBP", "JPY", "AUD", "NZD"];
 
-/// 25 — appearance, units, currency, the data, and what this is.
+/// 25 — appearance, units, currency, the data, and what this is. What is chosen is kept at once.
 pub fn settings(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let me = store.traveller();
@@ -188,61 +198,64 @@ pub fn settings(cx: &mut UiContext<'_>, app: App) {
     let units = cx.create_signal(Units::ALL.iter().position(|u| *u == me.units).unwrap_or(0));
     let currency = cx.create_signal(CURRENCIES.iter().position(|c| *c == me.currency).unwrap_or(0));
     let confirming = cx.create_signal(false);
-    let appearances: Vec<&str> = Appearance::ALL.iter().map(|a| a.label()).collect();
-    let unit_labels: Vec<&str> = Units::ALL.iter().map(|u| u.label()).collect();
+    cx.use_effect(move || {
+        let look = Appearance::ALL[appearance.get().min(Appearance::ALL.len() - 1)];
+        let measure = Units::ALL[units.get().min(Units::ALL.len() - 1)];
+        let unit = CURRENCIES[currency.get().min(CURRENCIES.len() - 1)];
+        let held = store.traveller();
+        if (held.appearance, held.units, held.currency.as_str()) == (look, measure, unit) {
+            return;
+        }
+        store.update_traveller(move |me| {
+            me.appearance = look;
+            me.units = measure;
+            me.currency = unit.to_string();
+        });
+        app.warn_if_unsaved();
+        // Every colour of the tree was chosen for one appearance, so another one is another tree.
+        if held.appearance != look {
+            request_rebuild();
+        }
+    });
 
     super::pushed(cx, app, "Settings", move |cx| {
-        section_heading(cx, "HOW IT LOOKS", theme, None);
+        section_heading(cx, "How it looks", theme, None);
+        let looks: Vec<&str> = Appearance::ALL.iter().map(|a| a.label()).collect();
+        SegmentedControl::new(&looks, theme).mount_native(cx, "Appearance", appearance);
+        section_heading(cx, "How it reads", theme, None);
         card(cx, theme, move |cx| {
-            segmented_control(cx, &appearances, appearance, theme);
-            cx.text("Light and dark are both drawn from the same tokens; the whole screen is built for whichever is on.")
-                .text_style(TextStyle::caption(theme).color(theme.ink_secondary).line_height(1.4));
-        });
-        section_heading(cx, "HOW IT READS", theme, None);
-        card(cx, theme, move |cx| {
-            segmented_control(cx, &unit_labels, units, theme);
+            let measures: Vec<&str> = Units::ALL.iter().map(|u| u.label()).collect();
+            native_select_picker(cx, "Units", &measures, units, theme);
             divider(cx, theme);
-            select_picker(cx, "Currency", &CURRENCIES, currency, theme);
-        });
-        button(cx, "Save", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(
-            move || {
-                let look = Appearance::ALL[appearance.get().min(Appearance::ALL.len() - 1)];
-                let measure = Units::ALL[units.get().min(Units::ALL.len() - 1)];
-                let money = CURRENCIES[currency.get().min(CURRENCIES.len() - 1)].to_string();
-                store.update_traveller(move |me| {
-                    me.appearance = look;
-                    me.units = measure;
-                    me.currency = money;
-                });
-                app.confirm(StatusKind::Success, "Saved. The appearance applies from the next launch.");
-            },
-        );
+            native_select_picker(cx, "Currency", &CURRENCIES, currency, theme);
+        })
+        .gap(0.0)
+        .padding(Theme::inset_vh(theme.xs, theme.l));
 
-        section_heading(cx, "THE DATA", theme, None);
+        section_heading(cx, "About", theme, None);
         card(cx, theme, move |cx| {
-            cx.text("Everything is written to this phone, and nothing leaves it. Resetting throws away your saved places, lists and journeys and writes a fresh world.")
-                .text_style(TextStyle::caption(theme).color(theme.ink_secondary).line_height(1.4));
-            button(cx, "Reset everything", ButtonVariant::Destructive, theme)
-                .width(Dimension::Percent(100.0))
-                .on_tap(move || confirming.set(true));
-        });
+            key_value_row(cx, "Application", "Travel Lab", false, theme);
+            key_value_row(cx, "Made with", format!("Scion {}", env!("CARGO_PKG_VERSION")), false, theme);
+            divider(cx, theme);
+            ListRow::new("Photographs", theme)
+                .subtitle("And who took them")
+                .grouped(true)
+                .mount(cx, move || router.push(Route::Credits));
+        })
+        .gap(theme.xs)
+        .padding(Theme::inset_vh(theme.s, theme.l));
 
-        section_heading(cx, "ABOUT", theme, None);
-        card(cx, theme, move |cx| {
-            key_value_row(cx, "Application", "Scion Travel Lab", false, theme);
-            key_value_row(cx, "Framework", format!("Scion {}", env!("CARGO_PKG_VERSION")), false, theme);
-            key_value_row(cx, "Pictures", "Generated on this device", false, theme);
-            key_value_row(cx, "Network", "None", false, theme);
-        });
-
-        AlertDialog::new(
-            "Reset everything?",
-            "Your saved places, lists and journeys go. This cannot be undone.",
-            theme,
-        )
+        section_heading(cx, "The data", theme, None);
+        prose(cx, "Your saved places, lists and journeys are written to this phone, and nothing of them leaves it.", theme);
+        button(cx, "Reset everything", ButtonVariant::Destructive, theme)
+            .width(Dimension::Percent(100.0))
+            .on_tap(move || confirming.set(true));
+    });
+    AlertDialog::new("Reset everything?", "Your saved places, lists and journeys go. This cannot be undone.", theme)
         .confirm_label("Reset")
         .cancel_label("Keep it")
-        .mount(cx, confirming, move || {
+        .destructive(true)
+        .mount_native(cx, confirming, move || {
             store.reset();
             store.update_traveller(|me| me.onboarded = false);
             restart();
@@ -250,147 +263,145 @@ pub fn settings(cx: &mut UiContext<'_>, app: App) {
             app.set_filter(Filter::default());
             app.confirm(StatusKind::Info, "Everything reset");
         });
-    });
 }
 
 /// 26 — who is travelling: where they have been, what they are after, and their badges.
 pub fn traveller(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let me = store.traveller();
-    let countries = store.countries();
-    let visited: Vec<_> = countries.iter().filter(|c| me.visited.contains(&c.id)).cloned().collect();
-    let visited_count = visited.len();
-    let saved = store.saved().len();
-    let lists = store.lists().len();
-    let journeys = store.journeys();
-    let planned_days = days_planned(&journeys);
-    let tally = Tally { visited: visited_count, saved, lists, journeys: journeys.len() };
-    let regions: Vec<String> = {
-        let mut seen: Vec<String> = visited.iter().map(|c| c.region.label().to_string()).collect();
-        seen.sort_unstable();
-        seen.dedup();
-        seen
-    };
-    let name = if me.name.trim().is_empty() { "Traveller".to_string() } else { me.name.clone() };
     let editing = cx.create_signal(false);
     let picker = InterestPicker::new(cx, &me.interests);
     let form = Form::new(cx, vec![picker.answered]);
     let pace = cx.create_signal(Pace::ALL.iter().position(|p| *p == me.pace).unwrap_or(1));
-    let paces: Vec<&str> = Pace::ALL.iter().map(|p| p.label()).collect();
-    let interests = and_list(&me.interests.iter().map(|i| i.label()).collect::<Vec<_>>());
-    let unread = store.unread_alerts();
-
-    super::root(cx, app, "You", move |cx| {
+    let actions = vec![action("gearshape", "Settings", move || router.push(Route::Settings))];
+    super::root(cx, app, "You", actions, move |cx| {
         two_columns(
             cx,
             theme,
+            move |cx| live_part(cx, app, who),
             move |cx| {
-                cx.hstack(move |cx| {
-                    avatar(cx, initials(&name), 64.0, theme);
-                    cx.vstack(move |cx| {
-                        cx.text(name.clone()).text_style(TextStyle::title(theme).weight(800)).max_lines(1);
-                        cx.text(if interests.is_empty() {
-                            "Nothing picked yet".to_string()
-                        } else {
-                            format!("{interests} \u{b7} {} pace", me.pace.label().to_lowercase())
-                        })
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                        .max_lines(2);
-                    })
-                    .gap(theme.xs)
-                    .flex_grow(1.0)
-                    .min_width(Dimension::Px(0.0));
-                })
-                .gap(theme.m)
-                .align_items(Align::Center)
-                .width(Dimension::Percent(100.0));
-
-                cx.hstack(move |cx| {
-                    for (label, figure, symbol) in
-                        [("Countries", visited_count.to_string(), "globe"), ("Saved", saved.to_string(), "bookmark"), ("Days planned", planned_days.to_string(), "calendar")]
-                    {
-                        StatTile::new(label, figure, theme).icon(symbol).mount(cx).width(Dimension::Auto).flex_grow(1.0);
-                    }
-                })
-                .flex_wrap(true)
-                .gap(theme.s)
-                .width(Dimension::Percent(100.0));
-
-                if !regions.is_empty() {
-                    section_heading(cx, "WHERE YOU HAVE BEEN", theme, None);
-                    cx.hstack(move |cx| {
-                        for region in regions {
-                            status_pill(cx, region, Tone::Accent, theme);
+                live(cx, app, move |cx| {
+                    let unread = store.unread_alerts();
+                    section_heading(cx, "Yours", theme, None);
+                    card(cx, theme, move |cx| {
+                        let rows: [(&str, &str, String, Run); 4] = [
+                            ("What you are after", "heart", "Interests and pace".into(), Box::new(move || editing.set(true))),
+                            (
+                                "Documents",
+                                "doc.text",
+                                format!("{} recorded", store.documents().len()),
+                                Box::new(move || router.push(Route::Documents)),
+                            ),
+                            (
+                                "Alerts",
+                                "bell",
+                                if unread == 0 { "All read".into() } else { format!("{unread} unread") },
+                                Box::new(move || router.push(Route::Notifications)),
+                            ),
+                            ("Lists", "list.bullet.rectangle", format!("{} of them", store.lists().len()), Box::new(move || router.push(Route::Lists))),
+                        ];
+                        for (index, (label, symbol, line, run)) in rows.into_iter().enumerate() {
+                            if index > 0 {
+                                divider(cx, theme);
+                            }
+                            ListRow::new(label, theme).icon(symbol).subtitle(line).grouped(true).mount(cx, run);
                         }
                     })
-                    .gap(theme.xs)
-                    .flex_wrap(true)
-                    .width(Dimension::Percent(100.0));
-                }
-
-                section_heading(cx, "BADGES", theme, None);
-                cx.hstack(move |cx| {
-                    for badge in Badge::ALL {
-                        badge_tile(cx, badge, badge.is_earned(tally), theme);
-                    }
-                })
-                .gap(theme.s)
-                .flex_wrap(true)
-                .width(Dimension::Percent(100.0));
-
-            },
-            move |cx| {
-                section_heading(cx, "SETTINGS", theme, None);
-                ListRow::new("What you are after", theme)
-                    .icon("heart")
-                    .subtitle("Interests and pace")
-                    .mount(cx, move || editing.set(true));
-                ListRow::new("Documents", theme)
-                    .icon("doc.text")
-                    .subtitle(format!("{} recorded", store.documents().len()))
-                    .mount(cx, move || router.push(Route::Documents));
-                ListRow::new("Alerts", theme)
-                    .icon("bell")
-                    .subtitle(match unread {
-                        0 => "All read".to_string(),
-                        n => format!("{n} unread"),
-                    })
-                    .mount(cx, move || router.push(Route::Notifications));
-                ListRow::new("Lists", theme)
-                    .icon("list.bullet.rectangle")
-                    .subtitle(format!("{lists} of them"))
-                    .mount(cx, move || router.push(Route::Lists));
-                ListRow::new("Settings", theme)
-                    .icon("gearshape")
-                    .subtitle("Appearance, units, data")
-                    .mount(cx, move || router.push(Route::Settings));
-
-            },
-        );
-        BottomSheet::new(theme).title("What you are after").detents(vec![0.5, 0.85]).mount(
-            cx,
-            editing,
-            move |cx| {
-                picker.mount(cx, theme);
-                segmented_control(cx, &paces, pace, theme);
-                button(cx, "Save", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(
-                    move || {
-                        if !form.submit() {
-                            return;
-                        }
-                        let interests = picker.interests();
-                        let p = Pace::ALL[pace.get().min(Pace::ALL.len() - 1)];
-                        store.update_traveller(move |me| {
-                            me.interests = interests;
-                            me.pace = p;
-                        });
-                        editing.set(false);
-                        app.confirm(StatusKind::Success, "Saved");
-                    },
-                );
+                    .gap(0.0)
+                    .padding(Theme::inset_vh(theme.xs, theme.m));
+                });
             },
         );
     });
+    BottomSheet::new(theme).title("What you are after").detents(vec![0.55, 0.9]).mount_native(cx, editing, move |cx| {
+        picker.mount(cx, theme);
+        let paces: Vec<&str> = Pace::ALL.iter().map(|p| p.label()).collect();
+        SegmentedControl::new(&paces, theme).mount_native(cx, "Pace", pace);
+        button(cx, "Save", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
+            if !form.submit() {
+                return;
+            }
+            let interests = picker.interests();
+            let p = Pace::ALL[pace.get().min(Pace::ALL.len() - 1)];
+            store.update_traveller(move |me| {
+                me.interests = interests;
+                me.pace = p;
+            });
+            editing.set(false);
+            app.confirm(StatusKind::Success, "Saved");
+        });
+    });
+}
+
+fn live_part(cx: &mut UiContext<'_>, app: App, part: fn(&mut UiContext<'_>, App)) {
+    live(cx, app, move |cx| part(cx, app));
+}
+
+/// The traveller, what they have done, and the countries they have been to, as the pictures of them.
+fn who(cx: &mut UiContext<'_>, app: App) {
+    let (theme, store) = (app.theme, app.store);
+    let me = store.traveller();
+    let visited: Vec<_> = store.countries().into_iter().filter(|c| me.visited.contains(&c.id)).collect();
+    let journeys = store.journeys();
+    let tally = Tally { visited: visited.len(), saved: store.saved().len(), lists: store.lists().len(), journeys: journeys.len() };
+    let planned = days_planned(&journeys);
+    let name = if me.name.trim().is_empty() { "Traveller".to_string() } else { me.name.clone() };
+    let interests = and_list(&me.interests.iter().map(|i| i.label()).collect::<Vec<_>>());
+    let line = if interests.is_empty() { "Nothing picked yet".to_string() } else { format!("{interests}, at a {} pace", me.pace.label().to_lowercase()) };
+    let style = crate::ui::fills(Fit::of(cx.viewport()), crate::ui::headline_style(theme).size(28.0).color(theme.ink), &name);
+    let is_large = cx.viewport().font_scale > 1.4;
+    cx.hstack(move |cx| {
+        avatar(cx, initials(&name), 72.0, theme);
+        cx.vstack(move |cx| {
+            cx.text(name).text_style(style).max_lines(2);
+            cx.text(line).text_style(TextStyle::label(theme).weight(400).color(theme.ink_secondary));
+        })
+        .gap(2.0)
+        .flex_grow(1.0)
+        .min_width(Dimension::Px(0.0));
+    })
+    .flex_wrap(is_large)
+    .gap(theme.l)
+    .align_items(Align::Center)
+    .width(Dimension::Percent(100.0));
+
+    divider(cx, theme);
+    cx.hstack(move |cx| {
+        for (symbol, label, figure) in
+            [("globe", "Countries", tally.visited), ("bookmark", "Saved", tally.saved), ("calendar", "Days planned", planned as usize)]
+        {
+            crate::ui::fact(cx, symbol, label, &figure.to_string(), theme);
+        }
+    })
+    .flex_wrap(true)
+    .gap(theme.m)
+    .width(Dimension::Percent(100.0));
+    divider(cx, theme);
+
+    if !visited.is_empty() {
+        section_heading(cx, "Where you have been", theme, None);
+        let size = crate::ui::poster_size(cx.viewport(), theme, (132.0, 164.0), visited.iter().map(|c| c.name.as_str()));
+        let margin = Fit::of(cx.viewport()).margin();
+        let strip = cx
+            .scroll_view(ScrollAxis::Horizontal, move |cx| {
+                for country in visited {
+                    let place = PlaceRef::new(PlaceKind::Country, country.id);
+                    crate::ui::poster(cx, app, "been", place, size, country.region.label().to_string());
+                }
+            })
+            .gap(theme.s);
+        edge_to_edge(strip, margin);
+    }
+
+    section_heading(cx, "Badges", theme, None);
+    cx.hstack(move |cx| {
+        for badge in Badge::ALL {
+            badge_tile(cx, badge, badge.is_earned(tally), theme);
+        }
+    })
+    .gap(theme.s)
+    .flex_wrap(true)
+    .width(Dimension::Percent(100.0));
 }
 
 /// One badge: earned or not, and said either way rather than only coloured.
@@ -417,8 +428,7 @@ fn badge_tile(cx: &mut UiContext<'_>, badge: Badge, earned: bool, theme: Theme) 
     .flex_grow(1.0)
     .min_width(Dimension::Px(0.0))
     .corner_radius(theme.radius_card)
-    .background(if earned { theme.accent_soft } else { theme.surface_elevated })
-    .border(theme.hairline_width, theme.hairline)
+    .background(if earned { theme.tint_on_surface(theme.accent, 0x24) } else { theme.surface_elevated })
     .a11y_group()
     .a11y_label(spoken);
 }

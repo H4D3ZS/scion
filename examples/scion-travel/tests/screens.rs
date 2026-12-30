@@ -166,9 +166,11 @@ fn text_still_fits_when_the_phone_asks_for_bigger_type() {
         // And it is bigger type: a screen that ignored the setting would fit perfectly.
         let tallest = |h: &Harness| {
             let lines = h.rt.nodes().filter(|(id, n)| n.kind == WidgetKind::Text && !h.hidden(*id));
-            lines.filter_map(|(id, _)| h.layout.frame(id)).map(|f| f.height).fold(0.0f32, f32::max)
+            let lines = lines.filter_map(|(id, n)| Some((h.layout.frame(id)?.height, n.text.clone().unwrap_or_default())));
+            lines.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default()
         };
-        assert!(tallest(&h) > tallest(&small), "{} does not follow the type size", route.title());
+        let (large, usual) = (tallest(&h), tallest(&small));
+        assert!(large.0 > usual.0, "{} does not follow the type size: {large:?} and {usual:?}", route.title());
     }
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }
@@ -316,48 +318,39 @@ fn the_media_screens_run_their_media_to_the_edge_of_the_phone() {
     }
 }
 
+/// Every picture is a photograph in the package, says what is on it, and somebody is named for it.
 #[test]
-fn the_pictures_are_generated_and_say_so() {
-    // Clause: "No photograph of a real place appears anywhere, and the report says so." Every
-    // image in the application is a generated plate, loaded from the temporary directory, and
-    // every one that is announced says what it is.
-    let mut pictures = 0;
+fn the_pictures_are_photographs_with_a_name_under_them() {
+    let mut shown = std::collections::BTreeSet::new();
     for route in every_screen() {
         let h = screen(&route, viewport(375.0, false));
         for (id, n) in h.rt.nodes() {
-            // A symbol is an asset; anything else the application draws is a plate.
-            let Some((ImageSource::Url(url), _)) = &n.image else { continue };
-            pictures += 1;
-            assert!(url.starts_with("file://"), "{route:?}: {url} is not a local generated plate");
-            assert!(url.contains("scion-travel-plate-"), "{route:?}: {url} is not one of this lab's plates");
+            let Some((ImageSource::Asset(name), _)) = &n.image else { continue };
+            let Some(key) = name.strip_prefix("assets/pictures/").and_then(|file| file.strip_suffix(".jpg")) else { continue };
+            let picture = scion_travel::media::picture(key);
+            assert_eq!(picture.key, key, "{route:?}: {key} is not in the table");
             if !h.rt.is_a11y_hidden(id) {
-                let label = n.a11y_label.as_deref().unwrap_or("nothing at all");
-                assert!(label.contains("Not a photograph"), "{route:?}: a plate announced as {label:?}");
+                assert_eq!(n.a11y_label.as_deref(), Some(picture.shows), "{route:?}");
             }
+            shown.insert(key.to_string());
         }
     }
-    assert!(pictures > 50, "only {pictures} pictures in a whole application about places");
-    let h = screen(&Route::Gallery(1), viewport(375.0, false));
-    assert!(h.shows("Not a photograph of the real place."), "the gallery does not say what it is showing");
+    assert!(shown.len() > 40, "only {} pictures in a whole application about places", shown.len());
+    let credits = screen(&Route::Credits, viewport(375.0, false));
+    for picture in scion_travel::media::PICTURES {
+        assert!(credits.shows(&picture.credit()), "nobody is thanked for {}", picture.key);
+    }
 }
 
 #[test]
-fn the_map_is_honest_about_not_being_a_map() {
-    // Clause 11: the fallback is labelled as such in the application, not passed off as a map.
+fn a_drawn_plan_does_not_pass_for_a_map() {
+    // Clause 11: the fallback is labelled as such in the application.
     let h = screen(&Route::Map(1), viewport(375.0, false));
     // It is the plan that is on the screen, and not an empty slot for a map no host has registered.
     assert!(h.rt.nodes().all(|(_, n)| n.kind != WidgetKind::PlatformView), "a map nothing draws is mounted");
-    assert!(h.shows("Not a map"), "{:?}", h.texts());
-    assert!(h.shows("drawn plan"), "{:?}", h.texts());
-    let pins =
-        h.rt.nodes()
-            .filter(|(id, n)| {
-                !h.hidden(*id)
-                    && n.a11y_role == A11yRole::Button
-                    && n.a11y_label.as_deref().is_some_and(|l| l.contains("pin "))
-            })
-            .count();
-    assert_eq!(pins, 3, "a pin per attraction of the city");
+    assert!(h.shows("A drawn plan."), "{:?}", h.texts());
+    let is_pin = |n: &UiNode| n.a11y_role == A11yRole::Button && n.a11y_label.as_deref().is_some_and(|l| l.contains("pin "));
+    assert_eq!(h.rt.nodes().filter(|(id, n)| !h.hidden(*id) && is_pin(n)).count(), 3, "a pin for each sight of the city");
 }
 
 #[test]
@@ -374,7 +367,7 @@ fn a_wide_window_shows_columns_and_no_stretched_phone() {
     }
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
     for (route, first, second) in
-        [(Route::Journey(1), "Stops", "THE DAYS"), (Route::City(1), "EVERYTHING TO SEE", "ON THE MAP"), (Route::Traveller, "BADGES", "SETTINGS")]
+        [(Route::Journey(1), "Packing", "Day by day"), (Route::City(1), "What to see", "On the map"), (Route::Traveller, "Badges", "Yours")]
     {
         let wide = screen(&route, viewport(834.0, false));
         assert!(place(&wide, second).x > place(&wide, first).x + 200.0, "{}: beside each other", route.title());

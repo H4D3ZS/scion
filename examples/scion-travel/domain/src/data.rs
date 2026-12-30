@@ -1,9 +1,8 @@
 //! The world the application knows about, and the traveller's own things in it.
 //!
-//! Everything here is synthetic and written down, not fetched: twelve countries, twenty-four
-//! cities and sixty attractions, plus the journeys, lists, documents and alerts a traveller
-//! accumulates. A place's media plate is generated from its `seed` by the app, so the
-//! same place always looks the same and no photograph of anywhere real appears in the application.
+//! Everything here is written down, not fetched: twelve countries, twenty-four cities and seventy-two sights
+//! ([`crate::sights`]). The places are real. What a day or a ticket costs, and when a door opens, are round figures for a
+//! demonstration. The journeys, lists, documents and alerts of the traveller are made up.
 
 use serde::{Deserialize, Serialize};
 
@@ -291,7 +290,7 @@ pub fn interests_of(mask: u32) -> Vec<Interest> {
 /// A country, as a guide describes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Country {
-    /// Stable id, also the media seed.
+    /// Stable id, which its picture is found by.
     pub id: u32,
     /// Its name.
     pub name: String,
@@ -318,7 +317,7 @@ pub struct Country {
 /// A city, which is what a traveller actually goes to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct City {
-    /// Stable id, also the media seed.
+    /// Stable id, which its picture is found by.
     pub id: u32,
     /// The country it is in.
     pub country: u32,
@@ -341,7 +340,7 @@ pub struct City {
 /// Something to go and see.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Attraction {
-    /// Stable id, also the media seed.
+    /// Stable id, which its picture is found by.
     pub id: u32,
     /// The city it is in.
     pub city: u32,
@@ -361,7 +360,9 @@ pub struct Attraction {
     pub minutes: u32,
     /// What a guide would tell you.
     pub tip: String,
-    /// Where it is on the city's map, as a fraction of the map's width and height.
+    /// Where it is on the earth: latitude and longitude.
+    pub place: (f64, f64),
+    /// Where it is on a drawn plan of the city, as a fraction of its width and height.
     pub at: (f32, f32),
     /// What it is good for.
     pub interests: Vec<Interest>,
@@ -370,7 +371,7 @@ pub struct Attraction {
 /// A curated set of places with a cover and a reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Collection {
-    /// Stable id, also the media seed.
+    /// Stable id, which its picture is found by.
     pub id: u32,
     /// Its title.
     pub title: String,
@@ -447,7 +448,7 @@ pub struct JourneyDay {
 /// A trip, planned or taken.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Journey {
-    /// Stable id, also the media seed.
+    /// Stable id, which its picture is found by.
     pub id: u32,
     /// Its name.
     pub name: String,
@@ -501,7 +502,7 @@ pub struct ChecklistItem {
 /// A list the traveller made.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TravelList {
-    /// Stable id, also the media seed.
+    /// Stable id, which its picture is found by.
     pub id: u32,
     /// Its name.
     pub name: String,
@@ -697,7 +698,7 @@ pub struct Atlas {
 pub fn generate(today: Day) -> Atlas {
     let countries = countries();
     let cities = cities();
-    let attractions = attractions(&cities);
+    let attractions = crate::sights::attractions(&cities);
     let collections = vec![
         Collection {
             id: 1,
@@ -794,15 +795,15 @@ pub fn generate(today: Day) -> Atlas {
         Alert {
             id: 2,
             group: "Documents".into(),
-            title: "Travel insurance expires in 41 days".into(),
+            title: "Your travel insurance runs out soon".into(),
             detail: "It covers the trip to Lisbon, and nothing after it.".into(),
             read: false,
         },
         Alert {
             id: 3,
             group: "Journeys".into(),
-            title: "Coastal Portugal starts in 23 days".into(),
-            detail: "Three of the eleven things on your packing list are done.".into(),
+            title: "Coastal Portugal is the next one".into(),
+            detail: "The packing list and the first day are ready for another look.".into(),
             read: true,
         },
         Alert {
@@ -855,6 +856,50 @@ type CountryRow = (
 
 /// One row of the city fixture: `(name, country, line, temperature, days, cost, interests)`.
 type CityRow = (&'static str, u32, &'static str, i32, u32, u32, &'static [Interest]);
+
+/// What each country is like, in the order of [`countries`].
+const ABOUT: [&str; 12] = [
+    "A long coast, a short list of motorways, and lunch at one. The north is granite and green, and the south is a beach with castles.",
+    "Trains that apologise for a minute, and mountains with nobody on them an hour later. Everything is done properly, soup included.",
+    "Cities the colour of the earth they stand on, and behind them the Atlas, with snow on it. You will be asked in for tea.",
+    "Desert at the sea, ice in the middle and jungle behind it. What people built up there still stands without mortar.",
+    "Every town has one thing that would be famous anywhere else. Choose three towns, not ten.",
+    "Long, thin and always cooking. The north has rice terraces and winter, and the south has neither.",
+    "Six thousand islands, and a mainland that people forget. The ferries set the pace, and it is a good one.",
+    "Eight of the highest mountains, and villages where the path is the main street. You do not have to climb anything.",
+    "Colour on every wall, corn in every shape, and ruins that are older than the word for them.",
+    "Two islands with more sheep than people and more views than either. Drive slowly. There is another one after the bend.",
+    "Fire below, ice above, and a road around it all. In summer it does not get dark, and in winter it hardly gets light.",
+    "A small country with a very old road through it. The desert is red, the sea is salt, and the bread is always warm.",
+];
+
+/// What each city is like, in the order of [`cities`].
+const CITIES: [&str; 24] = [
+    "Tiles on the houses, washing over the lanes, and a yellow tram that is really too wide for its street. It is steep, and there is a bench with a view at the top of everything.",
+    "The river does the work and the wine takes the credit. The old town falls down to the water in steps, and across it are the cellars.",
+    "An old harbour town with walls, and right behind it a coast that has been bitten into arches. Everything is ten minutes on foot.",
+    "Two thousand temples, and somebody is sweeping in front of each. It gets up early, and so should you.",
+    "Thirty-eight million people, and you can still hear a bicycle bell. Pick a line of the metro and get off where the name sounds good.",
+    "Louder than Tokyo, warmer, and prouder of its dinner. The signs move, the crabs are ten feet wide, and everybody talks to you.",
+    "Outside, donkeys and scooters and a thousand lamps. Then a small door, and behind it a courtyard with a fountain and no sound at all.",
+    "A mountain town that painted itself blue and never quite said why. There is nothing you have to see, which is the point.",
+    "The Incas laid the streets and the Spanish built on top, and after an earthquake it is always the lower half that stands. Take the first day slowly.",
+    "Grey sky, long beach, and the best lunch of your life. The city turns its back to the desert and looks at the sea.",
+    "A road cut into a cliff, with villages hanging from it. The bus drivers are artists, and the ferry is the better seat.",
+    "You could see one gallery a day for a month. Between them there is a river, a bridge with shops on it, and very good ice cream.",
+    "The motorcycles do not stop, so you walk, slowly, and they flow around you. By evening it feels like dancing.",
+    "In the evening they turn off the lights and hang out lanterns. The river takes care of the rest.",
+    "A hill with a temple, and around it a city that has better things to do than be old. Dinner is at ten.",
+    "What you stand on is the rim of a volcano, and the blue in the middle is where the rest of the island was.",
+    "The end of the road and the start of the path. People come to walk for two weeks and stay by the lake for three.",
+    "Three old royal cities have grown into one, with a temple at every corner and a bell at every temple.",
+    "Green stone, low houses, and a brass band around the next corner. Somebody is always getting married.",
+    "One town for the beach, one for the tacos, and a jungle in between with pools under it.",
+    "Everybody is about to jump off something. If you are not, there is a lake, a bakery and a great deal of mountain.",
+    "Small, steep and windy, with a harbour in the middle and more good coffee than it needs.",
+    "Tin houses in every colour, hot water out of the ground, and the whole of the north behind it.",
+    "A city that was cut and not built. It was lost for a thousand years, except to the people who lived in it.",
+];
 
 fn countries() -> Vec<Country> {
     use Budget::{Comfortable, Modest, Shoestring};
@@ -1002,13 +1047,7 @@ fn countries() -> Vec<Country> {
             name: (*name).into(),
             region: *region,
             tagline: (*tagline).into(),
-            summary: format!(
-                "{name} is at its best in {}. Expect {} days of {} and about {} a day at the pace most people keep.",
-                season.label().to_lowercase(),
-                7 + i % 5,
-                tagline.to_lowercase(),
-                budget.per_day()
-            ),
+            summary: format!("{} Come in {}, and leave yourself {} days.", ABOUT[i], season.label().to_lowercase(), 7 + i % 5),
             language: (*language).into(),
             currency: (*currency).into(),
             season: *season,
@@ -1062,64 +1101,13 @@ fn cities() -> Vec<City> {
             country: *country,
             name: (*name).into(),
             tagline: (*tagline).into(),
-            summary: format!(
-                "{tagline}. {days} days is about right for {name}; {} is what a day costs without trying hard, and the walk between anywhere worth seeing is short.",
-                cost
-            ),
+            summary: CITIES[i].into(),
             warmth: *warmth,
             day_cost: *cost,
             ideal_days: *days,
             interests: interests.to_vec(),
         })
         .collect()
-}
-
-fn attractions(cities: &[City]) -> Vec<Attraction> {
-    use Interest::{Adventure, Art, Food, History, Nature, Rest};
-    // Three per city: something to see, something to eat, something to walk.
-    const KINDS: [(&str, &str, Interest, u32, u32); 3] = [
-        ("Landmark", "the one thing everybody comes for", History, 18, 90),
-        ("Market", "where the city eats", Food, 0, 75),
-        ("Viewpoint", "the walk that earns the view", Nature, 0, 120),
-    ];
-    let mut out = Vec::new();
-    for city in cities {
-        for (k, (kind, blurb, interest, price, minutes)) in KINDS.iter().enumerate() {
-            let id = out.len() as u32 + 1;
-            let name = match k {
-                0 => format!("Old {}", city.name),
-                1 => format!("{} Market", city.name),
-                _ => format!("{} Hill", city.name),
-            };
-            let extra = match k {
-                0 => Art,
-                1 => Rest,
-                _ => Adventure,
-            };
-            out.push(Attraction {
-                id,
-                city: city.id,
-                name,
-                kind: (*kind).to_string(),
-                tagline: (*blurb).to_string(),
-                summary: format!(
-                    "In {}, this is {blurb}. Allow {} minutes; it is busiest in the middle of the day and quietest within an hour of opening.",
-                    city.name, minutes
-                ),
-                hours: if k == 1 { "06:00 – 14:00, closed Mondays".into() } else { "09:00 – 18:00, daily".into() },
-                price: *price,
-                minutes: *minutes,
-                tip: match k {
-                    0 => "Go first thing. The queue triples by eleven.".into(),
-                    1 => "Eat where the staff of the other stalls are eating.".into(),
-                    _ => "The last ten minutes are the steep part. It is worth it.".into(),
-                },
-                at: (0.18 + 0.3 * (k as f32), 0.26 + 0.19 * ((city.id % 3) as f32) + 0.12 * (k as f32)),
-                interests: vec![*interest, extra],
-            });
-        }
-    }
-    out
 }
 
 /// A packing list, written as `(what, which group, packed already)`.

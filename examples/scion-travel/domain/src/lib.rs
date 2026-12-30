@@ -12,5 +12,6 @@
 pub mod data;
 pub mod discovery;
 pub mod saved;
+pub mod sights;
 pub mod traveller;
 pub mod trip;

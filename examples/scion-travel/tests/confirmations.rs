@@ -75,7 +75,7 @@ fn a_change_the_disk_refused_is_not_called_saved() {
     // Once the disk takes it, so does the confirmation.
     fs::remove_dir(part).unwrap();
     assert!(h.tap("Dismiss notification", A11yRole::Button));
-    assert!(h.tap("Save Lisbon", A11yRole::Button));
+    assert!(h.tap("Remove Lisbon from saved", A11yRole::Button));
     assert_eq!(toast(&h).as_deref(), Some("Lisbon removed"));
 }
 
@@ -84,14 +84,16 @@ fn no_screen_claims_a_save_the_disk_refused() {
     // Each of these said "Saved", "Renamed", "Journey created" or the like whatever happened.
     type Drive = fn(&mut Harness) -> bool;
     let cases: [(&str, Route, Drive); 7] = [
-        ("settings", Route::Settings, |h| h.tap_text("Save")),
-        ("rename", Route::ListDetail(1), |h| h.enter("Name", "Sooner") && h.tap_text("Rename")),
+        ("settings", Route::Settings, |h| h.tap_text("Dark")),
+        ("rename", Route::ListDetail(1), |h| {
+            h.tap("Rename", A11yRole::Button) && h.enter("Name", "Sooner") && h.tap_text("Save")
+        }),
         ("journey", Route::JourneyForm(None), |h| h.enter("Name", "New") && h.tap_text("Create")),
         ("edit", Route::JourneyForm(Some(1)), |h| h.tap_text("Save")),
         ("stop", Route::AddStop(1, 0), |h| h.tap("Lagos, Portugal", A11yRole::Button) && h.tap_text("Add it")),
         ("unsave", Route::Saved, |h| h.tap_text("Delete")),
         ("list", Route::Lists, |h| {
-            h.tap_text("Start a list") && h.enter("Name", "Winter") && h.tap_text("Create")
+            h.tap("Start a list", A11yRole::Button) && h.enter("Name", "Winter") && h.tap_text("Create")
         }),
     ];
     for (name, route, drive) in cases {

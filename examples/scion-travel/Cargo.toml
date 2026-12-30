@@ -16,8 +16,10 @@ devtools = ["scion/devtools"]
 
 [dependencies]
 travel-domain = { path = "domain" }
-scion.workspace = true
+# The clock of the status bar is white over a picture.
+scion = { workspace = true, features = ["sdk-system-ui"] }
 serde.workspace = true
+scion-plugin-apple-mapkit = { path = "../plugin-tour/.scion/plugins/scion-plugin-apple-mapkit" }
 
 [dev-dependencies]
 scion-layout.workspace = true

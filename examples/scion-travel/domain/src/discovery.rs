@@ -118,7 +118,11 @@ pub fn search(atlas: &Atlas, query: &str, filter: &Filter) -> Found {
         attractions: atlas
             .attractions
             .iter()
-            .filter(|x| hit(&x.name) || hit(&x.kind) || hit(&x.tagline))
+            // Who asks for a city wants to know what there is to see in it.
+            .filter(|x| {
+                let is_there = || atlas.cities.iter().any(|city| city.id == x.city && hit(&city.name));
+                hit(&x.name) || hit(&x.kind) || hit(&x.tagline) || is_there()
+            })
             .filter(|x| !filter.is_active() || attraction_passes(atlas, filter, x))
             .take(MOST_ATTRACTIONS)
             .cloned()
@@ -165,10 +169,13 @@ pub fn feature(atlas: &Atlas) -> Option<City> {
     atlas.cities.iter().find(suits).or_else(|| atlas.cities.first()).cloned()
 }
 
-/// Up to `limit` cities in countries the traveller has not been to, which is what "somewhere new" means.
+/// Up to `limit` cities in countries the traveller has not been to, which is what "somewhere new" means. The one that is
+/// [`feature`]d stands over them already.
 #[must_use]
 pub fn somewhere_new(atlas: &Atlas, limit: usize) -> Vec<City> {
-    atlas.cities.iter().filter(|c| !atlas.traveller.visited.contains(&c.country)).take(limit).cloned().collect()
+    let shown = feature(atlas).map(|city| city.id);
+    let is_new = |c: &&City| !atlas.traveller.visited.contains(&c.country) && Some(c.id) != shown;
+    atlas.cities.iter().filter(is_new).take(limit).cloned().collect()
 }
 
 /// Up to `limit` cities in the traveller's home region.
@@ -236,6 +243,7 @@ mod tests {
             price: 0,
             minutes: 60,
             tip: String::new(),
+            place: (0.0, 0.0),
             at: (0.5, 0.5),
             interests: vec![interest],
         }
@@ -379,6 +387,8 @@ mod tests {
         assert_ne!(feature(&atlas).expect("another").country, first.country);
         assert!(somewhere_new(&atlas, 24).iter().all(|c| !atlas.traveller.visited.contains(&c.country)));
         assert_eq!(somewhere_new(&atlas, 2).len(), 2);
+        let shown = feature(&atlas).expect("a feature").id;
+        assert!(somewhere_new(&atlas, 24).iter().all(|c| c.id != shown), "it stands over them already");
 
         atlas.traveller.visited = atlas.countries.iter().map(|c| c.id).collect();
         assert_eq!(feature(&atlas).as_ref(), atlas.cities.first(), "someone who has been everywhere");

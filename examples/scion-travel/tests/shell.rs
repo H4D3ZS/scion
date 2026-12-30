@@ -97,7 +97,7 @@ fn the_dock_names_every_tab_of_the_specification() {
             .filter(|(id, n)| n.a11y_role == A11yRole::Tab && !h.hidden(*id))
             .filter_map(|(_, n)| n.a11y_label.clone())
             .collect();
-    assert_eq!(tabs, ["Discover", "Saved", "Journeys", "You"], "the four tabs as frozen, in order");
+    assert_eq!(tabs, ["Discover", "Saved", "Journeys", "You", "Search"], "the search is a tab of its own, at the end");
 }
 
 #[test]
@@ -185,21 +185,21 @@ fn the_shell_restores_the_tab_the_traveller_left_on() {
     // The dock is a router with four stacks. Leaving a tab three screens deep and coming back has to
     // find it three screens deep, with the other tab untouched by any of it.
     let mut h = app(true, phone(false));
-    assert!(h.shows("SOMEWHERE NEW"), "the first tab is Discover: {:?}", h.texts());
+    assert!(h.shows("Somewhere new"), "the first tab is Discover: {:?}", h.texts());
     assert!(h.tap("Journeys", A11yRole::Tab), "no Journeys tab in the dock");
-    assert!(h.shows("Plan a journey") && !h.shows("SOMEWHERE NEW"), "{:?}", h.texts());
+    assert!(h.shows("Kyoto in blossom") && !h.shows("Somewhere new"), "{:?}", h.texts());
     let row = h.rt.nodes().find_map(|(id, n)| {
         let label = n.a11y_label.as_deref().filter(|l| l.starts_with("Coastal Portugal,") && !h.hidden(id));
         label.map(str::to_string)
     });
     assert!(h.tap(&row.expect("the journey"), A11yRole::Button));
-    assert!(h.shows("THE DAYS"), "the journey did not open: {:?}", h.texts());
+    assert!(h.shows("Day by day"), "the journey did not open: {:?}", h.texts());
 
     assert!(h.tap("You", A11yRole::Tab), "no Traveller tab in the dock");
-    assert!(h.shows("Alex Rivera") && !h.shows("THE DAYS"), "{:?}", h.texts());
+    assert!(h.shows("Alex Rivera") && !h.shows("Day by day"), "{:?}", h.texts());
 
     assert!(h.tap("Journeys", A11yRole::Tab));
-    assert!(h.shows("THE DAYS"), "the tab forgot the journey it was on: {:?}", h.texts());
+    assert!(h.shows("Day by day"), "the tab forgot the journey it was on: {:?}", h.texts());
     assert!(h.tap("Back", A11yRole::Button));
-    assert!(h.shows("Plan a journey"), "and there is no way back up it: {:?}", h.texts());
+    assert!(h.shows("Kyoto in blossom"), "and there is no way back up it: {:?}", h.texts());
 }

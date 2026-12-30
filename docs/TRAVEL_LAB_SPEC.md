@@ -97,6 +97,21 @@ the platform image pipeline by `file://` URL, exactly as `scion-gallery` does fo
 Captions and alternative text are written as data beside each plate. No photograph of a real place
 appears anywhere, and the report says so.
 
+## Amendments, 2026-12-31
+
+The list of screens and what each has to do stand as they were frozen. Three things changed, by decision of the owner:
+
+- **Photographs instead of generated plates** (*Media*, clause 7). Every picture is a photograph of the place it stands for, taken from
+  Wikimedia Commons under CC0, the public domain or CC BY, cut and made smaller, and kept in the package. Who took it and on what
+  terms is in `examples/scion-travel/assets/CREDITS.md`, on a page of the application (27, *Photographs*) and under each picture of a
+  gallery. A test holds the three to each other.
+- **The sights are real** and stand where they are on the earth. Prices, opening hours and how long to allow stay round figures for a
+  demonstration, and the page of a sight says so.
+- **The map is a map where the platform has one** (clause 11): Apple's, on an iPhone and a Mac. It fetches its own tiles, which is the only
+  use of a network. Elsewhere the plan is drawn from the same coordinates, true to scale, and labelled as a plan.
+
+Search is a tab of its own, the fifth, because a new iPhone sets it apart.
+
 ## Out of scope
 
 Real network access, real map tiles, booking, accounts, currency conversion rates, offline tile

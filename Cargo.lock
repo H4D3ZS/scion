@@ -3298,6 +3298,7 @@ version = "0.1.0"
 dependencies = [
  "scion-framework",
  "scion-layout",
+ "scion-plugin-apple-mapkit",
  "scion-ui",
  "serde",
  "travel-domain",

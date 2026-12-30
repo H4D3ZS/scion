@@ -6,9 +6,9 @@
 //! budget, documents, notifications and settings. Where the Finance Lab is tables and figures,
 //! this one is **media, editorial type and motion a finger drives**.
 //!
-//! Its world is synthetic and its photography is generated ([`media`]): no network, no licence,
-//! and no photograph of a real place anywhere in it. What the traveller does with that world is
-//! kept in `scion::storage`, so a second launch opens where the first one stopped.
+//! The places in it are real, and so are its photographs, which are in the package with the names of those who took them
+//! ([`media`]). Nothing is fetched but the tiles of a map, by the system. What the traveller does with this world is kept in
+//! `scion::storage`, so a second launch opens where the first one stopped.
 //!
 //! [`build_travel`] is the testable entry point: it returns the [`App`](ui::App) handle the
 //! headless tests drive. [`build_app`] is what `run_app` and `android_entry!` call.
@@ -40,10 +40,24 @@ use routes::Route;
 use store::Store;
 use ui::App;
 
+pub use ui::theme_for;
+
 /// Whether the tabs may be shown: the introduction is done.
 ///
 /// A gate predicate is a plain function pointer, so what it reads has to outlive any one build.
 static ACCESS: AtomicBool = AtomicBool::new(false);
+
+// The store of the application that was built last, which is the one a fixture of [`routes`] puts into another state.
+thread_local! {
+    static MOUNTED: Cell<Option<Store>> = const { Cell::new(None) };
+}
+
+/// Runs `change` on the store of the application that `rt` shows.
+pub(crate) fn with_mounted(rt: &mut Runtime, change: impl FnOnce(Store)) {
+    if let Some(store) = MOUNTED.with(Cell::get) {
+        rt.enter(|| change(store));
+    }
+}
 
 // Today, as the application sees it: read once and then fixed for the whole session, so a countdown
 // does not change under the traveller, and settable so a test and a screenshot always show the same
@@ -140,12 +154,6 @@ pub fn build_travel(cx: &mut UiContext<'_>) -> App {
     mount(cx, store)
 }
 
-/// The skin: soft cream and warm ink in light, deep stone in dark. Hospitality, not fintech.
-#[must_use]
-pub fn theme_for(dark: bool) -> Theme {
-    Preset::Warm.theme(dark)
-}
-
 /// The handle every screen is given: the store, the router, the theme and the state that has to
 /// outlive one screen (the filter, the search box, the comparison, the sheet).
 fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Theme) -> App {
@@ -162,6 +170,7 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
         query: cx.create_signal(String::new()),
         compare: cx.create_signal((first, second)),
         filing: cx.create_signal(None),
+        flight: cx.create_signal(None),
     };
     // Back where the traveller was after the system ended the app. The search box comes back by itself.
     cx.restores(app.compare);
@@ -191,6 +200,7 @@ pub fn build_screen(cx: &mut UiContext<'_>, store: Store, route: &Route) -> App 
 /// Builds the application over a store the caller made, for a test that wants its own data or no
 /// file.
 pub fn mount(cx: &mut UiContext<'_>, store: Store) -> App {
+    MOUNTED.with(|mounted| mounted.set(Some(store)));
     let theme = theme_for(cx.viewport().dark_mode);
     let onboarded = store.traveller().onboarded;
     ACCESS.store(onboarded, Ordering::Relaxed);
@@ -206,8 +216,25 @@ pub fn mount(cx: &mut UiContext<'_>, store: Store) -> App {
 
     let app = handle(cx, store, router, theme);
 
+    // A page that begins with a picture has the clock in white. Every other page gives it back to the system.
+    let current = router.select_current();
+    cx.use_effect(move || {
+        use scion::sdk::system_ui::{StatusBarStyle, set_status_bar};
+        if !current.get().begins_with_a_picture() {
+            set_status_bar(StatusBarStyle::default());
+        }
+    });
+
     cx.zstack(move |cx| {
-        RouterHost::new(router).transition_style(TransitionStyle::Ios).mount_with_tabs(
+        RouterHost::new(router)
+            .transition_style(TransitionStyle::Ios)
+            .tab_bar(TabBarStyle::Native)
+            .tab_badges(move |tab| {
+                let unread = store.unread_alerts();
+                (tab == Route::YOU_TAB && unread > 0).then(|| unread.to_string())
+            })
+            .search_tab(Route::SEARCH_TAB)
+            .mount_with_tabs(
             cx,
             &Route::TABS,
             theme,
@@ -215,7 +242,7 @@ pub fn mount(cx: &mut UiContext<'_>, store: Store) -> App {
                 screens::screen(cx, app, route);
             },
         );
-        toast_host(cx, app.toasts, theme);
+        toast_host_over(cx, app.toasts, theme, NATIVE_TAB_BAR_HEIGHT + theme.s);
         screens::saved::filing_sheet(cx, app);
     })
     .background(theme.surface)

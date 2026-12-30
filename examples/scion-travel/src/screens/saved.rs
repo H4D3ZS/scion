@@ -4,98 +4,74 @@ use scion::prelude::*;
 
 use crate::data::{PlaceKind, PlaceRef};
 use crate::domain::saved::{LONGEST_LIST_NAME, grouped};
+use crate::media::of_place;
 use crate::routes::Route;
-use crate::ui::{App, nothing_here, plate, section_heading};
+use crate::ui::{App, card, live, nothing_here, photo, place_row, section_heading};
+
+use super::{Head, action};
 
 /// 13 — everything saved, grouped by what it is, each row swipeable away.
 pub fn saved(cx: &mut UiContext<'_>, app: App) {
-    let (theme, store, router) = (app.theme, app.store, app.router);
-    let groups = grouped(&store.saved());
-    let lists = store.lists().len();
-
-    super::root(cx, app, "Saved", move |cx| {
-        if groups.is_empty() {
-            nothing_here(
-                cx,
-                "bookmark",
-                "Nothing saved yet",
-                "Tap the bookmark on any country, city or place and it turns up here.",
-                theme,
-                Some(("Find somewhere", Box::new(move || router.switch_tab(0)))),
-            );
-            return;
-        }
-        ListRow::new("Your lists", theme)
-            .icon("list.bullet.rectangle")
-            .subtitle(match lists {
-                0 => "None yet".to_string(),
-                1 => "1 list".to_string(),
-                n => format!("{n} lists"),
-            })
-            .mount(cx, move || router.push(Route::Lists));
-
-        for (kind, places) in groups {
-            let heading = match kind {
-                PlaceKind::Country => "COUNTRIES",
-                PlaceKind::City => "CITIES",
-                PlaceKind::Attraction => "PLACES",
-            };
-            section_heading(cx, heading, theme, None);
-            ResponsiveGrid::with_min_width(280.0).gap(theme.m).mount(cx, move |cx| {
-                for place in places {
-                    saved_row(cx, app, place);
-                }
-            });
-        }
+    let router = app.router;
+    let actions = vec![action("list.bullet.rectangle", "Your lists", move || router.push(Route::Lists))];
+    super::root(cx, app, "Saved", actions, move |cx| {
+        live(cx, app, move |cx| saved_places(cx, app));
     });
 }
 
-/// One saved place: a plate, its name, what it is, and a swipe that removes it.
+fn saved_places(cx: &mut UiContext<'_>, app: App) {
+    let (theme, store, router) = (app.theme, app.store, app.router);
+    let groups = grouped(&store.saved());
+    if groups.is_empty() {
+        nothing_here(
+            cx,
+            "bookmark",
+            "Nothing saved yet",
+            "Tap the bookmark on any country, city or sight and it turns up here.",
+            theme,
+            Some(("Find somewhere", Box::new(move || router.switch_tab(0)))),
+        );
+        return;
+    }
+    for (kind, places) in groups {
+        let heading = match kind {
+            PlaceKind::Country => "Countries",
+            PlaceKind::City => "Cities",
+            PlaceKind::Attraction => "Sights",
+        };
+        section_heading(cx, heading, theme, None);
+        ResponsiveGrid::with_min_width(300.0).gap(theme.s).mount(cx, move |cx| {
+            for place in places {
+                saved_row(cx, app, place);
+            }
+        });
+    }
+}
+
+/// One saved place, with a swipe that files it or takes it off. Taking it off can be taken back.
 fn saved_row(cx: &mut UiContext<'_>, app: App, place: PlaceRef) {
     let (theme, store) = (app.theme, app.store);
-    let (name, what, seed) = store.describe(place);
-    let gone = name.clone();
-    let alt = name.clone();
-    let spoken = format!("{name}, {what}");
+    let (name, _) = store.describe(place);
+    let line = match place.kind {
+        PlaceKind::Country => store.country(place.id).map(|country| country.tagline),
+        PlaceKind::City => store.city(place.id).map(|city| city.tagline),
+        PlaceKind::Attraction => store.attraction(place.id).map(|sight| sight.tagline),
+    };
     let actions = vec![
         SwipeAction::new("File", "folder", theme.info, move || app.filing.set(Some(place))),
         SwipeAction::delete(theme, move || {
             store.unsave(place);
-            app.confirm(StatusKind::Info, format!("{gone} removed"));
+            app.can_undo(format!("{name} removed"), move || {
+                store.toggle_saved(place);
+            });
         }),
     ];
     swipe_action_row(cx, actions, theme, move |cx| {
-        cx.hstack(move |cx| {
-            cx.zstack(move |cx| {
-                plate(cx, seed, &alt, theme).a11y_hidden(true);
-            })
-            .width(Dimension::Px(64.0))
-            .height(Dimension::Px(64.0))
-            .flex_shrink(0.0)
-            .corner_radius(theme.radius_card)
-            .background(theme.stage);
-            cx.vstack(move |cx| {
-                cx.text(name.clone()).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
-                cx.text(what).text_style(TextStyle::caption(theme).color(theme.ink_secondary)).max_lines(1);
-            })
-            .gap(2.0)
-            .flex_grow(1.0)
-            .min_width(Dimension::Px(0.0));
-            Icon::system(chevron_forward(cx.viewport()), 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
-        })
-        .gap(theme.m)
-        .align_items(Align::Center)
-        .padding(Theme::inset_vh(theme.s, theme.m))
-        .min_height(Dimension::Px(80.0))
-        .width(Dimension::Percent(100.0))
-        .background(theme.surface_elevated)
-        .corner_radius(theme.radius_card)
-        .a11y_group()
-        .a11y_label(spoken)
-        .a11y_role(A11yRole::Button)
-        .interactive_press()
-        .on_tap(move || app.open(place));
-    });
+        cx.vstack(move |cx| place_row(cx, app, "saved", place, line.unwrap_or_default(), None))
+            .background(theme.surface)
+            .width(Dimension::Percent(100.0));
+    })
+    .corner_radius(0.0);
 }
 
 /// The name of a list, under the one rule for it, whether it is being given or changed.
@@ -107,63 +83,65 @@ fn list_name(cx: &UiContext<'_>, initial: &str) -> Field {
     )
 }
 
-/// 14 — the traveller's own lists: start one, rename it, throw it away.
+/// 14 — the traveller's own lists: start one, open it, throw it away.
 pub fn lists(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
-    let all = store.lists();
     let naming = cx.create_signal(false);
     let fresh = list_name(cx, "");
     let form = Form::new(cx, vec![fresh]);
-
-    super::pushed(cx, app, "Lists", move |cx| {
-        button(cx, "Start a list", ButtonVariant::Primary, theme)
-            .width(Dimension::Percent(100.0))
-            .on_tap(move || naming.set(true));
-        if all.is_empty() {
-            nothing_here(
-                cx,
-                "list.bullet.rectangle",
-                "No lists yet",
-                "A list is somewhere to put places that belong together: a winter, a coast, a honeymoon.",
-                theme,
-                None,
-            );
-        } else {
+    let actions = vec![action("plus", "Start a list", move || naming.set(true))];
+    super::pushed_with(cx, app, "Lists", actions, move |cx| super::reading(cx, theme, move |cx| {
+        live(cx, app, move |cx| {
+            let all = store.lists();
+            if all.is_empty() {
+                nothing_here(
+                    cx,
+                    "list.bullet.rectangle",
+                    "No lists yet",
+                    "A list is somewhere to put places that belong together: a winter, a coast, a honeymoon.",
+                    theme,
+                    Some(("Start one", Box::new(move || naming.set(true)))),
+                );
+                return;
+            }
             for list in all {
                 let (id, name) = (list.id, list.name.clone());
-                let count = list.places.len();
-                let gone = name.clone();
+                let places = match list.places.len() {
+                    0 => "Empty".to_string(),
+                    1 => "1 place".to_string(),
+                    n => format!("{n} places"),
+                };
+                let picture = list.places.first().map_or_else(|| crate::media::picture("c01"), |place| of_place(*place));
                 let actions = vec![SwipeAction::delete(theme, move || {
+                    let gone = list.clone();
                     store.delete_list(id);
-                    app.confirm(StatusKind::Info, format!("{gone} deleted"));
+                    app.can_undo(format!("{} deleted", gone.name), move || store.keep_list(gone.clone()));
                 })];
+                let spoken = format!("{name}, {places}");
                 swipe_action_row(cx, actions, theme, move |cx| {
-                    ListRow::new(name, theme)
-                        .icon("list.bullet")
-                        .subtitle(match count {
-                            0 => "Empty".to_string(),
-                            1 => "1 place".to_string(),
-                            n => format!("{n} places"),
-                        })
-                        .mount(cx, move || router.push(Route::ListDetail(id)));
-                });
+                    crate::ui::thumb_row(cx, app, picture, None, name, places, None)
+                        .background(theme.surface)
+                        .a11y_group()
+                        .a11y_label(spoken)
+                        .a11y_role(A11yRole::Button)
+                        .interactive_press()
+                        .on_tap(move || router.push(Route::ListDetail(id)));
+                })
+                .corner_radius(0.0);
             }
-        }
-
-        BottomSheet::new(theme).title("A new list").detents(vec![0.4, 0.75]).mount(cx, naming, move |cx| {
-            fresh.mount(cx, "Name", "Next spring", theme);
-            button(cx, "Create", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(
-                move || {
-                    if !form.submit() {
-                        return;
-                    }
-                    let id = store.add_list(fresh.value.get());
-                    fresh.reset("");
-                    naming.set(false);
-                    app.confirm(StatusKind::Success, "List created");
-                    router.push(Route::ListDetail(id));
-                },
-            );
+        });
+    }));
+    BottomSheet::new(theme).title("A new list").detents(vec![0.4, 0.75]).mount_native(cx, naming, move |cx| {
+        fresh.mount(cx, "Name", "Next spring", theme);
+        button(cx, "Create", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
+            if !form.submit() {
+                return;
+            }
+            let id = store.add_list(fresh.value.get());
+            fresh.reset("");
+            naming.set(false);
+            app.confirm(StatusKind::Success, "List created");
+            router.push(Route::ListDetail(id));
         });
     });
 }
@@ -171,112 +149,121 @@ pub fn lists(cx: &mut UiContext<'_>, app: App) {
 /// 15 — one list: its cover, its places in the traveller's own order, and a rename.
 pub fn list_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
     let (theme, store) = (app.theme, app.store);
-    let Some(list) = store.list(id) else {
-        super::missing(cx, app, "list");
-        return;
-    };
-    let places = list.places.clone();
-    let count = places.len();
-    let cover = places.first().map_or(500 + id, |p| store.describe(*p).2);
-    let name = list_name(cx, &list.name);
+    let renaming = cx.create_signal(false);
+    let name = list_name(cx, &store.list(id).map_or_else(String::new, |list| list.name));
     let form = Form::new(cx, vec![name]);
-    let heading = list.name.clone();
-    let title = heading.clone();
-    let height = crate::ui::stage_height(cx, theme, 240.0, &title, &[]);
-
-    super::immersive(
-        cx,
-        app,
-        |_| {},
-        move |cx| {
-            crate::ui::hero(cx, cover, &title, height, theme, move |cx| {
-                crate::ui::eyebrow(
-                    cx,
-                    match count {
-                        0 => "Empty".to_string(),
-                        1 => "1 place".to_string(),
-                        n => format!("{n} places"),
-                    },
-                    theme,
-                );
-                crate::ui::hero_title(cx, heading.clone(), theme);
-            });
+    // Its cover and its name are at its head, which is built again when one of them changes.
+    let head = move || store.list(id).map(|list| (list.name, list.places.first().map(|p| (p.kind, p.id)), list.places.len()));
+    super::keyed(cx, head, move |cx, head| {
+        let Some((title, cover, count)) = head.clone() else {
+            super::missing(cx, app, "list");
+            return;
+        };
+        let over = match count {
+            0 => "Empty".to_string(),
+            1 => "1 place".to_string(),
+            n => format!("{n} places"),
+        };
+        let picture = cover.map_or_else(|| crate::media::picture("c01"), |(kind, id)| of_place(PlaceRef::new(kind, id)));
+        let head = Head { picture, over, title, line: String::new() };
+        let actions = move || vec![action("pencil", "Rename", move || renaming.set(true))];
+        super::hero_page(cx, app, Route::ListDetail(id), head, actions, move |cx| {
             super::column(cx, theme, move |cx| {
-                card(cx, theme, move |cx| {
-                    name.mount(cx, "Name", "Next spring", theme);
-                    button(cx, "Rename", ButtonVariant::Secondary, theme)
-                        .width(Dimension::Percent(100.0))
-                        .on_tap(move || {
-                            if !form.submit() {
-                                return;
-                            }
-                            store.rename_list(id, name.value.get());
-                            app.confirm(StatusKind::Success, "Renamed");
-                        });
-                });
-                if places.is_empty() {
-                    nothing_here(
-                        cx,
-                        "tray",
-                        "Nothing in it",
-                        "Open a place and choose \u{201c}Add to a list\u{201d}.",
-                        theme,
-                        None,
-                    );
-                    return;
-                }
-                section_heading(cx, "IN ORDER", theme, None);
-                let last = places.len() - 1;
-                for (index, place) in places.into_iter().enumerate() {
-                    let (place_name, what, seed) = store.describe(place);
-                    let alt = place_name.clone();
-                    let spoken = format!("{place_name}, {what}, {} of {}", index + 1, last + 1);
+                live(cx, app, move |cx| list_places(cx, app, id));
+            });
+        });
+    });
+    BottomSheet::new(theme).title("Rename the list").detents(vec![0.4, 0.75]).mount_native(cx, renaming, move |cx| {
+        name.mount(cx, "Name", "Next spring", theme);
+        button(cx, "Save", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
+            if !form.submit() {
+                return;
+            }
+            store.rename_list(id, name.value.get());
+            renaming.set(false);
+            app.confirm(StatusKind::Success, "Renamed");
+        });
+    });
+}
+
+/// The places of a list in their order, with the controls that change it.
+fn list_places(cx: &mut UiContext<'_>, app: App, id: u32) {
+    let (theme, store) = (app.theme, app.store);
+    let Some(list) = store.list(id) else { return };
+    if list.places.is_empty() {
+        nothing_here(
+            cx,
+            "tray",
+            "Nothing in it",
+            "Open a place and choose \u{201c}Add to a list\u{201d}.",
+            theme,
+            Some(("Find somewhere", Box::new(move || app.router.switch_tab(0)))),
+        );
+        return;
+    }
+    let last = list.places.len() - 1;
+    super::reading(cx, theme, move |cx| {
+        for (index, place) in list.places.into_iter().enumerate() {
+            let (name, what) = store.describe(place);
+            let picture = of_place(place);
+            let spoken = format!("{name}, {what}, {} of {}", index + 1, last + 1);
+            let fit = Fit::of(cx.viewport()).in_card(theme);
+            let title = crate::ui::fills(fit, TextStyle::body(theme).weight(600), &name);
+            let under = !fit.beside(theme.s, &[56.0, fit.word(&name, title).max(96.0), 3.0 * theme.min_hit]);
+            card(cx, theme, move |cx| {
+                cx.hstack(move |cx| {
                     cx.hstack(move |cx| {
                         cx.zstack(move |cx| {
-                            plate(cx, seed, &alt, theme).a11y_hidden(true);
+                            photo(cx, picture).a11y_hidden(true);
                         })
                         .width(Dimension::Px(56.0))
                         .height(Dimension::Px(56.0))
                         .flex_shrink(0.0)
-                        .corner_radius(theme.radius_card)
-                        .background(theme.stage);
+                        .corner_radius(14.0)
+                        .background(picture.dark);
                         cx.vstack(move |cx| {
-                            cx.text(place_name).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
-                            cx.text(what)
-                                .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                                .max_lines(1);
+                            cx.text(name).text_style(title).max_lines(2);
+                            cx.text(what).text_style(TextStyle::label(theme).weight(400).color(theme.ink_secondary)).max_lines(1);
                         })
                         .gap(2.0)
                         .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0))
-                        .min_height(Dimension::Px(theme.min_hit))
-                        .justify_content(Justify::Center)
-                        .a11y_label(spoken)
-                        .a11y_group()
-                        .a11y_role(A11yRole::Button)
-                        .on_tap(move || app.open(place));
-                        super::media_button(cx, "chevron.up", "Move up", theme, move || {
-                            store.move_in_list(id, index, -1);
-                        })
-                        .opacity(if index == 0 { 0.35 } else { 1.0 });
-                        super::media_button(cx, "chevron.down", "Move down", theme, move || {
-                            store.move_in_list(id, index, 1);
-                        })
-                        .opacity(if index == last { 0.35 } else { 1.0 });
-                        super::media_button(cx, "minus.circle", "Remove", theme, move || {
-                            store.remove_from_list(id, place);
-                        });
+                        .min_width(Dimension::Px(0.0));
                     })
-                    .gap(theme.s)
+                    .flex_wrap(under)
+                    .gap(theme.m)
                     .align_items(Align::Center)
-                    .padding(Theme::inset_vh(theme.s, theme.s))
-                    .width(Dimension::Percent(100.0))
-                    .corner_radius(theme.radius_card)
-                    .background(theme.surface_elevated);
-                }
-            });
-        },
-    );
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .width(if under { Dimension::Percent(100.0) } else { Dimension::Auto })
+                    .a11y_label(spoken)
+                    .a11y_group()
+                    .a11y_role(A11yRole::Button)
+                    .on_tap(move || app.router.push(App::route_of(place)));
+                    cx.hstack(move |cx| {
+                        for (symbol, says, by, is_end) in [("chevron.up", "Move up", -1, index == 0), ("chevron.down", "Move down", 1, index == last)] {
+                            icon_button(cx, symbol, says, theme.ink_secondary, theme)
+                                .haptic(HapticStyle::Selection)
+                                .reactive(move |patch| {
+                                    patch.set_a11y_disabled(is_end);
+                                    patch.set_opacity(if is_end { 0.3 } else { 1.0 });
+                                })
+                                .on_tap(move || store.move_in_list(id, index, by));
+                        }
+                        icon_button(cx, "minus.circle", "Remove", theme.danger, theme).on_tap(move || {
+                            store.remove_from_list(id, place);
+                            let (name, _) = store.describe(place);
+                            app.can_undo(format!("{name} taken off"), move || store.add_to_list(id, place));
+                        });
+                    });
+                })
+                .flex_wrap(under)
+                .gap(theme.s)
+                .align_items(Align::Center)
+                .width(Dimension::Percent(100.0));
+            })
+            .padding(Theme::inset(theme.m));
+        }
+    });
 }
 
 /// The sheet that files a place into one of the traveller's lists.
@@ -287,13 +274,17 @@ pub fn filing_sheet(cx: &mut UiContext<'_>, app: App) {
     let (theme, store) = (app.theme, app.store);
     let filing = app.filing;
     let open = cx.create_signal(false);
-    // The sheet's own visibility follows which place is being filed.
-    cx.view(|_| {})
-        .height(Dimension::Px(0.0))
-        .a11y_hidden(true)
-        .reactive(move |_| open.set(filing.get().is_some()));
+    // The sheet's own visibility follows which place is being filed, and a finger that closes it ends the filing.
+    cx.use_effect(move || {
+        open.set_if_changed(filing.get().is_some());
+    });
+    cx.use_effect(move || {
+        if !open.get() && filing.get_untracked().is_some() {
+            filing.set(None);
+        }
+    });
 
-    BottomSheet::new(theme).title("Add to a list").detents(vec![0.4, 0.8]).mount(cx, open, move |cx| {
+    BottomSheet::new(theme).title("Add to a list").detents(vec![0.5, 0.9]).mount_native(cx, open, move |cx| {
         cx.dynamic(
             ContainerKind::VStack,
             move || (filing.get().map(|p| (p.kind, p.id)), store.revision()),
@@ -302,7 +293,7 @@ pub fn filing_sheet(cx: &mut UiContext<'_>, app: App) {
                 let lists = store.lists();
                 cx.vstack(move |cx| {
                     let Some(place) = place else { return };
-                    let (name, _, _) = store.describe(place);
+                    let (name, _) = store.describe(place);
                     cx.text(format!("Where does {name} go?"))
                         .text_style(TextStyle::body(theme).color(theme.ink_secondary))
                         .max_lines(2);
@@ -315,8 +306,15 @@ pub fn filing_sheet(cx: &mut UiContext<'_>, app: App) {
                         let (id, label) = (list.id, list.name.clone());
                         let already = list.places.contains(&place);
                         ListRow::new(label.clone(), theme)
-                            .icon(if already { "checkmark.circle.fill" } else { "list.bullet" })
-                            .subtitle(if already { "Already in it" } else { "Tap to add" })
+                            .icon(if already { "checkmark.circle.fill" } else { "plus.circle" })
+                            .subtitle(match list.places.len() {
+                                _ if already => "It is in there".to_string(),
+                                0 => "Nothing in it yet".to_string(),
+                                1 => "1 place".to_string(),
+                                places => format!("{places} places"),
+                            })
+                            // A touch files the place and leads nowhere.
+                            .chevron(false)
                             .mount(cx, move || {
                                 if already {
                                     app.toasts.show(StatusKind::Info, format!("Already in {label}"));
@@ -333,8 +331,5 @@ pub fn filing_sheet(cx: &mut UiContext<'_>, app: App) {
             },
         )
         .width(Dimension::Percent(100.0));
-        button(cx, "Done", ButtonVariant::Secondary, theme)
-            .width(Dimension::Percent(100.0))
-            .on_tap(move || filing.set(None));
     });
 }

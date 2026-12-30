@@ -170,6 +170,16 @@ impl Store {
         self.save();
     }
 
+    /// Shows the application over another atlas, or with a disk that refuses, for a look at a screen in a state that is hard to
+    /// bring about. Nothing is written.
+    pub(crate) fn pretend(self, change: impl FnOnce(&mut Atlas), fault: Option<StorageFault>) {
+        let mut next = (*self.atlas.get_untracked()).clone();
+        change(&mut next);
+        self.atlas.set(Rc::new(next));
+        self.revision.update(|n| *n = n.wrapping_add(1));
+        self.fault.set(fault);
+    }
+
     /// How many times the atlas has changed. The key a screen whose content is worked out from
     /// the atlas is rebuilt on.
     #[must_use]
@@ -376,6 +386,16 @@ impl Store {
         });
     }
 
+    /// Puts back a list that was thrown away by mistake, where it was.
+    pub fn keep_list(self, list: TravelList) {
+        self.update(|a| {
+            if a.lists.iter().all(|kept| kept.id != list.id) {
+                a.lists.push(list);
+                a.lists.sort_by_key(|kept| kept.id);
+            }
+        });
+    }
+
     /// Deletes a list and everything in it.
     pub fn delete_list(self, id: u32) {
         self.update(|a| a.lists.retain(|l| l.id != id));
@@ -449,6 +469,16 @@ impl Store {
         self.update(move |a| {
             if let Some(journey) = a.journeys.iter_mut().find(|j| j.id == id) {
                 change(journey);
+            }
+        });
+    }
+
+    /// Puts back a journey that was thrown away by mistake.
+    pub fn keep_journey(self, journey: Journey) {
+        self.update(|a| {
+            if a.journeys.iter().all(|kept| kept.id != journey.id) {
+                a.journeys.push(journey);
+                a.journeys.sort_by_key(|kept| kept.id);
             }
         });
     }
@@ -587,28 +617,20 @@ impl Store {
 
     // -- what a place is called, whatever kind of place it is -------------------------------------
 
-    /// `(name, what it is, the seed its plate comes from)` for any reference into the atlas.
+    /// `(name, what or where it is)` for any reference into the atlas.
     #[must_use]
-    pub fn describe(self, place: PlaceRef) -> (String, String, u32) {
+    pub fn describe(self, place: PlaceRef) -> (String, String) {
+        let nowhere = |what: &str| ("Somewhere".to_string(), what.to_string());
         match place.kind {
-            PlaceKind::Country => self.country(place.id).map_or_else(
-                || ("Somewhere".into(), "Country".into(), place.id),
-                |c| (c.name, c.region.label().to_string(), 100 + c.id),
-            ),
-            PlaceKind::City => self.city(place.id).map_or_else(
-                || ("Somewhere".into(), "City".into(), place.id),
-                |c| {
-                    let country = self.country_name(c.country);
-                    (c.name, country, 200 + c.id)
-                },
-            ),
-            PlaceKind::Attraction => self.attraction(place.id).map_or_else(
-                || ("Somewhere".into(), "Place".into(), place.id),
-                |x| {
-                    let city = self.city_name(x.city);
-                    (x.name, format!("{} · {city}", x.kind), 300 + x.id)
-                },
-            ),
+            PlaceKind::Country => {
+                self.country(place.id).map_or_else(|| nowhere("Country"), |c| (c.name, c.region.label().to_string()))
+            }
+            PlaceKind::City => {
+                self.city(place.id).map_or_else(|| nowhere("City"), |c| (c.name, self.country_name(c.country)))
+            }
+            PlaceKind::Attraction => {
+                self.attraction(place.id).map_or_else(|| nowhere("Place"), |x| (x.name, self.city_name(x.city)))
+            }
         }
     }
 }
@@ -764,12 +786,11 @@ mod tests {
     fn every_kind_of_place_can_say_what_it_is() {
         let (_rt, store) = store();
         for (kind, id) in [(PlaceKind::Country, 1), (PlaceKind::City, 1), (PlaceKind::Attraction, 1)] {
-            let (name, what, seed) = store.describe(PlaceRef::new(kind, id));
+            let (name, what) = store.describe(PlaceRef::new(kind, id));
             assert!(!name.is_empty() && !what.is_empty(), "{kind:?} {id}");
-            assert!(seed > 0);
         }
         // A reference into nothing still has something to draw, rather than panicking.
-        let (name, _, _) = store.describe(PlaceRef::new(PlaceKind::City, 9_999));
+        let (name, _) = store.describe(PlaceRef::new(PlaceKind::City, 9_999));
         assert_eq!(name, "Somewhere");
     }
 

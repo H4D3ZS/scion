@@ -1,0 +1,16 @@
+[app]
+name = "Travel Lab"
+bundle_id = "dev.scion.scion-travel"
+
+[ota.allowed_plugins]
+apple-mapkit = true
+
+# The map of a city is the system's own on an iPhone and a Mac. The adapter is the one `scion plugin add apple-mapkit` writes. It
+# stands beside the plugin tour, because a workspace has one crate of a name.
+[plugins.apple-mapkit]
+crate = "scion-plugin-apple-mapkit"
+tier = "B"
+path = "../plugin-tour/.scion/plugins/scion-plugin-apple-mapkit"
+
+[plugins.apple-mapkit.ios.info_plist]
+"NSLocationWhenInUseUsageDescription" = "Your location is used to show where you are and what is nearby."

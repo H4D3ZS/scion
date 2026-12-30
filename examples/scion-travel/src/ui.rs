@@ -1,11 +1,12 @@
-//! The pieces this application builds out of the framework: a plate, a hero, a place card, a
-//! facts strip, a save control, and the handle every screen is given.
+//! The pieces this application builds out of the framework: a picture with words on it, a poster, a row with a small
+//! picture, a facts strip, a save control, and the handle every screen is given.
 //!
 //! Nothing here reimplements a Scion component. Each one is an arrangement of them with this
 //! application's data in it.
 
 use std::rc::Rc;
 
+use scion::motion::reduced_motion;
 use scion::prelude::*;
 use scion::storage::StorageFault;
 
@@ -14,7 +15,7 @@ use crate::data::{
 };
 use crate::domain::discovery::Filter;
 use crate::format::{days, initials, money, temperature};
-use crate::media::{alt_text, plate_url};
+use crate::media::{self, Picture};
 use crate::routes::Route;
 use crate::screens::discover::{mask_of, picked};
 use crate::store::Store;
@@ -38,6 +39,8 @@ pub struct App {
     pub compare: Signal<(u32, u32)>,
     /// Which list a place is being filed into, if the sheet is open.
     pub filing: Signal<Option<PlaceRef>>,
+    /// The picture that was touched to open a page, until the page has taken it up.
+    pub flight: Signal<Option<String>>,
 }
 
 /// A place as two numbers, for saved state.
@@ -114,65 +117,120 @@ impl App {
         }
     }
 
-    /// Opens whatever kind of place this is.
-    pub fn open(&self, place: PlaceRef) {
-        self.router.push(match place.kind {
+    /// Says so if the last change is not on the disk. For a change that shows itself, such as a switch.
+    pub fn warn_if_unsaved(&self) {
+        if let Some(fault) = self.store.storage_fault().filter(|fault| !matches!(fault, StorageFault::SetAside { .. })) {
+            self.toasts.show(StatusKind::Danger, fault.title());
+        }
+    }
+
+    /// Says what was taken away, with a button that brings it back for a few seconds. When the save failed it says that.
+    pub fn can_undo(&self, message: impl Into<String>, undo: impl Fn() + 'static) {
+        match self.store.storage_fault() {
+            Some(StorageFault::SetAside { .. }) | None => {
+                self.toasts.show_with_action(StatusKind::Info, message, 6_000, "Undo", undo);
+            }
+            Some(fault) => {
+                self.toasts.show(StatusKind::Danger, fault.title());
+            }
+        }
+    }
+
+    /// The page of a place, whatever kind it is.
+    #[must_use]
+    pub const fn route_of(place: PlaceRef) -> Route {
+        match place.kind {
             PlaceKind::Country => Route::Country(place.id),
             PlaceKind::City => Route::City(place.id),
             PlaceKind::Attraction => Route::Attraction(place.id),
-        });
+        }
     }
 }
 
-/// `(the dark hero media fades into, the ink that reads on it)`.
-///
-/// A plate is a photograph as far as the application is concerned, so the ink over it cannot come
-/// from the theme: it has to read in light **and** dark, over sky and over rock. One fixed pair
-/// does that, and the headless contrast audit checks it at every viewport in both appearances.
+/// The colours, the type and the corners of the application, for one appearance: paper and warm ink in light, a dark room in
+/// dark. Pictures bring the colour, so the page brings none.
 #[must_use]
-pub const fn on_media() -> (u32, u32) {
-    (0x0B12_20FF, 0xF8FA_FCFF)
+pub fn theme_for(dark: bool) -> Theme {
+    let preset = Preset::Warm.theme(dark);
+    let colours = if dark {
+        Theme {
+            surface: 0x100E_0DFF,
+            surface_elevated: 0x1E1B_19FF,
+            stage: 0x2A26_23FF,
+            chip_bg: 0x2C28_25FF,
+            hairline: 0x332E_2AFF,
+            ..preset
+        }
+    } else {
+        Theme { surface: 0xF9F6_F2FF, chip_bg: 0xEFE9_E1FF, hairline: 0xE8E1_D8FF, ..preset }
+    };
+    Theme { title: 27.0, body: 16.0, meta: 14.0, caption: 12.5, radius_card: 22.0, shadow: 0, ..colours }
 }
 
-/// The plate of a place, as a native image over a stage fill.
-///
-/// The fill is what is seen while the file is being decoded off the main thread, and on a guest
-/// with no filesystem it is all there is; the fade in is the image pipeline's.
-pub fn plate<'a>(cx: &'a mut UiContext<'_>, seed: u32, place: &str, theme: Theme) -> NodeBuilder<'a> {
-    cx.image(ImageSource::Url(plate_url(seed)))
+/// The ink that reads on the dark tone of every picture.
+pub const ON_MEDIA: u32 = 0xFFFF_FFFF;
+
+/// A group of things that belong together: a lighter sheet on the page, without an outline and without a shadow.
+pub fn card<'a>(cx: &'a mut UiContext<'_>, theme: Theme, content: impl FnOnce(&mut UiContext<'_>)) -> NodeBuilder<'a> {
+    scion::prelude::card(cx, theme, content).border(0.0, theme.transparent)
+}
+
+/// Builds `content` again each time the atlas changes, and only that: the page around it keeps its bar and how far it is
+/// scrolled.
+pub fn live<'a>(cx: &'a mut UiContext<'_>, app: App, content: impl Fn(&mut UiContext<'_>) + 'static) -> NodeBuilder<'a> {
+    let gap = app.theme.m;
+    let content = Rc::new(content);
+    cx.dynamic(ContainerKind::VStack, move || app.store.revision(), move |cx, _| {
+        let content = Rc::clone(&content);
+        cx.vstack(move |cx| content(cx)).gap(gap).width(Dimension::Percent(100.0))
+    })
+    .width(Dimension::Percent(100.0))
+}
+
+/// `style`, which grows with the traveller's type until the longest word of `text` fills a line of `fit`, and stops there. Type
+/// has no other limit in this application.
+#[must_use]
+pub fn fills(fit: Fit, style: TextStyle, text: &str) -> TextStyle {
+    let longest = text.split_whitespace().max_by_key(|word| word.chars().count()).unwrap_or("");
+    fixed_place(style, longest, fit.room())
+}
+
+/// A picture that fills what it is in. Its own dark tone is seen while the file is decoded away from the main thread; the
+/// fade in is the image pipeline's.
+pub fn photo<'a>(cx: &'a mut UiContext<'_>, picture: &'static Picture) -> NodeBuilder<'a> {
+    cx.image(picture.source())
         .content_mode(ContentMode::Cover)
-        .a11y_label(alt_text(place))
-        .background(theme.stage)
+        .a11y_label(picture.shows)
+        .background(picture.dark)
         .width(Dimension::Percent(100.0))
         .height(Dimension::Percent(100.0))
 }
 
-/// An edge-to-edge hero: the plate, a fade into the dark the caption sits on, and the caption.
+/// A picture with words on it. Its lower part runs out into a dark tone of its own, and the words stand on that, so they are
+/// legible on every picture and nothing looks like a box that was laid over it.
 ///
-/// `height` is the whole stage. The caption band is opaque, and the strip above it fades into it,
-/// so the image appears to dissolve into the words rather than having a box dropped on top.
-pub fn hero<'a>(
+/// `caption` is given the height it needs, and the picture has what is left of `height`.
+pub fn stage<'a>(
     cx: &'a mut UiContext<'_>,
-    seed: u32,
-    place: &str,
+    picture: &'static Picture,
     height: f32,
     theme: Theme,
     caption: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
-    let (dark, _) = on_media();
-    let name = place.to_string();
+    let dark = picture.dark;
     cx.zstack(move |cx| {
-        plate(cx, seed, &name, theme);
+        photo(cx, picture);
         cx.vstack(move |cx| {
-            // The fade. Decorative only: nothing is read on it, so it carries no fill of its own.
+            // Three stops and not two: a straight run of alpha looks like a line where it begins.
+            let clear = dark & 0xFFFF_FF00;
             cx.view(|_| {})
                 .width(Dimension::Percent(100.0))
-                .height(Dimension::Px(96.0))
-                .gradient(Gradient::linear(90.0, [dark & 0xFFFF_FF00, dark]))
+                .height(Dimension::Px((height * 0.36).clamp(56.0, 170.0)))
+                .gradient(Gradient::with_stops(GradientShape::Linear { angle_deg: 90.0 }, [(clear, 0.0), (clear | 0x73, 0.5), (dark, 1.0)]))
                 .a11y_hidden(true);
             cx.vstack(caption)
-                .gap(theme.xs)
-                .padding(Theme::inset_vh(theme.m, theme.l))
+                .gap(2.0)
+                .padding(Insets { top: 0.0, bottom: theme.l, left: theme.l, right: theme.l })
                 .width(Dimension::Percent(100.0))
                 .background(dark);
         })
@@ -186,53 +244,69 @@ pub fn hero<'a>(
 }
 
 /// How high a stage has to be for its picture to be seen above the caption: `usual`, and more where large type makes the lines
-/// of the caption more or higher. `meta` are the lines under the title.
+/// of the caption more or higher. `room` is the width of the caption, and `lines` are what it says with how.
 #[must_use]
-pub fn stage_height(cx: &UiContext<'_>, theme: Theme, usual: f32, title: &str, meta: &[&str]) -> f32 {
-    let viewport = cx.viewport();
-    let fit = Fit::of(viewport).within(viewport.usable_width().min(Fit::of(viewport).room() + 2.0 * theme.l) - 2.0 * theme.l);
-    let words: f32 = meta.iter().map(|line| fit.height(line, TextStyle::body(theme).line_height(1.35), 3) + theme.xs).sum();
-    let caption = fit.height("EYEBROW", TextStyle::caption(theme).weight(800), 1)
-        + fit.height(title, TextStyle::display(theme).weight(800), 2)
-        + words
-        + 2.0 * theme.m;
-    usual.max(caption + PICTURE)
+pub fn stage_height(viewport: Viewport, room: f32, usual: f32, lines: &[(&str, TextStyle, u16)]) -> f32 {
+    let fit = Fit::of(viewport).within(room);
+    let words: f32 = lines.iter().map(|(text, style, most)| fit.height(text, *style, *most) + 4.0).sum();
+    // The words end 16 points over the edge, and over them the picture fades for 0.36 of the height, but for no more than 170.
+    let held = words + 24.0;
+    let least = if held / 0.64 < 472.0 { held / 0.64 } else { held + 170.0 };
+    usual.max(words + usual * 0.42).max(least)
 }
 
-/// What stays of the picture above a caption at least.
-const PICTURE: f32 = 120.0;
-
-/// How many plates a place's gallery holds.
-pub const GALLERY_PLATES: usize = 6;
-
-/// The plates of one place's gallery, spread across the set so neighbouring places do not share
-/// a run of them.
-#[must_use]
-pub fn gallery_seeds(base: u32) -> Vec<u32> {
-    (0..GALLERY_PLATES as u32).map(|i| base + i * 5).collect()
+/// What says temperatures and prices, built again when the traveller has them in another unit.
+pub fn in_units(cx: &mut UiContext<'_>, app: App, content: impl Fn(&mut UiContext<'_>) + 'static) {
+    let content = Rc::new(content);
+    cx.dynamic(ContainerKind::VStack, move || (app.store.units(), app.currency()), move |cx, _| {
+        let content = Rc::clone(&content);
+        cx.vstack(move |cx| content(cx)).gap(app.theme.m).width(Dimension::Percent(100.0))
+    })
+    .width(Dimension::Percent(100.0));
 }
 
-/// The eyebrow over a hero title: small, wide-tracked, upper case.
+/// The small line over a title on a picture.
 pub fn eyebrow(cx: &mut UiContext<'_>, text: impl Into<String>, theme: Theme) {
-    let (_, ink) = on_media();
-    cx.text(text.into().to_uppercase())
-        .text_style(TextStyle::caption(theme).weight(800).color(ink).letter_spacing(0.1))
-        .max_lines(1);
+    cx.text(text.into()).text_style(eyebrow_style(theme)).max_lines(2);
 }
 
-/// The headline of a hero, in the application's editorial serif.
-pub fn hero_title(cx: &mut UiContext<'_>, text: impl Into<String>, theme: Theme) {
-    let (_, ink) = on_media();
-    cx.text(text.into())
-        .text_style(TextStyle::display(theme).weight(800).color(ink).family("serif").letter_spacing(-0.02))
-        .max_lines(2)
-        .a11y_role(A11yRole::Header);
+/// How [`eyebrow`] is written.
+#[must_use]
+pub fn eyebrow_style(theme: Theme) -> TextStyle {
+    TextStyle::label(theme).weight(600).color(ON_MEDIA)
 }
 
-/// A line of supporting text on a hero.
-pub fn hero_meta(cx: &mut UiContext<'_>, text: impl Into<String>, theme: Theme) {
-    let (_, ink) = on_media();
-    cx.text(text.into()).text_style(TextStyle::body(theme).color(ink).line_height(1.35)).max_lines(3);
+/// The name of a place on its picture, in the application's editorial serif.
+#[must_use]
+pub fn headline_style(theme: Theme) -> TextStyle {
+    TextStyle::display(theme).size(38.0).weight(700).color(ON_MEDIA).family("serif").letter_spacing(-0.02)
+}
+
+/// A line of supporting text on a picture.
+#[must_use]
+pub fn line_style(theme: Theme) -> TextStyle {
+    TextStyle::body(theme).color(ON_MEDIA).line_height(1.35)
+}
+
+/// The caption of a hero: where, what, and why, the first in the smallest type.
+pub fn hero_caption(cx: &mut UiContext<'_>, theme: Theme, over: String, title: String, line: String) {
+    let fit = Fit::of(cx.viewport()).within(cx.viewport().usable_width() - 2.0 * theme.l);
+    let style = fills(fit, headline_style(theme), &title);
+    if !over.is_empty() {
+        eyebrow(cx, over, theme);
+    }
+    cx.text(title).text_style(style).max_lines(3).a11y_role(A11yRole::Header);
+    if !line.is_empty() {
+        cx.text(line).text_style(line_style(theme)).max_lines(3);
+    }
+}
+
+/// The height of the hero of a page about one place: more than half of a phone, because the picture is why people come.
+#[must_use]
+pub fn hero_height(viewport: Viewport, theme: Theme, over: &str, title: &str, line: &str) -> f32 {
+    let usual = (viewport.height * 0.54).clamp(320.0, 560.0);
+    let room = viewport.usable_width() - 2.0 * theme.l;
+    stage_height(viewport, room, usual, &[(over, eyebrow_style(theme), 2), (title, headline_style(theme), 3), (line, line_style(theme), 3)])
 }
 
 /// The optional `(label, on_tap)` a section heading shows on its right.
@@ -242,26 +316,18 @@ pub type HeadingAction<'a> = (&'a str, Box<dyn Fn()>);
 pub fn section_heading(cx: &mut UiContext<'_>, title: &str, theme: Theme, action: Option<HeadingAction<'_>>) {
     let title = title.to_string();
     let has_action = action.is_some();
+    let style = fills(Fit::of(cx.viewport()), TextStyle::title(theme).size(23.0).weight(700).family("serif"), &title);
     cx.hstack(move |cx| {
-        cx.text(title)
-            .text_style(TextStyle::label(theme).weight(800).color(theme.ink_secondary).letter_spacing(0.08))
-            .flex_grow(1.0);
+        cx.text(title).text_style(style).a11y_role(A11yRole::Header).flex_grow(1.0);
         if let Some((label, on_tap)) = action {
             link_button(cx, label, theme).on_tap(on_tap);
         }
     })
     .flex_wrap(true)
     .align_items(Align::Center)
-    // The 44 points of the action reach into the gaps, so the air around every heading is the same.
-    .margin(Insets::symmetric(if has_action { -theme.s } else { 0.0 }, 0.0))
+    // More air above a heading than below it, so that it belongs to what follows. The 44 points of the action are part of it.
+    .margin(Insets { top: if has_action { theme.s } else { theme.l }, bottom: if has_action { -theme.s } else { -theme.xs }, ..Insets::ZERO })
     .width(Dimension::Percent(100.0));
-}
-
-/// An editorial section title: the serif line that heads a block of an editorial page.
-pub fn editorial_title(cx: &mut UiContext<'_>, title: impl Into<String>, theme: Theme) {
-    cx.text(title.into())
-        .text_style(TextStyle::title(theme).weight(800).family("serif").letter_spacing(-0.01))
-        .a11y_role(A11yRole::Header);
 }
 
 /// A paragraph of the application's reading text.
@@ -271,20 +337,26 @@ pub fn prose(cx: &mut UiContext<'_>, text: impl Into<String>, theme: Theme) {
         .width(Dimension::Percent(100.0));
 }
 
-/// The bookmark control: 44pt, named, and reactive, so tapping it on one screen shows on another.
+/// Saves a place, or takes it off again, and says which.
+pub fn toggle_saved(app: App, place: PlaceRef) {
+    let (name, _) = app.store.describe(place);
+    let now = app.store.toggle_saved(place);
+    app.confirm(
+        if now { StatusKind::Success } else { StatusKind::Info },
+        if now { format!("{name} saved") } else { format!("{name} removed") },
+    );
+}
+
+/// The bookmark control on a picture: 44pt, named, and reactive, so tapping it on one screen shows on another.
 pub fn save_toggle<'a>(cx: &'a mut UiContext<'_>, app: App, place: PlaceRef) -> NodeBuilder<'a> {
     let (theme, store) = (app.theme, app.store);
-    let (name, _, _) = store.describe(place);
-    let saved_name = format!("Save {name}");
+    let (name, _) = store.describe(place);
     cx.zstack(move |cx| {
-        Icon::system("bookmark", 18.0, theme.ink).mount(cx).a11y_hidden(true).reactive(move |patch| {
+        Icon::system("bookmark", 17.0, theme.ink).weight(600).mount(cx).a11y_hidden(true).reactive(move |patch| {
             let on = store.is_saved(place);
+            let symbol = if on { "bookmark.fill" } else { "bookmark" };
             patch.set_image(
-                ImageSource::Asset(format!(
-                    "{}{}",
-                    scion::scion_ui::icon::SYSTEM_SYMBOL_PREFIX,
-                    if on { "bookmark.fill" } else { "bookmark" }
-                )),
+                ImageSource::Asset(format!("{}{symbol}", scion::scion_ui::icon::SYSTEM_SYMBOL_PREFIX)),
                 ContentMode::Contain,
             );
             patch.set_text_color(if on { theme.accent } else { theme.ink });
@@ -296,106 +368,201 @@ pub fn save_toggle<'a>(cx: &'a mut UiContext<'_>, app: App, place: PlaceRef) -> 
     .align_items(Align::Center)
     .corner_radius(theme.min_hit / 2.0)
     .background(theme.surface_elevated)
-    .a11y_label(saved_name)
+    .a11y_label(format!("Save {name}"))
     .a11y_role(A11yRole::Button)
     .reactive(move |patch| patch.set_a11y_state(A11yState::selected(store.is_saved(place))))
     .haptic(HapticStyle::Light)
     .interactive_press()
-    .on_tap(move || {
-        let now = store.toggle_saved(place);
-        app.confirm(
-            if now { StatusKind::Success } else { StatusKind::Info },
-            if now { format!("{name} saved") } else { format!("{name} removed") },
-        );
-    })
+    .on_tap(move || toggle_saved(app, place))
 }
 
-/// The hero key a place card registers, so the screen it opens can fly in from it.
+/// What a place on this screen is called for a flight. The same place can be in two rails, so `spot` says which one.
 #[must_use]
-pub fn card_key(place: PlaceRef) -> String {
-    format!("travel:card:{:?}:{}", place.kind, place.id)
+pub fn flight_key(spot: &str, place: PlaceRef) -> String {
+    format!("travel:{spot}:{:?}:{}", place.kind, place.id)
 }
 
-/// The hero key a detail screen's own stage registers.
-#[must_use]
-pub fn stage_key(place: PlaceRef) -> String {
-    format!("travel:stage:{:?}:{}", place.kind, place.id)
+/// Opens a place with its picture: the one that was touched grows into the head of the page. The page takes the flight up
+/// ([`land`]) once it is there.
+pub fn fly_to(app: App, from: String, place: PlaceRef) {
+    let can_fly = scion::scion_ui::hero::node(&from).is_some() && !reduced_motion();
+    app.flight.set(can_fly.then_some(from));
+    let route = App::route_of(place);
+    // The picture is the way in, so the page under it does not slide as well.
+    app.router.push_animated(route, !can_fly);
 }
 
-/// An editorial card for any place: its plate, its name, what it is, and a bookmark.
+/// Has the head of a page come from the picture that was touched, if one was.
+pub fn land(app: App, stage: NodeId) {
+    let Some(from) = app.flight.get_untracked() else { return };
+    app.flight.set(None);
+    if let Some(from) = scion::scion_ui::hero::node(&from) {
+        scion::scion_ui::hero::morph_nodes(from, stage, scion::scion_ui::hero::HERO_SPRING);
+    }
+}
+
+/// A place as a poster: its picture, its name and a line on it, and a bookmark. `spot` is where on the screen it stands.
 ///
-/// The stage registers a hero key, so opening the card flies its media into the detail screen's
-/// own stage rather than cutting to it.
-pub fn place_card(
-    cx: &mut UiContext<'_>,
-    app: App,
-    place: PlaceRef,
-    footer: impl FnOnce(&mut UiContext<'_>),
-) {
+/// Touching it opens the place. Pressing it long has the rest: save it, file it, see where it is.
+pub fn poster(cx: &mut UiContext<'_>, app: App, spot: &str, place: PlaceRef, size: (f32, f32), line: String) {
     let (theme, store) = (app.theme, app.store);
-    let (name, what, seed) = store.describe(place);
-    let (title, label) = (name.clone(), format!("{name}, {what}"));
-    let key = card_key(place);
-    let stage = stage_key(place);
-    MediaCard::new(theme)
-        .aspect_ratio(3.0 / 2.0)
-        .mount(
-            cx,
-            move |cx| {
-                plate(cx, seed, &name, theme).hero(key);
-            },
-            move |cx| {
-                save_toggle(cx, app, place).margin(Theme::inset(theme.xs));
-            },
-            move |cx| {
-                cx.text(title).text_style(TextStyle::title(theme).weight(700).family("serif")).max_lines(2);
-                cx.text(what).text_style(TextStyle::caption(theme).color(theme.ink_secondary)).max_lines(1);
-                footer(cx);
-            },
-        )
-        .a11y_label(label)
+    let (name, _) = store.describe(place);
+    let (width, height) = size;
+    let key = flight_key(spot, place);
+    let spoken = format!("{name}, {line}");
+    let menu = cx.create_signal(false);
+    let title = poster_title(theme, cx.viewport(), &name, width);
+    let title_key = key.clone();
+    let anchor = cx
+        .zstack(move |cx| {
+            stage(cx, media::of_place(place), height, theme, move |cx| {
+                cx.text(name).text_style(title).max_lines(2);
+                cx.text(line).text_style(TextStyle::label(theme).weight(500).color(ON_MEDIA)).max_lines(2);
+            })
+            .corner_radius(theme.radius_card)
+            .hero(title_key);
+        })
+        .width(Dimension::Px(width))
+        .height(Dimension::Px(height))
+        .flex_shrink(0.0)
+        .corner_radius(theme.radius_card)
+        .a11y_label(spoken)
         .a11y_role(A11yRole::Button)
         .interactive_press()
-        .on_tap(move || {
-            scion::scion_ui::hero::morph(&card_key(place), &stage);
-            app.open(place);
-        });
+        .on_long_press(move || menu.set(true))
+        .on_tap(move || fly_to(app, key.clone(), place))
+        .id();
+    place_menu(cx, app, menu, anchor, place);
 }
 
-/// A card for a city, with the line a city card says: its country, how long it is worth, and
-/// what a day there costs.
-pub fn city_card(cx: &mut UiContext<'_>, app: App, city: &City) {
-    let theme = app.theme;
-    let currency = app.currency();
-    let line = format!("{} \u{b7} {}/day", days(city.ideal_days), money(city.day_cost, &currency));
-    place_card(cx, app, PlaceRef::new(PlaceKind::City, city.id), move |cx| {
-        cx.text(line)
-            .text_style(TextStyle::caption(theme).weight(600).color(theme.ink_secondary))
-            .max_lines(1);
+/// How the name on a poster `width` points wide is written.
+fn poster_title(theme: Theme, viewport: Viewport, name: &str, width: f32) -> TextStyle {
+    let style = TextStyle::title(theme).size(24.0).weight(700).family("serif").color(ON_MEDIA).letter_spacing(-0.01);
+    fills(Fit::of(viewport).within(width - 2.0 * theme.l), style, name)
+}
+
+/// What else can be done with a place, on a long press.
+pub fn place_menu(cx: &mut UiContext<'_>, app: App, open: Signal<bool>, anchor: NodeId, place: PlaceRef) {
+    let store = app.store;
+    let (name, _) = store.describe(place);
+    let mut items = vec![
+        MenuItem::new("Save or remove").icon("bookmark"),
+        MenuItem::new("Add to a list").icon("folder"),
+    ];
+    let city = match place.kind {
+        PlaceKind::Country => None,
+        PlaceKind::City => Some(place.id),
+        PlaceKind::Attraction => store.attraction(place.id).map(|sight| sight.city),
+    };
+    if city.is_some() {
+        items.push(MenuItem::new("Show on the map").icon("map").separated());
+    }
+    native_context_menu(cx, name, open, anchor, &items, app.theme, move |choice| match (choice, city) {
+        (0, _) => toggle_saved(app, place),
+        (1, _) => app.filing.set(Some(place)),
+        (_, Some(city)) => app.router.present(Route::Map(city)),
+        _ => {}
     });
 }
 
-/// A narrow card for a horizontal rail: the same card, pinned to a slide width.
-pub fn rail_card(cx: &mut UiContext<'_>, app: App, city: &City, width: f32) {
-    let theme = app.theme;
-    cx.vstack(|cx| city_card(cx, app, city))
-        .width(Dimension::Px(width))
-        .min_width(Dimension::Px(width))
-        .flex_shrink(0.0)
-        .gap(theme.s);
+/// The line on the poster of a city: how long it is worth, and what a day there costs.
+#[must_use]
+pub fn city_short(app: App, city: &City) -> String {
+    format!("{}, {} a day", days(city.ideal_days), money(city.day_cost, &app.currency()))
 }
 
-/// How wide and how high the cards of a rail are: `usual` points, and as much more as the longest word of a name needs.
-/// Under the 3:2 picture stand the name, what it is, and the line below that.
+/// How large the posters of a rail are: `usual`, and as much more as the longest word of a name and two lines under it need.
 #[must_use]
-pub fn rail_size<'a>(viewport: Viewport, theme: Theme, usual: f32, names: impl Iterator<Item = &'a str>) -> (f32, f32) {
+pub fn poster_size<'a>(viewport: Viewport, theme: Theme, usual: (f32, f32), names: impl Iterator<Item = &'a str>) -> (f32, f32) {
     let fit = Fit::of(viewport);
-    let title = TextStyle::title(theme).weight(700);
-    let word = names.map(|name| fit.word(name, title)).fold(0.0, f32::max);
-    let width = (word + 2.0 * theme.l).clamp(usual, usual.max(viewport.usable_width() - theme.s));
-    // A name may take two lines, and does so at large type.
-    let lines = if viewport.font_scale > 1.2 { 140.0 } else { 108.0 };
-    (width, width * 2.0 / 3.0 + lines * viewport.font_scale)
+    let title = TextStyle::title(theme).size(24.0).weight(700);
+    let names: Vec<&str> = names.collect();
+    let word = names.iter().map(|name| fit.word(name, title)).fold(0.0, f32::max);
+    let width = (word + 2.0 * theme.l).clamp(usual.0, usual.0.max(fit.room() - theme.xl));
+    let longest = names.iter().max_by_key(|name| name.chars().count()).copied().unwrap_or("");
+    let line = ("3 days, $150 a day", TextStyle::label(theme), 2);
+    (width, stage_height(viewport, width - 2.0 * theme.l, usual.1, &[(longest, title, 2), line]))
+}
+
+/// A sight as a row: its picture, what it is, and how long and how much.
+pub fn sight_row(cx: &mut UiContext<'_>, app: App, spot: &str, sight: &Attraction) {
+    let place = PlaceRef::new(PlaceKind::Attraction, sight.id);
+    let line = attraction_line(sight, &app.currency());
+    place_row(cx, app, spot, place, sight.tagline.clone(), Some(line));
+}
+
+/// Any place as a row with its picture at the start, and a chevron at the end. A long press has the rest.
+pub fn place_row(cx: &mut UiContext<'_>, app: App, spot: &str, place: PlaceRef, line: String, more: Option<String>) {
+    let (name, _) = app.store.describe(place);
+    let key = flight_key(spot, place);
+    let (picture_key, is_found) = (key.clone(), spot == "search");
+    let spoken = format!("{name}, {line}");
+    let menu = cx.create_signal(false);
+    let anchor = thumb_row(cx, app, media::of_place(place), Some(picture_key), name, line, more)
+        .a11y_group()
+        .a11y_label(spoken)
+        .a11y_role(A11yRole::Button)
+        .interactive_press()
+        .on_long_press(move || menu.set(true))
+        .on_tap(move || {
+            // Typing is not asking. Opening something that was found is.
+            if is_found {
+                app.store.remember_search(&app.query.get_untracked());
+            }
+            fly_to(app, key.clone(), place);
+        })
+        .id();
+    place_menu(cx, app, menu, anchor, place);
+}
+
+/// A small picture, a name and up to two lines, and a chevron: what every list of places here is made of.
+pub fn thumb_row<'a>(
+    cx: &'a mut UiContext<'_>,
+    app: App,
+    picture: &'static Picture,
+    key: Option<String>,
+    name: String,
+    line: String,
+    more: Option<String>,
+) -> NodeBuilder<'a> {
+    let theme = app.theme;
+    let fit = Fit::of(cx.viewport());
+    // Where a word and the picture do not fit beside each other, the words go under it.
+    let title = fills(fit, TextStyle::body(theme).weight(600), &name);
+    let under = fills(fit, TextStyle::label(theme).weight(400).color(theme.ink_secondary), &line);
+    let stacked = !fit.beside(theme.m, &[76.0, fit.word(&name, title).max(fit.word(&line, under)), 14.0]);
+    cx.hstack(move |cx| {
+        let shot = cx
+            .zstack(move |cx| {
+                photo(cx, picture).a11y_hidden(true);
+            })
+            .width(Dimension::Px(76.0))
+            .height(Dimension::Px(76.0))
+            .flex_shrink(0.0)
+            .corner_radius(16.0)
+            .background(picture.dark);
+        if let Some(key) = key {
+            shot.hero(key);
+        }
+        cx.vstack(move |cx| {
+            cx.text(name).text_style(title).max_lines(2);
+            cx.text(line).text_style(under).max_lines(2);
+            if let Some(more) = more {
+                cx.text(more).text_style(TextStyle::caption(theme).weight(600).color(theme.ink_secondary)).max_lines(2);
+            }
+        })
+        .gap(2.0)
+        .flex_grow(1.0)
+        .min_width(Dimension::Px(0.0));
+        if !stacked {
+            Icon::system(chevron_forward(cx.viewport()), 13.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+        }
+    })
+    .flex_wrap(stacked)
+    .gap(theme.m)
+    .align_items(Align::Center)
+    .min_height(Dimension::Px(84.0))
+    .width(Dimension::Percent(100.0))
 }
 
 /// One cell of a facts strip: a symbol, what it is, and what it says.
@@ -405,16 +572,14 @@ pub fn fact(cx: &mut UiContext<'_>, symbol: &str, label: &str, value: &str, them
     // One figure, however many parts: "1h 30m" without its end is another time.
     let value = value.replace(' ', "\u{a0}");
     cx.vstack(move |cx| {
-        Icon::system(symbol, 18.0, theme.accent).mount(cx).a11y_hidden(true);
+        Icon::system(symbol, 20.0, theme.accent).mount(cx).a11y_hidden(true);
         cx.text(value).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
-        cx.text(label)
-            .text_style(TextStyle::caption(theme).color(theme.ink_secondary).letter_spacing(0.04))
-            .max_lines(2);
+        cx.text(label).text_style(TextStyle::caption(theme).color(theme.ink_secondary)).max_lines(2);
     })
-    .gap(theme.xs)
+    .gap(2.0)
     .flex_grow(1.0)
     .min_width(Dimension::Px(0.0))
-    .padding(Theme::inset_vh(theme.m, theme.s))
+    .padding(Theme::inset_vh(theme.s, 0.0))
     .a11y_group()
     .a11y_label(spoken);
 }
@@ -514,26 +679,6 @@ impl InterestPicker {
 /// The traveller's circle.
 pub fn traveller_badge(cx: &mut UiContext<'_>, name: &str, size: f32, theme: Theme) {
     avatar(cx, initials(name), size, theme);
-}
-
-/// The loading state a premium application shows: the shape of the content, shimmering, rather
-/// than a spinner over nothing.
-pub fn loading_cards(cx: &mut UiContext<'_>, count: usize, theme: Theme) {
-    cx.vstack(move |cx| {
-        for _ in 0..count {
-            cx.vstack(move |cx| {
-                skeleton(cx, Dimension::Percent(100.0), 180.0, theme);
-                skeleton(cx, Dimension::Percent(60.0), 20.0, theme);
-                skeleton(cx, Dimension::Percent(35.0), 14.0, theme);
-            })
-            .gap(theme.s)
-            .width(Dimension::Percent(100.0));
-        }
-    })
-    .gap(theme.l)
-    .width(Dimension::Percent(100.0))
-    .a11y_label("Loading places")
-    .a11y_group();
 }
 
 /// A screen with nothing on it yet, and the thing to do about it.
