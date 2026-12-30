@@ -1699,9 +1699,9 @@ things unrun, which the rounds list: eight ignored tests that are in no step, ro
 configured), and everything on a device. (4) It tests none of the review's findings. For C4 the first
 round will be made cold by emptying the workspace's build root first, with nobody else building.
 
-**The fixes of the review, for a candidate C4** (30 December). C4 is the name of the published commit that passes the
-whole gate with what three readings found fixed. **There is none yet at the commit this sentence is in**; its hash and
-its evidence are added afterwards, by commits that change documents alone. Three workstreams took the findings, confirmed each
+**The fixes of the review: candidate C4 is `2cdbf8f`** (30 December), the published commit that passed the whole gate with
+what three readings and a test of the finished program had found fixed. Later commits change documents alone, and its gate
+says nothing about them. Three workstreams took the findings of the first review, confirmed each
 against the code, and changed it. A fix has a test that was seen to fail first, unless the table says
 otherwise. The coordinator joined them, added the lint steps, corrected `AGENTS.md` and regenerated the
 documents.
@@ -1736,7 +1736,7 @@ branch under 20,000 bytes, and a commit that changes all 49 knowledge entries ma
 been right all along; no earlier commit had asked that much of it. The record now gives the newest five entries
 in full, the others by title and marked so, and says how many commits it does not list, where it used to report
 the 40 it showed as all there were. The gate was stopped after 27 of 63 steps. **`537bb3a` is therefore not a
-candidate**, and neither are the seven that were tried after it:
+candidate**, and neither are the seven that were tried after it. The eighth is C4:
 
 | Commit | Steps that ended | Outcome |
 |---|---|---|
@@ -1748,6 +1748,7 @@ candidate**, and neither are the seven that were tried after it:
 | `45f562c` | 67 of 67 | ***passed***: 2,622 of 2,622 workspace tests, 3,282 in all steps, 1,601 seconds. No candidate all the same: the third reading below had found two ways to a masked secret by then |
 | `9f9cac9` | 67 of 67 | ***passed***, 1,285 seconds. No candidate either: a test of the finished program found a way around the check of patches |
 | `3f82a51` | 25 | stopped by hand, all 25 passed: the reference apps were being repaired |
+| **`2cdbf8f`, candidate C4** | **69 of 69** | ***passed***: 2,634 of 2,634 workspace tests, 3,297 in all steps, every screen of both reference apps, 1,555 seconds. One run, by who assembled it |
 
 **The second review** ([`c4-acceptance.md`](evidence/framework-09/acceptance/c4-acceptance.md), read at `4865d74` by
 somebody who had built none of it) confirms F1, F3, F5, F7, F8 and F12, and most of F2, F4 and F6. It found ten things,
@@ -2014,25 +2015,24 @@ effort are reported **separately**, never combined into one figure.
 
 ## 8. Remaining production blockers
 
-**Production readiness: NO-GO** (30 December 2026). `45f562c` and `9f9cac9` are the first published commits that
-passed the whole gate, and a reading and a test found ways to a masked secret in them; the next one that passes, with those
-closed, is candidate C4. A green gate does not change the verdict: the gate compiles, lints and tests on this Mac and runs
-nothing on a phone.
+**Production readiness: NO-GO** (30 December 2026). Candidate C4, `2cdbf8f`, passed the whole gate,
+its own packages did what they should on one Android emulator
+([`c4-emulator.md`](evidence/framework-09/acceptance/c4-emulator.md)), and independent rounds of the gate are under way. That does not change the verdict: the
+gate compiles, lints and tests on this Mac, an emulator is no phone, and nothing has been seen on iOS.
 
 ### 8.1 What stands between C4 and a release
 
 | Blocker | State | What would lift it |
 |---|---|---|
 | **The last fixes have not been reviewed** | C3 was not accepted (`docs/evidence/framework-09/acceptance/c3-acceptance.md`). The second review (`c4-acceptance.md`, read at `4865d74`) confirms those fixes and found ten things more, and the third (`c4-fixes-review.md`, up to `45f562c`) confirms most of the fixes for these and found two ways to a masked secret. They are closed, and nobody but who closed them has looked | a reader who built none of it, on C4 |
-| **Independent gate rounds** | C3: one round *void* (the checkout folder was renamed under it), then three rounds **passed** and agree, 56 of 56 steps each (`docs/evidence/framework-09/c3-gate-rounds.md`). **A cold build of C3: *not executed***: every round restored its units from the shared store. C4: *not executed* | for C4: three rounds that agree, by a workstream that built none of it, the first after the workspace's build root has been emptied |
-| **No emulator evidence on the candidate's own packages** | *not executed* at C4, and at C3 beyond `device-power`: the motion app, the job service and the backup ran on earlier builds with other runners. The fix for a task's database has run on no device | one emulator session on C4's packages |
+| **Independent gate rounds** | C3: one round *void* (the checkout folder was renamed under it), then three rounds **passed** and agree, 56 of 56 steps each (`docs/evidence/framework-09/c3-gate-rounds.md`), none of them a cold build. C4: one run by its assembler, 69 of 69; the independent rounds are *not executed* as this is written, and under way | three rounds that agree, by a workstream that built none of it, the first after every build root has been emptied |
+| **Android beyond one emulator session** | C4's own packages *passed* every part on one virtual device, Android 16, arm64: a task's database, the pickers and their failures, the native plugin, backup and restore, ten runs of the motion app (`docs/evidence/framework-09/acceptance/c4-emulator.md`) | a phone |
 | **Nothing has been seen on iOS** | *blocked*: no Simulator may be created on this machine and no iPhone is attached | a device, or the owner's leave to use one. Eleven rows of the Apple UI work, every fade and gesture of the motion work, and every SDK module wait for it |
 | **A real iOS archive** | *blocked*: Xcode answers that the iOS 26.2 platform is not installed | the owner's leave to download it (several GB). Until then every staged or production iOS build on this Mac is refused by Xcode, and the archive and dSYM test runs with stand-in tools |
-| **Android beyond one emulator** | *not executed*: one AVD, Android 16, arm64. No phone, no older Android, no restart, no TalkBack | a phone |
+| **Android on hardware** | *not executed*: no phone, no Android before 16, no restart, no TalkBack | a phone |
 | **Signing, stores, commerce, push** | *blocked*: no Apple or Google account, no Firebase project, no Play Console; no purchase can be made on any path | accounts, and the owner's decisions of §4.1 |
 | **Native plugins** | one of 150 catalogue entries has run, on the emulator. On iOS all are *blocked*: no build compiles a Swift adapter | an iOS adapter build path, which needs the two rows above |
 | **The reference apps have bars and chrome of their own** | Both pass `scion verify` since 30 December, and the gate asks for it: Finance 33 of 33 screens in 792 scenarios, Travel 40 of 40 in 960. (The "25 of 33" and "37 of 40" given here before were the screens that passed.) What is left is their migration to native navigation, tab bars and glass chrome, which the owner ordered for after the gates pass: *not executed* | that migration, and a look at it on a phone |
-| **One motion check on the emulator is *inconclusive*** | 1 failure in 6 runs after the motion work, 0 in 6 before | the check's interval taken from the engine, then thirty runs of each |
 | **Legal** | *blocked pending review*: Apple's SDK off a Mac, a virtual iPhone on any host | counsel, by the owner's ruling. The CLI blocks both by construction |
 | **Performance** | nothing measured on a phone; no 60 or 120 FPS is claimed | a device |
 
