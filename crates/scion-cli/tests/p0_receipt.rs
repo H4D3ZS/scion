@@ -40,6 +40,7 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
+        scion_cli::build_cache::forget_build_files(&self.0);
         let _ = fs::remove_dir_all(&self.0);
     }
 }

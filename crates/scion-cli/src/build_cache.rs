@@ -228,6 +228,21 @@ impl ScionCargoRunner {
     }
 }
 
+/// Removes what Cargo keeps outside the project at `root` for it, which is there after the project is gone. For tests, which
+/// build an app in a temporary directory: it does nothing for a project anywhere else.
+#[doc(hidden)]
+pub fn forget_build_files(root: &Path) {
+    let temporary = std::env::temp_dir().canonicalize().ok();
+    let Some(root) = root.canonicalize().ok().filter(|root| temporary.is_some_and(|dir| root.starts_with(dir))) else { return };
+    let out = Command::new("cargo").args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(&root).output();
+    let metadata = out.ok().and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()).unwrap_or_default();
+    let store = cargo_home(&|key| std::env::var_os(key)).join("targets");
+    let kept = metadata["build_directory"].as_str().map(PathBuf::from).filter(|dir| dir.parent() == Some(&store));
+    if let Some(dir) = kept {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 fn explicit_target_dir(env: EnvLookup<'_>) -> Option<PathBuf> {
     env("CARGO_TARGET_DIR")
         .filter(|v| !v.is_empty())
@@ -295,6 +310,26 @@ mod tests {
         vars.iter()
             .find(|(k, _)| *k == key)
             .map(|(_, v)| OsString::from(v))
+    }
+
+    /// Whoever calls it for a project of their own keeps everything.
+    #[test]
+    fn only_a_project_in_the_temporary_directory_is_forgotten() {
+        let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let kept = crate::toolchain::reported_target_dir(own);
+        forget_build_files(own);
+        assert!(kept.is_none_or(|dir| dir.is_dir()));
+        let dir = crate::ship::TempDirGuard::new("forgotten").unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"forgotten\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n").unwrap();
+        assert!(Command::new("cargo").args(["check", "--offline", "--quiet"]).current_dir(dir.path()).status().unwrap().success());
+        let out = Command::new("cargo").args(["metadata", "--no-deps", "--offline", "--format-version", "1"]).current_dir(dir.path()).output().unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        forget_build_files(dir.path());
+        // Only one Cargo keeps them outside the project.
+        let outside = metadata["build_directory"].as_str().map(PathBuf::from).filter(|it| !it.starts_with(dir.path().canonicalize().unwrap()));
+        assert!(outside.is_none_or(|it| !it.exists()));
     }
 
     #[test]

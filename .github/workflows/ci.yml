@@ -56,6 +56,7 @@ jobs:
           python3 scripts/gate/test_watch.py
           python3 scripts/recovery/test_backup.py
           python3 scripts/setup/test_bootstrap.py
+          python3 scripts/test_android_lists.py
           python3 scripts/setup/test_acceptance.py
       - name: scion check --strict
         run: cargo run -p scion-cli -- check --strict

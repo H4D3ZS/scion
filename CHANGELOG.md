@@ -72,6 +72,17 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 - RevenueCat behind the same API, and Stripe's hosted page for what is used outside the app.
 - `scion_core::now_ms()` is the time that `sleep_ms` waits on.
 
+### What a build loads (`scion-cli`, `scripts/setup`)
+- **Breaking**: no build changes `Cargo.lock`. Where a `Cargo.toml` asks for more, `scion dev`, `check`, `verify`, `build` and `ship` say so
+  and stop; `scion lock` brings the file along and shows what comes in. An app without a `Cargo.lock` needs one first.
+- **Breaking**: Android builds use `build-tools;37.0.0` and `platforms;android-36` and no other version, each compared with committed
+  checksums before anything of it runs. The refusal has the `sdkmanager` command.
+- **Breaking**: `scion ship --cloud` has no default image. `--tart-image` takes one with its digest, and the VM runs your own `scion`.
+- An app cannot bring an Android runner of its own: the one inside `scion` is used.
+- Gradle runs with a home of its own, `~/.scion/cache/gradle`, and installs nothing of the Android SDK. Of `~/.gradle` only the
+  address of a proxy is read, so its first build loads its tools again.
+- `docs/SUPPLY_CHAIN.md` says for everything that a command loads what holds it, and what nothing holds.
+
 ### Native plugins (`scion-cli`, `scion-plugin`, the Android runner)
 - **Breaking**: an unknown key in `scion-plugin.toml`, a half that `native` does not name and a source that no build takes are errors.
 - **Breaking**: only an app with a Maven library, Kotlin or a pinned `.aar` is built with Gradle. Every other one is packaged without

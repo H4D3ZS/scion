@@ -37,6 +37,11 @@ step python3 scripts/gate/selftest.py
 step python3 scripts/gate/test_watch.py
 step python3 scripts/recovery/test_backup.py
 step python3 scripts/setup/test_bootstrap.py
+# The lists that hold Android builds are what the publishers serve. It reads a few hundred small files over the network.
+step python3 scripts/test_android_lists.py
+step python3 scripts/android-gradle-list.py
+step python3 scripts/android-sdk-packages.py
+step cargo update --workspace --locked --offline
 step python3 scripts/setup/test_acceptance.py
 step cargo clippy --workspace --all-targets --no-deps -- -D warnings
 # The last of the feature sets, added 2026-12-30: every `sdk-*` feature, `voice` and `background`. No lint had
@@ -85,7 +90,7 @@ step cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-ba
 # Added 2026-12-30 with the native halves of the plugins: Scion's own commands compile their Swift, Java and Kotlin, and an
 # app on this Mac gets answers from them. Gradle and the two Java tests below load pinned libraries from Google and Maven.
 step python3 scripts/run-tests.py --min 3 -- -p scion-cli --lib xcode::adapters -- --ignored
-step python3 scripts/run-tests.py --min 3 -- -p scion-cli --lib gradle -- --ignored --test-threads 2
+step python3 scripts/run-tests.py --min 4 -- -p scion-cli --lib gradle -- --ignored --test-threads 2
 # Purchases against Apple's own StoreKit code and the real classes of Play Billing. No account, and no money moves.
 step python3 scripts/run-tests.py --min 2 -- -p scion-plugin-storekit2 --test apple_storekit -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p store-paywall --test catalyst -- --ignored

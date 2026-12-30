@@ -98,6 +98,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        scion_cli::build_cache::forget_build_files(&self.app());
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -319,8 +320,9 @@ fn fingerprint_covers_modules_named_like_build_output() {
     }
 }
 
+/// The runner is in this `scion`, and a file of its name above the app is another thing.
 #[test]
-fn fingerprint_covers_a_runner_in_a_parent_directory() {
+fn a_runner_in_a_parent_directory_is_no_part_of_the_fingerprint() {
     let sandbox = Sandbox::new();
     let mut prints = BTreeSet::new();
     for dex in ["dex-1", "dex-2"] {
@@ -333,7 +335,7 @@ fn fingerprint_covers_a_runner_in_a_parent_directory() {
                 .digest(),
         );
     }
-    assert_eq!(prints.len(), 2);
+    assert_eq!(prints.len(), 1);
 }
 
 /// An adapter is in the shell, so a cached shell of an app with a guest does not have a changed one.
@@ -1368,9 +1370,7 @@ mod cli {
     #[test]
     fn a_gradle_project_is_generated_in_the_cache() {
         let sandbox = Sandbox::new();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let runner = "templates/android-runner/ScionActivity.aar";
-        sandbox.write(&format!("app/{runner}"), fs::read(root.join(runner)).unwrap());
+        sandbox.write("app/templates/android-runner/ScionActivity.aar", "no runner, and nobody takes it for one");
         sandbox.write("app/assets/logo.png", "png");
         sandbox.write("app/assets/.DS_Store", "finder");
         // What brings an app to Gradle: an adapter in Kotlin.
@@ -1409,7 +1409,7 @@ mod cli {
         let manifest = read("src/main/AndroidManifest.xml");
         assert!(manifest.contains("android:name=\"scion.ota_channel\" android:value=\"staging\""));
         assert!(dir.join("build/src/main/jniLibs/arm64-v8a/libdemo.so").is_file());
-        assert!(dir.join("build/libs/scion-runner.jar").is_file());
+        assert!(fs::metadata(dir.join("build/libs/scion-runner.jar")).unwrap().len() > 10_000);
         assert!(read("gradle/verification-metadata.xml").contains("com.android.tools.build"));
         let assets = dir.join("build/src/main/assets/assets");
         assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);

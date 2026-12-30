@@ -481,6 +481,18 @@ fn cache_dir() -> PathBuf {
 }
 
 impl Adapters {
+    /// Refuses what [`Half::refuse_outside`] refuses, for a project that Xcode compiles: the fingerprint of the app has every file
+    /// in a plugin's crate, and none outside it. Without an Xcode nothing is compiled.
+    pub(crate) fn refuse_outside(&self) -> Result<(), String> {
+        let target = Target::new("aarch64-apple-ios", true);
+        if self.halves.iter().all(|half| half.files.clang.is_empty() && half.files.bridging_header().is_none()) {
+            return Ok(());
+        }
+        let Ok(tools) = Toolchain::find(target.triple, None) else { return Ok(()) };
+        let work = crate::ship::TempDirGuard::new("ios_includes")?;
+        self.halves.iter().try_for_each(|half| half.refuse_outside(work.path(), target, &tools))
+    }
+
     /// Says which adapters are not in `app`, a finished `.app`.
     pub(crate) fn missing_classes(&self, app: &Path) -> Result<Vec<String>, String> {
         if self.classes.is_empty() {
@@ -785,8 +797,9 @@ int main(void) {
         let source = app.0.path().join("plugins/pay/native/ios/PayPlugin.m");
         let text = fs::read_to_string(&source).unwrap();
         fs::write(&source, format!("#include \"../../../../shared/rate.h\"\n{text}")).unwrap();
-        let error = app.compile().unwrap_err();
-        assert!(error.contains("PayPlugin.m includes") && error.contains("shared/rate.h, which is outside"), "{error}");
+        for error in [app.compile().unwrap_err(), app.find(Archives::Linked).unwrap().refuse_outside().unwrap_err()] {
+            assert!(error.contains("PayPlugin.m includes") && error.contains("shared/rate.h, which is outside"), "{error}");
+        }
     }
 
     /// What Xcode or anybody else built is asked too: an app without its adapter is no app to send to a store.
@@ -965,6 +978,7 @@ int main(void) {
         linked.finish(&mut cargo, "greeting");
         let bin = crate::ship::cargo_artifact(&mut cargo, "greeting", None, "the Catalyst build failed").unwrap();
         let said = run_app(&bin, &["hello: ", "tick: "]);
+        crate::build_cache::forget_build_files(app.path());
         assert!(said.contains("hello: Ok(\"Hello Ada, from") && said.contains("tick: Some(Ok(1))"), "{said}");
     }
 

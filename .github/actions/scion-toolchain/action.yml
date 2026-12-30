@@ -32,6 +32,10 @@ runs:
         if [ -n "$COMPONENTS" ]; then rustup component add $COMPONENTS; fi
         if [ -n "$TARGETS" ]; then rustup target add $TARGETS; fi
         rustc --version && cargo --version
+    # Before anything is built: a Cargo.toml that asks for more than the lockfile has would change it here, and nobody would see it.
+    - name: Cargo.lock has everything
+      shell: bash
+      run: cargo update --workspace --locked
     - name: Cache cargo registry and build output
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:

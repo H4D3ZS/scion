@@ -320,7 +320,8 @@ pub struct ShipOptions {
     pub static_check_only: bool,
     /// iOS: dispatch build to an ephemeral Tart macOS VM (`tart clone/run/exec/delete`).
     pub cloud: bool,
-    /// iOS: Tart base macOS image name (default `"ghcr.io/cirruslabs/macos-sequoia-xcode:latest"`).
+    /// iOS: the Tart image that `--cloud` builds in, with its digest: `name@sha256:..`. There is no default: a tag can name
+    /// another image tomorrow, and whatever is in it builds the app.
     pub tart_image: String,
     /// iOS: path to `.p12` signing identity (fallback: `SCION_IOS_P12_PATH`).
     pub p12_path: Option<PathBuf>,
@@ -395,7 +396,7 @@ impl ShipOptions {
             ad_hoc: false,
             static_check_only: false,
             cloud: false,
-            tart_image: "ghcr.io/cirruslabs/macos-sequoia-xcode:latest".to_string(),
+            tart_image: String::new(),
             p12_path: None,
             p12_password: None,
             cert_path: None,
@@ -821,32 +822,29 @@ pub fn resolve_package(project_root: &Path, explicit: Option<String>) -> String 
         .unwrap_or_else(|| "hello-lippie".to_string())
 }
 
-/// Locates the precompiled Android runner `classes.dex`, searching `project_root` and then each
-/// ancestor directory for `templates/android-runner/classes.dex`. Walking up lets in-workspace
-/// example apps shipped via `--dir examples/<app>` find the runner that lives at the workspace
-/// root, while a standalone (ejected) app keeps its own `templates/` beside `Cargo.toml`.
-pub fn android_runner_dex(project_root: &Path) -> Option<PathBuf> {
-    let mut dir = Some(project_root);
-    while let Some(current) = dir {
-        let candidate = current
-            .join("templates")
-            .join("android-runner")
-            .join("classes.dex");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        dir = current.parent();
-    }
-    None
+/// The checkout of the framework that this `scion` was built from, if `project_root` is in it.
+fn own_checkout(project_root: &Path) -> Option<PathBuf> {
+    let built_from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().ok()?;
+    project_root.canonicalize().ok()?.starts_with(&built_from).then_some(built_from)
 }
 
-/// Refuses a runner that `project_root` would use although its sources changed since it was built.
+/// The precompiled Android runner in `templates/android-runner` of the framework's own checkout, for the apps in it, so that
+/// a rebuilt one is used before the CLI is. Everywhere else the runner is the one in this `scion`
+/// ([`crate::android_package::runner_dex`]): a file of that name in an app, or in a directory above it, is nobody's runner.
+pub fn android_runner_dex(project_root: &Path) -> Option<PathBuf> {
+    let dex = own_checkout(project_root)?.join("templates/android-runner/classes.dex");
+    dex.is_file().then_some(dex)
+}
+
+/// Refuses a runner that `project_root` would use although its sources changed since it was built, or that no `scion.lock` pins.
 pub(crate) fn check_runner_in_use(project_root: &Path) -> Result<(), String> {
-    // The directory that holds `templates/android-runner/classes.dex`.
-    let dex = android_runner_dex(project_root);
-    dex.as_deref()
-        .and_then(|dex| dex.ancestors().nth(3))
-        .map_or(Ok(()), crate::sdk::check_android_runner)
+    let Some(checkout) = android_runner_dex(project_root).and_then(|dex| Some(dex.ancestors().nth(3)?.to_path_buf())) else {
+        return Ok(());
+    };
+    if !checkout.join("scion.lock").is_file() {
+        return Err(format!("{} has no scion.lock, which pins the Android runner in its templates/", checkout.display()));
+    }
+    crate::sdk::check_android_runner(&checkout)
 }
 
 /// Verifies that `[profile.release]` in `project_root/Cargo.toml` configures size optimization,
@@ -1832,10 +1830,13 @@ fn altool_args(action: &str, ipa_path: &Path, creds: &AscCredentials) -> Vec<Str
     ]
 }
 
+/// Where the VM sees the directory with this very `scion`. The one that an image may have is somebody else's build.
+const VM_SCION: &str = "/Volumes/My Shared Files/scion";
+
 /// The `scion ship` command a `--cloud` build runs inside the VM.
 fn cloud_ship_command(opts: &ShipOptions) -> String {
     let mut command = format!(
-        "scion ship --platform ios --package {} --version {} --build-number {}",
+        "'{VM_SCION}/scion' ship --platform ios --package {} --version {} --build-number {}",
         shell_quote(&opts.package),
         shell_quote(&opts.version),
         opts.build_number
@@ -1859,6 +1860,14 @@ fn refuse_unsupported_cloud_options(opts: &ShipOptions) -> Result<(), String> {
     }
     if opts.platform != ShipPlatform::Ios {
         return Err("--cloud builds iOS apps only; leave it out to ship for Android".to_string());
+    }
+    let digest = opts.tart_image.split_once("@sha256:").map(|(_, digest)| digest);
+    if !digest.is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(format!(
+            "--cloud builds the app in an image that has to be named by its digest: --tart-image <name>@sha256:<64 digits>{}. `tart pull <name>` \
+             and then `tart fqn <name>` print it. A tag can name another image tomorrow",
+            if opts.tart_image.is_empty() { String::new() } else { format!(", and not {}", opts.tart_image) }
+        ));
     }
     let default_out = opts.project_root.join("target").join("ship");
     let signing_files = [
@@ -1920,7 +1929,7 @@ pub fn build_tart_cloud_plan(opts: &ShipOptions) -> CloudDispatchPlan {
         commands: vec![
             format!("tart clone {} {vm_name}", opts.tart_image),
             format!(
-                "tart run --no-graphics --dir=workspace:{} {vm_name}",
+                "tart run --no-graphics --dir=workspace:{} --dir=scion:<the directory of this scion>:ro {vm_name}",
                 opts.project_root.display()
             ),
             format!(
@@ -2711,11 +2720,15 @@ fn execute_tart_cloud_build(
         active: true,
     };
 
+    let tool = TempDirGuard::new("cloud_scion")?;
+    let own = std::env::current_exe().map_err(|e| format!("cannot find this scion: {e}"))?;
+    fs::copy(&own, tool.path().join("scion")).map_err(|e| format!("cannot copy {}: {e}", own.display()))?;
     let mut child = Command::new("tart")
         .args([
             "run",
             "--no-graphics",
             &format!("--dir=workspace:{}", opts.project_root.display()),
+            &format!("--dir=scion:{}:ro", tool.path().display()),
             &plan.vm_name,
         ])
         .spawn()
@@ -3576,14 +3589,23 @@ pub(crate) mod release_path_tests {
         ShipOptions::new(platform, "demo", dir.to_path_buf())
     }
 
+    const PINNED: &str = "ghcr.io/a/b@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
     #[test]
     fn a_cloud_build_refuses_what_it_would_drop() {
         let refused = |change: fn(&mut ShipOptions)| {
             let mut opts = options(ShipPlatform::Ios, Path::new("/nowhere"));
             opts.cloud = true;
+            opts.tart_image = PINNED.into();
             change(&mut opts);
             run_ship(&opts).unwrap_err()
         };
+        for image in ["", "ghcr.io/cirruslabs/macos-sequoia-xcode:latest", "ghcr.io/a/b@sha256:abc"] {
+            let mut opts = options(ShipPlatform::Ios, Path::new("/nowhere"));
+            (opts.cloud, opts.tart_image) = (true, image.into());
+            let error = run_ship(&opts).unwrap_err();
+            assert!(error.contains("--tart-image <name>@sha256:") && error.contains(image), "{image}: {error}");
+        }
         assert!(refused(|o| o.upload = true).contains("--upload"));
         assert!(refused(|o| o.export_archive = true).contains("--export-archive"));
         assert!(refused(|o| o.out_dir = PathBuf::from("/elsewhere")).contains("--out-dir"));
@@ -3595,12 +3617,14 @@ pub(crate) mod release_path_tests {
     fn a_cloud_build_passes_its_options_to_the_vm() {
         let mut opts = options(ShipPlatform::Ios, Path::new("/project"));
         opts.cloud = true;
+        opts.tart_image = PINNED.into();
         assert!(refuse_unsupported_cloud_options(&opts).is_ok());
         opts.strict = true;
         opts.bundle_id = Some("com.example.it's".to_string());
         opts.version = "1.0; id".to_string();
         opts.package = "demo; id".to_string();
         let command = cloud_ship_command(&opts);
+        assert!(command.starts_with("'/Volumes/My Shared Files/scion/scion' ship "), "the scion of the image: {command}");
         assert!(command.contains(" --package 'demo; id'"), "{command}");
         assert!(command.contains(" --version '1.0; id'"), "{command}");
         assert!(command.contains(" --strict"), "{command}");

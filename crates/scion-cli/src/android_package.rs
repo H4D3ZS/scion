@@ -30,10 +30,14 @@ const RUNNER_AAR: &[u8] = include_bytes!("../bundled/android-runner/ScionActivit
 /// The activity that hosts every app.
 const ACTIVITY: &str = "dev.scion.runner.ScionActivity";
 
-/// The runner's `classes.dex` for the app at `project_root`: the one in its `templates/`, or an
-/// ancestor's, and otherwise the one this CLI was built with.
+/// The runner's `classes.dex` for the app at `project_root`: the one this CLI was built with, or, for an app in the
+/// framework's own checkout, the one there.
 pub fn runner_dex(project_root: &Path) -> Result<PathBuf, String> {
     check_runner_in_use(project_root)?;
+    let theirs = project_root.join("templates/android-runner");
+    if theirs.is_dir() && android_runner_dex(project_root).is_none() {
+        eprintln!("[scion android] {} is not used: the Android runner is the one that comes with scion", theirs.display());
+    }
     match android_runner_dex(project_root) {
         Some(dex) => Ok(dex),
         None => materialise(&runner_cache(), "classes.dex", RUNNER_DEX),
@@ -42,10 +46,9 @@ pub fn runner_dex(project_root: &Path) -> Result<PathBuf, String> {
 
 /// The runner's `.aar`, found as [`runner_dex`] is.
 pub(crate) fn runner_aar(project_root: &Path) -> Result<PathBuf, String> {
-    let beside = android_runner_dex(project_root).map(|dex| dex.with_file_name("ScionActivity.aar"));
-    let own = project_root.join("templates/android-runner/ScionActivity.aar");
-    match [Some(own), beside].into_iter().flatten().find(|aar| aar.is_file()) {
-        Some(aar) => Ok(aar),
+    check_runner_in_use(project_root)?;
+    match android_runner_dex(project_root) {
+        Some(dex) => Ok(dex.with_file_name("ScionActivity.aar")),
         None => materialise(&runner_cache(), "ScionActivity.aar", RUNNER_AAR),
     }
 }
@@ -364,6 +367,25 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), RUNNER_DEX);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         assert_eq!(runner_dex_sha256(dir.path()).unwrap(), sha256_hex(RUNNER_DEX));
+    }
+
+    /// A pull request can put a file into an app, and an app is built in a directory that others write to.
+    #[test]
+    fn a_runner_in_an_app_or_above_it_is_not_used() {
+        let dir = TempDirGuard::new("planted_runner").unwrap();
+        let app = dir.path().join("apps/shop");
+        for planted in [&app, dir.path()] {
+            let runner = planted.join("templates/android-runner");
+            fs::create_dir_all(&runner).unwrap();
+            fs::write(runner.join("classes.dex"), "planted").unwrap();
+            fs::write(runner.join("ScionActivity.aar"), "planted").unwrap();
+        }
+        assert_eq!(fs::read(runner_dex(&app).unwrap()).unwrap(), RUNNER_DEX);
+        assert_eq!(fs::read(runner_aar(&app).unwrap()).unwrap(), RUNNER_AAR);
+        assert_eq!(runner_dex_sha256(&app).unwrap(), sha256_hex(RUNNER_DEX));
+        // The framework's own examples take the one beside them, which scion.lock pins.
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello-lippie");
+        assert!(runner_aar(&example).unwrap().ends_with("templates/android-runner/ScionActivity.aar"));
     }
 
     #[test]

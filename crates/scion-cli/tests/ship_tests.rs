@@ -213,6 +213,7 @@ fn ship_scaffolds_ephemeral_xcodeproj_asc_jwt_and_tart_cloud_plan() {
 
     let mut cloud_opts = ShipOptions::new(ShipPlatform::Ios, "hello-lippie", workspace_root());
     cloud_opts.cloud = true;
+    cloud_opts.tart_image = format!("ghcr.io/a/b@sha256:{}", "a".repeat(64));
     cloud_opts.ad_hoc = true;
     cloud_opts.dry_run = true;
     cloud_opts.static_check_only = true;

@@ -18,7 +18,7 @@ use crate::release::run_logged;
 pub(crate) const LOCK: &str = "Package.resolved";
 
 /// Where Xcode looks for it in a project.
-const IN_PROJECT: &str = "project.xcworkspace/xcshareddata/swiftpm/Package.resolved";
+pub(super) const IN_PROJECT: &str = "project.xcworkspace/xcshareddata/swiftpm/Package.resolved";
 
 /// One package that an adapter uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +136,36 @@ pub(super) fn resolve(project: &Path, work: &Path) -> Result<Vec<u8>, String> {
     fs::read(&made).map_err(|e| format!("Xcode resolved the packages and wrote no {}: {e}", made.display()))
 }
 
+/// Has Xcode load the packages of `project` as its lock file has them, those among them that no plugin names itself. It fails
+/// where the file lacks one.
+pub(super) fn resolve_locked(project: &Path) -> Result<(), String> {
+    let mut xcodebuild = Command::new("xcodebuild");
+    xcodebuild.args(["-resolvePackageDependencies", "-onlyUsePackageVersionsFromResolvedFile", "-project"]).arg(project).args(["-scheme", super::SCHEME]);
+    run_logged(&mut xcodebuild, "xcodebuild -resolvePackageDependencies")
+        .map_err(|e| format!("{LOCK} does not have every package. Run `scion plugin lock` and commit the file.\n{e}"))
+}
+
+/// Refuses `after`, a new lock file, if it has a version that `before` has too and that is another commit now. A tag can be moved,
+/// and a version that was released does not change.
+pub(super) fn unmoved(before: &[u8], after: &[u8]) -> Result<(), String> {
+    let pins = |bytes: &[u8]| -> Vec<(String, String, String)> {
+        let resolved: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+        let pins = resolved["pins"].as_array().cloned().unwrap_or_default();
+        pins.iter().map(|pin| (location(&text(&pin["location"])), text(&pin["state"]["version"]), text(&pin["state"]["revision"]))).collect()
+    };
+    let known = pins(before);
+    for (at, version, revision) in pins(after) {
+        if let Some((.., old)) = known.iter().find(|(place, tag, old)| *place == at && *tag == version && *old != revision) {
+            return Err(format!(
+                "{at} {version} is another commit than the one that is locked: {revision}, and it was {old}. A version that was released \
+                 does not change, so its tag was moved. Nothing was locked. If you know why, delete {LOCK} and lock again"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// What a project needs of its packages.
 #[derive(Default)]
 pub(super) struct Rendered {
@@ -213,6 +243,23 @@ mod tests {
         let other = SwiftPackage { version: "25.0.0".into(), ..pay.clone() };
         let error = merged([&pay, &other].into_iter()).unwrap_err();
         assert!(error.contains("24.1.2 and 25.0.0"), "{error}");
+    }
+
+    #[test]
+    fn a_version_whose_tag_was_moved_is_not_locked_again() {
+        let lock = |version: &str, revision: char| {
+            format!(
+                "{{\"pins\":[{{\"location\":\"https://github.com/pay/pay-ios.git\",\"state\":{{\"revision\":\"{}\",\"version\":\"{version}\"}}}}],\"version\":3}}",
+                revision.to_string().repeat(40)
+            )
+            .into_bytes()
+        };
+        let first = lock("24.1.2", 'a');
+        assert_eq!(unmoved(b"", &first), Ok(()), "a first lock");
+        assert_eq!(unmoved(&first, &first), Ok(()));
+        assert_eq!(unmoved(&first, &lock("24.1.3", 'b')), Ok(()), "another version");
+        let error = unmoved(&first, &lock("24.1.2", 'b')).unwrap_err();
+        assert!(error.contains("pay-ios 24.1.2 is another commit") && error.contains("Nothing was locked"), "{error}");
     }
 
     #[test]
