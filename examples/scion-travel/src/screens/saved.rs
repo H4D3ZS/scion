@@ -182,13 +182,14 @@ pub fn list_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
     let form = Form::new(cx, vec![name]);
     let heading = list.name.clone();
     let title = heading.clone();
+    let height = crate::ui::stage_height(cx, theme, 240.0, &title, &[]);
 
     super::immersive(
         cx,
         app,
         |_| {},
         move |cx| {
-            crate::ui::hero(cx, cover, &title, 240.0, theme, move |cx| {
+            crate::ui::hero(cx, cover, &title, height, theme, move |cx| {
                 crate::ui::eyebrow(
                     cx,
                     match count {

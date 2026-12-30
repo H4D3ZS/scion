@@ -8,7 +8,7 @@ use crate::domain::money as typed_money;
 use crate::domain::search::Filter;
 use crate::format::{compact_money, money, percent, percent_used};
 use crate::routes::Route;
-use crate::ui::{App, chip_tint, budget_bar, category_badge, nothing_here, section_heading, transaction_row};
+use crate::ui::{App, amount_row, chip_tint, budget_bar, category_badge, nothing_here, section_heading, stacks, transaction_row};
 
 /// 19 — the budgets, worst first, over a summary of the whole month.
 pub fn budgets(cx: &mut UiContext<'_>, app: App) {
@@ -61,45 +61,38 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
         }
 
         ResponsiveGrid::with_min_width(300.0).gap(theme.m).mount(cx, move |cx| {
+            let stacked = stacks(Fit::of(cx.viewport()).in_card(theme), theme, "Entertainment", "$1,234.56");
         for (index, (budget, at)) in worst_first(progress, today).into_iter().enumerate() {
             let (id, category, carry_over) = (budget.id, budget.category, budget.carry_over);
             let unit = unit.clone();
             let set_as = limit_as_set(&budget, &unit);
             let (left, over) = (at.left(), at.is_over());
             card(cx, theme, move |cx| {
-                cx.hstack(move |cx| {
-                    category_badge(cx, category, 40.0, theme);
-                    cx.vstack(move |cx| {
+                amount_row(
+                    cx,
+                    theme,
+                    stacked,
+                    move |cx| category_badge(cx, category, 40.0, theme),
+                    move |cx| {
                         cx.text(category.label()).text_style(TextStyle::body(theme).weight(700));
-                        cx.text(format!(
-                            "{} · {}",
-                            set_as,
-                            if carry_over { "carries over" } else { "resets" }
-                        ))
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                    })
-                    .gap(2.0)
-                    .flex_grow(1.0)
-                    .min_width(Dimension::Px(0.0));
-                    cx.vstack(move |cx| {
-                        cx.text(money(left.abs(), &unit))
-                            .text_style(
-                                TextStyle::body(theme)
-                                    .weight(800)
-                                    .tabular()
-                                    .color(if over { theme.danger } else { theme.ink }),
-                            )
-                            .max_lines(1);
-                        cx.text(if over { "over" } else { "left" })
+                        cx.text(format!("{set_as} · {}", if carry_over { "carries over" } else { "resets" }))
                             .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                    })
-                    .gap(2.0)
-                    .align_items(Align::End);
-                })
-                .flex_wrap(true)
-                .gap(theme.s)
-                .align_items(Align::Center)
-                .width(Dimension::Percent(100.0));
+                    },
+                    move |cx| {
+                        let figure = TextStyle::body(theme).weight(800).tabular().color(if over { theme.danger } else { theme.ink });
+                        let (amount, word) = (money(left.abs(), &unit), if over { "over" } else { "left" });
+                        // Below the name the word stands beside its amount, and at the end of the row below it.
+                        let both = move |cx: &mut UiContext<'_>| {
+                            cx.text(amount).text_style(figure).max_lines(1);
+                            cx.text(word).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                        };
+                        if stacked {
+                            cx.hstack(both).gap(theme.xs).align_items(Align::Center);
+                        } else {
+                            both(cx);
+                        }
+                    },
+                );
                 budget_bar(cx, at, theme);
             })
             .gap(theme.s)

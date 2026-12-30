@@ -176,7 +176,10 @@ pub fn lock_screen(cx: &mut UiContext<'_>, app: App) {
     let refused = cx.create_signal(None::<Refusal>);
     let confirm_reset = cx.create_signal(false);
     let profile = store.profile();
-    let greeting = format!("Hello, {}", profile.name.split(' ').next().unwrap_or("there"));
+    let greeting = match profile.name.split(' ').next().filter(|name| !name.is_empty()) {
+        Some(name) => format!("Hello, {name}"),
+        None => "Hello".to_string(),
+    };
 
     PageScaffold::new(theme).scrollable(false).mount(cx, move |cx| {
         cx.vstack(move |cx| {

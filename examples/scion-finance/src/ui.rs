@@ -79,6 +79,7 @@ pub type HeadingAction<'a> = (&'a str, Box<dyn Fn()>);
 /// A heading over a group, with an optional action on the right.
 pub fn section_heading(cx: &mut UiContext<'_>, title: &str, theme: Theme, action: Option<HeadingAction<'_>>) {
     let title = title.to_string();
+    let has_action = action.is_some();
     cx.hstack(move |cx| {
         cx.text(title)
             .text_style(TextStyle::label(theme).color(theme.ink_secondary).letter_spacing(0.06))
@@ -89,6 +90,8 @@ pub fn section_heading(cx: &mut UiContext<'_>, title: &str, theme: Theme, action
     })
     .flex_wrap(true)
     .align_items(Align::Center)
+    // The 44 points of the action reach into the gaps, so the air around every heading is the same.
+    .margin(Insets::symmetric(if has_action { -theme.s } else { 0.0 }, 0.0))
     .width(Dimension::Percent(100.0));
 }
 
@@ -134,9 +137,49 @@ pub fn category_badge(cx: &mut UiContext<'_>, category: Category, size: f32, the
     .border(theme.hairline_width, theme.tint_on_surface(category.color(), 0x44));
 }
 
+/// Whether `name` has no room beside `amount` in a row with a badge of 40 points, so that every row of the list has its amount
+/// below the name. Row for row, some would and some would not.
+#[must_use]
+pub fn stacks(fit: Fit, theme: Theme, name: &str, amount: &str) -> bool {
+    let name = fit.line(name, TextStyle::body(theme).weight(700));
+    let amount = fit.line(amount, TextStyle::body(theme).weight(700));
+    !fit.beside(theme.m, &[40.0, name, amount])
+}
+
+/// A badge, what it stands for, and the amount: at the end of the row, or below the name where it is `stacked`. There the badge
+/// goes above both if a word needs its room as well.
+pub fn amount_row<'a>(
+    cx: &'a mut UiContext<'_>,
+    theme: Theme,
+    stacked: bool,
+    badge: impl FnOnce(&mut UiContext<'_>),
+    name: impl FnOnce(&mut UiContext<'_>),
+    amount: impl FnOnce(&mut UiContext<'_>),
+) -> NodeBuilder<'a> {
+    cx.hstack(move |cx| {
+        badge(cx);
+        if stacked {
+            cx.vstack(move |cx| {
+                name(cx);
+                amount(cx);
+            })
+            .gap(2.0)
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0));
+        } else {
+            cx.vstack(name).gap(2.0).flex_grow(1.0).min_width(Dimension::Px(0.0));
+            cx.vstack(amount).gap(2.0).align_items(Align::End);
+        }
+    })
+    .flex_wrap(stacked)
+    .gap(theme.m)
+    .align_items(Align::Center)
+    .width(Dimension::Percent(100.0))
+}
+
 /// One line of a transactions list: who, what, when, how much.
 ///
-/// The amount goes below the name where the longest word of the name would not stay whole beside it.
+/// The amount goes below the name where [`stacks`] says so, for all of them together.
 pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_account: bool) {
     let theme = app.theme;
     let currency = app.currency();
@@ -147,30 +190,23 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
         format!("{} · {}", category.label(), short_date(date))
     };
     let name = format!("{merchant}, {}, {}", money(amount, &currency), short_date(date));
-    cx.hstack(move |cx| {
-        category_badge(cx, category, 40.0, theme);
-        cx.vstack(move |cx| {
+    let stacked = stacks_amounts(cx.viewport(), theme);
+    amount_row(
+        cx,
+        theme,
+        stacked,
+        move |cx| category_badge(cx, category, 40.0, theme),
+        move |cx| {
             cx.text(merchant).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
             cx.text(subtitle).text_style(TextStyle::caption(theme).color(theme.ink_secondary)).max_lines(1);
-        })
-        .gap(2.0)
-        .flex_grow(1.0)
-        .min_width(Dimension::Px(0.0));
-        cx.vstack(move |cx| {
+        },
+        move |cx| {
+            let color = if amount > 0 { theme.success } else { theme.ink };
             cx.text(signed_money(amount, &currency))
-                .text_style(
-                    TextStyle::body(theme)
-                        .weight(700)
-                        .tabular()
-                        .color(if amount > 0 { theme.success } else { theme.ink }),
-                )
+                .text_style(TextStyle::body(theme).weight(700).tabular().color(color))
                 .max_lines(1);
-        })
-        .align_items(Align::End);
-    })
-    .flex_wrap(true)
-    .gap(theme.m)
-    .align_items(Align::Center)
+        },
+    )
     .padding(Theme::inset_vh(theme.s, theme.m))
     .min_height(Dimension::Px(64.0))
     .width(Dimension::Percent(100.0))
@@ -188,10 +224,7 @@ pub type Rows = Signal<Rc<Vec<Transaction>>>;
 /// Whether a name of ten letters has no room beside an amount of five figures in a row of a list. A recycled row cannot
 /// wrap by itself: its height is given before it is laid out.
 fn stacks_amounts(viewport: Viewport, theme: Theme) -> bool {
-    let fit = Fit::of(viewport).within_padding(theme.m);
-    let name = fit.line("ten lettrs", TextStyle::body(theme).weight(600));
-    let amount = fit.line("-$1,234.56", TextStyle::body(theme).weight(700));
-    !fit.beside(theme.m, &[40.0, name, amount])
+    stacks(Fit::of(viewport).within_padding(theme.m), theme, "ten lettrs", "-$1,234.56")
 }
 
 /// How high a [`transaction_cell`] is. A recycled list has to know before a row is laid out, and a row grows with the
@@ -310,30 +343,32 @@ pub fn account_row(cx: &mut UiContext<'_>, account: &crate::data::Account, app: 
         (account.id, account.name.clone(), account.kind, account.last4.clone(), account.balance);
     let color = tint(account.tint, theme);
     let label = format!("{name}, {}", money(balance, &currency));
-    cx.hstack(move |cx| {
-        cx.zstack(move |cx| {
-            Icon::system(kind.symbol(), 20.0, color).mount(cx);
-        })
-        .width(Dimension::Px(44.0))
-        .height(Dimension::Px(44.0))
-        .justify_content(Justify::Center)
-        .align_items(Align::Center)
-        .corner_radius(14.0)
-        .background(theme.tint_on_surface(color, 0x22));
-        cx.vstack(move |cx| {
+    let stacked = stacks_amounts(cx.viewport(), theme);
+    amount_row(
+        cx,
+        theme,
+        stacked,
+        move |cx| {
+            cx.zstack(move |cx| {
+                Icon::system(kind.symbol(), 20.0, color).mount(cx);
+            })
+            .width(Dimension::Px(44.0))
+            .height(Dimension::Px(44.0))
+            .justify_content(Justify::Center)
+            .align_items(Align::Center)
+            .corner_radius(14.0)
+            .background(theme.tint_on_surface(color, 0x22));
+        },
+        move |cx| {
             cx.text(name).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
             cx.text(format!("•••• {last4}")).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-        })
-        .gap(2.0)
-        .flex_grow(1.0)
-        .min_width(Dimension::Px(0.0));
-        cx.text(money(balance, &currency)).text_style(
-            TextStyle::body(theme).weight(700).tabular().color(if balance < 0 { theme.danger } else { theme.ink }),
-        );
-    })
-    .flex_wrap(true)
-    .gap(theme.m)
-    .align_items(Align::Center)
+        },
+        move |cx| {
+            cx.text(money(balance, &currency))
+                .text_style(TextStyle::body(theme).weight(700).tabular().color(if balance < 0 { theme.danger } else { theme.ink }))
+                .max_lines(1);
+        },
+    )
     .padding(Theme::inset_vh(theme.s, theme.m))
     .min_height(Dimension::Px(64.0))
     .width(Dimension::Percent(100.0))

@@ -45,8 +45,16 @@ impl Shown {
 
     /// Every word that is wider than its text's frame, and that a card on this screen would have room for.
     fn broken(&self) -> Vec<String> {
+        self.wider_than_their_place(Fit::of(self.rt.viewport()).in_card(Theme::light()).room())
+    }
+
+    /// Every broken word, also those that no page is wide enough for.
+    fn broken_on_the_page(&self) -> Vec<String> {
+        self.wider_than_their_place(f32::INFINITY)
+    }
+
+    fn wider_than_their_place(&self, room: f32) -> Vec<String> {
         let vp = self.rt.viewport();
-        let room = Fit::of(vp).in_card(Theme::light()).room();
         let mut measurer = MockTextMeasurer::new();
         let mut broken = Vec::new();
         for (id, node) in self.rt.nodes() {
@@ -220,4 +228,44 @@ fn an_action_beside_a_heading_stands_in_the_middle_of_what_can_be_tapped() {
     let button = &shown.named(A11yRole::Button)[0];
     assert!(button.0 == "See all" && button.2.height >= 44.0 && button.2.width >= 44.0, "{button:?}");
     assert!((button.2.x + button.2.width - action.x - action.width).abs() <= 0.5, "it ends where the row ends");
+}
+
+#[test]
+fn a_strip_that_scrolls_sideways_goes_from_edge_to_edge_and_begins_in_line_with_the_page() {
+    for (width, scale) in SCREENS {
+        let mut ids = None;
+        let shown = Shown::over(width, scale, |cx, theme| {
+            PageScaffold::new(theme).mount(cx, |cx| {
+                let heading = cx.text("ACCOUNTS").id();
+                let mut first = None;
+                let margin = Fit::of(cx.viewport()).margin();
+                let strip = cx.scroll_view(ScrollAxis::Horizontal, |cx| {
+                    for _ in 0..4 {
+                        let card = cx.view(|_| {}).width(Dimension::Px(400.0)).height(Dimension::Px(60.0)).flex_shrink(0.0).id();
+                        first.get_or_insert(card);
+                    }
+                });
+                ids = Some((heading, edge_to_edge(strip, margin).id(), first.expect("a card")));
+            });
+        });
+        let (heading, strip, card) = ids.expect("built");
+        let of = |id| shown.layout.frame(id).expect("laid out");
+        assert_eq!((of(strip).x, of(strip).width), (0.0, width), "{width} pt at {scale}x");
+        assert!((of(card).x - of(heading).x).abs() < 0.5, "{width} pt at {scale}x");
+    }
+}
+
+#[test]
+fn a_title_is_whole_at_the_largest_type() {
+    for (width, scale) in SCREENS {
+        for title in ["New transaction", "Documents", "Insights", "Emergency fund"] {
+            let shown = Shown::over(width, scale, |cx, theme| {
+                PageScaffold::new(theme).mount_with_large_title(cx, title, |cx| {
+                    app_bar_with_back(cx, title, theme, || {});
+                    empty_state(cx, "tray", title, "Nothing here yet.", theme, |_| {});
+                });
+            });
+            assert_eq!(shown.broken_on_the_page(), [""; 0], "{title} on {width} pt at {scale}x");
+        }
+    }
 }

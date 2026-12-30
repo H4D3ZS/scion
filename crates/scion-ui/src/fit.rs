@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 
-use scion_core::{Align, Dimension, NodeBuilder, UiContext, Viewport};
+use scion_core::{Align, Dimension, Insets, NodeBuilder, UiContext, Viewport};
 
 use crate::responsive::{LARGE_TYPE, PageScaffold, page_gutter};
 use crate::theme::Theme;
@@ -22,6 +22,9 @@ const LETTER: f32 = 0.6;
 const BOLD_LETTER: f32 = 0.63;
 /// Scripts that are written in squares, from Hangul Jamo on.
 const FIRST_SQUARE: char = '\u{1100}';
+/// Letters that alone are much wider than the others: "We", "100%".
+const WIDE: [char; 5] = ['M', 'W', 'm', 'w', '%'];
+const WIDE_LETTER: f32 = 0.95;
 
 thread_local! {
     /// The width [`in_room`] was told, while its children are built.
@@ -142,6 +145,23 @@ impl Fit {
         self
     }
 
+    /// What the page keeps free on each side of the room; 0 where [`in_room`] said how much there is.
+    #[must_use]
+    pub fn margin(self) -> f32 {
+        if ROOM.with(Cell::get).is_some() { 0.0 } else { page_gutter(self.viewport.width, self.viewport.font_scale) }
+    }
+
+    /// How high `text` is when it wraps in the room, in `most` lines at most. For a picture or a recycled row whose height has to be
+    /// known before it is laid out. Rather too high than too low.
+    #[must_use]
+    pub fn height(self, text: &str, style: TextStyle, most: u16) -> f32 {
+        let size = style.fluid.map_or(style.size, |fluid| fluid.resolve(&self.viewport));
+        let size = size * style.traits().effective_font_scale(self.viewport.font_scale);
+        // A line ends before the word that does not fit, so it is not full.
+        let lines = (1.12 * self.line(text, style) / self.room.max(1.0)).ceil().clamp(1.0, f32::from(most.max(1)));
+        lines * size * style.line_height.unwrap_or(1.3)
+    }
+
     /// The width it reckons with.
     #[must_use]
     pub const fn room(self) -> f32 {
@@ -195,8 +215,32 @@ pub(crate) fn card_inset(viewport: Viewport, theme: Theme) -> f32 {
 
 fn width_at(text: &str, style: TextStyle, size: f32) -> f32 {
     let letter = if style.weight >= 600 { BOLD_LETTER } else { LETTER };
-    let em: f32 = text.chars().map(|c| if c >= FIRST_SQUARE { 1.0_f32.max(letter) } else { letter } + style.letter_spacing).sum();
+    let few = text.chars().count() <= 5;
+    let em: f32 = text.chars().map(|c| style.letter_spacing + match c {
+        FIRST_SQUARE.. => 1.0,
+        // In a longer text the narrow letters make up for them.
+        _ if few && WIDE.contains(&c) => WIDE_LETTER,
+        _ => letter,
+    }).sum();
     (em * size).ceil()
+}
+
+/// `style` for a title, growing with the type until its longest word fills the width there is. Every other word goes to the next
+/// line; this one could only be broken.
+#[must_use]
+pub fn title_that_fits(viewport: Viewport, style: TextStyle, title: &str) -> TextStyle {
+    let longest = title.split(scion_layout::ends_a_line).max_by_key(|word| word.chars().count()).unwrap_or("");
+    fixed_place(style, longest, Fit::of(viewport).room())
+}
+
+/// `strip`, a view that scrolls sideways, from one edge of the window to the other, with its first child in line with the page.
+/// `margin` is [`Fit::margin`]; inside a card or a column of two it is 0 and changes nothing.
+pub fn edge_to_edge(strip: NodeBuilder<'_>, margin: f32) -> NodeBuilder<'_> {
+    strip
+        .width(Dimension::Auto)
+        .align_self(Align::Stretch)
+        .margin(Insets::symmetric(0.0, -margin))
+        .padding(Insets::symmetric(0.0, margin))
 }
 
 /// `children` in a row where `beside` is true, and otherwise in a column, in the same order. For buttons that are 100% wide,
@@ -241,6 +285,15 @@ mod tests {
         });
         assert!(at(673.0, 1.0).has_two_columns(theme), "an unfolded phone");
         assert!(!at(430.0, 1.0).has_two_columns(theme) && !at(834.0, 2.0).has_two_columns(theme));
+    }
+
+    #[test]
+    fn a_title_grows_until_its_longest_word_fills_the_page() {
+        let style = TextStyle::label(Theme::light()).size(26.0).weight(700);
+        let on = |scale: f32| Viewport { width: 393.0, font_scale: scale, ..Viewport::default() };
+        let scale = title_that_fits(on(3.1), style, "New transaction").max_scale.expect("limited");
+        assert!((1.75..2.6).contains(&scale), "it grows, and no further than the page is wide: {scale}");
+        assert!(title_that_fits(on(3.1), style, "Alerts").max_scale.expect("limited") > 3.0, "a short one as far as any text");
     }
 
     #[test]

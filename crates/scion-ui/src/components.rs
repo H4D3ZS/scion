@@ -21,9 +21,9 @@ use scion_layout::motion::{MotionKind, MotionTransform, is_played};
 use crate::blocks::commerce::PAGED_TAG;
 use crate::physics::{FeedbackStyle, Tactile};
 use crate::chrome::{GLASS_DOCK_TAG, SHEET_CONTENT_TAG};
-use crate::fit::{Fit, card_inset, fixed_place, row_or_column};
+use crate::fit::{Fit, card_inset, fixed_place, row_or_column, title_that_fits};
 use crate::icon::Icon;
-use crate::theme::{Elevated, Elevation, Theme};
+use crate::theme::{Elevated, Elevation, Theme, relative_luminance};
 use crate::motion::{self, MotionModifiers, Spring, scroll_to_x};
 use crate::typography::{TextStyle, Typography};
 
@@ -580,17 +580,17 @@ pub fn empty_state<'a>(
     let subtitle = subtitle.into();
     // The air at the sides gives way to a long word at large type.
     let fit = Fit::of(cx.viewport());
-    let longest = fit.word(&title, TextStyle::label(theme).size(theme.title).weight(700)).max(fit.word(&subtitle, TextStyle::body(theme)));
+    let headline = TextStyle::label(theme).size(theme.title).weight(700).color(theme.ink);
+    let headline = title_that_fits(cx.viewport(), headline, &title);
+    let longest = fit.word(&title, headline).max(fit.word(&subtitle, TextStyle::body(theme)));
     let side = theme.xl.min(((fit.room() - longest) / 2.0).max(0.0));
     cx.vstack(move |cx| {
         Icon::system(icon, 40.0, theme.ink_secondary).mount(cx);
-        cx.text(title)
-            .font_size(theme.title)
-            .font_weight(700)
-            .text_color(theme.ink);
+        cx.text(title).text_style(headline).text_align(scion_core::TextAlign::Center);
         cx.text(subtitle)
             .font_size(theme.body)
-            .text_color(theme.ink_secondary);
+            .text_color(theme.ink_secondary)
+            .text_align(scion_core::TextAlign::Center);
         extra(cx);
     })
     .align_items(Align::Center)
@@ -623,6 +623,8 @@ pub(crate) fn app_bar_inner<'a>(
     theme: Theme,
     back: Option<(String, impl Fn() + 'static)>,
 ) -> NodeBuilder<'a> {
+    let style = TextStyle::label(theme).size(theme.title).weight(700).color(theme.ink);
+    let style = title_that_fits(cx.viewport(), style, &title);
     cx.hstack(move |cx| {
         if let Some((label, back)) = back {
             let spoken = label.clone();
@@ -651,9 +653,7 @@ pub(crate) fn app_bar_inner<'a>(
         }
         cx.text(title)
             .a11y_role(A11yRole::Header)
-            .font_size(theme.title)
-            .font_weight(700)
-            .text_color(theme.ink)
+            .text_style(style)
             .flex_grow(1.0)
             .min_width(Dimension::Px(0.0));
     })
@@ -722,12 +722,13 @@ pub fn large_title_display<'a>(
     scroll_y: Signal<f32>,
     theme: Theme,
 ) -> NodeBuilder<'a> {
-    cx.text(title.into())
+    let title = title.into();
+    let style = TextStyle::label(theme).size((theme.title + 8.0).min(34.0)).weight(800).color(theme.ink);
+    let style = title_that_fits(cx.viewport(), style, &title);
+    cx.text(title)
         .tag("large-title-display")
         .a11y_role(A11yRole::Header)
-        .font_size((theme.title + 8.0).min(34.0))
-        .font_weight(800)
-        .text_color(theme.ink)
+        .text_style(style)
         .reactive(move |patch| {
             let y = scroll_y.get();
             let alpha = (1.0 - y / 36.0).clamp(0.0, 1.0);
@@ -2272,6 +2273,9 @@ impl<'s> SegmentedControl<'s> {
         let widest = labels.iter().map(|l| fit.line(l, label) + 2.0 * theme.s).fold(0.0, f32::max);
         let in_one_line = fit.beside(0.0, &vec![widest; count]);
         let slides = in_one_line && is_played();
+        // The chosen segment is lit from above, so it is lighter than its track in dark, too, where the surfaces of a theme are not.
+        let is_darker = relative_luminance(theme.surface_elevated) < relative_luminance(theme.chip_bg);
+        let chosen = if is_darker { Theme::blend_over((theme.ink & 0xFFFF_FF00) | 0x2E, theme.chip_bg) } else { theme.surface_elevated };
         // Half the height of one line, so a group of several is a card with round corners and not a capsule.
         let radius = if in_one_line { theme.radius_pill } else { theme.radius_pill.min(theme.min_hit / 2.0 + pad) };
 
@@ -2282,9 +2286,10 @@ impl<'s> SegmentedControl<'s> {
                     .view(|_| {})
                     .height(Dimension::Px(theme.min_hit))
                     .width(Dimension::Percent(100.0 / count as f32))
-                    .background(theme.surface_elevated)
+                    .background(chosen)
                     .border(theme.hairline_width, theme.hairline)
                     .corner_radius(theme.radius_pill)
+                    .tag("segmented-thumb")
                     .id();
                 cx.use_effect(move || {
                     let idx = selected.get().min(count - 1);
@@ -2329,7 +2334,7 @@ impl<'s> SegmentedControl<'s> {
                             let show_bg = active && !slides;
                             patch.set_background(BackgroundStyle {
                                 color_rgba: if show_bg {
-                                    theme.surface_elevated
+                                    chosen
                                 } else {
                                     theme.transparent
                                 },

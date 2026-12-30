@@ -185,8 +185,8 @@ pub fn progress_ring<'a>(
                 cx,
                 move || f64::from((progress.get().clamp(0.0, 1.0) * 100.0).round()),
                 |v| format!("{v:.0}%"),
-                // The ring does not grow with the type, so its figure stops where "100%" still fits.
-                TextStyle::title(theme).size((size * 0.24).round()).max_scale(1.1),
+                // The ring does not grow with the type, so its figure stops where "100%" fills it.
+                fixed_place(TextStyle::title(theme).size((size * 0.24).round()), "100%", size - 2.0 * ring_label_inset(size)),
             )
             // "100%" is four characters wide and belongs on one line of its own ring.
             .max_lines(1);

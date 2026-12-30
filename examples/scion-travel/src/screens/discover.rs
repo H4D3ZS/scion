@@ -120,8 +120,9 @@ fn editorial(cx: &mut UiContext<'_>, app: App) {
         let (name, tagline) = (city.name.clone(), city.tagline.clone());
         let line = city_line(&city, &currency, units);
         let spoken = format!("{name}. {tagline}");
+        let height = crate::ui::stage_height(cx, theme, 320.0, &name, &[&tagline, &line]);
         cx.vstack(move |cx| {
-            crate::ui::hero(cx, seed, &name.clone(), 320.0, theme, move |cx| {
+            crate::ui::hero(cx, seed, &name.clone(), height, theme, move |cx| {
                 eyebrow(cx, "The one to book", theme);
                 hero_title(cx, name, theme);
                 hero_meta(cx, tagline, theme);
@@ -141,11 +142,17 @@ fn editorial(cx: &mut UiContext<'_>, app: App) {
     if !trending.is_empty() {
         section_heading(cx, "SOMEWHERE NEW", theme, None);
         let count = trending.len();
-        Carousel::new(count, rail_height, theme).gap(theme.m).mount(cx, active, move |cx| {
-            for city in &trending {
-                rail_card(cx, app, city, rail);
-            }
-        });
+        // From the page's margin to the edge of the window: a card that is cut there says that there is more.
+        let margin = Fit::of(vp).margin();
+        Carousel::new(count, rail_height, theme)
+            .gap(theme.m)
+            .mount(cx, active, move |cx| {
+                for city in &trending {
+                    rail_card(cx, app, city, rail);
+                }
+            })
+            .width(Dimension::Auto)
+            .margin(Insets { right: -margin, ..Insets::ZERO });
     }
 
     // The collections, as an auto-fitting grid.
@@ -157,6 +164,7 @@ fn editorial(cx: &mut UiContext<'_>, app: App) {
                 let seed = 400 + id;
                 let count = set.cities.len();
                 let spoken = format!("{title}. {blurb}");
+                let height = crate::ui::stage_height(cx, theme, 160.0, &title, &[]).max(160.0);
                 cx.zstack(move |cx| {
                     crate::ui::plate(cx, seed, &title.clone(), theme);
                     cx.vstack(move |cx| {
@@ -176,7 +184,7 @@ fn editorial(cx: &mut UiContext<'_>, app: App) {
                     .width(Dimension::Percent(100.0))
                     .background(crate::ui::on_media().0);
                 })
-                .height(Dimension::Px(160.0))
+                .height(Dimension::Px(height))
                 .width(Dimension::Percent(100.0))
                 .min_width(Dimension::Px(0.0))
                 .justify_content(Justify::End)
@@ -199,14 +207,14 @@ fn editorial(cx: &mut UiContext<'_>, app: App) {
             theme,
             Some(("Compare", Box::new(move || router.push(Route::Compare)))),
         );
-        cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
+        let margin = Fit::of(vp).margin();
+        let near_you = cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
             for city in &near {
                 rail_card(cx, app, city, strip);
             }
         })
-        .gap(theme.m)
-        .width(Dimension::Percent(100.0))
-        .min_width(Dimension::Px(0.0));
+        .gap(theme.m);
+        edge_to_edge(near_you, margin);
     }
 }
 
@@ -495,6 +503,7 @@ pub fn collection(cx: &mut UiContext<'_>, app: App, id: u32) {
     let (title, blurb) = (set.title.clone(), set.blurb.clone());
     let count = cities.len();
     let seed = 400 + id;
+    let height = crate::ui::stage_height(cx, theme, 280.0, &title, &[&blurb]);
 
     super::immersive(
         cx,
@@ -502,7 +511,7 @@ pub fn collection(cx: &mut UiContext<'_>, app: App, id: u32) {
         |_| {},
         move |cx| {
             let heading = title.clone();
-            crate::ui::hero(cx, seed, &title.clone(), 280.0, theme, move |cx| {
+            crate::ui::hero(cx, seed, &title.clone(), height, theme, move |cx| {
                 eyebrow(cx, format!("{count} places"), theme);
                 hero_title(cx, heading, theme);
                 hero_meta(cx, blurb, theme);

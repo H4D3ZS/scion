@@ -8,7 +8,7 @@ use crate::domain::search::Filter;
 use crate::format::{compact_money, long_date, money, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, account_row, budget_bar, category_badge, nothing_here, section_heading, tint, transaction_row,
+    App, account_row, amount_row, budget_bar, category_badge, nothing_here, section_heading, stacks, tint, transaction_row,
 };
 
 /// 6 — net worth, what this month looks like, and what just happened.
@@ -17,13 +17,16 @@ pub fn dashboard(cx: &mut UiContext<'_>, app: App) {
     let currency = store.currency();
     let scroll_y = cx.create_signal(0.0f32);
     let profile = store.profile();
-    let greeting = profile.name.split(' ').next().unwrap_or("there").to_string();
+    let greeting = match profile.name.split(' ').next().filter(|name| !name.is_empty()) {
+        Some(name) => format!("Hello, {name}"),
+        None => "Hello".to_string(),
+    };
 
     PageScaffold::new(theme).track_scroll(scroll_y).dock_clearance(96.0).mount(cx, move |cx| {
         // Header: who this is, and the bell with its unread count.
         cx.hstack(move |cx| {
             cx.vstack(move |cx| {
-                cx.text(format!("Hello, {greeting}"))
+                cx.text(greeting)
                     .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                 cx.text("Overview")
                     .text_style(TextStyle::display(theme).weight(800))
@@ -75,10 +78,10 @@ pub fn dashboard(cx: &mut UiContext<'_>, app: App) {
                 net_worth_card(cx, app, &unit);
                 month_row(cx, app, &unit);
                 accounts_strip(cx, app);
+                upcoming_strip(cx, app, &unit);
             },
             move |cx| {
                 budgets_glance(cx, app, &currency);
-                upcoming_strip(cx, app, &currency);
                 recent_activity(cx, app);
             },
         );
@@ -203,7 +206,8 @@ fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
     let fit = Fit::of(cx.viewport());
     let widest = accounts.iter().map(|a| fit.line(&money(a.balance, &currency), figure)).fold(0.0, f32::max);
     let card_width = (widest + 2.0 * theme.m).max(180.0);
-    cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
+    let margin = fit.margin();
+    let strip = cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
         for (index, account) in accounts.iter().enumerate() {
             let (id, name, kind, last4, balance) = (
                 account.id,
@@ -248,8 +252,8 @@ fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
             .on_tap(move || router.push(Route::Account(id)));
         }
     })
-    .gap(theme.s)
-    .width(Dimension::Percent(100.0));
+    .gap(theme.s);
+    edge_to_edge(strip, margin);
 }
 
 /// The three budgets closest to their limit.
@@ -304,6 +308,7 @@ fn upcoming_strip(cx: &mut UiContext<'_>, app: App, currency: &str) {
     }
     let today = store.today;
     section_heading(cx, "COMING UP", theme, Some(("Calendar", Box::new(move || router.push(Route::Calendar)))));
+    let stacked = stacks(Fit::of(cx.viewport()).in_card(theme), theme, "ten lettrs", "-$1,234.56");
     card(cx, theme, move |cx| {
         for (index, item) in due.iter().take(4).enumerate() {
             if index > 0 {
@@ -311,24 +316,20 @@ fn upcoming_strip(cx: &mut UiContext<'_>, app: App, currency: &str) {
             }
             let unit = currency.to_string();
             let (name, category, amount, next) = (item.name.clone(), item.category, item.amount, item.next);
-            cx.hstack(move |cx| {
-                category_badge(cx, category, 34.0, theme);
-                cx.vstack(move |cx| {
+            amount_row(
+                cx,
+                theme,
+                stacked,
+                move |cx| category_badge(cx, category, 34.0, theme),
+                move |cx| {
                     cx.text(name).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
-                    cx.text(relative_day(next, today))
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                })
-                .gap(2.0)
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-                cx.text(money(amount, &unit))
-                    .text_style(TextStyle::body(theme).weight(700).tabular());
-            })
-            .flex_wrap(true)
-            .gap(theme.s)
-            .align_items(Align::Center)
-            .min_height(Dimension::Px(52.0))
-            .width(Dimension::Percent(100.0));
+                    cx.text(relative_day(next, today)).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                },
+                move |cx| {
+                    cx.text(money(amount, &unit)).text_style(TextStyle::body(theme).weight(700).tabular()).max_lines(1);
+                },
+            )
+            .min_height(Dimension::Px(52.0));
         }
     })
     .gap(theme.xs)

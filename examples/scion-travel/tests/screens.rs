@@ -382,3 +382,26 @@ fn a_wide_window_shows_columns_and_no_stretched_phone() {
         assert!(place(&phone, second).y > place(&phone, first).y, "{}: below each other", route.title());
     }
 }
+
+/// At the largest type the caption of the first picture was higher than its stage, and the name of the place was cut off at the top.
+#[test]
+fn a_picture_is_seen_above_its_caption_at_every_type_size() {
+    let mut looked_at = 0;
+    for route in [Route::Discover, Route::Country(1), Route::City(1), Route::Collection(1), Route::Journeys, Route::Journey(1), Route::ListDetail(1)] {
+        for (width, font_scale) in [(320.0, 1.0), (320.0, 2.0), (393.0, 1.75), (393.0, 3.1), (834.0, 2.0)] {
+            let h = screen(&route, Viewport { font_scale, ..viewport(width, false) });
+            // Every stage holds its picture first, and then the band with the words.
+            for (id, stage) in h.rt.nodes().filter(|(id, n)| n.children.len() == 2 && !h.hidden(*id)) {
+                let [picture, band] = stage.children[..] else { continue };
+                let is_picture = h.rt.get_node(picture).is_some_and(|n| n.kind == WidgetKind::Image);
+                let (Some(frame), Some(words)) = (h.layout.frame(id), h.layout.frame(band)) else { continue };
+                if !is_picture || frame.height < 100.0 {
+                    continue;
+                }
+                looked_at += 1;
+                assert!(words.y + 0.5 >= frame.y, "{} @ {width}pt {font_scale}x: {words:?} is cut at the top of {frame:?}", route.title());
+            }
+        }
+    }
+    assert!(looked_at > 40, "{looked_at} stages");
+}

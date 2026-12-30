@@ -90,6 +90,13 @@ pub fn relative_day(date: Day, today: Day) -> String {
     }
 }
 
+/// `text` after other words: "next in 4 days". A date that begins with its day stays as it is.
+#[must_use]
+pub fn in_a_sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| first.to_lowercase().chain(letters).collect())
+}
+
 /// `62%`, rounded, never past 100 so a progress label matches its bar.
 #[must_use]
 pub fn percent(fraction: f32) -> String {

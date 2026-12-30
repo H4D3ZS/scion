@@ -139,6 +139,23 @@ pub fn hero<'a>(
     .justify_content(Justify::End)
 }
 
+/// How high a stage has to be for its picture to be seen above the caption: `usual`, and more where large type makes the lines
+/// of the caption more or higher. `meta` are the lines under the title.
+#[must_use]
+pub fn stage_height(cx: &UiContext<'_>, theme: Theme, usual: f32, title: &str, meta: &[&str]) -> f32 {
+    let viewport = cx.viewport();
+    let fit = Fit::of(viewport).within(viewport.usable_width().min(Fit::of(viewport).room() + 2.0 * theme.l) - 2.0 * theme.l);
+    let words: f32 = meta.iter().map(|line| fit.height(line, TextStyle::body(theme).line_height(1.35), 3) + theme.xs).sum();
+    let caption = fit.height("EYEBROW", TextStyle::caption(theme).weight(800), 1)
+        + fit.height(title, TextStyle::display(theme).weight(800), 2)
+        + words
+        + 2.0 * theme.m;
+    usual.max(caption + PICTURE)
+}
+
+/// What stays of the picture above a caption at least.
+const PICTURE: f32 = 120.0;
+
 /// How many plates a place's gallery holds.
 pub const GALLERY_PLATES: usize = 6;
 
@@ -178,6 +195,7 @@ pub type HeadingAction<'a> = (&'a str, Box<dyn Fn()>);
 /// A heading over a group, with an optional action on the right.
 pub fn section_heading(cx: &mut UiContext<'_>, title: &str, theme: Theme, action: Option<HeadingAction<'_>>) {
     let title = title.to_string();
+    let has_action = action.is_some();
     cx.hstack(move |cx| {
         cx.text(title)
             .text_style(TextStyle::label(theme).weight(800).color(theme.ink_secondary).letter_spacing(0.08))
@@ -188,6 +206,8 @@ pub fn section_heading(cx: &mut UiContext<'_>, title: &str, theme: Theme, action
     })
     .flex_wrap(true)
     .align_items(Align::Center)
+    // The 44 points of the action reach into the gaps, so the air around every heading is the same.
+    .margin(Insets::symmetric(if has_action { -theme.s } else { 0.0 }, 0.0))
     .width(Dimension::Percent(100.0));
 }
 

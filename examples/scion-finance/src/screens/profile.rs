@@ -33,10 +33,13 @@ pub fn profile(cx: &mut UiContext<'_>, app: App) {
                     cx.hstack(move |cx| {
                         avatar(cx, initials(&name), 56.0, theme);
                         cx.vstack(move |cx| {
-                            cx.text(name).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
-                            cx.text(email)
-                                .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                                .max_lines(1);
+                            let known = if name.trim().is_empty() { "No name yet".to_string() } else { name };
+                            cx.text(known).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
+                            if !email.is_empty() {
+                                cx.text(email)
+                                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
+                                    .max_lines(1);
+                            }
                             cx.text(format!("Net worth {}", money(net, &unit)))
                                 .text_style(TextStyle::caption(theme).color(theme.ink_muted).tabular());
                         })

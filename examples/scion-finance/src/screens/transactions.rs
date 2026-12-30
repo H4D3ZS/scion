@@ -16,6 +16,8 @@ use crate::ui::{
 
 /// How wide the ledger is where the transaction that is chosen stands beside it.
 const LEDGER_WIDTH: f32 = 340.0;
+/// The row of tabs under the page.
+const TAB_DOCK: f32 = 60.0;
 
 /// 12 — every transaction the filter allows. On a wide window the one that is chosen stands beside the list.
 pub fn transactions(cx: &mut UiContext<'_>, app: App) {
@@ -29,12 +31,16 @@ pub fn transactions(cx: &mut UiContext<'_>, app: App) {
     if shown.get_untracked().is_none_or(|id| store.transaction(id).is_none()) {
         shown.set(store.transactions(&app.with_filter(Clone::clone)).first().map(|t| t.id));
     }
-    let height = cx.viewport().usable_height() - 80.0;
+    // Down to the dock, as the page on a phone is.
+    let height = cx.viewport().usable_height() - TAB_DOCK - 2.0 * theme.l;
     PageScaffold::new(theme).scrollable(false).max_content_width(1200.0).mount(cx, move |cx| {
         MasterDetail::new(theme).split_at(Breakpoint::COMPACT_MAX_EXCLUSIVE).master_width(LEDGER_WIDTH).gap(theme.xl).mount(
             cx,
             move |cx| {
-                cx.vstack(move |cx| ledger(cx, app, Some(shown))).gap(theme.s).width(Dimension::Percent(100.0));
+                cx.vstack(move |cx| ledger(cx, app, Some(shown)))
+                    .gap(theme.s)
+                    .width(Dimension::Percent(100.0))
+                    .height(Dimension::Px(height));
             },
             move |cx| {
                 let room = Fit::of(cx.viewport()).room();

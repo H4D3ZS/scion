@@ -44,6 +44,7 @@ pub fn country(cx: &mut UiContext<'_>, app: App, id: u32) {
     let unit = app.currency();
     let heading = name.clone();
 
+    let height = crate::ui::stage_height(cx, theme, 340.0, &name, &[&tagline]);
     super::immersive(
         cx,
         app,
@@ -51,7 +52,7 @@ pub fn country(cx: &mut UiContext<'_>, app: App, id: u32) {
             save_toggle(cx, app, place);
         },
         move |cx| {
-            crate::ui::hero(cx, seed, &heading, 340.0, theme, move |cx| {
+            crate::ui::hero(cx, seed, &heading, height, theme, move |cx| {
                 eyebrow(cx, region.label(), theme);
                 hero_title(cx, name.clone(), theme);
                 hero_meta(cx, tagline, theme);
@@ -156,16 +157,17 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
     let (rail, rail_stage) =
         crate::ui::rail_size(cx.viewport(), theme, usual, attractions.iter().map(|a| a.name.as_str()));
 
+    let height = crate::ui::stage_height(cx, theme, 360.0, &name, &[&tagline]);
     super::collapsing(
         cx,
         app,
         &bar_title,
-        360.0,
+        height,
         move |cx| {
             save_toggle(cx, app, place);
         },
         move |cx| {
-            crate::ui::hero(cx, seed, &heading, 360.0, theme, move |cx| {
+            crate::ui::hero(cx, seed, &heading, height, theme, move |cx| {
                 eyebrow(cx, country_name, theme);
                 hero_title(cx, name.clone(), theme);
                 hero_meta(cx, tagline, theme);
@@ -211,6 +213,8 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
             // The highlights ride a snapping carousel, edge to edge, outside the column.
             if has_highlights {
                 let count = highlights.len();
+                // In line with the page on the left, and to the edge of the window on the right.
+                let margin = (cx.viewport().usable_width() - Fit::of(cx.viewport()).room()) / 2.0;
                 Carousel::new(count, rail_stage, theme).gap(theme.m).mount(cx, active, move |cx| {
                     for attraction in &highlights {
                         let narrow = rail;
@@ -227,7 +231,9 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
                         .min_width(Dimension::Px(narrow))
                         .flex_shrink(0.0);
                     }
-                });
+                })
+                .width(Dimension::Auto)
+                .padding(Insets { left: margin, ..Insets::ZERO });
             }
 
             super::column(cx, theme, move |cx| {
@@ -370,7 +376,7 @@ pub fn attraction(cx: &mut UiContext<'_>, app: App, id: u32) {
                             .flex_wrap(true)
                             .width(Dimension::Percent(100.0));
                             divider(cx, theme);
-                            key_value_row(cx, "Open", hours, false, theme);
+                            key_value_row(cx, "Open", hours, false, theme).padding(Theme::inset_vh(theme.s, theme.s));
                         })
                         .gap(0.0)
                         .padding(Theme::inset(theme.xs));
@@ -399,6 +405,9 @@ pub fn attraction(cx: &mut UiContext<'_>, app: App, id: u32) {
     );
 }
 
+/// What stands under every picture.
+const GENERATED: &str = "Generated for this lab. Not a photograph of the real place.";
+
 /// 11 — a city's plates, full screen and paged, with a caption and a counter.
 pub fn gallery(cx: &mut UiContext<'_>, app: App, id: u32) {
     let (theme, store) = (app.theme, app.store);
@@ -412,7 +421,11 @@ pub fn gallery(cx: &mut UiContext<'_>, app: App, id: u32) {
     let page = cx.create_signal(0usize);
     let vp = cx.viewport();
     let page_width = vp.width.max(280.0);
-    let stage = (vp.height - 220.0).clamp(280.0, 720.0);
+    let fit = Fit::of(vp).within(vp.usable_width() - 2.0 * theme.l);
+    // What the bar above, the dots and the two lines below leave of the window.
+    let words = fit.height(&plate_caption(&name, 0), TextStyle::body(theme).weight(600), 2)
+        + fit.height(GENERATED, TextStyle::caption(theme), 4);
+    let stage = (vp.usable_height() - 60.0 - 160.0 - words).clamp(160.0, 720.0);
     let (dark, ink) = on_media();
     let router = app.router;
     let counter_name = name.clone();
@@ -461,7 +474,7 @@ pub fn gallery(cx: &mut UiContext<'_>, app: App, id: u32) {
                 cx.reactive_text(move || plate_caption(&captioned, page.get()))
                     .text_style(TextStyle::body(theme).weight(600).color(ink))
                     .max_lines(2);
-                cx.text("Generated for this lab. Not a photograph of the real place.")
+                cx.text(GENERATED)
                     .text_style(TextStyle::caption(theme).color(ink));
             })
             .gap(theme.xs)

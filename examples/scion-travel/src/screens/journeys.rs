@@ -63,6 +63,7 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
                 money(budget, &currency)
             );
             let spoken = format!("{name}, {range}, {}", countdown(until));
+            let height = crate::ui::stage_height(cx, theme, 200.0, &name, &[]);
             cx.vstack(move |cx| {
                 cx.zstack(move |cx| {
                     plate(cx, cover, &alt, theme).a11y_hidden(true);
@@ -88,7 +89,7 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
                     .justify_content(Justify::End)
                     .width(Dimension::Percent(100.0));
                 })
-                .height(Dimension::Px(200.0))
+                .height(Dimension::Px(height))
                 .width(Dimension::Percent(100.0))
                 .justify_content(Justify::End)
                 .corner_radius(theme.radius_card);
@@ -142,11 +143,12 @@ pub fn journey(cx: &mut UiContext<'_>, app: App, id: u32) {
     let currency = app.currency();
     let cover = 600 + id;
 
+    let height = crate::ui::stage_height(cx, theme, 300.0, &name, &[&range]);
     super::collapsing(
         cx,
         app,
         &bar_title,
-        300.0,
+        height,
         move |cx| {
             super::media_button(cx, "pencil", "Edit journey", theme, move || {
                 router.push(Route::JourneyForm(Some(id)));
@@ -154,7 +156,7 @@ pub fn journey(cx: &mut UiContext<'_>, app: App, id: u32) {
         },
         move |cx| {
             let range = range.clone();
-            crate::ui::hero(cx, cover, &heading, 300.0, theme, move |cx| {
+            crate::ui::hero(cx, cover, &heading, height, theme, move |cx| {
                 eyebrow(cx, countdown(until), theme);
                 hero_title(cx, name, theme);
                 hero_meta(cx, range, theme);

@@ -4,9 +4,9 @@ use scion::prelude::*;
 
 use crate::data::Day;
 use crate::domain::{money as typed_money, recurrence};
-use crate::format::{compact_money, long_date, money, month_title, relative_day, short_date};
+use crate::format::{compact_money, long_date, money, in_a_sentence, month_title, relative_day, short_date};
 use crate::routes::Route;
-use crate::ui::{App, category_badge, nothing_here, section_heading, tint, transaction_row};
+use crate::ui::{App, amount_row, category_badge, nothing_here, section_heading, stacks, tint, transaction_row};
 
 /// 22 — every savings goal, as a ring and a bar.
 pub fn goals(cx: &mut UiContext<'_>, app: App) {
@@ -128,10 +128,17 @@ pub fn goal_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
                         })
                         .width(Dimension::Px(132.0))
                         .height(Dimension::Px(132.0));
-                        // The bar above has the name. Here its symbol says which goal the ring belongs to.
-                        Icon::system(symbol, 22.0, color).mount(cx).a11y_hidden(true);
-                        cx.text(format!("{} of {}", money(saved_now, &hero_unit), money(target, &hero_unit)))
-                            .text_style(TextStyle::body(theme).color(theme.ink_secondary).tabular());
+                        // The bar above has the name of the goal, and this its symbol.
+                        cx.hstack(move |cx| {
+                            Icon::system(symbol, 18.0, color).mount(cx).a11y_hidden(true);
+                            cx.text(format!("{} of {}", money(saved_now, &hero_unit), money(target, &hero_unit)))
+                                .text_style(TextStyle::body(theme).color(theme.ink_secondary).tabular());
+                        })
+                        .flex_wrap(true)
+                        .justify_content(Justify::Center)
+                        .align_items(Align::Center)
+                        .gap(theme.xs)
+                        .width(Dimension::Percent(100.0));
                     })
                     .gap(theme.s)
                     .align_items(Align::Center)
@@ -271,6 +278,7 @@ fn agenda(cx: &mut UiContext<'_>, app: App, day: Day) {
         nothing_here(cx, "calendar", "Nothing on", "No bills due and nothing spent.", theme);
         return;
     }
+    let stacked = stacks(Fit::of(cx.viewport()).within_padding(theme.m), theme, "ten lettrs", "-$1,234.56");
     if !bills.is_empty() {
         card(cx, theme, move |cx| {
             for (index, bill) in bills.iter().enumerate() {
@@ -279,24 +287,21 @@ fn agenda(cx: &mut UiContext<'_>, app: App, day: Day) {
                 }
                 let (name, category, amount) = (bill.name.clone(), bill.category, bill.amount);
                 let unit = unit.clone();
-                cx.hstack(move |cx| {
-                    category_badge(cx, category, 34.0, theme);
-                    cx.vstack(move |cx| {
+                amount_row(
+                    cx,
+                    theme,
+                    stacked,
+                    move |cx| category_badge(cx, category, 34.0, theme),
+                    move |cx| {
                         cx.text(name).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
                         cx.text("due").text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                    })
-                    .gap(2.0)
-                    .flex_grow(1.0)
-                    .min_width(Dimension::Px(0.0));
-                    cx.text(money(amount, &unit))
-                        .text_style(TextStyle::body(theme).weight(700).tabular());
-                })
-                .flex_wrap(true)
-                .gap(theme.s)
-                .align_items(Align::Center)
+                    },
+                    move |cx| {
+                        cx.text(money(amount, &unit)).text_style(TextStyle::body(theme).weight(700).tabular()).max_lines(1);
+                    },
+                )
                 .padding(Theme::inset_vh(theme.s, theme.m))
-                .min_height(Dimension::Px(52.0))
-                .width(Dimension::Percent(100.0));
+                .min_height(Dimension::Px(52.0));
             }
         })
         .gap(0.0)
@@ -344,6 +349,7 @@ pub fn recurring(cx: &mut UiContext<'_>, app: App) {
         }
 
         section_heading(cx, "COMMITMENTS", theme, None);
+        let stacked = stacks(Fit::of(cx.viewport()).in_card(theme), theme, "Harbour Lofts", "-$1,234.56");
         for (index, item) in all.iter().enumerate() {
             let (id, name, category, amount, period, next, paused) = (
                 item.id,
@@ -372,34 +378,26 @@ pub fn recurring(cx: &mut UiContext<'_>, app: App) {
             let label = format!("{name}, {} {}", money(amount, &unit), period.label());
             swipe_action_row(cx, actions, theme, move |cx| {
                 card(cx, theme, move |cx| {
-                    cx.hstack(move |cx| {
-                        category_badge(cx, category, 40.0, theme);
-                        cx.vstack(move |cx| {
+                    amount_row(
+                        cx,
+                        theme,
+                        stacked,
+                        move |cx| category_badge(cx, category, 40.0, theme),
+                        move |cx| {
                             cx.text(name).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
                             cx.text(if paused {
                                 "paused".to_string()
                             } else {
-                                format!("{} · next {}", period.label(), relative_day(next, today))
+                                format!("{} · next {}", period.label(), in_a_sentence(&relative_day(next, today)))
                             })
                             .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                        })
-                        .gap(2.0)
-                        .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0));
-                        cx.vstack(move |cx| {
-                            cx.text(money(amount, &unit))
-                                .text_style(TextStyle::body(theme).weight(800).tabular())
-                                .max_lines(1);
+                        },
+                        move |cx| {
+                            cx.text(money(amount, &unit)).text_style(TextStyle::body(theme).weight(800).tabular()).max_lines(1);
                             cx.text(format!("{} / mo", compact_money(period.per_month(amount), &unit)))
                                 .text_style(TextStyle::caption(theme).color(theme.ink_muted).tabular());
-                        })
-                        .gap(2.0)
-                        .align_items(Align::End);
-                    })
-                    .flex_wrap(true)
-                    .gap(theme.s)
-                    .align_items(Align::Center)
-                    .width(Dimension::Percent(100.0));
+                        },
+                    );
                 })
                 .opacity(if paused { 0.55 } else { 1.0 })
                 .entrance_stagger(index, DEFAULT_STAGGER_MS)

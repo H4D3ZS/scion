@@ -367,6 +367,14 @@ pub(crate) fn page_gutter(width: f32, font_scale: f32) -> f32 {
     }
 }
 
+/// The page's margin on both sides of `part`, for the window it is in now.
+fn margins(part: NodeBuilder<'_>, initial: f32, compact: f32) {
+    part.padding(Insets::symmetric(0.0, initial))
+        .on_compact(move |s| s.padding(Insets::symmetric(0.0, compact)))
+        .on_medium(|s| s.padding(Insets::symmetric(0.0, Breakpoint::MEDIUM_GUTTER)))
+        .on_expanded(|s| s.padding(Insets::symmetric(0.0, Breakpoint::EXPANDED_GUTTER)));
+}
+
 /// From here on margins give way to words: a line holds about ten letters on a phone.
 pub(crate) const LARGE_TYPE: f32 = 2.0;
 
@@ -553,14 +561,16 @@ impl PageScaffold {
         cx.screen(move |cx| {
             cx.vstack(move |cx| {
                 cx.view(|_| {}).tag(scion_layout::SAFE_TOP_TAG).width(Dimension::Percent(100.0));
-                // Responsive centered content column: 16pt / 20pt / 32pt gutters and centered
-                // max-width on Expanded viewports.
+                // Responsive centered content column with a max-width on Expanded viewports. The 16pt / 20pt / 32pt gutters are
+                // in what is scrolled and not around it: shadows and strips that scroll sideways would end at them.
                 let mut column = cx.vstack(move |cx| {
                     if let Some(render_header) = header {
-                        cx.vstack(render_header)
+                        let header = cx
+                            .vstack(render_header)
                             .gap(theme.s)
                             .width(Dimension::Percent(100.0))
                             .min_width(Dimension::Px(0.0));
+                        margins(header, initial_gutter, compact_gutter);
                     }
                     if scrollable {
                         let mut scroller = cx
@@ -589,9 +599,9 @@ impl PageScaffold {
                                 }
                             });
                         }
-                        let _ = scroller;
+                        margins(scroller, initial_gutter, compact_gutter);
                     } else {
-                        cx.vstack(move |cx| {
+                        let body = cx.vstack(move |cx| {
                             body(cx);
                             if clearance > 0.0 {
                                 cx.view(|_| {})
@@ -604,6 +614,7 @@ impl PageScaffold {
                         .width(Dimension::Percent(100.0))
                         .min_width(Dimension::Px(0.0))
                         .min_height(Dimension::Px(0.0));
+                        margins(body, initial_gutter, compact_gutter);
                     }
                 })
                 .flex_grow(1.0)
@@ -614,31 +625,31 @@ impl PageScaffold {
                 .padding(Insets {
                     top: initial_v_top,
                     bottom: initial_v_bottom,
-                    left: initial_gutter,
-                    right: initial_gutter,
+                    left: 0.0,
+                    right: 0.0,
                 })
                 .on_compact(move |s| {
                     s.padding(Insets {
                         top: top_for(theme.m),
                         bottom: if has_footer { 0.0 } else { theme.m },
-                        left: compact_gutter,
-                        right: compact_gutter,
+                        left: 0.0,
+                        right: 0.0,
                     })
                 })
                 .on_medium(move |s| {
                     s.padding(Insets {
                         top: top_for(theme.l),
                         bottom: if has_footer { 0.0 } else { theme.l },
-                        left: Breakpoint::MEDIUM_GUTTER,
-                        right: Breakpoint::MEDIUM_GUTTER,
+                        left: 0.0,
+                        right: 0.0,
                     })
                 })
                 .on_expanded(move |s| {
                     s.padding(Insets {
                         top: top_for(theme.l),
                         bottom: if has_footer { 0.0 } else { theme.l },
-                        left: Breakpoint::EXPANDED_GUTTER,
-                        right: Breakpoint::EXPANDED_GUTTER,
+                        left: 0.0,
+                        right: 0.0,
                     })
                     .max_width(Dimension::Px(max_w))
                 });
