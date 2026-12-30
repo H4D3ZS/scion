@@ -17,6 +17,23 @@ public final class FcmTest {
         System.out.println("passed " + what);
     }
 
+    /** What the runner was told, with the keys of the data in order: Android's JSON has none, and writes `/` as `\/`. */
+    private static String heard() throws Exception {
+        StringBuilder out = new StringBuilder();
+        for (String line : ScionNotificationReceiver.HEARD) {
+            String[] parts = line.split(" \\| ", -1);
+            org.json.JSONObject data = new org.json.JSONObject(parts[0].substring("message ".length()));
+            java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+            for (java.util.Iterator<?> keys = data.keys(); keys.hasNext(); ) {
+                String key = (String) keys.next();
+                sorted.put(key, data.get(key));
+            }
+            out.append(sorted).append(" | ").append(parts[1]).append(" | ").append(parts[2]);
+        }
+        ScionNotificationReceiver.HEARD.clear();
+        return out.toString();
+    }
+
     private static RemoteMessage message(String... pairs) {
         Bundle bundle = new Bundle();
         for (int i = 0; i < pairs.length; i += 2) bundle.putString(pairs[i], pairs[i + 1]);
@@ -33,11 +50,9 @@ public final class FcmTest {
         ScionMessagingService service = new ScionMessagingService();
         // What Google puts beside the data of an app goes no further.
         service.onMessageReceived(message("google.message_id", "0:1", "from", "123", "google.sent_time", "5", "link", "app://orders/42", "nid", "n-7"));
-        check("a silent push", "[message {\"link\":\"app://orders/42\",\"nid\":\"n-7\"} |  | ]", ScionNotificationReceiver.HEARD.toString());
-        ScionNotificationReceiver.HEARD.clear();
+        check("a silent push", "{link=app://orders/42, nid=n-7} |  | ", heard());
         service.onMessageReceived(message("google.message_id", "0:2", "gcm.n.e", "1", "gcm.n.title", "On its way", "gcm.n.body", "By 18:00", "link", "app://orders/42"));
-        check("one with a text", "[message {\"link\":\"app://orders/42\"} | On its way | By 18:00]", ScionNotificationReceiver.HEARD.toString());
-        ScionNotificationReceiver.HEARD.clear();
+        check("one with a text", "{link=app://orders/42} | On its way | By 18:00", heard());
 
         // The library lets the phone sleep when the method returns, so it returns when the app is done.
         ScionNotificationReceiver.answers = false;

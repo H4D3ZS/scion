@@ -1,0 +1,4 @@
+[plugin]
+name = "notifications-native"
+version = "0.1.0"
+native = ["ios"]

@@ -2037,7 +2037,9 @@ mod cli {
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success(), "{name}: {said}\n{}", String::from_utf8_lossy(&out.stderr));
-            assert!(!said.contains("warning: "), "{name}: {said}");
+            // Apple's tool for App Intents looks at every target, and says that this one has none.
+            let warned: Vec<&str> = said.lines().filter(|line| line.contains("warning: ") && !line.contains("appintentsmetadataprocessor")).collect();
+            assert!(warned.is_empty(), "{name}: {warned:?}");
             assert!(made.join(format!("products/Release-iphoneos/{name}.appex")).join(name).is_file(), "{said}");
         }
     }

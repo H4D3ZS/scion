@@ -11,17 +11,23 @@ use std::future::Future;
 
 use scion::scion_core::Failure;
 use scion::prelude::*;
+use scion::sdk::app_group;
 use scion::sdk::background_tasks::{self, TaskKind};
 use scion::sdk::push::{
     self, Action, Ask, Authorization, Button, Category, Channel, Fetched, Importance, Level, Notification, Trigger,
 };
 use scion::storage::{app_data_path, kv};
+use scion_plugin_home_widgets::HomeWidgetsPlugin;
+use scion_plugin_live_activities::LiveActivitiesPlugin;
 
+pub mod delivery;
+pub mod glance;
 pub mod heard;
 
 const PARCEL: &[u8] = include_bytes!("parcel.png");
 const REFRESH: &str = "dev.scion.notifications.refresh";
 const TIDY: &str = "dev.scion.notifications.tidy";
+const EXPORT: &str = "dev.scion.notifications.export";
 const SIGNED_IN: &str = "signed_in";
 
 /// The screens.
@@ -116,6 +122,8 @@ pub fn build_app(rt: &mut Runtime) {
     });
 }
 
+scion::android_entry!(build_app, launch = on_launch);
+
 /// Builds the app and hands its router back, for a test.
 pub fn build(cx: &mut UiContext<'_>) -> Router<Screen> {
     push::on_tap(|tap| heard::note(format!("tap {}", tap.payload_json)));
@@ -196,6 +204,40 @@ fn home(cx: &mut UiContext<'_>, router: Router<Screen>, theme: Theme) {
             background_tasks::request(REFRESH, 15 * 60)?;
             background_tasks::request(TIDY, 60 * 60)?;
             Ok("requested".to_owned())
+        });
+        act(cx, theme, "Export, also after I leave", "export", || async {
+            background_tasks::carry_on(EXPORT, "Exporting orders", "2026", |work| {
+                for month in 1..=12 {
+                    if work.is_expired() {
+                        return heard::note(format!("export: stopped after {} months", month - 1));
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    work.progress(month, 12);
+                }
+                heard::note("export: all 12 months");
+                work.finish(true);
+            })?;
+            Ok("started".to_owned())
+        });
+        act(cx, theme, "Widget and Live Activity", "activity", || async {
+            let link = Some("notifications://orders/42".to_owned());
+            let shown = glance::Glance { title: "Order 42".into(), detail: "Arrives by 18:00".into(), link: link.clone() };
+            app_group::show("glance", &shown)?;
+            HomeWidgetsPlugin::linked()?.reload(Some("glance")).await?;
+            let state = delivery::Delivery { title: "Order 42".into(), detail: "2 stops before you".into(), link };
+            let activity = LiveActivitiesPlugin::linked()?.start("delivery", &serde_json::to_value(state)?, None, false).await?;
+            Ok(format!("shown, activity started{}", if activity.id.is_empty() { " without a name" } else { "" }))
+        });
+        act(cx, theme, "What was shared with me", "shared", || async {
+            let received = app_group::received()?;
+            let lines: Vec<String> = received
+                .iter()
+                .map(|it| format!("{} {} {} files", it.text.as_deref().unwrap_or("-"), it.url.as_deref().unwrap_or("-"), it.files.len()))
+                .collect();
+            for item in received {
+                item.remove()?;
+            }
+            Ok(if lines.is_empty() { "nothing".to_owned() } else { lines.join("; ") })
         });
         act(cx, theme, "Token for a server", "token", || async {
             let token = push::device_token().await?;

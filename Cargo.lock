@@ -1738,6 +1738,8 @@ dependencies = [
  "scion-framework",
  "scion-plugin-home-widgets",
  "scion-plugin-live-activities",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

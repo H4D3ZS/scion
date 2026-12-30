@@ -1,11 +1,14 @@
 [app]
 bundle_id = "dev.scion.notifications"
 
+[links]
+scheme = "notifications"
+
 [sdk]
-enabled = ["push", "background-push", "background-tasks"]
+enabled = ["push", "background-push", "background-tasks", "app-group"]
 
 [sdk.usage]
-BGTaskSchedulerPermittedIdentifiers = ["dev.scion.notifications.refresh", "dev.scion.notifications.tidy"]
+BGTaskSchedulerPermittedIdentifiers = ["dev.scion.notifications.refresh", "dev.scion.notifications.tidy", "dev.scion.notifications.export.*"]
 
 [plugins.live-activities]
 crate = "scion-plugin-live-activities"
@@ -23,3 +26,26 @@ home-widgets = true
 crate = "scion-plugin-home-widgets"
 tier = "B"
 path = ".scion/plugins/scion-plugin-home-widgets"
+
+[ios.extensions.glance]
+kind = "widget"
+app_groups = ["group.dev.scion.notifications"]
+state = "src/glance.rs::Glance"
+
+[ios.extensions.delivery]
+kind = "live-activity"
+state = "src/delivery.rs::Delivery"
+
+[ios.extensions.save]
+kind = "share"
+app_groups = ["group.dev.scion.notifications"]
+accepts = ["text", "url", "images"]
+
+[ios.extensions.notify]
+kind = "notification-service"
+
+[ios.intents.track]
+title = "Track an order"
+link = "notifications://orders/{number:int}"
+phrases = ["Track an order in {app}"]
+symbol = "shippingbox"
