@@ -42,6 +42,7 @@ pub mod motion_compose;
 pub mod motion_recipes;
 pub mod shader;
 pub mod hero;
+pub mod gestures;
 pub mod rich;
 pub mod tonal;
 pub mod physics;

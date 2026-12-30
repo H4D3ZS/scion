@@ -1,0 +1,12 @@
+# What a hand does to an app, a page for each: `scion dev --once --platform ios --dir <here>`, and the page as its first
+# argument. A workspace of its own: no build and no gate step compiles it.
+[package]
+name = "gestures"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+scion = { package = "scion-framework", path = "../../../../scion" }

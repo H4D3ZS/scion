@@ -270,28 +270,57 @@ pub fn staggered_entrance<T>(
     }
 }
 
-/// A rolling tabular counter: re-renders `format(value())` whenever signals read in `value`
-/// change, rolling the new digits in from below when the value grows and from above when it
-/// shrinks.
+/// A rolling tabular counter: shows `format(value())`, and when the value changes the old figure rolls out as the new one rolls
+/// in, from below when it grows and from above when it shrinks.
+///
+/// One line high, and as wide as the figure it shows. A screen reader reads the new figure and never the old one. Under reduced
+/// motion one fades into the other.
 pub fn animated_counter<'a>(
     cx: &'a mut UiContext<'_>,
     value: impl Fn() -> f64 + 'static,
     format: impl Fn(f64) -> String + 'static,
     style: TextStyle,
 ) -> NodeBuilder<'a> {
+    let style = style.tabular();
+    let left = cx.use_state(String::new());
     let last: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
-    cx.text(String::new())
-        .text_style(style.tabular())
-        .reactive(move |patch| {
+    let rolls: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+    cx.zstack(move |cx| {
+        let old = cx
+            .text(String::new())
+            .text_style(style)
+            .max_lines(1)
+            .a11y_hidden(true)
+            .hidden(true)
+            .reactive(move |patch| {
+                let text = left.get();
+                patch.set_hidden(text.is_empty());
+                patch.set_text(text);
+            })
+            .id();
+        cx.text(String::new()).text_style(style).max_lines(1).reactive(move |patch| {
             let v = value();
-            if let Some(prev) = last.get()
-                && (prev - v).abs() > f64::EPSILON
-            {
-                play(patch.id(), MotionKind::RollText { up: v > prev });
-            }
-            last.set(Some(v));
+            let shown = last.replace(Some(v));
             patch.set_text(format(v));
-        })
+            let Some(shown) = shown.filter(|shown| (shown - v).abs() > f64::EPSILON) else { return };
+            left.set(format(shown));
+            rolls.set(rolls.get().wrapping_add(1));
+            let line = patch.frame().map_or(style.size, |frame| frame.height).max(1.0);
+            let from = if v > shown { line } else { -line };
+            let (state, roll) = (Rc::clone(&rolls), rolls.get());
+            let _ = parallel([
+                animate(patch.id()).from_translate_y(from).translate_y(0.0).from_opacity(0.0).opacity(1.0),
+                animate(old).from_translate_y(0.0).translate_y(-from).from_opacity(1.0).opacity(0.0),
+            ])
+            .on_complete(move |_| {
+                if state.get() == roll {
+                    left.set(String::new());
+                }
+            })
+            .play();
+        });
+    })
+    .tag(scion_core::native::CLIP)
 }
 
 /// A like toggle: outline heart that pops to a filled heart (`1.0 → 1.32 → 1.0`, medium
@@ -648,9 +677,22 @@ mod tests {
     use super::*;
     use scion_core::{Runtime, Viewport};
 
+    /// The figures of a counter that are on the screen: the text, how far from its line, and how opaque.
+    fn figures(rt: &Runtime, host: &scion_core::MotionHost) -> Vec<(String, f32, f32)> {
+        let seen = rt.nodes().filter(|(_, node)| node.text.as_deref().is_some_and(|text| !text.is_empty()) && !node.visibility.hidden);
+        let mut seen: Vec<_> = seen
+            .map(|(id, node)| {
+                let pose = host.engine().pose(id);
+                (node.text.clone().unwrap_or_default(), pose.map_or(0.0, |p| p.translate_y), pose.map_or(1.0, |p| p.opacity))
+            })
+            .collect();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        seen
+    }
+
     #[test]
-    fn counter_rolls_up_and_down() {
-        let _ = scion_layout::motion::drain();
+    fn the_old_figure_of_a_counter_leaves_as_the_new_one_comes() {
+        let _ = scion_core::drain_requests();
         let mut rt = Runtime::with_viewport(Viewport::default());
         let n = rt.create_signal(5i64);
         rt.build(|cx| {
@@ -658,18 +700,27 @@ mod tests {
                 animated_counter(cx, move || n.get() as f64, |v| format!("{v:.0}"), TextStyle::body(Theme::light()));
             });
         });
-        let _ = rt.flush_mutations();
-        assert!(scion_layout::motion::drain().is_empty(), "no roll on first render");
+        let mut host = scion_core::MotionHost::new();
+        let mut frame = |rt: &mut Runtime, ms: u64| {
+            for _ in 0..2 {
+                let _ = host.observe(&mut rt.flush_mutations());
+                host.drain_requests();
+            }
+            host.advance(rt, ms);
+            let _ = host.observe(&mut rt.flush_mutations());
+            figures(rt, &host)
+        };
+        assert_eq!(frame(&mut rt, 16), [("5".to_owned(), 0.0, 1.0)], "nothing rolls on the first render");
         n.set(9);
-        let _ = rt.flush_mutations();
-        let rolled = scion_layout::motion::drain();
-        assert!(matches!(rolled.as_slice(), [MotionCommand { kind: MotionKind::RollText { up: true }, .. }]));
+        let seen = frame(&mut rt, 64);
+        assert_eq!((seen.len(), &*seen[0].0, &*seen[1].0), (2, "5", "9"), "{seen:?}");
+        assert!(seen[0].1 < 0.0 && seen[1].1 > 0.0, "up and out, and in from below: {seen:?}");
+        assert!(seen[0].2 < 1.0 && seen[1].2 > 0.0 && seen[1].2 < 1.0, "{seen:?}");
         n.set(2);
-        let _ = rt.flush_mutations();
-        assert!(matches!(
-            scion_layout::motion::drain().as_slice(),
-            [MotionCommand { kind: MotionKind::RollText { up: false }, .. }]
-        ));
+        let seen = frame(&mut rt, 64);
+        assert!(seen.iter().any(|(text, y, _)| text == "9" && *y > 0.0) && seen.iter().any(|(text, y, _)| text == "2" && *y < 0.0), "{seen:?}");
+        let seen = frame(&mut rt, 2000);
+        assert_eq!(seen, [("2".to_owned(), 0.0, 1.0)], "one figure at rest");
     }
 
     #[test]
