@@ -54,7 +54,7 @@ fn a_short_list_is_not_reported_as_repeated_copy_but_four_equal_cards_are() {
 fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_check() {
     let tmp = unique_temp_dir("new");
     let res = scaffold_project(&tmp, "demo-app").expect("scaffold project");
-    assert_eq!(res.files.len(), 16);
+    assert_eq!(res.files.len(), 17);
     // A modular workspace: a thin root package, the shell, the tokens and one feature crate.
     for rel in [
         "Cargo.toml",
@@ -71,6 +71,7 @@ fn scion_new_scaffolds_minimal_safe_rust_app_with_mcp_json_and_passes_static_che
         "crates/features/home/src/lib.rs",
         "crates/features/home/src/screens/home.rs",
         "tests/app.rs",
+        "Cargo.lock",
     ] {
         assert!(res.root.join(rel).is_file(), "{rel}");
     }
@@ -1216,6 +1217,42 @@ fn scion_new_depends_on_the_framework_checkout_it_was_built_from_by_default() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+/// The versions of the crates from a registry in the lockfile at `path`.
+fn versions_in(path: &Path) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut versions = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for package in fs::read_to_string(path).expect("a lockfile").split("[[package]]").skip(1).filter(|package| package.contains("\nsource = ")) {
+        let field = |key: &str| package.lines().find_map(|line| line.strip_prefix(key)).unwrap().trim_matches('"').to_string();
+        versions.entry(field("name = ")).or_default().insert(field("version = "));
+    }
+    versions
+}
+
+/// A new app took the newest version of every crate that day. That is not what the framework is tested with, and until something
+/// had fetched them `scion check` could not say what the app compiles.
+#[test]
+fn a_new_app_starts_on_the_versions_of_the_framework() {
+    use scion_cli::scaffold::{ScionSource, scaffold_project_with};
+
+    let tmp = unique_temp_dir("scaffold_versions");
+    let app = scaffold_project(&tmp, "pinned-app").expect("scaffold pinned-app");
+    assert_eq!(app.files.last().map(String::as_str), Some("Cargo.lock"));
+    let (app, framework) = (versions_in(&app.root.join("Cargo.lock")), versions_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock")));
+    assert!(app.contains_key("taffy") && app.contains_key("jni"), "{app:?}");
+    for (name, versions) in &app {
+        assert!(framework.get(name).is_some_and(|tested| versions.is_subset(tested)), "{name}: {versions:?}, and the framework has {:?}", framework.get(name));
+    }
+    assert!(app.len() < framework.len(), "Cargo leaves out what the app does not need");
+
+    // Versions that do not fit are not left behind: the first build then resolves as it always did.
+    let broken = tmp.join("broken-checkout");
+    fs::create_dir_all(broken.join("crates/scion")).unwrap();
+    fs::write(broken.join("crates/scion/Cargo.toml"), "[package]\nname = \"scion-framework\"\nversion = \"0.1.0\"\n[workspace]\n").unwrap();
+    fs::write(broken.join("Cargo.lock"), "not a lockfile").unwrap();
+    let app = scaffold_project_with(&tmp, "unpinned-app", &ScionSource::local_checkout(&broken).unwrap()).expect("scaffold unpinned-app");
+    assert!(!app.root.join("Cargo.lock").exists() && !app.files.iter().any(|file| file == "Cargo.lock"));
+    fs::remove_dir_all(&tmp).unwrap();
+}
+
 #[test]
 fn verify_skips_hidden_subtrees_and_honors_the_display_type_cap() {
     use scion_ui::prelude::*;
@@ -1286,10 +1323,13 @@ fn scaffold_passes_scion_check_strict_and_scion_verify() {
         String::from_utf8_lossy(&check.stdout),
         String::from_utf8_lossy(&check.stderr)
     );
+    assert!(!String::from_utf8_lossy(&check.stdout).contains("is not known"), "a check could not ask Cargo:\n{}", String::from_utf8_lossy(&check.stdout));
 
     let verify = std::process::Command::new(scion)
         .arg("verify")
         .current_dir(&res.root)
+        // What the framework was built with is here, and a new app needs nothing else.
+        .env("CARGO_NET_OFFLINE", "true")
         .output()
         .expect("run scion verify");
     let report: Value = serde_json::from_slice(&verify.stdout).expect("verify report JSON");
@@ -1300,8 +1340,16 @@ fn scaffold_passes_scion_check_strict_and_scion_verify() {
         String::from_utf8_lossy(&verify.stderr)
     );
     assert_eq!(report["app"], "verified-app");
-    // The harness itself is one that every project uses; the project keeps what it resolved to.
-    assert!(res.root.join(scion_cli::verify::PROJECT_HARNESS_DIR).join("Cargo.lock").is_file());
+    // The harness itself is one that every project uses; the project keeps what it resolved to: the versions the app ships with,
+    // and beside them those of the framework where `scion` itself needs an incompatible one.
+    let audited = versions_in(&res.root.join(scion_cli::verify::PROJECT_HARNESS_DIR).join("Cargo.lock"));
+    let framework = versions_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"));
+    for (name, ships) in versions_in(&res.root.join("Cargo.lock")) {
+        assert!(audited.get(&name).is_some_and(|audited| ships.is_subset(audited)), "{name} ships in {ships:?} and was audited in {:?}", audited.get(&name));
+    }
+    for (name, audited) in &audited {
+        assert!(audited.is_subset(&framework[name]), "{name} was audited in {audited:?}, and the framework is tested with {:?}", framework[name]);
+    }
 
     let intermediates = cargo_build_directory(&res.root);
     let _ = fs::remove_dir_all(&tmp);

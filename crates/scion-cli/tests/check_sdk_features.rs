@@ -153,4 +153,6 @@ fn what_cargo_cannot_say_is_not_a_pass() {
         assert_eq!(line(&report).skip, Some(Skip::NotRun), "{:?}", line(&report));
         assert_ne!(report.status, GateStatus::Pass);
     }
+    let report = run_check_strict(&project.0, false);
+    assert!(line(&report).detail.contains("run `cargo fetch` once"), "it says what helps: {:?}", line(&report));
 }

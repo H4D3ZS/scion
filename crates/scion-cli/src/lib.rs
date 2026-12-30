@@ -44,6 +44,7 @@ pub mod intelligence;
 pub mod ios_deploy;
 pub mod knowledge;
 pub mod links;
+mod lockfile;
 pub mod doctor;
 pub mod fingerprint;
 pub mod gradle;

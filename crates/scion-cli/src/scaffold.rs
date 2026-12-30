@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::templates::Template;
 
@@ -159,7 +160,7 @@ pub fn cargo_gc_guard(detect_fork: impl Fn() -> bool) -> String {
 
 /// Whether the `cargo` on `PATH` is a fork that sweeps build artifacts.
 pub fn active_cargo_sweeps_artifacts() -> bool {
-    std::process::Command::new("cargo")
+    Command::new("cargo")
         .arg("--version")
         .output()
         .ok()
@@ -273,7 +274,7 @@ fn main() {{
         (".gitignore", GITIGNORE.to_string()),
         (".mcp.json", MCP_JSON.to_string()),
     ];
-    write_files(root, &files)
+    Ok(with_versions_of(source, write_files(root, &files)?))
 }
 
 /// Like [`scaffold_project_with`], with the crates `architecture` asks for.
@@ -417,7 +418,29 @@ fn main() {{
     ];
     let mut files = files.into_iter().map(|(file, text)| (file.to_string(), text)).collect();
     architecture.apply(&mut files, render)?;
-    write_files(root.to_path_buf(), &files)
+    Ok(with_versions_of(source, write_files(root.to_path_buf(), &files)?))
+}
+
+/// Starts the app on the versions the framework is built and tested with, and not on the newest of the day. Those can be missing
+/// on this machine, and then neither a build without a network nor `scion check` can say what the app compiles.
+///
+/// Cargo fits the framework's lockfile to the app from what is here. Where it cannot, the app has none until its first build.
+fn with_versions_of(source: &ScionSource, mut made: ScaffoldResult) -> ScaffoldResult {
+    let ScionSource::LocalPath(framework) = source else { return made };
+    let Ok(versions) = fs::read(framework.join("Cargo.lock")) else { return made };
+    let lock = made.root.join("Cargo.lock");
+    let fitted = fs::write(&lock, versions).is_ok()
+        && Command::new("cargo")
+            .args(["update", "--workspace", "--offline", "--quiet"])
+            .current_dir(&made.root)
+            .output()
+            .is_ok_and(|done| done.status.success());
+    if fitted {
+        made.files.push("Cargo.lock".to_string());
+    } else {
+        let _ = fs::remove_file(&lock);
+    }
+    made
 }
 
 /// Whether `text` is the home screen `scion new` wrote, under any app name and not edited since. Only

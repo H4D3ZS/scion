@@ -146,7 +146,8 @@ fn compiled_modules(root: &Path, package: &str) -> Result<BTreeSet<String>, Stri
         "tree", "--package", package, "--edges", "normal", "--target", "all", "--prefix", "none", "--format", "{p}|{f}",
         "--offline", "--locked",
     ];
-    let out = cargo(root, &args).map_err(|e| format!("which sdk features `{package}` compiles is not known: {e}"))?;
+    let out = cargo(root, &args)
+        .map_err(|e| format!("which sdk features `{package}` compiles is not known: {e}; run `cargo fetch` once, and check again"))?;
     Ok(modules_in(&out))
 }
 

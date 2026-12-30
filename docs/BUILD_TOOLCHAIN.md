@@ -259,8 +259,9 @@ Android system images, virtual devices, `sccache` and `ccache`; no command delet
 `scion storage duplicates` lists identical model files (same size, same SHA-256) and deletes nothing.
 
 `scion verify` builds its harness in `~/.scion/cache/verify/<n>`. Runs one after another reuse the
-same directory and so the same root; runs at the same time get one each. The project keeps the
-resolved `Cargo.lock` in `target/scion-verify/`.
+same directory and so the same root; runs at the same time get one each. The harness starts from the
+project's own `Cargo.lock`, so an app is audited in the versions it ships with, and takes what only the
+harness needs from the framework's. The project keeps what came of it in `target/scion-verify/`.
 
 **The fork ignores `CARGO_TARGET_DIR`**, `--target-dir` and `build.target-dir`: it warns and builds
 into `<workspace>/target`. Scion used to look for its artifacts in `~/.scion/cache/target/v<version>`

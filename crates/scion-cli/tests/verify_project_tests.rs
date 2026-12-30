@@ -98,6 +98,35 @@ fn an_app_is_verified_with_the_checkout_it_compiles() {
     }
 }
 
+/// The harness resolved versions of its own, the newest of the day: an app was audited with 52 of 360 crates in other versions
+/// than it shipped with, and kept them when its lockfile changed.
+#[test]
+fn an_app_is_verified_in_the_versions_it_is_built_with() {
+    let fixture = Fixture::new("versions");
+    // None of them needs another, so the joined file reads like its parts.
+    let lock = |packages: &[(&str, &str)]| {
+        let blocks = packages.iter().map(|(name, version)| format!("\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n"));
+        format!("version = 4\n{}", blocks.collect::<String>())
+    };
+    let started_from = || fs::read_to_string(fixture.0.join("home/.scion/cache/verify/0/Cargo.lock")).ok();
+    fixture.write("used/Cargo.lock", &lock(&[("jni", "0.22.4"), ("rand", "0.9.9")]));
+    fixture.verify(None);
+    assert_eq!(started_from(), Some(lock(&[("jni", "0.22.4"), ("rand", "0.9.9")])), "an app that was never built");
+    // The app's own versions come first, also when they change after a run that kept others.
+    for rand in ["0.9.5", "0.9.6"] {
+        fixture.write("ws/Cargo.lock", &lock(&[("app", "0.1.0"), ("rand", rand)]));
+        fixture.verify(None);
+        assert_eq!(started_from(), Some(lock(&[("app", "0.1.0"), ("rand", rand), ("jni", "0.22.4")])));
+    }
+    // The next project gets the same slot, and none of this one's versions.
+    for path in ["ws/Cargo.lock", "used/Cargo.lock"] {
+        fs::remove_file(fixture.0.join(path)).unwrap();
+    }
+    fs::remove_dir_all(fixture.0.join("ws").join(PROJECT_HARNESS_DIR)).unwrap();
+    fixture.verify(None);
+    assert_eq!(started_from(), None);
+}
+
 /// Git ignores the `target` of a workspace. One inside a member shows up as an untracked file.
 #[test]
 fn verifying_a_member_leaves_nothing_inside_it() {

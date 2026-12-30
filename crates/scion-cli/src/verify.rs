@@ -2365,9 +2365,9 @@ fn checkout_of(dependency: Option<&str>, asked: Option<&str>) -> Result<PathBuf,
 /// Runs the full audit against the user project at `root`: the root package's `build_app`
 /// (re-exported from its library crate) is mounted on every device-matrix scenario through a
 /// small harness crate generated in `~/.scion/cache/verify`, which depends on the project and on the
-/// Scion checkout the project builds against. Its `Cargo.lock` is kept in the workspace, under
-/// [`PROJECT_HARNESS_DIR`], so that a later run resolves to the same versions. Returns the harness's JSON
-/// report, where `framework` is that checkout.
+/// Scion checkout the project builds against. It starts from the `Cargo.lock` of the project, so that the app
+/// is audited in the versions it ships with, and its own is kept in the workspace, under [`PROJECT_HARNESS_DIR`].
+/// Returns the harness's JSON report, where `framework` is that checkout.
 ///
 /// # Errors
 /// When the project has no library target, does not depend on Scion or on another checkout than `SCION_SRC`
@@ -2422,12 +2422,9 @@ pub fn run_verify_project_scoped(root: &Path, scope: &VerifyScope) -> Result<ser
     let checkout = checkout_of(scion["path"].as_str(), asked.as_deref())?;
 
     let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
-    let workspace = meta["workspace_root"].as_str().and_then(|dir| Path::new(dir).canonicalize().ok());
+    let workspace = meta["workspace_root"].as_str().and_then(|dir| Path::new(dir).canonicalize().ok()).unwrap_or_else(|| root.clone());
     // Only the `target` of a workspace is ignored by Git, not one inside a member.
-    let kept_in = match workspace {
-        Some(workspace) if workspace != root => workspace.join(PROJECT_HARNESS_DIR).join(&package),
-        _ => root.join(PROJECT_HARNESS_DIR),
-    };
+    let kept_in = if workspace == root { root.join(PROJECT_HARNESS_DIR) } else { workspace.join(PROJECT_HARNESS_DIR).join(&package) };
     let slots = crate::storage::reclaim::harness_dir();
     let slot = HarnessSlot::take(&slots).map_err(|e| format!("{}: {e}", slots.display()))?;
     let harness = &slot.dir;
@@ -2471,9 +2468,11 @@ fn main() {{
     }
 
     let (resolved, kept) = (harness.join("Cargo.lock"), kept_in.join("Cargo.lock"));
-    // Another project's versions must not leak into this one.
-    if fs::copy(&kept, &resolved).is_err() {
-        let _ = fs::remove_file(&resolved);
+    // The app is looked at in the versions it is built with. What only the harness needs is as the framework has it, and what
+    // neither has as the last run did. Another project's versions, which the slot may still hold, must not leak into this one.
+    match crate::lockfile::joined(&[&workspace.join("Cargo.lock"), &checkout.join("Cargo.lock"), &kept]) {
+        Some(versions) => fs::write(&resolved, versions).map_err(|e| format!("{}: {e}", resolved.display()))?,
+        None => drop(fs::remove_file(&resolved)),
     }
 
     let _lock = crate::build_lock::hold(harness, None, "scion verify")?;
