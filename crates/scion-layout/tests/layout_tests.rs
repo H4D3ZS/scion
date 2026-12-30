@@ -975,3 +975,84 @@ fn a_slider_fills_its_place_and_a_switch_or_spinner_keeps_its_size() {
     let _ = rt.flush_mutations();
     assert_eq!(engine.compute(&mut rt, &mut MockTextMeasurer::new()), Vec::new());
 }
+
+/// The mock takes 0.6 em for a letter, so at 20 points a letter is 12 points wide.
+fn wrapping_row(width: f32, name: &str, amount: &str) -> (Frame, Frame) {
+    let mut rt = Runtime::with_viewport(Viewport { width, height: 800.0, safe_insets: Insets::ZERO, ..Viewport::default() });
+    let (mut left, mut right) = (NodeId::default(), NodeId::default());
+    rt.build(|cx| {
+        cx.hstack(|cx| {
+            left = cx
+                .vstack(|cx| {
+                    cx.text(name).font_size(20.0);
+                })
+                .flex_grow(1.0)
+                .min_width(Dimension::Px(0.0))
+                .id();
+            right = cx.text(amount).font_size(20.0).id();
+        })
+        .flex_wrap(true)
+        .gap(8.0)
+        .width(Dimension::Percent(100.0));
+    });
+    let mut engine = LayoutEngine::new();
+    let _ = engine.compute(&mut rt, &mut MockTextMeasurer::new());
+    (engine.frame(left).expect("laid out"), engine.frame(right).expect("laid out"))
+}
+
+#[test]
+fn a_row_that_wraps_gives_way_before_a_word_breaks() {
+    // "Entertainment" is 156 points and "$12.00" is 72: with the gap, 236.
+    let (name, amount) = wrapping_row(236.0, "Entertainment and more", "$12.00");
+    assert_eq!((name.width, amount.y), (156.0, 0.0), "the longest word fits beside the amount");
+    let (name, amount) = wrapping_row(230.0, "Entertainment and more", "$12.00");
+    assert_eq!(name.width, 230.0, "a line of its own, and all of it");
+    assert!(amount.y > name.y && amount.x == 0.0 && amount.width == 72.0, "{amount:?}");
+    // A word wider than the screen has to break, and must not push the row over the edge.
+    let (name, _) = wrapping_row(120.0, "Entertainment", "$12.00");
+    assert_eq!(name.width, 120.0);
+}
+
+#[test]
+fn growing_children_of_a_row_that_wraps_are_equal_until_a_word_needs_more() {
+    let widths = |width: f32| {
+        let mut rt = Runtime::with_viewport(Viewport { width, height: 800.0, safe_insets: Insets::ZERO, ..Viewport::default() });
+        let mut ids = Vec::new();
+        rt.build(|cx| {
+            cx.hstack(|cx| {
+                for label in ["Cash", "Checking", "Investments"] {
+                    let button = cx.button(label).font_size(20.0).padding(Insets::ZERO).padding(Insets::symmetric(1.0, 4.0));
+                    ids.push(button.flex_grow(1.0).min_width(Dimension::Px(0.0)).id());
+                }
+            })
+            .flex_wrap(true)
+            .width(Dimension::Percent(100.0));
+        });
+        let mut engine = LayoutEngine::new();
+        let _ = engine.compute(&mut rt, &mut MockTextMeasurer::new());
+        ids.iter().map(|id| engine.frame(*id).expect("laid out")).map(|f| (f.width, f.y > 0.0)).collect::<Vec<_>>()
+    };
+    assert_eq!(widths(600.0), [(200.0, false); 3], "a third each");
+    // 56, 104 and 140 points at least: 300 in one line, and the last two below each other at 200.
+    let tight = widths(310.0);
+    assert!(tight.iter().all(|(_, below)| !below) && tight[2].0 >= 140.0, "{tight:?}");
+    let narrow = widths(200.0);
+    assert_eq!([narrow[0].1, narrow[1].1, narrow[2].1], [false, false, true], "{narrow:?}");
+    assert_eq!(narrow[2].0, 200.0);
+}
+
+#[test]
+fn a_child_that_must_not_be_pressed_says_so_only_where_a_row_can_wrap() {
+    let mut rt = Runtime::with_viewport(Viewport { width: 100.0, height: 800.0, safe_insets: Insets::ZERO, ..Viewport::default() });
+    let mut name = NodeId::default();
+    rt.build(|cx| {
+        cx.hstack(|cx| {
+            name = cx.text("Entertainment").font_size(20.0).flex_grow(1.0).min_width(Dimension::Px(0.0)).id();
+            cx.view(|_| {}).width(Dimension::Px(60.0)).height(Dimension::Px(10.0)).flex_shrink(0.0);
+        })
+        .width(Dimension::Percent(100.0));
+    });
+    let mut engine = LayoutEngine::new();
+    let _ = engine.compute(&mut rt, &mut MockTextMeasurer::new());
+    assert_eq!(engine.frame(name).expect("laid out").width, 40.0, "as before: the other child stays on the screen");
+}

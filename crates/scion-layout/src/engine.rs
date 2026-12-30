@@ -280,10 +280,19 @@ impl LayoutEngine {
                 );
                 let pad_h = pad.left + pad.right;
                 let pad_v = pad.top + pad.bottom;
-                let max_width = resolve_max_width(layout_input).map(|w| (w - pad_h).max(0.0));
+                let mut max_width = resolve_max_width(layout_input).map(|w| (w - pad_h).max(0.0));
 
                 let traits = crate::TextTraits::parse(node.text_style.font_family.as_deref());
                 let font_scale = traits.effective_font_scale(viewport.font_scale);
+                if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
+                    && layout_input.known_dimensions.width.is_none()
+                    && layout_input.available_space.width == AvailableSpace::MinContent
+                    && crate::style::keeps_words(runtime, node, &viewport)
+                {
+                    let size = node.resolved_font_size(&viewport) * font_scale;
+                    let text = node.text.as_deref().unwrap_or("");
+                    max_width = Some(longest_word(measurer, text, size, node.text_style.weight, traits));
+                }
                 let measured = match node.kind {
                     WidgetKind::Text if traits.rich => {
                         let spans = crate::rich::decode(node.text.as_deref().unwrap_or(""));
@@ -616,6 +625,24 @@ impl LayoutEngine {
 
         Size { width, height }
     }
+}
+
+/// The width of the longest word of `text`, rounded up so that the word fits in it.
+fn longest_word(measurer: &mut dyn TextMeasurer, text: &str, size: f32, weight: u16, traits: crate::TextTraits) -> f32 {
+    let one_line = crate::TextTraits { max_lines: 1, rich: false, ..traits };
+    let mut widest = |text: &str, size: f32, weight: u16| {
+        let words = text.split_whitespace().map(|word| {
+            // Scripts without spaces, from Thai on, break anywhere. A few letters keep them from standing in a column.
+            let end = word.char_indices().filter(|(_, c)| *c >= '\u{0E00}').nth(4).map_or(word.len(), |(at, _)| at);
+            measurer.measure_with_traits(&word[..end], size, weight, one_line, None).0
+        });
+        words.fold(0.0, f32::max).ceil()
+    };
+    if !traits.rich {
+        return widest(text, size, weight);
+    }
+    let spans = crate::rich::decode(text);
+    spans.iter().map(|span| widest(&span.text, size * span.effective_scale(), span.weight.unwrap_or(weight))).fold(0.0, f32::max)
 }
 
 fn resolve_max_width(layout_input: LayoutInput) -> Option<f32> {

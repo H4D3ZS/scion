@@ -190,15 +190,29 @@ pub(crate) fn to_taffy_style(
     // Overflow-safe horizontal flex rule: default `min_width = 0.0` (and `flex_shrink = 1.0`)
     // on Text, TextInput, and flex-growing children inside horizontal rows so narrow viewports
     // (`320pt`–`360pt`) wrap/shrink cleanly instead of pushing sibling controls off-screen.
+    //
+    // A row that wraps has another way out: what does not fit goes to the next line. There a text or a growing child keeps
+    // its longest word (`keeps_words`), and no word is wider than the row itself.
     let parent_is_row = is_row(parent_container, viewport);
+    let row_wraps = parent_is_row && parent_layout.is_some_and(|parent| parent.flex_wrap);
+    let presses = |min_width: Dimension| {
+        min_width == Dimension::Auto || (row_wraps && layout.flex_grow > 0.0 && min_width == Dimension::Px(0.0))
+    };
     if parent_is_row
         && (matches!(
             node.kind,
             WidgetKind::Text | WidgetKind::TextInput | WidgetKind::RichTextInput
         ) || layout.flex_grow > 0.0)
-        && layout.min_width == Dimension::Auto
+        && presses(layout.min_width)
     {
-        style.min_size.width = length(0.0);
+        if row_wraps {
+            style.min_size.width = LengthPercentageAuto::auto().into();
+            if layout.max_width == Dimension::Auto {
+                style.max_size.width = percent(1.0);
+            }
+        } else {
+            style.min_size.width = length(0.0);
+        }
     }
 
     // Equal-column flex distribution: when a row child explicitly sets `min_width = 0` and
@@ -258,6 +272,18 @@ pub(crate) fn to_taffy_style(
     }
 
     style
+}
+
+/// Whether `node` stands in a row that wraps, however deep. Its narrowest width is then that of its longest word, and
+/// anywhere else it is nothing.
+pub(crate) fn keeps_words(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> bool {
+    std::iter::successors(node.parent, |&id| runtime.get_node(id).and_then(|node| node.parent))
+        .filter_map(|id| runtime.get_node(id))
+        .take_while(|node| node.kind != WidgetKind::Screen)
+        .any(|node| {
+            let layout = node.resolved_layout(viewport);
+            layout.flex_wrap && is_row(Some(layout.container), viewport)
+        })
 }
 
 fn is_row(container: Option<ContainerKind>, viewport: &Viewport) -> bool {
