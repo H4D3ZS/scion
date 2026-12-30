@@ -763,14 +763,16 @@ mod tests {
         };
         write(
             "Cargo.toml",
-            format!("[package]\nname = \"greeting\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nscion = {{ path = \"{}\" }}\n", crates.join("scion").display()),
+            format!("[package]\nname = \"greeting\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nscion = {{ package = \"scion-framework\", path = \"{}\" }}\n", crates.join("scion").display()),
         );
         let main = "use scion::prelude::*;\nuse scion_plugin_greeter::GreeterPlugin;\n\nfn main() {\n    scion::run_app(|rt: &mut Runtime| {\n        rt.build(|cx| {\n            \
-                    cx.screen(|cx| {\n                match GreeterPlugin::linked() {\n                    Ok(plugin) => cx.spawn(async move {\n                        \
+                    cx.screen(|cx| {\n                match GreeterPlugin::linked() {\n                    Ok(plugin) => {\n                        cx.spawn(async move {\n                        \
                     println!(\"hello: {:?}\", plugin.hello(\"Ada\").await.map(|it| it.greeting));\n                        let mut ticks = plugin.watch();\n                        \
-                    println!(\"tick: {:?}\", ticks.next().await.map(|it| it.map(|it| it.count)));\n                    }),\n                    \
+                    println!(\"tick: {:?}\", ticks.next().await.map(|it| it.map(|it| it.count)));\n                        });\n                    }\n                    \
                     Err(failure) => println!(\"{}\", failure.text()),\n                }\n            })\n            .id();\n        });\n    });\n}\n";
         write("src/main.rs", main.replace("plugin.watch()", "plugin.ticks()"));
+        // The versions this repository locks, and not whatever is newest.
+        fs::copy(crates.join("../Cargo.lock"), app.path().join("Cargo.lock")).unwrap();
         let new = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())).args(["run", "-q", "-p", "scion-cli", "--bin", "scion", "--", "plugin", "new", "greeter", "--dir"]).arg(app.path()).current_dir(&crates).output().unwrap();
         assert!(new.status.success(), "{}", String::from_utf8_lossy(&new.stderr));
 
@@ -854,11 +856,17 @@ mod tests {
             "text-to-speech.speak (a voice that is not there): failed (no_voice)",
             "text-to-speech.watch_speech: passed started",
             "text-to-speech.watch_speech: passed finished",
+            "text-to-speech.stop: passed",
+            "text-to-speech.speak (stopped): passed finished=false",
+            "text-to-speech.watch_speech: passed stopped",
             "vision-ocr.recognize_text: passed 3 lines: Corner Bakery | Bread 4.50 | TOTAL 42.00",
             "vision-ocr.recognize_text (no file): failed (no_file)",
             "pdf-kit.page_count: passed 2",
             "pdf-kit.page_text: passed Second page",
             "pdf-kit.render_page: passed 306 x 396, png=true",
+            // The picture is read by another plugin: a page can have the right size and be empty.
+            "pdf-kit.render_page (what is on it): passed Scion manual",
+            "pdf-kit.watch_document: passed page 1 of 2",
             "pdf-kit.page_text (page 9): failed (no_page)",
             "image-editor.crop: passed 300 x 200",
             "image-editor.crop (outside): failed (outside)",

@@ -9,21 +9,34 @@
 package dev.scion.plugin.text_to_speech;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import dev.scion.runner.ScionPlugin;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class TextToSpeechPlugin extends ScionPlugin {
+    /** One text to speak. */
+    private static final class Turn {
+        final Call call;
+        final JSONObject args;
+        String id;
+
+        Turn(Call call, JSONObject args) {
+            this.call = call;
+            this.args = args;
+        }
+    }
+
     private interface Use {
         void run(TextToSpeech engine) throws JSONException;
     }
@@ -32,14 +45,20 @@ public final class TextToSpeechPlugin extends ScionPlugin {
     /** Null while the engine starts. */
     private Boolean ready;
     private final List<Runnable> waiting = new ArrayList<>();
-    private final Map<String, Call> speaking = new LinkedHashMap<>();
+    /** What waits its turn. The engine can only be stopped as a whole, so it gets one text at a time. */
+    private final ArrayDeque<Turn> turns = new ArrayDeque<>();
+    private Turn now;
     private final Set<Call> watchers = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
     private int count;
+    private final Handler main = new Handler(Looper.getMainLooper());
 
     public TextToSpeechPlugin() {
         super("text-to-speech");
         method("speak call text:text voice:text? rate:float? pitch:float? -> finished:bool", this::speak);
         method("stop call -> nothing", call -> with(call, engine -> {
+            List<Turn> left = new ArrayList<>(turns);
+            turns.clear();
+            left.forEach(turn -> turn.call.pass("{\"finished\":false}"));
             engine.stop();
             call.pass();
         }));
@@ -72,7 +91,7 @@ public final class TextToSpeechPlugin extends ScionPlugin {
         }
         waiting.add(work);
         if (engine == null) {
-            engine = new TextToSpeech(context(), status -> new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            engine = new TextToSpeech(context(), status -> main.post(() -> {
                 ready = status == TextToSpeech.SUCCESS;
                 if (ready) {
                     engine.setOnUtteranceProgressListener(new Progress());
@@ -84,24 +103,36 @@ public final class TextToSpeechPlugin extends ScionPlugin {
     }
 
     private void speak(Call call) throws JSONException {
-        JSONObject args = new JSONObject(call.args);
+        Turn turn = new Turn(call, new JSONObject(call.args));
         with(call, engine -> {
-            String wanted = args.isNull("voice") ? null : args.getString("voice");
-            if (wanted != null && !choose(engine, wanted)) {
-                call.fail("no_voice", "this device has no voice " + wanted);
-                return;
-            }
-            engine.setSpeechRate((float) args.optDouble("rate", 1));
-            engine.setPitch((float) args.optDouble("pitch", 1));
-            String id = "scion-" + ++count;
-            synchronized (speaking) {
-                speaking.put(id, call);
-            }
-            call.onStop(engine::stop);
-            if (engine.speak(args.getString("text"), TextToSpeech.QUEUE_ADD, new Bundle(), id) != TextToSpeech.SUCCESS) {
-                end(id, null);
-            }
+            turns.add(turn);
+            call.onStop(() -> main.post(() -> {
+                turns.remove(turn);
+                if (now == turn) {
+                    engine.stop();
+                }
+            }));
+            next();
         });
+    }
+
+    /** On the main thread, as all that touches the turns. */
+    private void next() throws JSONException {
+        while (now == null && !turns.isEmpty()) {
+            Turn turn = turns.remove();
+            String wanted = turn.args.isNull("voice") ? null : turn.args.getString("voice");
+            if (wanted != null && !choose(engine, wanted)) {
+                turn.call.fail("no_voice", "this device has no voice " + wanted);
+                continue;
+            }
+            engine.setSpeechRate((float) turn.args.optDouble("rate", 1));
+            engine.setPitch((float) turn.args.optDouble("pitch", 1));
+            turn.id = "scion-" + ++count;
+            now = turn;
+            if (engine.speak(turn.args.getString("text"), TextToSpeech.QUEUE_FLUSH, new Bundle(), turn.id) != TextToSpeech.SUCCESS) {
+                end(turn.id, null);
+            }
+        }
     }
 
     private static boolean choose(TextToSpeech engine, String wanted) {
@@ -131,21 +162,26 @@ public final class TextToSpeechPlugin extends ScionPlugin {
         });
     }
 
-    /** {@code finished} is null when the engine failed. */
+    /** {@code finished} is null when the engine failed. The engine says it on a thread of its own. */
     private void end(String id, Boolean finished) {
-        tell(finished == null ? "failed" : finished ? "finished" : "stopped", "null", "null");
-        Call call;
-        synchronized (speaking) {
-            call = speaking.remove(id);
-        }
-        if (call == null) {
-            return;
-        }
-        if (finished == null) {
-            call.fail("engine", "the speech engine failed");
-        } else {
-            call.pass("{\"finished\":" + finished + "}");
-        }
+        main.post(() -> {
+            if (now == null || !id.equals(now.id)) {
+                return;
+            }
+            Call call = now.call;
+            now = null;
+            tell(finished == null ? "failed" : finished ? "finished" : "stopped", "null", "null");
+            if (finished == null) {
+                call.fail("engine", "the speech engine failed");
+            } else {
+                call.pass("{\"finished\":" + finished + "}");
+            }
+            try {
+                next();
+            } catch (JSONException e) {
+                call.fail("arguments", String.valueOf(e.getMessage()));
+            }
+        });
     }
 
     private void tell(String event, String start, String length) {

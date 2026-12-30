@@ -356,7 +356,7 @@ fn search_filters_and_ranks() {
 /// Every entry says how far it is from a plugin that works, and the catalogue as a whole says it too. A
 /// number that changes here is a decision: say in the catalogue what changed, and why.
 #[test]
-fn every_entry_has_a_standing_and_none_is_verified_on_every_phone() {
+fn every_entry_has_a_standing() {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut defects: BTreeMap<&str, usize> = BTreeMap::new();
     for e in catalog().entries() {
@@ -365,7 +365,7 @@ fn every_entry_has_a_standing_and_none_is_verified_on_every_phone() {
             *defects.entry(defect.key()).or_default() += 1;
         }
     }
-    let expected = [("delegated", 14), ("missing", 82), ("partial", 51), ("unsupported", 2), ("verified-android", 1)];
+    let expected = [("delegated", 14), ("missing", 82), ("partial", 44), ("unsupported", 2), ("verified", 3), ("verified-ios", 5)];
     assert_eq!(counts, BTreeMap::from(expected));
     assert_eq!(counts.values().sum::<usize>(), 150);
     assert_eq!(defects, BTreeMap::new(), "the 24 entries that were wrong are corrected");
@@ -405,12 +405,18 @@ fn every_entry_has_a_standing_and_none_is_verified_on_every_phone() {
     assert_eq!(entry("secure-storage").standing(), Standing::Partial);
     assert_eq!(entry("health-connect").android_min_sdk, Some(26));
     // It has a half on both phones, and one of them has run. The word `verified` alone would cover the other.
-    let power = entry("device-power").standing();
-    let Standing::VerifiedOn { phone: Phone::Android, not_on: Phone::Ios, evidence } = &power else { panic!("{power:?}") };
-    let evidence = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(evidence);
-    assert!(evidence.is_file(), "there is no {}", evidence.display());
-    assert!(power.text().starts_with("verified on Android only (") && power.text().ends_with("on iOS nothing of it has run"));
-    assert!(power.can_be_added());
+    let contacts = entry("contacts").standing();
+    let Standing::VerifiedOn { phone: Phone::Ios, not_on: Phone::Android, .. } = &contacts else { panic!("{contacts:?}") };
+    assert!(contacts.text().starts_with("verified on iOS only (") && contacts.text().ends_with("on Android nothing of it has run"));
+    assert!(contacts.can_be_added());
+    let verified: Vec<&str> = catalog().entries().iter().filter(|e| matches!(e.standing(), Standing::Verified { .. })).map(|e| e.slug.as_str()).collect();
+    assert_eq!(verified, ["apple-mapkit", "vision-ocr", "device-power"]);
+    // The evidence that is named is there.
+    for e in catalog().entries() {
+        for (_, evidence) in &e.caveats.verified_on {
+            assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(evidence).is_file(), "{}: there is no {evidence}", e.slug);
+        }
+    }
     assert!(entry("paymongo").standing().can_be_added() && entry("mapbox").standing().can_be_added());
 }
 
@@ -494,8 +500,8 @@ fn the_readme_gives_the_standing_of_the_catalogue_as_it_is() {
         ("delegated", "are delegated"),
         ("unsupported", "are unsupported"),
     ] {
-        // No entry has run on iOS alone, and a sentence that says so would only puzzle.
-        if key == "verified-ios" && count(key) == 0 {
+        // A sentence about none that ran on one phone alone would only puzzle.
+        if key.starts_with("verified-") && count(key) == 0 {
             continue;
         }
         let said = format!(" {} {words}", count(key));

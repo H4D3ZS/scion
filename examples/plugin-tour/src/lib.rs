@@ -142,7 +142,7 @@ fn text_to_speech(cx: &mut UiContext<'_>) {
     cx.spawn(async move {
         let mut events = heard.watch_speech();
         while let Some(event) = events.next().await {
-            let is_end = event.as_ref().map_or(true, |event| event.event == "finished");
+            let is_end = event.as_ref().map_or(true, |event| event.event == "stopped");
             said.line(NAME, "watch_speech", event.map(|event| format!("{} start={:?} length={:?}", event.event, event.start, event.length)));
             if is_end {
                 break;
@@ -153,6 +153,10 @@ fn text_to_speech(cx: &mut UiContext<'_>) {
         said.line(NAME, "voices", plugin.voices(Some("en")).await.map(|found| format!("{} in English", found.voices.len())));
         said.line(NAME, "speak", plugin.speak("One, two.", Some("en-US"), None, None).await.map(|end| format!("finished={}", end.finished)));
         said.line(NAME, "speak (a voice that is not there)", plugin.speak("One", Some("xx-XX"), None, None).await.map(|end| format!("finished={}", end.finished)));
+        // Asked for in this order, and the second cuts the first short.
+        let long = plugin.speak("This sentence is stopped long before it comes to its end.", Some("en-US"), None, None);
+        said.line(NAME, "stop", plugin.stop().await.map(|()| "asked".to_string()));
+        said.line(NAME, "speak (stopped)", long.await.map(|end| format!("finished={}", end.finished)));
     });
 }
 
@@ -173,17 +177,37 @@ fn pdf_kit(cx: &mut UiContext<'_>) {
     let said = section(cx, NAME);
     let Some(plugin) = linked(said, NAME, PdfKitPlugin::linked()) else { return };
     let path = sample("manual.pdf", MANUAL);
+    // The view is told to go to another page once it is there, and says when it has.
+    let page = cx.use_state(0);
     match plugin.document_view() {
         Ok(slot) => {
-            cx.platform_view_with(slot, json!({ "path": path }).to_string()).test_id("tour.pdf").height(240.0).id();
+            let at = path.clone();
+            let params = move |page: i32| json!({ "path": at, "page": page }).to_string();
+            cx.platform_view_with(slot, params(0)).test_id("tour.pdf").height(240.0).reactive(move |patch| patch.set_platform_params(params(page.get()))).id();
         }
         Err(failure) => said.line(NAME, "document view", Err(failure)),
     }
+    let turned = plugin.clone();
+    cx.spawn(async move {
+        let mut events = turned.watch_document();
+        while let Some(event) = events.next().await {
+            let is_last = event.as_ref().map_or(true, |event| event.page == 1);
+            said.line(NAME, "watch_document", event.map(|event| format!("page {} of {}", event.page, event.pages)));
+            if is_last {
+                break;
+            }
+        }
+    });
     cx.spawn(async move {
         said.line(NAME, "page_count", plugin.page_count(&path).await.map(|found| found.pages.to_string()));
         said.line(NAME, "page_text", plugin.page_text(&path, 1).await.map(|page| page.text.trim().to_string()));
         let drawn = plugin.render_page(&path, 0, 306).await;
+        if let (Ok(page), Ok(reader)) = (plugin.render_page(&path, 0, 1224).await, VisionOcrPlugin::linked()) {
+            let seen = reader.recognize_text(&sample("page.png", &page.png), &["en-US"]).await;
+            said.line(NAME, "render_page (what is on it)", seen.map(|seen| seen.text));
+        }
         said.line(NAME, "render_page", drawn.map(|page| format!("{} x {}, png={}", page.width, page.height, page.png.starts_with(b"\x89PNG"))));
+        page.set(1);
         said.line(NAME, "page_text (page 9)", plugin.page_text(&path, 9).await.map(|page| page.text));
     });
 }
@@ -289,6 +313,7 @@ fn contacts(cx: &mut UiContext<'_>) {
         said.line(NAME, "create_contact", made.map(|made| format!("has an id: {}", !made.id.is_empty())));
         let found = plugin.search_contacts("Scion").await;
         said.line(NAME, "search_contacts", found.map(|found| format!("{:?}", found.contacts.iter().map(|it| format!("{} {} {}", it["given"], it["family"], it["phones"])).collect::<Vec<_>>())));
+        said.line(NAME, "list_contacts", plugin.list_contacts(3).await.map(|found| format!("{} of them", found.contacts.len())));
         if let Some(id) = id {
             said.line(NAME, "delete_contact", plugin.delete_contact(&id).await.map(|()| "gone".to_string()));
             said.line(NAME, "delete_contact (again)", plugin.delete_contact(&id).await.map(|()| "gone".to_string()));

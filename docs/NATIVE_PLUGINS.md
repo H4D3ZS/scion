@@ -90,7 +90,7 @@ stops it with file and line, and so does a missing tool, by name.
 |---|---|---|
 | `verified` | It ran on every phone it is for, or against the real service, and the evidence is named | adds it |
 | `verified-ios`, `verified-android` | It ran on that one, and on the other nothing of it has | adds it, and says so |
-| `partial` | It is written, and tried against a generated mock only | adds it, and says so |
+| `partial` | It is written, and not every call of it has run against the real thing | adds it, and says so |
 | `missing` | The contract is there, and nobody has written the native half: templates are in `adapters/` | adds it, and says what to do |
 | `defective` | The entry itself is wrong | adds it, with each defect |
 | `delegated`, `unsupported` | The framework has it as `sdk::*`, or no build can make it | **refuses**, with the reason |

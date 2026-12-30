@@ -15,9 +15,9 @@ public final class ScionPluginPdfKit: NSObject {
             if let document = open(call) { call.pass(["pages": document.pageCount]) }
         },
         "page_text call path:text page:int -> text:text": .does { call in
-            if let page = page(call) { call.pass(["text": page.string ?? ""]) }
+            read(call) { page in call.pass(["text": page.string ?? ""]) }
         },
-        "render_page call path:text page:int width:int -> png:bytes width:int height:int": .does(render),
+        "render_page call path:text page:int width:int -> png:bytes width:int height:int": .does { call in read(call) { page in render(call, page) } },
         "watch_document stream -> page:int pages:int": .does { call in
             let changed = NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: nil, queue: .main) { note in
                 guard let view = note.object as? PDFView, let document = view.document, let page = view.currentPage else { return }
@@ -65,18 +65,17 @@ public final class ScionPluginPdfKit: NSObject {
         return document
     }
 
-    private static func page(_ call: ScionCall) -> PDFPage? {
-        guard let document = open(call) else { return nil }
+    /// Runs `use` with the page of a call. The page does not keep its document, and PDFKit does not support drawing one without it.
+    private static func read(_ call: ScionCall, _ use: (PDFPage) -> Void) {
+        guard let document = open(call) else { return }
         let index = call.int("page") ?? 0
         guard index >= 0, index < document.pageCount, let page = document.page(at: index) else {
-            call.fail("no_page", "the document has \(document.pageCount) pages, and none at \(index)")
-            return nil
+            return call.fail("no_page", "the document has \(document.pageCount) pages, and none at \(index)")
         }
-        return page
+        withExtendedLifetime(document) { use(page) }
     }
 
-    private static func render(_ call: ScionCall) {
-        guard let page = page(call) else { return }
+    private static func render(_ call: ScionCall, _ page: PDFPage) {
         let box = page.bounds(for: .cropBox)
         // A page on its side is drawn upright.
         let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)

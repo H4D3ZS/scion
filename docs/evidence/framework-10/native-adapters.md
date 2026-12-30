@@ -1,0 +1,67 @@
+# A plugin's Swift, Java and Kotlin half gets into the app
+
+30 December 2026, on a Mac with Xcode 26.3 (iOS 26.2 SDK), Swift 6.2.4 and Rust 1.98.1. "Catalyst" is UIKit on this Mac and no
+iPhone. How to write and build a plugin is in [NATIVE_PLUGINS.md](../../NATIVE_PLUGINS.md).
+
+## What builds an adapter
+
+| Asked | State | Tier |
+|---|---|---|
+| Swift and Objective-C that call each other: compiled, linked into a program the way Cargo does it, found by name and called | passed | catalyst |
+| The same for a phone and for the Simulator: compiled and linked | passed | compiled |
+| Nothing is compiled again while nothing changed; four versions are kept | passed | headless |
+| A mistake in Swift and in Objective-C stops the build with file and line; a missing class and a framework that is none are named | passed | headless |
+| No Xcode: `ship`, `dev`, `deploy`, `build` refuse the app before they build it | passed | headless |
+| Xcode builds the project with the adapter, and links a framework that only a crate names | passed | compiled |
+| Xcode archives the gallery, unsigned: app, dSYM, icons, privacy manifest | passed | compiled |
+| A Swift package (swift-algorithms 1.2.0): locked, built with Xcode, its adapter in the app; without the lock and with another version refused | passed, by hand | compiled |
+| A Maven library (androidx.exifinterface 1.4.1) and a Kotlin adapter: locked, packaged by Gradle 9.4.1 with plugin 9.2.1 | passed | compiled |
+| A mistake in Java and in Kotlin, a missing lock, and a library whose checksum is not the one in the lock | refused, each by name | compiled |
+| `scion ship --format apk` of the probe with both of those: 104 s the first time, 12 s the second, without Gradle | passed, by hand | compiled |
+| Signing for a store, upload | blocked: an account | |
+| Any of the Android adapters on a device | not executed: the emulator is not installed | |
+
+An app without a plugin is built by the same Cargo command as before, looks for no Xcode, and never comes to Gradle; tests hold that.
+
+## What an adapter costs
+
+Compiling one file of Swift takes 4 to 5 seconds, once. Gradle fetched **345 MB** the first time (its Android plugin and Kotlin's
+compiler are most of it) and keeps about 860 MB on disk.
+
+## The plugins that have a native half
+
+`examples/plugin-probe` has `device-power` alone, `examples/plugin-tour` the other eleven. Their crates are what `scion plugin add` writes, held
+by a test. What the apps print is checked by three tests that open them on this Mac (`xcode::adapters`, by name with `--ignored`).
+
+| Plugin | On UIKit: Catalyst, and the Simulator (iPhone 17 Pro, iOS 26.3.1) where it says so | Standing |
+|---|---|---|
+| `device-power` | Both calls and the stream passed on both; under Catalyst the level and the charging state agree with `pmset`, and the Simulator, which has no battery, answers "unknown". The app with one method taken out of the adapter: that one **unsupported**, the others passed. Without the adapter: **blocked** | verified |
+| `text-to-speech` | Spoke to the end, with started, two words and finished in the stream; stopped at once, it says it did not finish. 41 English voices on the Mac, 25 on the Simulator. A voice that does not exist: failed | verified-ios |
+| `vision-ocr` | Read the three lines of a picture, "Corner Bakery \| Bread 4.50 \| TOTAL 42.00", on both. A file that is not there: failed | verified |
+| `pdf-kit` | Two pages counted, the text of the second read, the first drawn, and `vision-ocr` reads "Scion manual" off that drawing. The view shows the document, was sent to the second page, and said so. A page that is not there: failed | verified-ios |
+| `image-editor` | Cropped, resized and turned to the sizes asked for, five filters; a part outside the picture failed, a filter that does not exist unsupported. The pictures were not compared with anything | verified-ios |
+| `apple-mapkit` | The view shows Paris with the marker, and said where it is once it was drawn; 25 museums; a walk of 3,738 m over 102 points | verified |
+| `contacts` | Simulator, permission given: created, found with name and number, listed, deleted, and deleted again: failed. In the system's picker a person was chosen, and once it was cancelled: **not executed**. Without the permission: **blocked** | verified-ios |
+| `calendar` | Simulator, permission given: created, found with title, time and place, deleted, and deleted again: failed. Without the permission: **blocked** | verified-ios |
+| `app-tracking` | Simulator: the system's question was shown and declined, and the app was told `Denied`; no identifier. With the permission: not executed | partial |
+| `rating-prompt` | Simulator: the system's sheet was shown, and closed without a rating. Opening the App Store: not executed, there is none | partial |
+| `passkeys` | Simulator: options without a challenge failed; a sign-in was **blocked** with the system's reason, an app without an identity. With an account: not executed | partial |
+| `apple-fm` | Mac: not available, because Apple Intelligence is off, and asking anyway was **blocked**. Simulator: said it was available, and the answer failed with the system's error. An answer of the model: not executed | partial |
+
+An entry is verified on iOS when every one of its calls has run on one of the two. The Simulator is no phone, as the emulator is none; no phone has run any of
+this. The Java halves of `text-to-speech`, `pdf-kit`, `image-editor`, `contacts` and `calendar` are compiled against the platform and have not
+run. Those of `passkeys` and `rating-prompt` need a Maven library each and are not compiled.
+
+What `scion plugin new greeter` writes, before anybody touches it, was built into an app and answered.
+
+## What running them found
+
+- **UIKit says 0.01 for a full battery in a Catalyst app.** `UIDevice.batteryLevel` is 1.0 in a program without a bundle and 0.01 in an app, on macOS 26. The
+  adapter asks the Mac itself there. A phone is not affected as far as is known; nobody looked.
+- **The system's voice says yes to a stop and speaks on**, when the stop comes before it has begun, and calls what was stopped "finished". The adapter
+  stops it again when it begins and remembers that it did. It also keeps the queue itself: dropping one waiting call would have silenced the others.
+- **A page of a PDF outlived its document.** PDFKit wrote "unsupported" to the log and drew it all the same. The adapter keeps the document now.
+- **A static library that links a Swift package swallows it**, and the app then had it twice. The library depends on the package, and the app alone links it.
+- `[ios] frameworks` stood in every manifest and nobody read it.
+- A call that was cancelled before it reached its thread began on iOS all the same. The Android half had this corrected before.
+

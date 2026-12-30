@@ -728,7 +728,7 @@ impl Standing {
                 let (on, off) = (phone.name(), not_on.name());
                 format!("verified on {on} only ({evidence}): on {off} nothing of it has run")
             }
-            Self::Partial => "partial: it is written, and tried against a generated mock only; nobody has run it against the real thing".to_string(),
+            Self::Partial => "partial: it is written and was tried against a generated mock, and not all of it has run against the real thing".to_string(),
             Self::Defective(defects) => {
                 let what: Vec<&str> = defects.iter().map(|defect| defect.key()).collect();
                 format!("defective ({}): the entry itself is wrong, and an adapter would inherit it", what.join(", "))

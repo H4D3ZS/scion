@@ -13,7 +13,7 @@ public final class ScionPluginTextToSpeech: NSObject {
     static let methods: [String: Work<ScionCall>] = [
         "speak call text:text voice:text? rate:float? pitch:float? -> finished:bool": .does(speaker.speak),
         "stop call -> nothing": .does { call in
-            speaker.engine.stopSpeaking(at: .immediate)
+            speaker.stop()
             call.pass()
         },
         "voices call language:text? -> voices:json[]": .does(voices),
@@ -33,10 +33,14 @@ public final class ScionPluginTextToSpeech: NSObject {
     }
 }
 
-/// The app's one voice. What it is told while it speaks waits its turn.
+/// The app's one voice. What it is told while it speaks waits its turn here and not in the synthesizer, which can
+/// only be stopped as a whole. All of it is on the main thread.
 private final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
-    let engine = AVSpeechSynthesizer()
-    private var speaking: [ObjectIdentifier: ScionCall] = [:]
+    private typealias Turn = (utterance: AVSpeechUtterance, call: ScionCall)
+    private let engine = AVSpeechSynthesizer()
+    private var waiting: [Turn] = []
+    private var now: Turn?
+    private var isCut = false
     private var watchers: [UUID: ScionCall] = [:]
 
     override init() {
@@ -55,9 +59,35 @@ private final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked S
         let rate = AVSpeechUtteranceDefaultSpeechRate * Float(call.double("rate") ?? 1)
         utterance.rate = min(max(rate, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
         utterance.pitchMultiplier = Float(min(max(call.double("pitch") ?? 1, 0.5), 2))
-        speaking[ObjectIdentifier(utterance)] = call
-        call.onStop { [engine] in DispatchQueue.main.async { engine.stopSpeaking(at: .immediate) } }
-        engine.speak(utterance)
+        waiting.append((utterance, call))
+        call.onStop { [self] in
+            DispatchQueue.main.async { [self] in
+                waiting.removeAll { $0.utterance === utterance }
+                if now?.utterance === utterance { cut() }
+            }
+        }
+        next()
+    }
+
+    func stop() {
+        let left = waiting
+        waiting = []
+        left.forEach { $0.call.pass(["finished": false]) }
+        cut()
+    }
+
+    private func next() {
+        guard now == nil, !waiting.isEmpty else { return }
+        let turn = waiting.removeFirst()
+        (now, isCut) = (turn, false)
+        engine.speak(turn.utterance)
+    }
+
+    /// The synthesizer says yes to a stop that comes before it has begun, and speaks all the same. So it is told
+    /// again when it begins.
+    private func cut() {
+        isCut = now != nil
+        engine.stopSpeaking(at: .immediate)
     }
 
     func watch(_ call: ScionCall) {
@@ -73,12 +103,21 @@ private final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked S
         watchers.values.forEach { $0.event(["event": event, "start": orNull(range?.location), "length": orNull(range?.length)]) }
     }
 
+    /// The system calls one that was stopped finished, too.
     private func end(_ utterance: AVSpeechUtterance, _ finished: Bool) {
+        guard let turn = now, turn.utterance === utterance else { return }
+        let finished = finished && !isCut
         tell(finished ? "finished" : "stopped")
-        speaking.removeValue(forKey: ObjectIdentifier(utterance))?.pass(["finished": finished])
+        now = nil
+        turn.call.pass(["finished": finished])
+        next()
     }
 
-    func speechSynthesizer(_: AVSpeechSynthesizer, didStart _: AVSpeechUtterance) { tell("started") }
+    func speechSynthesizer(_: AVSpeechSynthesizer, didStart _: AVSpeechUtterance) {
+        tell("started")
+        if isCut { engine.stopSpeaking(at: .immediate) }
+    }
+
     func speechSynthesizer(_: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { end(utterance, true) }
     func speechSynthesizer(_: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { end(utterance, false) }
     func speechSynthesizer(_: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance _: AVSpeechUtterance) { tell("word", range) }
