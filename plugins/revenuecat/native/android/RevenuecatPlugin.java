@@ -209,7 +209,7 @@ public final class RevenuecatPlugin extends ScionPlugin {
                     .put("active", entitlement.isActive()).put("until", ms(entitlement.getExpirationDate()))
                     .put("renews", entitlement.getWillRenew()).put("unpaid", entitlement.getBillingIssueDetectedAt() != null)
                     .put("family", entitlement.getOwnershipType() == OwnershipType.FAMILY_SHARED)
-                    .put("bought_at", ms(entitlement.getLatestPurchaseDate())));
+                    .put("bought_at", ms(entitlement.getLatestPurchaseDate())).put("sandbox", entitlement.isSandbox()));
         }
         JSONArray bought = new JSONArray();
         for (Transaction purchase : info.getNonSubscriptionTransactions()) {

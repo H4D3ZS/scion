@@ -8,7 +8,7 @@ use scion_plugin_revenuecat::{ADAPTERS, CONTRACT, RevenueCat};
 use scion_plugin_store::{Access, Bought, Catalog, MemoryKeep, Said, Setup, Store, Why, Window};
 use serde_json::{Value, json};
 
-const PRODUCTS: &str = "[store.products]\nmonthly = \"subscription pro P1M\"\ncoins = \"consumable coins 100\"\n";
+const PRODUCTS: &str = "[store.products]\nmonthly = \"subscription pro P1M\"\ncoins = \"consumable coins 100\"\nlifetime = \"unlock pro\"\n";
 
 fn info(coins: &[&str], monthly: bool) -> Value {
     let bought: Vec<Value> = coins.iter().map(|id| json!({ "id": id, "product": "coins", "at": 5 })).collect();
@@ -45,13 +45,29 @@ fn coins_are_given_once_although_the_whole_list_comes_each_time() {
     let (mut rt, store, native) = open(ScriptedNative::new().answers("customer", info(&["a"], false)).answers("purchase", info(&["a", "b"], false)));
     assert_eq!(rt.enter(|| store.balance("coins")), 100, "bought before");
     let Window::Open(shelf) = rt.enter(|| store.window()) else { panic!("closed") };
-    assert_eq!((shelf.products.len(), shelf.missing.len()), (1, 1));
+    assert_eq!((shelf.products.len(), shelf.missing.len()), (1, 2));
     for _ in 0..2 {
         assert!(native.emit("events", info(&["a", "b"], true)));
         settle(&mut rt);
     }
     assert_eq!(rt.enter(|| store.balance("coins")), 200);
     assert!(rt.enter(|| store.has("pro")));
+}
+
+/// An unlock is in both of their lists. Only the entitlement says whether it is open.
+#[test]
+fn an_unlock_that_revenuecat_calls_inactive_is_closed() {
+    let info = |active: bool, at: u64, is_listed: bool| {
+        let bought = if is_listed { json!([{ "id": "a", "product": "lifetime", "at": 5 }]) } else { json!([]) };
+        json!({ "info": { "said_at": at, "entitlements": [{ "product": "lifetime", "active": active, "until": null, "bought_at": 5 }], "purchases": bought } })
+    };
+    for is_listed in [true, false] {
+        let (mut rt, store, native) = open(ScriptedNative::new().answers("customer", info(true, 10, true)));
+        assert!(rt.enter(|| store.has("pro")));
+        assert!(native.emit("events", info(false, 20, is_listed)));
+        settle(&mut rt);
+        assert!(!rt.enter(|| store.has("pro")), "refunded, and still in the list of purchases: {is_listed}");
+    }
 }
 
 #[test]

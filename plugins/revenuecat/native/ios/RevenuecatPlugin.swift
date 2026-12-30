@@ -118,11 +118,11 @@ public final class ScionPluginRevenuecat: NSObject {
                 "product": entitlement.productIdentifier, "plan": known(entitlement.productPlanIdentifier), "active": entitlement.isActive,
                 "until": known(entitlement.expirationDate.map(ms)), "renews": entitlement.willRenew,
                 "unpaid": entitlement.billingIssueDetectedAt != nil, "family": entitlement.ownershipType == .familyShared,
-                "bought_at": entitlement.latestPurchaseDate.map(ms) ?? 0,
+                "bought_at": entitlement.latestPurchaseDate.map(ms) ?? 0, "sandbox": entitlement.isSandbox,
             ]
         }
         let bought: [[String: Any]] = info.nonSubscriptions.map { purchase in
-            ["id": purchase.transactionIdentifier, "product": purchase.productIdentifier, "at": ms(purchase.purchaseDate)]
+            ["id": purchase.transactionIdentifier, "product": purchase.productIdentifier, "at": ms(purchase.purchaseDate), "sandbox": purchase.isSandbox]
         }
         return ["said_at": ms(info.requestDate), "entitlements": held, "purchases": bought]
     }

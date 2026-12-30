@@ -30,8 +30,8 @@ use std::task::{Context, Poll};
 
 use scion_plugin::{Contract, Method, NativeFailure, Outcome, Plugin, Reply, ScriptedNative, wire};
 use scion_plugin_store::{
-    Checked, Environment, Event, Events, Fact, Granted, Item, Later, Line, Order, Ownership, Period, Price, Product, ProductKind, Proof, Purchase,
-    Shelf, Shop, Source, Stage, Standing, StoreError, Terms, Which, Why, now,
+    Checked, Environment, Event, Events, Fact, Granted, Item, Later, Line, Loss, Order, Ownership, Period, Price, Product, ProductKind, Proof, Purchase,
+    PurchaseId, Share, Shelf, Shop, Source, Stage, Standing, StoreError, Taken, Terms, Which, Why, now,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -82,6 +82,7 @@ struct Held {
     unpaid: bool,
     family: bool,
     bought_at: u64,
+    sandbox: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -98,16 +99,34 @@ fn info(reply: Value) -> Result<Info, NativeFailure> {
     serde_json::from_value(reply["info"].clone()).map_err(unreadable)
 }
 
+/// Everything about one product is one line: RevenueCat does not say which purchase an entitlement rests on.
+fn line(product: &str) -> PurchaseId {
+    format!("revenuecat {product}").into()
+}
+
 const HERE: Which = if cfg!(target_os = "android") { Which::Play } else { Which::AppStore };
 
 impl Info {
+    /// A copy of an app buys in one world, so one purchase says it for all of them.
+    fn environment(&self) -> Environment {
+        let is_test = self.purchases.iter().any(|bought| bought.sandbox) || self.entitlements.iter().any(|held| held.sandbox);
+        if is_test { Environment::Sandbox } else { Environment::Production }
+    }
+
     /// What was bought once. RevenueCat keeps the list, so all of it can come each time.
+    ///
+    /// **Whether an unlock is open is the entitlement's to say.** Both are about one line, so what is said of the entitlement closes
+    /// it, and a purchase whose entitlement ended was taken back.
     fn purchases(&self) -> Vec<Purchase> {
+        let is_over = |product: &str| {
+            let mut held = self.entitlements.iter().filter(|held| held.product == product).peekable();
+            held.peek().is_some() && held.all(|held| !held.active)
+        };
         let purchase = |bought: &Bought| Purchase {
             shop: HERE,
-            environment: if bought.sandbox { Environment::Sandbox } else { Environment::Production },
+            environment: self.environment(),
             id: bought.id.as_str().into(),
-            line: bought.id.as_str().into(),
+            line: line(&bought.product),
             items: vec![Item { product: bought.product.as_str().into(), quantity: 1 }],
             kind: None,
             group: None,
@@ -115,7 +134,7 @@ impl Info {
             bought_at: bought.at,
             until: None,
             signed_at: self.said_at,
-            taken: None,
+            taken: is_over(&bought.product).then_some(Taken { at: self.said_at, loss: Loss::Refund, share: Share::Whole }),
             ownership: Ownership::Purchased,
             account: None,
             is_settled: true,
@@ -128,7 +147,7 @@ impl Info {
     fn facts(&self, heard_at: u64) -> Vec<Fact> {
         let fact = |held: &Held| Fact {
             shop: HERE,
-            line: format!("revenuecat {}", held.product).as_str().into(),
+            line: line(&held.product),
             purchase: format!("revenuecat {} {}", held.product, held.bought_at).as_str().into(),
             product: held.product.as_str().into(),
             standing: match (held.active, held.unpaid) {
@@ -242,12 +261,13 @@ impl Shop for RevenueCat {
             if let Some(last) = last {
                 return Ok(last);
             }
+            let environment = info.environment();
             // A subscription is not in that list. What it opens is in the facts, which are asked for right after.
             let held = info.facts(info.said_at).into_iter().find(|fact| fact.product.as_str() == id).filter(|_| !is_counted);
             let held = held.ok_or_else(|| StoreError::new(Why::NoAnswer, "RevenueCat said yes and does not list the purchase yet"))?;
             Ok(Purchase {
                 shop: HERE,
-                environment: Environment::Production,
+                environment,
                 id: held.purchase,
                 line: held.line,
                 items: vec![Item { product: held.product, quantity: 1 }],
