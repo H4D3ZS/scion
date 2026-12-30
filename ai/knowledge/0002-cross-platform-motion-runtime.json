@@ -11,7 +11,7 @@
     "machine": "MacBook Air, Apple M1, 8 GB RAM",
     "jobs": "CARGO_BUILD_JOBS=4",
     "browser": "Chromium via the T3 preview automation, 60 Hz display, navigator.deviceMemory = 8",
-    "ios_device": "iPhone XR \"HADES\" — present in `xcrun devicectl list devices` but reported `unavailable` for the whole of this milestone",
+    "ios_device": "iPhone XR — present in `xcrun devicectl list devices` but reported `unavailable` for the whole of this milestone",
     "android_device": "none attached; `emulator -list-avds` fails with a dyld error (`libandroid-emu-metrics.dylib` not loaded), so the local emulator install is broken and no AVD exists"
   },
   "symptoms": [
@@ -183,7 +183,7 @@
   "known_limitations": [
     "Superseded by 0005-exit-transitions, which made exits play across a rebuild; as recorded at the time: `.exiting(..)` is unreachable in practice. The only path that destroys a node is a full rebuild, and a rebuild now discards exits to avoid the id-reuse defect above. Exit animations are therefore covered by unit tests and by the iOS ghost-pool code path, but were not observed at runtime on any platform in this milestone. Making them survive a rebuild needs the old views and ids held across runtimes — a design change, not a fix.",
     "Superseded by 0008-gesture-edges-on-suspend, which records 18 of 18 scenarios passing on an Android emulator (still not a phone); as recorded at the time: Android runtime acceptance was not performed: no device was attached and the local emulator install is broken (`libandroid-emu-metrics.dylib` fails to load), with no AVD defined. Every Android claim here is compile-time, unit-test or source-contract evidence.",
-    "iOS physical-device acceptance was not performed: the iPhone XR \"HADES\" is known to the host but reported `unavailable` throughout. The iOS motion implementation is unchanged apart from calling the shared reduction, so prior device evidence still applies to the rest of it.",
+    "iOS physical-device acceptance was not performed: the iPhone XR is known to the host but reported `unavailable` throughout. The iOS motion implementation is unchanged apart from calling the shared reduction, so prior device evidence still applies to the rest of it.",
     "Browser background/foreground was not verified at runtime: the automation environment keeps every page visible and `document.hidden` is not redefinable, so a genuinely hidden tab could not be produced. The handler, the two early-returns and the lifecycle call are asserted in the loader test, and the Rust re-base is covered by a core test.",
     "Reduced motion was driven through the dev bridge rather than by changing the browser's own preference, which the automation layer cannot emulate. The media query read and its change subscription are asserted in the loader test.",
     "Web performance numbers are from a debug wasm build on a development host. No production AOT browser measurement was taken.",
