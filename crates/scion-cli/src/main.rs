@@ -261,8 +261,9 @@ COMMANDS:
                                         none; --screen: only that one; --reference: hello-lippie;
                                         --summary: failing scenarios in full, passing ones by name)
     verify --native [--dir <path>] [--screen <route>] [--look <name,...>] [--out <dir>]
-           [--baseline <dir> [--write-baseline]] [--summary]
-                                        The same screens in the real UIKit host on this Mac: a
+           [--device mac|sim] [--baseline <dir> [--write-baseline]] [--summary]
+                                        The same screens in the real UIKit host on this Mac, or on
+                                        the booted Simulator (which has one size): a
                                         picture and the tree of native views of each, in light,
                                         dark, large type, right to left and four sizes; what is
                                         cut, covered, off the screen, too small or without a label
@@ -1075,10 +1076,19 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
     }
 }
 
-/// `scion verify --native`: every screen in the UIKit host on this Mac.
+/// `scion verify --native`: every screen in the UIKit host, on this Mac or on the booted Simulator.
 fn cmd_verify_native(args: &[String], project_root: &std::path::Path) -> ExitCode {
     use scion_cli::verify::native::{NativeOptions, verify_native};
+    let simulator = match flag_value(args, "--device").as_deref() {
+        None | Some("mac") => false,
+        Some("sim") => true,
+        Some(other) => {
+            eprintln!("error: `scion verify --native --device` is `mac` or `sim`, not `{other}`");
+            return ExitCode::FAILURE;
+        }
+    };
     let options = NativeOptions {
+        simulator,
         screen: resolve_initial_screen(flag_value(args, "--screen").as_deref()),
         looks: flag_value(args, "--look").iter().flat_map(|names| names.split(',')).map(|name| name.trim().to_string()).collect(),
         out: flag_value(args, "--out").map(PathBuf::from),
@@ -1116,7 +1126,7 @@ fn cmd_verify(args: &[String]) -> ExitCode {
     if has_flag(args, "--native") {
         return cmd_verify_native(args, &project_root);
     }
-    if let Some(native) = ["--look", "--out", "--baseline", "--write-baseline"].into_iter().find(|flag| args.iter().any(|arg| arg == flag)) {
+    if let Some(native) = ["--look", "--out", "--device", "--baseline", "--write-baseline"].into_iter().find(|flag| args.iter().any(|arg| arg == flag)) {
         let err = format!("{native} belongs to `scion verify --native`");
         println!("{}", serde_json::json!({ "passed": false, "error": err }));
         eprintln!("error: {err}");

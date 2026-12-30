@@ -120,7 +120,7 @@ const OPTIONS: &[(&str, &[&str], usize)] = &[
     ("skills list", &[], 0),
     ("ui eject", &["--force", "--path="], 1),
     ("ui list", &[], 0),
-    ("verify", &["--dir=", "--all-screens", "--screen=", "--reference", "--summary", "--native", "--look=", "--out=", "--baseline=", "--write-baseline"], 0),
+    ("verify", &["--dir=", "--all-screens", "--screen=", "--reference", "--summary", "--native", "--device=", "--look=", "--out=", "--baseline=", "--write-baseline"], 0),
     ("web", &["--release", "--dev-bridge", "--features="], 3),
 ];
 

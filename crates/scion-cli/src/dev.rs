@@ -271,6 +271,24 @@ fn visit_rs_mtimes(dir: &Path, newest: &mut SystemTime) {
     }
 }
 
+/// The Rust target of an app on a Simulator.
+pub(crate) const SIMULATOR_TARGET: &str = "aarch64-apple-ios-sim";
+
+/// Installs `bin`, a program of `package` for [`SIMULATOR_TARGET`], on the booted Simulator `udid`, and returns the
+/// bundle id it is started by.
+pub(crate) fn install_on(udid: &str, project_root: &Path, package: &str, bin: &Path) -> Result<String, String> {
+    let bundle = stage_ios_app(project_root, package, bin)?;
+    let installed = Command::new("xcrun")
+        .args(["simctl", "install", udid])
+        .arg(&bundle)
+        .output()
+        .map_err(|e| format!("failed to run xcrun: {e}"))?;
+    if !installed.status.success() {
+        return Err(format!("the app cannot be installed on the Simulator: {}", String::from_utf8_lossy(&installed.stderr).trim()));
+    }
+    Ok(app_options(ShipPlatform::Ios, package, project_root)?.resolved_bundle_id())
+}
+
 /// Puts the simulator binary `bin` of `package` in the cached iOS shell bundle, with an `Info.plist`
 /// made from the project's `templates/ios-shell.app` if it has one and otherwise from the plist the app
 /// ships with, and ad-hoc signs it; returns the bundle path.

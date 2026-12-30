@@ -4,7 +4,9 @@
 //! is judged. A small program is generated, which opens each declared route in each of the [`LOOKS`] and writes a
 //! picture and the tree of native views; [`findings`] reads the trees and [`baseline`] compares the pictures.
 //!
-//! It is UIKit in a window of a Mac, not an iPhone: what it says is of the tier "catalyst".
+//! It is UIKit in a window of a Mac, not an iPhone: what it says is of the tier "catalyst". The same program shows the
+//! same screens on a Simulator that is booted (`--device sim`), at the size that phone has: tier "simulator". Bars,
+//! sheets, dialogs and the colours of system controls are to be judged there.
 
 pub mod baseline;
 pub mod findings;
@@ -85,6 +87,16 @@ pub struct NativeOptions {
     pub baseline: Option<PathBuf>,
     /// Write the pictures to [`Self::baseline`] instead of comparing.
     pub write_baseline: bool,
+    /// On the booted Simulator, and not on this Mac.
+    pub simulator: bool,
+}
+
+/// Where the program runs.
+enum Host {
+    /// In windows on this Mac, from this bundle.
+    Mac(PathBuf),
+    /// On the Simulator with this id, as the app of this bundle id.
+    Simulator { udid: String, app: String },
 }
 
 /// One screen in one look.
@@ -166,32 +178,51 @@ struct Told {
 /// # Errors
 /// When this is no Mac with the target, the app cannot be built, or its program says nothing at all.
 pub fn verify_native(root: &Path, options: &NativeOptions) -> Result<NativeReport, String> {
-    mac_host::check_target()?;
-    if let Some(why) = too_old(&mac_host::macos_version()) {
-        return Err(why);
-    }
+    let simulator = if options.simulator {
+        let booted = crate::device::list_ios_simulators().into_iter().find(|simulator| simulator.booted);
+        Some(booted.ok_or("no Simulator is booted; `scion device list` shows them, and `scion device boot --id <id>` starts one")?)
+    } else {
+        mac_host::check_target()?;
+        if let Some(why) = too_old(&mac_host::macos_version()) {
+            return Err(why);
+        }
+        None
+    };
     if options.write_baseline && options.baseline.is_none() {
         return Err("--write-baseline needs --baseline <dir>, the directory to write to".to_string());
     }
-    let looks: Vec<Look> = LOOKS.into_iter().filter(|l| options.looks.is_empty() || options.looks.iter().any(|n| n == l.name)).collect();
+    let looks: Vec<Look> = LOOKS
+        .into_iter()
+        .filter(|l| options.looks.is_empty() || options.looks.iter().any(|n| n == l.name))
+        // A phone has one size.
+        .filter(|l| simulator.is_none() || l.window == 0)
+        .collect();
     if let Some(unknown) = options.looks.iter().find(|name| !LOOKS.iter().any(|look| look.name == **name)) {
         let names: Vec<&str> = LOOKS.iter().map(|look| look.name).collect();
         return Err(format!("--look has no `{unknown}`; it is one of {}", names.join(", ")));
     }
+    if looks.is_empty() {
+        return Err("a Simulator has one size: --look takes the names that begin with `phone-` there".to_string());
+    }
     let app = super::project_app(root)?;
-    let (bundle, _slot) = build(&app)?;
-    let out = options.out.clone().unwrap_or_else(|| app.kept_in.join("native"));
+    let (host, _slot) = build(&app, simulator.as_ref().map(|simulator| simulator.id.as_str()))?;
+    let out = options.out.clone().unwrap_or_else(|| app.kept_in.join(if options.simulator { "simulator" } else { "native" }));
     let out = std::path::absolute(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
 
-    let told = photograph(&bundle, &looks, options.screen.as_deref(), &out)?;
+    let told = photograph(&host, &looks, options.screen.as_deref(), &out)?;
     if told.declared.is_empty() {
         return Err(match &options.screen {
             Some(screen) => format!("the app declares no screen `{screen}`"),
             None => "the app declares no screen that can be shown".to_string(),
         });
     }
-    let report = judge(&app.package, &looks, &told, &out, options);
+    let mut report = judge(&app.package, &looks, &told, &out, options);
+    if let Some(simulator) = simulator {
+        report.tier = "simulator";
+        report.system = format!("{}, {}", simulator.name, simulator.version);
+        report.not_judged[0] = "an iPhone in a hand: this is the Simulator, whose speed is that of the Mac".to_string();
+    }
     let page = out.join("index.html");
     fs::write(&page, album(&report, &looks)).map_err(|e| format!("{}: {e}", page.display()))?;
     Ok(report)
@@ -204,9 +235,12 @@ fn album(report: &NativeReport, looks: &[Look]) -> String {
         "<!doctype html><meta charset=utf-8><title>{0}</title><style>body{{font:13px system-ui;margin:24px}}h2{{margin:28px 0 8px}}\
          .row{{display:flex;gap:14px;overflow-x:auto}}figure{{margin:0;flex:none;width:240px}}img{{width:100%;border:1px solid #8888}}\
          .failed img{{border-color:#c00}}li{{color:#c00}}li.note{{color:#777}}ul{{padding-left:16px}}</style><h1>{0}</h1>\
-         <p>UIKit in a window of a Mac ({1}), not an iPhone. {2} pictures, {3} blocking findings.\n",
+         <p>{1}. {2} pictures, {3} blocking findings.\n",
         safe(&report.app),
-        safe(&report.system),
+        safe(&match report.tier {
+            "simulator" => format!("The Simulator: {}", report.system),
+            _ => format!("UIKit in a window of a Mac ({}), not an iPhone", report.system),
+        }),
         report.total_scenarios,
         report.total_violations
     );
@@ -232,8 +266,9 @@ fn album(report: &NativeReport, looks: &[Look]) -> String {
     page
 }
 
-/// Generates the program, builds it and puts it in a bundle. The slot is held for as long as the bundle is used.
-fn build(app: &super::ProjectApp) -> Result<(PathBuf, HarnessSlot), String> {
+/// Generates the program, builds it, and puts it in a bundle or on the Simulator `udid`. The slot is held for as long as
+/// the bundle is used.
+fn build(app: &super::ProjectApp, udid: Option<&str>) -> Result<(Host, HarnessSlot), String> {
     let slots = crate::storage::reclaim::harness_dir().join("native");
     let slot = HarnessSlot::take(&slots).map_err(|e| format!("{}: {e}", slots.display()))?;
     let harness = &slot.dir;
@@ -256,24 +291,32 @@ fn build(app: &super::ProjectApp) -> Result<(PathBuf, HarnessSlot), String> {
     super::take_versions(app, harness, &kept)?;
 
     let mut cargo = Command::new("cargo");
-    cargo.args(["build", "--quiet", "--target", mac_host::TARGET, "--manifest-path"]).arg(harness.join("Cargo.toml")).current_dir(harness);
+    let target = if udid.is_some() { crate::dev::SIMULATOR_TARGET } else { mac_host::TARGET };
+    cargo.args(["build", "--quiet", "--target", target, "--manifest-path"]).arg(harness.join("Cargo.toml")).current_dir(harness);
     let bin = {
         let _lock = crate::build_lock::hold(harness, None, "scion verify --native")?;
-        crate::ship::cargo_artifact(&mut cargo, "scion-verify-harness", None, "the app does not build for this Mac")?
+        crate::ship::cargo_artifact(&mut cargo, "scion-verify-harness", None, "the app does not build for UIKit here")?
     };
     super::keep_versions(harness, &kept);
-    let bundle = mac_host::stage_as(&app.root, &app.package, &bin, &harness.join(format!("{}.app", app.package)))?;
-    Ok((bundle, slot))
+    let host = match udid {
+        None => Host::Mac(mac_host::stage_as(&app.root, &app.package, &bin, &harness.join(format!("{}.app", app.package)))?),
+        Some(udid) => Host::Simulator { udid: udid.to_string(), app: crate::dev::install_on(udid, &app.root, &app.package, &bin)? },
+    };
+    Ok((host, slot))
 }
 
 /// Runs the program until it has taken every picture. When a screen ends it, the next one begins a new run.
-fn photograph(bundle: &Path, looks: &[Look], screen: Option<&str>, out: &Path) -> Result<Told, String> {
+fn photograph(host: &Host, looks: &[Look], screen: Option<&str>, out: &Path) -> Result<Told, String> {
     let mut told = Told::default();
     let mut skip = 0;
     loop {
         let mut args: Vec<String> = vec!["--out".into(), out.display().to_string(), "--skip".into(), skip.to_string()];
         for look in looks {
-            let Window { width, height, top, bottom } = WINDOWS[look.window].1;
+            let Window { width, height, top, bottom } = match host {
+                Host::Mac(_) => WINDOWS[look.window].1,
+                // Nought is what the device has.
+                Host::Simulator { .. } => Window { width: 0.0, height: 0.0, top: 0.0, bottom: 0.0 },
+            };
             let (dark, rtl) = (u8::from(look.dark), u8::from(look.rtl));
             args.push("--look".into());
             args.push(format!("{};{width};{height};{top};{bottom};{dark};{};{rtl}", look.name, look.font_scale));
@@ -282,7 +325,7 @@ fn photograph(bundle: &Path, looks: &[Look], screen: Option<&str>, out: &Path) -
             args.extend(["--screen".into(), screen.to_string()]);
         }
         told.begun = None;
-        let ending = run_once(bundle, &args, &mut told)?;
+        let ending = run_once(host, &args, &mut told)?;
         if told.done {
             return Ok(told);
         }
@@ -294,9 +337,17 @@ fn photograph(bundle: &Path, looks: &[Look], screen: Option<&str>, out: &Path) -
 }
 
 /// One run of the program. Returns how it ended.
-fn run_once(bundle: &Path, args: &[String], told: &mut Told) -> Result<String, String> {
-    let mut command = mac_host::command(bundle, WINDOWS[0].1)?;
-    command.args(args).env("SCION_DEVTOOLS", "0").env_remove(super::INITIAL_SCREEN_ENV);
+fn run_once(host: &Host, args: &[String], told: &mut Told) -> Result<String, String> {
+    let mut command = match host {
+        Host::Mac(bundle) => mac_host::command(bundle, WINDOWS[0].1)?,
+        Host::Simulator { udid, app } => {
+            let mut launch = Command::new("xcrun");
+            // It stays until the app has ended, and passes on what the app writes.
+            launch.args(["simctl", "launch", "--console", "--terminate-running-process", udid, app]).stdin(Stdio::null());
+            launch
+        }
+    };
+    command.args(args).env("SCION_DEVTOOLS", "0").env("SIMCTL_CHILD_SCION_DEVTOOLS", "0").env_remove(super::INITIAL_SCREEN_ENV);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
