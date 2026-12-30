@@ -1,5 +1,8 @@
 # Selling: purchases, subscriptions and what they open
 
+> **Not ready to sell, 31 December 2026.** A second independent reading found that a purchase does not yet belong reliably to the account that paid for it: when a second account uses the same Apple ID or the same phone, the wrong one can have
+> the subscription. It is being corrected, and this note goes when a reader has said yes. Use it with the fake store until then.
+
 One Rust API over StoreKit 2 and Google Play Billing 9, a paywall in every state, and a fake store for tests. **No purchase has been made in a real store yet**: "Before the first sale" says
 what that takes. An independent reading found 28 faults, and [what became of each](evidence/framework-10/commerce-review.md) is on record.
 
