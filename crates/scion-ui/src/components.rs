@@ -22,7 +22,7 @@ use crate::blocks::commerce::PAGED_TAG;
 use crate::physics::{FeedbackStyle, Tactile};
 use crate::chrome::{GLASS_DOCK_TAG, SHEET_CONTENT_TAG};
 use crate::fit::{Fit, card_inset, fixed_place, row_or_column, title_that_fits};
-use crate::icon::Icon;
+use crate::icon::{Icon, chevron_back, chevron_forward};
 use crate::theme::{Elevated, Elevation, Theme, relative_luminance};
 use crate::motion::{self, MotionModifiers, Spring, scroll_to_x};
 use crate::typography::{TextStyle, Typography};
@@ -629,7 +629,7 @@ pub(crate) fn app_bar_inner<'a>(
         if let Some((label, back)) = back {
             let spoken = label.clone();
             cx.hstack(move |cx| {
-                Icon::system("chevron.left", 16.0, theme.accent)
+                Icon::system(chevron_back(cx.viewport()), 16.0, theme.accent)
                     .weight(600)
                     .mount(cx)
                     .a11y_hidden(true);
@@ -1106,7 +1106,7 @@ impl ListRow {
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
                 if chevron {
-                    Icon::system("chevron.right", 14.0, theme.ink_secondary)
+                    Icon::system(chevron_forward(cx.viewport()), 14.0, theme.ink_secondary)
                         .mount(cx)
                         .a11y_hidden(true);
                 }
@@ -1154,7 +1154,7 @@ pub fn list_row<'a>(
             .text_color(theme.ink)
             .flex_grow(1.0);
         if has_chevron {
-            Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+            Icon::system(chevron_forward(cx.viewport()), 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
         }
     })
     .a11y_group()
@@ -2264,8 +2264,7 @@ impl<'s> SegmentedControl<'s> {
         let theme = self.theme;
         let labels: Vec<String> = self.segments.iter().map(|s| (*s).to_string()).collect();
         let count = labels.len().max(1);
-        let track_width = Rc::new(Cell::new(0.0_f32));
-        let thumb_width = Rc::clone(&track_width);
+        let is_rtl = cx.viewport().direction.is_rtl();
         let pad = theme.xs;
         let fit = Fit::of(cx.viewport()).in_card(theme);
         let fit = self.room.map_or(fit, |room| fit.within(room)).within_padding(pad);
@@ -2280,35 +2279,31 @@ impl<'s> SegmentedControl<'s> {
         let radius = if in_one_line { theme.radius_pill } else { theme.radius_pill.min(theme.min_hit / 2.0 + pad) };
 
         cx.zstack(move |cx| {
-            // Spring-animated sliding thumb pill (native hosts with motion player).
+            // Spring-animated sliding thumb pill (native hosts with motion player). The layout puts it on the choice the control
+            // opens with, which needs no width; from there it is moved by its own width for each part.
             if slides {
-                let thumb_id = cx
-                    .view(|_| {})
-                    .height(Dimension::Px(theme.min_hit))
-                    .width(Dimension::Percent(100.0 / count as f32))
-                    .background(chosen)
-                    .border(theme.hairline_width, theme.hairline)
-                    .corner_radius(theme.radius_pill)
-                    .tag("segmented-thumb")
-                    .id();
-                cx.use_effect(move || {
-                    let idx = selected.get().min(count - 1);
-                    let w = thumb_width.get();
-                    if w > 0.0 {
-                        let inner = (w - 2.0 * pad).max(0.0);
-                        let step = inner / count as f32;
-                        motion::play(
-                            thumb_id,
-                            MotionKind::Animate {
-                                to: MotionTransform {
-                                    translate_x: idx as f32 * step,
-                                    ..MotionTransform::IDENTITY
-                                },
-                                spring: Spring::brisk(),
-                            },
-                        );
-                    }
-                });
+                let start = selected.get_untracked().min(count - 1);
+                let forward = if is_rtl { -1.0 } else { 1.0 };
+                cx.hstack(move |cx| {
+                    cx.view(|_| {}).flex_grow(start as f32).min_width(Dimension::Px(0.0));
+                    cx.view(|_| {})
+                        .tag("segmented-thumb")
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0))
+                        .min_height(theme.min_hit)
+                        .background(chosen)
+                        .border(theme.hairline_width, theme.hairline)
+                        .corner_radius(theme.radius_pill)
+                        .reactive(move |patch| {
+                            let parts = selected.get().min(count - 1) as f32 - start as f32;
+                            let Some(part) = patch.frame().map(|frame| frame.width).filter(|width| *width > 0.0) else { return };
+                            let to = MotionTransform { translate_x: forward * parts * part, ..MotionTransform::IDENTITY };
+                            motion::play(patch.id(), MotionKind::Animate { to, spring: Spring::brisk() });
+                        });
+                    cx.view(|_| {}).flex_grow((count - 1 - start) as f32).min_width(Dimension::Px(0.0));
+                })
+                .a11y_hidden(true)
+                .width(Dimension::Percent(100.0));
             }
 
             cx.hstack(move |cx| {
@@ -2366,13 +2361,6 @@ impl<'s> SegmentedControl<'s> {
         .corner_radius(radius)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
-        .reactive(move |patch| {
-            if let Some(frame) = patch.frame()
-                && frame.width > 0.0
-            {
-                track_width.set(frame.width);
-            }
-        })
     }
 }
 

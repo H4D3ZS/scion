@@ -269,3 +269,46 @@ fn a_title_is_whole_at_the_largest_type() {
         }
     }
 }
+
+/// The pill was moved by an effect that ran before the first layout, when nothing had a width: a form that opened on "Monthly"
+/// showed "Weekly" until it was touched.
+#[test]
+fn the_pill_of_a_segmented_control_is_on_the_choice_from_the_first_frame_on() {
+    use scion_layout::motion;
+    for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+        for (width, scale) in [(393.0, 1.0), (393.0, 1.75), (834.0, 2.0)] {
+            motion::set_played(true);
+            let _ = motion::drain();
+            let mut picked = None;
+            let vp = Viewport { width, height: 900.0, font_scale: scale, direction, safe_insets: Insets::ZERO, ..Viewport::default() };
+            let mut rt = Runtime::with_viewport(vp);
+            rt.build(|cx| {
+                let theme = Theme::light();
+                let choice = cx.create_signal(2usize);
+                picked = Some(choice);
+                PageScaffold::new(theme).mount(cx, |cx| {
+                    segmented_control(cx, &["Day", "Week", "Month"], choice, theme);
+                });
+            });
+            let mut shown = Shown::laid_out(rt);
+            let choice = picked.expect("built");
+            let mut moved = 0.0;
+            for index in [2, 0, 1] {
+                if choice.get_untracked() != index {
+                    shown.tap(["Day", "Week", "Month"][index]);
+                }
+                let (thumb, _) = shown.rt.nodes().find(|(_, n)| n.tag.as_deref() == Some("segmented-thumb")).expect("a pill");
+                for command in motion::drain() {
+                    if let (true, motion::MotionKind::Animate { to, .. }) = (command.node == thumb, command.kind) {
+                        moved = to.translate_x;
+                    }
+                }
+                let (pill, tab) = (shown.layout.frame(thumb).expect("laid out"), shown.named(A11yRole::Tab)[index].2);
+                let what = format!("{direction:?} {width} pt at {scale}x, {index}: {pill:?} moved by {moved}, {tab:?}");
+                assert!((pill.x + moved - tab.x).abs() < 1.0 && (pill.width - tab.width).abs() < 1.0, "{what}");
+                assert!((pill.height - tab.height).abs() < 1.0, "as high as the label makes it: {what}");
+            }
+            motion::set_played(false);
+        }
+    }
+}

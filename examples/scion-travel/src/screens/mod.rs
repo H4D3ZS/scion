@@ -136,7 +136,7 @@ fn floating_chrome(cx: &mut UiContext<'_>, app: App, actions: impl FnOnce(&mut U
     cx.vstack(move |cx| {
         cx.view(|_| {}).tag(SAFE_TOP_TAG).width(Dimension::Percent(100.0));
         cx.hstack(move |cx| {
-            media_button(cx, "chevron.left", "Back", theme, move || router.pop());
+            media_button(cx, chevron_back(cx.viewport()), "Back", theme, move || router.pop());
             Spacer::new(cx);
             actions(cx);
         })

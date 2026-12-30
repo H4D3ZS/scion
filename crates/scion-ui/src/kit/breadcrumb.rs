@@ -29,7 +29,7 @@ pub fn breadcrumb<'a>(
         for (i, level) in levels.into_iter().enumerate() {
             let compact_visible = visible_when_compact(i, count);
             if i > 0 {
-                let chevron = Icon::system("chevron.right", 12.0, theme.ink_secondary).mount(cx);
+                let chevron = Icon::system(chevron_forward(cx.viewport()), 12.0, theme.ink_secondary).mount(cx);
                 if !compact_visible {
                     chevron.on_compact(|s| s.hidden(true));
                 }
@@ -40,7 +40,7 @@ pub fn breadcrumb<'a>(
                     .text_style(TextStyle::body(theme).color(theme.ink_secondary))
                     .hidden(true)
                     .on_compact(|s| s.hidden(false));
-                Icon::system("chevron.right", 12.0, theme.ink_secondary)
+                Icon::system(chevron_forward(cx.viewport()), 12.0, theme.ink_secondary)
                     .mount(cx)
                     .hidden(true)
                     .on_compact(|s| s.hidden(false));

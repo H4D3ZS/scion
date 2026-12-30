@@ -18,7 +18,7 @@ use crate::components::{ButtonVariant, avatar, button};
 use crate::hero::{self, Heroic};
 use crate::rich;
 use crate::fit::{Fit, card_inset};
-use crate::icon::Icon;
+use crate::icon::{Icon, chevron_back, chevron_forward};
 use crate::motion::{self, Kinetic, animated_counter, like_burst};
 use crate::theme::{Elevated, Elevation, Theme};
 use crate::typography::{TextStyle, Typography};
@@ -466,9 +466,9 @@ pub fn media_lightbox<'a>(
                 }
                 if count > 1 {
                     cx.hstack(move |cx| {
-                        icon_button(cx, "chevron.left", "Previous photo", 0xFFFF_FFFF, theme)
+                        icon_button(cx, chevron_back(cx.viewport()), "Previous photo", 0xFFFF_FFFF, theme)
                             .on_tap(move || lightbox.step(-1));
-                        icon_button(cx, "chevron.right", "Next photo", 0xFFFF_FFFF, theme)
+                        icon_button(cx, chevron_forward(cx.viewport()), "Next photo", 0xFFFF_FFFF, theme)
                             .on_tap(move || lightbox.step(1));
                     })
                     .justify_content(Justify::SpaceBetween)

@@ -81,7 +81,7 @@ fn saved_row(cx: &mut UiContext<'_>, app: App, place: PlaceRef) {
             .gap(2.0)
             .flex_grow(1.0)
             .min_width(Dimension::Px(0.0));
-            Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+            Icon::system(chevron_forward(cx.viewport()), 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
         })
         .gap(theme.m)
         .align_items(Align::Center)

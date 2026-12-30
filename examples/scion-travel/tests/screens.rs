@@ -405,3 +405,18 @@ fn a_picture_is_seen_above_its_caption_at_every_type_size() {
     }
     assert!(looked_at > 40, "{looked_at} stages");
 }
+
+#[test]
+fn a_map_has_its_pins_where_they_are_in_either_direction_of_reading() {
+    let pins = |direction| {
+        let h = screen(&Route::Map(1), Viewport { direction, ..viewport(393.0, false) });
+        let is_pin = |n: &UiNode| n.a11y_label.as_deref().is_some_and(|label| label.contains(", pin "));
+        let mut at: Vec<(String, i32)> = (h.rt.nodes().filter(|(_, n)| is_pin(n)))
+            .map(|(id, n)| (n.a11y_label.clone().unwrap_or_default(), h.layout.frame(id).expect("laid out").x.round() as i32))
+            .collect();
+        at.sort();
+        at
+    };
+    let (left, right) = (pins(LayoutDirection::Ltr), pins(LayoutDirection::Rtl));
+    assert!(left.len() > 1 && left == right, "{left:?} {right:?}");
+}

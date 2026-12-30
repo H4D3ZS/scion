@@ -78,7 +78,7 @@ pub mod prelude {
         ChartBar, DonutSegment, LineSeries, bar_chart, donut_chart, line_chart,
     };
     pub use crate::fit::{Fit, edge_to_edge, fixed_place, in_room, row_or_column, title_that_fits, two_columns};
-    pub use crate::icon::Icon;
+    pub use crate::icon::{Icon, chevron_back, chevron_forward};
     pub use crate::validate::{Field, Form, Rule};
     pub use crate::adaptive::{
         Density, NAV_RAIL_WIDTH, SCROLL_RESET_TAG, adaptive_nav, nav_rail, reset_scroll_on,

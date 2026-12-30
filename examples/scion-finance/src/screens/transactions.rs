@@ -147,9 +147,6 @@ fn filter_summary(cx: &mut UiContext<'_>, app: App) {
     let theme = app.theme;
     let filter = app.filter;
     cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
-        chip(cx, "All", false, theme)
-            .reactive(move |patch| patch.set_hidden(filter.with(|f| f.is_active())))
-            .inert(true);
         chip(cx, "Clear filters", true, theme)
             .reactive(move |patch| patch.set_hidden(!filter.with(|f| f.is_active())))
             .a11y_role(A11yRole::Button)
@@ -164,7 +161,9 @@ fn filter_summary(cx: &mut UiContext<'_>, app: App) {
     })
     .gap(theme.xs)
     .align_items(Align::Center)
-    .width(Dimension::Percent(100.0));
+    .width(Dimension::Percent(100.0))
+    // Without a filter there is nothing to say and nothing to take back.
+    .reactive(move |patch| patch.set_hidden(!filter.with(|f| f.is_active())));
 }
 
 /// 13 — the filter screen: account, categories, amount band and date band.

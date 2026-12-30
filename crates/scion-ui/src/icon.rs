@@ -8,7 +8,7 @@
 //! Material Symbols ([`scion_core::SYMBOL_NAMES`]); a name outside it stays empty there, which
 //! `scion check` reports.
 
-use scion_core::{ContentMode, Dimension, ImageSource, NodeBuilder, UiContext};
+use scion_core::{ContentMode, Dimension, ImageSource, NodeBuilder, UiContext, Viewport};
 
 /// Says so, once per name, when a symbol only iOS can draw is asked for: everywhere else it leaves
 /// an empty square, which is easy to miss in a screenshot and hard to explain in a bug report.
@@ -36,6 +36,18 @@ fn warn_if_unknown(name: &str) {
 /// Release builds say nothing and pay nothing.
 #[cfg(not(debug_assertions))]
 const fn warn_if_unknown(_name: &str) {}
+
+/// The chevron that points onward, to what a row opens or to the next month: to the right, and to the left where one reads that way.
+#[must_use]
+pub fn chevron_forward(viewport: Viewport) -> &'static str {
+    if viewport.direction.is_rtl() { "chevron.left" } else { "chevron.right" }
+}
+
+/// The chevron that points back, to where one came from.
+#[must_use]
+pub fn chevron_back(viewport: Viewport) -> &'static str {
+    if viewport.direction.is_rtl() { "chevron.right" } else { "chevron.left" }
+}
 
 /// Asset-name prefix that marks a platform system symbol.
 pub const SYSTEM_SYMBOL_PREFIX: &str = "sf:";

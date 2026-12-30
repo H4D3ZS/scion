@@ -15,7 +15,7 @@ use scion_core::{
 
 use crate::components::avatar;
 use crate::fit::{Fit, fixed_place};
-use crate::icon::Icon;
+use crate::icon::{Icon, chevron_back, chevron_forward};
 use crate::motion::{self, MotionKind, animated_counter};
 use crate::theme::Theme;
 use crate::motion::Spring;
@@ -982,7 +982,8 @@ pub fn calendar_picker_marked<'a>(
             .flex_grow(1.0);
 
             cx.hstack(move |cx| {
-                for (symbol, name, months) in [("chevron.left", "Previous month", -1), ("chevron.right", "Next month", 1)] {
+                let vp = cx.viewport();
+                for (symbol, name, months) in [(chevron_back(vp), "Previous month", -1), (chevron_forward(vp), "Next month", 1)] {
                     cx.vstack(move |cx| {
                         Icon::system(symbol, 16.0, theme.ink).mount(cx).a11y_hidden(true);
                     })
@@ -1040,7 +1041,7 @@ pub fn calendar_picker_marked<'a>(
                         cx.reactive_text(move || {
                             cell_date().map_or_else(String::new, |d| d.day.to_string())
                         })
-                        .text_style(fixed_place(TextStyle::label(theme).tabular(), "30", column - 6.0))
+                        .text_style(fixed_place(TextStyle::label(theme).tabular(), "30", column * 0.7))
                         .reactive(move |patch| {
                             let d = cell_date();
                             let is_sel = d.is_some_and(|dt| selected.get() == dt);

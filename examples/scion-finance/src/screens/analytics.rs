@@ -149,13 +149,13 @@ fn month_switcher(cx: &mut UiContext<'_>, app: App) {
     let month = app.month;
     let today = store.today;
     cx.hstack(move |cx| {
-        icon_button(cx, "chevron.left", "Previous month", theme.ink, theme)
+        icon_button(cx, chevron_back(cx.viewport()), "Previous month", theme.ink, theme)
             .on_tap(move || month.update(|m| *m = m.months_ago(1).first_of_month()));
         cx.reactive_text(move || month_title(month.get()))
             .text_style(TextStyle::body(theme).weight(700))
             .text_align(TextAlign::Center)
             .flex_grow(1.0);
-        icon_button(cx, "chevron.right", "Next month", theme.ink, theme)
+        icon_button(cx, chevron_forward(cx.viewport()), "Next month", theme.ink, theme)
             .reactive(move |patch| {
                 // The ledger stops at today: there is nothing to show past this month.
                 patch.set_a11y_disabled(month.get().same_month(today));

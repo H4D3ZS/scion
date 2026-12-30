@@ -284,7 +284,7 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
                             .gap(2.0)
                             .flex_grow(1.0)
                             .min_width(Dimension::Px(0.0));
-                            Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+                            Icon::system(chevron_forward(cx.viewport()), 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
                         })
                         .gap(theme.m)
                         .align_items(Align::Center)
@@ -520,6 +520,7 @@ pub fn map(cx: &mut UiContext<'_>, app: App, id: u32) {
     }
     let selected = cx.create_signal(0usize);
     let plan_w = cx.viewport().width.max(280.0);
+    let is_rtl = cx.viewport().direction.is_rtl();
     let plan_h = 420.0f32;
     let pins = attractions.clone();
     let pin_count = pins.len();
@@ -557,6 +558,12 @@ pub fn map(cx: &mut UiContext<'_>, app: App, id: u32) {
                 for (i, attraction) in pins.into_iter().enumerate() {
                     let (x, y) = attraction.at;
                     let (left, top) = ((x * plan_w - 22.0).max(4.0), (y * plan_h - 22.0).max(4.0));
+                    // A map is not mirrored. Where one reads from the right, a pin is placed from the right edge, so as far from the left.
+                    let at = if is_rtl {
+                        Insets { top, right: (plan_w - left - theme.min_hit).max(4.0), ..Insets::ZERO }
+                    } else {
+                        Insets { top, left, ..Insets::ZERO }
+                    };
                     let label = format!("{}, pin {} of {pin_count}", attraction.name, i + 1);
                     cx.zstack(move |cx| {
                         Icon::system("mappin.circle.fill", 22.0, theme.accent_ink)
@@ -568,7 +575,7 @@ pub fn map(cx: &mut UiContext<'_>, app: App, id: u32) {
                     .align_self(Align::Start)
                     .justify_content(Justify::Center)
                     .align_items(Align::Center)
-                    .margin(Insets { top, left, right: 0.0, bottom: 0.0 })
+                    .margin(at)
                     .corner_radius(theme.min_hit / 2.0)
                     .background(theme.accent)
                     .border(2.0, theme.surface_elevated)
