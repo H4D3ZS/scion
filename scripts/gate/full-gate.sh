@@ -124,6 +124,8 @@ step $S verify --dir examples/scion-finance --all-screens --summary
 step $S verify --dir examples/scion-travel --all-screens --summary
 step $S verify --dir examples/store-paywall --all-screens --summary
 step $S verify --dir examples/scion-gallery --summary
+# Added 2026-12-31, when both came to nothing for the first time: each screen in UIKit on this Mac, in eleven looks.
+for app in finance travel; do step $S verify --native --dir examples/scion-$app --out "${TMPDIR:-/tmp}/scion-gate-$app" --summary; done
 step $S sdk verify
 step $S knowledge validate
 step $S docs --write

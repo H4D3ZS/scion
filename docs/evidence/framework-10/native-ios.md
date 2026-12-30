@@ -109,9 +109,11 @@ Seen in the pictures: the heroes of a city, a journey and a sight begin at the t
 passcode are clean, and a progress bar has its colour and its height. A title that is one long word gets smaller now, down to the usual size
 of text, and keeps its middle. That came after these pictures: not executed on a screen.
 
+**On `bef61bf4`, with the corrections of both on one branch:** all eleven looks, 363 pictures of Finance and 440 of Travel, **passed**: no finding that blocks. In them the
+program links the native halves of an app's plugins too, which it did not before `fa50509a`.
+
 ## 8. What this does not show
 
-- A screen with a plugin of the app's: the program of `scion verify --native` does not link the plugins' adapters.
 - iOS 15 to 18: every newer class or method is looked up before it is used, and no older runtime is installed here. **Not executed**.
 - An iPad: the popover of an action sheet and its arrow, two columns, the pointer. **Not executed**.
 - VoiceOver itself. The trees have each control's name, traits and value as UIKit gives them.
