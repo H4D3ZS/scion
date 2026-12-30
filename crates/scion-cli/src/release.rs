@@ -1213,11 +1213,16 @@ pub(crate) fn audit_package(
         let app = find_by_extension(&unpacked.join("Payload"), "app")?;
         let mut found = audit_ios_binaries(&app);
         found.audit.errors.extend(app_assets::audit(&opts.project_root, &app)?.errors);
+        // Whoever built it, here or in Xcode: a store would take an app whose plugins are all blocked.
+        let adapters = xcode::adapters::find(&opts.project_root, &opts.package, Archives::Linked)?;
+        found.audit.errors.extend(adapters.missing_classes(&app)?);
         return Ok(found);
     }
     let own_library = format!("lib{}.so", opts.package.replace('-', "_"));
-    let vendor_code = crate::android_adapters::find(&opts.project_root, &opts.package)?.vendor_code();
+    let adapters = crate::android_adapters::find(&opts.project_root, &opts.package)?;
+    let vendor_code = adapters.vendor_code();
     let mut found = audit_android_binaries(unpacked, &own_library, &vendor_code);
+    found.audit.errors.extend(adapters.missing_classes(unpacked)?);
     let is_bundle = archive.extension().is_some_and(|ext| ext == "aab");
     let assets = unpacked.join(if is_bundle { "base/assets" } else { "assets" });
     found.audit.errors.extend(app_assets::audit(&opts.project_root, &assets)?.errors);

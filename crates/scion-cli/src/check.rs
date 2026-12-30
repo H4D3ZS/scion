@@ -885,7 +885,7 @@ fn scan_directory(root: &Path, dir: &Path, scan: &mut Scan, diagnostics: &mut Ve
 fn is_plugin_adapter(root: &Path, path: &Path, ext: &str) -> bool {
     path.ancestors().skip(1).take_while(|dir| *dir != root).any(|dir| {
         let (phone, languages): (&str, &[&str]) = match dir.file_name().and_then(|name| name.to_str()) {
-            Some("ios") => ("ios", &["swift", "m"]),
+            Some("ios") => ("ios", &["swift", "m", "mm"]),
             Some("android") => ("android", &["kt", "java"]),
             _ => return false,
         };

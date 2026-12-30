@@ -219,6 +219,14 @@ pub fn collect_inputs(
             add_files(&mut inputs, name, dir, dir);
         }
     }
+    // What the native packages were resolved to. An app that is a member of a workspace can have them at the root, which
+    // is no crate of its own.
+    for lock in [crate::xcode::packages::LOCK, crate::gradle::LOCK] {
+        let path = root.join(lock);
+        if path.is_file() {
+            inputs.add(format!("lock:{lock}"), sha256_file(&path)?);
+        }
+    }
     // A guest replaces the app's code in the shell, not its assets.
     for name in app_assets::list(root)? {
         inputs.add(format!("asset:{name}"), sha256_file(&root.join(&name))?);

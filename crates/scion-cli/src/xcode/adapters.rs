@@ -16,7 +16,7 @@ use crate::release::run_logged;
 use crate::xcode::packages::SwiftPackage;
 
 /// Changes when the way an adapter is compiled does, so that no archive of the old way is used.
-const RECIPE: &str = "1";
+const RECIPE: &str = "2";
 
 /// How many versions of one archive stay in the cache.
 const KEPT: usize = 4;
@@ -25,6 +25,8 @@ const KEPT: usize = 4;
 #[derive(Debug, Default)]
 pub(crate) struct Adapters {
     pub(crate) halves: Vec<Half>,
+    /// `(plugin, class)`: the class each adapter is found by, those in a pinned archive too.
+    classes: Vec<(String, String)>,
     /// What a developer should know about the plugins that bring nothing to this build.
     pub notes: Vec<String>,
 }
@@ -47,12 +49,18 @@ pub(crate) struct Half {
 pub(crate) fn find(project_root: &Path, package: &str, archives: Archives) -> Result<Adapters, String> {
     let mut found = Adapters::default();
     for (dir, plugin) in app_plugin_crates(project_root, package)? {
-        // What SCION005 asks. Both hosts bring the native half of the built-in one.
-        if !has_native_half(&dir, "ios") || plugin.name == BUILT_IN {
-            continue;
-        }
         let half = dir.join("native/ios");
         let files = Sources::find(&half)?;
+        // What SCION005 asks. Both hosts bring the native half of the built-in one.
+        if !has_native_half(&dir, "ios") || plugin.name == BUILT_IN {
+            crate::plugin::refuse_unnamed_half(&plugin, "ios", files.swift.first().or(files.clang.first()))?;
+            continue;
+        }
+        if let Some(slug) = plugin.name.strip_prefix("scion-plugin-")
+            && (files.is_adapter() || plugin.ios.xcframework_url.is_some())
+        {
+            found.classes.push((plugin.name.clone(), format!("ScionPlugin{}", pascal_case(slug))));
+        }
         if plugin.ios.xcframework_url.is_some() {
             // Any source is that of the archive it pins.
             if archives == Archives::LeftOut {
@@ -91,6 +99,7 @@ pub(crate) fn find(project_root: &Path, package: &str, archives: Archives) -> Re
             ));
         }
     }
+    found.notes.extend(crate::plugin::left_out_by_app(project_root, package, "ios")?);
     Ok(found)
 }
 
@@ -101,6 +110,8 @@ pub(crate) struct Sources {
     /// Objective-C, C and C++.
     pub clang: Vec<PathBuf>,
     pub headers: Vec<PathBuf>,
+    /// Every file that is there, because a source can include any of them.
+    all: Vec<PathBuf>,
     /// Whether there are app extensions beside them, which are targets of their own (`xcode::extension`).
     has_extensions: bool,
 }
@@ -127,10 +138,14 @@ impl Sources {
                     pending.push(path);
                     continue;
                 }
+                found.all.push(path.clone());
                 match path.extension().and_then(|extension| extension.to_str()) {
                     Some("swift") => found.swift.push(path),
                     Some("m" | "mm" | "c" | "cc" | "cpp") => found.clang.push(path),
                     Some("h" | "hpp") => found.headers.push(path),
+                    Some(what @ ("s" | "S" | "asm" | "metal" | "cxx" | "M" | "xib" | "storyboard" | "strings" | "mlmodel" | "java" | "kt" | "a" | "dylib")) => {
+                        return Err(crate::android_adapters::not_compiled(&path, what, "Swift, Objective-C, C and C++ (.swift, .m, .mm, .c, .cc, .cpp)"));
+                    }
                     _ => {}
                 }
             }
@@ -138,6 +153,7 @@ impl Sources {
         found.swift.sort();
         found.clang.sort();
         found.headers.sort();
+        found.all.sort();
         Ok(found)
     }
 
@@ -284,7 +300,8 @@ impl Half {
     /// there is right, and Cargo links again when it changes.
     fn archive(&self, cache: &Path, target: Target<'_>, tools: &Toolchain) -> Result<PathBuf, String> {
         let mut inputs = format!("{RECIPE}\n{}\n{target:?}\n", tools.version);
-        for file in [&self.files.swift, &self.files.clang, &self.files.headers].into_iter().flatten() {
+        // Every file, whatever it is called: a source can include `rate.inc`. One outside is refused (`refuse_outside`).
+        for file in &self.files.all {
             let bytes = fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
             // The whole path: the compilers write it into the debug information and into what `#file` says.
             inputs += &format!("{} {}\n", sha256_hex(&bytes), file.display());
@@ -293,6 +310,45 @@ impl Half {
         let module = self.module();
         let dir = cache.join(format!("{module}-{}-{mode}", target.triple)).join(&sha256_hex(inputs.as_bytes())[..24]);
         Ok(dir.join(format!("lib{module}.a")))
+    }
+
+    /// Refuses a source that includes a file from somewhere else. The archive would not be made again when that changes,
+    /// and `scion check` never looked at it.
+    fn refuse_outside(&self, work: &Path, target: Target<'_>, tools: &Toolchain) -> Result<(), String> {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        // Clang names a file of the SDK too, whose version is in the cache key with the compiler's.
+        let known = [real(&self.dir), real(work), real(&tools.sdk)];
+        for source in self.files.clang.iter().chain(self.files.bridging_header()) {
+            let extension = source.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+            let mut clang = tools.tool("clang", target);
+            // The names of the files it includes with quotes, as a make rule.
+            clang.current_dir(work).arg("-isysroot").arg(&tools.sdk).args(["-MM", "-MG", "-x"]);
+            clang.arg(match extension {
+                "m" | "h" => "objective-c",
+                "mm" => "objective-c++",
+                "c" => "c",
+                _ => "c++",
+            });
+            if tools.platform.is_catalyst() {
+                clang.arg("-iframework").arg(tools.ios_support().join("System/Library/Frameworks"));
+            }
+            let out = clang.arg("-I").arg(work).arg("-I").arg(&self.dir).arg(source).output().map_err(|e| format!("clang: {e}"))?;
+            let rule = String::from_utf8_lossy(&out.stdout).replace("\\\n", " ").replace("\\ ", "\u{0}");
+            let files = rule.split_once(':').map(|(_, files)| files).unwrap_or_default();
+            for file in files.split_whitespace().map(|file| work.join(file.replace('\u{0}', " "))).filter(|file| file.exists()) {
+                let file = real(&file);
+                if !known.iter().any(|dir| file.starts_with(dir)) {
+                    return Err(format!(
+                        "{}: {} includes {}, which is outside {}. Move it there: a change of it would not reach the app",
+                        self.plugin,
+                        source.display(),
+                        file.display(),
+                        self.dir.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Compiles it into `archive`.
@@ -342,6 +398,7 @@ impl Half {
             run_logged(&mut clang, &format!("clang (the iOS adapter of {})", self.plugin))?;
             objects.push(object);
         }
+        self.refuse_outside(work, target, tools)?;
         let dir = archive.parent().ok_or("an archive has a directory")?;
         fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         // Written beside its place, so that a build that is stopped leaves no half of one.
@@ -352,6 +409,10 @@ impl Half {
         forget_old(dir);
         Ok(())
     }
+}
+
+fn no_class(plugin: &str, class: &str) -> String {
+    format!("{plugin}: its adapter has no class @objc({class}), by which the host finds it, so every method of it is blocked on iOS")
 }
 
 /// Removes all but the newest versions of what is in `dir`, which are the directories beside it.
@@ -420,6 +481,24 @@ fn cache_dir() -> PathBuf {
 }
 
 impl Adapters {
+    /// Says which adapters are not in `app`, a finished `.app`.
+    pub(crate) fn missing_classes(&self, app: &Path) -> Result<Vec<String>, String> {
+        if self.classes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let binaries = scion_ios_deploy::app_bundle_binaries(app).map_err(|e| format!("cannot look for the adapters in the app: {e}"))?;
+        let mut all = Vec::new();
+        for binary in &binaries {
+            all.push(fs::read(binary).map_err(|e| format!("cannot read {}: {e}", binary.display()))?);
+        }
+        // The name as the Objective-C runtime reads it, which stripping leaves.
+        let is_there = |class: &str| {
+            let name = format!("{class}\0");
+            all.iter().any(|bytes| bytes.windows(name.len()).any(|window| window == name.as_bytes()))
+        };
+        Ok(self.classes.iter().filter(|(_, class)| !is_there(class)).map(|(plugin, class)| no_class(plugin, class)).collect())
+    }
+
     /// Compiles the adapters that have changed for `target`, and says how Cargo links all of them.
     pub(crate) fn compile(&mut self, target: Target<'_>) -> Result<Linked, String> {
         self.compile_in(&cache_dir(), target, None)
@@ -438,11 +517,7 @@ impl Adapters {
             let class = format!("_OBJC_CLASS_$_{}", half.class());
             let bytes = fs::read(&archive).map_err(|e| format!("cannot read {}: {e}", archive.display()))?;
             if !bytes.windows(class.len()).any(|window| window == class.as_bytes()) {
-                self.notes.push(format!(
-                    "{}: its adapter has no class @objc({}), by which the host finds it, so every method of it is blocked on iOS",
-                    half.plugin,
-                    half.class()
-                ));
+                self.notes.push(no_class(&half.plugin, &half.class()));
             }
         }
         self.link(cache, target, &tools)
@@ -560,6 +635,19 @@ mod tests {
             Ok((linked, adapters.notes))
         }
 
+        /// Links `main` with its adapters the way Cargo does, and returns what the program says.
+        fn run(&self, linked: &Linked, main: &str) -> String {
+            self.write("main.m", main);
+            let (tools, program) = (Toolchain::find(CATALYST.triple, None).unwrap(), self.0.path().join("program"));
+            let mut clang = tools.tool("clang", CATALYST);
+            clang.arg("-isysroot").arg(&tools.sdk).arg("-iframework").arg(tools.ios_support().join("System/Library/Frameworks"));
+            clang.arg(self.0.path().join("main.m")).args(&linked.args).args(["-dead_strip", "-lobjc", "-framework", "Foundation", "-o"]).arg(&program);
+            run_logged(&mut clang, "clang").unwrap();
+            let out = Command::new(&program).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+
         /// Its compiled archives.
         fn archives(&self) -> Vec<PathBuf> {
             let dirs = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().map(|it| it.path()).collect::<Vec<_>>();
@@ -607,20 +695,115 @@ mod tests {
         let (linked, notes) = app.compile().unwrap();
         assert_eq!((linked.verb(), notes), ("rustc", Vec::new()));
 
-        let tools = Toolchain::find(CATALYST.triple, None).unwrap();
-        app.write(
-            "main.m",
+        let main =
             "#import <objc/message.h>\n#import <objc/runtime.h>\n#include <stdio.h>\nint main(void) {\n  Class it = objc_getClass(\"ScionPluginPay\");\n  \
-             if (!it) return 1;\n  printf(\"%ld\\n\", ((long (*)(id, SEL))objc_msgSend)((id)it, sel_registerName(\"total\")));\n  return 0;\n}\n",
+             if (!it) return 1;\n  printf(\"%ld\\n\", ((long (*)(id, SEL))objc_msgSend)((id)it, sel_registerName(\"total\")));\n  return 0;\n}\n";
+        assert_eq!(app.run(&linked, main), "42");
+    }
+
+    /// The bridge that every plugin gets, asked as the host asks it: a call that the app stopped before it began does
+    /// nothing, and a stream whose event is no JSON is told to stop.
+    #[test]
+    fn the_bridge_stops_what_nobody_waits_for() {
+        if !has_xcode() {
+            return;
+        }
+        let app = App::new(PAY, "native = [\"ios\"]");
+        let bridge = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scion-plugin/src/templates/ios_bridge.swift.tmpl");
+        app.write("plugins/pay/native/ios/ScionBridge.swift", &fs::read_to_string(bridge).unwrap().replace("{{PASCAL}}", "Pay").replace("{{SLUG}}", "pay"));
+        app.write(
+            "plugins/pay/native/ios/PayPlugin.swift",
+            r#"import Foundation
+
+@objc(ScionPluginPay)
+public final class ScionPluginPay: NSObject {
+    static let methods: [String: Work<ScionCall>] = [
+        "delete call -> nothing": .does { call in print("deleted"); call.pass() },
+        "sense stream -> level:float": .does { call in
+            call.event(0.5)
+            call.onStop { print("sensor off") }
+            call.event(Double.nan)
+            call.event(0.7)
+        },
+        "late stream -> level:float": .does { call in
+            call.event(Double.nan)
+            call.onStop { print("late sensor off") }
+        },
+    ]
+    static let permissions: [String: (status: Work<ScionCall>, request: Work<ScionCall>)] = [:]
+    static let hooks: [String: Work<[String: Any]>] = [:]
+    static let views: [String: ScionView] = [:]
+}
+"#,
         );
-        let program = app.0.path().join("program");
-        let mut clang = tools.tool("clang", CATALYST);
-        clang.arg("-isysroot").arg(&tools.sdk).arg("-iframework").arg(tools.ios_support().join("System/Library/Frameworks"));
-        clang.arg(app.0.path().join("main.m")).args(&linked.args).args(["-dead_strip", "-lobjc", "-o"]).arg(&program);
-        run_logged(&mut clang, "clang").unwrap();
-        let out = Command::new(&program).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+        let (linked, _) = app.compile().unwrap();
+        let main = r#"#import <Foundation/Foundation.h>
+@protocol Bridge
++ (void)scionInvoke:(uint64_t)id method:(NSString *)method args:(NSString *)args reply:(void (^)(uint64_t, NSString *))reply;
++ (void)scionCancel:(uint64_t)id;
+@end
+int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  Class<Bridge> it = (Class<Bridge>)NSClassFromString(@"ScionPluginPay");
+  if (!it) return 1;
+  void (^reply)(uint64_t, NSString *) = ^(uint64_t id, NSString *said) { printf("%llu %s\n", id, said.UTF8String); };
+  [it scionCancel:1];
+  [it scionInvoke:1 method:@"delete" args:@"{}" reply:reply];
+  [it scionInvoke:2 method:@"delete" args:@"{}" reply:reply];
+  [it scionInvoke:3 method:@"sense" args:@"{}" reply:reply];
+  [it scionCancel:3];
+  [it scionInvoke:4 method:@"late" args:@"{}" reply:reply];
+  return 0;
+}
+"#;
+        let said = app.run(&linked, main);
+        let lines: Vec<&str> = said.lines().collect();
+        // The fields of an answer have no order.
+        let has = |line: &str, parts: &[&str]| parts.iter().all(|part| line.contains(part));
+        assert_eq!(lines.len(), 8, "{said}");
+        assert!(has(lines[0], &["1 {\"not_executed\"", "\"code\":\"stopped\"", "stopped before it began"]), "{said}");
+        assert_eq!(lines[1..4], ["deleted", "2 {\"passed\":null}", "3 {\"event\":0.5}"], "{said}");
+        assert!(has(lines[4], &["3 {\"inconclusive\"", "unreadable_reply"]) && lines[5] == "sensor off", "{said}");
+        assert!(has(lines[6], &["4 {\"inconclusive\"", "unreadable_reply"]) && lines[7] == "late sensor off", "{said}");
+    }
+
+    /// The archive is made again for every file that a source can include, and one outside is refused.
+    #[test]
+    fn an_included_file_is_a_part_of_the_adapter() {
+        if !has_xcode() {
+            return;
+        }
+        let app = App::new(PAY, "native = [\"ios\"]");
+        app.write("plugins/pay/native/ios/PayPlugin.m", "#import <Foundation/Foundation.h>\n@interface ScionPluginPay : NSObject\n@end\n@implementation ScionPluginPay\n+ (long)total {\n#include \"rate.inc\"\n}\n@end\n");
+        app.write("plugins/pay/native/ios/rate.inc", "return 1;\n");
+        let (first, notes) = app.compile().unwrap();
+        assert_eq!(notes, Vec::<String>::new());
+        app.write("plugins/pay/native/ios/rate.inc", "return 2;\n");
+        assert_ne!(app.compile().unwrap().0, first);
+
+        app.write("shared/rate.h", "#define RATE 3\n");
+        let source = app.0.path().join("plugins/pay/native/ios/PayPlugin.m");
+        let text = fs::read_to_string(&source).unwrap();
+        fs::write(&source, format!("#include \"../../../../shared/rate.h\"\n{text}")).unwrap();
+        let error = app.compile().unwrap_err();
+        assert!(error.contains("PayPlugin.m includes") && error.contains("shared/rate.h, which is outside"), "{error}");
+    }
+
+    /// What Xcode or anybody else built is asked too: an app without its adapter is no app to send to a store.
+    #[test]
+    fn a_finished_app_without_its_adapter_is_found() {
+        let app = App::new(PAY, "native = [\"ios\"]");
+        app.write("plugins/pay/native/ios/PayPlugin.swift", SWIFT);
+        let adapters = app.find(Archives::Linked).unwrap();
+        let bundle = app.0.path().join("Shop.app");
+        app.write("Shop.app/Info.plist", "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Shop</string></dict></plist>");
+        let binary = |names: &str| fs::write(bundle.join("Shop"), [&[0xcf, 0xfa, 0xed, 0xfe][..], &[0; 28], names.as_bytes()].concat()).unwrap();
+        // A longer name is another class.
+        binary("ScionPluginPayments\0");
+        let missing = adapters.missing_classes(&bundle).unwrap();
+        assert!(missing.len() == 1 && missing[0].contains("no class @objc(ScionPluginPay)"), "{missing:?}");
+        binary("ScionPluginPay\0");
+        assert_eq!(adapters.missing_classes(&bundle), Ok(Vec::new()));
     }
 
     #[test]
@@ -821,13 +1004,12 @@ mod tests {
         }
 
         let other = TempDirGuard::new("gap_adapter").unwrap();
-        for file in &mut adapters.halves[0].files.swift {
-            let copy = other.path().join(file.file_name().unwrap());
-            let text = fs::read_to_string(&*file).unwrap();
+        for file in &adapters.halves[0].files.swift {
+            let text = fs::read_to_string(file).unwrap();
             assert!(text.contains("battery_state call") || file.ends_with("ScionBridge.swift"));
-            fs::write(&copy, text.replace("battery_state call", "battery_health call")).unwrap();
-            *file = copy;
+            fs::write(other.path().join(file.file_name().unwrap()), text.replace("battery_state call", "battery_health call")).unwrap();
         }
+        adapters.halves[0].files = Sources::find(other.path()).unwrap();
         let gap = build(&adapters.compile(CATALYST).unwrap());
         let said = run_app(&gap.path().join("probe"), &["battery_state: ", "keep_awake: passed", "watch_power_state: passed event 1"]);
         assert!(said.contains("battery_state: unsupported (method_missing)") && said.contains("keep_awake: passed on=true"), "{said}");
@@ -912,17 +1094,31 @@ mod tests {
 
     #[test]
     fn what_is_no_adapter_is_left_alone() {
-        // No half for iOS, or none that the manifest names: `scion check` refuses the file.
-        let silent = App::new(PAY, "native = [\"android\"]");
-        silent.write("plugins/pay/native/ios/PayPlugin.swift", "");
+        let none = App::new(PAY, "native = [\"android\"]");
         // The hosts bring this one.
         let built_in = App::new(BUILT_IN, "native = [\"ios\", \"android\"]");
         // An app extension is a target of its own, and other code refuses or builds it.
         let extension = App::new(PAY, "native = [\"ios\"]");
         extension.write("plugins/pay/native/ios/extensions/notify/NotificationService.swift", "");
-        for app in [silent, built_in, extension] {
+        for app in [none, built_in, extension] {
             let found = app.find(Archives::LeftOut).unwrap();
             assert!(found.halves.is_empty() && found.notes.is_empty(), "{found:?}");
+        }
+    }
+
+    /// Nobody would hear of it before a phone does.
+    #[test]
+    fn what_no_build_would_take_is_refused_by_name() {
+        let silent = App::new(PAY, "native = [\"android\"]");
+        silent.write("plugins/pay/native/ios/PayPlugin.swift", SWIFT);
+        let error = silent.find(Archives::Linked).unwrap_err();
+        assert!(error.contains(PAY) && error.contains("PayPlugin.swift") && error.contains("native"), "{error}");
+        for file in ["Blur.metal", "fast.s", "Pay.xib", "deep/Pay.cxx"] {
+            let app = App::new(PAY, "native = [\"ios\"]");
+            app.write("plugins/pay/native/ios/PayPlugin.swift", SWIFT);
+            app.write(&format!("plugins/pay/native/ios/{file}"), "");
+            let error = app.find(Archives::Linked).unwrap_err();
+            assert!(error.contains(file) && error.contains("would be left out"), "{error}");
         }
     }
 }

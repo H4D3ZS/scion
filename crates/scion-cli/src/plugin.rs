@@ -90,6 +90,20 @@ pub(crate) fn has_native_half(dir: &Path, phone: &str) -> bool {
     dir.join("Cargo.toml").is_file() && manifest.is_some_and(|it| it.native.iter().any(|name| name == phone))
 }
 
+/// Refuses a plugin that has `source` for `phone` and does not name the phone: every build would leave the file out,
+/// and only `scion check` would say so.
+pub(crate) fn refuse_unnamed_half(plugin: &PluginManifest, phone: &str, source: Option<&PathBuf>) -> Result<(), String> {
+    match source {
+        Some(source) if plugin.name != crate::android_adapters::BUILT_IN => Err(format!(
+            "{}: {} would be left out of the app, because its scion-plugin.toml does not name the phone. Write native = \
+             [\"{phone}\"] under [plugin], or add \"{phone}\" to the list that is there",
+            plugin.name,
+            source.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Pure-Rust SHA-256 digest (FIPS 180-4) returning a lowercase 64-character hex string.
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
@@ -258,8 +272,14 @@ pub fn verify_cached_plugin_artifact(
 
 /// Parses a `scion-plugin.toml` manifest in pure Rust with zero external TOML parser crates.
 ///
-/// Supported sections: `[plugin]`, `[ios]`, `[ios.info_plist]`, `[ios.entitlements]`, `[android]`.
+/// Supported sections: `[plugin]`, `[ios]`, `[ios.info_plist]`, `[ios.entitlements]`, `[android]`. A key of theirs that is
+/// not known is an error: it would be left out of the app without a word. Other sections belong to others.
 pub fn parse_plugin_manifest(src: &str) -> Result<PluginManifest, String> {
+    parse_manifest(src, &[])
+}
+
+/// [`parse_plugin_manifest`], where `[plugin]` may have the keys `also` too.
+fn parse_manifest(src: &str, also: &[&str]) -> Result<PluginManifest, String> {
     let mut manifest = PluginManifest::default();
     let mut section = String::new();
     let mut active_array_key: Option<String> = None;
@@ -277,7 +297,7 @@ pub fn parse_plugin_manifest(src: &str) -> Result<PluginManifest, String> {
             if stripped.contains(']') {
                 let items = parse_toml_string_array(&array_buf)
                     .map_err(|e| format!("line {}: {e}", line_idx + 1))?;
-                assign_array(&mut manifest, &section, &key, items);
+                assign_array(&mut manifest, &section, &key, items).map_err(|e| format!("line {}: {e}", line_idx + 1))?;
                 active_array_key = None;
                 array_buf.clear();
             }
@@ -286,6 +306,10 @@ pub fn parse_plugin_manifest(src: &str) -> Result<PluginManifest, String> {
 
         if stripped.starts_with('[') && stripped.ends_with(']') {
             section = stripped[1..stripped.len() - 1].trim().to_string();
+            let root = section.split('.').next().unwrap_or_default();
+            if ["plugin", "ios", "android"].contains(&root) && !MANIFEST_SECTIONS.contains(&section.as_str()) {
+                return Err(format!("line {}: there is no section [{section}]; there are [{}]", line_idx + 1, MANIFEST_SECTIONS.join("], [")));
+            }
             continue;
         }
 
@@ -297,12 +321,18 @@ pub fn parse_plugin_manifest(src: &str) -> Result<PluginManifest, String> {
         };
         let key = unquote_toml_key(raw_k.trim());
         let val = raw_v.trim();
+        if let Some((_, known)) = MANIFEST_KEYS.iter().find(|(of, _)| *of == section)
+            && !known.contains(&key.as_str())
+            && !(section == "plugin" && also.contains(&key.as_str()))
+        {
+            return Err(format!("line {}: [{section}] has no key `{key}`; it has {}", line_idx + 1, known.join(", ")));
+        }
 
         if val.starts_with('[') {
             if val.ends_with(']') {
                 let items = parse_toml_string_array(val)
                     .map_err(|e| format!("line {}: {e}", line_idx + 1))?;
-                assign_array(&mut manifest, &section, &key, items);
+                assign_array(&mut manifest, &section, &key, items).map_err(|e| format!("line {}: {e}", line_idx + 1))?;
             } else {
                 active_array_key = Some(key);
                 array_buf = val.to_string();
@@ -310,7 +340,7 @@ pub fn parse_plugin_manifest(src: &str) -> Result<PluginManifest, String> {
         } else {
             let parsed = parse_toml_scalar(val)
                 .map_err(|e| format!("line {}: {e}", line_idx + 1))?;
-            assign_scalar(&mut manifest, &section, &key, parsed);
+            assign_scalar(&mut manifest, &section, &key, parsed).map_err(|e| format!("line {}: {e}", line_idx + 1))?;
         }
     }
 
@@ -327,7 +357,22 @@ pub fn parse_plugin_manifest(src: &str) -> Result<PluginManifest, String> {
     Ok(manifest)
 }
 
-fn assign_scalar(manifest: &mut PluginManifest, section: &str, key: &str, value: String) {
+const MANIFEST_SECTIONS: [&str; 5] = ["plugin", "ios", "ios.info_plist", "ios.entitlements", "android"];
+
+/// The keys of the sections that have a fixed set of them.
+const MANIFEST_KEYS: [(&str, &[&str]); 3] = [
+    ("plugin", &["name", "version", "native"]),
+    ("ios", &["frameworks", "swift_packages", "privacy_api_types", "xcframework_url", "xcframework_sha256"]),
+    ("android", &["permissions", "activities", "queries", "maven", "min_sdk", "aar_url", "aar_sha256"]),
+];
+
+/// The keys whose value is a list.
+const LISTS: [&str; 8] = ["native", "frameworks", "swift_packages", "privacy_api_types", "permissions", "activities", "queries", "maven"];
+
+fn assign_scalar(manifest: &mut PluginManifest, section: &str, key: &str, value: String) -> Result<(), String> {
+    if MANIFEST_KEYS.iter().any(|(of, known)| *of == section && known.contains(&key)) && LISTS.contains(&key) {
+        return Err(format!("`{key}` takes a list, such as [\"{value}\"]"));
+    }
     match (section, key) {
         ("plugin", "name") => manifest.name = value,
         ("plugin", "version") => manifest.version = value,
@@ -339,14 +384,20 @@ fn assign_scalar(manifest: &mut PluginManifest, section: &str, key: &str, value:
         ("ios.entitlements", _) => {
             manifest.ios.entitlements.insert(key.to_string(), value);
         }
-        ("android", "min_sdk") => manifest.android.min_sdk = value.parse().ok(),
+        ("android", "min_sdk") => {
+            manifest.android.min_sdk = Some(value.parse().map_err(|_| format!("min_sdk = {value} is no number of an Android API"))?);
+        }
         ("android", "aar_url") => manifest.android.aar_url = Some(value),
         ("android", "aar_sha256") => manifest.android.aar_sha256 = Some(value),
         _ => {}
     }
+    Ok(())
 }
 
-fn assign_array(manifest: &mut PluginManifest, section: &str, key: &str, items: Vec<String>) {
+fn assign_array(manifest: &mut PluginManifest, section: &str, key: &str, items: Vec<String>) -> Result<(), String> {
+    if MANIFEST_KEYS.iter().any(|(of, known)| *of == section && known.contains(&key)) && !LISTS.contains(&key) {
+        return Err(format!("`{key}` takes one value and no list"));
+    }
     match (section, key) {
         ("plugin", "native") => manifest.native.extend(items),
         ("android", "permissions") => manifest.android.permissions.extend(items),
@@ -364,6 +415,7 @@ fn assign_array(manifest: &mut PluginManifest, section: &str, key: &str, items: 
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn encode_list(items: &[String]) -> String {
@@ -734,6 +786,8 @@ const GENERATED_PLUGINS_DIR: &str = ".scion/plugins";
 struct RegisteredPlugin {
     slug: String,
     path: String,
+    /// What the app leaves out of the plugin's manifest and knows it.
+    without: Vec<String>,
     tables: Vec<String>,
     overrides: PluginManifest,
 }
@@ -746,6 +800,33 @@ impl RegisteredPlugin {
             self.path.clone()
         };
         project_root.join(relative).join("scion-plugin.toml")
+    }
+
+    /// What `manifest` declares for `phone` and the app does not have, because its table in `scion.toml` stands in the
+    /// place of the plugin's and does not name it.
+    fn left_out(&self, manifest: &PluginManifest, phone: &str) -> Vec<String> {
+        let has = |table: &str| self.tables.iter().any(|t| t == table);
+        let mut missing: Vec<String> = Vec::new();
+        if phone == "ios" {
+            let (theirs, ours) = (&manifest.ios, &self.overrides.ios);
+            for (table, theirs, ours) in [("ios.info_plist", &theirs.info_plist, &ours.info_plist), ("ios.entitlements", &theirs.entitlements, &ours.entitlements)] {
+                for (key, value) in theirs.iter().filter(|_| has(table)) {
+                    match (ours.get(key).map(|value| plist_value(value)), plist_value(value)) {
+                        (None, _) => missing.push(key.clone()),
+                        (Some(PlistValue::List(kept)), PlistValue::List(all)) => {
+                            missing.extend(all.into_iter().filter(|item| !kept.contains(item)).map(|item| format!("{key}={item}")));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else if has("android") {
+            let (theirs, ours) = (&manifest.android, &self.overrides.android);
+            missing.extend(theirs.permissions.iter().filter(|it| !ours.permissions.contains(it)).cloned());
+            missing.extend(theirs.activities.iter().filter(|it| !ours.activities.contains(it)).cloned());
+        }
+        missing.retain(|key| !self.without.contains(key));
+        missing
     }
 
     /// Replaces the parts of `manifest` that `scion.toml` has a table for.
@@ -767,6 +848,33 @@ impl RegisteredPlugin {
             }
         }
     }
+}
+
+/// What the plugins of `package` declare for `phone` and its `scion.toml` leaves out, one line for each plugin. A table
+/// there stands in the place of the plugin's own, so that an app can drop a permission; a key that the plugin gained
+/// later is left out the same way, and iOS ends an app that touches the microphone without its text.
+pub(crate) fn left_out_by_app(project_root: &Path, package: &str, phone: &str) -> Result<Vec<String>, String> {
+    let member = workspace_packages(project_root).remove(package).filter(|dir| dir.canonicalize().ok() != project_root.canonicalize().ok());
+    let mut notes = Vec::new();
+    for root in [Some(project_root), member.as_deref()].into_iter().flatten() {
+        for plugin in load_registered_plugins(root)? {
+            let path = plugin.manifest_path(root);
+            if !path.is_file() {
+                continue;
+            }
+            let missing = plugin.left_out(&read_manifest(&path)?, phone);
+            if !missing.is_empty() {
+                notes.push(format!(
+                    "{}: scion.toml leaves out {}, which the plugin declares. Add it to the plugin's tables there, or say \
+                     without = [..] under [plugins.{}] if the app does not want it",
+                    plugin.slug,
+                    missing.join(", "),
+                    plugin.slug
+                ));
+            }
+        }
+    }
+    Ok(notes)
 }
 
 fn load_registered_plugins(project_root: &Path) -> Result<Vec<RegisteredPlugin>, String> {
@@ -816,10 +924,12 @@ fn parse_registered_plugins(src: &str) -> Result<Vec<RegisteredPlugin>, String> 
         .into_iter()
         .map(|(mut plugin, body)| {
             let named = format!("[plugin]\nname = \"{}\"\n{body}", plugin.slug);
-            plugin.overrides = parse_plugin_manifest(&named)
+            plugin.overrides = parse_manifest(&named, &["crate", "tier", "path", "secrets", "without"])
                 .map_err(|e| format!("scion.toml [plugins.{}]: {e}", plugin.slug))?;
             let path = section_value(&body, "plugin", "path");
             plugin.path = path.map(|raw| parse_toml_scalar(&raw)).transpose()?.unwrap_or_default();
+            let without = section_value(&body, "plugin", "without");
+            plugin.without = without.map(|raw| parse_toml_string_array(&raw)).transpose()?.unwrap_or_default();
             Ok(plugin)
         })
         .collect()
@@ -1370,10 +1480,7 @@ fn plugin_readme(entry: &PluginEntry, language: AndroidLanguage) -> String {
     };
     let build = match language {
         AndroidLanguage::Java => "Every Scion build compiles both adapters into the app: the Swift with Xcode, the Java with a JDK.",
-        AndroidLanguage::Kotlin => {
-            "Every Scion build compiles both adapters into the app: the Swift with Xcode, the Kotlin with Gradle. Run\n\
-             `scion plugin lock` once, and commit what it writes."
-        }
+        AndroidLanguage::Kotlin => "Every Scion build compiles both adapters into the app: the Swift with Xcode, the Kotlin with Gradle.",
     };
     let ty = pascal_case(&entry.slug);
     let ident = entry.slug.replace('-', "_");
@@ -1427,7 +1534,7 @@ fn new_command(args: &[String]) -> Result<String, String> {
     let added = new_plugin(dir, &entry, language)?;
     let (extension, compiled) = match language {
         AndroidLanguage::Java => ("java", "every Android build compiles it"),
-        AndroidLanguage::Kotlin => ("kt", "every Android build compiles it, with Gradle: run `scion plugin lock` once"),
+        AndroidLanguage::Kotlin => ("kt", "every Android build compiles it, with Gradle"),
     };
     Ok(format!(
         "+ {slug}: scaffolded {path}\n    - Rust API: {path}/src/lib.rs ({ty}::linked())\n    - iOS adapter: {path}/native/ios/{ty}Plugin.swift (every iOS build compiles it)\n    - Android adapter: {path}/native/android/{ty}Plugin.{extension} ({compiled})\n    - Guide: {path}/README.md\nUpdated Cargo.toml and scion.toml.\n",
@@ -1446,20 +1553,41 @@ fn lock_command(args: &[String]) -> Result<String, String> {
     }
     let root = PathBuf::from(flags.get("--dir").copied().unwrap_or("."));
     let package = crate::ship::resolve_package(&root, flags.get("--package").map(ToString::to_string));
-    let mut opts = crate::ship::ShipOptions::for_app(crate::ship::ShipPlatform::Ios, &package, root.clone())?;
-    let settings = crate::release::ReleaseSettings::resolve(&mut opts)?;
-    let mut out = String::new();
-    if let Some(lock) = crate::xcode::lock_packages(&opts, &settings)? {
-        let _ = writeln!(out, "+ {} pins the Swift packages and what they pull in. Commit it.", lock.display());
+    let ios = || {
+        let mut opts = crate::ship::ShipOptions::for_app(crate::ship::ShipPlatform::Ios, &package, root.clone())?;
+        let settings = crate::release::ReleaseSettings::resolve(&mut opts)?;
+        crate::xcode::lock_packages(&opts, &settings)
+    };
+    let android = || crate::gradle::lock_libraries(&crate::ship::ShipOptions::for_app(crate::ship::ShipPlatform::Android, &package, root.clone())?);
+    locked([
+        ("iOS", ios(), "pins the Swift packages and what they pull in"),
+        ("Android", android(), "has the SHA-256 of everything Maven brings into the app"),
+    ])
+}
+
+/// A phone, where its lock is if it has something to lock, and what the lock is for.
+type LockedHalf<'a> = (&'a str, Result<Option<PathBuf>, String>, &'a str);
+
+/// What came of locking each phone's half. One that cannot be locked here, such as Swift packages without a Mac, does not
+/// keep the other from it, and the command still fails.
+fn locked(halves: [LockedHalf<'_>; 2]) -> Result<String, String> {
+    let (mut done, mut failed) = (String::new(), Vec::new());
+    for (phone, end, what) in halves {
+        match end {
+            Ok(Some(lock)) => {
+                let _ = writeln!(done, "+ {} {what}. Commit it.", lock.display());
+            }
+            Ok(None) => {}
+            Err(why) => failed.push(format!("{phone} is not locked: {why}")),
+        }
     }
-    let android = crate::ship::ShipOptions::for_app(crate::ship::ShipPlatform::Android, &package, root)?;
-    if let Some(lock) = crate::gradle::lock_libraries(&android)? {
-        let _ = writeln!(out, "+ {} has the SHA-256 of everything Maven brings into the app. Commit it.", lock.display());
+    if !failed.is_empty() {
+        return Err(format!("{}{}", if done.is_empty() { String::new() } else { format!("only a part is done.\n{done}") }, failed.join("\n")));
     }
-    if out.is_empty() {
-        out.push_str("Nothing to lock: no plugin of this app takes anything from Swift packages or Maven.\n");
+    if done.is_empty() {
+        done.push_str("Nothing to lock: no plugin of this app takes anything from Swift packages or Maven.\n");
     }
-    Ok(out)
+    Ok(done)
 }
 
 /// Writes the plugin crate for `entry` under `plugins/` and registers it in the app. Returns the
@@ -1991,7 +2119,7 @@ fn adapter_notes(entry: &PluginEntry, language: AndroidLanguage) -> Vec<String> 
             let file = if language == AndroidLanguage::Kotlin { format!("{name}Plugin.kt") } else { format!("{name}Plugin.java") };
             let with = match (libraries.is_empty(), language) {
                 (true, AndroidLanguage::Java) => String::new(),
-                (true, AndroidLanguage::Kotlin) => format!(", with Gradle. {gradle}"),
+                (true, AndroidLanguage::Kotlin) => ", with Gradle".to_string(),
                 (false, _) => format!(" with {libraries}. {gradle}"),
             };
             let with = with.trim_end_matches('.');
@@ -2030,6 +2158,68 @@ fn relative_path(from: &Path, to: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_half_that_cannot_be_locked_does_not_keep_the_other_from_it() {
+        let lock = || Ok(Some(PathBuf::from("app/verification-metadata.xml")));
+        let error = locked([("iOS", Err("blocked: Xcode resolves Swift packages".into()), "x"), ("Android", lock(), "has the SHA-256")]).unwrap_err();
+        assert!(error.contains("+ app/verification-metadata.xml has the SHA-256") && error.contains("iOS is not locked: blocked: Xcode"), "{error}");
+        assert!(locked([("iOS", Ok(None), "x"), ("Android", lock(), "y")]).unwrap().contains("Commit it"));
+        assert!(locked([("iOS", Ok(None), "x"), ("Android", Ok(None), "y")]).unwrap().contains("Nothing to lock"));
+    }
+
+    /// The app's table stands in the place of the plugin's, so what the plugin asks for later never reaches the app. iOS
+    /// ends an app that opens the microphone without its text.
+    #[test]
+    fn a_key_the_plugin_gained_is_named_until_the_app_says_it_does_without() {
+        let app = crate::ship::TempDirGuard::new("left_out").unwrap();
+        let write = |path: &str, text: &str| {
+            fs::create_dir_all(app.path().join(path).parent().unwrap()).unwrap();
+            fs::write(app.path().join(path), text).unwrap();
+        };
+        write("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        write("src/lib.rs", "");
+        write("plugins/lens/Cargo.toml", "[package]\nname = \"scion-plugin-lens\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        let plugin = |info: &str, android: &str| {
+            write("plugins/lens/scion-plugin.toml", &format!("[plugin]\nname = \"scion-plugin-lens\"\n[ios.info_plist]\nNSCameraUsageDescription = \"Lens\"\n{info}\n[android]\npermissions = [\"android.permission.CAMERA\"{android}]\n"));
+        };
+        let registered = |without: &str| {
+            write("scion.toml", &format!("[plugins.lens]\npath = \"plugins/lens\"\n{without}\n[plugins.lens.ios.info_plist]\nNSCameraUsageDescription = \"My words\"\n[plugins.lens.android]\npermissions = [\"android.permission.CAMERA\"]\n"));
+        };
+        let left_out = |phone: &str| left_out_by_app(app.path(), "app", phone).unwrap();
+        plugin("", "");
+        registered("");
+        assert_eq!((left_out("ios"), left_out("android")), (Vec::new(), Vec::new()), "another text is a text");
+
+        plugin("NSMicrophoneUsageDescription = \"Sound\"", ", \"android.permission.RECORD_AUDIO\"");
+        for (phone, key) in [("ios", "NSMicrophoneUsageDescription"), ("android", "android.permission.RECORD_AUDIO")] {
+            let notes = left_out(phone);
+            assert!(notes.len() == 1 && notes[0].starts_with(&format!("lens: scion.toml leaves out {key}, ")), "{notes:?}");
+        }
+        registered("without = [\"NSMicrophoneUsageDescription\"]");
+        assert_eq!(left_out("ios"), Vec::<String>::new());
+        assert_eq!(left_out("android").len(), 1);
+    }
+
+    /// A key that the parser does not know was dropped, and the app went without what it asks for.
+    #[test]
+    fn a_manifest_says_what_it_does_not_know() {
+        for (text, why) in [
+            ("[plugin]\nname = \"a\"\nnativ = [\"ios\"]", "line 3: [plugin] has no key `nativ`"),
+            ("[plugin]\nname = \"a\"\n[android]\npermission = [\"x\"]", "[android] has no key `permission`"),
+            ("[plugin]\nname = \"a\"\n[ios]\nframework = [\"x\"]", "[ios] has no key `framework`"),
+            ("[plugin]\nname = \"a\"\n[ios.infoplist]\nA = \"x\"", "there is no section [ios.infoplist]"),
+            ("[plugin]\nname = \"a\"\n[android]\npermissions = \"x\"", "`permissions` takes a list"),
+            ("[plugin]\nname = \"a\"\n[android]\naar_url = [\"x\"]", "`aar_url` takes one value"),
+            ("[plugin]\nname = \"a\"\n[android]\nmin_sdk = \"eight\"", "min_sdk = eight"),
+            ("[plugin]\nname = \"a\"\npath = \"x\"", "[plugin] has no key `path`"),
+        ] {
+            let error = parse_plugin_manifest(text).unwrap_err();
+            assert!(error.contains(why), "{why}: {error}");
+        }
+        // Every key is free here, and a section of somebody else is theirs.
+        parse_plugin_manifest("[plugin]\nname = \"a\"\n[ios.info_plist]\nNSAnything = \"x\"\n[ai]\nbackend = \"hybrid\"\n").unwrap();
+    }
 
     #[test]
     fn a_defect_of_an_entry_is_said_to_whoever_adds_it() {

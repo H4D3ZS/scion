@@ -622,11 +622,11 @@ fn kotlin_is_written_only_when_asked_for() {
     let wallet = "plugins/scion-plugin-wallet";
     assert!(app.read(&format!("{wallet}/native/android/WalletPlugin.kt")).contains("class WalletPlugin : ScionPlugin(\"wallet\")"));
     assert!(app.read(&format!("{wallet}/src/lib.rs")).contains("include_str!(\"../native/android/WalletPlugin.kt\")"));
-    assert!(app.read(&format!("{wallet}/README.md")).contains("scion plugin lock"));
+    assert!(app.read(&format!("{wallet}/README.md")).contains("the Kotlin with Gradle"));
     assert!(!app.0.join(wallet).join("native/android/WalletPlugin.java").exists());
 
     let added = stdout(&["plugin", "add", "ble", "device-power", "--dir", dir, "--kotlin"]);
-    assert!(added.contains("compiles it, with Gradle. Run `scion plugin lock` once"), "{added}");
+    assert!(added.contains("compiles it, with Gradle"), "{added}");
     assert!(app.0.join(".scion/plugins/scion-plugin-ble/adapters/android/BlePlugin.kt.tmpl").is_file());
     // The one that is written is in Java, and saying Kotlin does not lose it.
     assert!(added.contains("the adapter is written, in Java whatever `--kotlin` says"), "{added}");

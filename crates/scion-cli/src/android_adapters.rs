@@ -57,12 +57,13 @@ pub(crate) struct Adapters {
 pub(crate) fn find(project_root: &Path, package: &str) -> Result<Adapters, String> {
     let mut found = Adapters::default();
     for (dir, plugin) in app_plugin_crates(project_root, package)? {
-        // What SCION005 asks, so that nothing is compiled that `scion check` refuses.
-        if !crate::plugin::has_native_half(&dir, "android") {
-            continue;
-        }
         let half = std::path::absolute(dir.join("native/android")).map_err(|e| e.to_string())?;
         let (java, kotlin) = sources(&half)?;
+        // What SCION005 asks, so that nothing is compiled that `scion check` refuses.
+        if !crate::plugin::has_native_half(&dir, "android") {
+            crate::plugin::refuse_unnamed_half(&plugin, "android", java.first().or(kotlin.first()))?;
+            continue;
+        }
         let android = plugin.android;
         // The adapter can be in the archive.
         found.archives.extend(android.aar_url.iter().map(|url| (plugin.name.clone(), url.clone())));
@@ -104,6 +105,7 @@ pub(crate) fn find(project_root: &Path, package: &str) -> Result<Adapters, Strin
         found.kotlin.extend(kotlin);
         found.dirs.push(half);
     }
+    found.notes.extend(crate::plugin::left_out_by_app(project_root, package, "android")?);
     Ok(found)
 }
 
@@ -139,7 +141,10 @@ fn sources(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
             }
             match path.extension().and_then(|extension| extension.to_str()) {
                 Some("java") => java.push(path),
-                Some("kt" | "kts") => kotlin.push(path),
+                Some("kt") => kotlin.push(path),
+                Some(what @ ("kts" | "gradle" | "c" | "cc" | "cpp" | "rs" | "so" | "jar" | "aar" | "aidl" | "xml")) => {
+                    return Err(not_compiled(&path, what, "Java and Kotlin"));
+                }
                 _ => {}
             }
         }
@@ -147,6 +152,11 @@ fn sources(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     java.sort();
     kotlin.sort();
     Ok((java, kotlin))
+}
+
+/// What a file that no build would take is refused with. Left out, it would be missed on a phone.
+pub(crate) fn not_compiled(path: &Path, what: &str, instead: &str) -> String {
+    format!("{} would be left out of the app: no build of Scion takes a .{what} file there, only {instead}", path.display())
 }
 
 impl Adapters {
@@ -427,12 +437,22 @@ mod tests {
         let nothing = App::new("maven = [\"com.pay:sdk:1.0\"]").find().unwrap();
         assert!(nothing.notes.len() == 1 && nothing.notes[0].contains("scion-plugin-pay: it has no Android adapter"), "{:?}", nothing.notes);
 
-        // A plugin that has no half for Android, or that does not say so, has nothing to compile and to miss.
+        // Without a word in the manifest the adapter would be left out, and nobody would know before a phone does.
         let silent = App::new("");
         silent.write("plugins/pay/scion-plugin.toml", "[plugin]\nname = \"scion-plugin-pay\"\nnative = [\"ios\"]\n");
         silent.write("plugins/pay/native/android/PayPlugin.java", PAY);
-        let silent = silent.find().unwrap();
-        assert!(silent.notes.is_empty() && silent.sources.is_empty());
+        let error = silent.find().unwrap_err();
+        assert!(error.contains("scion-plugin-pay") && error.contains("PayPlugin.java") && error.contains("native"), "{error}");
+        fs::remove_dir_all(silent.0.path().join("plugins/pay/native")).unwrap();
+        assert!(silent.find().unwrap().notes.is_empty());
+
+        for (file, why) in [("pay.cpp", "a .cpp file"), ("libs/pay.jar", "a .jar file"), ("res/pay.xml", "a .xml file")] {
+            let app = App::new("");
+            app.write("plugins/pay/native/android/PayPlugin.java", PAY);
+            app.write(&format!("plugins/pay/native/android/{file}"), "");
+            let error = app.find().unwrap_err();
+            assert!(error.contains("would be left out") && error.contains(why), "{error}");
+        }
     }
 
     /// The runner's dex stays the pinned one, byte for byte, and the adapters are in the next.

@@ -127,6 +127,20 @@ fn stages_parse_and_bind_to_channels() {
     assert!(BuildStage::parse("prod").is_err());
 }
 
+/// The locks of the native packages are at the root of a workspace, which is no crate that the app depends on. A cached
+/// shell with the library they had before must not ship.
+#[test]
+fn a_changed_lock_of_native_packages_is_another_fingerprint() {
+    let sandbox = Sandbox::new();
+    let mut seen = BTreeSet::from([sandbox.fingerprint(|_| {})]);
+    for lock in ["Package.resolved", "verification-metadata.xml"] {
+        for text in ["one", "two"] {
+            sandbox.write(&format!("app/{lock}"), text);
+            assert!(seen.insert(sandbox.fingerprint(|_| {})), "{lock} {text}");
+        }
+    }
+}
+
 #[test]
 fn fingerprint_ignores_the_order_of_its_inputs() {
     let build = |toml: &str, plugin: &str, lock: &str| {

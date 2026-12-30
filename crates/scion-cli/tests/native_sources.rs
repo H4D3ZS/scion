@@ -57,6 +57,7 @@ fn a_plugin_keeps_its_native_half_in_its_own_two_directories() {
     for path in [
         "plugins/pay/native/ios/PayPlugin.swift",
         "plugins/pay/native/ios/PayPlugin.m",
+        "plugins/pay/native/ios/PayPlugin.mm",
         "plugins/pay/native/ios/PayPlugin.h",
         "plugins/pay/native/ios/extensions/widget/Widget.swift",
         "plugins/pay/native/android/PayPlugin.kt",
