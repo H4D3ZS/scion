@@ -33,6 +33,7 @@ members = [
     "examples/scion-commerce-wasm",
     "examples/android-contract-probe",
     "examples/plugin-probe",
+    "plugins/store-contract",
     "apps/scion-go",
     "apps/scion-remote",
 ]
@@ -78,6 +79,7 @@ scion-ui = { path = "crates/scion-ui", version = "0.1.0" }
 scion = { package = "scion-framework", path = "crates/scion", version = "0.1.0" }
 scion-net = { path = "crates/scion-net", version = "0.1.0", default-features = false }
 scion-ios-deploy = { path = "crates/scion-ios-deploy", version = "0.1.0" }
+scion-store-contract = { path = "plugins/store-contract", version = "0.1.0" }
 
 [profile.dev]
 opt-level = 0
