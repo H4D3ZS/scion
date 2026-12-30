@@ -353,3 +353,30 @@ fn a_button_stops_growing_where_its_longest_word_fills_the_page() {
         assert!(scale > 1.0 || limit("Manage subscription").is_none(), "nothing changes at the usual size");
     }
 }
+
+/// Labels in scripts without spaces, about as wide as the English one.
+const LABELS: [&str; 4] =
+    ["Notifications and privacy", "通知とプライバシーの設定を変更する画面へ", "通知与隐私设置以及更多的个人偏好选项", "การแจ้งเตือนและความเป็นส่วนตัวของคุณ"];
+
+/// The whole label was taken for one word, which left no room for the symbol and the chevron at the usual size.
+#[test]
+fn a_row_keeps_its_symbol_and_its_chevron_in_every_script() {
+    for label in LABELS {
+        let mut rt = Runtime::with_viewport(Viewport { width: 393.0, height: 900.0, ..Viewport::default() });
+        rt.build(|cx| {
+            list_row(cx, "bell.fill", label, Theme::light());
+        });
+        let symbols = rt.nodes().filter(|(_, n)| n.kind == WidgetKind::Image).count();
+        assert_eq!(symbols, 2, "{label}");
+    }
+}
+
+/// And as a title it never grew with the user's type.
+#[test]
+fn a_title_grows_with_the_type_in_every_script() {
+    let viewport = Viewport { width: 393.0, height: 900.0, font_scale: 3.1, ..Viewport::default() };
+    for label in LABELS {
+        let style = title_that_fits(viewport, TextStyle::title(Theme::light()), label);
+        assert!(style.max_scale.is_none_or(|most| most > 1.4), "{label}: {:?}", style.max_scale);
+    }
+}

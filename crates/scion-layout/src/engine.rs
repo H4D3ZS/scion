@@ -641,22 +641,12 @@ impl LayoutEngine {
     }
 }
 
-/// Whether a line may end at `c`. Not at a space that was written to keep two parts together, as in "1h 30m".
-#[must_use]
-pub fn ends_a_line(c: char) -> bool {
-    c.is_whitespace() && !matches!(c, '\u{A0}' | '\u{202F}' | '\u{2007}')
-}
-
 /// The width of the longest word of `text`, rounded up so that the word fits in it.
 fn longest_word(measurer: &mut dyn TextMeasurer, text: &str, size: f32, weight: u16, traits: crate::TextTraits) -> f32 {
     let one_line = crate::TextTraits { max_lines: 1, rich: false, ..traits };
     let mut widest = |text: &str, size: f32, weight: u16| {
-        let words = text.split(ends_a_line).map(|word| {
-            // Scripts without spaces, from Thai on, break anywhere. A few letters keep them from standing in a column.
-            let end = word.char_indices().filter(|(_, c)| *c >= '\u{0E00}').nth(4).map_or(word.len(), |(at, _)| at);
-            measurer.measure_with_traits(&word[..end], size, weight, one_line, None).0
-        });
-        words.fold(0.0, f32::max).ceil()
+        let widths = crate::words::unbroken(text).map(|piece| measurer.measure_with_traits(piece, size, weight, one_line, None).0);
+        widths.fold(0.0, f32::max).ceil()
     };
     if !traits.rich {
         return widest(text, size, weight);

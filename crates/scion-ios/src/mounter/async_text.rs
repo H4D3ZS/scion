@@ -227,7 +227,7 @@ fn render(job: &Job) -> Option<Retained<UIImage>> {
 fn wrapped_title(text: &str, font: &UIFont, color: Option<&UIColor>, setting: &Setting, size: CGSize) -> Option<(text_layout::Lines, CGFloat)> {
     /// Kept clear at both sides where there is room for it: a button does not say what its own padding is.
     const SIDE: CGFloat = 8.0;
-    if !text.trim().contains(char::is_whitespace) {
+    if !scion_layout::can_wrap(text) {
         return None;
     }
     let centered = Setting { align: NSTextAlignment::Center, max_lines: 0, ..*setting };
@@ -349,7 +349,7 @@ pub(crate) struct Fit {
 /// The word around `end`, when a line ends inside one. Scripts that are written without spaces break anywhere.
 #[cfg(scion_capture)]
 fn word_across(units: &[u16], end: usize) -> Option<String> {
-    let letter = |unit: &u16| char::from_u32(u32::from(*unit)).is_some_and(|c| c.is_alphanumeric() && u32::from(c) < 0x2E80);
+    let letter = |unit: &u16| char::from_u32(u32::from(*unit)).is_some_and(|c| c.is_alphanumeric() && !scion_layout::needs_no_space(c));
     if end == 0 || end >= units.len() || !letter(&units[end - 1]) || !letter(&units[end]) {
         return None;
     }

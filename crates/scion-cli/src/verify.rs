@@ -1895,9 +1895,9 @@ fn is_value(text: &str) -> bool {
 }
 
 /// Whether a line can only break around `word`. Not so for an address, a compound, and the scripts that are written without
-/// spaces, from Thai on.
+/// spaces.
 fn breaks_nowhere(word: &str) -> bool {
-    word.chars().count() > 1 && word.chars().all(|c| c < '\u{0E00}' && !matches!(c, '-' | '/' | '@' | '_' | '\u{AD}'))
+    word.chars().count() > 1 && word.chars().all(|c| !scion_layout::needs_no_space(c) && !matches!(c, '-' | '/' | '@' | '_' | '\u{AD}'))
 }
 
 fn placeholder_tell(text: &str) -> Option<&'static str> {

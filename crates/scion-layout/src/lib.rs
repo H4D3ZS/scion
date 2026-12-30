@@ -23,8 +23,10 @@ pub use crate::style::{
     SAFE_TOP_TAG, UNDER_BAR_TAG,
 };
 mod traits;
+mod words;
 
-pub use crate::engine::{LayoutEngine, ends_a_line};
+pub use crate::engine::LayoutEngine;
+pub use crate::words::{can_wrap, ends_a_line, needs_no_space, unbroken};
 pub use crate::glyph_cache::{CachedTextMeasurer, GlyphRunCache};
 pub use crate::hit::{HitShape, MIN_TOUCH_TARGET, hit_test_frame, hit_test_shape};
 pub use crate::measure::{MockTextMeasurer, TextMeasurer, register_fonts};

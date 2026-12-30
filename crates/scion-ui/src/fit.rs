@@ -188,7 +188,7 @@ impl Fit {
     /// How wide the longest word of `text` is: the least `text` can be given.
     #[must_use]
     pub fn word(self, text: &str, style: TextStyle) -> f32 {
-        text.split(scion_layout::ends_a_line).map(|word| self.line(word, style)).fold(0.0, f32::max)
+        scion_layout::unbroken(text).map(|piece| self.line(piece, style)).fold(0.0, f32::max)
     }
 
     /// Whether `widths` fit beside each other, with `gap` between them.
@@ -232,8 +232,9 @@ fn width_at(text: &str, style: TextStyle, size: f32) -> f32 {
 /// line; this one could only be broken.
 #[must_use]
 pub fn title_that_fits(viewport: Viewport, style: TextStyle, title: &str) -> TextStyle {
-    let longest = title.split(scion_layout::ends_a_line).max_by_key(|word| word.chars().count()).unwrap_or("");
-    fixed_place(style, longest, Fit::of(viewport).room())
+    let wide = |piece: &str| width_at(piece, style, style.size);
+    let widest = scion_layout::unbroken(title).max_by(|a, b| wide(a).total_cmp(&wide(b))).unwrap_or("");
+    fixed_place(style, widest, Fit::of(viewport).room())
 }
 
 /// `strip`, a view that scrolls sideways, from one edge of the window to the other, with its first child in line with the page.
