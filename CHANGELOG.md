@@ -4,6 +4,42 @@ All notable changes to Project Scion. This project follows [Semantic Versioning]
 
 ## [Unreleased]
 
+### What the user left is there again (`scion-core`, `scion-router`, `scion-platform`, `scion-ios`, `scion-android`)
+- After the system ended the app in the background, its tabs, stacks, modal screens, fields, switches, choices, open sheets and scroll
+  offsets come back by themselves. iOS keeps them with the scene, Android in the activity's bundle, and both drop them when the user
+  closes the app. `Route::from_route_id` has to know the ids that `route_id` gives.
+- `cx.restores(signal)` and `cx.restores_as` do the same for state of your own, `cx.persist_store` for a store.
+- A field that masks its text, or asks for a password or a code, is never saved; `.private()` marks another one. The boxes for a passcode
+  no longer show their digits in DevTools and `scion mcp`.
+- **Breaking**: `Router::{nav_state, restore_nav_state}`, `Runtime::set_snapshot_sink`, `KvStore::{save_snapshot, load_snapshot}` and
+  `StorageError::Snapshot` are gone. Nothing takes their place, because nobody has to call anything. `Runtime::snapshot_state` takes a
+  function for the scroll offsets.
+- `SaveFile::upgrade` and `sdk::sqlite::Database::migrate` bring along what an earlier version of the app wrote, also when the process
+  ends in the middle. Before, a document of another shape was set aside.
+- A link that is followed closes the sheet of `Router::present_sheet`, which would have covered its screen.
+
+### UIKit's own controls (`scion-ios`, `scion-ui`)
+- The `native_*` components are UIKit's alerts, action sheets, menus, context menus, pickers, steppers, toolbars and sheets, and so are a
+  segmented control and a search field, on iOS. A native tab bar has badges and a search tab (`tab_badges`, `search_tab`), a native title
+  collapses as the page scrolls, and `native_action_sheet_from` points a sheet at what it is about. `scion new` starts with them.
+- A title of a button goes to a second line and is not cut in its middle. A carousel stops at its cards. From right to left, screens come
+  from the left.
+- UIKit no longer adds insets of its own to a scroll view that reaches the edge of the window, a sheet of a dark app is dark on a light
+  phone, and a sheet or dialog that is asked for while the app starts comes.
+
+### Layouts that adapt (`scion-layout`, `scion-ui`, `scion-cli`)
+- In a row with `flex_wrap` nothing is pressed narrower than its longest word, and what does not fit goes to the next line.
+- `Fit` knows the room of a page, a card, a column or a pane, and says which of two forms fits: `row_or_column`, `two_columns`,
+  `title_that_fits`, `fixed_place`, `edge_to_edge`.
+- **Breaking**: `scion verify` fails on a word that is broken inside (`word_broken`), at every type size. `.tag("justify:<why>")` lets one pass.
+
+### An iOS app in a window on a Mac (`scion-ios`, `scion-cli`)
+- `scion dev --platform ios --device mac` runs the same UIKit host under Mac Catalyst, with hot reload, and is what `scion dev` takes when
+  no Simulator is booted and no iPhone is attached. It is not an iPhone; `docs/TESTING.md` says what it proves.
+- `scion verify --native` shows every declared screen in UIKit in eleven looks, with a picture and the tree of native views, and finds what
+  is cut, covered, too small or out of place there. `--device sim` does it on the booted Simulator, `--baseline` compares pictures.
+- `scion device screenshot --platform ios --id mac` has the running app draw its window, without a permission of macOS.
+
 ### Notifications, background work, extensions (`scion-platform`, `scion-ios`, `scion-android`, `scion-cli`)
 - `push::authorize`, `settings`, `schedule`, `pending` and `device_token` are awaited and end in one of six ways. A registration that
   Apple refuses, and a notification that the user did not allow, were reported as done.
