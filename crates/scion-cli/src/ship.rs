@@ -2904,7 +2904,8 @@ pub(crate) fn ship_android(opts: &ShipOptions, mut preflight: PreflightReport) -
         AndroidFormat::Aab if adapters.needs_gradle() => {
             let project = staging.path().join("gradle");
             crate::gradle::write_project(&project, opts, &compiled_libs)?;
-            let built = crate::gradle::build(&project, opts)?;
+            let (built, added) = crate::gradle::build(&project, opts)?;
+            notes.extend(added);
             let out_aab = opts.out_dir.join(format!("{}.aab", opts.package));
             sign_aab(&built, opts)?;
             finished = audit_finished(opts, &mut preflight, "aab", &built, &out_aab, &mut notes)?;

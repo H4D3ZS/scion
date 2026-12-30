@@ -1,9 +1,11 @@
 //! Generates the Gradle project that packages an Android app which has vendor code: a Maven library, a pinned
-//! `.aar` or an adapter in Kotlin. `scion ship --stage` also uses it for every app where a `gradle` is installed.
+//! `.aar` or an adapter in Kotlin. Every other app is packaged without Gradle, for a store as well.
 //! The project lives in Scion's caches, never in the app's own directory.
 //!
-//! Scion declares and Gradle resolves. The app keeps Gradle's dependency verification file, which has the SHA-256
-//! of everything Maven brings; a build takes what is in there, or does not begin.
+//! **Gradle never runs unless everything it loads is held to a checksum that is in a repository** ([`verification`]).
+//! Gradle itself is one version, compared file by file with the one that was released. What the Android Gradle plugin
+//! pulls in is on Scion's own list. What the app's libraries bring is in the app's `verification-metadata.xml`, which
+//! `scion plugin lock` makes.
 //!
 //! Gradle does not run at every edit. What it makes is a *shell*, the app without its Rust library and its assets,
 //! which is kept until something in it changes ([`shell`]).
@@ -16,36 +18,44 @@ use crate::android_adapters::{self, Adapters};
 use crate::paths::{find_android_sdk, find_tool_in_path, home_dir, scion_home};
 use crate::plugin::{PluginManifest, discover_app_plugins, sha256_hex, sha256_path_recursive};
 use crate::release::{copy_guest, find_by_extension, run_logged};
+use crate::release_audit::{files_under, relative};
 use crate::ship::{AndroidFormat, ShipOptions, TempDirGuard, android_manifest, apply_jdk_env};
 use crate::store_audit::MIN_ANDROID_TARGET_SDK;
 use crate::xcode::{cached_plugin_archive, write_file};
 
-/// Compiles Kotlin by itself since version 9.
-const ANDROID_GRADLE_PLUGIN: &str = "9.2.1";
-/// The oldest that takes it.
-const GRADLE: &str = "9.4.1";
+use verification::Checksums;
 
-/// Gradle's dependency verification file, under Gradle's name for it, beside the app's `scion.toml`.
+mod verification;
+
+/// Compiles Kotlin by itself since version 9. What it pulls in is in `bundled/android-gradle/toolchain.sha256`, which
+/// is made anew with every other version.
+const ANDROID_GRADLE_PLUGIN: &str = "9.2.1";
+/// The Gradle that runs, and no other.
+const GRADLE: &str = "9.4.1";
+/// The SHA-256 of `gradle-9.4.1-bin.zip`, as <https://services.gradle.org/distributions/gradle-9.4.1-bin.zip.sha256> has it.
+const GRADLE_ZIP_SHA256: &str = "2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb";
+/// The [`tree_sha256`] of what is in it.
+const GRADLE_TREE_SHA256: &str = "2eed0ec744aa76c7d1b455b7d1fba3692ef6fffe8ae246b3c4b444013f5c3e07";
+
+/// The app's checksums, under Gradle's name for the file, beside its `scion.toml`.
 pub(crate) const LOCK: &str = "verification-metadata.xml";
 const LOCK_IN_PROJECT: &str = "gradle/verification-metadata.xml";
 
-/// The installed `gradle`, if any. It is only needed to create the project's wrapper.
+/// The installed `gradle`, if any. Whatever version it is, all it does is fetch the [`GRADLE`] that Scion runs.
 pub fn find_gradle() -> Option<PathBuf> {
     find_tool_in_path("gradle")
 }
 
-/// The [`GRADLE`] that a wrapper of some project has downloaded already.
-fn downloaded_gradle() -> Option<PathBuf> {
+/// The directory of the [`GRADLE`] that a wrapper has unpacked already, here or for some other project.
+fn unpacked_gradle() -> Option<PathBuf> {
     let home = std::env::var_os("GRADLE_USER_HOME").map_or_else(|| home_dir().join(".gradle"), PathBuf::from);
-    ["bin", "all"].iter().find_map(|kind| {
-        let copies = fs::read_dir(home.join(format!("wrapper/dists/gradle-{GRADLE}-{kind}"))).ok()?;
-        copies.flatten().map(|copy| copy.path().join(format!("gradle-{GRADLE}/bin/gradle"))).find(|gradle| gradle.is_file())
-    })
+    let copies = fs::read_dir(home.join(format!("wrapper/dists/gradle-{GRADLE}-bin"))).ok()?;
+    copies.flatten().map(|copy| copy.path().join(format!("gradle-{GRADLE}"))).find(|dir| dir.join("bin/gradle").is_file())
 }
 
 /// Fails when `adapters` need Gradle and there is none, and says who needs it for what.
 pub(crate) fn require_for(adapters: &Adapters) -> Result<(), String> {
-    if !adapters.needs_gradle() || downloaded_gradle().is_some() || find_gradle().is_some() {
+    if !adapters.needs_gradle() || unpacked_gradle().is_some() || find_gradle().is_some() {
         return Ok(());
     }
     Err(format!(
@@ -55,19 +65,92 @@ pub(crate) fn require_for(adapters: &Adapters) -> Result<(), String> {
     ))
 }
 
-/// Runs Gradle in `dir` with `args`.
-fn run_gradle(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let gradle = if let Some(gradle) = downloaded_gradle() {
-        gradle
+/// A digest of every file in `dir` and of where it is. A link counts too: a release has none, and Gradle follows one, to
+/// a script in its `init.d` for example.
+fn tree_sha256(dir: &Path) -> Result<String, String> {
+    let (mut rows, mut pending) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(at) = pending.pop() {
+        let fail = |e: std::io::Error| format!("cannot read {}: {e}", at.display());
+        for entry in fs::read_dir(&at).map_err(fail)? {
+            let entry = entry.map_err(fail)?;
+            let (path, kind) = (entry.path(), entry.file_type().map_err(fail)?);
+            let digest = if kind.is_dir() {
+                pending.push(path);
+                continue;
+            } else if kind.is_file() {
+                scion_ota::sha256_hex(&fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?)
+            } else {
+                "is no file".to_string()
+            };
+            rows.push(format!("{} {digest}\n", relative(&path, dir).replace('\\', "/")));
+        }
+    }
+    rows.sort();
+    Ok(scion_ota::sha256_hex(rows.concat().as_bytes()))
+}
+
+/// The `gradle` in `dir`, if every file there is the one that Gradle released.
+fn released(dir: &Path) -> Result<PathBuf, String> {
+    let found = tree_sha256(dir)?;
+    if found == GRADLE_TREE_SHA256 {
+        Ok(dir.join("bin/gradle"))
     } else {
-        let mut wrapper = Command::new(find_gradle().ok_or("gradle is not installed")?);
-        apply_jdk_env(&mut wrapper);
-        run_logged(wrapper.args(["wrapper", "--no-daemon"]).current_dir(dir), "gradle wrapper")?;
-        dir.join("gradlew")
-    };
-    let mut command = Command::new(gradle);
+        Err(format!(
+            "the Gradle in {} is not Gradle {GRADLE} as it was released: something in it was changed, added or lost. It \
+             was not started. Delete that directory, and the next build fetches it again",
+            dir.display()
+        ))
+    }
+}
+
+/// The Gradle to run. If it is not here yet the installed one fetches it, in an empty project and held to its SHA-256.
+fn gradle() -> Result<PathBuf, String> {
+    if let Some(dir) = unpacked_gradle() {
+        return released(&dir);
+    }
+    fetch(&find_gradle().ok_or("gradle is not installed")?)?;
+    released(&unpacked_gradle().ok_or("the wrapper fetched Gradle, and it is not where wrappers put it")?)
+}
+
+fn fetch(installed: &Path) -> Result<(), String> {
+    let empty = TempDirGuard::new("gradle_wrapper")?;
+    write_file(&empty.path().join("settings.gradle.kts"), b"")?;
+    let mut wrapper = Command::new(installed);
+    apply_jdk_env(&mut wrapper);
+    wrapper.args(["wrapper", "--no-daemon", "--gradle-version", GRADLE, "--gradle-distribution-sha256-sum", GRADLE_ZIP_SHA256]);
+    run_logged(wrapper.current_dir(empty.path()), "gradle wrapper")?;
+    let mut fetch = Command::new(empty.path().join("gradlew"));
+    apply_jdk_env(&mut fetch);
+    run_logged(fetch.arg("--version").current_dir(empty.path()), "gradlew --version")
+}
+
+/// Whether Gradle holds what it loads to the project's checksums.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checks {
+    /// Whatever the developer's own properties say: an option on the command line beats them.
+    Strict,
+    /// To write the checksums of libraries that nobody has locked yet ([`lock_libraries`]).
+    Write,
+}
+
+fn run_gradle(dir: &Path, checks: Checks, tasks: &[&str]) -> Result<(), String> {
+    let mut command = Command::new(gradle()?);
     apply_jdk_env(&mut command);
-    run_logged(command.args(args).args(["--no-daemon", "--console=plain"]).current_dir(dir), &format!("gradle {}", args.join(" ")))
+    match checks {
+        Checks::Strict => command.args(["--dependency-verification", "strict"]),
+        Checks::Write => command.args(["--write-verification-metadata", "sha256"]),
+    };
+    let name = format!("gradle {}", tasks.join(" "));
+    run_logged(command.args(tasks).args(["--no-daemon", "--console=plain"]).current_dir(dir), &name).map_err(|error| {
+        if checks == Checks::Strict && error.contains("Dependency verification failed") {
+            format!(
+                "Gradle did not go on, because a file is not the one that was locked, or is in no list. If it is of a \
+                 library of the app and is meant to be another, run `scion plugin lock` and look at what changes in {LOCK}.\n{error}"
+            )
+        } else {
+            error
+        }
+    })
 }
 
 /// Writes a Gradle project for the app `opts` ships to `dir`, with the compiled `libs`, its assets and the vendor
@@ -78,8 +161,12 @@ pub fn write_project(
     libs: &[(String, PathBuf)],
 ) -> Result<(), String> {
     let mut adapters = android_adapters::find(&opts.project_root, &opts.package)?;
+    if !adapters.needs_gradle() {
+        return Err("this app has no vendor code, and is packaged without Gradle".to_string());
+    }
     let abis: Vec<String> = libs.iter().map(|(abi, _)| abi.clone()).collect();
-    write_host(dir, opts, &mut adapters, &abis, true)?;
+    let checksums = checksums(&opts.project_root, &adapters)?;
+    write_host(dir, opts, &mut adapters, &abis, Some(&checksums))?;
     for note in &adapters.notes {
         eprintln!("[scion ship] {note}");
     }
@@ -97,27 +184,19 @@ pub fn write_project(
     Ok(())
 }
 
-/// Writes the project without the app's own library and assets. `locked` is off only to make the lock.
-fn write_host(dir: &Path, opts: &ShipOptions, adapters: &mut Adapters, abis: &[String], locked: bool) -> Result<(), String> {
+/// Writes the project without the app's own library and assets. It has no `checksums` only when they are being written.
+fn write_host(dir: &Path, opts: &ShipOptions, adapters: &mut Adapters, abis: &[String], checksums: Option<&Checksums>) -> Result<(), String> {
     let plugins = discover_app_plugins(&opts.project_root, &opts.package)?;
     write_file(&dir.join("settings.gradle.kts"), SETTINGS.as_bytes())?;
     let properties = format!("android.useAndroidX=true\nandroid.builtInKotlin={}\n", adapters.has_kotlin());
     write_file(&dir.join("gradle.properties"), properties.as_bytes())?;
     write_file(&dir.join("build.gradle.kts"), build_file(opts, adapters, abis).as_bytes())?;
-    write_file(
-        &dir.join("gradle/wrapper/gradle-wrapper.properties"),
-        format!(
-            "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\n\
-             distributionUrl=https\\://services.gradle.org/distributions/gradle-{GRADLE}-bin.zip\n\
-             zipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n"
-        )
-        .as_bytes(),
-    )?;
     let lock = dir.join(LOCK_IN_PROJECT);
-    if adapters.needs_lock() && locked {
-        write_file(&lock, &read_lock(&opts.project_root, adapters)?)?;
-    } else {
-        let _ = fs::remove_file(&lock);
+    match checksums {
+        Some(checksums) => write_file(&lock, checksums.to_xml().as_bytes())?,
+        None => {
+            let _ = fs::remove_file(&lock);
+        }
     }
     if let Some(sdk) = find_android_sdk() {
         let sdk = sdk.display().to_string().replace('\\', "\\\\");
@@ -134,63 +213,97 @@ fn write_host(dir: &Path, opts: &ShipOptions, adapters: &mut Adapters, abis: &[S
     crate::app_icon::write_android_resources(&res, &crate::app_icon::source(opts)?, opts.splash)?;
 
     copy_runner(&dir.join("libs/scion-runner.jar"), &crate::android_package::runner_aar(&opts.project_root)?)?;
-    let jar = dir.join("libs/scion-adapters.jar");
-    if adapters.needs_gradle() {
-        // Gradle compiles the sources of all of them, where they are.
-        let _ = fs::remove_file(&jar);
-    } else {
-        let work = TempDirGuard::new("android_adapters")?;
-        adapters.jar(find_android_sdk(), &opts.project_root, work.path(), &jar)?;
-    }
     for (plugin, aar) in plugin_aars(&plugins)? {
         copy(&aar, &dir.join(format!("libs/{plugin}.aar")))?;
     }
     Ok(())
 }
 
-/// The app's verification file, if it knows every library that is declared.
-fn read_lock(project_root: &Path, adapters: &Adapters) -> Result<Vec<u8>, String> {
-    let path = project_root.join(LOCK);
+/// Everything that Gradle may load for this app, or why it may not begin.
+fn checksums(project_root: &Path, adapters: &Adapters) -> Result<Checksums, String> {
+    let tools = verification::toolchain()?;
     let fix = "Run `scion plugin lock` and commit the file";
-    let bytes = fs::read(&path).map_err(|_| {
-        format!(
-            "the app has vendor code from Maven ({}) and no {LOCK}, which has the SHA-256 of everything Maven brings. {fix}",
-            adapters.vendor_code().join("; ")
-        )
-    })?;
-    let text = String::from_utf8_lossy(&bytes);
-    // Gradle would switch the check off.
-    if !text.contains("<verify-metadata>true</verify-metadata>") {
-        return Err(format!("{LOCK} does not ask Gradle to verify what it loads. {fix}"));
-    }
-    for library in adapters.coordinates() {
-        let [group, name, version] = library.split(':').collect::<Vec<_>>()[..] else { continue };
-        if !text.contains(&format!("<component group=\"{group}\" name=\"{name}\" version=\"{version}\">")) {
-            return Err(format!("{LOCK} does not have {library}. {fix}"));
+    let all = match read_lock(project_root)? {
+        Some(app) => tools.joined(&app).map_err(|why| format!("{LOCK}: {why}. {fix}"))?,
+        None if adapters.needs_lock() => {
+            return Err(format!(
+                "the app has vendor code from Maven ({}) and no {LOCK}, which has the SHA-256 of everything Maven brings. {fix}",
+                adapters.vendor_code().join("; ")
+            ));
         }
+        None => tools,
+    };
+    match adapters.coordinates().into_iter().find(|library| !all.has(library)) {
+        Some(library) => Err(format!("{LOCK} does not have {library}. {fix}")),
+        None => Ok(all),
     }
-    Ok(bytes)
 }
 
-/// Has Gradle resolve the Maven libraries of the app's plugins, and keeps the SHA-256 of everything it loads in the
-/// app. Returns where, or `None` for an app that takes nothing from Maven.
+/// The checksums the app keeps, if it keeps any.
+fn read_lock(project_root: &Path) -> Result<Option<Checksums>, String> {
+    let path = project_root.join(LOCK);
+    match fs::read_to_string(&path) {
+        Ok(text) => Checksums::read(&text)
+            .map(Some)
+            .map_err(|why| format!("{LOCK} cannot be used: {why}. Delete it, run `scion plugin lock` and commit what that writes")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// Every build that Scion makes, because each loads tools of its own.
+const EVERY_BUILD: [&str; 3] = ["assembleDebug", "assembleRelease", "bundleRelease"];
+
+/// Has Gradle resolve the Maven libraries of the app's plugins, and keeps the SHA-256 of what they bring in the app.
+/// Returns where, or `None` for an app that takes nothing from Maven.
+///
+/// While Gradle writes checksums it checks none. So its tools are loaded first, by an app that has nothing else and
+/// under Scion's own list: they are in Gradle's cache then, and a version that is there is not loaded again. Whatever
+/// is written afterwards is compared with that list, and with what the app had locked before.
 pub(crate) fn lock_libraries(opts: &ShipOptions) -> Result<Option<PathBuf>, String> {
     let mut adapters = android_adapters::find(&opts.project_root, &opts.package)?;
     if !adapters.needs_lock() {
         return Ok(None);
     }
     require_for(&adapters)?;
+    let before = read_lock(&opts.project_root)?.unwrap_or_default();
+    let tools = verification::toolchain()?;
+    let abis = ["arm64-v8a".to_string()];
+
+    let empty = TempDirGuard::new("gradle_tools")?;
+    let kotlin = empty.path().join("kotlin/Empty.kt");
+    write_file(&kotlin, b"package dev.scion.empty\n\ninternal class Empty\n")?;
+    let project = empty.path().join("project");
+    write_host(&project, opts, &mut Adapters::of_kotlin(kotlin), &abis, Some(&tools))?;
+    run_gradle(&project, Checks::Strict, &EVERY_BUILD)?;
+
     let work = TempDirGuard::new("gradle_lock")?;
-    write_host(work.path(), opts, &mut adapters, &["arm64-v8a".to_string()], false)?;
-    // Every build that Scion makes, because each loads tools of its own.
-    run_gradle(work.path(), &["--write-verification-metadata", "sha256", "assembleDebug", "assembleRelease", "bundleRelease"])?;
+    write_host(work.path(), opts, &mut adapters, &abis, None)?;
+    run_gradle(work.path(), Checks::Write, &EVERY_BUILD)?;
+    let written = fs::read_to_string(work.path().join(LOCK_IN_PROJECT)).map_err(|e| format!("Gradle wrote no checksums: {e}"))?;
+    let written = Checksums::read(&written).map_err(|why| format!("the checksums that Gradle wrote cannot be used: {why}"))?;
     let lock = opts.project_root.join(LOCK);
-    copy(&work.path().join(LOCK_IN_PROJECT), &lock)?;
+    write_file(&lock, newly_locked(&written, &tools, &before)?.to_xml().as_bytes())?;
     Ok(Some(lock))
 }
 
+/// What the app has to lock of `written`. A version that is known already has to be the file it was.
+fn newly_locked(written: &Checksums, tools: &Checksums, before: &Checksums) -> Result<Checksums, String> {
+    for (known, whose) in [(tools, "Scion's list of the Android Gradle plugin"), (before, "the app's lock")] {
+        let changed = written.changed_from(known);
+        if !changed.is_empty() {
+            return Err(format!(
+                "these files are not the ones in {whose}, though their version is the same: {}. A version that was \
+                 released does not change, so somebody else's file may have come. Nothing was locked",
+                changed.join(", ")
+            ));
+        }
+    }
+    Ok(written.without(tools))
+}
+
 /// Changes when the way a shell is made does.
-const SHELL_RECIPE: &str = "1";
+const SHELL_RECIPE: &str = "2";
 
 /// The app as Gradle packages it for `abis`, without its Rust library and its assets, unsigned. It is made once and
 /// kept until the vendor code, an adapter, the manifest or a resource changes.
@@ -201,7 +314,8 @@ pub(crate) fn shell(opts: &ShipOptions, adapters: &mut Adapters, abis: &[String]
 fn shell_in(cache: &Path, opts: &ShipOptions, adapters: &mut Adapters, abis: &[String], debug: bool) -> Result<PathBuf, String> {
     require_for(adapters)?;
     let work = TempDirGuard::new("android_shell")?;
-    write_host(work.path(), opts, adapters, abis, true)?;
+    let checksums = checksums(&opts.project_root, adapters)?;
+    write_host(work.path(), opts, adapters, abis, Some(&checksums))?;
     // The build file names the directories of the adapters, and not what is in them.
     let inputs = format!("{SHELL_RECIPE} {debug} {} {}", sha256_path_recursive(work.path())?, adapters.digest()?);
     let (kind, task) = if debug { ("debug", "assembleDebug") } else { ("release", "assembleRelease") };
@@ -212,32 +326,72 @@ fn shell_in(cache: &Path, opts: &ShipOptions, adapters: &mut Adapters, abis: &[S
         let _ = fs::File::open(&dir).and_then(|dir| dir.set_modified(std::time::SystemTime::now()));
     } else {
         eprintln!("[scion android] Gradle packages the vendor code, once until it changes: {}", adapters.vendor_code().join("; "));
-        run_gradle(work.path(), &[task])?;
+        run_gradle(work.path(), Checks::Strict, &[task])?;
         fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         // Written beside its place, so that a build that is stopped leaves no half of one.
         let partial = dir.join(format!("{}.partial", std::process::id()));
         copy(&find_by_extension(&work.path().join("build/outputs/apk").join(kind), "apk")?, &partial)?;
+        // Before the package, which says that the entry is whole.
+        write_file(&dir.join(ADDED), added_to_manifest(work.path())?.join("\n").as_bytes())?;
         fs::rename(&partial, &made).map_err(|e| format!("cannot write {}: {e}", made.display()))?;
         crate::xcode::adapters::forget_old(&dir);
     }
+    adapters.notes.extend(fs::read_to_string(dir.join(ADDED)).unwrap_or_default().lines().map(str::to_string));
     let unpacked = work.path().join("unpacked");
     crate::release::unzip(&made, &unpacked)?;
-    let dexes = fs::read_dir(&unpacked).into_iter().flatten().flatten().map(|entry| entry.path());
-    let dexes: Vec<Vec<u8>> = dexes.filter(|path| path.extension().is_some_and(|it| it == "dex")).filter_map(|path| fs::read(path).ok()).collect();
-    adapters.note_missing_classes(&dexes);
+    adapters.notes.extend(adapters.missing_classes(&unpacked)?);
     Ok(made)
 }
 
-/// Builds the project in `dir`, returning the unsigned `.aab` or `.apk`.
-pub fn build(dir: &Path, opts: &ShipOptions) -> Result<PathBuf, String> {
+/// Beside a shell: what its libraries added to the manifest.
+const ADDED: &str = "added.txt";
+
+/// What the libraries in the project at `dir` have added to the app's manifest, for whoever answers for it in a store:
+/// Gradle merges the permissions and the components of a library, and the app's own files do not show them.
+fn added_to_manifest(dir: &Path) -> Result<Vec<String>, String> {
+    let own = manifest_entries(&dir.join("src/main/AndroidManifest.xml"))?;
+    let merged = dir.join("build/intermediates");
+    let is_merged = |path: &PathBuf| path.ends_with("AndroidManifest.xml") && path.components().any(|part| part.as_os_str().to_string_lossy().starts_with("merged_manifest"));
+    let merged = files_under(&merged).unwrap_or_default().into_iter().find(is_merged).ok_or("Gradle left no merged AndroidManifest.xml to compare")?;
+    let added: Vec<String> = manifest_entries(&merged)?.difference(&own).cloned().collect();
+    Ok(if added.is_empty() { Vec::new() } else { vec![format!("the libraries of this app added to its AndroidManifest.xml: {}", added.join(", "))] })
+}
+
+/// The permissions and components of a manifest, such as `permission android.permission.INTERNET`.
+fn manifest_entries(path: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+    use quick_xml::events::Event;
+    let xml = fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    let mut found = std::collections::BTreeSet::new();
+    loop {
+        match reader.read_event().map_err(|e| format!("{}: {e}", path.display()))? {
+            Event::Eof => return Ok(found),
+            Event::Start(tag) | Event::Empty(tag) => {
+                let kind = tag.name().as_ref().to_string();
+                let kind = match kind.as_str() {
+                    "uses-permission" | "uses-permission-sdk-23" => "permission",
+                    "activity" | "service" | "receiver" | "provider" => kind.as_str(),
+                    _ => continue,
+                };
+                if let Ok(Some(name)) = tag.try_get_attribute("android:name") {
+                    found.insert(format!("{kind} {}", name.value));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Builds the project in `dir`, returning the unsigned `.aab` or `.apk` and what a developer should know of it.
+pub fn build(dir: &Path, opts: &ShipOptions) -> Result<(PathBuf, Vec<String>), String> {
     let (task, output) = match opts.android_format {
         AndroidFormat::Aab => ("bundleRelease", "build/outputs/bundle/release/app-release.aab"),
         AndroidFormat::Apk => ("assembleRelease", "build/outputs/apk/release/app-release-unsigned.apk"),
     };
-    run_gradle(dir, &[task])?;
+    run_gradle(dir, Checks::Strict, &[task])?;
     let artifact = dir.join(output);
     if artifact.is_file() {
-        Ok(artifact)
+        Ok((artifact, added_to_manifest(dir)?))
     } else {
         Err(format!("gradle {task} did not produce {}", artifact.display()))
     }
@@ -281,7 +435,6 @@ const SETTINGS: &str = r#"pluginManagement {
     repositories {
         google()
         mavenCentral()
-        gradlePluginPortal()
     }
 }
 dependencyResolutionManagement {
@@ -304,21 +457,11 @@ fn quote(text: &str) -> String {
 
 fn build_file(opts: &ShipOptions, adapters: &Adapters, abis: &[String]) -> String {
     let id = quote(&opts.resolved_bundle_id());
-    let (mut filter, mut sources, mut libraries) = (String::new(), String::new(), String::new());
-    if adapters.needs_gradle() {
-        // A vendor brings libraries for every kind of phone, and the app runs on those it has its own for.
-        let abis: Vec<String> = abis.iter().map(|abi| quote(abi)).collect();
-        filter = format!("        ndk {{ abiFilters += listOf({}) }}\n", abis.join(", "));
-        let dirs: Vec<String> = adapters.source_dirs().iter().map(|dir| quote(&dir.display().to_string())).collect();
-        let dirs = dirs.join(", ");
-        sources = format!("\n    sourceSets.getByName(\"main\") {{\n        java.directories += listOf({dirs})\n");
-        if adapters.has_kotlin() {
-            sources += &format!("        kotlin.directories += listOf({dirs})\n");
-        }
-        // Scion signs a debug build too.
-        sources += "    }\n    buildTypes.getByName(\"debug\") { signingConfig = null }\n";
-        libraries = adapters.coordinates().iter().map(|library| format!("    implementation({})\n", quote(library))).collect();
-    }
+    let abis: Vec<String> = abis.iter().map(|abi| quote(abi)).collect();
+    let dirs: Vec<String> = adapters.source_dirs().iter().map(|dir| quote(&dir.display().to_string())).collect();
+    let dirs = dirs.join(", ");
+    let kotlin = if adapters.has_kotlin() { format!("        kotlin.directories += listOf({dirs})\n") } else { String::new() };
+    let libraries: String = adapters.coordinates().iter().map(|library| format!("    implementation({})\n", quote(library))).collect();
     format!(
         r#"plugins {{
     id("com.android.application") version "{ANDROID_GRADLE_PLUGIN}"
@@ -334,19 +477,31 @@ android {{
         targetSdk = {MIN_ANDROID_TARGET_SDK}
         versionCode = {code}
         versionName = {name}
-{filter}    }}
+        // A vendor brings libraries for every kind of phone, and the app runs on those it has its own for.
+        ndk {{ abiFilters += listOf({abis}) }}
+    }}
 
     // Scion strips and signs.
     packaging.jniLibs {{
         useLegacyPackaging = true
         keepDebugSymbols += "**/*.so"
     }}
-{sources}}}
+
+    // A library can bring checks that run on this computer.
+    lint {{ checkReleaseBuilds = false }}
+
+    sourceSets.getByName("main") {{
+        java.directories += listOf({dirs})
+{kotlin}    }}
+    // Scion signs a debug build too.
+    buildTypes.getByName("debug") {{ signingConfig = null }}
+}}
 
 dependencies {{
     implementation(fileTree("libs") {{ include("*.jar", "*.aar") }})
 {libraries}}}
 "#,
+        abis = abis.join(", "),
         min = adapters.min_sdk(),
         code = opts.build_number,
         name = quote(&opts.version),
@@ -409,38 +564,189 @@ mod tests {
         (app, opts)
     }
 
+    const SUM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// A lock with one file of `component`, as Gradle writes it.
+    fn lock_of(component: &str, file: &str, sha256: &str) -> String {
+        let mut parts = component.split(':');
+        let (group, name, version) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+        format!(
+            "<verification-metadata><configuration><verify-metadata>true</verify-metadata></configuration><components><component \
+             group=\"{group}\" name=\"{name}\" version=\"{version}\"><artifact name=\"{file}\"><sha256 value=\"{sha256}\"/></artifact>\
+             </component></components></verification-metadata>"
+        )
+    }
+
+    const EXIF: &str = "androidx.exifinterface:exifinterface:1.4.1";
+
     #[test]
-    fn a_build_takes_what_the_verification_file_has_or_does_not_begin() {
+    fn a_build_takes_what_is_locked_or_does_not_begin() {
         let (app, _) = app();
         let adapters = android_adapters::find(app.path(), "shell-app").unwrap();
-        let lock = app.path().join(LOCK);
-        let refused = |why: &str| {
-            let error = read_lock(app.path(), &adapters).unwrap_err();
-            assert!(error.contains(why) && error.contains("scion plugin lock"), "{error}");
-        };
-        refused("vendor code from Maven (androidx.exifinterface:exifinterface:1.4.1 (scion-plugin-pay); Kotlin and its library (TipPlugin.kt))");
-        let component = "<component group=\"androidx.exifinterface\" name=\"exifinterface\" version=\"1.4.1\">";
-        fs::write(&lock, format!("<verify-metadata>false</verify-metadata>{component}")).unwrap();
-        refused("does not ask Gradle to verify");
-        fs::write(&lock, format!("<verify-metadata>true</verify-metadata>{}", component.replace("1.4.1", "1.4.0"))).unwrap();
-        refused("does not have androidx.exifinterface:exifinterface:1.4.1");
-        fs::write(&lock, format!("<verify-metadata>true</verify-metadata>{component}")).unwrap();
-        assert!(read_lock(app.path(), &adapters).is_ok());
+        let held = || checksums(app.path(), &adapters);
+        assert!(held().unwrap_err().contains("vendor code from Maven (androidx.exifinterface:exifinterface:1.4.1 (scion-plugin-pay)"));
+        let good = lock_of(EXIF, "exifinterface-1.4.1.aar", SUM);
+        let on = "<verify-metadata>true</verify-metadata>";
+        for (lock, why) in [
+            (good.replace("true", "false"), "its verify-metadata is `false`"),
+            (good.replace(on, &format!("<!-- {on} --><verify-metadata>false</verify-metadata>")), "its verify-metadata is `false`"),
+            (good.replace(on, &format!("{on}<trusted-artifacts><trust group=\"androidx.*\" regex=\"true\"/></trusted-artifacts>")), "a <trusted-artifacts> rule"),
+            (good.replace("1.4.1\">", "1.4.0\">"), "does not have androidx.exifinterface:exifinterface:1.4.1"),
+            (lock_of("com.android.tools.build:aapt2:9.2.1-15009934", "aapt2-9.2.1-15009934-osx.jar", SUM), "aapt2-9.2.1-15009934-osx.jar has two checksums"),
+        ] {
+            fs::write(app.path().join(LOCK), lock).unwrap();
+            let error = held().unwrap_err();
+            assert!(error.contains(why) && error.contains("scion plugin lock"), "{why}: {error}");
+        }
+        fs::write(app.path().join(LOCK), &good).unwrap();
+        let held = held().unwrap();
+        assert!(held.has(EXIF) && held.has("com.android.application:com.android.application.gradle.plugin:9.2.1"));
+    }
+
+    /// Scion's list is a part of every project, and an app that needs no Gradle gets none.
+    #[test]
+    fn a_project_carries_every_checksum_and_an_app_without_vendor_code_gets_no_project() {
+        let (app, opts) = app();
+        fs::write(app.path().join(LOCK), lock_of(EXIF, "exifinterface-1.4.1.aar", SUM)).unwrap();
+        let project = app.path().join("project");
+        write_project(&project, &opts, &[]).unwrap();
+        let written = Checksums::read(&fs::read_to_string(project.join(LOCK_IN_PROJECT)).unwrap()).unwrap();
+        assert_eq!(written, checksums(app.path(), &android_adapters::find(app.path(), "shell-app").unwrap()).unwrap());
+
+        fs::remove_dir_all(app.path().join("plugins")).unwrap();
+        let error = write_project(&app.path().join("other"), &opts, &[]).unwrap_err();
+        assert!(error.contains("no vendor code") && !app.path().join("other").exists(), "{error}");
     }
 
     #[test]
-    fn only_an_app_with_vendor_code_has_any_of_it_in_its_build_file() {
+    fn a_new_lock_keeps_what_was_known_and_has_only_what_the_app_brings() {
+        let read = |component: &str, sum: &str| Checksums::read(&lock_of(component, "sdk.aar", sum)).unwrap();
+        let (tool, library) = (read("com.tool:tool:1.0", SUM), read("com.pay:sdk:1.0", SUM));
+        let written = tool.joined(&library).unwrap();
+        assert_eq!(newly_locked(&written, &tool, &Checksums::default()), Ok(library.clone()));
+        let other = "b".repeat(64);
+        let error = newly_locked(&written, &read("com.tool:tool:1.0", &other), &library).unwrap_err();
+        assert!(error.contains("Scion's list") && error.contains("com.tool:tool:1.0 sdk.aar"), "{error}");
+        let error = newly_locked(&written, &tool, &read("com.pay:sdk:1.0", &other)).unwrap_err();
+        assert!(error.contains("the app's lock") && error.contains("com.pay:sdk:1.0 sdk.aar"), "{error}");
+    }
+
+    #[test]
+    fn a_gradle_that_somebody_changed_is_not_started() {
+        let dir = TempDirGuard::new("gradle_copy").unwrap();
+        fs::create_dir_all(dir.path().join("bin")).unwrap();
+        fs::write(dir.path().join("bin/gradle"), "#!/bin/sh\n").unwrap();
+        let first = tree_sha256(dir.path()).unwrap();
+        assert!(released(dir.path()).unwrap_err().contains("It was not started"));
+        // A changed file, one more and one that has another name are each seen.
+        fs::write(dir.path().join("bin/gradle"), "#!/bin/zsh\n").unwrap();
+        let changed = tree_sha256(dir.path()).unwrap();
+        fs::write(dir.path().join("bin/more"), "").unwrap();
+        let more = tree_sha256(dir.path()).unwrap();
+        fs::rename(dir.path().join("bin/more"), dir.path().join("bin/other")).unwrap();
+        let mut all = std::collections::BTreeSet::from([first, changed, more]);
+        assert!(all.len() == 3 && all.insert(tree_sha256(dir.path()).unwrap()));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/tmp", dir.path().join("init.d")).unwrap();
+            assert!(all.insert(tree_sha256(dir.path()).unwrap()), "a link was not seen");
+        }
+    }
+
+    /// The installed Gradle fetches the version that Scion pins, by its SHA-256, and is asked for nothing else.
+    #[test]
+    #[cfg(unix)]
+    fn the_installed_gradle_only_fetches_the_pinned_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDirGuard::new("installed_gradle").unwrap();
+        let (fake, said) = (dir.path().join("gradle"), dir.path().join("said"));
+        // As the real one: it leaves a `gradlew` where it was started.
+        let script = format!(
+            "#!/bin/sh\necho \"gradle $* in $(ls)\" >> '{said}'\nprintf '#!/bin/sh\\necho \"gradlew $*\" >> \"{said}\"\\n' > gradlew\nchmod +x gradlew\n",
+            said = said.display()
+        );
+        fs::write(&fake, script).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        fetch(&fake).unwrap();
+        assert_eq!(
+            fs::read_to_string(&said).unwrap(),
+            format!("gradle wrapper --no-daemon --gradle-version {GRADLE} --gradle-distribution-sha256-sum {GRADLE_ZIP_SHA256} in settings.gradle.kts\ngradlew --version\n")
+        );
+    }
+
+    #[test]
+    fn what_a_library_adds_to_the_manifest_is_named() {
+        let dir = TempDirGuard::new("merged_manifest").unwrap();
+        let write = |path: &str, inner: &str| {
+            let xml = format!("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">{inner}</manifest>");
+            write_file(&dir.path().join(path), xml.as_bytes()).unwrap();
+        };
+        let own = "<uses-permission android:name=\"android.permission.INTERNET\"/><application><activity android:name=\"A\"/></application>";
+        let merged = "build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml";
+        write("src/main/AndroidManifest.xml", own);
+        assert!(added_to_manifest(dir.path()).unwrap_err().contains("no merged"));
+        write(merged, own);
+        assert_eq!(added_to_manifest(dir.path()), Ok(Vec::new()));
+        write(merged, &format!("{own}<uses-permission android:name=\"com.android.vending.BILLING\"/><application><service android:name=\"com.pay.Sync\"/></application>"));
+        let added = added_to_manifest(dir.path()).unwrap();
+        assert_eq!(added, ["the libraries of this app added to its AndroidManifest.xml: permission com.android.vending.BILLING, service com.pay.Sync"]);
+    }
+
+    #[test]
+    fn the_build_file_has_the_vendor_code_and_runs_no_checks_of_a_library() {
         let (app, opts) = app();
-        let abis = ["arm64-v8a".to_string()];
         let adapters = android_adapters::find(app.path(), "shell-app").unwrap();
-        let with = build_file(&opts, &adapters, &abis);
-        for expected in ["implementation(\"androidx.exifinterface:exifinterface:1.4.1\")", "abiFilters += listOf(\"arm64-v8a\")", "kotlin.directories", "plugins/pay/native/android"] {
-            assert!(with.contains(expected), "{expected} is not in {with}");
+        let file = build_file(&opts, &adapters, &["arm64-v8a".to_string()]);
+        for expected in [
+            "implementation(\"androidx.exifinterface:exifinterface:1.4.1\")", "abiFilters += listOf(\"arm64-v8a\")", "kotlin.directories",
+            "plugins/pay/native/android", "checkReleaseBuilds = false",
+        ] {
+            assert!(file.contains(expected), "{expected} is not in {file}");
         }
-        let without = build_file(&opts, &Adapters::default(), &abis);
-        for unexpected in ["abiFilters", "directories", "signingConfig", "implementation(\""] {
-            assert!(!without.contains(unexpected), "{unexpected} is in {without}");
-        }
+    }
+
+    /// `examples/plugin-tour` with the lock that is committed beside it: the Java of `passkeys` and `rating-prompt` compiles
+    /// over the libraries of Google that they name, and nothing comes that the lock does not have.
+    #[test]
+    #[ignore = "runs Gradle, which loads its plugins and the libraries from Google and Maven Central"]
+    fn the_tour_is_packaged_over_the_libraries_it_locks() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugin-tour").canonicalize().unwrap();
+        let mut adapters = android_adapters::find(&root, "plugin-tour").unwrap();
+        let named: Vec<String> = adapters.coordinates().into_iter().map(|it| it.to_string()).collect();
+        assert!(named.iter().any(|it| it.starts_with("androidx.credentials:")) && named.iter().any(|it| it.starts_with("com.google.android.play:review:")), "{named:?}");
+        let cache = TempDirGuard::new("tour_shell").unwrap();
+        let opts = ShipOptions::new(ShipPlatform::Android, "plugin-tour", root);
+        shell_in(cache.path(), &opts, &mut adapters, &["arm64-v8a".to_string()], true).unwrap();
+        println!("{:#?}", adapters.notes);
+        assert!(adapters.notes.iter().all(|note| !note.contains("has no class")), "{:?}", adapters.notes);
+    }
+
+    /// The developer's own properties switch the check off, and Scion's option switches it on again.
+    #[test]
+    #[ignore = "runs Gradle, which loads its plugins and the libraries from Google and Maven Central"]
+    fn gradle_loads_no_tool_that_scion_does_not_list() {
+        let (app, opts) = app();
+        let source = app.path().join("plugins/tip/native/android/TipPlugin.kt");
+        let project = app.path().join("project");
+        let tools = verification::toolchain().unwrap();
+        let start = |checksums: &Checksums| {
+            write_host(&project, &opts, &mut Adapters::of_kotlin(source.clone()), &["arm64-v8a".to_string()], Some(checksums)).unwrap();
+            let properties = project.join("gradle.properties");
+            let own = fs::read_to_string(&properties).unwrap();
+            fs::write(&properties, format!("{own}\norg.gradle.dependency.verification=off\n")).unwrap();
+        };
+        start(&tools);
+        run_gradle(&project, Checks::Strict, &["help"]).unwrap();
+
+        let plugin = "com.android.tools.build:gradle:9.2.1 gradle-9.2.1.jar ";
+        let at = tools.to_lines().find(plugin).unwrap() + plugin.len();
+        let lines = tools.to_lines();
+        let changed = verification::from_lines(&format!("{}{SUM}{}", &lines[..at], &lines[at + 64..])).unwrap();
+        start(&changed);
+        // Without the option the property counts, and the changed plugin runs.
+        run_logged(Command::new(gradle().unwrap()).args(["help", "--no-daemon", "--console=plain"]).current_dir(&project), "gradle").unwrap();
+        let error = run_gradle(&project, Checks::Strict, &["help"]).unwrap_err();
+        assert!(error.contains("Dependency verification failed") && error.contains("gradle-9.2.1.jar"), "{error}");
     }
 
     /// Gradle itself: it resolves the library, compiles both languages, and is not run again for the same inputs.
@@ -456,6 +762,8 @@ mod tests {
         };
         assert!(make().unwrap_err().contains("scion plugin lock"));
         assert_eq!(lock_libraries(&opts).unwrap(), Some(app.path().join(LOCK)));
+        let locked = Checksums::read(&fs::read_to_string(app.path().join(LOCK)).unwrap()).unwrap();
+        assert!(locked.has(EXIF) && locked.without(&verification::toolchain().unwrap()) == locked, "only what the app brings");
         let (made, notes) = make().unwrap();
         assert_eq!(notes, Vec::<String>::new());
         assert!(inspect_zip_entries(&made).unwrap().iter().any(|entry| entry == "classes.dex"));
@@ -488,7 +796,10 @@ mod tests {
         let at = lock.find("name=\"exifinterface\" version=\"1.4.1\"").unwrap();
         let digest = at + lock[at..].find("sha256 value=\"").unwrap() + "sha256 value=\"".len();
         fs::write(app.path().join(LOCK), format!("{}{}{}", &lock[..digest], "0".repeat(64), &lock[digest + 64..])).unwrap();
-        fails(&["erification", "exifinterface"]);
+        fails(&["Dependency verification failed", "exifinterface", "scion plugin lock"]);
+        // And a lock that is made anew says so too, instead of taking what came.
+        let error = lock_libraries(&opts).unwrap_err();
+        assert!(error.contains("not the ones in the app's lock") && error.contains("exifinterface"), "{error}");
     }
 
     #[test]

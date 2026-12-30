@@ -646,11 +646,9 @@ fn use_native_tool(opts: &ShipOptions, settings: &ReleaseSettings) -> bool {
                 && settings.team_id.is_some()
                 && xcode::xcodebuild_available()
         }
-        ShipPlatform::Android => {
-            gradle::find_gradle().is_some()
-                || crate::android_adapters::find(&opts.project_root, &opts.package)
-                    .is_ok_and(|adapters| adapters.needs_gradle() && gradle::require_for(&adapters).is_ok())
-        }
+        // Only for vendor code. Scion packages every other app itself, for a store as well, and nothing of Gradle's runs.
+        ShipPlatform::Android => crate::android_adapters::find(&opts.project_root, &opts.package)
+            .is_ok_and(|adapters| adapters.needs_gradle() && gradle::require_for(&adapters).is_ok()),
     }
 }
 
@@ -746,7 +744,8 @@ impl Job<'_> {
                 gradle::write_project(&self.build_dir(), self.opts, &libs)
             }
             ShipStep::GradleBuild => {
-                let built = gradle::build(&self.build_dir(), self.opts)?;
+                let (built, notes) = gradle::build(&self.build_dir(), self.opts)?;
+                self.report.notes.extend(notes);
                 self.artifact = self.work.join(file_name(&built));
                 copy_file(&built, &self.artifact)
             }

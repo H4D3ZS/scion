@@ -66,6 +66,12 @@ pub(crate) fn find(project_root: &Path, package: &str) -> Result<Adapters, Strin
         let android = plugin.android;
         // The adapter can be in the archive.
         found.archives.extend(android.aar_url.iter().map(|url| (plugin.name.clone(), url.clone())));
+        if let Some(slug) = plugin.name.strip_prefix("scion-plugin-")
+            && !(java.is_empty() && kotlin.is_empty() && android.aar_url.is_none())
+        {
+            let class = format!("dev/scion/plugin/{}/{}Plugin", slug.replace('-', "_"), pascal_case(slug));
+            found.classes.push((plugin.name.clone(), class));
+        }
         if java.is_empty() && kotlin.is_empty() {
             // A library that no adapter uses stays out of the app.
             if android.aar_url.is_none() && plugin.name != BUILT_IN {
@@ -93,10 +99,6 @@ pub(crate) fn find(project_root: &Path, package: &str) -> Result<Adapters, Strin
                 return Err(format!("two plugins of this app need {module} in different versions: {who} has {known}, and {} {library}", plugin.name));
             }
             found.libraries.push((plugin.name.clone(), library));
-        }
-        if let Some(slug) = plugin.name.strip_prefix("scion-plugin-") {
-            let class = format!("dev/scion/plugin/{}/{}Plugin", slug.replace('-', "_"), pascal_case(slug));
-            found.classes.push((plugin.name.clone(), class));
         }
         found.sources.extend(java);
         found.kotlin.extend(kotlin);
@@ -148,6 +150,11 @@ fn sources(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
 }
 
 impl Adapters {
+    /// Those of an app that has one Kotlin file, `source`, and nothing else.
+    pub(crate) fn of_kotlin(source: PathBuf) -> Self {
+        Self { dirs: source.parent().map(Path::to_path_buf).into_iter().collect(), kotlin: vec![source], ..Self::default() }
+    }
+
     /// Why Gradle has to package the app: the vendor code in it, and whose it is. Empty when it need not.
     pub(crate) fn vendor_code(&self) -> Vec<String> {
         let libraries = self.libraries.iter().chain(&self.archives).map(|(plugin, what)| format!("{what} ({plugin})"));
@@ -162,9 +169,10 @@ impl Adapters {
         !(self.libraries.is_empty() && self.archives.is_empty() && self.kotlin.is_empty())
     }
 
-    /// Whether Maven brings something into the app, which the app then pins. Kotlin brings its library.
+    /// Whether the app's libraries come from Maven, so that the app has to pin what they bring. Kotlin's own library is
+    /// on Scion's list.
     pub(crate) fn needs_lock(&self) -> bool {
-        !(self.libraries.is_empty() && self.kotlin.is_empty())
+        !self.libraries.is_empty()
     }
 
     pub(crate) fn has_kotlin(&self) -> bool {
@@ -192,14 +200,20 @@ impl Adapters {
         Ok(crate::plugin::sha256_hex(digests?.join("\n").as_bytes()))
     }
 
-    /// Says which adapters `dexes`, the dex files of a finished package, do not hold.
-    pub(crate) fn note_missing_classes(&mut self, dexes: &[Vec<u8>]) {
-        for (plugin, class) in &self.classes {
-            let name = format!("L{class};");
-            if !dexes.iter().any(|dex| dex.windows(name.len()).any(|window| window == name.as_bytes())) {
-                self.notes.push(no_class(plugin, class));
-            }
+    /// Says which adapters are not in `unpacked`, an unzipped `.apk` or `.aab`.
+    pub(crate) fn missing_classes(&self, unpacked: &Path) -> Result<Vec<String>, String> {
+        if self.classes.is_empty() {
+            return Ok(Vec::new());
         }
+        let mut dexes = Vec::new();
+        for file in crate::release_audit::files_under(unpacked)?.iter().filter(|file| file.extension().is_some_and(|it| it == "dex")) {
+            dexes.push(fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?);
+        }
+        let is_there = |class: &str| {
+            let name = format!("L{class};");
+            dexes.iter().any(|dex| dex.windows(name.len()).any(|window| window == name.as_bytes()))
+        };
+        Ok(self.classes.iter().filter(|(_, class)| !is_there(class)).map(|(plugin, class)| no_class(plugin, class)).collect())
     }
 
     /// Compiles them to `.class` files in `work` and returns the directory, or `None` when there are none.
@@ -245,19 +259,6 @@ impl Adapters {
         let numbered = (1..).map(|n| out.join(dex_name(n))).take_while(|dex| dex.is_file());
         let dexes: Vec<PathBuf> = numbered.collect();
         if dexes.is_empty() { Err("d8 wrote no classes.dex for the Android adapters".to_string()) } else { Ok(dexes) }
-    }
-
-    /// Compiles them into the library `jar`, for a Gradle project. Without any there is none.
-    pub(crate) fn jar(&mut self, sdk: Option<PathBuf>, project_root: &Path, work: &Path, jar: &Path) -> Result<(), String> {
-        // The one of an adapter the app no longer has must not stay.
-        let _ = fs::remove_file(jar);
-        if self.sources.is_empty() {
-            return Ok(());
-        }
-        let sdk = sdk.ok_or("ANDROID_HOME not found")?;
-        let Some(classes) = self.compile(&sdk, project_root, work)? else { return Ok(()) };
-        let jar = std::path::absolute(jar).map_err(|e| e.to_string())?;
-        run_logged(jdk_command("jar", work)?.arg("cf").arg(jar).arg("-C").arg(&classes.dir).arg("."), "jar")
     }
 }
 
@@ -366,8 +367,8 @@ mod tests {
         let archive = format!("aar_url = \"https://pay.dev/pay.aar\"\naar_sha256 = \"{}\"", "a".repeat(64));
         for (android, files, vendor, lock) in [
             ("", &[java][..], &[][..], false),
-            ("", &[kotlin], &["Kotlin and its library (PayPlugin.kt)"], true),
-            ("", &[java, kotlin], &["Kotlin and its library (PayPlugin.kt)"], true),
+            ("", &[kotlin], &["Kotlin and its library (PayPlugin.kt)"], false),
+            ("", &[java, kotlin], &["Kotlin and its library (PayPlugin.kt)"], false),
             (maven, &[java], &["com.pay:sdk:1.0 (scion-plugin-pay)"], true),
             (&archive, &[java], &["https://pay.dev/pay.aar (scion-plugin-pay)"], false),
             (&archive, &[], &["https://pay.dev/pay.aar (scion-plugin-pay)"], false),
@@ -478,12 +479,15 @@ mod tests {
         assert_eq!(apk(&dexes, "with"), ["classes.dex", "classes2.dex"]);
         assert_eq!(apk(&[], "without"), ["classes.dex"]);
 
-        // Gradle gets the same classes as a library, and none of an adapter that is gone.
-        let jar = work.path().join("scion-adapters.jar");
-        app.find().unwrap().jar(Some(sdk.clone()), &root, &work.path().join("with"), &jar).unwrap();
-        assert!(inspect_zip_entries(&jar).unwrap().contains(&"dev/scion/plugin/pay/PayPlugin.class".to_string()));
-        Adapters::default().jar(Some(sdk), &root, work.path(), &jar).unwrap();
-        assert!(!jar.exists());
+        // And the finished package is asked, wherever in it a dex is: an `.aab` has them in `base/dex`.
+        let adapters = app.find().unwrap();
+        let package = work.path().join("package");
+        fs::create_dir_all(package.join("base/dex")).unwrap();
+        fs::copy(&runner_dex, package.join("base/dex/classes.dex")).unwrap();
+        let missing = adapters.missing_classes(&package).unwrap();
+        assert!(missing.len() == 1 && missing[0].contains("no class dev.scion.plugin.pay.PayPlugin"), "{missing:?}");
+        fs::copy(&dexes[0], package.join("base/dex/classes2.dex")).unwrap();
+        assert_eq!(adapters.missing_classes(&package), Ok(Vec::new()));
     }
 
     #[test]

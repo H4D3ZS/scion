@@ -1,6 +1,6 @@
 [app]
 name = "Plugin Tour"
-bundle_id = "dev.scion.plugin-tour"
+bundle_id = "dev.scion.plugintour"
 
 [ota.allowed_plugins]
 text-to-speech = true

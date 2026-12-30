@@ -81,7 +81,7 @@ step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit
 # Added 2026-12-30 with the native halves of the plugins: Scion's own commands compile their Swift, Java and Kotlin, and an
 # app on this Mac gets answers from them. Gradle and the two Java tests below load pinned libraries from Google and Maven.
 step python3 scripts/run-tests.py --min 3 -- -p scion-cli --lib xcode::adapters -- --ignored
-step python3 scripts/run-tests.py --min 1 -- -p scion-cli --lib gradle -- --ignored
+step python3 scripts/run-tests.py --min 3 -- -p scion-cli --lib gradle -- --ignored --test-threads 2
 # Purchases against Apple's own StoreKit code and the real classes of Play Billing. No account, and no money moves.
 step python3 scripts/run-tests.py --min 2 -- -p scion-plugin-storekit2 --test apple_storekit -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p store-paywall --test catalyst -- --ignored

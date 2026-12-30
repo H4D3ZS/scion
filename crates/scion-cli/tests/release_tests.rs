@@ -1334,6 +1334,10 @@ mod cli {
         sandbox.write(&format!("app/{runner}"), fs::read(root.join(runner)).unwrap());
         sandbox.write("app/assets/logo.png", "png");
         sandbox.write("app/assets/.DS_Store", "finder");
+        // What brings an app to Gradle: an adapter in Kotlin.
+        sandbox.write("app/plugins/tip/Cargo.toml", "[package]\nname = \"scion-plugin-tip\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        sandbox.write("app/plugins/tip/scion-plugin.toml", "[plugin]\nname = \"scion-plugin-tip\"\nnative = [\"android\"]\n");
+        sandbox.write("app/plugins/tip/native/android/TipPlugin.kt", "package dev.scion.plugin.tip\n");
         let before = sandbox.app_files();
         let library = sandbox.write("libdemo.so", "elf");
         let mut opts = sandbox.options(ShipPlatform::Android);
@@ -1367,6 +1371,7 @@ mod cli {
         assert!(manifest.contains("android:name=\"scion.ota_channel\" android:value=\"staging\""));
         assert!(dir.join("build/src/main/jniLibs/arm64-v8a/libdemo.so").is_file());
         assert!(dir.join("build/libs/scion-runner.jar").is_file());
+        assert!(read("gradle/verification-metadata.xml").contains("com.android.tools.build"));
         let assets = dir.join("build/src/main/assets/assets");
         assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
         assert!(assets.join("logo.png").is_file());
