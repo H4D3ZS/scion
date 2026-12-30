@@ -1,0 +1,25 @@
+# Continuous engineering after C4: packages and what each has to prove
+
+Begun on 30 December 2026 from `9825ef1`. **C4 (`2cdbf8f`) is the accepted baseline.** What is built here is not accepted until a candidate has its own gate, independent rounds and an independent reading. `main` is unchanged.
+
+One package owns its files while it works. A row changes when something is on the branch, and not before.
+
+| Package | What it has to prove | Owns | State |
+|---|---|---|---|
+| `mac-host` | An iOS app runs, reloads and is audited natively on a Mac, without a Simulator or a phone; a planted native fault is found | the Mac target of the CLI, native capture in `scion-ios` | at work |
+| `adaptive-ui` | No word is broken and no amount is cut on any of 73 screens at any type size, while the check blocks; both apps look finished on the emulator and in wide windows | `scion-ui` without native bars, the three example apps, the rules of `scion verify` | at work |
+| `native-adapters` | A plugin's Swift half, and a Kotlin or Java half with a Maven library, is compiled by Scion's own commands and has run | `scion-plugin`, adapter builds, the plugin hosts | at work |
+| `commerce` | A demo app buys, restores, renews and loses access correctly, with a fake store and with Apple's own StoreKit code on a Mac, without an account or money | `plugins/` for both stores, the server's half | at work |
+| `native-ios` | Alerts, menus, pickers, search, large titles, tab bars and sheets are UIKit's own, seen in light, dark and at large type | the controls of `scion-ios` | after `mac-host` |
+| `motion-performance` | What motion is missing exists; startup, scrolling, mounting and memory are measured before and after each change | the motion engine, `benchmarks/` | next |
+| `push-background-extensions` | A notification is routed, background work runs, an extension is built, on what can be run without an account | `sdk::push`, background, extension targets | after `native-adapters` |
+| `android-native` | Android's own controls where the platform has them; Material 3 Expressive as an option that costs nothing when it is off | `scion-android`, the runner | after `native-adapters` |
+| `state-offline` | Restoration, cancellation, server caching and offline changes survive a killed process and a lost network | signals, queries, `scion-net` | next |
+| `architecture-sdlc` | A project's profile, records and signed approvals are checked by tools and never reach an app's binary | profiles, records | next |
+| `developer-experience` | From nothing to a running app, and from an edit to the screen, in measured time; every failure names its fix | the CLI's tooling, contracts for Windows, Daedalus Studio and VSCodium-Rust | next |
+| `intelligence` | Fewer tokens and failed builds for a feature, by counts that need no model, and by real costs when one is available | task context, contracts, the learning loop | next |
+| `labs-native` | Both apps on native navigation, tab bars and glass | the two apps' chrome | after `native-ios`, `adaptive-ui` |
+| `one-day-app` | A sophisticated app in less than 24 hours, functional and visual checks included | a new example | after the above |
+| `acceptance` | A candidate: the gate, independent rounds, an independent reading, every screen looked at | nothing | last |
+
+**The tier "catalyst"** is new in the records: UIKit running natively on macOS through Mac Catalyst. It is real UIKit, text and controls, and no iPhone: no touch hardware, no iPhone idiom by default, no camera, no ProMotion display. It stands between *compiled* and *phone*.
