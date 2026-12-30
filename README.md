@@ -16,6 +16,7 @@ cd my-shop
 scion new feature orders                       # another feature crate, with a screen, a test and a tab
 scion plugin add revenuecat paymongo posthog   # from the 150-plugin catalog; wires Cargo.toml + scion.toml
 scion dev --platform ios                       # shared-cache incremental build → simulator, no DerivedData
+scion dev --platform ios --device mac          # the same app in a window on this Mac, without a Simulator
 scion go                                       # preview on a phone that has the Scion Go app: scan the QR
 scion check && scion verify && scion identity  # static guardrails · device-matrix audit · layout parity
 ```
@@ -37,6 +38,20 @@ pub fn build_app(rt: &mut Runtime) {
     });
 }
 ```
+
+## Guides, and where each part has run
+
+**Not ready for production, 31 December 2026.** No release has been accepted on phones, nothing was bought in a real store or delivered by Apple's or Google's push service, and nothing was uploaded. The guides say for each part what was seen, and where.
+
+| For | Guide | It has run |
+| --- | --- | --- |
+| Setting up a Mac | [SETUP](docs/SETUP.md) | on a Mac with Apple silicon |
+| State, data from a server, changes made offline, and screens that are there again after the system ended the app | [STATE](docs/STATE.md) | in tests and the iOS Simulator; Android's half on a JVM |
+| Notifications, work in the background, widgets, Live Activities, the share sheet, Siri | [NOTIFICATIONS](docs/NOTIFICATIONS.md) | in the iOS Simulator; Firebase and Android's half on a JVM |
+| Purchases and subscriptions | [COMMERCE](docs/COMMERCE.md) | with a fake store, and with Apple's own StoreKit code on a Mac. **Not ready to sell** |
+| Native libraries in Swift, Objective-C, Java or Kotlin | [NATIVE_PLUGINS](docs/NATIVE_PLUGINS.md) | on a Mac and in the Simulator. **Maven and Kotlin for development only** |
+| Tests, and the audits of every screen | [TESTING](docs/TESTING.md) | headless, and in UIKit on a Mac |
+| Phones, signing and stores | [IOS_DEPLOY](docs/IOS_DEPLOY.md), [SIGNING_READINESS](docs/SIGNING_READINESS.md) | with throwaway keys |
 
 ## Measured performance
 
@@ -118,12 +133,14 @@ Apps built on Scion follow an inward-only Clean Architecture (`domain-*` → `ap
 | `crates/scion-layout` | 1:1 `TaffyTree<NodeId>` sync (`taffy 0.16.1`), safe-area & IME padding, `AutoGrid` reflow, `TextMeasurer`, DPI pixel snapping, hit-testing. |
 | `crates/scion-router` | `Router<R>` stack, tab and sheet state, `.gate()` auth gate, typed `DeepLinkTable`. |
 | `crates/scion-platform` | `SecureStorage`, `storage::kv()`/`open_db`, and the `sdk::*` modules (biometrics, location, camera with QR, photos, share, …) with iOS and Android backends. Its older capability traits and `http::Api` are interfaces only: use `sdk::*` or `scion::net`, or bring your own implementation. |
+| `crates/scion-net` | HTTP with typed errors, retries and cancellation, server-sent events, WebSocket. |
 | `crates/scion-ai` | `LlmEngine` and `AiEffect::stream_chat` for a model on a server, `HybridRouterEngine` (fallback between engines), `ModelManager` (verified model files), `DeviceMemoryGuard`. No on-device model can answer yet. |
 | `crates/scion-plugin` | 150-plugin catalog, Tier A/B/C crate generator, `PluginClient`/REST runtime. |
 | `crates/scion-ota` / `scion-wasm-abi` / `scion-web` | Signed `wasmi` hotfixes with `OtaLimits`, binary ABI codec, browser preview. Patches run in debug builds and development hosts only. |
 | `crates/scion-ios` / `scion-android` | Quarantined FFI mounters (`objc2-ui-kit`; packed-array JNI + zero-Gradle runner). |
 | `crates/scion-ui` | Public facade: `use scion_ui::prelude::*;`. |
 | `crates/scion-cli` | `scion new · doctor · check · docs · device · dev · mcp · verify · identity · ship · sdk · skills · plugin · cache · clean · go · gc`. |
+| `plugins/` | Purchases (the store, its contract and server half, StoreKit 2, Play Billing, RevenueCat, Stripe) and push (Firebase, and the half on an app's server). |
 | `examples/hello-lippie` | Reference counter + two-way `TextInput` + responsive `AutoGrid` app. |
 
 ## Verification gate
