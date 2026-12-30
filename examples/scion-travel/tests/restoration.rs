@@ -31,12 +31,17 @@ fn launch(root: &Path, left: Option<&[u8]>) -> (Harness, App) {
     (h, app.expect("the app"))
 }
 
+/// Whether `id` is a passing message. One that is gone when the app comes back is not missed.
+fn passes(h: &Harness, id: NodeId) -> bool {
+    std::iter::successors(h.rt.get_node(id), |n| h.rt.get_node(n.parent?)).any(|n| n.tag.as_deref() == Some("toast-host"))
+}
+
 /// Everything there is to see and hear, in no order.
 fn shown(h: &Harness) -> Vec<String> {
     let mut all: Vec<String> = h
         .rt
         .nodes()
-        .filter(|(id, _)| !h.hidden(*id))
+        .filter(|(id, _)| !h.hidden(*id) && !passes(h, *id))
         .filter(|(_, n)| n.text.is_some() || n.control.is_some() || n.a11y_state != A11yState::default())
         .map(|(_, n)| format!("{:?} {:?} {:?} {:?}", n.text, n.a11y_label, n.a11y_state, n.control.map(|c| c.value)))
         .collect();

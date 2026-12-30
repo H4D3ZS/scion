@@ -1,0 +1,195 @@
+//! The system ends an app in the background without a word. Here it does so after each step of an afternoon with the
+//! ledger, and every time the next process has to show what this one showed: the screen, what is typed in it, what is
+//! chosen, the sheet that is open. Each step is taken in the app that was brought back after the one before.
+
+mod common;
+
+use std::path::Path;
+
+use common::{Harness, Scratch, viewport};
+use scion_finance::data::Day;
+use scion_finance::routes::Route;
+use scion_finance::store::Store;
+use scion_finance::ui::App;
+use scion_finance::{mount, set_today, unlock};
+use scion_ui::prelude::*;
+
+const TODAY: Day = Day::new(2026, 12, 12);
+
+/// A process: the ledger is in `root`, and the system has `left`, if there was one before.
+fn launch(root: &Path, left: Option<&[u8]>) -> (Harness, App) {
+    set_today(TODAY);
+    let vp = viewport(375.0, false);
+    let canvas = Preset::Fintech.theme(false).surface;
+    let mut app = None;
+    let h = Harness::mount(vp, canvas, |rt| {
+        if let Some(left) = left {
+            rt.restore_state(&StateSnapshot::from_bytes(left).expect("what was saved"));
+        }
+        app = Some(rt.build(|cx| {
+            let store = Store::at(cx, TODAY, root);
+            mount(cx, store)
+        }));
+    });
+    (h, app.expect("the app"))
+}
+
+/// Whether `id` is a passing message. One that is gone when the app comes back is not missed.
+fn passes(h: &Harness, id: NodeId) -> bool {
+    std::iter::successors(h.rt.get_node(id), |n| h.rt.get_node(n.parent?)).any(|n| n.tag.as_deref() == Some("toast-host"))
+}
+
+/// Everything there is to see and hear, in no order.
+fn shown(h: &Harness) -> Vec<String> {
+    let mut all: Vec<String> = h
+        .rt
+        .nodes()
+        .filter(|(id, _)| !h.hidden(*id) && !passes(h, *id))
+        .filter(|(_, n)| n.text.is_some() || n.control.is_some() || n.a11y_state != A11yState::default())
+        .map(|(_, n)| format!("{:?} {:?} {:?} {:?}", n.text, n.a11y_label, n.a11y_state, n.control.map(|c| c.value)))
+        .collect();
+    all.sort();
+    all
+}
+
+/// Presses the visible control that says `name`, in its text, in its only child's or in its name for a reader.
+fn press(h: &mut Harness, name: &str) {
+    let says = |id: NodeId| h.rt.get_node(id).is_some_and(|n| n.text.as_deref() == Some(name));
+    let found = h
+        .rt
+        .nodes()
+        .filter(|(id, n)| n.event_handlers.contains_key(&EventKind::Tap) && !h.hidden(*id))
+        .find(|(id, n)| says(*id) || n.a11y_label.as_deref() == Some(name) || n.children.iter().any(|child| says(*child)))
+        .map(|(id, _)| id);
+    let id = found.unwrap_or_else(|| panic!("nothing says {name:?}: {:?}", h.texts()));
+    assert!(h.rt.tap(id), "{name:?} takes no tap");
+    h.relayout();
+}
+
+fn go(h: &mut Harness, app: App, route: Route) {
+    h.rt.enter(|| app.router.push(route));
+    h.relayout();
+}
+
+/// Passing messages go, and motions end.
+fn settle(h: &mut Harness) {
+    for _ in 0..40 {
+        h.rt.advance_clock(250);
+        h.relayout();
+    }
+}
+
+type Step = (&'static str, fn(&mut Harness, App));
+
+const AFTERNOON: &[Step] = &[
+    ("the overview", |_, _| {}),
+    ("the second tab", |h, app| {
+        h.rt.enter(|| app.router.switch_tab(1));
+        h.relayout();
+    }),
+    ("the filter form", |h, app| go(h, app, Route::Filters)),
+    ("a text to filter by", |h, _| assert!(h.enter("Merchant or note", "a"))),
+    ("a category", |h, _| press(h, "Dining")),
+    ("an amount", |h, _| assert!(h.enter("At least", "5"))),
+    ("a period", |h, _| press(h, "Last 6")),
+    ("the filtered list", |h, _| press(h, "Apply")),
+    ("an empty form", |h, app| go(h, app, Route::TransactionForm(None))),
+    ("a merchant", |h, _| assert!(h.enter("Merchant", "Blue Bottle"))),
+    ("a wrong amount, and what is wrong with it", |h, _| {
+        assert!(h.enter("Amount", "abc") && h.leave("Amount"));
+        assert!(h.shows("Digits only"));
+    }),
+    ("an amount that is right", |h, _| assert!(h.enter("Amount", "6.50"))),
+    ("income, not an expense", |h, _| press(h, "Income")),
+    ("another category", |h, _| press(h, "Travel")),
+    ("the list of accounts, open", |h, _| press(h, "Account")),
+    ("a switch", |h, _| press(h, "Repeats")),
+    ("a note", |h, _| assert!(h.enter("Note", "with Grace\nafter work"))),
+    ("the saved transaction, in the list", |h, _| press(h, "Save")),
+    ("a goal", |h, app| go(h, app, Route::Goal(1))),
+    ("its sheet", |h, _| press(h, "Add to this goal")),
+    ("an amount in the sheet", |h, _| assert!(h.enter("Amount", "250"))),
+    ("the goal after it was paid in", |h, _| press(h, "Pay in")),
+    ("a transaction and the sheet to move it", |h, app| {
+        go(h, app, Route::Transaction(1));
+        press(h, "Recategorize");
+    }),
+    ("the search, with something in it", |h, app| {
+        go(h, app, Route::Search);
+        assert!(h.enter("Merchants, accounts, goals", "rent"));
+    }),
+];
+
+#[test]
+fn ended_after_every_step_the_app_comes_back_as_it_was() {
+    let root = Scratch::new("restoration");
+    {
+        let mut rt = Runtime::new();
+        let store = rt.build(|cx| Store::at(cx, TODAY, &*root));
+        store.update_profile(|p| p.onboarded = true);
+    }
+    let (mut h, mut app) = launch(&root, None);
+    for (name, step) in AFTERNOON {
+        step(&mut h, app);
+        settle(&mut h);
+        let (before, route) = (shown(&h), h.rt.enter(|| app.router.current()));
+        let left = h.rt.snapshot_state(|_| None).to_bytes();
+        drop(h);
+
+        (h, app) = launch(&root, Some(&left));
+        settle(&mut h);
+        assert_eq!(h.rt.enter(|| app.router.current()), route, "{name}: another screen");
+        let after = shown(&h);
+        let missing: Vec<_> = before.iter().filter(|line| !after.contains(line)).collect();
+        let new: Vec<_> = after.iter().filter(|line| !before.contains(line)).collect();
+        assert!(missing.is_empty() && new.is_empty(), "{name}:\n  gone: {missing:#?}\n  new: {new:#?}");
+    }
+    assert!(AFTERNOON.len() >= 20, "twenty points were asked for");
+    // Every screen under it is there as well, back to the overview of the tab.
+    let depth = h.rt.enter(|| app.router.depth());
+    assert_eq!(depth, 4, "the list, the goal, the transaction and the search");
+}
+
+/// The passcode is asked for again, what is behind it waits, and no digit was written down.
+#[test]
+fn behind_the_lock_a_half_filled_form_waits() {
+    let root = Scratch::new("restoration-lock");
+    {
+        let mut rt = Runtime::new();
+        let store = rt.build(|cx| Store::at(cx, TODAY, &*root));
+        store.update_profile(|p| {
+            p.onboarded = true;
+            p.lock = true;
+        });
+    }
+    let (mut h, app) = launch(&root, None);
+    assert_eq!(h.rt.enter(|| app.router.current()), Route::Lock);
+    unlock();
+    h.rt.enter(|| app.router.refresh_gate());
+    h.relayout();
+    go(&mut h, app, Route::TransactionForm(None));
+    assert!(h.enter("Merchant", "Blue Bottle"));
+    go(&mut h, app, Route::PinManagement);
+    let field = h.rt.nodes().find(|(id, n)| n.tag.as_deref() == Some("otp-field") && !h.hidden(*id)).map(|(id, _)| id);
+    assert!(h.rt.enter_text(field.expect("a field for the digits"), "8642"));
+    h.relayout();
+    let left = h.rt.snapshot_state(|_| None).to_bytes();
+    drop(h);
+    assert!(!String::from_utf8_lossy(&left).contains("8642"), "the passcode is on the disk");
+
+    // Ended twice: the second time before anybody unlocked it.
+    let (h, app) = launch(&root, Some(&left));
+    assert_eq!(h.rt.enter(|| app.router.current()), Route::Lock);
+    assert!(!h.texts().iter().any(|text| text == "Blue Bottle"), "it is on the screen of a locked app");
+    let left = h.rt.snapshot_state(|_| None).to_bytes();
+    drop(h);
+    let (mut h, app) = launch(&root, Some(&left));
+    unlock();
+    h.rt.enter(|| {
+        app.router.refresh_gate();
+        app.router.pop();
+    });
+    h.relayout();
+    assert_eq!(h.rt.enter(|| app.router.current()), Route::TransactionForm(None));
+    assert!(h.texts().iter().any(|text| text == "Blue Bottle"), "{:?}", h.texts());
+}
