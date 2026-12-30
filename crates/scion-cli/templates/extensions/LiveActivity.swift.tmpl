@@ -12,7 +12,8 @@ struct {{Type}}Activity: Widget {
         } dynamicIsland: { context in
             let state = context.state.read({{State}}.self)
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.center) { {{Type}}Card(state: state) }
+                // Below the camera, and clear of the island's round corners.
+                DynamicIslandExpandedRegion(.bottom) { {{Type}}Card(state: state).padding(.horizontal, 12) }
             } compactLeading: {
                 Image(systemName: "bell.fill")
             } compactTrailing: {

@@ -266,13 +266,15 @@ fn act<F>(cx: &mut UiContext<'_>, theme: Theme, label: &'static str, name: &'sta
 where
     F: Future<Output = Result<String, Failure>> + 'static,
 {
-    let tapped = cx.use_state(0_u32);
-    button(cx, label, ButtonVariant::Primary, theme).test_id(name).on_tap(move || tapped.update(|n| *n += 1));
-    // The question belongs to a child of its own, and ends with the screen.
-    cx.keyed(ContainerKind::VStack, move || if tapped.get() == 0 { vec![] } else { vec![tapped.get()] }, move |cx, _: &u32| {
+    let asking = cx.use_state(false);
+    button(cx, label, ButtonVariant::Primary, theme).test_id(name).on_tap(move || asking.set(true));
+    // The question belongs to a child of its own, and ends with the screen. It is over once it is answered: iOS has the
+    // tree built again when the app is left, for its pictures in light and dark, and would ask a second time.
+    cx.keyed(ContainerKind::VStack, move || if asking.get() { vec![()] } else { vec![] }, move |cx, (): &()| {
         cx.spawn(async move {
             let end = ask().await;
             heard::note(format!("{name}: {}", end.unwrap_or_else(|failure| format!("{failure:?}"))));
+            asking.set(false);
         });
         cx.view(|_| {})
     });
@@ -297,6 +299,34 @@ mod tests {
         assert_eq!(router.current(), Screen::SignIn);
         router.gate(|| true, Screen::SignIn);
         assert_eq!(router.current(), Screen::Order(42));
+    }
+
+    /// What was asked once is not asked again when the tree is built again, as it is when an iPhone app is left.
+    #[test]
+    fn a_question_is_asked_once_for_each_tap() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        let mut rt = Runtime::new();
+        rt.build(|cx| {
+            cx.screen(|cx| {
+                let theme = Preset::Shadcn.resolve(cx);
+                act(cx, theme, "Ask", "ask", || async {
+                    ASKED.fetch_add(1, Ordering::SeqCst);
+                    Ok("answered".to_owned())
+                });
+            });
+        });
+        rt.flush_mutations();
+        let ask = rt.nodes().find(|(_, node)| node.test_id.as_deref() == Some("ask")).map(|(id, _)| id).unwrap();
+        let before = rt.nodes().count();
+        for times in 1..=2 {
+            rt.tap(ask);
+            for _ in 0..3 {
+                rt.flush_mutations();
+            }
+            assert_eq!(ASKED.load(Ordering::SeqCst), times);
+            assert_eq!((rt.nodes().count(), rt.live_tasks()), (before, 0), "the child that asked is gone, so nothing asks again");
+        }
     }
 
     #[test]
