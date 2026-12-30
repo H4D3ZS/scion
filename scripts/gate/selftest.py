@@ -6,7 +6,7 @@
 2. Its output goes into a pipe, which would report the status of the pipe: it has to warn, and its last line to say FAILED.
 3. run.sh, storage.sh and the Cargo shim run against a disk that is full before the start, or in the middle of a suite:
    that is exit 75 and says so, and is not a failed test. The shim also finds the real Cargo behind a test's stand-in.
-4. Jobs that wait for the lock run in the order they came.
+4. Jobs that wait for the lock run in the order they came, and one that waits for somebody while it holds it is ended.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -128,6 +128,32 @@ def in_turn():
         shutil.rmtree(h, ignore_errors=True)
 
 
+def held():
+    """What becomes of a job that waits for somebody, of one that works as long, and of one whose caller is stopped: exit status,
+    whether the log names what it waited for, and what is left of it."""
+    h = home(False)
+    try:
+        write(h / "tools/python3", f'#!/bin/bash\nexec "{sys.executable}" "$@"\n')
+        run = [str(h / "checkout/scripts/gate/run.sh")]
+        left = lambda length: subprocess.run(["pgrep", "-f", f"^/bin/sleep {length}$"], capture_output=True, text=True).stdout.split()
+        length = {name: 90000 + os.getpid() % 10000 * 3 + at for at, name in enumerate(("waits", "stopped"))}  # Only this test's.
+
+        def job(name, *command, **more):
+            return subprocess.Popen([*run, name, *command], cwd=h, env=env(h, **more), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        waits = job("waits", "bash", "-c", f"/bin/sleep {length['waits']} & wait", SCION_GATE_IDLE="2").wait(timeout=60)
+        said = f"Waiting: /bin/sleep {length['waits']}" in (h / ".scion-gate/logs/waits.log").read_text()
+        works = job("works", "perl", "-e", "$end = time + 6; 1 while time < $end", SCION_GATE_IDLE="2").wait(timeout=60)
+        stopped = job("stopped", "bash", "-c", f"/bin/sleep {length['stopped']} & wait")
+        end = time.time() + 30
+        while not left(length["stopped"]) and time.time() < end:
+            time.sleep(0.05)
+        began = bool(left(length["stopped"]))
+        stopped.terminate()
+        return waits, said, works, began and stopped.wait(timeout=60), left(length["waits"]) + left(length["stopped"])
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def handed_over(command):
     """How often the real cargo runs when a stand-in before the shim in PATH hands over to it, as some tests make one."""
     h = home(False)
@@ -188,6 +214,10 @@ def main():
 
     order = "".join(in_turn())
     judge(order == "acdefg", "jobs run in the order they came, not without their caller, and not never", f"jobs that came as a to g, b without its caller, ran as {order}")
+
+    got = held()
+    judge(got == (124, True, 0, 143, []), "a job that waits for somebody is ended and named, one that works is not, and a stopped one leaves nothing",
+          f"a job that waits, one that works, one that is stopped: {got}")
 
     times = [handed_over(command) for command in ("audit", "build")]
     judge(times == [1, 1], "a stand-in for cargo hands over to the shim: the real one runs once",

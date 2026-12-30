@@ -5,7 +5,8 @@
 # gigabytes hold one build. It waits for the machine-wide lock, runs the command under the storage guard, keeps its
 # output in $SCION_GATE_HOME/logs/<log-name>.log and prints one line that begins with "gate:".
 #
-# Exits as the command does, or 75 when the disk was too full. Never pipe it: a pipe hides the exit status.
+# Exits as the command does, 75 when the disk was too full, or 124 when the job did nothing for ten minutes (idle.py): then it waits
+# for somebody, and all the others for it. SCION_GATE_IDLE takes other seconds. Never pipe it: a pipe hides the exit status.
 # `scripts/gate/setup.sh` prepares a machine for it, once.
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,9 +25,11 @@ if [ "${SCION_GATE_HELD:-}" != 1 ]; then
   mkdir -p "$dir/queue"; patience=${SCION_GATE_PATIENCE:-60}
   export SCION_GATE_HELD=1 SCION_GATE_TICKET=$dir/queue/$(date +%s).$(printf %07d $$)
   : > "$SCION_GATE_TICKET"; trap 'rm -f "$SCION_GATE_TICKET"' EXIT
+  child=; trap '[ -z "$child" ] || python3 "$here/idle.py" --end $child; exit 143' TERM INT HUP  # Who stops this stops the job.
   while :; do
     [ $patience = 0 ] && export SCION_GATE_FIRST=1  # The older one has not come for a minute.
-    "${lock[@]}" "$dir/cargo.lock" "$here/run.sh" "$name" "$@"; code=$?
+    "${lock[@]}" "$dir/cargo.lock" "$here/run.sh" "$name" "$@" & child=$!
+    wait $child; code=$?; child=
     [ -e "$SCION_GATE_TICKET" ] || exit $code  # Its turn had come.
     [ $code = $gave_way ] && { patience=$((patience - 1)); /bin/sleep 1; }
   done
@@ -48,7 +51,13 @@ unset CARGO_TARGET_DIR RUSTC_WRAPPER
 export CARGO_BUILD_JOBS=${SCION_GATE_JOBS:-$jobs} SCION_LOCAL_TARGET=1 CARGO_FORK_AUTO_UPDATE=0
 export SCION_STORAGE_GUARDED=1 PATH="$here/bin:$PATH" SCION_STORAGE_MARK="$dir/logs/$name.storage"
 start=$(date +%s); rm -f "$SCION_STORAGE_MARK"; . "$here/storage.sh"
-/bin/bash -c 'export SCION_STORAGE_GUARD_PID=$$; exec "$@"' _ "$storage_guard" storage guard --log "$dir/logs/guard.jsonl" -- "$@" >"$log" 2>&1; code=$?
+idle=$dir/logs/$name.idle; rm -f "$idle"
+/bin/bash -c 'export SCION_STORAGE_GUARD_PID=$$; exec "$@"' _ "$storage_guard" storage guard --log "$dir/logs/guard.jsonl" -- "$@" >"$log" 2>&1 & job=$!
+trap 'python3 "$here/idle.py" --end $job; exit 143' TERM INT HUP
+python3 "$here/idle.py" $job "${SCION_GATE_IDLE:-600}" "$idle" >>"$log" 2>&1 & watch=$!
+wait $job; code=$?
+[ -e "$idle" ] && { wait $watch; rm -f "$idle"; code=124; }
+kill $watch 2>/dev/null; trap - TERM INT HUP
 note=; storage_hit $code "$log" && { code=75; note=$(storage_note "$log"); echo "$note" >> "$log"; }
 echo "gate: exit=$code secs=$(( $(date +%s) - start )) free=$(df -k "$HOME" | awk 'NR==2{printf "%d", $4 / 1048576}')GiB log=$log"
 if [ -n "$note" ]; then echo "$note"; elif [ $code -ne 0 ]; then tail -40 "$log"; fi

@@ -140,7 +140,8 @@ checkout must be clean.
 | Script in `scripts/gate/` | What it is for |
 | --- | --- |
 | `full-gate.sh` | the steps |
-| `run.sh`, `bin/cargo`, `storage.sh` | one heavy job at a time, under the storage guard, with its log and exit status kept |
+| `run.sh`, `bin/cargo`, `storage.sh` | one heavy job at a time, in the order they came, under the storage guard, with its log and exit status kept |
+| `idle.py` | ends a job that did nothing for ten minutes (exit 124) and says what it waited for, such as a window that nobody closes |
 | `env.sh` | finds the JDK, the Android SDK and the NDK of this machine; a JDK has to make a key to be taken |
 | `setup.sh` | the directories, and a storage guard built from this checkout |
 | `reclaim.sh` | frees build files with the lock held |
