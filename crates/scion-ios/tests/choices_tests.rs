@@ -10,7 +10,7 @@ use scion_ios::choices::{
     page_shows, time_of_moment, wants_dialog,
 };
 use scion_ios::common::flush_frame_cycle;
-use scion_ios::edges::{contrast, is_dark, painted_behind};
+use scion_ios::edges::{begins_with_a_picture, contrast, is_dark, painted_behind};
 use scion_ios::navigation::{Bar, BarContent, Sheet, SheetDesk, SheetStep};
 use scion_layout::{LayoutEngine, MockTextMeasurer};
 
@@ -211,6 +211,38 @@ fn under_a_bar(paint: impl FnOnce(&mut UiContext<'_>)) -> (Runtime, NodeId) {
 
 fn cover(cx: &mut UiContext<'_>, colour: u32) {
     cx.view(|_| {}).background(colour).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0));
+}
+
+/// A pale haze lay over the top of every picture that ran under the status bar.
+#[test]
+fn a_page_that_begins_with_a_picture_is_seen_to_the_edge() {
+    let page = |content: fn(&mut UiContext<'_>)| {
+        let mut rt = Runtime::new();
+        let scroller = rt.build(|cx| {
+            let mut scroller = None;
+            cx.screen(|cx| {
+                let page = cx.scroll_view(ScrollAxis::Vertical, content).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0));
+                scroller = Some(page.id());
+            })
+            .ignore_safe_area();
+            scroller.unwrap()
+        });
+        let (mut layout, mut measurer, mut events) = (LayoutEngine::new(), MockTextMeasurer::new(), EventQueue::new());
+        flush_frame_cycle(&mut rt, &mut layout, &mut measurer, &mut events);
+        begins_with_a_picture(&rt, scroller)
+    };
+    fn picture(cx: &mut UiContext<'_>, width: Dimension) {
+        cx.image(scion_core::ImageSource::Asset("a".into())).width(width).height(300.0);
+    }
+    assert!(page(|cx| {
+        cx.zstack(|cx| picture(cx, Dimension::Percent(100.0))).width(Dimension::Percent(100.0)).height(300.0);
+        cx.text("Lisbon");
+    }));
+    assert!(!page(|cx| {
+        cx.text("Lisbon");
+        picture(cx, Dimension::Percent(100.0));
+    }), "text comes first, and wants the fade");
+    assert!(!page(|cx| picture(cx, Dimension::Px(64.0))), "a thumbnail");
 }
 
 /// The title of a bar was black on black: a light app has black titles, and the page under the bar was black.

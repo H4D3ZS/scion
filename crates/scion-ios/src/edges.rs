@@ -64,6 +64,23 @@ fn holds(runtime: &Runtime, outer: NodeId, inner: NodeId) -> bool {
     std::iter::successors(Some(inner), up).any(|id| id == outer)
 }
 
+/// Whether what scrolls in `scroller` begins with a picture as wide as itself. Such a picture is meant to be seen to the
+/// top edge of the window, and the pale fade that the system lays under a status bar would lie over it like fog.
+#[must_use]
+pub fn begins_with_a_picture(runtime: &Runtime, scroller: NodeId) -> bool {
+    fn first_is_one(runtime: &Runtime, id: NodeId, top: f32, width: f32) -> bool {
+        let Some(node) = runtime.get_node(id) else { return false };
+        node.children.iter().filter_map(|&child| Some((child, runtime.get_node(child)?))).any(|(child, shown)| {
+            let Some(frame) = shown.frame.filter(|_| !shown.resolved_visibility(&runtime.viewport()).hidden) else { return false };
+            let top = top + frame.y;
+            let starts_there = top.abs() < 1.0 && frame.width >= width * 0.9;
+            starts_there && (shown.kind == WidgetKind::Image || first_is_one(runtime, child, top, width))
+        })
+    }
+    let width = runtime.get_node(scroller).and_then(|node| node.frame).map_or(0.0, |frame| frame.width);
+    width > 0.0 && first_is_one(runtime, scroller, 0.0, width)
+}
+
 /// How light `rgba` is to the eye, from 0 to 1 (WCAG 2.1, "relative luminance"). Its alpha does not count.
 #[must_use]
 pub fn luminance(rgba: u32) -> f32 {

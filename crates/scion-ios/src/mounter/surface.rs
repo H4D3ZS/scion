@@ -78,6 +78,9 @@ impl IosMounter {
                 let layer = surface.gradient.get_or_insert_with(|| {
                     let layer = CAGradientLayer::new();
                     host.insertSublayer_atIndex(&layer, 0);
+                    // Its place in the list is not enough: UIKit puts a child that is attached later at the same place, and
+                    // the gradient then lies over it.
+                    layer.setZPosition(-1.0);
                     layer
                 });
                 paint_gradient(layer, gradient);

@@ -4,10 +4,10 @@
 
 use objc2::runtime::{AnyClass, ProtocolObject};
 use objc2_ui_kit::{UIRectEdge, UIScrollEdgeElementContainerInteraction, UIScrollView};
-use scion_core::{MutationOp, NodeId, Runtime};
+use scion_core::{MutationOp, NodeId, Runtime, ScrollAxis, WidgetKind};
 
 use super::IosMounter;
-use crate::edges::{Edge, painted_behind, scroller_under};
+use crate::edges::{Edge, begins_with_a_picture, painted_behind, scroller_under};
 
 /// Whether applying `op` can change the colour behind something, where nothing moved.
 fn repaints(op: &MutationOp) -> bool {
@@ -44,6 +44,17 @@ impl IosMounter {
         }
         if !moved {
             return;
+        }
+        let down = |node: &scion_core::UiNode| {
+            matches!(node.kind, WidgetKind::ScrollView | WidgetKind::LazyList) && node.layout.scroll_axis != ScrollAxis::Horizontal
+        };
+        for (id, _) in runtime.nodes().filter(|(_, node)| down(node)) {
+            let Some(scroller) = self.views.get(&id).and_then(|view| view.downcast_ref::<UIScrollView>()) else { continue };
+            let effect = scroller.topEdgeEffect();
+            let is_hidden = begins_with_a_picture(runtime, id);
+            if effect.isHidden() != is_hidden {
+                effect.setHidden(is_hidden);
+            }
         }
         let glass = self.glass.iter().filter(|(_, glass)| glass.is_liquid()).map(|(id, _)| *id);
         let chrome: Vec<NodeId> = glass.chain(self.native.bars()).collect();

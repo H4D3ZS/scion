@@ -617,6 +617,11 @@ impl IosMounter {
             let Request::Bar(kind) = request else { continue };
             let (Some(model), Some(container)) = (native::read(runtime, id), self.views.get(&id)) else { continue };
             let size = container.bounds().size;
+            // Behind an introduction or a lock the bar has no size yet. UIKit fits the labels of a tab bar when it gets its tabs,
+            // and one that got them without a width shows none, or "Dis…", until each tab has been chosen once.
+            if size.width <= 0.0 && !self.native.bars.contains_key(&id) {
+                continue;
+            }
             let height = bar_height(kind, size.height as f32, viewport.safe_insets.bottom);
             let frame = CGRect::new(CGPoint::ZERO, CGSize::new(size.width, height.into()));
             let bar = self.native.bars.entry(id).or_insert_with(|| {
