@@ -259,7 +259,7 @@ pub fn timing_line(verb: &str, total: Duration, compile: Option<Duration>, trans
 #[derive(Clone, Debug)]
 struct Package {
     dir: PathBuf,
-    /// Direct dependency names.
+    /// The names the package has for its direct dependencies.
     deps: Vec<String>,
 }
 
@@ -299,7 +299,7 @@ impl Project {
             .into_iter()
             .flatten()
             .filter(|d| d["kind"].is_null())
-            .filter_map(|d| d["name"].as_str().map(str::to_string))
+            .filter_map(|d| d["rename"].as_str().or(d["name"].as_str()).map(str::to_string))
             .collect();
         // A path checkout of Scion has `scion-wasm-abi` next to `scion-core`; a registry one has
         // the same version.
@@ -1092,6 +1092,25 @@ mod tests {
         let watch = project.unwrap().watch;
         assert!(watch.iter().any(|d| d.ends_with("app/src")) && watch.iter().any(|d| d.ends_with("scion-core/src")), "{watch:?}");
         assert!(!watch.iter().any(|d| d.ends_with("windows-only/src")), "{watch:?}");
+    }
+
+    /// Cargo knows a dependency by the name the app gave it: `scion = { package = "scion-framework", .. }`, as every
+    /// scaffolded app has it.
+    #[test]
+    fn hot_reload_is_turned_on_under_the_name_the_app_uses() {
+        let dir = std::env::temp_dir().join(format!("scion_hot_name_{}", std::process::id()));
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        let manifest = format!(
+            "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[dependencies]\nscion = {{ package = \"scion-framework\", path = {:?} }}\n[workspace]\n",
+            crates.join("scion")
+        );
+        std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        copy_lockfile(crates.parent().unwrap(), &dir);
+        let project = Project::load(&dir, "app");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(project.unwrap().hot_feature().as_deref(), Some("scion/hot-reload"));
     }
 
     #[test]
