@@ -9,6 +9,7 @@ use scion_core::{Align, ContainerKind, Dimension, NodeBuilder, UiContext};
 use scion_store_contract::access::{Access, Entitlement, Without};
 use scion_store_contract::{Offer, OfferKind, Payment, Period, Product, ProductId, ProductKind, Shop as Which, Unit};
 use scion::scion_ui::components::{Button, ButtonVariant, StatusBanner, card, empty_state, skeleton};
+use scion::scion_ui::fit::{Fit, in_room, title_that_fits};
 use scion::scion_ui::theme::Theme;
 use scion::scion_ui::typography::{TextStyle, Typography};
 
@@ -411,7 +412,9 @@ impl Paywall {
                 }
                 let (buys, id) = (store.clone(), format!("paywall.buy.{}", product.id));
                 card(cx, theme, move |cx| {
-                    cx.text(product.name).text_style(TextStyle::title(theme)).width(Dimension::Percent(100.0));
+                    let room = Fit::of(cx.viewport()).in_card(theme).room();
+                    let name = in_room(cx, room, |cx| title_that_fits(cx.viewport(), TextStyle::title(theme), &product.name));
+                    cx.text(product.name).text_style(name).width(Dimension::Percent(100.0));
                     cx.text(price).text_style(TextStyle::body(theme)).width(Dimension::Percent(100.0));
                     if !product.description.is_empty() {
                         cx.text(product.description).text_style(TextStyle::caption(theme)).width(Dimension::Percent(100.0));
