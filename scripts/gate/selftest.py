@@ -69,7 +69,8 @@ def env(h, **more):
 def gate(fail="", nth=0):
     h = home(True)
     try:
-        done = subprocess.run(["bash", str(h / "checkout/scripts/gate/full-gate.sh")], cwd=h, env=env(h, FAIL=fail, NTH=str(nth)),
+        # By its path, as run.sh starts it: `bash` in front would hide that it is not executable.
+        done = subprocess.run([str(h / "checkout/scripts/gate/full-gate.sh")], cwd=h, env=env(h, FAIL=fail, NTH=str(nth)),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120)
         ran = h / "ran"
         return done.returncode, ran.read_text().splitlines() if ran.exists() else [], done.stdout
