@@ -1621,6 +1621,8 @@ mod cli {
         for expected in ["NSCameraUsageDescription", "CFBundleURLSchemes", "com.example.demo"] {
             assert!(info.contains(expected), "{expected} not in {info}");
         }
+        // Xcode writes the platform itself, and refuses the extensions of an app that names another.
+        assert!(!info.contains("CFBundleSupportedPlatforms") && !info.contains("DTPlatformName") && info.contains("MinimumOSVersion"));
         // Xcode writes it from TARGETED_DEVICE_FAMILY, and warns about another.
         assert!(!info.contains("UIDeviceFamily") && project.contains("TARGETED_DEVICE_FAMILY = \"1,2\""));
         plist::Value::from_file(ios.join("Info.plist")).unwrap();

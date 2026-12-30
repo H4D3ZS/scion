@@ -163,14 +163,18 @@ pub(crate) fn write_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     fs::write(path, contents).map_err(fail)
 }
 
-/// `plist` without the device families, which Xcode writes from `TARGETED_DEVICE_FAMILY` and warns about.
+/// `plist` without what Xcode writes itself: the device families, from `TARGETED_DEVICE_FAMILY`, and the platform. One
+/// that says iPhone in a build for the Simulator makes Xcode refuse every extension in the app.
 fn xcode_plist(plist: &str) -> String {
-    let families = plist.find("    <key>UIDeviceFamily</key>");
-    let end = families.and_then(|start| plist[start..].find("</array>\n").map(|at| start + at + "</array>\n".len()));
-    match families.zip(end) {
-        Some((start, end)) => format!("{}{}", &plist[..start], &plist[end..]),
-        None => plist.to_string(),
+    let mut out = plist.to_string();
+    for (key, end) in [("UIDeviceFamily", "</array>\n"), ("CFBundleSupportedPlatforms", "</array>\n"), ("DTPlatformName", "</string>\n")] {
+        if let Some(start) = out.find(&format!("    <key>{key}</key>"))
+            && let Some(length) = out[start..].find(end)
+        {
+            out.replace_range(start..start + length + end.len(), "");
+        }
     }
+    out
 }
 
 /// Quotes `text` as one word of a POSIX shell command.
