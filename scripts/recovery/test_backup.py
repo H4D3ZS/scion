@@ -162,6 +162,53 @@ class Backup(unittest.TestCase):
         # The worktree is as it was: git still does not look.
         self.assertNotIn("one.txt", self.git("status", "--porcelain", at=self.side))
 
+    def test_the_files_are_compared_and_not_the_wording_of_a_patch(self):
+        """A good backup was called a failure: the restored repository had passed 16,384 objects, and git writes longer names there."""
+        for name in ("moved.txt", "gone.txt", "run.sh"):
+            (self.side / name).write_text(f"{name}\n" * 20)
+        (self.side / ".gitignore").write_text(".env\n")
+        self.git("add", ".", at=self.side)
+        self.git("commit", "-qm", "more", at=self.side)
+        (self.side / "staged new.txt").write_text("staged\n")
+        (self.side / "a -> b.txt").write_text("a name like a rename\n")
+        (self.side / "\u00fc\u4e2d.txt").write_text("not ASCII\n")
+        (self.side / ".env").write_text("forced\n")
+        self.git("add", "staged new.txt", at=self.side)
+        self.git("add", "-f", ".env", at=self.side)
+        self.git("mv", "moved.txt", "elsewhere.txt", at=self.side)
+        (self.side / "gone.txt").unlink()
+        (self.side / "run.sh").chmod(0o755)
+        (self.side / "link").symlink_to("kept.txt")
+        (self.side / "away").symlink_to("/nowhere/at/all")
+        # Settings under which `git diff` writes a patch that no `git apply` takes.
+        for key, value in (("core.abbrev", "12"), ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.external", "false"), ("color.ui", "always"),
+                           ("status.renames", "copies"), ("core.quotePath", "false")):
+            self.git("config", key, value)
+        folder, into = self.make(), self.home / "restored"
+        report = json.loads(self.backup("verify", folder, "--into", into))
+        self.assertEqual((report["result"], report["uncommitted_work"]), ("passed", "1 of 1 worktrees put back"))
+        back = into / "worktrees/side"
+        self.assertEqual([(back / name).read_text() for name in ("staged new.txt", "a -> b.txt", "\u00fc\u4e2d.txt", ".env", "elsewhere.txt")],
+                         ["staged\n", "a name like a rename\n", "not ASCII\n", "forced\n", "moved.txt\n" * 20])
+        self.assertEqual([(back / name).exists() for name in ("moved.txt", "gone.txt")], [False, False])
+        self.assertEqual((os.readlink(back / "link"), os.readlink(back / "away"), (back / "run.sh").stat().st_mode & 0o100), ("kept.txt", "/nowhere/at/all", 0o100))
+
+    def test_work_that_comes_back_different_is_found(self):
+        folder = self.make()
+        import backup
+        for name, was, now in (("changes.diff", b"+changed", b"+chxnged"), ("untracked.tar", bytes(range(200, 256)), bytes(56))):
+            saved, manifest = folder / "uncommitted/side" / name, folder / "MANIFEST.json"
+            kept, told = saved.read_bytes(), manifest.read_text()
+            self.assertIn(was, kept)
+            saved.write_bytes(kept.replace(was, now))
+            changed = json.loads(told)
+            changed["files"][f"uncommitted/side/{name}"]["sha256"] = backup.sha256(saved)
+            manifest.write_text(json.dumps(changed))
+            report = json.loads(self.backup("verify", folder, want=1))
+            self.assertEqual(report["faults"], [f"side: 1 of 2 files are not as they were: {'kept.txt' if name == 'changes.diff' else 'new/picture.bin'}"])
+            saved.write_bytes(kept)
+            manifest.write_text(told)
+
     def test_every_stash_comes_along(self):
         for text in ("older\n", "newer\n"):
             (self.repo / "kept.txt").write_text(text)
@@ -202,6 +249,9 @@ class Backup(unittest.TestCase):
             self.assertIn("the restoration stopped: ", report["faults"][-1])
             file.write_bytes(kept)
         self.assertEqual(json.loads(self.backup("verify", folder))["result"], "passed")
+        manifest = json.loads((folder / "MANIFEST.json").read_text())
+        (folder / "MANIFEST.json").write_text(json.dumps({**manifest, "schema": 1}))
+        self.assertIn("Use the one that lies in it", self.backup("verify", folder, want=1))
         (folder / "MANIFEST.json").write_text("{")
         self.assertIn("nothing can be compared without it", self.backup("verify", folder, want=1))
 

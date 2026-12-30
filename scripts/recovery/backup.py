@@ -23,10 +23,14 @@ A backup can hold old credentials and private notes. Seal it before it leaves th
 """
 import argparse, datetime, getpass, hashlib, json, os, pathlib, shutil, subprocess, sys, tarfile, tempfile
 
+SCHEMA = 2  # 1 compared patches and not files.
 HOME = pathlib.Path.home()
 GATE_HOME = pathlib.Path(os.environ.get("SCION_GATE_HOME", HOME / ".scion-gate"))
 # Large and made again by a build, or a key that must not travel.
 LEFT_OUT = {"wt", "backup", "fresh", "bin", "remote.env"}
+# `git diff` follows the settings of whoever runs it. A patch has to apply on another machine all the same.
+PATCH = ("diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/")
+STATUS = ("status", "--porcelain", "--untracked-files=all", "--no-renames", "-z")
 GUIDES = ("RESTORE.md", "SETUP.md", "FRESH_MACHINE_ACCEPTANCE.md", "PRIVATE_HISTORY_SYNC.md", "SCION_MACHINE_RECOVERY_REPORT.md")
 
 
@@ -87,6 +91,17 @@ def pack(target, base, names, follow=False):
     return True
 
 
+def content(path):
+    """What a file holds, to compare it with its copy: its bytes and whether it can be run, where a link leads, or None without a file."""
+    if path.is_symlink():
+        return f"a link to {os.readlink(path)}"
+    if path.is_dir():
+        return {str(p.relative_to(path)): content(p) for p in sorted(path.rglob("*")) if p.is_symlink() or not p.is_dir()}
+    if not path.exists():
+        return None
+    return sha256(path) + (", executable" if path.stat().st_mode & 0o100 else "")
+
+
 def within(path, folders):
     path = path.resolve()
     return any(folder == path or folder in path.parents for folder in folders)
@@ -122,13 +137,13 @@ def uncommitted(tree, env=None):
     path = pathlib.Path(tree["worktree"])
     if not path.is_dir():
         return None, "its folder is not there"
-    done = subprocess.run(["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, errors="replace", env=env)
+    done = subprocess.run(["git", "-C", str(path), *STATUS], capture_output=True, text=True, errors="replace", env=env)
     if done.returncode:
         return None, f"git status: exit {done.returncode}: {done.stderr.strip()[-200:]}"
     head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     if head != tree["HEAD"]:
         return None, "git answers there with another commit than the repository has for it"
-    return done.stdout.splitlines(), None
+    return [row for row in done.stdout.split("\0") if row], None
 
 
 def create(args):
@@ -186,7 +201,8 @@ def create(args):
             continue
         at = out / "uncommitted" / tree["name"]
         at.mkdir(parents=True)
-        diff = lambda *what: subprocess.run(["git", "-C", str(path), "diff", *what, "--binary"], capture_output=True, check=True, env=sees[tree["name"]]).stdout
+        diff = lambda *what: subprocess.run(["git", "-C", str(path), *PATCH, *what], capture_output=True, check=True, env=sees[tree["name"]]).stdout
+        tree["contents"] = {row[3:]: content(path / row[3:]) for row in tree["status"]}
         (at / "changes.diff").write_bytes(diff("HEAD"))
         staged = diff("--cached")
         if staged and diff():  # A file that was staged and changed again has two versions, and the first is in no file.
@@ -231,7 +247,7 @@ def create(args):
     unpushed = git(repo, "rev-list", "--count", "--branches", "--tags", "--not", "--remotes").strip()
     files = sorted(p for p in out.rglob("*") if p.is_file())
     manifest = {
-        "schema": 1,
+        "schema": SCHEMA,
         "made_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "branch": git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip(),
         "commit": git(repo, "rev-parse", "HEAD").strip(),
@@ -330,15 +346,16 @@ def restore(folder, manifest, work, report, faults):
                 faults.append(f"{tree['name']}: the saved changes do not apply: {done.stderr.strip()[-200:]}")
         if (saved / "untracked.tar").is_file():
             with tarfile.open(saved / "untracked.tar") as tar:
-                tar.extractall(at)
-        # What was staged comes back unstaged; the content is what counts. The untracked files are the tar's own bytes.
-        names = lambda rows: sorted(row[3:].split(" -> ")[-1] for row in rows)
-        status = git(at, "status", "--porcelain", "--untracked-files=all").splitlines()
-        again = subprocess.run(["git", "-C", str(at), "diff", "HEAD", "--binary"], capture_output=True).stdout
-        if names(status) == names(tree["status"]) and again == (saved / "changes.diff").read_bytes():
-            put_back += 1
+                # Its checksum was compared. A newer Python would refuse a link that leads out of the worktree.
+                tar.extractall(at, **({"filter": "fully_trusted"} if hasattr(tarfile, "fully_trusted_filter") else {}))
+        # What was staged comes back unstaged, and git words a patch by its settings and by the size of the repository: the files are
+        # compared, not the patches. A file that is changed here and was not there is as wrong as one that is missing.
+        wrong = [name for name, held in tree["contents"].items() if content(at / name) != held]
+        wrong += sorted({row[3:] for row in git(at, *STATUS).split("\0") if row} - set(tree["contents"]))
+        if wrong:
+            faults.append(f"{tree['name']}: {len(wrong)} of {len(tree['contents'])} files are not as they were: {', '.join(wrong[:12])}")
         else:
-            faults.append(f"{tree['name']}: what came back is not what was there: {len(status)} changed files of {len(tree['status'])}")
+            put_back += 1
     report["uncommitted_work"] = f"{put_back} of {len(manifest['worktrees_with_uncommitted_work'])} worktrees put back"
 
 
@@ -348,6 +365,8 @@ def verify(args):
         manifest = json.loads((folder / "MANIFEST.json").read_text())
     except (OSError, ValueError) as why:
         sys.exit(f"{folder / 'MANIFEST.json'} cannot be read, and nothing can be compared without it: {why}")
+    if manifest["schema"] != SCHEMA:
+        sys.exit(f"{folder} was made by another version of this script. Use the one that lies in it: {folder / 'backup.py'}")
     faults, report = [], {"made_utc": manifest["made_utc"], "commit": manifest["commit"]}
 
     there = {str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()} - {"MANIFEST.json"}
