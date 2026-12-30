@@ -184,7 +184,7 @@ The API digest changes with any public declaration.
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | `scion-ai`: streaming chat and embeddings from a language model, behind one trait. | 24 | `dfebc0f063eb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 174 | `10ae622ccafe` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 750 | `396d1e13d06f` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 750 | `6ede6bb2d7ea` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 478 | `50f71162506b` |
@@ -199,7 +199,7 @@ The API digest changes with any public declaration.
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
 | `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 297 | `396b3cb3111f` |
-| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 57 | `448a86c217a3` |
+| `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 59 | `089e7797507d` |
 | `scion-plugin-app-tracking` | App Tracking Transparency prompt and status. | 4 | `ee59181e863a` |
 | `scion-plugin-apple-fm` | Apple Intelligence on-device foundation models. | 6 | `a0087e91d65e` |
 | `scion-plugin-apple-mapkit` | Native MKMapView maps, annotations and local search on iOS. | 6 | `c90749f6c759` |
@@ -212,15 +212,15 @@ The API digest changes with any public declaration.
 | `scion-plugin-play-billing` | Google Play Billing 9, typed: what Play's store can do, in Play's words. | 8 | `dd8fdeb8fd25` |
 | `scion-plugin-rating-prompt` | Native App Store and Play Store review prompt. | 4 | `7dc466cc359e` |
 | `scion-plugin-revenuecat` | RevenueCat behind the API of `scion-plugin-store`. | 3 | `2a974e299135` |
-| `scion-plugin-store` | Purchases, subscriptions and what they open, over the App Store and Google Play. | 42 | `ee3977c36963` |
-| `scion-plugin-storekit2` | StoreKit 2, typed: what Apple's store can do, in Apple's words. | 8 | `1f7f1b94d94f` |
+| `scion-plugin-store` | Purchases, subscriptions and what they open, over the App Store and Google Play. | 41 | `8e3ae2aaf8d6` |
+| `scion-plugin-storekit2` | StoreKit 2, typed: what Apple's store can do, in Apple's words. | 8 | `1e396cb7161f` |
 | `scion-plugin-stripe` | Paying on Stripe's own page, for what is **used outside the app**: goods that are shipped, food, tickets, rides. | 3 | `84c30823b038` |
 | `scion-plugin-text-to-speech` | Speech synthesis with the system voices. | 7 | `c945af992705` |
 | `scion-plugin-vision-ocr` | On-device text recognition with Apple Vision. | 5 | `0bc7c6da69b7` |
 | `scion-remote` | Scion Remote — standalone 100% AOT (`--release`, zero `wasmi`, App Store Guideline 2.5.2 clean) native mobile coding-agent client built in Safe Rust. | 2 | `57e2d76b570a` |
 | `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 19 | `81366a003569` |
-| `scion-store-contract` | What an app and its server agree on about purchases: products and prices, one purchase, what it opens, and the words they say to each other about it. | 50 | `789e27edb644` |
-| `scion-store-server` | The server's half of purchases, for a server in Rust. | 55 | `4e4bbbaea68e` |
+| `scion-store-contract` | What an app and its server agree on about purchases: products and prices, one purchase, what it opens, and the words they say to each other about it. | 54 | `c908bb88e3ea` |
+| `scion-store-server` | The server's half of purchases, for a server in Rust. | 61 | `941842ddf059` |
 | `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 105 | `b050d74eb574` |
 | `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 358 | `f6f0c6c36cc8` |
 | `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 59 | `790e6adc9b75` |
