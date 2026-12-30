@@ -21,7 +21,7 @@ use scion_layout::motion::{MotionKind, MotionTransform, is_played};
 use crate::blocks::commerce::PAGED_TAG;
 use crate::physics::{FeedbackStyle, Tactile};
 use crate::chrome::{GLASS_DOCK_TAG, SHEET_CONTENT_TAG};
-use crate::fit::{Fit, card_inset, fixed_place, row_or_column, title_that_fits};
+use crate::fit::{Fit, card_inset, fixed_place, in_room, row_or_column, title_that_fits};
 use crate::icon::{Icon, chevron_back, chevron_forward};
 use crate::theme::{Elevated, Elevation, Theme, relative_luminance};
 use crate::motion::{self, MotionModifiers, Spring, scroll_to_x};
@@ -166,6 +166,15 @@ impl Button {
         let label = self.label;
         let a11y = label.clone();
         let leading_icon = self.leading_icon;
+        let mut style = TextStyle::label(theme).size(font_size).weight(700).color(ink);
+        if self.full_width {
+            // It has the whole page, so a word that does not fit in it could only be broken: its type stops where the word fills it.
+            let room = Fit::of(cx.viewport()).within_padding(pad.left).room();
+            let fits = in_room(cx, room, |cx| title_that_fits(cx.viewport(), style, &label));
+            if fits.max_scale.is_some_and(|scale| scale < cx.viewport().font_scale) {
+                style = fits;
+            }
+        }
 
         let mut row = cx
             .hstack(move |cx| {
@@ -184,10 +193,7 @@ impl Button {
                         });
                     }
                 }
-                cx.text(label)
-                    .font_size(font_size)
-                    .font_weight(700)
-                    .text_color(ink);
+                cx.text(label).text_style(style);
             })
             .a11y_group()
             .a11y_label(a11y)

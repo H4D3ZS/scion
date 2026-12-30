@@ -330,3 +330,26 @@ fn a_full_ring_has_room_for_its_figure_at_every_type_size() {
         }
     }
 }
+
+/// A full-width button has the page and no more. A word that did not fit was broken, or left out in its middle by UIKit.
+#[test]
+fn a_button_stops_growing_where_its_longest_word_fills_the_page() {
+    for (width, scale) in SCREENS {
+        let mut rt = Runtime::with_viewport(Viewport { width, height: 900.0, font_scale: scale, safe_insets: Insets::ZERO, ..Viewport::default() });
+        rt.build(|cx| {
+            let theme = Theme::light();
+            PageScaffold::new(theme).mount(cx, |cx| {
+                Button::new("Manage subscription", theme).mount(cx, || {});
+                Button::new("Buy", theme).mount(cx, || {});
+            });
+        });
+        let shown = Shown::laid_out(rt);
+        assert_eq!(shown.broken_on_the_page(), [""; 0], "{width} pt at {scale}x");
+        let limit = |label: &str| {
+            let (_, node) = shown.rt.nodes().find(|(_, node)| node.text.as_deref() == Some(label)).expect(label);
+            TextTraits::parse(node.text_style.font_family.as_deref()).max_font_scale
+        };
+        assert_eq!(limit("Buy"), None, "a short word grows as far as any text");
+        assert!(scale > 1.0 || limit("Manage subscription").is_none(), "nothing changes at the usual size");
+    }
+}

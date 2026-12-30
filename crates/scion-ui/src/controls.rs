@@ -178,6 +178,9 @@ pub fn progress_ring<'a>(
 ) -> NodeBuilder<'a> {
     let label = label.into();
     let stroke = (size * 0.1).clamp(4.0, 12.0);
+    let inside = size - 2.0 * ring_label_inset(size);
+    // Apple draws "100%" 3.07 times as wide as its type is large, and it has to fit at the usual type size too.
+    let figure = (size * 0.24).round().min((inside / 3.07).floor());
     let a11y = if label.is_empty() { "Progress".to_string() } else { label.clone() };
     cx.zstack(move |cx| {
         cx.vstack(move |cx| {
@@ -186,7 +189,7 @@ pub fn progress_ring<'a>(
                 move || f64::from((progress.get().clamp(0.0, 1.0) * 100.0).round()),
                 |v| format!("{v:.0}%"),
                 // The ring does not grow with the type, so its figure stops where "100%" fills it.
-                fixed_place(TextStyle::title(theme).size((size * 0.24).round()).tabular(), "100%", size - 2.0 * ring_label_inset(size)),
+                fixed_place(TextStyle::title(theme).size(figure).tabular(), "100%", inside),
             )
             // "100%" is four characters wide and belongs on one line of its own ring.
             .max_lines(1);
