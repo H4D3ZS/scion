@@ -35,6 +35,9 @@ graph TD
     native-input --> scion-ios
     native-input --> scion-ui
     native-input --> scion-wasm-abi
+    notifications --> scion-framework
+    notifications --> scion-plugin-home-widgets
+    notifications --> scion-plugin-live-activities
     plugin-probe --> scion-framework
     plugin-probe --> scion-plugin-device-power
     plugin-tour --> scion-framework
@@ -113,7 +116,11 @@ graph TD
     scion-plugin-calendar --> scion-plugin
     scion-plugin-contacts --> scion-plugin
     scion-plugin-device-power --> scion-plugin
+    scion-plugin-fcm --> scion-platform
+    scion-plugin-fcm --> scion-plugin
+    scion-plugin-home-widgets --> scion-plugin
     scion-plugin-image-editor --> scion-plugin
+    scion-plugin-live-activities --> scion-plugin
     scion-plugin-passkeys --> scion-plugin
     scion-plugin-pdf-kit --> scion-plugin
     scion-plugin-play-billing --> scion-plugin
@@ -136,6 +143,7 @@ graph TD
     scion-plugin-stripe --> scion-plugin-store
     scion-plugin-text-to-speech --> scion-plugin
     scion-plugin-vision-ocr --> scion-plugin
+    scion-push-server
     scion-remote --> scion-agent-cockpit
     scion-remote --> scion-agent-protocol
     scion-remote --> scion-framework
@@ -178,27 +186,28 @@ The API digest changes with any public declaration.
 | `motion-acceptance` | **Motion acceptance** runs the 18 MotionLab scenarios on iOS, Android and Web without a human and prints one line of JSON for each (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `2d11605deb45` |
 | `motion-lab-wasm` | **Motion Lab (browser)** — the `wasm32-unknown-unknown` acceptance harness for `scion::motion` in a real browser, through the generated Website View loader. | 1 | `231cd91089d4` |
 | `native-input` | **Native input** is the app `benchmarks/native-input` drives from outside with real touches (see `docs/MOTION_ACCEPTANCE.md`). | 2 | `019fc31adbde` |
+| `notifications` | `notifications`: what an app does with notifications, in one place. | 10 | `e6155391dde6` |
 | `plugin-probe` | one screen over one native plugin, to see on a device what crosses the plugin bridge. | 5 | `05efbc86fb9d` |
 | `plugin-tour` | the plugins of the catalogue whose native half is written, one section for each, with what its calls answered. `examples/plugin-probe` has the first of them, `device-power`, by itself. | 2 | `95d9d7e46899` |
 | `scion-agent-cockpit` | Shared mobile coding-agent cockpit UI crate built in 100% Safe Scion Rust. | 7 | `2ecd479fefde` |
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | `scion-ai`: streaming chat and embeddings from a language model, behind one trait. | 24 | `dfebc0f063eb` |
-| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 174 | `10ae622ccafe` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 750 | `6ede6bb2d7ea` |
+| `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 173 | `e3c858b2f816` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 755 | `dc6c60fd12b7` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
-| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 478 | `50f71162506b` |
-| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 81 | `0e627441e122` |
-| `scion-framework` | # Scion, batteries included | 2 | `be00b86dc234` |
+| `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 483 | `092ccbaaad0d` |
+| `scion-finance` | the **Scion Finance Lab**, the framework's reference application. | 83 | `055dd6421eb6` |
+| `scion-framework` | # Scion, batteries included | 2 | `8ff504307b3f` |
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
 | `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 19 | `e3e779e7f06e` |
-| `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 155 | `cccad53df74d` |
+| `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 156 | `2f911992de53` |
 | `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 78 | `5e6ed958a70e` |
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 78 | `68390efb35fe` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
 | `scion-ota` | Signed interpreted OTA hotfix engine (`wasmi` bytecode interpreter, zero JIT, Ed25519 + SHA-256 verification, atomic `pending_patch.lock` boot-crash rollback to built-in native AOT Rust). | 38 | `a443cb8015dc` |
-| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 297 | `396b3cb3111f` |
+| `scion-platform` | Secure storage, the native SDK modules (`sdk`), and capability traits. | 361 | `082e355d6097` |
 | `scion-plugin` | Curated 150-entry plugin catalog, the deterministic generator that turns a catalog entry into a `scion-plugin-<slug>` crate, and the small runtime those generated crates link against. | 59 | `089e7797507d` |
 | `scion-plugin-app-tracking` | App Tracking Transparency prompt and status. | 4 | `ee59181e863a` |
 | `scion-plugin-apple-fm` | Apple Intelligence on-device foundation models. | 6 | `a0087e91d65e` |
@@ -206,7 +215,10 @@ The API digest changes with any public declaration.
 | `scion-plugin-calendar` | Calendar events. | 6 | `bbc343d1e2f6` |
 | `scion-plugin-contacts` | Address book reading, search and contact picker. | 8 | `01a8a752b7d5` |
 | `scion-plugin-device-power` | Battery level, charging, thermal state and low-power mode. | 6 | `7be6eb5dc992` |
+| `scion-plugin-fcm` | Firebase Cloud Messaging as the push service of `scion::sdk::push` on Android, which has none of its own. | 6 | `e76fd18ce0a0` |
+| `scion-plugin-home-widgets` | Asks iOS to draw the app's widgets again. | 4 | `842bd38436ae` |
 | `scion-plugin-image-editor` | On-device image crop, rotate, resize and filter. | 8 | `e2367c062c80` |
+| `scion-plugin-live-activities` | Lock Screen and Dynamic Island Live Activities through ActivityKit. | 6 | `a5b72198a264` |
 | `scion-plugin-passkeys` | WebAuthn passkey registration and assertion. | 6 | `842d0265c798` |
 | `scion-plugin-pdf-kit` | PDF rendering, page thumbnails and text extraction. | 8 | `603684e9b8ae` |
 | `scion-plugin-play-billing` | Google Play Billing 9, typed: what Play's store can do, in Play's words. | 8 | `dd8fdeb8fd25` |
@@ -217,11 +229,12 @@ The API digest changes with any public declaration.
 | `scion-plugin-stripe` | Paying on Stripe's own page, for what is **used outside the app**: goods that are shipped, food, tickets, rides. | 3 | `84c30823b038` |
 | `scion-plugin-text-to-speech` | Speech synthesis with the system voices. | 7 | `c945af992705` |
 | `scion-plugin-vision-ocr` | On-device text recognition with Apple Vision. | 5 | `0bc7c6da69b7` |
+| `scion-push-server` | The server's half of notifications, for a server in Rust. | 22 | `295737c3bfa1` |
 | `scion-remote` | Scion Remote — standalone 100% AOT (`--release`, zero `wasmi`, App Store Guideline 2.5.2 clean) native mobile coding-agent client built in Safe Rust. | 2 | `57e2d76b570a` |
-| `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 19 | `81366a003569` |
+| `scion-router` | Native Stack, Tabs & Bottom Sheet Router for Project Scion. | 19 | `56f98d04180d` |
 | `scion-store-contract` | What an app and its server agree on about purchases: products and prices, one purchase, what it opens, and the words they say to each other about it. | 54 | `c908bb88e3ea` |
 | `scion-store-server` | The server's half of purchases, for a server in Rust. | 61 | `941842ddf059` |
-| `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 105 | `b050d74eb574` |
+| `scion-travel` | the **Scion Travel Lab**, the framework's editorial reference application. | 111 | `5ef9db6a1b0c` |
 | `scion-ui` | Public user-facing facade crate for Project Scion (`use scion_ui::prelude::*;`). | 358 | `f6f0c6c36cc8` |
 | `scion-wasm-abi` | Shared `wasm32-unknown-unknown` linear-memory ABI for Project Scion OTA patches (`scion-ota`) and Browser Website View (`scion-web`). | 59 | `790e6adc9b75` |
 | `scion-web` | Browser "Website View" DOM mounter, responsive mobile device preview shell (`375x812`, `393x852`, `834x1194`, light/dark toggle), and `scion mcp`-compatible browser AI agent bridge. | 6 | `8616ac0084fc` |
@@ -268,4 +281,4 @@ The API digest changes with any public declaration.
 
 ## Plugins
 
-`scion plugin add` installs from a catalog of 150: 39 in tier A, 55 in tier B, 56 in tier C. Catalog digest `923296eb3512`.
+`scion plugin add` installs from a catalog of 150: 39 in tier A, 55 in tier B, 56 in tier C. Catalog digest `ede67ddb2319`.
