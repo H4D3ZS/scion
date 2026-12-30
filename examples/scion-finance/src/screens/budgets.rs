@@ -8,65 +8,82 @@ use crate::domain::money as typed_money;
 use crate::domain::search::Filter;
 use crate::format::{compact_money, money, percent, percent_used};
 use crate::routes::Route;
-use crate::ui::{App, amount_row, chip_tint, budget_bar, category_badge, nothing_here, section_heading, stacks, transaction_row};
+use crate::ui::{
+    App, amount_row, begin_here, between, budget_bar, caption, card, category_badge, chip_tint, choice, figure, fills, live, nothing_here, rows,
+    section_heading, stacks, transaction_row,
+};
+
+use super::action;
 
 /// 19 — the budgets, worst first, over a summary of the whole month.
 pub fn budgets(cx: &mut UiContext<'_>, app: App) {
+    let router = app.router;
+    let actions = vec![action("plus", "New budget", move || router.present(Route::BudgetForm(None)))];
+    super::root(cx, app, "Budgets", actions, move |cx| {
+        live(cx, app, move |cx| budget_list(cx, app));
+        let theme = app.theme;
+        // A limit is what not to pass; a goal is what to reach. They live one tap apart.
+        section_heading(cx, "Saving", theme, None);
+        live(cx, app, move |cx| {
+            let goals = app.store.with(|l| l.goals.clone());
+            let saved: Cents = goals.iter().map(|goal| goal.saved).sum();
+            ListRow::new("Savings goals", theme)
+                .icon("target")
+                .subtitle(match goals.len() {
+                    0 => "None yet".to_string(),
+                    n => format!("{} put aside for {n}", money(saved, &app.store.currency())),
+                })
+                .mount(cx, move || router.push(Route::Goals))
+                .border(0.0, theme.transparent);
+        });
+    });
+}
+
+fn budget_list(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
-    let currency = store.currency();
+    let unit = store.currency();
     let progress = store.budget_progress();
     let today = store.today;
-    let days = Day::days_in_month(today.year, today.month);
+    if progress.is_empty() {
+        let words = ("chart.pie", "No budgets yet", "Set a limit on a category, and this page keeps score.");
+        begin_here(cx, words, theme, ("Set a budget", move || router.present(Route::BudgetForm(None))));
+        return;
+    }
+    let overall = overall(&progress, today);
+    let left_days = Day::days_in_month(today.year, today.month) - today.day;
+    let summary = unit.clone();
+    cx.vstack(move |cx| {
+        let (left, over) = (overall.left(), overall.is_over());
+        caption(cx, if over { "Over in this month" } else { "Left to spend this month" }, theme);
+        let says = money(left.abs(), &summary);
+        figure(cx, theme, 44.0, move || (says.clone(), if over { theme.danger } else { theme.ink }));
+        budget_bar(cx, overall, theme);
+        // Two amounts may stand in two lines, and neither of them is cut.
+        cx.text(format!(
+            "{} of {}, {}",
+            money(overall.spent, &summary),
+            money(overall.cap, &summary),
+            match left_days {
+                0 => "and the month ends today".to_string(),
+                1 => "with one day to go".to_string(),
+                n => format!("with {n} days to go"),
+            }
+        ))
+        .text_style(TextStyle::label(theme).weight(500).color(theme.ink_secondary).tabular());
+    })
+    .gap(theme.xs)
+    .width(Dimension::Percent(100.0));
 
-    PageScaffold::new(theme).dock_clearance(96.0).mount_with_large_title(cx, "Budgets", move |cx| {
-
-        let unit = currency.clone();
-        let summary_unit = unit.clone();
-        let overall = overall(&progress, today);
-        card(cx, theme, move |cx| {
-            cx.hstack(move |cx| {
-                cx.vstack(move |cx| {
-                    cx.text("This month")
-                        .text_style(TextStyle::label(theme).color(theme.ink_secondary).letter_spacing(0.06));
-                    cx.text(format!(
-                        "{} of {}",
-                        money(overall.spent, &summary_unit),
-                        money(overall.cap, &summary_unit)
-                    ))
-                    // Two amounts may stand in two lines, and neither of them is cut.
-                    .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6));
-                })
-                .gap(2.0)
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-                status_pill(
-                    cx,
-                    percent_used(overall.ratio()),
-                    if overall.is_over() { Tone::Danger } else { Tone::Success },
-                    theme,
-                );
-            })
-            .flex_wrap(true)
-            .gap(theme.s)
-            .align_items(Align::Center)
-            .width(Dimension::Percent(100.0));
-            budget_bar(cx, overall, theme);
-            cx.text(format!("Day {} of {days}", today.day))
-                .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-        })
-        .gap(theme.s);
-
-        if progress.is_empty() {
-            nothing_here(cx, "target", "No budgets yet", "Set a limit on a category and this screen keeps score.", theme);
-        }
-
-        ResponsiveGrid::with_min_width(300.0).gap(theme.m).mount(cx, move |cx| {
-            let stacked = stacks(Fit::of(cx.viewport()).in_card(theme), theme, "Entertainment", "$1,234.56");
+    section_heading(cx, "By category", theme, None);
+    ResponsiveGrid::with_min_width(300.0).gap(theme.m).mount(cx, move |cx| {
+        let fit = Fit::of(cx.viewport()).in_card(theme);
+        let stacked = stacks(fit, theme, "Entertainment", "$1,234.56");
         for (index, (budget, at)) in worst_first(progress, today).into_iter().enumerate() {
-            let (id, category, carry_over) = (budget.id, budget.category, budget.carry_over);
+            let (id, category) = (budget.id, budget.category);
             let unit = unit.clone();
-            let set_as = limit_as_set(&budget, &unit);
             let (left, over) = (at.left(), at.is_over());
+            let name = fills(fit, TextStyle::body(theme).weight(600), category.label());
+            let of = format!("{} of {}", money(at.spent, &unit), money(at.cap, &unit));
             card(cx, theme, move |cx| {
                 amount_row(
                     cx,
@@ -74,12 +91,11 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
                     stacked,
                     move |cx| category_badge(cx, category, 40.0, theme),
                     move |cx| {
-                        cx.text(category.label()).text_style(TextStyle::body(theme).weight(700));
-                        cx.text(format!("{set_as} · {}", if carry_over { "carries over" } else { "resets" }))
-                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                        cx.text(category.label()).text_style(name);
+                        cx.text(of).text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
                     },
                     move |cx| {
-                        let figure = TextStyle::body(theme).weight(800).tabular().color(if over { theme.danger } else { theme.ink });
+                        let figure = TextStyle::body(theme).weight(700).tabular().color(if over { theme.danger } else { theme.ink });
                         let (amount, word) = (money(left.abs(), &unit), if over { "over" } else { "left" });
                         // Below the name the word stands beside its amount, and at the end of the row below it.
                         let both = move |cx: &mut UiContext<'_>| {
@@ -87,7 +103,7 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
                             cx.text(word).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                         };
                         if stacked {
-                            cx.hstack(both).gap(theme.xs).align_items(Align::Center);
+                            cx.hstack(both).flex_wrap(true).gap(theme.xs).align_items(Align::Center);
                         } else {
                             both(cx);
                         }
@@ -103,21 +119,6 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
             .interactive_press()
             .on_tap(move || router.push(Route::Budget(id)));
         }
-        });
-
-        button(cx, "New budget", ButtonVariant::Primary, theme)
-            .width(Dimension::Percent(100.0))
-            .max_width(Dimension::Px(420.0))
-            .on_tap(move || router.push(Route::BudgetForm(None)));
-
-        // A limit is what not to pass; a goal is what to reach. They live one tap apart.
-        section_heading(cx, "SAVING", theme, None);
-        card(cx, theme, move |cx| {
-            list_row(cx, "target", "Savings goals", theme)
-                .on_tap(move || router.push(Route::Goals));
-        })
-        .gap(0.0)
-        .padding(Insets::all(0.0));
     });
 }
 
@@ -131,13 +132,22 @@ fn limit_as_set(budget: &Budget, unit: &str) -> String {
 
 /// 20 — one budget: this month against the last six, and what it is on course to do.
 pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
-    let (theme, store, router) = (app.theme, app.store, app.router);
-    let Some(budget) = store.budget(id) else {
-        super::pushed(cx, app, "Budget", move |cx| {
-            nothing_here(cx, "questionmark.circle", "Gone", "This budget was deleted.", theme);
+    let (store, router) = (app.store, app.router);
+    super::about(cx, move || store.budget(id).map(|budget| budget.category.label()), move |cx, name| {
+        let Some(name) = name else {
+            super::gone(cx, app, "Budget", "This budget was deleted.");
+            return;
+        };
+        let actions = vec![action("pencil", "Edit budget", move || router.present(Route::BudgetForm(Some(id))))];
+        super::pushed_with(cx, app, name, actions, move |cx| {
+            live(cx, app, move |cx| budget_figures(cx, app, id));
         });
-        return;
-    };
+    });
+}
+
+fn budget_figures(cx: &mut UiContext<'_>, app: App, id: u32) {
+    let (theme, store) = (app.theme, app.store);
+    let Some(budget) = store.budget(id) else { return };
     let currency = store.currency();
     let today = store.today;
     let days = Day::days_in_month(today.year, today.month);
@@ -158,7 +168,6 @@ pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
         ..Filter::default()
     });
 
-    super::pushed_wide(cx, app, category.label(), move |cx| {
         let unit = currency.clone();
         let hero_unit = unit.clone();
         let used = money(at.spent, &hero_unit);
@@ -171,8 +180,11 @@ pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
                     cx.hstack(move |cx| {
                         category_badge(cx, category, 48.0, theme);
                         cx.vstack(move |cx| {
-                            cx.text(format!("{used} of {cap}"))
-                                .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6));
+                            // It may stand in two lines, and grows until the longer amount fills one.
+                            let style = TextStyle::title(theme).weight(700).tabular();
+                            let longer = if used.len() > cap.len() { &used } else { &cap };
+                            let style = fixed_place(style, longer, Fit::of(cx.viewport()).in_card(theme).room());
+                            cx.text(format!("{used} of {cap}")).text_style(style);
                             cx.text(format!("{set_as} · day {} of {days}", today.day))
                                 .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                         })
@@ -180,6 +192,7 @@ pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
                         .flex_grow(1.0)
                         .min_width(Dimension::Px(0.0));
                     })
+                    .flex_wrap(true)
                     .gap(theme.m)
                     .align_items(Align::Center)
                     .width(Dimension::Percent(100.0));
@@ -204,18 +217,16 @@ pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
                 })
                 .gap(theme.s);
 
-                section_heading(cx, "ON COURSE FOR", theme, None);
+                section_heading(cx, "On course for", theme, None);
                 let projection_unit = unit.clone();
                 card(cx, theme, move |cx| {
                     cx.hstack(move |cx| {
                         cx.vstack(move |cx| {
-                            cx.text(money(projected.spent, &projection_unit))
-                                .text_style(
-                                    TextStyle::display(theme)
-                                        .weight(800)
-                                        .tabular()
-                                        .color(if projected.is_over() { theme.danger } else { theme.ink }),
-                                )
+                            let sum = money(projected.spent, &projection_unit);
+                            let style = TextStyle::display(theme).size(32.0).weight(700).tabular();
+                            let style = fixed_place(style, &sum, Fit::of(cx.viewport()).in_card(theme).room() - 34.0);
+                            cx.text(sum)
+                                .text_style(style.color(if projected.is_over() { theme.danger } else { theme.ink }))
                                 .max_lines(1);
                             cx.text(if projected.is_over() {
                                 "which is over the limit"
@@ -239,7 +250,7 @@ pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
                     .width(Dimension::Percent(100.0));
                 });
 
-                section_heading(cx, "SIX MONTHS", theme, None);
+                section_heading(cx, "Six months", theme, None);
                 let bars: Vec<ChartBar> = history
                     .iter()
                     .map(|(label, amount)| ChartBar {
@@ -254,33 +265,26 @@ pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
 
             },
             move |cx| {
-                section_heading(cx, "THIS MONTH", theme, None);
+                section_heading(cx, "This month", theme, None);
                 if lines.is_empty() {
                     nothing_here(cx, "tray", "Nothing yet", "No spending against this budget this month.", theme);
                 } else {
-                    card(cx, theme, move |cx| {
+                    rows(cx, theme, move |cx| {
                         for (index, t) in lines.iter().take(20).enumerate() {
                             if index > 0 {
-                                divider(cx, theme);
+                                between(cx, theme);
                             }
                             transaction_row(cx, t, app, true);
                         }
-                    })
-                    .gap(0.0)
-                    .padding(Insets::all(0.0));
+                    });
                 }
-
-                button(cx, "Edit budget", ButtonVariant::Secondary, theme)
-                    .width(Dimension::Percent(100.0))
-                    .on_tap(move || router.push(Route::BudgetForm(Some(id))));
             },
         );
-    });
 }
 
 /// 21 — set or change a limit on one category.
 pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
-    let (theme, store, router) = (app.theme, app.store, app.router);
+    let (theme, store) = (app.theme, app.store);
     let existing = id.and_then(|id| store.budget(id));
     let seed = existing.unwrap_or(Budget {
         id: 0,
@@ -308,11 +312,11 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     let carry = cx.create_signal(seed.carry_over);
     let title = if id.is_some() { "Edit budget" } else { "New budget" };
 
-    super::pushed(cx, app, title, move |cx| {
-        section_heading(cx, "CATEGORY", theme, None);
+    super::form(cx, app, title, move |cx| {
+        section_heading(cx, "Category", theme, None);
         cx.hstack(move |cx| {
             for (index, option) in Category::SPENDING.into_iter().enumerate() {
-                chip(cx, option.label(), false, theme)
+                choice(cx, option.label(), theme)
                     .reactive(move |patch| {
                         let on = category.get() == index;
                         let (fill, ink) = chip_tint(option.color(), on, theme);
@@ -331,9 +335,8 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
 
         card(cx, theme, move |cx| {
             limit.mount(cx, "Limit", "400.00", theme);
-            cx.text("Period").text_style(TextStyle::label(theme).color(theme.ink_secondary));
             let labels: Vec<&str> = Period::ALL.iter().map(|p| p.label()).collect();
-            segmented_control(cx, &labels, period, theme);
+            native_select_picker(cx, "Period", &labels, period, theme);
             toggle_switch(cx, "Carry what is left into next month", carry, theme);
         })
         .gap(theme.m);
@@ -368,16 +371,25 @@ pub fn budget_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
                     carry_over: carry.get(),
                 });
                 app.confirm("Budget saved");
-                router.pop();
+                super::close(app);
             });
 
         if let Some(existing_id) = id {
             button(cx, "Delete budget", ButtonVariant::Destructive, theme)
                 .width(Dimension::Percent(100.0))
                 .on_tap(move || {
+                    let Some(gone) = store.budget(existing_id) else { return };
+                    super::close(app);
+                    // Its own page is under the form, and has nothing left to show.
+                    if app.router.current() == Route::Budget(existing_id) {
+                        app.router.pop();
+                    }
                     store.delete_budget(existing_id);
-                    app.confirm("Budget deleted");
-                    router.pop();
+                    if !app.warn_if_unsaved() {
+                        app.toasts.show_with_action(StatusKind::Success, "Budget deleted", 6_000, "Undo", move || {
+                            store.save_budget(Budget { id: 0, ..gone.clone() });
+                        });
+                    }
                 });
         }
     });

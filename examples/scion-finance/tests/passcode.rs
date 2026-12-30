@@ -49,7 +49,7 @@ fn launch(dir: &Path, route: Option<&Route>) -> (Harness, Store) {
     set_today(TODAY);
     let kept: Rc<Cell<Option<Store>>> = Rc::new(Cell::new(None));
     let handle = Rc::clone(&kept);
-    let h = Harness::mount(viewport(375.0, false), Preset::Fintech.theme(false).surface, |rt| {
+    let h = Harness::mount(viewport(375.0, false), scion_finance::ui::theme_for(false).surface, |rt| {
         rt.build(|cx| {
             let store = Store::at(cx, TODAY, dir);
             handle.set(Some(store));

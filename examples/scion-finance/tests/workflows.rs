@@ -27,7 +27,7 @@ fn screen(route: &Route) -> Harness {
     set_today(TODAY);
     unlock();
     let vp = viewport(375.0, false);
-    let theme = Preset::Fintech.theme(vp.dark_mode);
+    let theme = scion_finance::ui::theme_for(vp.dark_mode);
     let canvas = theme.surface;
     Harness::mount(vp, canvas, |rt| {
         rt.build(|cx| {
@@ -99,7 +99,7 @@ fn search_finds_things_across_the_ledger_and_remembers_the_query() {
     };
     assert!(h.enter("Merchants, accounts, goals", &merchant), "the search screen has a field");
     assert!(h.shows(&merchant), "what was searched for is found: {:?}", h.texts());
-    assert!(h.shows("TRANSACTIONS"), "results are grouped: {:?}", h.texts());
+    assert!(h.shows("Transactions"), "results are grouped: {:?}", h.texts());
 
     // A query nothing matches says so rather than showing an empty screen.
     assert!(h.enter("Merchants, accounts, goals", "zzzzz-nothing-matches"));
@@ -178,7 +178,7 @@ fn both_appearances_are_built_from_the_same_screen() {
         set_today(TODAY);
         unlock();
         let vp = viewport(375.0, dark);
-        let theme = Preset::Fintech.theme(dark);
+        let theme = scion_finance::ui::theme_for(dark);
         let mut h = Harness::mount(vp, theme.surface, |rt| {
             rt.build(|cx| {
                 let store = Store::in_memory(cx, TODAY);
@@ -204,7 +204,7 @@ fn turning_the_lock_off_needs_the_current_passcode() {
     set_today(TODAY);
     unlock();
     let vp = viewport(375.0, false);
-    let theme = Preset::Fintech.theme(false);
+    let theme = scion_finance::ui::theme_for(false);
     let kept: Rc<Cell<Option<Store>>> = Rc::new(Cell::new(None));
     let handle = Rc::clone(&kept);
     let mut h = Harness::mount(vp, theme.surface, move |rt| {
@@ -226,4 +226,38 @@ fn turning_the_lock_off_needs_the_current_passcode() {
     assert!(after.lock, "the lock was turned off without the current passcode");
     let stored = scion::scion_platform::secure::open().unwrap().get("finance.passcode").unwrap();
     assert_eq!(stored.as_deref(), Some(&b"1234"[..]), "the stored passcode was cleared without the current one");
+}
+
+/// The page and the fields of a screen, which have to be the same ones after the ledger has changed: a page that is made again
+/// is back at its top, and a field that is made again is empty.
+#[test]
+fn a_change_takes_nobodys_place_on_a_page_away() {
+    let held = |h: &Harness| -> Vec<NodeId> {
+        let is_kept = |n: &UiNode| {
+            n.kind == WidgetKind::TextInput || (n.kind == WidgetKind::ScrollView && n.layout.scroll_axis == ScrollAxis::Vertical)
+        };
+        h.rt.nodes().filter(|(id, n)| is_kept(n) && !h.hidden(*id)).map(|(id, _)| id).collect()
+    };
+    for route in [
+        Route::Dashboard, Route::Transactions, Route::Budgets, Route::Analytics, Route::Accounts, Route::Account(1), Route::Goal(1),
+        Route::Recurring, Route::Search, Route::AccountForm(None), Route::TransactionForm(None), Route::BudgetForm(None),
+    ] {
+        set_today(TODAY);
+        let kept: Rc<Cell<Option<Store>>> = Rc::new(Cell::new(None));
+        let handle = Rc::clone(&kept);
+        let mut h = Harness::mount(viewport(375.0, false), scion_finance::ui::theme_for(false).surface, |rt| {
+            rt.build(|cx| {
+                let store = Store::in_memory(cx, TODAY);
+                handle.set(Some(store));
+                build_screen(cx, store, &route);
+            });
+        });
+        let store = kept.get().expect("built");
+        let before = held(&h);
+        assert!(!before.is_empty(), "{route:?} has no page");
+        store.recategorize(1, scion_finance::data::Category::Travel);
+        store.contribute(1, 100);
+        h.relayout();
+        assert_eq!(held(&h), before, "{route:?} was built again");
+    }
 }

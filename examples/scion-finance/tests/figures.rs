@@ -22,7 +22,7 @@ const TODAY: Day = Day::new(2026, 12, 12);
 fn screen_over(route: &Route, open: impl FnOnce(&mut UiContext<'_>) -> Store) -> (Harness, App) {
     set_today(TODAY);
     let vp = viewport(375.0, false);
-    let theme = Preset::Fintech.theme(false);
+    let theme = scion_finance::ui::theme_for(false);
     let kept: Rc<Cell<Option<App>>> = Rc::new(Cell::new(None));
     let handle = Rc::clone(&kept);
     let h = Harness::mount(vp, theme.surface, |rt| {
@@ -91,7 +91,8 @@ fn an_overspend_says_how_much() {
     let (h, _) = screen(&Route::Budgets, |s| only_dining(s, 60_000, Period::Monthly, 78_000));
     assert!(says(&h, "over"));
     assert!(says(&h, "$180.00"), "over by nothing: {:?}", h.texts());
-    assert!(says(&h, "130%"), "130% of the limit reads as exactly all of it: {:?}", h.texts());
+    let spoken = h.rt.nodes().filter_map(|(_, n)| n.a11y_label.as_deref()).any(|label| label == "Dining, 130% of the limit used");
+    assert!(spoken, "130% of the limit reads as exactly all of it");
 }
 
 #[test]
@@ -145,6 +146,7 @@ fn correcting_a_recurring_transaction_leaves_it_recurring() {
     let after = app.store.transaction(id).expect("the transaction");
     assert_eq!(after.note, "Rent, corrected");
     assert!(after.recurring, "a corrected note took the rent off the recurring list");
+    assert_eq!(app.store.with(|l| l.recurring.iter().filter(|bill| bill.name == after.merchant).count()), 1, "the rent is one bill");
 }
 
 #[test]
@@ -155,6 +157,8 @@ fn a_transaction_can_be_said_to_repeat() {
     assert!(h.tap("Repeats", A11yRole::Switch), "screen 15 of the specification has a recurring toggle");
     assert!(h.tap_text("Save"));
     assert!(app.store.with(|l| l.transactions.iter().any(|t| t.merchant == "Gym" && t.recurring)));
+    let bill = app.store.with(|l| l.recurring.iter().find(|bill| bill.name == "Gym").cloned()).expect("a bill that comes round");
+    assert_eq!((bill.amount, bill.next), (-3_000, Day::new(2027, 1, 12)));
 }
 
 #[test]
@@ -188,10 +192,10 @@ fn a_transaction_with_no_account_to_go_through_is_refused() {
             l.transactions.clear();
         });
     });
-    assert!(h.enter("Merchant", "Gym"));
-    assert!(h.enter("Amount", "30"));
-    assert!(h.tap_text("Save"));
-    assert!(app.store.with(|l| l.transactions.is_empty()), "it was stored against an account that is not there");
+    assert!(!h.enter("Merchant", "Gym"), "a form that cannot be saved is offered");
+    assert!(h.shows("An account comes first"), "{:?}", h.texts());
+    assert!(h.tap_text("Add an account"));
+    assert_eq!(app.router.current(), Route::AccountForm(None));
 }
 
 // -- controls and what they control ------------------------------------------------------------------
@@ -223,7 +227,7 @@ fn the_agenda_follows_the_day_that_is_picked() {
             l.transactions = vec![payment(1, Category::Dining, -11_100, Day::new(2026, 12, 5))];
         });
     });
-    assert!(h.shows("Nothing on"), "{:?}", h.texts());
+    assert!(h.shows("No bills due and nothing spent."), "{:?}", h.texts());
     let fifth = CalendarDate::new(2026, 12, 5).display();
     assert!(h.tap(&fifth, A11yRole::Button), "the fifth is on the calendar");
     assert!(says(&h, "Merchant 1"), "the fifth is picked and the twelfth is shown: {:?}", h.texts());
@@ -254,10 +258,11 @@ fn the_ledger_follows_its_filter() {
             ];
         });
     });
-    assert!(says(&h, "2 transactions"));
+    assert!(says(&h, "Merchant 1") && says(&h, "Merchant 2"), "{:?}", h.texts());
+    assert!(says(&h, "December 2026") && says(&h, "-$333.00"), "the month says what it came to: {:?}", h.texts());
     app.set_filter(Filter { categories: vec![Category::Dining], ..Filter::default() });
     h.relayout();
-    assert!(says(&h, "1 transaction"), "the count did not follow: {:?}", h.texts());
+    assert!(says(&h, "1 transaction") && says(&h, "-$111.00"), "the count did not follow: {:?}", h.texts());
     assert!(says(&h, "Merchant 1") && !says(&h, "Merchant 2"), "the rows did not follow: {:?}", h.texts());
 
     app.set_filter(Filter { text: "nothing at all".into(), ..Filter::default() });
@@ -265,7 +270,80 @@ fn the_ledger_follows_its_filter() {
     assert!(says(&h, "Nothing matches"), "no empty state: {:?}", h.texts());
 
     assert!(h.tap_text("Clear filters"));
-    assert!(says(&h, "2 transactions") && !says(&h, "Nothing matches"), "{:?}", h.texts());
+    assert!(says(&h, "Merchant 2") && !says(&h, "Nothing matches"), "{:?}", h.texts());
+}
+
+/// Screen 12 of the specification: "sticky month headers" and a "running balance".
+#[test]
+fn the_ledger_goes_by_month_and_knows_what_an_account_held() {
+    let (mut h, app) = screen(&Route::Transactions, |s| {
+        s.update(|l| {
+            l.accounts.truncate(1);
+            l.accounts[0].balance = 100_000;
+            l.transactions = vec![
+                payment(3, Category::Dining, -1_000, Day::new(2026, 12, 5)),
+                payment(2, Category::Travel, -2_000, Day::new(2026, 11, 6)),
+                payment(1, Category::Dining, -3_000, Day::new(2026, 11, 5)),
+            ];
+        });
+    });
+    assert!(says(&h, "December 2026") && says(&h, "November 2026") && says(&h, "-$50.00"), "{:?}", h.texts());
+    assert!(!says(&h, "$1,000.00"), "a balance over several accounts means nothing: {:?}", h.texts());
+    app.set_filter(Filter { account: Some(app.store.with(|l| l.accounts[0].id)), ..Filter::default() });
+    h.relayout();
+    for held in ["$1,000.00", "$1,010.00", "$1,030.00"] {
+        assert!(says(&h, held), "{held} after one of them: {:?}", h.texts());
+    }
+}
+
+/// A slip of the finger is the one way to delete something by mistake.
+#[test]
+fn what_is_deleted_can_be_taken_back() {
+    let (mut h, app) = screen(&Route::Transaction(1), |s| {
+        s.update(|l| l.transactions = vec![payment(1, Category::Dining, -11_100, Day::new(2026, 12, 5))]);
+    });
+    let worth = app.store.net_worth();
+    assert!(h.tap("Delete", A11yRole::Button) && h.tap_text("Delete"), "{:?}", h.texts());
+    assert_eq!(app.store.net_worth(), worth + 11_100, "it was not deleted");
+    assert!(h.tap_text("Undo"), "{:?}", h.texts());
+    assert_eq!(app.store.net_worth(), worth);
+    assert_eq!(app.store.transactions(&Filter::default()).len(), 1);
+}
+
+#[test]
+fn a_goal_is_started_and_can_be_let_go_of() {
+    let (mut h, app) = screen(&Route::Goals, |s| s.update(|l| l.goals.clear()));
+    assert!(h.tap_text("Start a goal"), "{:?}", h.texts());
+    assert!(h.tap_text("Start saving"));
+    assert!(h.shows("What is it for?") && h.shows("How much will it cost?"), "{:?}", h.texts());
+    assert!(h.enter("What for", "A canoe") && h.enter("How much", "900"));
+    assert!(h.tap_text("Start saving"));
+    let goal = app.store.with(|l| l.goals.first().cloned()).expect("a goal");
+    assert_eq!((goal.name.as_str(), goal.target, goal.saved), ("A canoe", 90_000, 0));
+    assert_eq!(app.router.current(), Route::Goal(goal.id), "it is opened, so that something can be paid in");
+
+    let (mut h, app) = screen(&Route::Goal(2), |_| {});
+    let before = app.store.goal(2);
+    assert!(h.tap("Delete goal", A11yRole::Button), "{:?}", h.texts());
+    assert_eq!(app.store.goal(2), None);
+    assert!(h.tap_text("Undo"), "{:?}", h.texts());
+    assert_eq!(app.store.goal(2), before);
+}
+
+#[test]
+fn a_first_launch_offers_the_first_step() {
+    let nothing = |s: Store| {
+        s.update(|l| {
+            l.accounts.clear();
+            l.transactions.clear();
+        });
+    };
+    for route in [Route::Dashboard, Route::Accounts] {
+        let (mut h, app) = screen(&route, nothing);
+        assert!(!h.shows("$0.00"), "{route:?} gives an overview of nothing: {:?}", h.texts());
+        assert!(h.tap_text("Add an account"), "{route:?}: {:?}", h.texts());
+        assert_eq!(app.router.current(), Route::AccountForm(None));
+    }
 }
 
 #[test]
@@ -288,7 +366,7 @@ fn applying_a_filter_again_keeps_its_dates() {
 /// A screen built when `filter` was already in force.
 fn screen_with_filter(route: &Route, filter: Filter) -> (Harness, App) {
     set_today(TODAY);
-    let theme = Preset::Fintech.theme(false);
+    let theme = scion_finance::ui::theme_for(false);
     let kept: Rc<Cell<Option<App>>> = Rc::new(Cell::new(None));
     let handle = Rc::clone(&kept);
     let h = Harness::mount(viewport(375.0, false), theme.surface, |rt| {
@@ -312,7 +390,7 @@ fn screen_with_filter(route: &Route, filter: Filter) -> (Harness, App) {
 fn the_number_of_commitments_is_the_number_that_was_added_up() {
     let (h, _) = screen(&Route::Recurring, |_| {});
     // Eight in all: one is paused, and one is a salary, which is not a commitment.
-    assert!(h.shows("across 6 commitments"), "{:?}", h.texts());
+    assert!(h.shows("in 6 bills and subscriptions"), "{:?}", h.texts());
 }
 
 // -- what is said about saving -----------------------------------------------------------------------
@@ -365,7 +443,7 @@ fn budgets_past_their_limit_fit_every_phone() {
             for font_scale in [1.0, 1.5] {
                 set_today(TODAY);
                 let vp = Viewport { font_scale, ..viewport(width, dark) };
-                let h = Harness::mount(vp, Preset::Fintech.theme(dark).surface, |rt| {
+                let h = Harness::mount(vp, scion_finance::ui::theme_for(dark).surface, |rt| {
                     rt.build(|cx| {
                         let store = Store::in_memory(cx, TODAY);
                         only_dining(store, 1_234_567, Period::Weekly, 98_765_432);

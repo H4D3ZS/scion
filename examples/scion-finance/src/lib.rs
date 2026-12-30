@@ -39,6 +39,18 @@ use ui::App;
 /// A gate predicate is a plain function pointer, so what it reads has to outlive any one build.
 static ACCESS: AtomicBool = AtomicBool::new(false);
 
+// The store of the app that was built last, which is the one a fixture of [`routes`] puts into another state.
+thread_local! {
+    static MOUNTED: Cell<Option<Store>> = const { Cell::new(None) };
+}
+
+/// Runs `change` on the store of the app that `rt` shows.
+pub(crate) fn with_mounted(rt: &mut Runtime, change: impl FnOnce(Store)) {
+    if let Some(store) = MOUNTED.with(Cell::get) {
+        rt.enter(|| change(store));
+    }
+}
+
 // Today, as the app sees it: read from the clock once and then fixed for the whole session, so a
 // date cannot change under the user mid-session, and settable so a test and a screenshot always
 // show the same month.
@@ -163,10 +175,14 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
         month: cx.create_signal(store.today.first_of_month()),
         query: cx.create_signal(String::new()),
         confirm_delete: cx.create_signal(None),
+        moving: cx.create_signal(None),
         chosen: cx.create_signal(None),
+        span: cx.create_signal(1),
+        drawn: cx.create_signal(false),
     };
     // Back where the owner was after the system ended the app. The search box comes back by itself.
     cx.restores(app.chosen);
+    cx.restores(app.moving);
     cx.restores_as(app.month, |day| (day.year, (day.month, day.day)).save(), |saved| {
         let (year, (month, day)) = Restore::restore(saved)?;
         Some(Day::new(year, month, day))
@@ -180,17 +196,19 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
 /// This is the seam the headless tests and the screenshot runs use: it skips the tab dock and the
 /// router host, so a single screen can be laid out and audited at a given viewport.
 pub fn build_screen(cx: &mut UiContext<'_>, store: Store, route: &Route) -> App {
-    let theme = Preset::Fintech.theme(cx.viewport().dark_mode);
+    let theme = ui::theme_for(cx.viewport().dark_mode);
     let router = Router::create_with_tabs(cx, Route::tab_roots());
     let app = handle(cx, store, router, theme);
     screens::screen(cx, app, route);
     screens::transactions::delete_confirmation(cx, app);
+    screens::transactions::move_sheet(cx, app);
     app
 }
 
 /// Builds the app over a store the caller made, for a test that wants its own data or no file.
 pub fn mount(cx: &mut UiContext<'_>, store: Store) -> App {
-    let theme = Preset::Fintech.theme(cx.viewport().dark_mode);
+    MOUNTED.with(|mounted| mounted.set(Some(store)));
+    let theme = ui::theme_for(cx.viewport().dark_mode);
     security::adopt(&store.profile(), &mut *security::device(), || {
         store.update_profile(|p| p.legacy_pin.clear());
     });
@@ -214,11 +232,14 @@ pub fn mount(cx: &mut UiContext<'_>, store: Store) -> App {
     cx.zstack(move |cx| {
         RouterHost::new(router)
             .transition_style(TransitionStyle::Ios)
+            .tab_bar(TabBarStyle::Native)
+            .search_tab(Route::SEARCH_TAB)
             .mount_with_tabs(cx, &Route::TABS, theme, move |cx, route| {
                 screens::screen(cx, app, route);
             });
-        toast_host(cx, app.toasts, theme);
+        toast_host_over(cx, app.toasts, theme, NATIVE_TAB_BAR_HEIGHT + theme.s);
         screens::transactions::delete_confirmation(cx, app);
+        screens::transactions::move_sheet(cx, app);
     })
     .background(theme.surface)
     .width(Dimension::Percent(100.0))

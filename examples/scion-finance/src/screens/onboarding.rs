@@ -3,85 +3,184 @@
 
 use scion::prelude::*;
 
-use crate::data::Appearance;
+use crate::data::{Appearance, Category};
+use crate::domain::budget::Standing;
 use crate::domain::passcode::{DIGITS, Refusal, Request};
 use crate::routes::Route;
-use crate::ui::App;
+use crate::ui::{App, budget_bar, card, category_badge, tile_colours};
 use crate::unlock;
 
-/// The three panels the introduction pages through.
-const SLIDES: [(&str, &str, &str); 3] = [
-    (
-        "chart.pie.fill",
-        "Every account, one number",
-        "Balances, cards and cash add up to a net worth that moves as you spend.",
-    ),
-    (
-        "target",
-        "Budgets that keep pace",
-        "A budget knows how far into the month it is, so you see trouble before the month ends.",
-    ),
-    (
-        "lock.shield.fill",
-        "Stays on this phone",
-        "The ledger is written to this device only. No sign-in, no server, nothing to leak.",
-    ),
+/// The three panels the introduction pages through: what it claims, and the line under it.
+const SLIDES: [(&str, &str); 3] = [
+    ("Every account, one number", "Balances, cards and cash add up to a net worth that moves as you spend."),
+    ("Budgets that keep pace", "A budget knows how far into the month it is, so you see trouble before the month ends."),
+    ("Stays on this phone", "The ledger is written to this device only. No sign-in, no server, nothing to leak."),
 ];
 
 /// The currencies the setup step offers, in the order the picker lists them.
 const CURRENCIES: [&str; 5] = ["USD", "EUR", "GBP", "JPY", "AUD"];
 
-/// 1 — the paged introduction a first launch opens on.
+/// 1 — the paged introduction a first launch opens on. Each panel shows a piece of the application itself, not a symbol for it.
 pub fn welcome(cx: &mut UiContext<'_>, app: App) {
-    let theme = app.theme;
-    let router = app.router;
+    let (theme, router) = (app.theme, app.router);
     let active = cx.create_signal(0usize);
-    // A slide is the full content column: the scaffold's gutters are already off the viewport.
-    let slide_width = (cx.viewport().width - 40.0).max(240.0);
-    PageScaffold::new(theme).scrollable(false).mount_with_footer(
-        cx,
-        move |cx| {
-            cx.view(|_| {}).height(Dimension::Px(theme.l));
-            carousel(cx, SLIDES.len(), 420.0, active, theme, move |cx| {
-                for (symbol, title, body) in SLIDES {
-                    cx.vstack(move |cx| {
-                        cx.zstack(move |cx| {
-                            Icon::system(symbol, 56.0, theme.accent).mount(cx);
+    let viewport = cx.viewport();
+    let width = viewport.usable_width();
+    let fit = Fit::of(viewport);
+    // What the words and the button need comes first, and the picture takes what is left of the window.
+    let words = SLIDES.iter().map(|(title, line)| {
+        fit.height(title, TextStyle::display(theme).weight(800), 4) + fit.height(line, TextStyle::body(theme).line_height(1.4), 6)
+    });
+    let words = words.fold(0.0, f32::max) + theme.xl + theme.l;
+    let stage = (viewport.usable_height() - words - 170.0).clamp(0.0, 380.0);
+    // A picture that is squeezed says nothing. Large type gets the whole panel.
+    let stage = if stage < 260.0 { 0.0 } else { stage };
+    cx.screen(move |cx| {
+        cx.vstack(move |cx| {
+            cx.view(|_| {}).tag(SAFE_TOP_TAG);
+            cx.scroll_view(ScrollAxis::Vertical, move |cx| {
+                Carousel::new(SLIDES.len(), stage + words, theme).gap(0.0).mount(cx, active, move |cx| {
+                    for (index, (title, line)) in SLIDES.into_iter().enumerate() {
+                        cx.vstack(move |cx| {
+                            if stage > 0.0 {
+                                cx.zstack(move |cx| match index {
+                                    0 => slide_worth(cx, theme),
+                                    1 => slide_budgets(cx, theme),
+                                    _ => slide_lock(cx, theme),
+                                })
+                                .a11y_hidden(true)
+                                .align_items(Align::Center)
+                                .justify_content(Justify::Center)
+                                .width(Dimension::Percent(100.0))
+                                .height(Dimension::Px(stage));
+                            }
+                            cx.text(title)
+                                .text_style(title_that_fits(viewport, TextStyle::display(theme).weight(800), title))
+                                .text_align(TextAlign::Center)
+                                .a11y_role(A11yRole::Header);
+                            cx.text(line)
+                                .text_style(TextStyle::body(theme).color(theme.ink_secondary).line_height(1.4))
+                                .text_align(TextAlign::Center);
                         })
-                        .width(Dimension::Px(120.0))
-                        .height(Dimension::Px(120.0))
-                        .justify_content(Justify::Center)
+                        .gap(theme.m)
                         .align_items(Align::Center)
-                        .corner_radius(36.0)
-                        .background(theme.accent_soft);
-                        cx.text(title)
-                            .text_style(TextStyle::display(theme).weight(800))
-                            .text_align(TextAlign::Center)
-                            .a11y_role(A11yRole::Header);
-                        cx.text(body)
-                            .text_style(TextStyle::body(theme).color(theme.ink_secondary).line_height(1.4))
-                            .text_align(TextAlign::Center);
-                    })
-                    .gap(theme.l)
-                    .align_items(Align::Center)
-                    .justify_content(Justify::Center)
-                    .width(Dimension::Px(slide_width))
-                    .height(Dimension::Percent(100.0))
-                    .padding(Theme::inset_vh(theme.xl, theme.m))
-                    .a11y_group()
-                    .a11y_label(format!("{title}. {body}"));
-                }
-            });
-        },
-        move |cx| {
-            sticky_bar(cx, theme, move |cx| {
+                        .width(Dimension::Px(width))
+                        .flex_shrink(0.0)
+                        .padding(Theme::inset_vh(theme.s, fit.margin() + theme.xs))
+                        .a11y_group()
+                        .a11y_label(format!("{title}. {line}"));
+                    }
+                });
+            })
+            .flex_grow(1.0)
+            .min_height(Dimension::Px(0.0))
+            .width(Dimension::Percent(100.0));
+            cx.vstack(move |cx| {
                 button(cx, "Get started", ButtonVariant::Primary, theme)
                     .width(Dimension::Percent(100.0))
-                    .haptic(HapticStyle::Light)
+                    .max_width(Dimension::Px(420.0))
+                    .haptic(HapticStyle::Medium)
                     .on_tap(move || router.push(Route::ProfileSetup));
-            });
-        },
-    );
+            })
+            .align_items(Align::Center)
+            .padding(Insets { top: theme.s, bottom: theme.l, left: fit.margin(), right: fit.margin() })
+            .width(Dimension::Percent(100.0));
+            cx.view(|_| {}).tag(SAFE_BOTTOM_TAG);
+        })
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Percent(100.0));
+    })
+    .tag(SAFE_SIDES_TAG)
+    .background(theme.surface)
+    .width(Dimension::Percent(100.0))
+    .height(Dimension::Percent(100.0));
+}
+
+/// Type in a picture of the application stays as it is: it is drawn, and nobody has to read it.
+fn drawn(style: TextStyle) -> TextStyle {
+    style.max_scale(1.0)
+}
+
+/// Three cards of a wallet, one behind the other.
+fn slide_worth(cx: &mut UiContext<'_>, theme: Theme) {
+    let cards = [(5u8, "Index Fund", "$31,408.00", 0.86), (1, "Pocket", "$124.00", 0.93), (0, "Everyday", "$4,283.55", 1.0)];
+    for (index, (colour, name, held, scale)) in cards.into_iter().enumerate() {
+        let (from, to) = tile_colours(colour);
+        let ink = 0xFFFF_FFFF;
+        cx.vstack(move |cx| {
+            cx.text(name).text_style(drawn(TextStyle::label(theme).weight(600).color(ink)));
+            Spacer::new(cx);
+            cx.text(held).text_style(drawn(TextStyle::title(theme).size(28.0).weight(700).tabular().color(ink)));
+        })
+        .padding(Theme::inset(20.0))
+        .width(Dimension::Px(280.0 * scale))
+        .height(Dimension::Px(172.0))
+        .margin(Insets { top: 96.0 * (index as f32 - 1.0), ..Insets::ZERO })
+        .corner_radius(24.0)
+        .background(to)
+        .gradient(Gradient::linear(50.0, [from, to]))
+        .shadow(Shadow::new(0x0B12_2040, 10.0, 28.0))
+        .entrance_stagger(index, 90);
+    }
+}
+
+/// Two budgets with where the month is.
+fn slide_budgets(cx: &mut UiContext<'_>, theme: Theme) {
+    cx.vstack(move |cx| {
+        for (index, (category, spent, line)) in
+            [(Category::Groceries, 0.42, "$348 left"), (Category::Dining, 0.78, "$66 left"), (Category::Transport, 1.0, "$12 over")]
+                .into_iter()
+                .enumerate()
+        {
+            cx.vstack(move |cx| {
+                cx.hstack(move |cx| {
+                    category_badge(cx, category, 36.0, theme);
+                    cx.text(category.label()).text_style(drawn(TextStyle::body(theme).weight(600))).flex_grow(1.0);
+                    cx.text(line).text_style(drawn(TextStyle::label(theme).weight(600).color(theme.ink_secondary).tabular()));
+                })
+                .gap(theme.m)
+                .align_items(Align::Center)
+                .width(Dimension::Percent(100.0));
+                budget_bar(cx, Standing { cap: 100, spent: (spent * 100.0 + if spent >= 1.0 { 1.0 } else { 0.0 }) as i64, expected: 0.6 }, theme);
+            })
+            .gap(theme.s)
+            .padding(Theme::inset(theme.l))
+            .width(Dimension::Percent(100.0))
+            .corner_radius(theme.radius_card)
+            .background(theme.surface_elevated)
+            .entrance_stagger(index, 90);
+        }
+    })
+    .gap(theme.m)
+    .width(Dimension::Px(292.0));
+}
+
+/// The lock, and the four digits that open it.
+fn slide_lock(cx: &mut UiContext<'_>, theme: Theme) {
+    cx.vstack(move |cx| {
+        cx.zstack(move |cx| {
+            Icon::system("lock.shield.fill", 72.0, theme.accent_ink).mount(cx);
+        })
+        .width(Dimension::Px(148.0))
+        .height(Dimension::Px(148.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(44.0)
+        .background(theme.accent);
+        cx.hstack(move |cx| {
+            for index in 0..DIGITS {
+                cx.view(|_| {})
+                    .width(Dimension::Px(16.0))
+                    .height(Dimension::Px(16.0))
+                    .corner_radius(8.0)
+                    .background(if index < 3 { theme.accent } else { theme.chip_bg })
+                    .entrance_stagger(index, 90);
+            }
+        })
+        .gap(theme.l);
+    })
+    .gap(theme.xxl)
+    .align_items(Align::Center);
 }
 
 /// 2 — name, email and the currency every amount is then written in.
@@ -107,7 +206,7 @@ pub fn profile_setup(cx: &mut UiContext<'_>, app: App) {
         card(cx, theme, move |cx| {
             name.mount(cx, "Name", "Alex Mercer", theme);
             email.mount(cx, "Email", "alex@example.com", theme);
-            select_picker(cx, "Currency", &CURRENCIES, currency, theme);
+            native_select_picker(cx, "Currency", &CURRENCIES, currency, theme);
         })
         .gap(theme.m);
         button(cx, "Continue", ButtonVariant::Primary, theme)
@@ -239,26 +338,26 @@ pub fn lock_screen(cx: &mut UiContext<'_>, app: App) {
         .justify_content(Justify::Center)
         .flex_grow(1.0)
         .width(Dimension::Percent(100.0));
-        alert_dialog(
-            cx,
+        AlertDialog::new(
             "Start over?",
             "Everything in the locked ledger is erased and a new one is made. Nothing can be recovered.",
-            "Start over",
-            confirm_reset,
             theme,
-            move || {
-                store.erase();
-                if !app.warn_if_unsaved() {
-                    request_rebuild();
-                }
-            },
-        );
+        )
+        .confirm_label("Start over")
+        .cancel_label("Not now")
+        .destructive(true)
+        .mount_native(cx, confirm_reset, move || {
+            store.erase();
+            if !app.warn_if_unsaved() {
+                request_rebuild();
+            }
+        });
     });
 }
 
 /// 5 — change the passcode, or turn the lock off.
 pub fn pin_management(cx: &mut UiContext<'_>, app: App) {
-    let (theme, store, router, toasts) = (app.theme, app.store, app.router, app.toasts);
+    let (theme, store, toasts) = (app.theme, app.store, app.toasts);
     let current = cx.create_signal(String::new());
     let fresh = cx.create_signal(String::new());
     // Whether a passcode is set *now*, which decides whether one has to be proved. It cannot
@@ -266,7 +365,7 @@ pub fn pin_management(cx: &mut UiContext<'_>, app: App) {
     let already_locked = store.profile().lock;
     let on = cx.create_signal(already_locked);
 
-    super::pushed(cx, app, "Passcode", move |cx| {
+    super::form(cx, app, "Passcode", move |cx| {
         card(cx, theme, move |cx| {
             toggle_switch(cx, "Require a passcode", on, theme);
             cx.text("Turning this off clears the stored digits.")
@@ -279,7 +378,7 @@ pub fn pin_management(cx: &mut UiContext<'_>, app: App) {
         // when the toggle is off — otherwise there would be nowhere to prove it.
         if already_locked {
             cx.vstack(move |cx| {
-                crate::ui::section_heading(cx, "CONFIRM IT", theme, None);
+                crate::ui::section_heading(cx, "Confirm it", theme, None);
                 card(cx, theme, move |cx| {
                     cx.text("Current passcode")
                         .text_style(TextStyle::label(theme).color(theme.ink_secondary));
@@ -291,7 +390,7 @@ pub fn pin_management(cx: &mut UiContext<'_>, app: App) {
             .width(Dimension::Percent(100.0));
         }
         cx.vstack(move |cx| {
-            crate::ui::section_heading(cx, "CHANGE IT", theme, None);
+            crate::ui::section_heading(cx, "Change it", theme, None);
             card(cx, theme, move |cx| {
                 cx.text("New passcode").text_style(TextStyle::label(theme).color(theme.ink_secondary));
                 otp_pin_input(cx, fresh, DIGITS, theme);
@@ -308,7 +407,7 @@ pub fn pin_management(cx: &mut UiContext<'_>, app: App) {
                 match app.store.change_lock(&request) {
                     Ok(locked) => {
                         app.confirm(if locked { "Passcode saved" } else { "Passcode turned off" });
-                        router.pop();
+                        super::close(app);
                     }
                     Err(refusal) => toasts.show(StatusKind::Danger, refusal.message()),
                 }

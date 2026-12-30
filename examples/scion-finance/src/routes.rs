@@ -1,8 +1,9 @@
 //! Every screen the app can be on, and the text each one is saved and restored as.
 
-use scion::prelude::{Route as RouteTrait, RouteFixture, ScreenState};
+use scion::prelude::{Route as RouteTrait, RouteFixture, Runtime, ScreenState};
+use scion::storage::StorageFault;
 
-use crate::data::Category;
+use crate::data::{Category, Ledger};
 
 /// An id that names nothing in the ledger.
 const GONE: u32 = u32::MAX;
@@ -66,40 +67,29 @@ pub enum Route {
 }
 
 impl Route {
-    /// Whether this screen shows the ledger, and so has to be built again when the ledger
-    /// changes. The others hold something of their own that a rebuild would throw away: what is
-    /// half-typed into a form, the PIN being entered, the page the introduction is on.
-    #[must_use]
-    pub const fn follows_the_ledger(&self) -> bool {
-        !matches!(
-            self,
-            Self::Welcome
-                | Self::ProfileSetup
-                | Self::SecuritySetup
-                | Self::Lock
-                | Self::PinManagement
-                | Self::AccountForm(_)
-                | Self::TransactionForm(_)
-                | Self::BudgetForm(_)
-                | Self::Filters
-                | Self::Search
-        )
-    }
-
     /// The five tab roots, in dock order.
     #[must_use]
     pub fn tab_roots() -> Vec<Self> {
-        vec![Self::Dashboard, Self::Transactions, Self::Analytics, Self::Budgets, Self::Profile]
+        vec![Self::Dashboard, Self::Transactions, Self::Budgets, Self::Analytics, Self::Search]
     }
 
     /// `(symbol, label)` for each tab, for the dock.
     pub const TABS: [(&'static str, &'static str); 5] = [
-        ("square.grid.2x2", "Home"),
+        ("house", "Home"),
         ("list.bullet", "Spending"),
-        ("chart.pie", "Insights"),
         ("target", "Budgets"),
-        ("person.crop.circle", "You"),
+        ("chart.pie", "Insights"),
+        ("magnifyingglass", "Search"),
     ];
+
+    /// The tab with the ledger, the one with the budgets, and the one that searches, which stands apart on a new iPhone.
+    pub const LEDGER_TAB: usize = 1;
+    /// See [`Self::LEDGER_TAB`].
+    pub const BUDGETS_TAB: usize = 2;
+    /// See [`Self::LEDGER_TAB`].
+    pub const INSIGHTS_TAB: usize = 3;
+    /// See [`Self::LEDGER_TAB`].
+    pub const SEARCH_TAB: usize = 4;
 
     /// The title its bar shows.
     #[must_use]
@@ -206,36 +196,39 @@ impl RouteTrait for Route {
         }
     }
 
-    /// The twenty-six screens, a form being one screen for adding and one for editing, and then what the
-    /// screens with a parameter show when what it names has gone. The ledger is generated or loaded before
-    /// the first frame, so no screen is ever waiting for it: there is no loading state to list.
+    /// The twenty-six screens, a form being one screen for adding and one for editing, then what the screens with a parameter
+    /// show when what it names has gone, then what somebody sees who has written nothing down yet, and the notice that a change
+    /// could not be saved. The ledger is on the device and is read before the first frame, so no screen ever waits for it or
+    /// needs a network: there is no loading and no offline state to list.
     fn every_route() -> Vec<RouteFixture<Self>> {
         let gone = |route| RouteFixture::new(route).state(ScreenState::Error);
+        let form = |route| RouteFixture::new(route).modal();
+        let blank = |route| RouteFixture::new(route).state(ScreenState::Empty).prepare(nothing_written_down);
         vec![
             RouteFixture::new(Self::Welcome).signed_out(),
             RouteFixture::new(Self::ProfileSetup).signed_out(),
             RouteFixture::new(Self::SecuritySetup).signed_out(),
             RouteFixture::new(Self::Lock).signed_out(),
-            Self::PinManagement.into(),
+            form(Self::PinManagement),
             Self::Dashboard.into(),
             Self::Notifications.into(),
             Self::Search.into(),
             Self::Accounts.into(),
             Self::Account(1).into(),
-            Self::AccountForm(None).into(),
-            Self::AccountForm(Some(1)).into(),
+            form(Self::AccountForm(None)),
+            form(Self::AccountForm(Some(1))),
             Self::Transactions.into(),
-            Self::Filters.into(),
+            form(Self::Filters),
             Self::Transaction(1).into(),
-            Self::TransactionForm(None).into(),
-            Self::TransactionForm(Some(1)).into(),
+            form(Self::TransactionForm(None)),
+            form(Self::TransactionForm(Some(1))),
             Self::Analytics.into(),
             Self::CategoryDetail(Category::Dining).into(),
             Self::CashFlow.into(),
             Self::Budgets.into(),
             Self::Budget(1).into(),
-            Self::BudgetForm(None).into(),
-            Self::BudgetForm(Some(1)).into(),
+            form(Self::BudgetForm(None)),
+            form(Self::BudgetForm(Some(1))),
             Self::Goals.into(),
             Self::Goal(1).into(),
             Self::Calendar.into(),
@@ -245,8 +238,48 @@ impl RouteTrait for Route {
             gone(Self::Transaction(GONE)),
             gone(Self::Budget(GONE)),
             gone(Self::Goal(GONE)),
+            blank(Self::Dashboard),
+            blank(Self::Notifications),
+            blank(Self::Search),
+            blank(Self::Accounts),
+            blank(Self::Transactions),
+            blank(Self::Analytics),
+            blank(Self::CashFlow),
+            blank(Self::Budgets),
+            blank(Self::Goals),
+            blank(Self::Calendar),
+            blank(Self::Recurring),
+            blank(Self::TransactionForm(None)).modal(),
+            RouteFixture::new(Self::Notifications).state(ScreenState::Error).prepare(the_disk_is_full),
         ]
     }
+}
+
+/// The app of somebody who has just begun: a name, and nothing under it.
+fn nothing_written_down(rt: &mut Runtime) {
+    crate::with_mounted(rt, |store| {
+        store.pretend(
+            |ledger| {
+                *ledger = Ledger {
+                    profile: ledger.profile.clone(),
+                    accounts: Vec::new(),
+                    transactions: Vec::new(),
+                    budgets: Vec::new(),
+                    goals: Vec::new(),
+                    recurring: Vec::new(),
+                    alerts: Vec::new(),
+                    recent_searches: Vec::new(),
+                };
+            },
+            None,
+        );
+    });
+}
+
+/// The app on a device that has no room for its last change.
+fn the_disk_is_full(rt: &mut Runtime) {
+    let fault = StorageFault::NotSaved { reason: "No space left on device".into() };
+    crate::with_mounted(rt, |store| store.pretend(|_| {}, Some(fault)));
 }
 
 #[cfg(test)]
@@ -291,6 +324,12 @@ mod tests {
         <Route as RouteTrait>::every_route().into_iter().map(|fixture| fixture.route).collect()
     }
 
+    /// Whether this is a screen that is listed already, in a state that had to be made.
+    fn is_prepared(fixture: &RouteFixture<Route>) -> bool {
+        fixture.screen_state() == ScreenState::Empty
+            || (fixture.screen_state() == ScreenState::Error && fixture.route == Route::Notifications)
+    }
+
     #[test]
     fn every_screen_of_the_specification_is_declared() {
         let shows_content = |fixture: &RouteFixture<Route>| fixture.screen_state() == ScreenState::Content;
@@ -314,13 +353,16 @@ mod tests {
 
     #[test]
     fn no_two_screens_share_an_address() {
-        let ids: Vec<String> = every_route().iter().map(Route::route_id).collect();
+        // A screen that is shown in another state is at the address it always has.
+        let ids: Vec<String> =
+            <Route as RouteTrait>::every_route().iter().filter(|fixture| !is_prepared(fixture)).map(|f| f.route.route_id()).collect();
         for (i, id) in ids.iter().enumerate() {
             assert!(!ids[..i].contains(id), "`{id}` twice");
         }
         // The three forms are each one screen used twice (new and edit), and four screens are also shown
         // for something that has gone.
         assert_eq!(ids.len(), SCREENS + 3 + 4);
+        assert_eq!(<Route as RouteTrait>::every_route().len(), ids.len() + 13, "and these in another state");
         assert_eq!(Route::tab_roots().len(), Route::TABS.len());
     }
 }

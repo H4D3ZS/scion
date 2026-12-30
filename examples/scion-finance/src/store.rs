@@ -178,6 +178,16 @@ impl Store {
         self.save();
     }
 
+    /// Shows the app over another ledger, or with a disk that refuses, for a look at a screen in a state that is hard to bring
+    /// about. Nothing is written.
+    pub(crate) fn pretend(self, change: impl FnOnce(&mut Ledger), fault: Option<StorageFault>) {
+        let mut next = (*self.ledger.get_untracked()).clone();
+        change(&mut next);
+        self.ledger.set(Rc::new(next));
+        self.revision.update(|n| *n = n.wrapping_add(1));
+        self.fault.set(fault);
+    }
+
     /// How many times the ledger has changed. The key a screen whose content is worked out from
     /// the ledger is rebuilt on: `cx.dynamic(ContainerKind::VStack, move || store.revision(), ..)`.
     #[must_use]
@@ -326,6 +336,40 @@ impl Store {
         })
     }
 
+    /// What the account with this id held after each of its transactions, by their ids.
+    #[must_use]
+    pub fn balances_after(self, account: u32) -> Vec<(u32, Cents)> {
+        self.with(|l| {
+            let held = l.accounts.iter().find(|a| a.id == account);
+            held.map_or_else(Vec::new, |a| balance::after_each(a, &l.transactions))
+        })
+    }
+
+    /// What everything together was worth after each of the last `days` days, oldest first.
+    #[must_use]
+    pub fn worth_history(self, days: usize) -> Vec<Cents> {
+        self.with(|l| balance::worth(&l.accounts, &l.transactions, self.today, days))
+    }
+
+    /// Spent this month so far, and in the month before by the same day.
+    #[must_use]
+    pub fn pace(self) -> (Cents, Cents) {
+        self.with(|l| {
+            let spent = |day| report::spent_until(&l.transactions, day);
+            (spent(self.today), spent(self.today.months_ago(1)))
+        })
+    }
+
+    /// What this month had cost after each of its days, and what the whole month before had.
+    #[must_use]
+    pub fn running_totals(self) -> (Vec<Cents>, Vec<Cents>) {
+        self.with(|l| {
+            let before = self.today.months_ago(1);
+            let before = Day::new(before.year, before.month, Day::days_in_month(before.year, before.month));
+            (report::running_total(&l.transactions, self.today), report::running_total(&l.transactions, before))
+        })
+    }
+
     /// Each budget with what has been spent against it this month.
     #[must_use]
     pub fn budget_progress(self) -> Vec<(Budget, Cents)> {
@@ -385,12 +429,18 @@ impl Store {
 
     /// Adds a transaction and moves the account's balance with it.
     pub fn add_transaction(self, transaction: Transaction) {
-        self.update(|l| balance::record(l, transaction));
+        self.update(|l| {
+            begin_bill(l, &transaction);
+            balance::record(l, transaction);
+        });
     }
 
     /// Replaces a transaction, correcting the balances of both accounts if it moved.
     pub fn edit_transaction(self, edited: Transaction) {
-        self.update(|l| balance::amend(l, edited));
+        self.update(|l| {
+            begin_bill(l, &edited);
+            balance::amend(l, edited);
+        });
     }
 
     /// Deletes a transaction and takes its amount back off the account.
@@ -453,6 +503,29 @@ impl Store {
         });
     }
 
+    /// Starts saving for something, and says which goal that is.
+    pub fn add_goal(self, name: impl Into<String>, target: Cents, due: Day) -> u32 {
+        let id = self.with(|l| l.goals.iter().map(|g| g.id).max().unwrap_or(0)) + 1;
+        let goal = Goal { id, name: name.into(), symbol: "target".into(), target, saved: 0, due, tint: (id % 6) as u8, contributions: Vec::new() };
+        self.update(|l| l.goals.push(goal));
+        id
+    }
+
+    /// Forgets a goal. What was put aside was never on an account, so no balance moves.
+    pub fn delete_goal(self, id: u32) {
+        self.update(|l| l.goals.retain(|g| g.id != id));
+    }
+
+    /// Puts a goal back that was forgotten by mistake.
+    pub fn keep_goal(self, goal: Goal) {
+        self.update(|l| {
+            if l.goals.iter().all(|g| g.id != goal.id) {
+                l.goals.push(goal);
+                l.goals.sort_by_key(|g| g.id);
+            }
+        });
+    }
+
     /// Pauses or restarts a recurring bill.
     pub fn toggle_recurring(self, id: u32) {
         self.update(|l| {
@@ -465,6 +538,16 @@ impl Store {
     /// Forgets a recurring bill.
     pub fn delete_recurring(self, id: u32) {
         self.update(|l| l.recurring.retain(|r| r.id != id));
+    }
+
+    /// Puts a bill back that was forgotten by mistake.
+    pub fn keep_recurring(self, bill: Recurring) {
+        self.update(|l| {
+            if l.recurring.iter().all(|r| r.id != bill.id) {
+                l.recurring.push(bill);
+                l.recurring.sort_by_key(|r| r.id);
+            }
+        });
     }
 
     /// The bill with this id.
@@ -524,6 +607,15 @@ impl Store {
     pub fn profile(self) -> Profile {
         self.with(|l| l.profile.clone())
     }
+}
+
+/// A payment that repeats has a bill in the list of what repeats. One that is there already stays as it is.
+fn begin_bill(ledger: &mut Ledger, payment: &Transaction) {
+    if !payment.recurring || ledger.recurring.iter().any(|bill| bill.name == payment.merchant) {
+        return;
+    }
+    let id = ledger.recurring.iter().map(|bill| bill.id).max().unwrap_or(0) + 1;
+    ledger.recurring.push(Recurring { id, ..recurrence::begun_by(payment) });
 }
 
 #[cfg(test)]

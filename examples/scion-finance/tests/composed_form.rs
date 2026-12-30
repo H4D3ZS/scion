@@ -45,7 +45,7 @@ pub fn home_screen<'a>(cx: &'a mut UiContext<'_>, theme: Theme) -> NodeBuilder<'
 #[test]
 fn the_composed_screen_mounts() {
     let mut rt = Runtime::with_viewport(Viewport::default());
-    let theme = Preset::Fintech.theme(false);
+    let theme = scion_finance::ui::theme_for(false);
     rt.build(|cx| {
         home_screen(cx, theme);
     });

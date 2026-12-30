@@ -1,250 +1,295 @@
-//! Screens 6–8: the overview a launch lands on, the alert centre, and search.
+//! Screens 6–8: the dashboard a returning user opens on, the alert centre, and global search.
 
+use scion::motion::play;
 use scion::prelude::*;
 
-use crate::data::{AlertKind, Category};
+use crate::data::{AlertKind, Category, Cents};
 use crate::domain::budget::worst_first;
 use crate::domain::search::Filter;
-use crate::format::{compact_money, long_date, money, relative_day, short_date, signed_money};
+use crate::format::{compact_money, delta_percent, money, month_title, relative_day, short_date, signed_money};
 use crate::routes::Route;
 use crate::ui::{
-    App, account_row, amount_row, budget_bar, category_badge, nothing_here, section_heading, stacks, tint, transaction_row,
+    App, account_row, amount_row, begin_here, between, budget_bar, choice, caption, card, date_tile, drawn_from_the_start, fills, live,
+    nothing_here, rows, section_heading, stacks, tile_colours, transaction_row,
 };
 
-/// 6 — net worth, what this month looks like, and what just happened.
+use super::action;
+
+/// How far back the line of the net worth can go: what the control says, and the days.
+const SPANS: [(&str, usize); 4] = [("1M", 30), ("3M", 91), ("6M", 182), ("1Y", 365)];
+
+/// 6 — what there is, where it is going, and what comes next.
 pub fn dashboard(cx: &mut UiContext<'_>, app: App) {
-    let (theme, store, router) = (app.theme, app.store, app.router);
-    let currency = store.currency();
-    let scroll_y = cx.create_signal(0.0f32);
-    let profile = store.profile();
-    let greeting = match profile.name.split(' ').next().filter(|name| !name.is_empty()) {
-        Some(name) => format!("Hello, {name}"),
-        None => "Hello".to_string(),
-    };
-
-    PageScaffold::new(theme).track_scroll(scroll_y).dock_clearance(96.0).mount(cx, move |cx| {
-        // Header: who this is, and the bell with its unread count.
-        cx.hstack(move |cx| {
-            cx.vstack(move |cx| {
-                cx.text(greeting)
-                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                cx.text("Overview")
-                    .text_style(TextStyle::display(theme).weight(800))
-                    .a11y_role(A11yRole::Header);
-            })
-            .gap(2.0)
-            .flex_grow(1.0);
-            cx.zstack(move |cx| {
-                icon_button(cx, "bell.fill", "Alerts", theme.ink, theme)
-                    .on_tap(move || router.push(Route::Notifications));
-                // Dynamic Type grows the count but not a box pinned to 18pt, so at font scales 1.5
-                // and 2.0 the digits were clipped. The disc grows with them and stays a circle,
-                // stopping at 24pt before it crowds the 44pt bell it sits on. The inset keeps the
-                // disc's corner 4pt inside the bell's, which is where 18pt and a 22pt margin put it.
-                let badge = (18.0 * cx.viewport().font_scale).clamp(18.0, 24.0);
-                let inset = 44.0 - badge - 4.0;
-                cx.reactive_text(move || {
-                    let n = store.unread_alerts();
-                    if n > 9 { "9+".into() } else { n.to_string() }
+    let (store, router) = (app.store, app.router);
+    // The bell in the bar says that something is new, so the bar is built again when that changes.
+    super::about(cx, move || store.unread_alerts() > 0, move |cx, has_news| {
+        let actions = vec![
+            action(if *has_news { "bell.badge" } else { "bell" }, "Alerts", move || router.push(Route::Notifications)),
+            action("person.crop.circle", "You", move || router.push(Route::Profile)),
+        ];
+        super::root(cx, app, "Overview", actions, move |cx| {
+            // Without an account there is nothing to give an overview of, and only one thing to do.
+            cx.dynamic(ContainerKind::VStack, move || store.with(|ledger| ledger.accounts.is_empty()), move |cx, is_blank| {
+                let is_blank = *is_blank;
+                cx.vstack(move |cx| {
+                    if is_blank {
+                        let words = ("wallet.pass", "Start with an account", "Write down what is in it, and this page fills up from there.");
+                        begin_here(cx, words, app.theme, ("Add an account", move || router.present(Route::AccountForm(None))));
+                    } else {
+                        overview(cx, app);
+                    }
                 })
-                // 1.3 and not the system's 2.0: a count that doubles stops being a badge. Ten
-                // points becomes thirteen at the largest setting, which the disc above has room for.
-                .text_style(
-                    TextStyle::caption(theme).size(10.0).max_scale(1.3).weight(800).color(theme.accent_ink),
-                )
-                .text_align(TextAlign::Center)
-                .min_width(Dimension::Px(badge))
-                .height(Dimension::Px(badge))
-                .corner_radius(badge / 2.0)
-                .background(theme.danger)
-                .margin(Insets { top: 0.0, bottom: inset, left: inset, right: 0.0 })
-                .a11y_hidden(true)
-                .reactive(move |patch| patch.set_hidden(store.unread_alerts() == 0));
+                .gap(app.theme.m)
+                .width(Dimension::Percent(100.0))
             })
-            .width(Dimension::Px(44.0))
-            .height(Dimension::Px(44.0))
-            .justify_content(Justify::Center)
-            .align_items(Align::Center);
-        })
-        .align_items(Align::Center)
-        .gap(theme.s)
-        .width(Dimension::Percent(100.0));
-
-        let unit = currency.clone();
-        two_columns(
-            cx,
-            theme,
-            move |cx| {
-                net_worth_card(cx, app, &unit);
-                month_row(cx, app, &unit);
-                accounts_strip(cx, app);
-                upcoming_strip(cx, app, &unit);
-            },
-            move |cx| {
-                budgets_glance(cx, app, &currency);
-                recent_activity(cx, app);
-            },
-        );
+            .width(Dimension::Percent(100.0));
+        });
     });
 }
 
-/// The hero: net worth, rolling, with the month's change under it.
-fn net_worth_card(cx: &mut UiContext<'_>, app: App, currency: &str) {
-    let (theme, store, router) = (app.theme, app.store, app.router);
-    let unit = currency.to_string();
-    let roll_unit = unit.clone();
-    let month = store.today.first_of_month();
-    let spent = store.spent_in(month);
-    let earned = store.earned_in(month);
-    let net = earned - spent;
-    // The figure grows with the type, up to the role's own limit, and never past the card.
-    let size = theme.title + 12.0;
-    let digits = money(store.net_worth(), &unit).chars().count().max(10) as f32;
-    let widest = Fit::of(cx.viewport()).in_card(theme).room() / (0.65 * size * digits);
-    let _hero = card(cx, theme, move |cx| {
-        cx.text("Net worth").text_style(TextStyle::label(theme).color(theme.ink_secondary).letter_spacing(0.06));
-        animated_counter(
-            cx,
-            move || store.net_worth() as f64,
-            move |v| money(v as i64, &roll_unit),
-            // `max_scale` takes a Dynamic Type multiplier, not a point size, and the 44 that was here
-            // did not hold the number to 44pt — it replaced the display role's own 1.35 cap with a
-            // 44x one, letting the net worth scale the full 2.0 and crowd the card. Leaving the
-            // role's cap in place is what was meant.
-            TextStyle::display(theme).weight(800).size(size).max_scale(widest.clamp(1.0, 1.35)),
-        )
-        .max_lines(1);
-        cx.hstack(move |cx| {
+/// The overview of a ledger with something in it.
+fn overview(cx: &mut UiContext<'_>, app: App) {
+    two_columns(
+        cx,
+        app.theme,
+        move |cx| {
+            net_worth(cx, app);
+            month_so_far(cx, app);
+            live(cx, app, move |cx| accounts_strip(cx, app));
+        },
+        move |cx| {
+            live(cx, app, move |cx| {
+                upcoming(cx, app);
+                budgets_glance(cx, app);
+                recent_activity(cx, app);
+            });
+        },
+    );
+}
+
+/// The figure the application is about, on the page itself and not in a box: it rolls to its new value, and the line under
+/// it says how it came to be.
+fn net_worth(cx: &mut UiContext<'_>, app: App) {
+    let (theme, store) = (app.theme, app.store);
+    let fit = Fit::of(cx.viewport());
+    let figure = TextStyle::display(theme).size(44.0).weight(700).tabular().letter_spacing(-0.03);
+    let figure = fixed_place(figure, &money(store.net_worth(), &store.currency()), fit.room());
+    cx.vstack(move |cx| {
+        caption(cx, "Net worth", theme);
+        animated_counter(cx, move || store.net_worth() as f64, move |v| money(v as Cents, &store.currency()), figure).max_lines(1);
+        live(cx, app, move |cx| {
+            let month = store.today.first_of_month();
+            let kept = store.earned_in(month) - store.spent_in(month);
             status_pill(
                 cx,
-                format!("{} this month", signed_money(net, &unit)),
-                if net >= 0 { Tone::Success } else { Tone::Danger },
+                format!("{} this month", signed_money(kept, &store.currency())),
+                if kept >= 0 { Tone::Success } else { Tone::Danger },
                 theme,
-            );
-            Spacer::new(cx);
-            link_button(cx, "Accounts", theme).on_tap(move || router.push(Route::Accounts));
+            )
+            .align_self(Align::Start);
+        });
+    })
+    .gap(theme.xs)
+    .width(Dimension::Percent(100.0));
+
+    let (span, height, margin, room) = (app.span, 148.0, fit.margin(), fit.room());
+    let line = cx.vstack(move |cx| {
+        cx.dynamic(ContainerKind::VStack, move || (span.get(), store.revision()), move |cx, (span, _)| {
+            let (_, days) = SPANS[(*span).min(SPANS.len() - 1)];
+            let history = store.worth_history(days);
+            let unit = store.currency();
+            let (first, last) = (history.first().copied().unwrap_or(0), history.last().copied().unwrap_or(0));
+            let spoken = format!("Net worth over {days} days, from {} to {}", money(first, &unit), money(last, &unit));
+            cx.vstack(move |cx| {
+                drawn_from_the_start(cx, app, room + 2.0 * margin, theme.surface, move |cx| worth_line(cx, &history, height, theme));
+            })
+            .a11y_group()
+            .a11y_role(A11yRole::Image)
+            .a11y_label(spoken)
+            .width(Dimension::Percent(100.0))
         })
-        // The pill and the link share a line while both fit and the link drops below when they do
-        // not, which is what the narrowest screen at the largest type size asks for.
+        .width(Dimension::Percent(100.0));
+    });
+    edge_to_edge(line, margin).padding(Insets::ZERO);
+
+    let labels = SPANS.map(|(label, _)| label);
+    SegmentedControl::new(&labels, theme).mount_native(cx, "How far back", span);
+}
+
+/// The line of a balance, from one edge to the other, with a dot on today.
+fn worth_line(cx: &mut UiContext<'_>, history: &[Cents], height: f32, theme: Theme) {
+    // As many points as can be told apart on a phone, and always the last one.
+    let step = history.len().div_ceil(90).max(1);
+    let mut points: Vec<Cents> = history.iter().copied().rev().step_by(step).collect();
+    points.reverse();
+    let (low, high) = (points.iter().min().copied().unwrap_or(0), points.iter().max().copied().unwrap_or(0));
+    let range = (high - low).max(1) as f32;
+    // Room for the dot above, and for the colour under the line to run out below.
+    let at = |value: Cents| 0.08 + 0.74 * (1.0 - (value - low) as f32 / range);
+    let last = points.len().saturating_sub(1).max(1) as f32;
+    // The line ends before the edge, so that the dot on its end is whole.
+    const END: f32 = 0.965;
+    let line: Vec<(f32, f32)> = points.iter().enumerate().map(|(i, value)| (END * i as f32 / last, at(*value))).collect();
+    let end = line.last().copied().unwrap_or((END, 0.5));
+    cx.zstack(move |cx| {
+        let layer = cx.view(|_| {}).width(Dimension::Percent(100.0)).height(Dimension::Px(height)).id();
+        play(layer, MotionKind::VectorPath { points: line, stroke: theme.accent, width: 2.5, fill: Some((theme.accent & 0xFFFF_FF00) | 0x1F) });
+        cx.hstack(move |cx| {
+            cx.view(|_| {}).width(Dimension::Percent(end.0 * 100.0)).margin(Insets { right: -6.0, ..Insets::ZERO });
+            cx.view(|_| {})
+                .width(Dimension::Px(12.0))
+                .height(Dimension::Px(12.0))
+                .margin(Insets { top: end.1 * height - 6.0, ..Insets::ZERO })
+                .corner_radius(6.0)
+                .background(theme.accent)
+                .border(2.5, theme.surface);
+        })
+        .align_items(Align::Start)
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Px(height));
+    })
+    .a11y_hidden(true)
+    .width(Dimension::Percent(100.0))
+    .height(Dimension::Px(height));
+}
+
+/// The month: how much of what came in has gone out again, the two figures, and what to make of them.
+fn month_so_far(cx: &mut UiContext<'_>, app: App) {
+    let (theme, store, router) = (app.theme, app.store, app.router);
+    let month = store.today.first_of_month();
+    // Against income where there is any. A month without income is full once something has been spent.
+    let share = move || {
+        let (spent, earned) = (store.spent_in(month), store.earned_in(month));
+        if earned > 0 { (spent as f32 / earned as f32).clamp(0.0, 1.0) } else { f32::from(u8::from(spent > 0)) }
+    };
+    // The ring lives longer than any one value of it, so it moves from where it was.
+    let ring = cx.create_signal(share());
+    cx.use_effect(move || {
+        ring.set_if_changed(share());
+    });
+    section_heading(cx, &month_title(month), theme, None);
+    card(cx, theme, move |cx| {
+        cx.hstack(move |cx| {
+            progress_ring(cx, ring, 92.0, "of income", theme).a11y_label("How much of this month's income is spent");
+            live(cx, app, move |cx| {
+                let unit = store.currency();
+                for (label, amount, colour) in
+                    [("Spent", store.spent_in(month), theme.accent), ("Earned", store.earned_in(month), theme.ink_secondary)]
+                {
+                    let figure = money(amount, &unit);
+                    cx.vstack(move |cx| {
+                        cx.hstack(move |cx| {
+                            cx.view(|_| {})
+                                .width(Dimension::Px(8.0))
+                                .height(Dimension::Px(8.0))
+                                .corner_radius(4.0)
+                                .flex_shrink(0.0)
+                                .background(colour);
+                            caption(cx, label, theme);
+                        })
+                        .gap(theme.xs)
+                        .align_items(Align::Center);
+                        let style = TextStyle::title(theme).weight(700).tabular();
+                        let style = fixed_place(style, &figure, Fit::of(cx.viewport()).in_card(theme).room());
+                        cx.text(figure).text_style(style).max_lines(1);
+                    })
+                    .gap(1.0);
+                }
+            })
+            .width(Dimension::Auto)
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0));
+            Icon::system(chevron_forward(cx.viewport()), 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+        })
         .flex_wrap(true)
-        .gap(theme.xs)
+        .gap(theme.l)
         .align_items(Align::Center)
         .width(Dimension::Percent(100.0));
     })
-    .gap(theme.xs)
-    .elevated(theme, Elevation::Raised);
+    .a11y_role(A11yRole::Button)
+    .a11y_label("This month, open cash flow")
+    .interactive_press()
+    .on_tap(move || router.push(Route::CashFlow));
+    live(cx, app, move |cx| insight(cx, app));
 }
 
-/// The month: how much of what came in has gone out again, as a ring, with the two figures
-/// beside it. The ring is the one number a person wants at a glance; the tiles open cash flow.
-fn month_row(cx: &mut UiContext<'_>, app: App, currency: &str) {
+/// What to make of the month, in a sentence. A half month is held against the same half of the last one.
+fn insight(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
-    let month = store.today.first_of_month();
-    let (spent, earned) = (store.spent_in(month), store.earned_in(month));
-    let unit = currency.to_string();
-    let out_unit = unit.clone();
-    // Against income where there is any, against the month's own spending otherwise, so a month
-    // with no income still reads as full rather than empty.
-    let share = if earned > 0 { (spent as f32 / earned as f32).clamp(0.0, 1.0) } else { f32::from(u8::from(spent > 0)) };
-    let ring = cx.create_signal(share);
-    ring.set(share);
-    let percent = (share * 100.0).round() as i32;
-    let fit = Fit::of(cx.viewport());
-    let figure = TextStyle::label(theme).size(theme.title).weight(700);
-    let widest = fit.line(&compact_money(spent, &unit), figure).max(fit.line(&compact_money(earned, &unit), figure));
-    // The figure, the padding on both sides of it, and the width of the word above it.
-    let tile = widest.max(fit.line("Earned", TextStyle::label(theme))) + 2.0 * theme.l;
+    let (now, before) = store.pace();
+    let Some(delta) = delta_percent(now, before).filter(|_| now != before) else { return };
+    let less = now < before;
+    let share = delta.trim_start_matches(['+', '-']).to_string();
+    let line = format!(
+        "{share} {} than by this day last month. That is {} {}.",
+        if less { "less" } else { "more" },
+        money((now - before).abs() / 100 * 100, &store.currency()).trim_end_matches(".00"),
+        if less { "still yours" } else { "to keep an eye on" },
+    );
+    let tone = if less { Tone::Success } else { Tone::Warning };
+    let (fill, ink) = tone.colors(theme);
     cx.hstack(move |cx| {
-        cx.vstack(move |cx| {
-            progress_ring(cx, ring, 72.0, "", theme);
-        })
-        .flex_shrink(0.0)
-        .a11y_label(format!("{percent}% of this month's income spent"));
-        cx.hstack(move |cx| {
-        // Spoken as "Spent, $1,240" from the tile's own two texts. A tile that announces itself as
-        // a button and then says nothing is the single most common finding in this lab's audit.
-        stat_tile(cx, "Spent", compact_money(spent, &out_unit), theme)
-            .width(Dimension::Auto)
+        Icon::system("sparkles", 20.0, ink).mount(cx).a11y_hidden(true);
+        cx.text(line)
+            .text_style(TextStyle::label(theme).weight(600).color(ink).line_height(1.35))
             .flex_grow(1.0)
-            .min_width(Dimension::Px(0.0))
-            .interactive_press()
-            .a11y_group()
-            .a11y_role(A11yRole::Button)
-            .on_tap(move || router.push(Route::CashFlow));
-        stat_tile(cx, "Earned", compact_money(earned, &unit), theme)
-            .width(Dimension::Auto)
-            .flex_grow(1.0)
-            .min_width(Dimension::Px(0.0))
-            .interactive_press()
-            .a11y_group()
-            .a11y_role(A11yRole::Button)
-            .on_tap(move || router.push(Route::CashFlow));
-        })
-        .flex_wrap(true)
-        .gap(theme.s)
-        // What both tiles need beside each other. Where the ring leaves less, they go below it, and below each other after that:
-        // a figure that is cut is another figure.
-        .width(Dimension::Px(2.0 * tile + theme.s))
-        .flex_grow(1.0)
-        .min_width(Dimension::Px(0.0));
+            .min_width(Dimension::Px(0.0));
     })
-    .flex_wrap(true)
-    .justify_content(Justify::Center)
     .gap(theme.m)
     .align_items(Align::Center)
-    .width(Dimension::Percent(100.0));
+    .padding(Theme::inset(theme.l))
+    .width(Dimension::Percent(100.0))
+    .min_height(Dimension::Px(theme.min_hit))
+    .corner_radius(theme.radius_card)
+    .background(fill)
+    .a11y_group()
+    .a11y_role(A11yRole::Button)
+    .interactive_press()
+    .on_tap(move || router.switch_tab(Route::INSIGHTS_TAB));
 }
 
-/// The account cards, scrolling sideways.
+/// The accounts as cards in a wallet, one beside the other.
 fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let currency = store.currency();
     let accounts = store.with(|l| l.accounts.clone());
-    section_heading(cx, "ACCOUNTS", theme, Some(("See all", Box::new(move || router.push(Route::Accounts)))));
-    // They scroll, so all of them are as wide as the widest balance.
-    let figure = TextStyle::title(theme).weight(800).tabular().max_scale(1.7);
+    section_heading(cx, "Accounts", theme, Some(("See all", Box::new(move || router.push(Route::Accounts)))));
+    let figure = TextStyle::title(theme).weight(700).tabular();
     let fit = Fit::of(cx.viewport());
-    let widest = accounts.iter().map(|a| fit.line(&money(a.balance, &currency), figure)).fold(0.0, f32::max);
-    let card_width = (widest + 2.0 * theme.m).max(180.0);
-    let margin = fit.margin();
+    let inside = fit.within_padding(theme.l);
+    // They are all as wide as the widest balance, and no wider than the page.
+    let longest = accounts.iter().map(|a| money(a.balance, &currency)).max_by_key(String::len).unwrap_or_default();
+    let figure = fixed_place(figure, &longest, inside.room());
+    let card_width = (fit.line(&longest, figure) + 2.0 * theme.l).clamp(206.0, fit.room().max(206.0));
     let strip = cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
         for (index, account) in accounts.iter().enumerate() {
-            let (id, name, kind, last4, balance) = (
-                account.id,
-                account.name.clone(),
-                account.kind,
-                account.last4.clone(),
-                account.balance,
-            );
-            let color = tint(account.tint, theme);
-            let unit = currency.clone();
-            let label = format!("{name}, {}", money(balance, &unit));
-            let card_name = name;
-            let card_unit = unit;
+            let (id, name, symbol, last4) = (account.id, account.name.clone(), account.kind.symbol(), account.last4.clone());
+            let balance = money(account.balance, &currency);
+            let (from, to) = tile_colours(account.tint);
+            let ink = 0xFFFF_FFFF;
+            let label = format!("{name}, {balance}");
             cx.vstack(move |cx| {
                 cx.hstack(move |cx| {
-                    Icon::system(kind.symbol(), 18.0, color).mount(cx);
+                    Icon::system(symbol, 20.0, ink).mount(cx).a11y_hidden(true);
                     Spacer::new(cx);
-                    cx.text(format!("•••• {last4}"))
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
+                    if last4.chars().all(|c| c.is_ascii_digit()) {
+                        cx.text(format!("\u{2022}\u{2022} {last4}")).text_style(TextStyle::caption(theme).weight(600).color(ink).tabular());
+                    }
                 })
                 .align_items(Align::Center)
                 .width(Dimension::Percent(100.0));
                 Spacer::new(cx);
-                cx.text(card_name)
-                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                    .max_lines(1);
-                cx.text(money(balance, &card_unit))
-                    .text_style(figure.color(if balance < 0 { theme.danger } else { theme.ink }))
-                    .max_lines(1);
+                cx.text(name).text_style(TextStyle::label(theme).weight(500).color(ink)).max_lines(1);
+                cx.text(balance).text_style(figure.color(ink)).max_lines(1);
             })
-            .gap(theme.xs)
-            .padding(Insets::all(theme.m))
+            .gap(2.0)
+            .padding(Insets::all(theme.l))
             .width(Dimension::Px(card_width))
-            .min_height(Dimension::Px(128.0))
+            .min_height(Dimension::Px(132.0))
+            .flex_shrink(0.0)
             .corner_radius(theme.radius_card)
-            .background(theme.surface_elevated)
-            .border(theme.hairline_width, theme.hairline)
+            .background(to)
+            .gradient(Gradient::linear(50.0, [from, to]))
             .entrance_stagger(index, DEFAULT_STAGGER_MS)
             .a11y_label(label)
             .a11y_role(A11yRole::Button)
@@ -252,87 +297,87 @@ fn accounts_strip(cx: &mut UiContext<'_>, app: App) {
             .on_tap(move || router.push(Route::Account(id)));
         }
     })
-    .gap(theme.s);
-    edge_to_edge(strip, margin);
+    .gap(theme.m);
+    edge_to_edge(strip, fit.margin());
 }
 
 /// The three budgets closest to their limit.
-fn budgets_glance(cx: &mut UiContext<'_>, app: App, currency: &str) {
+fn budgets_glance(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let mut progress = worst_first(store.budget_progress(), store.today);
     progress.truncate(3);
     if progress.is_empty() {
         return;
     }
-    section_heading(cx, "BUDGETS", theme, Some(("See all", Box::new(move || router.switch_tab(3)))));
-    for (budget, standing) in progress {
-        let unit = currency.to_string();
-        let (id, category) = (budget.id, budget.category);
-        let spoken = format!(
-            "{}, {} of {} spent",
-            category.label(),
-            money(standing.spent, &unit),
-            money(standing.cap, &unit)
-        );
-        card(cx, theme, move |cx| {
-            cx.hstack(move |cx| {
-                category_badge(cx, category, 32.0, theme);
-                cx.text(category.label())
-                    .text_style(TextStyle::body(theme).weight(600))
-                    .flex_grow(1.0)
-                    .min_width(Dimension::Px(0.0));
-                cx.text(format!("{} of {}", money(standing.spent, &unit), money(standing.cap, &unit)))
-                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
+    let currency = store.currency();
+    section_heading(cx, "Budgets", theme, Some(("See all", Box::new(move || router.switch_tab(Route::BUDGETS_TAB)))));
+    card(cx, theme, move |cx| {
+        for (budget, standing) in progress {
+            let unit = currency.clone();
+            let (id, category) = (budget.id, budget.category);
+            let name = fills(Fit::of(cx.viewport()).in_card(theme), TextStyle::body(theme).weight(600), category.label());
+            let spoken =
+                format!("{}, {} of {} spent", category.label(), money(standing.spent, &unit), money(standing.cap, &unit));
+            cx.vstack(move |cx| {
+                cx.hstack(move |cx| {
+                    cx.text(category.label()).text_style(name).flex_grow(1.0).min_width(Dimension::Px(0.0));
+                    cx.text(format!("{} of {}", compact_money(standing.spent, &unit), compact_money(standing.cap, &unit)))
+                        .text_style(TextStyle::label(theme).weight(500).color(theme.ink_secondary).tabular());
+                })
+                .flex_wrap(true)
+                .gap(theme.s)
+                .align_items(Align::Center)
+                .width(Dimension::Percent(100.0));
+                budget_bar(cx, standing, theme);
             })
-            .flex_wrap(true)
-            .gap(theme.s)
-            .align_items(Align::Center)
-            .width(Dimension::Percent(100.0));
-            budget_bar(cx, standing, theme);
-        })
-        .gap(theme.s)
-        .a11y_group()
-        .a11y_label(spoken)
-        .a11y_role(A11yRole::Button)
-        .interactive_press()
-        .on_tap(move || router.push(Route::Budget(id)));
-    }
+            .gap(theme.xs)
+            .min_height(Dimension::Px(theme.min_hit))
+            .width(Dimension::Percent(100.0))
+            .a11y_group()
+            .a11y_label(spoken)
+            .a11y_role(A11yRole::Button)
+            .interactive_press()
+            .on_tap(move || router.push(Route::Budget(id)));
+        }
+    })
+    .gap(theme.l);
 }
 
-/// What is due in the next three weeks.
-fn upcoming_strip(cx: &mut UiContext<'_>, app: App, currency: &str) {
+/// What is due in the next three weeks, each with its day.
+fn upcoming(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let due = store.upcoming(21);
     if due.is_empty() {
         return;
     }
-    let today = store.today;
-    section_heading(cx, "COMING UP", theme, Some(("Calendar", Box::new(move || router.push(Route::Calendar)))));
-    let stacked = stacks(Fit::of(cx.viewport()).in_card(theme), theme, "ten lettrs", "-$1,234.56");
-    card(cx, theme, move |cx| {
-        for (index, item) in due.iter().take(4).enumerate() {
+    let (today, unit) = (store.today, store.currency());
+    section_heading(cx, "Coming up", theme, Some(("Calendar", Box::new(move || router.push(Route::Calendar)))));
+    let stacked = stacks(Fit::of(cx.viewport()).within_padding(theme.m), theme, "ten lettrs", "-$1,234.56");
+    rows(cx, theme, move |cx| {
+        for (index, item) in due.iter().take(3).enumerate() {
             if index > 0 {
-                divider(cx, theme);
+                between(cx, theme);
             }
-            let unit = currency.to_string();
-            let (name, category, amount, next) = (item.name.clone(), item.category, item.amount, item.next);
+            let (name, amount, next) = (item.name.clone(), item.amount, item.next);
+            let figure = signed_money(amount, &unit);
             amount_row(
                 cx,
                 theme,
                 stacked,
-                move |cx| category_badge(cx, category, 34.0, theme),
+                move |cx| date_tile(cx, next, theme),
                 move |cx| {
                     cx.text(name).text_style(TextStyle::body(theme).weight(600)).max_lines(1);
                     cx.text(relative_day(next, today)).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                 },
                 move |cx| {
-                    cx.text(money(amount, &unit)).text_style(TextStyle::body(theme).weight(700).tabular()).max_lines(1);
+                    let ink = if amount > 0 { theme.success } else { theme.ink };
+                    cx.text(figure).text_style(TextStyle::body(theme).weight(600).tabular().color(ink)).max_lines(1);
                 },
             )
-            .min_height(Dimension::Px(52.0));
+            .padding(Theme::inset_vh(theme.s, theme.m))
+            .min_height(Dimension::Px(64.0));
         }
     })
-    .gap(theme.xs)
     .a11y_label("Coming up, open recurring bills")
     .a11y_role(A11yRole::Button)
     .interactive_press()
@@ -343,29 +388,32 @@ fn upcoming_strip(cx: &mut UiContext<'_>, app: App, currency: &str) {
 fn recent_activity(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let recent = store.transactions(&Filter::default());
-    section_heading(cx, "ACTIVITY", theme, Some(("All", Box::new(move || router.switch_tab(1)))));
+    section_heading(cx, "Latest", theme, Some(("See all", Box::new(move || router.switch_tab(Route::LEDGER_TAB)))));
     if recent.is_empty() {
         nothing_here(cx, "tray", "Nothing yet", "Transactions you add show up here.", theme);
         return;
     }
-    card(cx, theme, move |cx| {
+    rows(cx, theme, move |cx| {
         for (index, t) in recent.iter().take(5).enumerate() {
             if index > 0 {
-                divider(cx, theme);
+                between(cx, theme);
             }
-            transaction_row(cx, t, app, true);
+            transaction_row(cx, t, app, false);
         }
-    })
-    .gap(0.0)
-    .padding(Insets::all(0.0));
+    });
 }
 
 /// 7 — the alert centre: unread first, each one swipeable away.
 pub fn notifications(cx: &mut UiContext<'_>, app: App) {
+    super::pushed(cx, app, "Alerts", move |cx| {
+        live(cx, app, move |cx| alert_list(cx, app));
+    });
+}
+
+fn alert_list(cx: &mut UiContext<'_>, app: App) {
     let (theme, store) = (app.theme, app.store);
     let alerts = store.alerts();
     let unread = store.unread_alerts();
-    super::pushed(cx, app, "Alerts", move |cx| {
         if alerts.is_empty() {
             nothing_here(cx, "bell.slash", "No alerts", "A budget going over or a bill coming due shows up here.", theme);
             return;
@@ -410,7 +458,9 @@ pub fn notifications(cx: &mut UiContext<'_>, app: App) {
                         .corner_radius(12.0)
                         .background(tone.colors(theme).0);
                         cx.vstack(move |cx| {
-                            cx.text(title).text_style(TextStyle::body(theme).weight(if read { 600 } else { 800 }));
+                            let style = TextStyle::body(theme).weight(if read { 600 } else { 800 });
+                            let beside = Fit::of(cx.viewport()).in_card(theme).within_padding((36.0 + theme.m) / 2.0);
+                            cx.text(title.clone()).text_style(fills(beside, style, &title));
                             cx.text(body)
                                 .text_style(TextStyle::caption(theme).color(theme.ink_secondary).line_height(1.35));
                             // The dot says "unread" beside the date, so that it takes no width from the words.
@@ -446,7 +496,6 @@ pub fn notifications(cx: &mut UiContext<'_>, app: App) {
             })
             .width(Dimension::Percent(100.0));
         }
-    });
 }
 
 /// 8 — one box over accounts, transactions, budgets and goals.
@@ -455,10 +504,8 @@ pub fn search(cx: &mut UiContext<'_>, app: App) {
     let query = app.query;
     let currency = store.currency();
 
-    super::pushed(cx, app, "Search", move |cx| {
-        search_field_submitting(cx, "Merchants, accounts, goals", query, theme, move || {
-            store.remember_search(&query.get());
-        });
+    super::root(cx, app, "Search", Vec::new(), move |cx| {
+        search_box(cx, query, theme, move || store.remember_search(&query.get()));
         // Only the results are worked out again as the query changes: the box above keeps the
         // native field, and with it the keyboard and the caret.
         cx.dynamic(ContainerKind::VStack, move || (query.get(), store.revision()), move |cx, _| {
@@ -476,19 +523,28 @@ pub fn search(cx: &mut UiContext<'_>, app: App) {
                         theme,
                     );
                 } else {
-                    section_heading(cx, "RECENT", theme, None);
-                    for term in &recent {
-                        let term = term.clone();
-                        let typed = term.clone();
-                        list_row(cx, "clock.arrow.circlepath", term, theme)
-                            .on_tap(move || query.set(typed.clone()));
-                    }
+                    section_heading(cx, "Recent", theme, None);
+                    card(cx, theme, move |cx| {
+                        for (index, term) in recent.iter().enumerate() {
+                            if index > 0 {
+                                divider(cx, theme);
+                            }
+                            let (term, typed) = (term.clone(), term.clone());
+                            ListRow::new(term, theme)
+                                .icon("clock.arrow.circlepath")
+                                .chevron(false)
+                                .grouped(true)
+                                .mount(cx, move || query.set(typed.clone()));
+                        }
+                    })
+                    .gap(0.0)
+                    .padding(Theme::inset_vh(theme.xs, theme.m));
                 }
                 // Somewhere to start from, which is also what keeps this screen off empty.
-                section_heading(cx, "TRY", theme, None);
+                section_heading(cx, "Try", theme, None);
                 cx.hstack(move |cx| {
                     for category in Category::SPENDING.into_iter().take(6) {
-                        chip(cx, category.label(), false, theme)
+                        choice(cx, category.label(), theme)
                             .a11y_role(A11yRole::Button)
                             .interactive_press()
                             .on_tap(move || query.set(category.label().to_string()));
@@ -504,25 +560,29 @@ pub fn search(cx: &mut UiContext<'_>, app: App) {
                 return;
             }
             if !results.accounts.is_empty() {
-                section_heading(cx, "ACCOUNTS", theme, None);
-                card(cx, theme, move |cx| {
-                    for account in &results.accounts {
+                section_heading(cx, "Accounts", theme, None);
+                rows(cx, theme, move |cx| {
+                    for (index, account) in results.accounts.iter().enumerate() {
+                        if index > 0 {
+                            between(cx, theme);
+                        }
                         account_row(cx, account, app);
                     }
-                })
-                .padding(Insets::all(0.0));
+                });
             }
             if !results.transactions.is_empty() {
-                section_heading(cx, "TRANSACTIONS", theme, None);
-                card(cx, theme, move |cx| {
-                    for t in results.transactions.iter().take(20) {
+                section_heading(cx, "Transactions", theme, None);
+                rows(cx, theme, move |cx| {
+                    for (index, t) in results.transactions.iter().take(20).enumerate() {
+                        if index > 0 {
+                            between(cx, theme);
+                        }
                         transaction_row(cx, t, app, true);
                     }
-                })
-                .padding(Insets::all(0.0));
+                });
             }
             if !results.budgets.is_empty() {
-                section_heading(cx, "BUDGETS", theme, None);
+                section_heading(cx, "Budgets", theme, None);
                 for budget in &results.budgets {
                     let (id, category, limit) = (budget.id, budget.category, budget.limit);
                     let unit = currency.clone();
@@ -532,22 +592,34 @@ pub fn search(cx: &mut UiContext<'_>, app: App) {
                 }
             }
             if !results.goals.is_empty() {
-                section_heading(cx, "GOALS", theme, None);
+                section_heading(cx, "Goals", theme, None);
                 for goal in &results.goals {
                     let (id, name, symbol) = (goal.id, goal.name.clone(), goal.symbol.clone());
                     list_row(cx, symbol, name, theme).on_tap(move || router.push(Route::Goal(id)));
                 }
             }
         })
-        .gap(theme.s)
+        .gap(theme.m)
         .width(Dimension::Percent(100.0))
         })
         .width(Dimension::Percent(100.0));
     });
 }
 
-/// The label a category search matches on, so the search screen and the filter sheet agree.
-#[must_use]
-pub fn category_hint(category: Category, today: crate::data::Day) -> String {
-    format!("{} · {}", category.label(), long_date(today))
+/// The system's own search field where there is one, and otherwise the one that is drawn.
+fn search_box(cx: &mut UiContext<'_>, query: Signal<String>, theme: Theme, on_submit: impl Fn() + 'static) {
+    const HINT: &str = "Merchants, accounts, goals";
+    if scion::scion_core::native::supports(scion::scion_core::native::SEARCH) {
+        cx.text_input(query)
+            .tag(scion::scion_core::native::SEARCH)
+            .a11y_label(HINT)
+            .placeholder(HINT)
+            .text_color(theme.ink)
+            .return_key_type(ReturnKeyType::Search)
+            .min_height(theme.min_hit)
+            .width(Dimension::Percent(100.0))
+            .on_submit(on_submit);
+    } else {
+        search_field_submitting(cx, HINT, query, theme, on_submit);
+    }
 }

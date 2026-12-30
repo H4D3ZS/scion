@@ -44,7 +44,7 @@ fn app(open: bool, vp: Viewport) -> Harness {
     } else {
         lock();
     }
-    let theme = Preset::Fintech.theme(vp.dark_mode);
+    let theme = scion_finance::ui::theme_for(vp.dark_mode);
     Harness::mount(vp, theme.surface, move |rt| {
         rt.build(|cx| {
             let store = Store::in_memory(cx, TODAY);

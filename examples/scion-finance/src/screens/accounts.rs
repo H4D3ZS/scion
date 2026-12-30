@@ -7,170 +7,167 @@ use crate::domain::{balance as balances, money as typed_money};
 use crate::domain::search::Filter;
 use crate::format::{money, signed_money};
 use crate::routes::Route;
-use crate::ui::{App, TINTS, account_row, nothing_here, section_heading, tint, transaction_row};
+use crate::ui::{
+    App, TINTS, account_row, begin_here, between, caption, card, figure, fills, live, nothing_here, rows, section_heading, tile_colours, tint,
+    transaction_row,
+};
+
+use super::action;
 
 /// 9 — every account, grouped by kind, with the total of each group.
 pub fn accounts(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
-    let currency = store.currency();
-
-    super::pushed_wide(cx, app, "Accounts", move |cx| {
-        let total = store.net_worth();
-        let unit = currency.clone();
-        card(cx, theme, move |cx| {
-            cx.text("Total").text_style(TextStyle::label(theme).color(theme.ink_secondary).letter_spacing(0.06));
-            cx.text(money(total, &unit))
-                .text_style(TextStyle::display(theme).weight(800).tabular())
-                .max_lines(1);
-        })
-        .gap(theme.xs);
-
-        ResponsiveGrid::with_min_width(300.0).gap(theme.m).mount(cx, move |cx| {
-        for kind in AccountKind::ALL {
-            let group = store.accounts_of(kind);
-            if group.is_empty() {
-                continue;
+    let actions = vec![action("plus", "Add an account", move || router.present(Route::AccountForm(None)))];
+    super::pushed_with(cx, app, "Accounts", actions, move |cx| {
+        live(cx, app, move |cx| {
+            if store.with(|ledger| ledger.accounts.is_empty()) {
+                let words = ("building.columns", "No accounts yet", "A bank account, a card, some cash: each has a balance of its own here.");
+                begin_here(cx, words, theme, ("Add an account", move || router.present(Route::AccountForm(None))));
             }
-            let sum = balances::total(&group);
-            let unit = currency.clone();
-            cx.vstack(move |cx| {
-            section_heading(cx, kind.label(), theme, None);
-            card(cx, theme, move |cx| {
-                for (index, account) in group.iter().enumerate() {
-                    if index > 0 {
-                        divider(cx, theme);
-                    }
-                    account_row(cx, account, app);
-                }
-                divider(cx, theme);
-                cx.hstack(move |cx| {
-                    cx.text("Subtotal")
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                        .flex_grow(1.0);
-                    cx.text(money(sum, &unit))
-                        .text_style(TextStyle::caption(theme).weight(700).tabular().color(theme.ink_secondary));
-                })
-                .flex_wrap(true)
-                .align_items(Align::Center)
-                .padding(Theme::inset_vh(theme.s, theme.m))
-                .width(Dimension::Percent(100.0));
-            })
-            .gap(0.0)
-            .padding(Insets::all(0.0));
-            })
-            .gap(theme.xs)
-            .width(Dimension::Percent(100.0));
-        }
         });
+        cx.vstack(move |cx| {
+            caption(cx, "Net worth", theme);
+            figure(cx, theme, 40.0, move || (money(store.net_worth(), &store.currency()), theme.ink));
+        })
+        .gap(theme.xs)
+        .width(Dimension::Percent(100.0))
+        .reactive(move |patch| patch.set_hidden(store.with(|ledger| ledger.accounts.is_empty())));
 
-        button(cx, "Add an account", ButtonVariant::Secondary, theme)
-            .width(Dimension::Percent(100.0))
-            .max_width(Dimension::Px(420.0))
-            .on_tap(move || router.push(Route::AccountForm(None)));
+        live(cx, app, move |cx| {
+            ResponsiveGrid::with_min_width(300.0).gap(theme.m).mount(cx, move |cx| {
+                for kind in AccountKind::ALL {
+                    let group = store.accounts_of(kind);
+                    if group.is_empty() {
+                        continue;
+                    }
+                    let (sum, count) = (money(balances::total(&group), &store.currency()), group.len());
+                    cx.vstack(move |cx| {
+                        cx.hstack(move |cx| {
+                            let style = fills(Fit::of(cx.viewport()), TextStyle::title(theme).weight(700), kind.label());
+                            cx.text(kind.label())
+                                .text_style(style)
+                                .a11y_role(A11yRole::Header)
+                                .flex_grow(1.0);
+                            // One account is its own total.
+                            if count > 1 {
+                                cx.text(sum).text_style(TextStyle::label(theme).color(theme.ink_secondary).tabular());
+                            }
+                        })
+                        .flex_wrap(true)
+                        .align_items(Align::Center)
+                        .margin(Insets { top: theme.s, ..Insets::ZERO })
+                        .width(Dimension::Percent(100.0));
+                        rows(cx, theme, move |cx| {
+                            for (index, account) in group.iter().enumerate() {
+                                if index > 0 {
+                                    between(cx, theme);
+                                }
+                                account_row(cx, account, app);
+                            }
+                        });
+                    })
+                    .gap(theme.s)
+                    .width(Dimension::Percent(100.0));
+                }
+            });
+        });
     });
 }
 
 /// 10 — one account: where its balance has been, and what moved through it.
 pub fn account_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
-    let (theme, store, router) = (app.theme, app.store, app.router);
-    let Some(account) = store.account(id) else {
-        super::pushed(cx, app, "Account", move |cx| {
-            nothing_here(cx, "questionmark.circle", "Gone", "This account is no longer in the ledger.", theme);
-        });
-        return;
-    };
-    let currency = store.currency();
-    let history = store.balance_history(account.id, 30);
-    let moves = store.transactions(&Filter { account: Some(id), ..Filter::default() });
-    let (name, kind, last4, balance) =
-        (account.name.clone(), account.kind, account.last4.clone(), account.balance);
-    let color = tint(account.tint, theme);
-    let title = name.clone();
-    let unit = currency.clone();
-
-    super::pushed_wide(cx, app, &title, move |cx| {
-        two_columns(
-            cx,
-            theme,
-            move |cx| {
-                card(cx, theme, move |cx| {
-                    cx.hstack(move |cx| {
-                        cx.zstack(move |cx| {
-                            Icon::system(kind.symbol(), 22.0, color).mount(cx);
-                        })
-                        .width(Dimension::Px(48.0))
-                        .height(Dimension::Px(48.0))
-                        .justify_content(Justify::Center)
-                        .align_items(Align::Center)
-                        .corner_radius(16.0)
-                        .background(theme.tint_on_surface(color, 0x22));
-                        cx.vstack(move |cx| {
-                            cx.text(name).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
-                            cx.text(format!("{} · •••• {last4}", kind.label()))
-                                .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                        })
-                        .gap(2.0)
-                        .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0));
-                        icon_button(cx, "square.and.pencil", "Edit account", theme.ink_secondary, theme)
-                            .on_tap(move || router.push(Route::AccountForm(Some(id))));
-                    })
-                    .gap(theme.m)
-                    .align_items(Align::Center)
-                    .width(Dimension::Percent(100.0));
-                    divider(cx, theme);
-                    cx.text(money(balance, &unit))
-                        .text_style(
-                            TextStyle::display(theme)
-                                .weight(800)
-                                .tabular()
-                                .color(if balance < 0 { theme.danger } else { theme.ink }),
-                        )
-                        .max_lines(1);
-                    cx.text(if kind.is_liability() { "Owed" } else { "Available" })
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                })
-                .gap(theme.s);
-
-                if history.len() > 1 {
-                    section_heading(cx, "LAST 30 DAYS", theme, None);
-                    let points: Vec<f32> = history.iter().map(|c| *c as f32 / 100.0).collect();
-                    let series = [LineSeries {
-                        label: "Balance".into(),
-                        points,
-                        color: Some(color),
-                        fill: true,
-                    }];
-                    card(cx, theme, move |cx| {
-                        line_chart(cx, &["30d ago", "20d", "10d", "Today"], &series, 160.0, theme);
+    let (store, router) = (app.store, app.router);
+    super::about(cx, move || store.account(id).map(|a| a.name), move |cx, name| {
+        let Some(name) = name else {
+            super::gone(cx, app, "Account", "This account is no longer in the ledger.");
+            return;
+        };
+        let actions = vec![action("pencil", "Edit account", move || router.present(Route::AccountForm(Some(id))))];
+        super::pushed_with(cx, app, name, actions, move |cx| {
+            let theme = app.theme;
+            two_columns(
+                cx,
+                theme,
+                move |cx| {
+                    account_tile(cx, app, id);
+                    live(cx, app, move |cx| {
+                        let history = store.balance_history(id, 30);
+                        let Some(account) = store.account(id).filter(|_| history.len() > 1) else { return };
+                        section_heading(cx, "Last 30 days", theme, None);
+                        let points: Vec<f32> = history.iter().map(|c| *c as f32 / 100.0).collect();
+                        let series = [LineSeries { label: "Balance".into(), points, color: Some(tint(account.tint, theme)), fill: true }];
+                        card(cx, theme, move |cx| {
+                            line_chart(cx, &["30 days ago", "Today"], &series, 180.0, theme);
+                        });
                     });
-                }
-
-            },
-            move |cx| {
-                section_heading(cx, "ACTIVITY", theme, None);
-                if moves.is_empty() {
-                    nothing_here(cx, "tray", "Nothing through here yet", "Transactions on this account show up here.", theme);
-                    return;
-                }
-                card(cx, theme, move |cx| {
-                    for (index, t) in moves.iter().take(25).enumerate() {
-                        if index > 0 {
-                            divider(cx, theme);
+                },
+                move |cx| {
+                    live(cx, app, move |cx| {
+                        let moves = store.transactions(&Filter { account: Some(id), ..Filter::default() });
+                        let all = move || {
+                            app.set_filter(Filter { account: Some(id), ..Filter::default() });
+                            router.switch_tab(Route::LEDGER_TAB);
+                        };
+                        section_heading(cx, "Activity", theme, (moves.len() > ACTIVITY).then(|| ("See all", Box::new(all) as Box<dyn Fn()>)));
+                        if moves.is_empty() {
+                            nothing_here(cx, "tray", "Nothing through here yet", "Transactions on this account show up here.", theme);
+                            return;
                         }
-                        transaction_row(cx, t, app, false);
-                    }
-                })
-                .gap(0.0)
-                .padding(Insets::all(0.0));
-            },
-        );
+                        rows(cx, theme, move |cx| {
+                            for (index, t) in moves.iter().take(ACTIVITY).enumerate() {
+                                if index > 0 {
+                                    between(cx, theme);
+                                }
+                                transaction_row(cx, t, app, false);
+                            }
+                        });
+                    });
+                },
+            );
+        });
+    });
+}
+
+/// How many transactions the page of an account lists itself. The ledger has the rest.
+const ACTIVITY: usize = 12;
+
+/// The account as the card it is in the wallet, with what is on it.
+fn account_tile(cx: &mut UiContext<'_>, app: App, id: u32) {
+    let (theme, store) = (app.theme, app.store);
+    live(cx, app, move |cx| {
+        let Some(account) = store.account(id) else { return };
+        let (from, to) = tile_colours(account.tint);
+        let (ink, kind, last4) = (0xFFFF_FFFF, account.kind, account.last4);
+        let held = money(account.balance, &store.currency());
+        let style = TextStyle::display(theme).size(38.0).weight(700).tabular().letter_spacing(-0.02).color(ink);
+        let style = fixed_place(style, &held, Fit::of(cx.viewport()).within_padding(theme.l).room());
+        cx.vstack(move |cx| {
+            cx.hstack(move |cx| {
+                Icon::system(kind.symbol(), 24.0, ink).mount(cx).a11y_hidden(true);
+                Spacer::new(cx);
+                if last4.chars().all(|c| c.is_ascii_digit()) {
+                    cx.text(format!("\u{2022}\u{2022}\u{2022}\u{2022} {last4}")).text_style(TextStyle::label(theme).weight(600).color(ink).tabular());
+                }
+            })
+            .align_items(Align::Center)
+            .width(Dimension::Percent(100.0));
+            cx.view(|_| {}).height(Dimension::Px(theme.xxl));
+            cx.text(if kind.is_liability() { "Owed" } else { "Available" }).text_style(TextStyle::label(theme).weight(500).color(ink));
+            cx.text(held).text_style(style).max_lines(1);
+        })
+        .gap(2.0)
+        .padding(Theme::inset(theme.l))
+        .width(Dimension::Percent(100.0))
+        .corner_radius(theme.radius_card)
+        .background(to)
+        .gradient(Gradient::linear(50.0, [from, to]))
+        .a11y_group();
     });
 }
 
 /// 11 — add an account, or edit the one with this id.
 pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
-    let (theme, store, router) = (app.theme, app.store, app.router);
+    let (theme, store) = (app.theme, app.store);
     let existing = id.and_then(|id| store.account(id));
     let seed = existing.clone().unwrap_or(Account {
         id: 0,
@@ -206,26 +203,25 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
     cx.restores(chosen_tint);
     let title = if id.is_some() { "Edit account" } else { "New account" };
 
-    super::pushed(cx, app, title, move |cx| {
+    super::form(cx, app, title, move |cx| {
         card(cx, theme, move |cx| {
             name.mount(cx, "Name", "Everyday checking", theme);
-            cx.text("Kind").text_style(TextStyle::label(theme).color(theme.ink_secondary));
             let labels: Vec<&str> = AccountKind::ALL.iter().map(|k| k.label()).collect();
-            segmented_control(cx, &labels, kind, theme);
+            native_select_picker(cx, "Kind", &labels, kind, theme);
             last4.mount(cx, "Last four digits", "4821", theme);
             balance.mount(cx, "Balance", "0.00", theme);
         })
         .gap(theme.m);
 
-        section_heading(cx, "TINT", theme, None);
+        section_heading(cx, "Colour", theme, None);
         cx.hstack(move |cx| {
             for index in 0..TINTS {
-                let color = tint(index as u8, theme);
+                let color = tile_colours(index as u8).0;
                 cx.zstack(move |cx| {
                     cx.view(|_| {})
-                        .width(Dimension::Px(22.0))
-                        .height(Dimension::Px(22.0))
-                        .corner_radius(11.0)
+                        .width(Dimension::Px(28.0))
+                        .height(Dimension::Px(28.0))
+                        .corner_radius(14.0)
                         .background(color);
                 })
                 .width(Dimension::Px(theme.min_hit))
@@ -234,7 +230,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
                 .align_items(Align::Center)
                 .corner_radius(theme.min_hit / 2.0)
                 .a11y_role(A11yRole::Button)
-                .a11y_label(format!("Tint {}", index + 1))
+                .a11y_label(format!("Colour {}", index + 1))
                 .reactive(move |patch| {
                     let on = chosen_tint.get() == index;
                     patch.set_a11y_state(A11yState::selected(on));
@@ -271,7 +267,7 @@ pub fn account_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
                 };
                 store.save_account(account);
                 app.confirm(if id.is_some() { "Account saved" } else { "Account added" });
-                router.pop();
+                super::close(app);
             });
 
         if let Some(existing_id) = id {

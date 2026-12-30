@@ -353,7 +353,7 @@ fn every_screen_opens_on_an_empty_document() {
     for route in every_screen() {
         for dark in [false, true] {
             let vp = common::viewport(375.0, dark);
-            let h = common::Harness::mount(vp, Preset::Fintech.theme(dark).surface, |rt| {
+            let h = common::Harness::mount(vp, scion_finance::ui::theme_for(dark).surface, |rt| {
                 rt.build(|cx| {
                     let store = Store::at(cx, TODAY, &*dir);
                     build_screen(cx, store, &route);

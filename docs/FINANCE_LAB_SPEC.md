@@ -54,6 +54,10 @@ explicit confirmation it erases the locked ledger and begins a new one. It shows
 ledger it erases, so it is not a way past the lock. Without it a restored ledger would be a
 permanently unopenable application, which is the worse failure.
 
+**Amendment, 2026-12-31.** The list of screens and what each has to do stand as they were frozen. The five tabs are Home, Spending,
+Budgets, Insights and Search, which a new iPhone sets apart, and the profile (26) is opened from the bar of the dashboard. Forms and the
+filters are laid over the page that asks for them. What is deleted can be taken back for six seconds.
+
 ### Dashboard (3)
 6. **Dashboard** — net worth with a trend sparkline, account strip, this month's spending ring, recent transactions, an insight card.
 7. **Notifications** — grouped alerts (budget exceeded, bill due, goal reached), read/unread, swipe to dismiss.

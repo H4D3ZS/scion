@@ -34,7 +34,7 @@ fn every_screen() -> Vec<Route> {
 fn screen(route: &Route, vp: Viewport) -> Harness {
     set_today(TODAY);
     unlock();
-    let theme = Preset::Fintech.theme(vp.dark_mode);
+    let theme = scion_finance::ui::theme_for(vp.dark_mode);
     let canvas = theme.surface;
     Harness::mount(vp, canvas, |rt| {
         rt.build(|cx| {
@@ -250,7 +250,7 @@ fn every_screen_can_be_reached_from_another_one() {
         // once already, in the match that builds it.
         let name = format!("{route:?}");
         let name = name.split('(').next().unwrap_or(&name).to_string();
-        let navigated = ["push(Route::", "replace(Route::", "push_modal(Route::"]
+        let navigated = ["push(Route::", "replace(Route::", "present(Route::"]
             .iter()
             .any(|verb| source.contains(&format!("{verb}{name}")));
         assert!(navigated, "{name} is built by screens::screen but nothing navigates to it");
@@ -285,14 +285,15 @@ fn a_wide_window_shows_the_transaction_beside_the_ledger() {
         unlock();
         let vp = viewport(width, false);
         let mut handle = None;
-        let mut h = Harness::mount(vp, Preset::Fintech.theme(false).surface, |rt| {
+        let mut h = Harness::mount(vp, scion_finance::ui::theme_for(false).surface, |rt| {
             rt.build(|cx| {
                 let store = Store::in_memory(cx, TODAY);
                 handle = Some(build_screen(cx, store, &Route::Transactions));
             });
         });
         let app = handle.expect("built");
-        assert!(place(&h, "Edit").x > place(&h, "Spending").x + 300.0, "{width} pt: the newest one is open beside the list");
+        let (list, detail) = (place(&h, "December 2026"), place(&h, "Split"));
+        assert!(h.shows("Edit") && detail.x > list.x + 300.0, "{width} pt: the newest one is open beside the list: {list:?} {detail:?}");
         let newest = app.chosen.get_untracked().expect("something is chosen");
         // The rows of the list that are not chosen, from the top.
         let mut rows: Vec<(f32, NodeId)> = (h.rt.nodes())
@@ -315,15 +316,15 @@ fn a_wide_window_shows_the_transaction_beside_the_ledger() {
         assert!(app.chosen.get_untracked().is_some_and(|id| id != chosen) && h.shows("Edit"), "{width} pt");
     }
     let h = screen(&Route::Transactions, viewport(430.0, false));
-    assert!(!h.shows("Recategorize"), "a phone has the list alone");
+    assert!(!h.shows("Not split"), "a phone has the list alone");
 }
 
 #[test]
 fn what_a_phone_shows_below_each_other_a_tablet_shows_in_two_columns() {
     for (route, first, second) in [
-        (Route::Dashboard, "Net worth", "BUDGETS"),
-        (Route::CashFlow, "SIX MONTHS", "MONTH BY MONTH"),
-        (Route::Profile, "APPEARANCE", "SECURITY"),
+        (Route::Dashboard, "Net worth", "Coming up"),
+        (Route::CashFlow, "Six months", "Month by month"),
+        (Route::Profile, "Appearance", "Security and news"),
     ] {
         let wide = screen(&route, viewport(834.0, false));
         assert!(place(&wide, second).x >= place(&wide, first).x + 380.0, "{}: beside each other", route.title());

@@ -1,9 +1,11 @@
 //! One module per area of the application; one function per screen.
 
+use std::rc::Rc;
+
 use scion::prelude::*;
 
 use crate::routes::Route;
-use crate::ui::App;
+use crate::ui::{App, nothing_here};
 
 pub mod accounts;
 pub mod analytics;
@@ -16,32 +18,10 @@ pub mod transactions;
 
 /// Builds whichever screen the router is on.
 ///
-/// A screen that shows the ledger is built inside a [`UiContext::dynamic`] keyed on
-/// [`crate::store::Store::revision`], so adding a transaction on one screen is visible on the one
-/// behind it. Without that, a screen keeps whatever it worked out when it was pushed: the stack
-/// reads the ledger once, and only a binding — `.reactive(..)`, a `VirtualList`, or this — follows
-/// it afterwards. The screens left out are the ones that must *not* be rebuilt under the user:
-/// a form would lose what is half-typed in it, and the lock would lose the PIN being entered.
+/// A screen is built once, with its bar. What it shows of the ledger is in [`live`](crate::ui::live) parts of it, which are
+/// built again when the ledger changes: a transaction added on one screen is on the one behind it, and nobody loses their
+/// place on a page. A form and the lock have no such part, so nothing takes away what is half typed.
 pub fn screen(cx: &mut UiContext<'_>, app: App, route: &Route) {
-    if route.follows_the_ledger() {
-        let route = *route;
-        cx.dynamic(
-            ContainerKind::VStack,
-            move || app.store.revision(),
-            move |cx, _| {
-                cx.vstack(move |cx| build(cx, app, &route))
-                    .width(Dimension::Percent(100.0))
-                    .height(Dimension::Percent(100.0))
-            },
-        )
-        .width(Dimension::Percent(100.0))
-        .height(Dimension::Percent(100.0));
-    } else {
-        build(cx, app, route);
-    }
-}
-
-fn build(cx: &mut UiContext<'_>, app: App, route: &Route) {
     match route {
         Route::Welcome => onboarding::welcome(cx, app),
         Route::ProfileSetup => onboarding::profile_setup(cx, app),
@@ -76,13 +56,34 @@ fn build(cx: &mut UiContext<'_>, app: App, route: &Route) {
 /// its name.
 const READING_WIDTH: f32 = 640.0;
 
+/// A button at the end of a page's bar.
+#[derive(Clone)]
+pub struct Action {
+    item: MenuItem,
+    run: Rc<dyn Fn()>,
+}
+
+/// A button at the end of a bar: its symbol, its name, and what it does.
+pub fn action(symbol: &str, label: &str, run: impl Fn() + 'static) -> Action {
+    Action { item: MenuItem::new(label).icon(symbol), run: Rc::new(run) }
+}
+
+fn bar(title: &str, theme: Theme, actions: Vec<Action>) -> NativeAppBar {
+    let (items, runs): (Vec<_>, Vec<_>) = actions.into_iter().map(|action| (action.item, action.run)).unzip();
+    NativeAppBar::new(title, theme).actions(items, move |index| {
+        if let Some(run) = runs.get(index) {
+            run();
+        }
+    })
+}
+
 /// A pushed list or form: the bar with its back button, then the body, no wider than a page.
 pub fn pushed(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
-    pushed_wide(cx, app, title, move |cx| reading(cx, app.theme, body));
+    pushed_with(cx, app, title, Vec::new(), move |cx| reading(cx, app.theme, body));
 }
 
 /// `body` in the middle of a wide window, and as it is on a phone.
-fn reading(cx: &mut UiContext<'_>, theme: Theme, body: impl FnOnce(&mut UiContext<'_>)) {
+pub fn reading(cx: &mut UiContext<'_>, theme: Theme, body: impl FnOnce(&mut UiContext<'_>)) {
     if Fit::of(cx.viewport()).room() > READING_WIDTH {
         ReadableContainer::new(theme).max_width(READING_WIDTH).padding(0.0).mount(cx, body);
     } else {
@@ -90,19 +91,55 @@ fn reading(cx: &mut UiContext<'_>, theme: Theme, body: impl FnOnce(&mut UiContex
     }
 }
 
-/// A pushed screen that has something for the whole width, such as [`two_columns`].
-pub fn pushed_wide(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
-    let (theme, router) = (app.theme, app.router);
-    let title = title.to_string();
-    PageScaffold::new(theme).mount(cx, move |cx| {
-        app_bar_with_back(cx, title, theme, move || router.pop());
-        body(cx);
-    });
+/// A pushed screen that has something for the whole width, such as [`two_columns`], and buttons in its bar.
+pub fn pushed_with(
+    cx: &mut UiContext<'_>,
+    app: App,
+    title: &str,
+    actions: Vec<Action>,
+    body: impl FnOnce(&mut UiContext<'_>),
+) {
+    bar(title, app.theme, actions).inline().back("Back", move || close(app)).page(cx, body);
 }
 
-/// A tab root: the bar with its large title, then the body.
-pub fn root(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
+/// A page over the others, which is a form: a cross at the end of its bar, and no way back to the side.
+pub fn form(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
     let theme = app.theme;
-    // The title collapses into the pinned bar as the page scrolls under it.
-    PageScaffold::new(theme).dock_clearance(96.0).mount_with_large_title(cx, title, body);
+    bar(title, theme, vec![action("xmark", "Close", move || close(app))]).inline().page(cx, move |cx| reading(cx, theme, body));
+}
+
+/// Leaves the screen the way it came: a form goes down again, and every other page back to the side.
+pub fn close(app: App) {
+    if app.router.is_modal() {
+        app.router.dismiss();
+    } else {
+        app.router.pop();
+    }
+}
+
+/// A tab root: a large title that goes into the bar as the page is scrolled, then the body.
+pub fn root(cx: &mut UiContext<'_>, app: App, title: &str, actions: Vec<Action>, body: impl FnOnce(&mut UiContext<'_>)) {
+    bar(title, app.theme, actions).page(cx, body);
+}
+
+/// A screen about one thing of the ledger, built again when that thing is renamed or gone, because its bar says its name.
+/// `name` is `None` once it has gone.
+pub fn about<K: Clone + PartialEq + 'static>(
+    cx: &mut UiContext<'_>,
+    name: impl Fn() -> K + 'static,
+    build: impl Fn(&mut UiContext<'_>, &K) + 'static,
+) {
+    let build = Rc::new(build);
+    cx.dynamic(ContainerKind::VStack, name, move |cx, name| {
+        let (build, name) = (Rc::clone(&build), name.clone());
+        cx.vstack(move |cx| build(cx, &name)).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0))
+    })
+    .width(Dimension::Percent(100.0))
+    .height(Dimension::Percent(100.0));
+}
+
+/// The page for something that is not in the ledger any more. A link that is old can lead here.
+pub fn gone(cx: &mut UiContext<'_>, app: App, title: &str, line: &'static str) {
+    let theme = app.theme;
+    pushed(cx, app, title, move |cx| nothing_here(cx, "questionmark.circle", "Gone", line, theme));
 }

@@ -3,9 +3,9 @@
 use scion::prelude::*;
 
 use crate::data::Appearance;
-use crate::format::{initials, money};
+use crate::format::initials;
 use crate::routes::Route;
-use crate::ui::{App, nothing_here, section_heading};
+use crate::ui::{App, card, fills, live, section_heading};
 
 /// The currencies the settings screen offers, matching the onboarding list.
 const CURRENCIES: [&str; 5] = ["USD", "EUR", "GBP", "JPY", "AUD"];
@@ -15,131 +15,112 @@ pub fn profile(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let saved = store.profile();
     let appearance = cx.create_signal(super::onboarding::appearance_index(saved.appearance));
-    let currency_pick =
-        cx.create_signal(CURRENCIES.iter().position(|c| *c == saved.currency).unwrap_or(0));
+    let currency = cx.create_signal(CURRENCIES.iter().position(|c| *c == saved.currency).unwrap_or(0));
     let confirm_reset = cx.create_signal(false);
-    let counts = store.with(|l| (l.transactions.len(), l.accounts.len(), l.budgets.len(), l.goals.len()));
-    let net = store.net_worth();
-    let unit = saved.currency.clone();
-    let (name, email) = (saved.name.clone(), saved.email.clone());
+    // Both controls only report themselves through their signals, so what they do hangs off those. The appearance builds the
+    // tree again, because every colour in it was resolved for one appearance.
+    cx.use_effect(move || {
+        let picked = Appearance::ALL[appearance.get().min(Appearance::ALL.len() - 1)];
+        if store.profile().appearance != picked {
+            store.update_profile(move |p| p.appearance = picked);
+            request_rebuild();
+        }
+    });
+    cx.use_effect(move || {
+        let picked = CURRENCIES[currency.get().min(CURRENCIES.len() - 1)];
+        if store.currency() != picked {
+            store.update_profile(move |p| p.currency = picked.to_string());
+            app.warn_if_unsaved();
+        }
+    });
 
-    PageScaffold::new(theme).dock_clearance(96.0).mount_with_large_title(cx, "You", move |cx| {
-
+    super::pushed_with(cx, app, "You", Vec::new(), move |cx| {
         two_columns(
             cx,
             theme,
             move |cx| {
-                card(cx, theme, move |cx| {
-                    cx.hstack(move |cx| {
-                        avatar(cx, initials(&name), 56.0, theme);
-                        cx.vstack(move |cx| {
-                            let known = if name.trim().is_empty() { "No name yet".to_string() } else { name };
-                            cx.text(known).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
-                            if !email.is_empty() {
-                                cx.text(email)
-                                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                                    .max_lines(1);
-                            }
-                            cx.text(format!("Net worth {}", money(net, &unit)))
-                                .text_style(TextStyle::caption(theme).color(theme.ink_muted).tabular());
-                        })
-                        .gap(3.0)
-                        .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0));
-                    })
-                    .gap(theme.m)
-                    .align_items(Align::Center)
-                    .width(Dimension::Percent(100.0));
-                });
+                live(cx, app, move |cx| who(cx, app));
 
-                section_heading(cx, "APPEARANCE", theme, None);
+                section_heading(cx, "Appearance", theme, None);
+                let labels: Vec<&str> = Appearance::ALL.iter().map(|a| a.label()).collect();
+                SegmentedControl::new(&labels, theme).mount_native(cx, "Appearance", appearance);
+
+                section_heading(cx, "Money", theme, None);
                 card(cx, theme, move |cx| {
-                    let labels: Vec<&str> = Appearance::ALL.iter().map(|a| a.label()).collect();
-                    segmented_control(cx, &labels, appearance, theme);
-                    // The control only reports itself through its signal, so the side effect hangs off
-                    // the signal: persist the choice and rebuild, because every colour in the tree was
-                    // resolved for one appearance and cannot be re-tinted in place.
-                    cx.use_effect(move || {
-                        let picked = Appearance::ALL[appearance.get().min(Appearance::ALL.len() - 1)];
-                        if store.profile().appearance != picked {
-                            store.update_profile(move |p| p.appearance = picked);
-                            request_rebuild();
-                        }
-                    });
-                    cx.text("Light and dark are chosen here; System follows the phone.")
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                    native_select_picker(cx, "Currency", &CURRENCIES, currency, theme);
                 })
-                .gap(theme.s);
-
-                section_heading(cx, "MONEY", theme, None);
-                card(cx, theme, move |cx| {
-                    select_picker(cx, "Currency", &CURRENCIES, currency_pick, theme);
-                    button(cx, "Apply currency", ButtonVariant::Secondary, theme)
-                        .width(Dimension::Percent(100.0))
-                        .on_tap(move || {
-                            let picked = CURRENCIES[currency_pick.get().min(CURRENCIES.len() - 1)].to_string();
-                            store.update_profile(move |p| p.currency = picked);
-                            app.confirm("Currency changed");
-                        });
-                })
-                .gap(theme.s);
-
+                .padding(Theme::inset_vh(theme.xs, theme.l));
             },
             move |cx| {
-                section_heading(cx, "SECURITY", theme, None);
+                section_heading(cx, "Security and news", theme, None);
                 card(cx, theme, move |cx| {
-                    list_row(cx, "lock.fill", "Passcode", theme)
-                        .on_tap(move || router.push(Route::PinManagement));
+                    let locked = store.profile().lock;
+                    ListRow::new("Passcode", theme)
+                        .icon("lock")
+                        .trailing_text(if locked { "On" } else { "Off" })
+                        .grouped(true)
+                        .mount(cx, move || router.present(Route::PinManagement));
                     divider(cx, theme);
-                    list_row(cx, "bell.fill", "Alerts", theme)
-                        .on_tap(move || router.push(Route::Notifications));
-                    divider(cx, theme);
-                    list_row(cx, "magnifyingglass", "Search everything", theme)
-                        .on_tap(move || router.push(Route::Search));
+                    ListRow::new("Alerts", theme)
+                        .icon("bell")
+                        .grouped(true)
+                        .mount(cx, move || router.push(Route::Notifications));
                 })
                 .gap(0.0)
-                .padding(Insets::all(0.0));
+                .padding(Theme::inset_vh(theme.xs, theme.m));
 
-                section_heading(cx, "WHAT IS ON THIS PHONE", theme, None);
-                let (transactions, accounts, budgets, goals) = counts;
-                card(cx, theme, move |cx| {
-                    key_value_row(cx, "Transactions", transactions.to_string(), true, theme);
-                    divider(cx, theme);
-                    key_value_row(cx, "Accounts", accounts.to_string(), true, theme);
-                    divider(cx, theme);
-                    key_value_row(cx, "Budgets", budgets.to_string(), true, theme);
-                    divider(cx, theme);
-                    key_value_row(cx, "Goals", goals.to_string(), true, theme);
-                })
-                .gap(0.0);
-
-                cx.text("Everything above is synthetic, generated on this device, and written only to this device's own storage.")
-                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary).line_height(1.35));
-
+                section_heading(cx, "On this phone", theme, None);
+                live(cx, app, move |cx| {
+                    let counts = store.with(|l| {
+                        [("Transactions", l.transactions.len()), ("Accounts", l.accounts.len()), ("Budgets", l.budgets.len()), ("Goals", l.goals.len())]
+                    });
+                    card(cx, theme, move |cx| {
+                        for (label, count) in counts {
+                            key_value_row(cx, label, count.to_string(), true, theme);
+                            divider(cx, theme);
+                        }
+                        key_value_row(cx, "Made with", format!("Scion {}", env!("CARGO_PKG_VERSION")), false, theme);
+                    })
+                    .gap(theme.xs);
+                });
+                cx.text("Everything here is made up. It was generated on this phone, and it is kept nowhere else.")
+                    .text_style(TextStyle::label(theme).weight(400).color(theme.ink_secondary).line_height(1.4));
                 button(cx, "Start over with fresh data", ButtonVariant::Destructive, theme)
                     .width(Dimension::Percent(100.0))
                     .on_tap(move || confirm_reset.set(true));
-
-            },
-        );
-        alert_dialog(
-            cx,
-            "Start over?",
-            "The ledger on this phone is replaced with a newly generated one. Nothing can be recovered.",
-            "Start over",
-            confirm_reset,
-            theme,
-            move || {
-                store.reset();
-                app.confirm("Fresh ledger generated");
-                request_rebuild();
             },
         );
     });
+    AlertDialog::new(
+        "Start over?",
+        "The ledger on this phone is replaced with a newly generated one. Nothing can be recovered.",
+        theme,
+    )
+    .confirm_label("Start over")
+    .cancel_label("Keep it")
+    .destructive(true)
+    .mount_native(cx, confirm_reset, move || {
+        store.reset();
+        app.confirm("Fresh ledger generated");
+        request_rebuild();
+    });
 }
 
-/// The settings screen with no profile at all, which only a corrupt store can produce.
-pub fn unavailable(cx: &mut UiContext<'_>, app: App) {
-    let theme = app.theme;
-    nothing_here(cx, "person.crop.circle", "No profile", "Start over from the welcome screen.", theme);
+/// Who this is, and what they are worth.
+fn who(cx: &mut UiContext<'_>, app: App) {
+    let (theme, store) = (app.theme, app.store);
+    let saved = store.profile();
+    let known = if saved.name.trim().is_empty() { "No name yet".to_string() } else { saved.name.clone() };
+    let style = fills(Fit::of(cx.viewport()), TextStyle::title(theme).weight(700), &known);
+    cx.vstack(move |cx| {
+        avatar(cx, initials(&saved.name), 88.0, theme);
+        cx.text(known).text_style(style).text_align(TextAlign::Center);
+        if !saved.email.is_empty() {
+            cx.text(saved.email).text_style(TextStyle::label(theme).weight(500).color(theme.ink_secondary)).text_align(TextAlign::Center);
+        }
+    })
+    .gap(theme.xs)
+    .align_items(Align::Center)
+    .padding(Theme::inset_vh(theme.s, 0.0))
+    .width(Dimension::Percent(100.0));
 }
