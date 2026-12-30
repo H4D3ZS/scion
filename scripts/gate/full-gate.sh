@@ -20,13 +20,16 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); cd "$here/../.." || exit 2
 export PATH=$here/bin:$PATH  # Cargo under the storage guard
 # A missing JDK, iOS target or Xcode is a failure here, not a skipped test.
 export SCION_REQUIRE_JVM=1 SCION_REQUIRE_IOS=1 SCION_REQUIRE_XCODE=1 PYTHONDONTWRITEBYTECODE=1
+# Each crate is compiled once here, and an incremental cache pays off only the second time. The caches of the test programs
+# of a few checkouts were 11 GB after 24 minutes on 31 December. GitHub's runs have been without them all along.
+export CARGO_INCREMENTAL=0
 [ -p /dev/stdout ] && echo "WARNING: the output is a pipe. The exit status you will see is that of its last command, not of this gate."
 rc=0; failed=0  # Every step's exit code is kept.
 [ -n "${SCION_STORAGE_MARK:-}" ] || { export SCION_STORAGE_MARK=$(mktemp -u); trap 'rm -f "$SCION_STORAGE_MARK"' EXIT; }
 step(){
-  echo "=== $*"; "$@"; c=$?
+  echo "=== $*"; local at=$SECONDS; "$@"; c=$?
   storage_hit $c && { echo "=== exit $c"; storage_note; echo "full-gate: STOPPED, storage exhausted; $failed step(s) had failed before; not a result"; exit 75; }
-  echo "=== exit $c"; [ $c = 0 ] || { rc=1; failed=$((failed + 1)); }
+  echo "=== exit $c after $((SECONDS - at)) s"; [ $c = 0 ] || { rc=1; failed=$((failed + 1)); }
 }
 S="cargo run -q -p scion-cli --bin scion --"
 echo "HEAD $(git rev-parse HEAD)"; df -k / | tail -1; du -sk target ~/.cargo/targets 2>/dev/null
