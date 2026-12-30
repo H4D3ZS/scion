@@ -95,8 +95,23 @@ Those that were open, on the Simulator: row 1 (bars over black) and row 4 (the s
 (a saved password, a code from a message): **not executed**. Row 10 (the largest type): the controls here **passed** but for one, a select whose
 choice has more letters than the line; the labs are the business of their own record.
 
-## 7. What this does not show
+## 7. Both labs, on a Mac
 
+Tier **catalyst**, two of the eleven looks: the usual type and the largest, both light. This was before the corrections of the labs' own screens were
+on the branch.
+
+| | Pictures | Findings |
+|---|---|---|
+| Finance | 66 | **failed**: 105 words broken, 22 titles and 1 value cut |
+| Travel | 80 | **failed**: 92 words broken, 3 titles cut, 3 out of the window |
+
+Seen in the pictures: the heroes of a city, a journey and a sight begin at the top of the window and not below the status bar, the boxes of the
+passcode are clean, and a progress bar has its colour and its height. A title that is one long word gets smaller now, down to the usual size
+of text, and keeps its middle. That came after these pictures: not executed on a screen.
+
+## 8. What this does not show
+
+- A screen with a plugin of the app's: the program of `scion verify --native` does not link the plugins' adapters.
 - iOS 15 to 18: every newer class or method is looked up before it is used, and no older runtime is installed here. **Not executed**.
 - An iPad: the popover of an action sheet and its arrow, two columns, the pointer. **Not executed**.
 - VoiceOver itself. The trees have each control's name, traits and value as UIKit gives them.
