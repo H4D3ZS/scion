@@ -23,3 +23,6 @@ One package owns its files while it works. A row changes when something is on th
 | `acceptance` | A candidate: the gate, independent rounds, an independent reading, every screen looked at | nothing | last |
 
 **The tier "catalyst"** is new in the records: UIKit running natively on macOS through Mac Catalyst. It is real UIKit, text and controls, and no iPhone: no touch hardware, no iPhone idiom by default, no camera, no ProMotion display. It stands between *compiled* and *phone*.
+
+**Since 17:20 on the same day the iOS Simulator may be used**, one platform at a time: while the iOS runtime is installed there is no Android emulator, and the other way round. The first stretch is iOS. The first two things it gave: the gallery on an iPhone 17 Pro with iOS 26.3, started by `scion dev`, and a real
+archive by Xcode, which had refused one until then.

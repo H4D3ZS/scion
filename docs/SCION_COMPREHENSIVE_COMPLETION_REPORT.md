@@ -298,11 +298,9 @@ which neither app declares a route for.
 
 ## 12. Remaining defects, unsupported features and external blockers
 
-- **A real iOS archive cannot be made on this Mac.** `xcodebuild archive` answers that the iOS 26.2
-  platform is not installed (Xcode, Settings, Components). Building one target against the iPhone SDK
-  works; archiving a scheme for a device does not. Every staged or production iOS build is *blocked* here
-  until the owner allows that download.
-- **No iOS device or Simulator, no Android phone:** every iOS behaviour is compiled and unseen; Android
+- **A real iOS archive** could not be made on this Mac until 30 December, 17:20. The iOS platform is installed since, and Xcode archives
+  an app, unsigned. The generated project does not link Metal by itself; an app that uses it needs that until it is repaired.
+- **No iOS device and no Android phone** (the iOS Simulator is allowed since 30 December, one platform at a time): every iOS behaviour is compiled and unseen; Android
   is emulator-tier.
 - **Plugins:** one of 150 entries has run, on the Android emulator. On iOS every native plugin is
   *blocked*: no build compiles a Swift adapter (§3).
