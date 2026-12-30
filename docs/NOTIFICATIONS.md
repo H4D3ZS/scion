@@ -49,6 +49,8 @@ cx.spawn(async move {
 });
 ```
 
+- A task that a screen starts for a tap has to be over once it is answered (`asking.set(false)`, see `act` in the example). iOS
+  has the tree built again when the app is left, and a question that is still there is asked again.
 - A refusal is `Ok(Denied)`: it is an answer. A `schedule` after it is `Failure::Blocked`, and never `Ok`.
 - `Ask { provisional: true, .. }` asks nobody: iOS puts them into the list without a sound.
 - The phone keeps the time, also while the app is closed and after a restart. Android lets one be up to ten minutes late
