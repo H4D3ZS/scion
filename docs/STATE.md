@@ -32,7 +32,7 @@ rt.persist_store("cart", store, encode, decode); // the state of a store
 - **Secrets are never saved**: a masked field, a `content_type` of `Password`, `NewPassword` or `OneTimeCode`, and a field marked `.private()`.
   A keypad of your own is not bound to a field, so it is not saved either, unless you ask for it with `restores`. Do not.
 - Another build of the app starts its screens fresh. So does a field whose record has changed since, and a value behind a list that has another length.
-- Alerts, menus and toasts do not come back.
+- Alerts, menus, toasts, the keyboard and the focus do not come back.
 
 Try it: `rt.snapshot_state(|_| None)`, a new `Runtime`, `restore_state(&saved)`, your builder. `examples/scion-finance/tests/restoration.rs`
 ends the app after each of 24 steps.

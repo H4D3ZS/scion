@@ -1,7 +1,8 @@
 //! What the user left on a screen is there again in the next process, and nothing else is: no secret, nothing the app
 //! computes, and nothing in a place that is no longer the same one.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use scion_core::{ContainerKind, NodeId, Runtime, ScrollAxis, Signal, StateSnapshot, TextContent, Viewport};
 
@@ -106,10 +107,13 @@ fn a_secret_whose_field_has_closed_is_still_one() {
     assert!(!String::from_utf8_lossy(&saved).contains("hunter2"));
 }
 
+/// The notes that were built, by the number of their row.
+type Notes = RefCell<Vec<(u32, Signal<String>)>>;
+
 /// Rows by number, each with a note, in the order `rows` gives.
-fn notes(rt: &mut Runtime, rows: &[u32]) -> (Signal<Vec<u32>>, std::rc::Rc<std::cell::RefCell<Vec<(u32, Signal<String>)>>>) {
-    let made = std::rc::Rc::default();
-    let out: std::rc::Rc<std::cell::RefCell<Vec<(u32, Signal<String>)>>> = std::rc::Rc::clone(&made);
+fn notes(rt: &mut Runtime, rows: &[u32]) -> (Signal<Vec<u32>>, Rc<Notes>) {
+    let made = Rc::<Notes>::default();
+    let out = Rc::clone(&made);
     let rows = rt.build(|cx| {
         let open = cx.use_state(rows.to_vec());
         cx.keyed(ContainerKind::VStack, move || open.get(), move |cx, id: &u32| {
@@ -134,7 +138,7 @@ fn a_child_is_found_by_its_key_and_one_that_opens_later_finds_its_state_then() {
     // Two of them, in another order. The third is not open, and the app is ended once more before it is.
     let mut rt = killed(rt);
     let (_, made) = notes(&mut rt, &[3, 1]);
-    let texts = |made: &std::cell::RefCell<Vec<(u32, Signal<String>)>>| {
+    let texts = |made: &Notes| {
         made.borrow().iter().map(|(id, note)| (*id, note.get_untracked())).collect::<Vec<_>>()
     };
     assert_eq!(texts(&made), [(3, "note 3".into()), (1, "note 1".into())]);
@@ -207,8 +211,8 @@ fn what_is_computed_right_after_is_computed_from_what_came_back() {
             let step = cx.use_state(0_u32);
             cx.restores(step);
             let doubled = cx.use_state(step.get_untracked() * 2);
-            let built = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            let steps = std::rc::Rc::clone(&built);
+            let built = Rc::new(RefCell::new(Vec::new()));
+            let steps = Rc::clone(&built);
             cx.dynamic(ContainerKind::VStack, move || step.get(), move |cx, step| {
                 steps.borrow_mut().push(*step);
                 let answer = cx.use_state(String::new());
@@ -305,8 +309,8 @@ fn a_page_comes_back_scrolled_to_where_it_was() {
     let app = |rt: &mut Runtime| {
         let made = rt.build(|cx| {
             let screen = cx.use_state(1_u32);
-            let scrollers = std::rc::Rc::new(Cell::new(NodeId::default()));
-            let out = std::rc::Rc::clone(&scrollers);
+            let scrollers = Rc::new(Cell::new(NodeId::default()));
+            let out = Rc::clone(&scrollers);
             cx.keyed(ContainerKind::VStack, move || vec![screen.get()], move |cx, _: &u32| {
                 cx.vstack(|cx| {
                     cx.scroll_view(ScrollAxis::Horizontal, |_| {});

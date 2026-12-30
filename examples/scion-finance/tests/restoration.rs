@@ -5,6 +5,7 @@
 mod common;
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use common::{Harness, Scratch, viewport};
 use scion_finance::data::Day;
@@ -15,6 +16,12 @@ use scion_finance::{mount, set_today, unlock};
 use scion_ui::prelude::*;
 
 const TODAY: Day = Day::new(2026, 12, 12);
+
+/// Whether the app is locked is one answer for the whole process, so these tests take turns.
+fn alone() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A process: the ledger is in `root`, and the system has `left`, if there was one before.
 fn launch(root: &Path, left: Option<&[u8]>) -> (Harness, App) {
@@ -122,6 +129,7 @@ const AFTERNOON: &[Step] = &[
 
 #[test]
 fn ended_after_every_step_the_app_comes_back_as_it_was() {
+    let _turn = alone();
     let root = Scratch::new("restoration");
     {
         let mut rt = Runtime::new();
@@ -153,6 +161,7 @@ fn ended_after_every_step_the_app_comes_back_as_it_was() {
 /// The passcode is asked for again, what is behind it waits, and no digit was written down.
 #[test]
 fn behind_the_lock_a_half_filled_form_waits() {
+    let _turn = alone();
     let root = Scratch::new("restoration-lock");
     {
         let mut rt = Runtime::new();
@@ -192,4 +201,21 @@ fn behind_the_lock_a_half_filled_form_waits() {
     h.relayout();
     assert_eq!(h.rt.enter(|| app.router.current()), Route::TransactionForm(None));
     assert!(h.texts().iter().any(|text| text == "Blue Bottle"), "{:?}", h.texts());
+}
+
+/// The first launch: who somebody is, typed over the gate.
+#[test]
+fn a_half_filled_sign_up_comes_back() {
+    let _turn = alone();
+    let root = Scratch::new("restoration-sign-up");
+    let (mut h, app) = launch(&root, None);
+    go(&mut h, app, Route::ProfileSetup);
+    assert!(h.enter("Name", "Grace") && h.enter("Email", "grace@"));
+    let left = h.rt.snapshot_state(|_| None).to_bytes();
+    drop(h);
+    let (h, app) = launch(&root, Some(&left));
+    assert_eq!(h.rt.enter(|| app.router.current()), Route::ProfileSetup);
+    for typed in ["Grace", "grace@"] {
+        assert!(h.texts().iter().any(|text| text == typed), "{typed}: {:?}", h.texts());
+    }
 }

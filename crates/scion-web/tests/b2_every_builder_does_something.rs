@@ -66,6 +66,15 @@ const READ_OFF_THE_NODE: &[(&str, &[(&str, &str)])] = &[
             ("../../scion-wasm-abi/src/guest/tactile.rs", "|n| n.entrance_stagger"),
         ],
     ),
+    // What a host saves leaves the field out: `scion-core/tests/restore_tests.rs` looks for the secrets in it.
+    (
+        "NodeBuilder::private",
+        &[
+            ("../../scion-core/src/runtime/restoring.rs", "|node| node.is_secret"),
+            ("../../scion-ios/src/app.rs", "state.runtime.snapshot_state("),
+            ("../../scion-android/src/jni_bridge.rs", "self.runtime.snapshot_state("),
+        ],
+    ),
     (
         "NodeBuilder::tag",
         &[
@@ -388,6 +397,7 @@ fn cases() -> Cases {
     builder(c, "placeholder", field, |n| n.placeholder("Name"));
     builder(c, "return_key_type", field, |n| n.return_key_type(ReturnKeyType::Search));
     builder(c, "keyboard", field, |n| n.keyboard(Keyboard::Email));
+    builder(c, "private", field, |n| n.private());
     builder(c, "content_type", field, |n| n.content_type(TextContent::OneTimeCode));
     builder(c, "capitals", field, |n| n.capitals(Capitals::All));
     builder(c, "autocorrect", field, |n| n.autocorrect(false));

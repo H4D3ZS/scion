@@ -123,10 +123,13 @@ fn take<'a>(saved: &mut &'a str) -> Option<&'a str> {
     Some(item)
 }
 
+/// Gives the text of a value, or `None` for one of another type.
+type Write = dyn Fn(&dyn Any) -> Option<String>;
+
 /// How one signal is written down.
 #[derive(Clone)]
 pub(crate) struct Kept {
-    write: Rc<dyn Fn(&dyn Any) -> Option<String>>,
+    write: Rc<Write>,
     /// What it held when it was first asked for, which is what the screen starts from.
     initial: String,
 }

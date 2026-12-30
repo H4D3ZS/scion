@@ -496,3 +496,41 @@ fn a_locked_app_comes_back_locked_and_opens_where_it_was() {
         assert_eq!(router.current(), SavedRoute::Order(1));
     });
 }
+
+/// Signing up is done over the closed gate, and the phone is put away in the middle of it.
+#[test]
+fn what_is_open_over_a_closed_gate_comes_back_over_the_same_gate_only() {
+    OPEN.set(false);
+    let app = |rt: &Runtime, fallback| {
+        let router = Router::new(rt, SavedRoute::Home);
+        rt.enter(|| router.gate(|| OPEN.get(), fallback));
+        router
+    };
+    let rt = Runtime::new();
+    let router = app(&rt, SavedRoute::Account);
+    rt.enter(|| router.push(SavedRoute::Order(1)));
+    let saved = rt.snapshot_state(|_| None);
+
+    let brought_back = |fallback| {
+        let mut rt = Runtime::new();
+        rt.restore_state(&saved);
+        let router = app(&rt, fallback);
+        (rt, router)
+    };
+    let (rt, router) = brought_back(SavedRoute::Account);
+    rt.enter(|| {
+        assert_eq!((router.current(), router.depth()), (SavedRoute::Order(1), 2));
+        router.pop();
+        assert_eq!(router.current(), SavedRoute::Account);
+        OPEN.set(true);
+        router.refresh_gate();
+        assert_eq!((router.current(), router.depth()), (SavedRoute::Home, 1));
+        // Signed out later, the gate starts at its own screen.
+        OPEN.set(false);
+        router.refresh_gate();
+        assert_eq!((router.current(), router.depth()), (SavedRoute::Account, 1));
+    });
+
+    let (rt, router) = brought_back(SavedRoute::Gone);
+    assert_eq!(rt.enter(|| (router.current(), router.depth())), (SavedRoute::Gone, 1), "a lock, where there was a sign-up");
+}

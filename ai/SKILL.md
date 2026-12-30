@@ -581,31 +581,23 @@ impl Route for AppRoute {
 
 #### Starting again where the user left off
 
+You do nothing. After the system ended the app in the background, the router has its tabs, its stacks and its modal screens
+again as soon as it is made, and each screen has what the user left in it. `Route::from_route_id` has to know every id that
+`route_id` gives: a screen it does not know is left out, with what was opened from it. A `router.gate(..)` covers what came
+back until it opens.
+
 ```rust
 # use scion::prelude::*;
-# #[derive(Clone, Debug, PartialEq, Eq)]
-# enum AppRoute { Home }
-# impl Route for AppRoute {
-#     fn route_id(&self) -> String { "home".into() }
-#     fn from_route_id(id: &str) -> Option<Self> { (id == "home").then_some(Self::Home) }
-# }
 # let mut rt = Runtime::new();
-# let router = rt.build(|cx| Router::create(cx, AppRoute::Home));
-# let rt = &mut rt;
-// When the app goes to the background (or any time you want a checkpoint):
-let saved: String = router.nav_state();
-
-// Once at startup, before the first flush:
-if let Err(unknown) = router.restore_nav_state(rt, &saved) {
-    // Saved screens this build no longer knows; the rest are restored.
-    eprintln!("{unknown}");
-}
+rt.build(|cx| {
+    let picked = cx.use_state(None::<u32>);
+    // Fields, switches, choices and sheets come back by themselves. A row of your own does with this,
+    // right after the hook:
+    cx.restores(picked);
+});
 ```
 
-Restoration walks the saved stacks through the router's own events, so an installed
-`router.gate(..)` still decides what may be shown. In a builder that runs again at a switch to dark it does
-nothing, so the user stays on the open screen. Use `scion::storage::kv()` to keep the text
-between launches.
+A field that masks its text, or asks for a password or a code, is never saved. Mark another secret with `.private()`.
 
 ### 8. Theme tokens and dark mode
 

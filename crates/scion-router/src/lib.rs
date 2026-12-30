@@ -172,6 +172,19 @@ impl<R: Route> EntryStack<R> {
         id
     }
 
+    /// The stack that `left` tells of, and the id of the first route that nothing can be made of: that screen is left
+    /// out with everything that was opened from it. `root` is what the app says is at the bottom.
+    fn restored(left: Vec<SavedEntry>, root: Option<&R>, saved: &mut SavedNames) -> (Self, Option<String>) {
+        let mut stack = Self::new();
+        for (name, (modal, id)) in left {
+            // The app has just said what the root is, whether or not it can read its id.
+            let known = root.filter(|root| stack.len() == 0 && root.route_id() == id).cloned();
+            let Some(route) = known.or_else(|| R::from_route_id(&id)) else { return (stack, Some(id)) };
+            saved.names.insert(stack.push(route, modal), name);
+        }
+        (stack, None)
+    }
+
     fn pop(&mut self) -> Option<RouteEntry<R>> {
         self.routes.pop();
         self.entries.pop()
@@ -337,7 +350,13 @@ pub struct RouterState<R: Route> {
     revision: u64,
     dropped_entries: Vec<EntryId>,
     saved: SavedNames,
+    /// What was open over the gate in an earlier process, such as the second step of a sign-up, until this one
+    /// installs its gate.
+    over_gate: Vec<SavedEntry>,
 }
+
+/// The name of an entry in saved state, whether it is modal, and the id of its route.
+type SavedEntry = (String, (bool, String));
 
 /// What the entries that came from an earlier process are called in saved state. An [`EntryId`] counts from one in
 /// each process, so what a screen kept is found by the process that opened it, too.
@@ -366,6 +385,12 @@ fn close_gate<R: Route>(state: &mut RouterState<R>) {
     gate.active = true;
     let dropped = gate.stack.replace_all(vec![gate.fallback.clone()]);
     state.dropped_entries.extend(dropped.into_iter().map(|e| e.id));
+    // Only over the same screen: a lock is no sign-up.
+    let left = std::mem::take(&mut state.over_gate);
+    if left.first().is_some_and(|(_, (_, id))| *id == gate.fallback.route_id()) {
+        let (stack, _) = EntryStack::restored(left, Some(&gate.fallback), &mut state.saved);
+        gate.stack = stack;
+    }
     if state.active_sheet.take().is_some() {
         state.pending_ops.push(MutationOp::DismissSheet { animated: false });
     }
@@ -419,6 +444,7 @@ impl<R: Route> RouterState<R> {
             revision: 0,
             dropped_entries: Vec::new(),
             saved: SavedNames::default(),
+            over_gate: Vec::new(),
         }
     }
 
@@ -443,6 +469,7 @@ impl<R: Route> RouterState<R> {
             revision: 0,
             dropped_entries: Vec::new(),
             saved: SavedNames::default(),
+            over_gate: Vec::new(),
         }
     }
 
@@ -870,6 +897,8 @@ impl<R: Route> Bloc for RouterBloc<R> {
                     active: false,
                 });
                 apply_gate(state);
+                // An open one had nothing over it, and one that closes later starts at its own screen.
+                state.over_gate.clear();
             }
             RouterEvent::EvaluateGate => {
                 apply_gate(state);
@@ -924,49 +953,42 @@ impl<R: Route> Eq for Router<R> {}
 /// Where the app is, as text: every tab's stack, the tab that is open and the sheet. It is part of
 /// [`Runtime::snapshot_state`], and the same text `scion dev` carries a router across a hot reload.
 mod nav_state {
-    use super::{EntryStack, MutationOp, Route, RouteEntry, RouterState, SavedNames, SheetPresentation, TransitionKind};
+    use super::{EntryStack, MutationOp, Route, RouteEntry, RouterState, SavedEntry, SavedNames, SheetPresentation, TransitionKind};
     use scion_core::Restore;
 
-    /// The name of an entry, whether it is modal, and its route.
-    type Entry = (String, (bool, String));
-    /// The process, the open tab, the sheet, and the stacks.
-    type Saved = ((u32, usize), (Option<(String, Vec<f32>)>, Vec<Vec<Entry>>));
+    /// The process and the open tab, the sheet, the stack over a closed gate, and those of the tabs.
+    type Saved = ((u32, usize), (Option<(String, Vec<f32>)>, (Vec<SavedEntry>, Vec<Vec<SavedEntry>>)));
 
     pub(super) fn encode<R: Route>(state: &RouterState<R>) -> String {
         let entry = |entry: &RouteEntry<R>| (state.saved.of(entry.id), (entry.modal, entry.route.route_id()));
-        let tabs = state.tabs.iter().map(|stack| stack.entries().iter().map(entry).collect()).collect();
+        let stack = |stack: &EntryStack<R>| stack.entries().iter().map(entry).collect::<Vec<_>>();
+        let over_gate = state.gate.as_ref().filter(|gate| gate.active).map(|gate| stack(&gate.stack));
         let sheet = state.active_sheet.as_ref().map(|sheet| (sheet.id.clone(), sheet.detents.clone()));
-        let saved: Saved = ((state.saved.process, state.active_tab), (sheet, tabs));
+        let stacks = (over_gate.unwrap_or_else(|| state.over_gate.clone()), state.tabs.iter().map(stack).collect());
+        let saved: Saved = ((state.saved.process, state.active_tab), (sheet, stacks));
         saved.save()
     }
 
-    /// `state` with the stacks that `raw` tells of, and the ids of the routes that nothing can be made of. Such a
-    /// screen is left out with everything that was opened from it. A gate stays what it is: it covers the stacks and
-    /// does not change them.
+    /// `state` with the stacks that `raw` tells of, and the ids of the routes that nothing can be made of. A gate stays
+    /// what it is: it covers the stacks and does not change them.
     ///
     /// `None` for a text that [`encode`] did not write.
     pub(super) fn decode<R: Route>(state: &RouterState<R>, raw: &str) -> Option<(RouterState<R>, Vec<String>)> {
-        let ((process, active), (sheet, tabs)) = Saved::restore(raw)?;
+        let ((process, active), (sheet, (over_gate, tabs))) = Saved::restore(raw)?;
         let mut next = state.clone();
         let mut missing = Vec::new();
         next.saved = SavedNames { process: process.wrapping_add(1), ..SavedNames::default() };
+        next.over_gate = over_gate;
         // A tab the app no longer has is left out, and a new one is at its root.
         for (stack, saved) in next.tabs.iter_mut().zip(tabs) {
-            let root = stack.routes().first().cloned();
-            let mut restored = EntryStack::new();
-            for (depth, (name, (modal, id))) in saved.into_iter().enumerate() {
-                // The app has just said what the root is, whether or not it can read its id.
-                let known = root.clone().filter(|root| depth == 0 && root.route_id() == id);
-                let Some(route) = known.or_else(|| R::from_route_id(&id)) else {
-                    missing.push(id);
-                    break;
-                };
-                if depth > 0 {
-                    next.pending_ops.push(MutationOp::PushRoute { route_id: id, title: route.title(), animated: false });
-                }
-                next.saved.names.insert(restored.push(route, modal), name);
-            }
+            let (restored, unknown) = EntryStack::restored(saved, stack.routes().first(), &mut next.saved);
+            missing.extend(unknown);
             if restored.len() > 0 {
+                next.pending_ops.extend(restored.routes().iter().skip(1).map(|route| MutationOp::PushRoute {
+                    route_id: route.route_id(),
+                    title: route.title(),
+                    animated: false,
+                }));
                 next.dropped_entries.extend(stack.entries().iter().map(|entry| entry.id));
                 *stack = restored;
             }
