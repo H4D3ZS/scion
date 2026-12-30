@@ -1,5 +1,8 @@
 # Native plugins: reaching an iOS or Android SDK from a Scion app
 
+> **Plugins with a Maven library or with Kotlin are for development only, 30 December 2026.** An independent reading found that Gradle's checksum check can be off without Scion noticing, and that some builds with Gradle have none, so a changed library could
+> get into an app unseen. It is being corrected. Swift, Objective-C, Java without a library, and Swift packages do not go through Gradle.
+
 An app is safe Rust. What only Swift, Objective-C, Java or Kotlin can do goes into a **plugin**: a small Rust crate
 with one native file per phone. Both carry the same table of methods, and Scion compares the two when the app starts.
 A method that one side lacks is *unsupported* from then on, and is never called.
