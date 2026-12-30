@@ -1,5 +1,8 @@
 # Native plugins: reaching an iOS or Android SDK from a Scion app
 
+> **Plugins with a Maven library or with Kotlin are for development only, 31 December 2026.** What two independent readings found
+> is corrected, and [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md) says what holds everything that a build loads. This note goes when a third reading has confirmed it.
+
 An app is safe Rust. What only Swift, Objective-C, Java or Kotlin can do goes into a **plugin**: a small Rust crate
 with one native file per phone. Both carry the same table of methods, and Scion compares the two when the app starts.
 A method that one side lacks is *unsupported* from then on, and is never called.
