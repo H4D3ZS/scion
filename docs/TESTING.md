@@ -5,11 +5,25 @@
 | Unit and integration | `scripts/run-tests.py -- --workspace --no-fail-fast` | logic, on the host | anything about a platform's views |
 | Cross-target checks | `cargo clippy -p scion-ios --target aarch64-apple-ios …` | the platform code compiles | that it runs |
 | Headless audit | `scion verify` | layout and rules in the headless runtime, with a mock text measurer. In this checkout it audits `hello-lippie`; in an app, that app | what the OS draws, or that real text fits |
+| iOS on a Mac | `scion dev --platform ios --device mac` | the UIKit host runs: real text, controls and materials, in a window (tier "catalyst") | anything about an iPhone: its keyboard, status bar, gestures, speed |
 | Runtime acceptance | [MOTION_ACCEPTANCE.md](MOTION_ACCEPTANCE.md) | native views on a simulator, emulator, browser or device | performance or touch feel, unless it ran on a device |
 | Native input | [MOTION_ACCEPTANCE.md](MOTION_ACCEPTANCE.md#real-input-the-second-layer) | real touches and system settings reach the native views and come out right | touch feel, or anything marked `synthetic` or `not_run` |
 
 A build that compiles is not a runtime pass. `docs/MOTION_PARITY.md` records which runtime runs have
 happened, and on what.
+
+## An iOS app in a window on a Mac
+
+`scion dev --platform ios --device mac` builds the app for Mac Catalyst (`aarch64-apple-ios-macabi`, a 30 MB Rust
+target) and opens it in a window of a phone's size. `--window small|large|tablet|<w>x<h>` takes another. It is the same
+`scion-ios` host as on a phone, so an edit reloads over the same socket. Without `--device` it is the default for iOS
+when no Simulator is booted and no iPhone is attached, and the command says so.
+
+- The app has a home directory of its own, `~/.scion/cache/mac/<package>.home`, as it has a container on a phone. Delete
+  it to start as after an installation.
+- The app ends when its window is closed or the command ends. With `--once` the command stays until then.
+- UIKit runs with the idiom of an iPad there. The insets of the status bar and the home indicator are added, but neither
+  is drawn, and no keyboard comes up.
 
 ## Counting what ran
 

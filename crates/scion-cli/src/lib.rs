@@ -51,6 +51,7 @@ pub mod gradle;
 pub mod grow;
 pub mod handoff;
 pub mod help;
+pub mod mac_host;
 pub mod mcp;
 pub mod motion_cost;
 pub mod paths;

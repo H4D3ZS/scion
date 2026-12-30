@@ -1019,7 +1019,7 @@ pub fn run_ios_device(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn first_devicectl_device() -> Option<String> {
+pub(crate) fn first_devicectl_device() -> Option<String> {
     let out = Command::new("xcrun")
         .args(["devicectl", "list", "devices"])
         .output()

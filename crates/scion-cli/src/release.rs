@@ -466,6 +466,7 @@ pub fn run_release_in(opts: &ShipOptions, scion_home: &Path) -> Result<ReleaseRe
     if stage == BuildStage::Dev {
         if !opts.dry_run {
             run_dev(&DevOptions {
+                mac: None,
                 platform: opts.platform.as_str().to_string(),
                 package: opts.package.clone(),
                 project_root: opts.project_root.clone(),

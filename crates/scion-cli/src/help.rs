@@ -75,7 +75,7 @@ const OPTIONS: &[(&str, &[&str], usize)] = &[
         "dev",
         &[
             "--dir=", "--package=", "--device=", "--host=", "--port#", "--platform=", "--once", "--screen=", "--backend=", "--qr",
-            "--no-watch", "--no-install", "--guest=", "--entry=", "--keys=", "--token=",
+            "--no-watch", "--no-install", "--window=", "--guest=", "--entry=", "--keys=", "--token=",
         ],
         0,
     ),

@@ -27,6 +27,7 @@ pub struct DeviceInfo {
 /// Lists all available iOS Simulators and Android emulators/AVDs as a unified JSON-serializable vector.
 pub fn list_devices() -> Vec<DeviceInfo> {
     let mut devices = Vec::new();
+    devices.extend(crate::mac_host::device());
     devices.extend(list_ios_simulators());
     devices.extend(list_android_devices());
     devices
@@ -148,6 +149,9 @@ fn list_android_devices() -> Vec<DeviceInfo> {
 /// Boots an iOS Simulator (by UDID) or Android AVD (by name).
 pub fn boot_device(platform: &str, id: &str) -> Result<String, String> {
     match platform {
+        "ios" if id == crate::mac_host::DEVICE => {
+            Ok("this Mac needs no start: `scion dev --platform ios --device mac` opens the app in a window".to_string())
+        }
         "ios" => {
             let status = Command::new("xcrun")
                 .args(["simctl", "boot", id])
@@ -178,6 +182,9 @@ pub fn screenshot_device(platform: &str, id: &str, out_path: &Path) -> Result<St
         let _ = std::fs::create_dir_all(parent);
     }
     match platform {
+        "ios" if id == crate::mac_host::DEVICE => {
+            Err("this Mac is not photographed: `scion verify --native` writes a picture of every screen of an app".to_string())
+        }
         "ios" => {
             let status = Command::new("xcrun")
                 .args(["simctl", "io", id, "screenshot", &out_path.display().to_string()])

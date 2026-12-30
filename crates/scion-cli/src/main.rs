@@ -231,12 +231,15 @@ COMMANDS:
               [--package <name>] [--release] [--phonycode] [--logs]
                                         Build and run on a physical iPhone or Simulator, from a Mac.
                                         A virtual iPhone is blocked, pending legal review
-    dev [--device <sim|ios|android|host:port>] [--package <name>] [--no-watch] [--no-install]
-        [--guest <package>] [--entry <fn>] [--keys <rR...>] [--token <pairing token>]
+    dev [--device <sim|mac|ios|android|host:port>] [--package <name>] [--no-watch] [--no-install]
+        [--window <phone|small|large|tablet|WxH>] [--guest <package>] [--entry <fn>] [--keys <rR...>] [--token <pairing token>]
         Interactive hot reload: r reload (keep state), R restart, p perf HUD, d DevTools,
         c clear, q quit. Builds, installs and launches the app on sim and android first
         (ANDROID_SERIAL names one of several). Saving .rs reloads; *.tokens.json / .metal / .agsl patch live.
-    dev --once --platform <ios|android> [--package <name>] [--screen <route>]
+                                        mac: the app in a window on this Mac, real UIKit without a
+                                        Simulator. The default for iOS when no Simulator is booted
+                                        and no iPhone is attached.
+    dev --once --platform <ios|android> [--device mac] [--package <name>] [--screen <route>]
                                         Build and package a debug app once, and install and launch it
                                         on the booted Simulator or attached Android device, if there is
                                         one (--screen deep-launches a single screen, iOS only)
@@ -894,6 +897,13 @@ fn cmd_dev(args: &[String]) -> ExitCode {
         return cmd_hot_dev(args, project_root, package, from_toml("dev.entry"), from_toml("dev.guest"));
     }
     let platform = flag_value(args, "--platform").unwrap_or_else(|| "ios".to_string());
+    let mac = match mac_window(args) {
+        Ok(mac) => mac,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let initial_screen = scion_cli::verify::resolve_initial_screen(flag_value(args, "--screen").as_deref());
     if let Some(screen) = initial_screen.as_deref() {
         eprintln!("scion dev: deep-launching screen -> {screen}");
@@ -908,6 +918,7 @@ fn cmd_dev(args: &[String]) -> ExitCode {
         project_root,
         once,
         initial_screen,
+        mac,
     }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -917,11 +928,45 @@ fn cmd_dev(args: &[String]) -> ExitCode {
     }
 }
 
+/// The window on this Mac that `scion dev` shows the app in: with `--device mac`, and for an iOS app that no device was
+/// named for when this Mac is the only place it can go to.
+fn mac_window(args: &[String]) -> Result<Option<scion_cli::mac_host::Window>, String> {
+    use scion_cli::mac_host::{self, Window};
+    let platform = flag_value(args, "--platform");
+    let ios = platform.as_deref().is_none_or(|platform| platform == "ios");
+    let chosen = match flag_value(args, "--host").or_else(|| flag_value(args, "--device")) {
+        Some(device) if device == mac_host::DEVICE && !ios => {
+            return Err(format!("--device {} shows iOS apps, not --platform {}", mac_host::DEVICE, platform.unwrap_or_default()));
+        }
+        Some(device) => device == mac_host::DEVICE,
+        None => ios && mac_host::is_the_default(),
+    };
+    let window = flag_value(args, "--window").map(|value| Window::parse(&value)).transpose()?;
+    if !chosen {
+        return match window {
+            Some(_) => Err(format!("--window sizes the window of `--device {}`", mac_host::DEVICE)),
+            None => Ok(None),
+        };
+    }
+    if !args.iter().any(|arg| arg == "--device" || arg == "--host") {
+        eprintln!("scion dev: {}", mac_host::DEFAULT_NOTE);
+    }
+    Ok(Some(window.unwrap_or_default()))
+}
+
 /// `scion dev`: the interactive hot-reload loop.
 fn cmd_hot_dev(args: &[String], project_root: PathBuf, package: String, entry: Option<String>, guest: Option<String>) -> ExitCode {
     use scion_cli::hot_dev::{Device, HotDevOptions};
     let port = flag_value(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(scion_core::devtools::DEFAULT_PORT);
+    let mac = match mac_window(args) {
+        Ok(mac) => mac,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let device = match (flag_value(args, "--host"), flag_value(args, "--device"), flag_value(args, "--platform")) {
+        _ if mac.is_some() => Ok(Device::Mac(mac.unwrap_or_default())),
         (Some(host), _, _) | (None, Some(host), _) => Device::parse(&host, port),
         (None, None, Some(platform)) => Device::parse(if platform == "ios" { "sim" } else { &platform }, port),
         (None, None, None) => Ok(Device::Simulator),

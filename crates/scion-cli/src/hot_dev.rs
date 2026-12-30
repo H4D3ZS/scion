@@ -25,6 +25,7 @@ use scion_core::hot::protocol::{DiagnosticKind, HotDiagnostic, HotMessage, Shade
 use crate::android_package;
 use crate::build_lock;
 use crate::devtools::{self, Client};
+use crate::mac_host;
 use crate::ship::ShipPlatform;
 
 /// Quiet period that ends a burst of file events (an editor's save-rename-chmod dance).
@@ -33,10 +34,12 @@ pub const DEBOUNCE: Duration = Duration::from_millis(120);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Where the app runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Device {
     /// The booted iOS Simulator (shares the Mac's loopback).
     Simulator,
+    /// A window on this Mac, which shares its loopback too.
+    Mac(mac_host::Window),
     /// A USB iPhone, reached through `iproxy`.
     IosUsb,
     /// An Android device or emulator, reached through `adb forward`.
@@ -53,6 +56,7 @@ impl Device {
     pub fn parse(value: &str, port: u16) -> Result<Self, String> {
         Ok(match value {
             "sim" | "simulator" => Self::Simulator,
+            mac_host::DEVICE => Self::Mac(mac_host::Window::default()),
             "ios" | "iphone" => Self::IosUsb,
             "android" => Self::Android,
             host => {
@@ -63,7 +67,7 @@ impl Device {
                     _ => (host.to_string(), port),
                 };
                 if name.is_empty() {
-                    return Err("expected --device sim|ios|android|<host:port>".into());
+                    return Err("expected --device sim|mac|ios|android|<host:port>".into());
                 }
                 Self::Host(name, port)
             }
@@ -514,6 +518,17 @@ fn spawn_keys(tx: Sender<Input>) {
     });
 }
 
+/// Ends the session when the window on this Mac is closed.
+fn spawn_end_of_app(app: mac_host::Watch, tx: Sender<Input>) {
+    std::thread::spawn(move || {
+        while app.is_running() {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        say("The app was closed.");
+        let _ = tx.send(Input::Quit);
+    });
+}
+
 /// Collects file events and forwards each burst once it has been quiet for [`DEBOUNCE`].
 fn spawn_watcher(paths: &[PathBuf], tx: Sender<Input>) -> Result<notify::RecommendedWatcher, String> {
     use notify::Watcher;
@@ -800,7 +815,7 @@ impl Session {
 const HELP: &str = "  r  hot reload (keep state)    R  hot restart (reset state)\n  p  toggle perf HUD            d  open DevTools dashboard\n  c  clear                      q  quit";
 
 /// Connects to the device, retrying while the app starts.
-fn connect(opts: &HotDevOptions) -> Result<Client, String> {
+fn connect(opts: &HotDevOptions, app: Option<&mac_host::Running>) -> Result<Client, String> {
     let (host, port) = match &opts.device {
         Device::Host(host, port) => (host.clone(), *port),
         _ => ("127.0.0.1".to_string(), opts.port),
@@ -810,6 +825,7 @@ fn connect(opts: &HotDevOptions) -> Result<Client, String> {
     loop {
         match Client::connect_to(&host, port, &path) {
             Ok(client) => return Ok(client),
+            Err(_) if app.is_some_and(|app| !app.is_running()) => return Err("the app ended before it answered".to_string()),
             Err(e) if Instant::now() > deadline => {
                 return Err(format!(
                     "no app answered on {host}:{port} ({e}). Start a debug build with `--features scion-ui/hot-reload`, or drop --no-install."
@@ -820,22 +836,45 @@ fn connect(opts: &HotDevOptions) -> Result<Client, String> {
     }
 }
 
-/// Builds the native app with hot reload for the Simulator, installs and (re)launches it.
-fn install_simulator(project: &Project, opts: &HotDevOptions) -> Result<(), String> {
+/// Builds the native app with hot reload for `target`, which `place` names; returns its program.
+fn build_ios(project: &Project, opts: &HotDevOptions, target: &str, place: &str) -> Result<PathBuf, String> {
     let feature = project.hot_feature().ok_or("the app depends on neither `scion` nor `scion-ui`; pass --no-install and build it with hot-reload yourself")?;
     crate::dev::note_ios_adapters("scion dev", &project.root, &opts.package)?;
-    say(&format!("Building {} for the Simulator ({feature}) ...", opts.package));
+    say(&format!("Building {} for {place} ({feature}) ...", opts.package));
     let _lock = build_lock::hold(&project.root, None, "scion dev")?;
     let mut cargo = Command::new("cargo");
     cargo
-        .args(["build", "--target", "aarch64-apple-ios-sim", "-p", &opts.package, "--bin", &opts.package, "--features", &feature, "--message-format=json-diagnostic-rendered-ansi"])
+        .args(["build", "--target", target, "-p", &opts.package, "--bin", &opts.package, "--features", &feature, "--message-format=json-diagnostic-rendered-ansi"])
         .current_dir(&project.root);
     let out = run_cargo(&mut cargo, build_lock::output).map_err(|e| format!("cargo: {e}"))?;
     let parsed = parse_cargo_messages(&String::from_utf8_lossy(&out.stdout), &opts.package, None);
-    let bin = match (out.status.success(), parsed.artifact) {
-        (true, Some(bin)) => bin,
-        _ => return Err(parsed.rendered.unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())),
-    };
+    match (out.status.success(), parsed.artifact) {
+        (true, Some(bin)) => Ok(bin),
+        _ => Err(parsed.rendered.unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())),
+    }
+}
+
+/// Builds the native app with hot reload for this Mac and opens it in its window. The port is one that nobody listens
+/// on: another app of Scion's on the usual one would be taken for this.
+fn open_on_mac(project: &Project, opts: &mut HotDevOptions, window: mac_host::Window) -> Result<mac_host::Running, String> {
+    mac_host::check_target()?;
+    let bin = build_ios(project, opts, mac_host::TARGET, "this Mac")?;
+    let bundle = mac_host::stage(&project.root, &opts.package, &bin)?;
+    if let Ok(free) = std::net::TcpListener::bind(("127.0.0.1", opts.port)).or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))
+        && let Ok(address) = free.local_addr()
+    {
+        opts.port = address.port();
+    }
+    let mut environment = vec![("SCION_DEVTOOLS_PORT", opts.port.to_string())];
+    if crate::dev::perf_overlay_requested(&project.root) {
+        environment.push(("SCION_PERF_OVERLAY", "1".to_string()));
+    }
+    mac_host::Running::start(&bundle, window, &environment, Some(say))
+}
+
+/// Builds the native app with hot reload for the Simulator, installs and (re)launches it.
+fn install_simulator(project: &Project, opts: &HotDevOptions) -> Result<(), String> {
+    let bin = build_ios(project, opts, "aarch64-apple-ios-sim", "the Simulator")?;
     let bundle = crate::dev::stage_ios_app(&project.root, &opts.package, &bin)?;
     let installed = Command::new("xcrun").args(["simctl", "install", "booted"]).arg(&bundle).status().map_err(|e| e.to_string())?;
     if !installed.success() {
@@ -883,7 +922,7 @@ fn forward(opts: &HotDevOptions) -> Result<(), String> {
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-        Device::Simulator | Device::Host(..) => {}
+        Device::Simulator | Device::Mac(_) | Device::Host(..) => {}
     }
     Ok(())
 }
@@ -892,14 +931,16 @@ fn forward(opts: &HotDevOptions) -> Result<(), String> {
 ///
 /// # Errors
 /// Setup failures: project, toolchain, install, connection.
-pub fn run(opts: HotDevOptions) -> Result<bool, String> {
+pub fn run(mut opts: HotDevOptions) -> Result<bool, String> {
     let project = Project::load(&opts.project_root, &opts.package)?;
     let targets = Command::new("rustup").args(["target", "list", "--installed"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     if !targets.is_empty() && !targets.lines().any(|t| t.trim() == "wasm32-unknown-unknown") {
         return Err("hot reload compiles a wasm guest: run `rustup target add wasm32-unknown-unknown`".into());
     }
+    let mut app = None;
     if !opts.no_install {
         match opts.device {
+            Device::Mac(window) => app = Some(open_on_mac(&project, &mut opts, window)?),
             Device::Simulator => install_simulator(&project, &opts)?,
             Device::Android => install_android(&project, &opts)?,
             _ => say("Install and launch a debug build with `--features scion-ui/hot-reload` on the device (or the Simulator target); scion dev attaches to it."),
@@ -916,7 +957,7 @@ pub fn run(opts: HotDevOptions) -> Result<bool, String> {
             say(&format!("\u{26a0} the guest does not build yet ({diag}); fix it and press r"));
         }
     }
-    let client = connect(&opts)?;
+    let client = connect(&opts, app.as_ref())?;
     if !client.hello.contains("\"hot_reload\":true") {
         return Err("the app on the device was built without hot reload: rebuild it with `--features scion-ui/hot-reload` (debug)".into());
     }
@@ -939,11 +980,15 @@ pub fn run(opts: HotDevOptions) -> Result<bool, String> {
         say(&format!("Watching {} location(s); saving a file reloads it.", project.watch.len()));
         Some(spawn_watcher(&project.watch, tx.clone())?)
     };
+    if let Some(app) = &app {
+        spawn_end_of_app(app.watch(), tx.clone());
+    }
     let raw = std::io::stdin().is_terminal().then(RawMode::enable).flatten();
     if raw.is_some() {
         spawn_keys(tx);
     }
     say(HELP);
+    // The app ends with this function, also on an error.
     event_loop(&mut session, &rx);
     drop(raw);
     say("Disconnected.");
@@ -987,6 +1032,7 @@ mod tests {
     fn devices_parse() {
         assert_eq!(Device::parse("sim", 9339), Ok(Device::Simulator));
         assert_eq!(Device::parse("android", 9339), Ok(Device::Android));
+        assert_eq!(Device::parse("mac", 9339), Ok(Device::Mac(mac_host::Window::default())));
         assert_eq!(Device::parse("192.168.1.20", 9339), Ok(Device::Host("192.168.1.20".into(), 9339)));
         assert_eq!(Device::parse("192.168.1.20:9400", 9339), Ok(Device::Host("192.168.1.20".into(), 9400)));
         assert!(Device::parse("phone:x", 9339).is_err());

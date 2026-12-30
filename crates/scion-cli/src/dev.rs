@@ -48,6 +48,8 @@ pub struct DevOptions {
     /// Optional deep-link route to boot directly into (`--screen <route>`), bypassing
     /// login/onboarding. Forwarded to the launched app via the `SCION_INITIAL_SCREEN` env var.
     pub initial_screen: Option<String>,
+    /// The window on this Mac that an iOS app is shown in, instead of a Simulator.
+    pub mac: Option<crate::mac_host::Window>,
 }
 
 /// Runs `scion gc`: evicts Cargo units in `target_dir` unused for `max_age_days`
@@ -89,7 +91,7 @@ pub fn has_cranelift_backend() -> bool {
 /// [`ScionCargoRunner`] artifact directory with zero Xcode DerivedData and zero Gradle.
 pub fn run_dev(opts: &DevOptions) -> Result<(), String> {
     // Android and its linker are only built with the default backend.
-    let use_cranelift = opts.platform == "ios" && has_cranelift_backend();
+    let use_cranelift = opts.platform == "ios" && opts.mac.is_none() && has_cranelift_backend();
     println!(
         "[scion dev] platform={} package={} target_dir={} codegen={}",
         opts.platform,
@@ -150,6 +152,16 @@ fn build_and_install_once(opts: &DevOptions, use_cranelift: bool) -> Result<(), 
 }
 
 fn dev_ios(opts: &DevOptions, use_cranelift: bool) -> Result<(), String> {
+    if let Some(window) = opts.mac {
+        let mut environment = Vec::new();
+        if let Some(screen) = opts.initial_screen.clone() {
+            environment.push(("SCION_INITIAL_SCREEN", screen));
+        }
+        if perf_overlay_requested(&opts.project_root) {
+            environment.push(("SCION_PERF_OVERLAY", "1".to_string()));
+        }
+        return crate::mac_host::dev_once(&opts.project_root, &opts.package, window, &environment);
+    }
     note_ios_adapters("scion dev", &opts.project_root, &opts.package)?;
     let runner = ScionCargoRunner::detect(BuildKind::Cross, &opts.project_root);
     let target_dir = runner.target_dir();
@@ -169,7 +181,7 @@ fn dev_ios(opts: &DevOptions, use_cranelift: bool) -> Result<(), String> {
     if !list_ios_simulators().iter().any(|simulator| simulator.booted) {
         println!(
             "[scion dev] not installed: no Simulator is booted. Boot one (`scion device list` shows \
-             them) and run this again"
+             them) and run this again, or use `--device mac` for a window on this Mac"
         );
         return Ok(());
     }

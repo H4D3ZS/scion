@@ -353,6 +353,22 @@ pub fn run_toolchain_checks() -> Vec<DoctorCheck> {
         Err(why) => Err(format!("rustup cannot be run: {why}")),
     }));
 
+    if cfg!(target_os = "macos") {
+        let missing = crate::mac_host::check_target().is_err();
+        checks.push(DoctorCheck {
+            name: format!("rustup:{}", crate::mac_host::TARGET),
+            ok: !missing,
+            // An iOS app is built, tested and shipped without it.
+            optional: true,
+            detail: if missing {
+                "missing (30 MB): shows an iOS app in a window on this Mac, without a Simulator".to_string()
+            } else {
+                "installed: `scion dev --platform ios --device mac` shows an iOS app in a window on this Mac".to_string()
+            },
+            fix: missing.then(|| format!("rustup target add {}", crate::mac_host::TARGET)),
+        });
+    }
+
     // 2. Xcode / xcrun simctl (macOS)
     if cfg!(target_os = "macos") {
         let simctl_ok = Command::new("xcrun")

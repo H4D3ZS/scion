@@ -1310,6 +1310,8 @@ define_class!(
             let window = SCENE_WINDOW.with(|cell| cell.borrow_mut().take());
             release_runtime(Shown::Window);
             drop(window);
+            #[cfg(all(target_env = "macabi", debug_assertions))]
+            crate::mac::window_closed();
         }
 
         #[unsafe(method(sceneDidBecomeActive:))]
@@ -1454,6 +1456,8 @@ fn bootstrap_window_for_scene(
     window_scene: &UIWindowScene,
     mtm: MainThreadMarker,
 ) -> Retained<UIWindow> {
+    #[cfg(all(target_env = "macabi", debug_assertions))]
+    crate::mac::size_scene(window_scene);
     let window = UIWindow::initWithWindowScene(mtm.alloc(), window_scene);
     let root_vc = ScionRootViewController::new(mtm);
     let nav_vc = ScionNavigationController::with_root(root_vc.as_ref(), mtm).into_super();
@@ -1466,6 +1470,8 @@ fn bootstrap_window_for_scene(
     window.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
     window.setRootViewController(Some(nav_vc.as_ref()));
     window.makeKeyAndVisible();
+    #[cfg(all(target_env = "macabi", debug_assertions))]
+    crate::mac::inset(&root_vc, &window);
 
     // Kept for the next connection: iOS may disconnect a backgrounded scene and connect a new one
     // in the same process.
@@ -1678,6 +1684,8 @@ pub fn run_ios_app(builder: impl Fn(&mut Runtime) + 'static) -> ! {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     scion_core::devtools::mark_process_start();
     let mtm = MainThreadMarker::new().expect("run_ios_app must be called on the iOS main thread");
+    #[cfg(all(target_env = "macabi", debug_assertions))]
+    crate::mac::follow_parent();
     // Ensure both delegate classes are registered with the Objective-C runtime before launch.
     let _ = ScionSceneDelegate::class();
     PENDING_BUILDER.with(|cell| {
