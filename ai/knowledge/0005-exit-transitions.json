@@ -113,7 +113,7 @@
     "exit::tests::leaving_mid_entrance_starts_from_what_is_on_screen",
     "exit::tests::a_whole_screen_can_leave",
     "exit::tests::unrelated_content_of_the_same_shape_is_not_mistaken_for_the_old",
-    "exit::tests::reduced_motion_removes_at_once",
+    "exit::tests::under_reduced_motion_what_leaves_fades_and_is_gone_soon",
     "exit::tests::churn_stays_bounded_and_returns_to_baseline",
     "exit::tests::a_host_that_never_steps_keeps_no_ghosts",
     "exit::tests::a_tree_without_motion_is_simply_torn_down",
