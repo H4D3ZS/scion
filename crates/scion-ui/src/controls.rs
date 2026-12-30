@@ -14,6 +14,7 @@ use scion_core::{
 };
 
 use crate::components::avatar;
+use crate::fit::{Fit, fixed_place};
 use crate::icon::Icon;
 use crate::motion::{self, MotionKind, animated_counter};
 use crate::theme::Theme;
@@ -243,6 +244,9 @@ pub fn avatar_stack<'a>(
     let step = (size * 0.66).round();
     let total = shown.len() + usize::from(overflow > 0);
     let a11y = format!("{} people", initials.len());
+    // The bubble is as large as the avatars, so its figure stops where it fills it.
+    let overflow_style = TextStyle::label(theme).size((size * 0.36).round()).color(theme.ink).tabular();
+    let overflow_style = fixed_place(overflow_style, &format!("+{overflow}"), size * 0.84);
     cx.zstack(move |cx| {
         for (i, who) in shown.into_iter().enumerate() {
             cx.hstack(move |cx| {
@@ -260,7 +264,8 @@ pub fn avatar_stack<'a>(
             cx.hstack(move |cx| {
                 cx.vstack(move |cx| {
                     cx.text(format!("+{overflow}"))
-                        .text_style(TextStyle::label(theme).size((size * 0.36).round()).color(theme.ink).tabular());
+                        .text_style(overflow_style)
+                        .max_lines(1);
                 })
                 .width(Dimension::Px(size))
                 .height(Dimension::Px(size))
@@ -428,11 +433,19 @@ pub fn select_picker<'a>(
     let a11y = label.clone();
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
-            cx.text(label)
-                .text_style(TextStyle::body(theme).weight(600))
-                .flex_grow(1.0);
-            cx.reactive_text(move || shown.get(selected.get()).cloned().unwrap_or_default())
-                .text_style(TextStyle::body(theme).color(theme.ink_secondary));
+            // What is chosen goes below the label where the two do not fit in one line.
+            cx.hstack(move |cx| {
+                cx.text(label)
+                    .text_style(TextStyle::body(theme).weight(600))
+                    .flex_grow(1.0);
+                cx.reactive_text(move || shown.get(selected.get()).cloned().unwrap_or_default())
+                    .text_style(TextStyle::body(theme).color(theme.ink_secondary));
+            })
+            .flex_wrap(true)
+            .align_items(Align::Center)
+            .gap(theme.xs)
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0));
             Icon::system("chevron.up.chevron.down", 14.0, theme.ink_secondary).mount(cx);
         })
         .a11y_label(a11y)
@@ -616,6 +629,9 @@ pub(crate) fn day_chip<'a>(
     is_selected: impl Fn() -> bool + Clone + 'static,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    // The strip scrolls, so a day may be as wide as the type makes it.
+    let fit = Fit::of(cx.viewport());
+    let widest = fit.line("30", TextStyle::title(theme)).max(fit.line("Wed", TextStyle::caption(theme)));
     let sel_bg = is_selected.clone();
     let sel_a = is_selected.clone();
     let sel_b = is_selected;
@@ -636,7 +652,7 @@ pub(crate) fn day_chip<'a>(
     .align_items(Align::Center)
     .justify_content(Justify::Center)
     .gap(2.0)
-    .width(Dimension::Px(52.0))
+    .width(Dimension::Px((widest + theme.m).max(52.0)))
     .min_height(60.0)
     .flex_shrink(0.0)
     .corner_radius(theme.radius_card.min(14.0))
@@ -663,11 +679,18 @@ pub fn date_picker_row<'a>(
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
             Icon::system("calendar", 18.0, theme.ink_secondary).mount(cx);
-            cx.text(label)
-                .text_style(TextStyle::body(theme).weight(600))
-                .flex_grow(1.0);
-            cx.reactive_text(move || value.get().display())
-                .text_style(TextStyle::label(theme).tabular());
+            cx.hstack(move |cx| {
+                cx.text(label)
+                    .text_style(TextStyle::body(theme).weight(600))
+                    .flex_grow(1.0);
+                cx.reactive_text(move || value.get().display())
+                    .text_style(TextStyle::label(theme).tabular());
+            })
+            .flex_wrap(true)
+            .align_items(Align::Center)
+            .gap(theme.xs)
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0));
             Icon::system("chevron.down", 12.0, theme.ink_secondary).mount(cx);
         })
         .a11y_label(a11y)
@@ -779,6 +802,7 @@ pub fn time_picker<'a>(
             cx.reactive_text(move || value.get().display_12h())
                 .text_style(TextStyle::title(theme).tabular().color(theme.accent));
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .gap(theme.s)
         .width(Dimension::Percent(100.0));
@@ -870,6 +894,7 @@ pub fn time_picker<'a>(
                 })
                 .on_tap(move || value.update(|t| *t = t.add_minutes(12 * 60)));
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .gap(theme.xs)
         .width(Dimension::Percent(100.0));
@@ -899,6 +924,7 @@ pub fn time_picker<'a>(
                     });
             }
         })
+        .flex_wrap(true)
         .gap(theme.xs)
         .width(Dimension::Percent(100.0));
     })
@@ -926,8 +952,6 @@ pub fn calendar_picker<'a>(
 /// points, and a phone of 320 has not that many left between the edges of a page and of a card. Apple's own calendar
 /// has days of 40 there, and WCAG 2.2 AA asks for 24. A day is 44 points tall on every phone.
 const NARROW_DAY: &str = "justify:seven days of 44 pt do not fit beside each other on a phone this narrow";
-/// What a page and the picker keep free on both sides of the days together.
-const EDGES: f32 = 48.0;
 
 /// A month grid that also marks days, with a dot under the number: the days a bill falls on, the
 /// days something is booked. `marked` is asked for every day drawn, including as the month moves.
@@ -941,59 +965,51 @@ pub fn calendar_picker_marked<'a>(
     let marked: Rc<dyn Fn(CalendarDate) -> bool> = Rc::new(marked);
     let initial = selected.get_untracked();
     let month_anchor = cx.use_state(CalendarDate::new(initial.year, initial.month, 1));
-    let is_narrow = cx.viewport().width < 7.0 * theme.min_hit + EDGES;
+    // What the picker's own padding leaves of the page or the pane it is in.
+    let days = Fit::of(cx.viewport()).within_padding(theme.s).room();
+    let is_narrow = days < 7.0 * theme.min_hit;
 
     cx.vstack(move |cx| {
-        // Month header + prev/next buttons.
+        // The month, and the buttons to the one before and after it. The buttons go below a long name at large type.
         cx.hstack(move |cx| {
-            cx.vstack(|cx| {
-                Icon::system("chevron.left", 16.0, theme.ink)
-                    .mount(cx)
-                    .a11y_hidden(true);
-            })
-            .a11y_label("Previous month")
-            .a11y_role(A11yRole::Button)
-            .width(Dimension::Px(theme.min_hit))
-            .height(Dimension::Px(theme.min_hit))
-            .flex_shrink(0.0)
-            .align_items(Align::Center)
-            .justify_content(Justify::Center)
-            .haptic(HapticStyle::Light)
-            .on_tap(move || month_anchor.update(|m| *m = m.add_months(-1)));
-
             cx.reactive_text(move || {
                 let m = month_anchor.get();
                 format!("{} {}", m.month_name(), m.year)
             })
             .a11y_role(A11yRole::Header)
             .text_style(TextStyle::title(theme))
-            .flex_grow(1.0)
-            .min_width(Dimension::Px(0.0));
+            .padding(Insets::symmetric(0.0, theme.s))
+            .flex_grow(1.0);
 
-            cx.vstack(|cx| {
-                Icon::system("chevron.right", 16.0, theme.ink)
-                    .mount(cx)
-                    .a11y_hidden(true);
-            })
-            .a11y_label("Next month")
-            .a11y_role(A11yRole::Button)
-            .width(Dimension::Px(theme.min_hit))
-            .height(Dimension::Px(theme.min_hit))
-            .flex_shrink(0.0)
-            .align_items(Align::Center)
-            .justify_content(Justify::Center)
-            .haptic(HapticStyle::Light)
-            .on_tap(move || month_anchor.update(|m| *m = m.add_months(1)));
+            cx.hstack(move |cx| {
+                for (symbol, name, months) in [("chevron.left", "Previous month", -1), ("chevron.right", "Next month", 1)] {
+                    cx.vstack(move |cx| {
+                        Icon::system(symbol, 16.0, theme.ink).mount(cx).a11y_hidden(true);
+                    })
+                    .a11y_label(name)
+                    .a11y_role(A11yRole::Button)
+                    .width(Dimension::Px(theme.min_hit))
+                    .height(Dimension::Px(theme.min_hit))
+                    .flex_shrink(0.0)
+                    .align_items(Align::Center)
+                    .justify_content(Justify::Center)
+                    .haptic(HapticStyle::Light)
+                    .on_tap(move || month_anchor.update(|m| *m = m.add_months(months)));
+                }
+            });
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .width(Dimension::Percent(100.0));
 
+        // Seven columns share the width, so what stands in them grows only until it fills one.
+        let column = days / 7.0 - 2.0;
         // Weekday column headers (Monday first).
         cx.hstack(move |cx| {
             for wd in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
                 cx.vstack(move |cx| {
                     cx.text(wd)
-                        .text_style(TextStyle::caption(theme).weight(700).color(theme.ink_secondary));
+                        .text_style(fixed_place(TextStyle::caption(theme).weight(700).color(theme.ink_secondary), "We", column));
                 })
                 .align_items(Align::Center)
                 .flex_grow(1.0)
@@ -1024,7 +1040,7 @@ pub fn calendar_picker_marked<'a>(
                         cx.reactive_text(move || {
                             cell_date().map_or_else(String::new, |d| d.day.to_string())
                         })
-                        .text_style(TextStyle::label(theme).tabular())
+                        .text_style(fixed_place(TextStyle::label(theme).tabular(), "30", column - 6.0))
                         .reactive(move |patch| {
                             let d = cell_date();
                             let is_sel = d.is_some_and(|dt| selected.get() == dt);

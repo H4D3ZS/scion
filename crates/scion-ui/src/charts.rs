@@ -7,6 +7,7 @@
 use scion_core::{A11yRole, Align, Dimension, Insets, Justify, NodeBuilder, UiContext};
 use scion_layout::motion::{MotionKind, MotionTransform, Spring};
 
+use crate::fit::{Fit, fixed_place};
 use crate::motion;
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
@@ -65,6 +66,11 @@ pub fn bar_chart<'a>(
         format!("Bar chart: {}", parts.join(", "))
     };
 
+    let axis = TextStyle::caption(theme).color(theme.ink_secondary);
+    // A label belongs under its bar, so it grows with the type only until it fills the bar's share of the width.
+    let share = plot_width(cx, theme) / bars.len().max(1) as f32 - theme.xs;
+    let longest = bars.iter().map(|b| b.label.as_str()).max_by_key(|l| l.chars().count()).unwrap_or("");
+    let bar_label = fixed_place(axis, longest, share);
     cx.hstack(move |cx| {
         // Y-axis max / mid / 0 labels.
         cx.vstack(move |cx| {
@@ -132,9 +138,7 @@ pub fn bar_chart<'a>(
             cx.hstack(move |cx| {
                 for label in &bar_labels {
                     cx.vstack(move |cx| {
-                        cx.text(label.clone())
-                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                            .max_lines(1);
+                        cx.text(label.clone()).text_style(bar_label).max_lines(1);
                     })
                     .align_items(Align::Center)
                     .flex_grow(1.0)
@@ -231,6 +235,12 @@ pub fn line_chart<'a>(
     );
     let palette = [theme.accent, theme.info, theme.success, theme.warning];
     let legend_series = series.clone();
+    // A label belongs under its tick, so they grow with the type only until they fill the line together.
+    let ticks = fixed_place(
+        TextStyle::caption(theme).color(theme.ink_secondary),
+        &x_labels.concat(),
+        plot_width(cx, theme) - theme.s * x_labels.len() as f32,
+    );
 
     cx.vstack(move |cx| {
         cx.hstack(move |cx| {
@@ -303,8 +313,7 @@ pub fn line_chart<'a>(
                 if !x_labels.is_empty() {
                     cx.hstack(move |cx| {
                         for lbl in &x_labels {
-                            cx.text(lbl.clone())
-                                .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                            cx.text(lbl.clone()).text_style(ticks).max_lines(1);
                         }
                     })
                     .justify_content(Justify::SpaceBetween)
@@ -403,8 +412,10 @@ pub fn donut_chart<'a>(
     );
 
     let legend_segments = segments.clone();
-    // What the names need. Where the ring leaves less, the legend stands under it.
-    let legend_width = (100.0 * cx.viewport().font_scale).clamp(100.0, 240.0);
+    // The ring does not grow with the type, so what stands in it stops where it fills it.
+    let inside = size - 2.0 * stroke - theme.s;
+    let value_style = fixed_place(TextStyle::title(theme).tabular(), &center_value, inside);
+    let title_style = fixed_place(TextStyle::caption(theme).color(theme.ink_secondary), &center_title, inside * 0.9);
     cx.hstack(move |cx| {
         // Layered arcs rotated sequentially around the ring.
         cx.zstack(move |cx| {
@@ -460,11 +471,9 @@ pub fn donut_chart<'a>(
 
             // Center metric readout.
             cx.vstack(move |cx| {
-                cx.text(center_value)
-                    .text_style(TextStyle::title(theme).tabular());
+                cx.text(center_value).text_style(value_style).max_lines(1);
                 if !center_title.is_empty() {
-                    cx.text(center_title)
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                    cx.text(center_title).text_style(title_style);
                 }
             })
             .align_items(Align::Center)
@@ -506,10 +515,10 @@ pub fn donut_chart<'a>(
         })
         .gap(theme.s)
         .padding(Insets::symmetric(0.0, theme.xs))
-        .width(Dimension::Px(legend_width))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
     })
+    // Where the ring leaves the longest name too little, the legend stands under it.
     .tag("donut-chart")
     .a11y_group()
     .a11y_label(summary)
@@ -519,6 +528,12 @@ pub fn donut_chart<'a>(
     .align_items(Align::Center)
     .gap(theme.l)
     .width(Dimension::Percent(100.0))
+}
+
+/// The width of the plot of a chart in a card on a page, beside the figures of its vertical axis.
+fn plot_width(cx: &UiContext<'_>, theme: Theme) -> f32 {
+    let fit = Fit::of(cx.viewport()).in_card(theme);
+    fit.room() - fit.line("999.9k", TextStyle::caption(theme)) - theme.s
 }
 
 fn format_axis_value(v: f32) -> String {

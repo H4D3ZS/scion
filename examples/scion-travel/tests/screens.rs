@@ -359,3 +359,26 @@ fn the_map_is_honest_about_not_being_a_map() {
             .count();
     assert_eq!(pins, 3, "a pin per attraction of the city");
 }
+
+#[test]
+fn a_wide_window_shows_columns_and_no_stretched_phone() {
+    let place = |h: &Harness, text: &str| {
+        let found = h.rt.nodes().find(|(id, n)| n.text.as_deref() == Some(text) && !h.hidden(*id));
+        found.and_then(|(id, _)| h.layout.frame(id)).unwrap_or_else(|| panic!("{text:?} is not shown: {:?}", h.texts()))
+    };
+    let mut problems = Vec::new();
+    for route in every_screen() {
+        for width in [673.0, 834.0, 1194.0] {
+            problems.extend(screen(&route, viewport(width, false)).audit(&format!("{} @ {width}pt", route.title())));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+    for (route, first, second) in
+        [(Route::Journey(1), "Stops", "THE DAYS"), (Route::City(1), "EVERYTHING TO SEE", "ON THE MAP"), (Route::Traveller, "BADGES", "SETTINGS")]
+    {
+        let wide = screen(&route, viewport(834.0, false));
+        assert!(place(&wide, second).x > place(&wide, first).x + 200.0, "{}: beside each other", route.title());
+        let phone = screen(&route, viewport(393.0, false));
+        assert!(place(&phone, second).y > place(&phone, first).y, "{}: below each other", route.title());
+    }
+}

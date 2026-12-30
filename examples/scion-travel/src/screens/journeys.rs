@@ -31,6 +31,7 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
     super::root(cx, app, "Journeys", move |cx| {
         button(cx, "Plan a journey", ButtonVariant::Primary, theme)
             .width(Dimension::Percent(100.0))
+            .max_width(Dimension::Px(420.0))
             .haptic(HapticStyle::Medium)
             .on_tap(move || router.push(Route::JourneyForm(None)));
 
@@ -45,6 +46,7 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
             );
             return;
         }
+        ResponsiveGrid::with_min_width(300.0).gap(theme.l).mount(cx, move |cx| {
         for journey in all {
             let (id, name) = (journey.id, journey.name.clone());
             let until = store.days_until(&journey);
@@ -61,8 +63,6 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
                 money(budget, &currency)
             );
             let spoken = format!("{name}, {range}, {}", countdown(until));
-            // Where large type leaves the line less than this beside "3/11 packed", that goes below it.
-            let line_room = (190.0 * cx.viewport().font_scale).clamp(190.0, 300.0);
             cx.vstack(move |cx| {
                 cx.zstack(move |cx| {
                     plate(cx, cover, &alt, theme).a11y_hidden(true);
@@ -95,8 +95,8 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
                 cx.hstack(move |cx| {
                     cx.text(line)
                         .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                        .width(Dimension::Px(line_room))
-                        .flex_grow(1.0);
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
                     if total > 0 {
                         cx.text(format!("{packed}/{total} packed"))
                             .text_style(TextStyle::caption(theme).weight(700).color(theme.accent))
@@ -116,6 +116,7 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
             .interactive_press()
             .on_tap(move || router.push(Route::Journey(id)));
         }
+        });
     });
 }
 
@@ -161,57 +162,64 @@ pub fn journey(cx: &mut UiContext<'_>, app: App, id: u32) {
         },
         move |cx| {
             super::column(cx, theme, move |cx| {
-                cx.hstack(move |cx| {
-                    let tile = crate::ui::tile_width(cx.viewport());
-                    for (label, figure, symbol) in
-                        [("Days", day_count.to_string(), "calendar"), ("Stops", stops.to_string(), "mappin"), ("Travelling", travellers.to_string(), "person.2")]
-                    {
-                        StatTile::new(label, figure, theme).icon(symbol).mount(cx).width(tile).flex_grow(1.0);
-                    }
-                })
-                .flex_wrap(true)
-                .gap(theme.s)
-                .width(Dimension::Percent(100.0));
-
-                ListRow::new("Budget", theme)
-                    .icon("wallet.pass")
-                    .subtitle(format!("{} of {}", money(spent, &currency), money(budget, &currency)))
-                    .mount(cx, move || router.push(Route::Budget(id)));
-                ListRow::new("Packing", theme)
-                    .icon("suitcase")
-                    .subtitle(match total {
-                        0 => "Nothing listed yet".to_string(),
-                        n => format!("{packed} of {n} done"),
-                    })
-                    .mount(cx, move || router.push(Route::Checklist(id)));
-                cx.text(format!("Planned at a {} pace.", pace.label().to_lowercase()))
-                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-
-                section_heading(
+                two_columns(
                     cx,
-                    "THE DAYS",
                     theme,
-                    Some(("Add a day", Box::new(move || store.add_day(id)))),
-                );
-                for (index, day) in day_list.into_iter().enumerate() {
-                    let city = store.city_name(day.city);
-                    let count = day.stops.len();
-                    let title = format!("Day {} \u{b7} {}", index + 1, city);
-                    let line = format!(
-                        "{} {} \u{b7} {}",
-                        weekday_short(day.date),
-                        crate::format::short_date(day.date),
-                        match count {
-                            0 => "nothing planned".to_string(),
-                            1 => "1 stop".to_string(),
-                            n => format!("{n} stops"),
+                    move |cx| {
+                        cx.hstack(move |cx| {
+                            for (label, figure, symbol) in
+                                [("Days", day_count.to_string(), "calendar"), ("Stops", stops.to_string(), "mappin"), ("Travelling", travellers.to_string(), "person.2")]
+                            {
+                                StatTile::new(label, figure, theme).icon(symbol).mount(cx).width(Dimension::Auto).flex_grow(1.0);
+                            }
+                        })
+                        .flex_wrap(true)
+                        .gap(theme.s)
+                        .width(Dimension::Percent(100.0));
+
+                        ListRow::new("Budget", theme)
+                            .icon("wallet.pass")
+                            .subtitle(format!("{} of {}", money(spent, &currency), money(budget, &currency)))
+                            .mount(cx, move || router.push(Route::Budget(id)));
+                        ListRow::new("Packing", theme)
+                            .icon("suitcase")
+                            .subtitle(match total {
+                                0 => "Nothing listed yet".to_string(),
+                                n => format!("{packed} of {n} done"),
+                            })
+                            .mount(cx, move || router.push(Route::Checklist(id)));
+                        cx.text(format!("Planned at a {} pace.", pace.label().to_lowercase()))
+                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+
+                    },
+                    move |cx| {
+                        section_heading(
+                            cx,
+                            "THE DAYS",
+                            theme,
+                            Some(("Add a day", Box::new(move || store.add_day(id)))),
+                        );
+                        for (index, day) in day_list.into_iter().enumerate() {
+                            let city = store.city_name(day.city);
+                            let count = day.stops.len();
+                            let title = format!("Day {} \u{b7} {}", index + 1, city);
+                            let line = format!(
+                                "{} {} \u{b7} {}",
+                                weekday_short(day.date),
+                                crate::format::short_date(day.date),
+                                match count {
+                                    0 => "nothing planned".to_string(),
+                                    1 => "1 stop".to_string(),
+                                    n => format!("{n} stops"),
+                                }
+                            );
+                            ListRow::new(title, theme)
+                                .icon("calendar")
+                                .subtitle(line)
+                                .mount(cx, move || router.push(Route::Day(id, index)));
                         }
-                    );
-                    ListRow::new(title, theme)
-                        .icon("calendar")
-                        .subtitle(line)
-                        .mount(cx, move || router.push(Route::Day(id, index)));
-                }
+                    },
+                );
             });
         },
     );
@@ -384,6 +392,7 @@ pub fn add_stop(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize)
                 .a11y_label("The time this stop starts");
                 stepper(cx, hour, 0, 23, theme);
             })
+            .flex_wrap(true)
             .gap(theme.s)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0));
@@ -492,6 +501,7 @@ pub fn journey_form(cx: &mut UiContext<'_>, app: App, id: Option<u32>) {
                 cx.text("Travelling").text_style(TextStyle::body(theme).weight(600)).flex_grow(1.0);
                 stepper(cx, travellers, fewest as u8, most as u8, theme);
             })
+            .flex_wrap(true)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0));
         });
@@ -565,6 +575,7 @@ pub fn checklist(cx: &mut UiContext<'_>, app: App, id: u32) {
                 .min_width(Dimension::Px(0.0));
                 progress_ring(cx, packed_fraction, 72.0, "packed", theme);
             })
+            .flex_wrap(true)
             .gap(theme.m)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0));
@@ -680,13 +691,12 @@ pub fn budget(cx: &mut UiContext<'_>, app: App, id: u32) {
                 let plan_share = planned as f32 / biggest as f32;
                 let line = format!("{} of {}", money(spent, &currency), money(planned, &currency));
                 let spoken = format!("{name}: {line}");
-                let name_room = (110.0 * cx.viewport().font_scale).clamp(110.0, 220.0);
                 cx.vstack(move |cx| {
                     cx.hstack(move |cx| {
                         cx.text(name)
                             .text_style(TextStyle::body(theme).weight(600))
-                            .width(Dimension::Px(name_room))
                             .flex_grow(1.0)
+                            .min_width(Dimension::Px(0.0))
                             .max_lines(1);
                         cx.text(line)
                             .text_style(TextStyle::caption(theme).tabular().color(theme.ink_secondary))

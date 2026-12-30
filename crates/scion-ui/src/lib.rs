@@ -47,6 +47,7 @@ pub mod tonal;
 pub mod physics;
 pub mod kit;
 pub mod ergonomics;
+pub mod fit;
 pub mod perf;
 pub mod bench;
 pub mod brownfield;
@@ -67,7 +68,7 @@ pub mod prelude {
         StatTile, StatusBanner, StatusKind, TabDock, TextArea, Toast, ToastItem, ToastQueue,
         ToggleSwitch, alert_dialog, app_bar, app_bar_with_back, avatar, avatar_reactive, badge,
         bottom_sheet, button, card, carousel, checkbox, chip, chip_colors, divider,
-        divider_labeled, empty_state, form_field, large_title_bar, list_row, media_card,
+        divider_labeled, empty_state, form_field, large_title_bar, link_button, list_row, media_card,
         password_field, product_card, progress_bar, search_field, search_field_submitting, segmented_control,
         skeleton,
         stat_tile, status_banner, stepper, sticky_bar, swatch, swatch_style, tab_dock, text_area,
@@ -76,6 +77,7 @@ pub mod prelude {
     pub use crate::charts::{
         ChartBar, DonutSegment, LineSeries, bar_chart, donut_chart, line_chart,
     };
+    pub use crate::fit::{Fit, fixed_place, in_room, row_or_column, two_columns};
     pub use crate::icon::Icon;
     pub use crate::validate::{Field, Form, Rule};
     pub use crate::adaptive::{

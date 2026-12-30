@@ -1029,7 +1029,7 @@ fn cities() -> Vec<City> {
         ("Tokyo", 2, "Every neighbourhood is a different city", 23, 190, 6, &[Food, Art, History]),
         ("Osaka", 2, "Eat standing up, apologise to nobody", 24, 150, 3, &[Food, Art, Rest]),
         ("Marrakesh", 3, "Noise, then a courtyard with no noise in it", 28, 60, 3, &[History, Food, Art]),
-        ("Chefchaouen", 3, "Blue, up a hill", 25, 45, 2, &[Rest, Nature, History]),
+        ("Chaouen", 3, "Blue, up a hill", 25, 45, 2, &[Rest, Nature, History]),
         ("Cusco", 4, "Inca walls holding up colonial ones", 19, 70, 4, &[History, Adventure, Food]),
         ("Lima", 4, "The best food on the continent, arguably", 22, 85, 3, &[Food, Art, History]),
         ("Amalfi", 5, "A road that should not exist", 25, 210, 3, &[Rest, Food, Nature]),

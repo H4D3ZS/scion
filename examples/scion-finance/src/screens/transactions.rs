@@ -14,85 +14,126 @@ use crate::ui::{
     App, Rows, category_badge, chip_tint, nothing_here, section_heading, transaction_cell, transaction_cell_height,
 };
 
-/// 12 — every transaction the filter allows, recycled through a native scroll view.
+/// How wide the ledger is where the transaction that is chosen stands beside it.
+const LEDGER_WIDTH: f32 = 340.0;
+
+/// 12 — every transaction the filter allows. On a wide window the one that is chosen stands beside the list.
 pub fn transactions(cx: &mut UiContext<'_>, app: App) {
+    let (theme, store) = (app.theme, app.store);
+    if !Fit::of(cx.viewport()).has_two_columns(theme) {
+        PageScaffold::new(theme).scrollable(false).gap(theme.s).mount(cx, move |cx| ledger(cx, app, None));
+        return;
+    }
+    // The app remembers it: this screen is built again after each change of the ledger.
+    let shown = app.chosen;
+    if shown.get_untracked().is_none_or(|id| store.transaction(id).is_none()) {
+        shown.set(store.transactions(&app.with_filter(Clone::clone)).first().map(|t| t.id));
+    }
+    let height = cx.viewport().usable_height() - 80.0;
+    PageScaffold::new(theme).scrollable(false).max_content_width(1200.0).mount(cx, move |cx| {
+        MasterDetail::new(theme).split_at(Breakpoint::COMPACT_MAX_EXCLUSIVE).master_width(LEDGER_WIDTH).gap(theme.xl).mount(
+            cx,
+            move |cx| {
+                cx.vstack(move |cx| ledger(cx, app, Some(shown))).gap(theme.s).width(Dimension::Percent(100.0));
+            },
+            move |cx| {
+                let room = Fit::of(cx.viewport()).room();
+                cx.scroll_view(ScrollAxis::Vertical, move |cx| {
+                    cx.dynamic(ContainerKind::VStack, move || (shown.get(), store.revision()), move |cx, (id, _)| {
+                        let chosen = id.and_then(|id| store.transaction(id));
+                        cx.vstack(move |cx| in_room(cx, room, |cx| match chosen {
+                            Some(t) => transaction_body(cx, app, t),
+                            None => nothing_here(cx, "hand.tap", "Nothing chosen", "Choose a transaction to see it here.", theme),
+                        }))
+                        .gap(theme.m)
+                        .width(Dimension::Percent(100.0))
+                    })
+                    .width(Dimension::Percent(100.0));
+                })
+                .width(Dimension::Percent(100.0))
+                .height(Dimension::Px(height));
+            },
+        );
+    });
+}
+
+/// The heading, what the filter lets through, and the rows, recycled through a native scroll view.
+fn ledger(cx: &mut UiContext<'_>, app: App, shown: Option<Signal<Option<u32>>>) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let filter = app.filter;
     // Row height (64) plus the gap, times the rows that fit under the header and over the dock.
     let list_height = (cx.viewport().height - 200.0).max(240.0);
-    let row_height = transaction_cell_height(cx.viewport());
+    let row_height = transaction_cell_height(cx.viewport(), theme);
 
-    PageScaffold::new(theme).scrollable(false).gap(theme.s).mount(cx, move |cx| {
-        cx.hstack(move |cx| {
-            cx.text("Spending")
-                .text_style(TextStyle::display(theme).weight(800))
-                .a11y_role(A11yRole::Header)
-                .flex_grow(1.0);
-            icon_button(cx, "line.3.horizontal.decrease", "Filters", theme.ink, theme)
-                .on_tap(move || router.push(Route::Filters));
-            icon_button(cx, "plus", "New transaction", theme.accent, theme)
-                .on_tap(move || router.push(Route::TransactionForm(None)));
-        })
-        .gap(theme.xs)
-        .align_items(Align::Center)
-        .width(Dimension::Percent(100.0));
+    cx.hstack(move |cx| {
+        cx.text("Spending")
+            .text_style(TextStyle::display(theme).weight(800))
+            .a11y_role(A11yRole::Header)
+            .flex_grow(1.0);
+        icon_button(cx, "line.3.horizontal.decrease", "Filters", theme.ink, theme)
+            .on_tap(move || router.push(Route::Filters));
+        icon_button(cx, "plus", "New transaction", theme.accent, theme)
+            .on_tap(move || router.push(Route::TransactionForm(None)));
+    })
+    .gap(theme.xs)
+    .align_items(Align::Center)
+    .width(Dimension::Percent(100.0));
 
-        // What the filter lets through. It reads the filter and the ledger, and everything below reads
-        // it, so the count, the empty state and the recycled cells all move together.
-        let rows: Rows = cx.use_derived(move || Rc::new(filter.with(|f| store.transactions(f))));
+    // What the filter lets through. It reads the filter and the ledger, and everything below reads
+    // it, so the count, the empty state and the recycled cells all move together.
+    let rows: Rows = cx.use_derived(move || Rc::new(filter.with(|f| store.transactions(f))));
 
-        filter_summary(cx, app);
+    filter_summary(cx, app);
 
-        cx.reactive_text(move || {
-            match rows.with(|rows| rows.len()) {
-                0 => "No transactions".into(),
-                1 => "1 transaction".into(),
-                n => format!("{n} transactions"),
-            }
-        })
-        .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+    cx.reactive_text(move || {
+        match rows.with(|rows| rows.len()) {
+            0 => "No transactions".into(),
+            1 => "1 transaction".into(),
+            n => format!("{n} transactions"),
+        }
+    })
+    .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
 
-        cx.vstack(move |cx| {
-            nothing_here(
-                cx,
-                "tray",
-                "Nothing matches",
-                "Clear the filter, or add the first transaction.",
-                theme,
-            );
-        })
-        .width(Dimension::Percent(100.0))
-        .reactive(move |patch| patch.set_hidden(rows.with(|rows| !rows.is_empty())));
-
-        virtual_list(
+    cx.vstack(move |cx| {
+        nothing_here(
             cx,
-            move || rows.with(|rows| rows.len()),
-            row_height,
-            theme.xs,
-            list_height,
-            move |cx, index| {
-                let swiped = move || rows.with(|rows| rows.get(index.get_untracked()).cloned());
-                let actions = vec![
-                    SwipeAction::new("Delete", "trash.fill", theme.danger, move || {
-                        if let Some(t) = swiped() {
-                            app.confirm_delete.set(Some(t.id));
-                        }
-                    }),
-                    SwipeAction::new("Clear", "checkmark.circle.fill", theme.success, move || {
-                        if let Some(mut t) = swiped() {
-                            t.cleared = !t.cleared;
-                            store.edit_transaction(t);
-                        }
-                    }),
-                ];
-                swipe_action_row(cx, actions, theme, move |cx| {
-                    transaction_cell(cx, index, rows, app);
-                })
-                .width(Dimension::Percent(100.0));
-            },
-        )
-        .width(Dimension::Percent(100.0));
-    });
+            "tray",
+            "Nothing matches",
+            "Clear the filter, or add the first transaction.",
+            theme,
+        );
+    })
+    .width(Dimension::Percent(100.0))
+    .reactive(move |patch| patch.set_hidden(rows.with(|rows| !rows.is_empty())));
+
+    virtual_list(
+        cx,
+        move || rows.with(|rows| rows.len()),
+        row_height,
+        theme.xs,
+        list_height,
+        move |cx, index| {
+            let swiped = move || rows.with(|rows| rows.get(index.get_untracked()).cloned());
+            let actions = vec![
+                SwipeAction::new("Delete", "trash.fill", theme.danger, move || {
+                    if let Some(t) = swiped() {
+                        app.confirm_delete.set(Some(t.id));
+                    }
+                }),
+                SwipeAction::new("Clear", "checkmark.circle.fill", theme.success, move || {
+                    if let Some(mut t) = swiped() {
+                        t.cleared = !t.cleared;
+                        store.edit_transaction(t);
+                    }
+                }),
+            ];
+            swipe_action_row(cx, actions, theme, move |cx| {
+                transaction_cell(cx, index, rows, app, shown);
+            })
+            .width(Dimension::Percent(100.0));
+        },
+    )
+    .width(Dimension::Percent(100.0));
 }
 
 /// The chips that say what the list is currently showing, with a way to drop each one.
@@ -249,102 +290,106 @@ pub fn filters(cx: &mut UiContext<'_>, app: App) {
 
 /// 14 — one transaction, with the things you can do to it.
 pub fn transaction_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
-    let (theme, store, router) = (app.theme, app.store, app.router);
+    let (theme, store) = (app.theme, app.store);
     let Some(t) = store.transaction(id) else {
         super::pushed(cx, app, "Transaction", move |cx| {
             nothing_here(cx, "questionmark.circle", "Gone", "This transaction was deleted.", theme);
         });
         return;
     };
+    let title = t.merchant.clone();
+    super::pushed(cx, app, &title, move |cx| transaction_body(cx, app, t));
+}
+
+/// The amount, where it belongs, and what can be done with it: on a screen of its own or beside the list.
+fn transaction_body(cx: &mut UiContext<'_>, app: App, t: Transaction) {
+    let (theme, store, router, id) = (app.theme, app.store, app.router, t.id);
     let currency = store.currency();
     let account_name = store.account_name(t.account);
     let picker = cx.create_signal(false);
     let Transaction { merchant, category, amount, date, note, recurring, cleared, .. } = t;
-    let (title, unit) = (merchant.clone(), currency.clone());
+    let unit = currency;
 
-    super::pushed(cx, app, &title, move |cx| {
-        cx.vstack(move |cx| {
-            category_badge(cx, category, 72.0, theme);
-            cx.text(signed_money(amount, &unit))
-                .text_style(
-                    TextStyle::display(theme)
-                        .weight(800)
-                        .tabular()
-                        .color(if amount > 0 { theme.success } else { theme.ink }),
-                )
-                .max_lines(1);
-            cx.text(merchant).text_style(TextStyle::title(theme).weight(700)).max_lines(2);
-            status_pill(
-                cx,
-                if cleared { "Cleared" } else { "Pending" },
-                if cleared { Tone::Success } else { Tone::Warning },
-                theme,
-            );
-        })
-        .gap(theme.s)
-        .align_items(Align::Center)
-        .padding(Theme::inset_vh(theme.l, 0.0))
-        .width(Dimension::Percent(100.0));
+    let fit = Fit::of(cx.viewport());
+    let half = fit.line("Recategorize", TextStyle::body(theme).weight(700)) + 2.0 * theme.l;
+    let beside = fit.beside(theme.s, &[half, half]);
+    cx.vstack(move |cx| {
+        category_badge(cx, category, 72.0, theme);
+        cx.text(signed_money(amount, &unit))
+            .text_style(
+                TextStyle::display(theme)
+                    .weight(800)
+                    .tabular()
+                    .color(if amount > 0 { theme.success } else { theme.ink }),
+            )
+            .max_lines(1);
+        cx.text(merchant).text_style(TextStyle::title(theme).weight(700)).max_lines(2);
+        status_pill(
+            cx,
+            if cleared { "Cleared" } else { "Pending" },
+            if cleared { Tone::Success } else { Tone::Warning },
+            theme,
+        );
+    })
+    .gap(theme.s)
+    .align_items(Align::Center)
+    .padding(Theme::inset_vh(theme.l, 0.0))
+    .width(Dimension::Percent(100.0));
 
-        card(cx, theme, move |cx| {
-            key_value_row(cx, "Category", category.label(), false, theme);
+    card(cx, theme, move |cx| {
+        key_value_row(cx, "Category", category.label(), false, theme);
+        divider(cx, theme);
+        key_value_row(cx, "Account", account_name, false, theme);
+        divider(cx, theme);
+        key_value_row(cx, "Date", long_date(date), false, theme);
+        if recurring {
             divider(cx, theme);
-            key_value_row(cx, "Account", account_name, false, theme);
+            key_value_row(cx, "Repeats", "Yes", false, theme);
+        }
+        if !note.is_empty() {
             divider(cx, theme);
-            key_value_row(cx, "Date", long_date(date), false, theme);
-            if recurring {
-                divider(cx, theme);
-                key_value_row(cx, "Repeats", "Yes", false, theme);
-            }
-            if !note.is_empty() {
-                divider(cx, theme);
-                key_value_row(cx, "Note", note, false, theme);
-            }
-        })
-        .gap(0.0);
+            key_value_row(cx, "Note", note, false, theme);
+        }
+    })
+    .gap(0.0);
 
-        cx.hstack(move |cx| {
-            button(cx, "Edit", ButtonVariant::Secondary, theme)
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0))
-                .on_tap(move || router.push(Route::TransactionForm(Some(id))));
-            button(cx, "Recategorize", ButtonVariant::Secondary, theme)
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0))
-                .on_tap(move || picker.set(true));
-        })
-        .gap(theme.s)
-        .width(Dimension::Percent(100.0));
+    row_or_column(cx, beside, theme.s, move |cx| {
+        button(cx, "Edit", ButtonVariant::Secondary, theme)
+            .min_width(Dimension::Px(0.0))
+            .on_tap(move || router.push(Route::TransactionForm(Some(id))));
+        button(cx, "Recategorize", ButtonVariant::Secondary, theme)
+            .min_width(Dimension::Px(0.0))
+            .on_tap(move || picker.set(true));
+    });
 
-        button(cx, "Delete", ButtonVariant::Destructive, theme)
+    button(cx, "Delete", ButtonVariant::Destructive, theme)
+        .width(Dimension::Percent(100.0))
+        .on_tap(move || app.confirm_delete.set(Some(id)));
+
+    bottom_sheet(cx, "Move to", picker, theme, move |cx| {
+        for category in Category::SPENDING {
+            cx.hstack(move |cx| {
+                category_badge(cx, category, 34.0, theme);
+                cx.text(category.label())
+                    .text_style(TextStyle::body(theme))
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0));
+                Icon::system("checkmark", 16.0, theme.accent)
+                    .mount(cx)
+                    .hidden(category != category_of(store, id));
+            })
+            .gap(theme.s)
+            .align_items(Align::Center)
+            .min_height(Dimension::Px(theme.min_hit))
             .width(Dimension::Percent(100.0))
-            .on_tap(move || app.confirm_delete.set(Some(id)));
-
-        bottom_sheet(cx, "Move to", picker, theme, move |cx| {
-            for category in Category::SPENDING {
-                cx.hstack(move |cx| {
-                    category_badge(cx, category, 34.0, theme);
-                    cx.text(category.label())
-                        .text_style(TextStyle::body(theme))
-                        .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0));
-                    Icon::system("checkmark", 16.0, theme.accent)
-                        .mount(cx)
-                        .hidden(category != category_of(store, id));
-                })
-                .gap(theme.s)
-                .align_items(Align::Center)
-                .min_height(Dimension::Px(theme.min_hit))
-                .width(Dimension::Percent(100.0))
-                .a11y_role(A11yRole::Button)
-                .interactive_press()
-                .on_tap(move || {
-                    store.recategorize(id, category);
-                    picker.set(false);
-                    app.confirm(format!("Moved to {}", category.label()));
-                });
-            }
-        });
+            .a11y_role(A11yRole::Button)
+            .interactive_press()
+            .on_tap(move || {
+                store.recategorize(id, category);
+                picker.set(false);
+                app.confirm(format!("Moved to {}", category.label()));
+            });
+        }
     });
 }
 

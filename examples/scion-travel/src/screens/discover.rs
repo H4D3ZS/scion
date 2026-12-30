@@ -103,9 +103,11 @@ pub fn discover(cx: &mut UiContext<'_>, app: App) {
 fn editorial(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let vp = cx.viewport();
-    let rail = (vp.width * 0.74).clamp(220.0, 340.0);
     let trending = store.somewhere_new(6);
     let near = store.near_home(6);
+    let names = || trending.iter().chain(&near).map(|city| city.name.as_str());
+    let (rail, rail_height) = crate::ui::rail_size(vp, theme, (vp.width * 0.74).clamp(220.0, 340.0), names());
+    let (strip, _) = crate::ui::rail_size(vp, theme, 240.0, names());
     let collections = store.collections();
     let active = cx.create_signal(0usize);
     let currency = app.currency();
@@ -139,7 +141,7 @@ fn editorial(cx: &mut UiContext<'_>, app: App) {
     if !trending.is_empty() {
         section_heading(cx, "SOMEWHERE NEW", theme, None);
         let count = trending.len();
-        Carousel::new(count, 330.0, theme).gap(theme.m).mount(cx, active, move |cx| {
+        Carousel::new(count, rail_height, theme).gap(theme.m).mount(cx, active, move |cx| {
             for city in &trending {
                 rail_card(cx, app, city, rail);
             }
@@ -199,7 +201,7 @@ fn editorial(cx: &mut UiContext<'_>, app: App) {
         );
         cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
             for city in &near {
-                rail_card(cx, app, city, 240.0);
+                rail_card(cx, app, city, strip);
             }
         })
         .gap(theme.m)
@@ -259,14 +261,9 @@ pub fn search(cx: &mut UiContext<'_>, app: App) {
             })
             .text_style(TextStyle::label(theme).color(theme.ink_secondary))
             .flex_grow(1.0);
-            cx.text("Filters")
-                .text_style(TextStyle::label(theme).weight(700).color(theme.accent))
-                .a11y_label("Filters")
-                .a11y_role(A11yRole::Button)
-                .min_height(theme.min_hit)
-                .min_width(Dimension::Px(theme.min_hit))
-                .on_tap(move || router.push(Route::Filters));
+            link_button(cx, "Filters", theme).on_tap(move || router.push(Route::Filters));
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .width(Dimension::Percent(100.0));
 
@@ -410,6 +407,7 @@ pub fn filter_controls(cx: &mut UiContext<'_>, app: App, done: impl Fn() + Clone
             .flex_grow(1.0);
             stepper(cx, min_days, 0, 7, theme);
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .width(Dimension::Percent(100.0));
     })
@@ -428,8 +426,10 @@ pub fn filter_controls(cx: &mut UiContext<'_>, app: App, done: impl Fn() + Clone
     .width(Dimension::Percent(100.0));
 
     let close = done.clone();
-    cx.hstack(move |cx| {
-        button(cx, "Clear", ButtonVariant::Secondary, theme).flex_grow(1.0).on_tap(move || {
+    let fit = Fit::of(cx.viewport()).in_card(theme);
+    let half = fit.line("Show places", TextStyle::body(theme).weight(700)) + 2.0 * theme.l;
+    row_or_column(cx, fit.beside(theme.s, &[half, half]), theme.s, move |cx| {
+        button(cx, "Clear", ButtonVariant::Secondary, theme).on_tap(move || {
             regions.set(0);
             seasons.set(0);
             budgets.set(0);
@@ -437,13 +437,11 @@ pub fn filter_controls(cx: &mut UiContext<'_>, app: App, done: impl Fn() + Clone
             min_days.set(0);
             app.set_filter(Filter::default());
         });
-        button(cx, "Show places", ButtonVariant::Primary, theme).flex_grow(1.0).on_tap(move || {
+        button(cx, "Show places", ButtonVariant::Primary, theme).on_tap(move || {
             app.set_filter(read());
             close();
         });
-    })
-    .gap(theme.s)
-    .width(Dimension::Percent(100.0));
+    });
 }
 
 /// A heading over a row of chips bound to one bit of `mask` each.

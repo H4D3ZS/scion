@@ -1,0 +1,223 @@
+//! Components that have two forms, one for where their words fit in a line and one for where they do not: no word is broken in
+//! either, and what a finger, a keyboard and a screen reader find is the same in both.
+
+use scion_ui::prelude::*;
+
+/// Small phones at the usual size and larger ones at large type ask the same question. The last is a tablet.
+const SCREENS: [(f32, f32); 7] = [(320.0, 1.0), (320.0, 1.5), (320.0, 2.0), (375.0, 1.0), (393.0, 1.75), (393.0, 3.1), (834.0, 2.0)];
+
+struct Shown {
+    rt: Runtime,
+    layout: LayoutEngine,
+}
+
+impl Shown {
+    fn new(width: f32, font_scale: f32, body: impl FnOnce(&mut UiContext<'_>, Theme)) -> Self {
+        let mut rt = Runtime::with_viewport(Viewport { width, height: 900.0, font_scale, safe_insets: Insets::ZERO, ..Viewport::default() });
+        rt.build(|cx| {
+            let theme = Theme::light();
+            PageScaffold::new(theme).mount(cx, |cx| {
+                card(cx, theme, |cx| body(cx, theme));
+            });
+        });
+        Self::laid_out(rt)
+    }
+
+    /// Over the whole window, as a dialog is.
+    fn over(width: f32, font_scale: f32, body: impl FnOnce(&mut UiContext<'_>, Theme)) -> Self {
+        let mut rt = Runtime::with_viewport(Viewport { width, height: 900.0, font_scale, safe_insets: Insets::ZERO, ..Viewport::default() });
+        rt.build(|cx| {
+            cx.zstack(|cx| body(cx, Theme::light())).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0));
+        });
+        Self::laid_out(rt)
+    }
+
+    fn laid_out(rt: Runtime) -> Self {
+        let mut shown = Self { rt, layout: LayoutEngine::new() };
+        shown.settle();
+        shown
+    }
+
+    fn settle(&mut self) {
+        let _ = self.rt.flush_mutations();
+        let _ = self.layout.compute(&mut self.rt, &mut MockTextMeasurer::new());
+    }
+
+    /// Every word that is wider than its text's frame, and that a card on this screen would have room for.
+    fn broken(&self) -> Vec<String> {
+        let vp = self.rt.viewport();
+        let room = Fit::of(vp).in_card(Theme::light()).room();
+        let mut measurer = MockTextMeasurer::new();
+        let mut broken = Vec::new();
+        for (id, node) in self.rt.nodes() {
+            let (Some(text), Some(frame)) = (node.text.as_deref(), self.layout.frame(id)) else { continue };
+            let traits = TextTraits::parse(node.text_style.font_family.as_deref());
+            if frame.width <= 0.0 || node.resolved_visibility(&vp).hidden || traits.max_lines == 1 {
+                continue;
+            }
+            let size = node.resolved_font_size(&vp) * traits.effective_font_scale(vp.font_scale);
+            for word in text.split_whitespace() {
+                let wide = measurer.measure_with_traits(word, size, node.text_style.weight, traits, None).0;
+                if wide > frame.width + 0.5 && wide <= room {
+                    broken.push(format!("`{word}` of {text:?} needs {wide} and has {}", frame.width));
+                }
+            }
+        }
+        broken
+    }
+
+    /// `(label, is it selected, where)` of everything with `role`, in the order it is read out.
+    fn named(&self, role: A11yRole) -> Vec<(String, bool, Frame)> {
+        let mut found = Vec::new();
+        let mut open = vec![self.rt.root().expect("a tree")];
+        while let Some(id) = open.pop() {
+            let node = self.rt.get_node(id).expect("a node");
+            if node.a11y_role == role {
+                let is_selected = node.a11y_state == A11yState::selected(true);
+                found.push((node.a11y_label.clone().unwrap_or_default(), is_selected, self.layout.frame(id).expect("laid out")));
+            }
+            open.extend(node.children.iter().rev().copied());
+        }
+        found
+    }
+
+    fn tap(&mut self, label: &str) {
+        let id = self.rt.nodes().find(|(_, node)| node.a11y_label.as_deref() == Some(label)).expect(label).0;
+        assert!(self.rt.tap(id), "{label} takes a tap");
+        self.settle();
+    }
+}
+
+#[test]
+fn a_segmented_control_is_the_same_tabs_in_one_line_and_in_several() {
+    let labels = ["Checking", "Savings", "Credit", "Investments", "Cash"];
+    let mut forms = Vec::new();
+    for (width, scale) in SCREENS {
+        let mut shown = Shown::new(width, scale, |cx, theme| {
+            let picked = cx.create_signal(0usize);
+            segmented_control(cx, &labels, picked, theme);
+        });
+        let what = format!("{width} pt at {scale}x");
+        assert_eq!(shown.broken(), [""; 0], "{what}");
+        shown.tap("Investments");
+        let tabs = shown.named(A11yRole::Tab);
+        assert_eq!(tabs.iter().map(|(label, ..)| label.as_str()).collect::<Vec<_>>(), labels, "{what}: same names, same order");
+        assert_eq!(tabs.iter().map(|(_, on, _)| *on).collect::<Vec<_>>(), [false, false, false, true, false], "{what}");
+        assert!(tabs.iter().all(|(_, _, frame)| frame.height >= 44.0), "{what}: {tabs:?}");
+        forms.push(tabs.iter().any(|(_, _, frame)| frame.y > tabs[0].2.y));
+    }
+    assert!(forms.contains(&true) && forms.last() == Some(&false), "both forms were looked at: {forms:?}");
+}
+
+#[test]
+fn swipe_actions_drop_their_words_and_not_their_names() {
+    for (width, scale) in SCREENS {
+        let shown = Shown::new(width, scale, |cx, theme| {
+            let actions = vec![
+                SwipeAction::new("Pause", "pause.fill", theme.warning, || {}),
+                SwipeAction::delete(theme, || {}),
+            ];
+            swipe_action_row(cx, actions, theme, |cx| {
+                cx.text("Row");
+            });
+        });
+        assert_eq!(shown.broken(), [""; 0], "{width} pt at {scale}x");
+        let names: Vec<String> = shown.named(A11yRole::Button).into_iter().map(|(name, ..)| name).collect();
+        assert_eq!(names, ["Pause", "Delete"]);
+        let words = shown.rt.nodes().filter(|(_, n)| matches!(n.text.as_deref(), Some("Pause" | "Delete"))).count();
+        assert_eq!(words, if scale < 1.8 { 2 } else { 0 }, "{width} pt at {scale}x: both words or neither");
+    }
+}
+
+#[test]
+fn the_buttons_of_a_dialog_are_equal_beside_each_other_and_fill_the_card_below_each_other() {
+    for (width, scale) in SCREENS {
+        let shown = Shown::over(width, scale, |cx, theme| {
+            let open = cx.create_signal(true);
+            alert_dialog(cx, "Start over?", "Nothing can be recovered.", "Start over", open, theme, || {});
+        });
+        assert_eq!(shown.broken(), [""; 0], "{width} pt at {scale}x");
+        let of = |label: &str| {
+            let id = shown.rt.nodes().find(|(_, n)| n.text.as_deref() == Some(label)).expect(label).0;
+            shown.layout.frame(id).expect("laid out")
+        };
+        let (cancel, confirm) = (of("Cancel"), of("Start over"));
+        assert!((cancel.width - confirm.width).abs() <= 0.5, "{width} pt at {scale}x: {cancel:?} {confirm:?}");
+        assert!(confirm.x > cancel.x || confirm.y >= cancel.y + cancel.height, "the order stays: {cancel:?} {confirm:?}");
+    }
+}
+
+#[test]
+fn a_value_goes_below_its_label_and_neither_is_broken() {
+    for (width, scale) in SCREENS {
+        let shown = Shown::new(width, scale, |cx, theme| {
+            let (choice, day) = (cx.create_signal(0usize), cx.create_signal(CalendarDate::new(2026, 12, 9)));
+            let on = cx.create_signal(true);
+            key_value_row(cx, "Still to find", "$12,880.00", true, theme);
+            select_picker(cx, "Account", &["Everyday checking", "Investments"], choice, theme);
+            date_picker_row(cx, "Date", day, CalendarDate::new(2026, 1, 1), theme);
+            ListRow::new("Transactions", theme).icon("tray").trailing_text("1,204").grouped(true).mount(cx, || {});
+            toggle_switch(cx, "Carry what is left into next month", on, theme);
+            cx.hstack(|cx| {
+                for (name, figure) in [("Countries", "12"), ("Travelling", "2"), ("Kept", "$12.3k")] {
+                    stat_tile(cx, name, figure, theme).width(Dimension::Auto).flex_grow(1.0);
+                }
+            })
+            .flex_wrap(true)
+            .gap(theme.s);
+        });
+        assert_eq!(shown.broken(), [""; 0], "{width} pt at {scale}x");
+        let edge = width - 16.0;
+        for (id, node) in shown.rt.nodes().filter(|(_, n)| n.text.is_some()) {
+            let Some(frame) = shown.layout.frame(id) else { continue };
+            // The strip of days scrolls, and its own test is the picker's.
+            let is_day = node.text.as_deref().is_some_and(|t| t.len() <= 3);
+            assert!(is_day || frame.x + frame.width <= edge + 0.5, "{width} pt at {scale}x: {:?} {frame:?}", node.text);
+        }
+    }
+}
+
+/// They bring a card of their own, so they stand on the page itself.
+#[test]
+fn a_row_gives_up_its_ornaments_before_its_word() {
+    let mut forms = Vec::new();
+    for (width, scale) in SCREENS {
+        let shown = Shown::over(width, scale, |cx, theme| {
+            PageScaffold::new(theme).mount(cx, |cx| {
+                ListRow::new("Transactions", theme).icon("tray").trailing_text("1,204").mount(cx, || {});
+                list_row(cx, "magnifyingglass", "Search everything", theme);
+                let day = cx.create_signal(CalendarDate::new(2026, 12, 9));
+                calendar_picker(cx, day, CalendarDate::new(2026, 12, 9), theme);
+            });
+        });
+        assert_eq!(shown.broken(), [""; 0], "{width} pt at {scale}x");
+        let rows = shown.named(A11yRole::Button);
+        let names: Vec<&str> = rows.iter().map(|(name, ..)| name.as_str()).take(4).collect();
+        assert_eq!(names, ["Transactions, 1,204", "Search everything", "Previous month", "Next month"]);
+        // The chevrons of the calendar are what its buttons show, and stay.
+        forms.push(shown.rt.nodes().filter(|(_, node)| node.image.is_some()).count() - 2);
+    }
+    assert!(forms.contains(&4) && forms.iter().any(|symbols| *symbols < 4), "with its symbol and without: {forms:?}");
+}
+
+#[test]
+fn an_action_beside_a_heading_stands_in_the_middle_of_what_can_be_tapped() {
+    let shown = Shown::new(393.0, 1.0, |cx, theme| {
+        cx.hstack(|cx| {
+            cx.text("ACCOUNTS").text_style(TextStyle::label(theme)).flex_grow(1.0);
+            link_button(cx, "See all", theme).on_tap(|| {});
+        })
+        .flex_wrap(true)
+        .align_items(Align::Center);
+    });
+    let of = |text: &str| {
+        let id = shown.rt.nodes().find(|(_, n)| n.text.as_deref() == Some(text)).expect(text).0;
+        shown.layout.frame(id).expect("laid out")
+    };
+    let (heading, action) = (of("ACCOUNTS"), of("See all"));
+    let middle = |frame: Frame| frame.y + frame.height / 2.0;
+    assert!((middle(heading) - middle(action)).abs() <= 0.5, "{heading:?} {action:?}");
+    let button = &shown.named(A11yRole::Button)[0];
+    assert!(button.0 == "See all" && button.2.height >= 44.0 && button.2.width >= 44.0, "{button:?}");
+    assert!((button.2.x + button.2.width - action.x - action.width).abs() <= 0.5, "it ends where the row ends");
+}

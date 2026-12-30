@@ -18,8 +18,10 @@ use scion_core::{
 };
 
 use crate::components::tab_dock;
+use crate::fit::fixed_place;
 use crate::icon::Icon;
 use crate::theme::Theme;
+use crate::typography::{TextStyle, Typography};
 
 /// Semantic tag for a scroll container that resets to `(0, 0)` when its reset key changes.
 pub const SCROLL_RESET_TAG: &str = "scion:scroll-reset";
@@ -105,11 +107,13 @@ pub fn nav_rail<'a>(
         .iter()
         .map(|(i, l)| ((*i).to_string(), (*l).to_string()))
         .collect();
+    let brand_style = fixed_place(TextStyle::body(theme).weight(800), &brand, NAV_RAIL_WIDTH - 2.0 * theme.s);
+    let longest = items.iter().map(|(_, l)| l.as_str()).max_by_key(|l| l.chars().count()).unwrap_or("");
+    let label_style = fixed_place(TextStyle::caption(theme).weight(600), longest, 70.0);
     cx.vstack(move |cx| {
+        // The rail has one width, so the brand and the names in it grow only until they fill it.
         cx.text(brand)
-            .font_size(theme.body)
-            .font_weight(800)
-            .text_color(theme.ink)
+            .text_style(brand_style)
             .a11y_role(A11yRole::Header)
             .padding(Insets::symmetric(theme.m, 0.0));
         for (i, (symbol, label)) in items.into_iter().enumerate() {
@@ -129,8 +133,7 @@ pub fn nav_rail<'a>(
                         });
                     });
                 cx.text(label)
-                    .font_size(theme.caption)
-                    .font_weight(600)
+                    .text_style(label_style)
                     .reactive(move |patch| {
                         patch.set_text_color(if active_label(i) {
                             theme.ink

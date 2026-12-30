@@ -58,63 +58,71 @@ pub fn country(cx: &mut UiContext<'_>, app: App, id: u32) {
             })
             .hero(stage_key(place));
             super::column(cx, theme, move |cx| {
-                prose(cx, summary, theme);
-                card(cx, theme, move |cx| {
-                    cx.hstack(move |cx| {
-                        fact(cx, "text.bubble", "Language", &language, theme);
-                        fact(cx, "banknote", "Currency", &currency, theme);
-                    })
-                    .flex_wrap(true)
-                    .width(Dimension::Percent(100.0));
-                    divider(cx, theme);
-                    cx.hstack(move |cx| {
-                        fact(cx, season.symbol(), "Best season", season.months(), theme);
-                        fact(cx, "wallet.pass", "A day costs", &money(budget.per_day(), &unit), theme);
-                    })
-                    .flex_wrap(true)
-                    .width(Dimension::Percent(100.0));
-                })
-                .gap(0.0)
-                .padding(Theme::inset(theme.xs));
-                StatusBanner::info(visa, theme).title("Getting in").mount(cx);
-                interest_row(cx, &interests, theme);
-
-                if cities.is_empty() {
-                    crate::ui::nothing_here(
-                        cx,
-                        "building.2",
-                        "No cities yet",
-                        "Nothing in this country has been written up.",
-                        theme,
-                        None,
-                    );
-                } else {
-                    section_heading(cx, "WHERE TO GO", theme, None);
-                    for city in &cities {
-                        city_card(cx, app, city);
-                    }
-                    section_heading(cx, "IN PICTURES", theme, None);
-                    let tiles = cities.clone();
-                    ResponsiveGrid::columns(2, 3, 4).gap(2.0).mount(cx, move |cx| {
-                        for city in tiles {
-                            let (city_id, city_name) = (city.id, city.name.clone());
-                            let tile_seed = 200 + city_id;
-                            let spoken = alt_text(&city_name);
-                            cx.zstack(move |cx| {
-                                plate(cx, tile_seed, &city_name, theme).a11y_hidden(true);
+                two_columns(
+                    cx,
+                    theme,
+                    move |cx| {
+                        prose(cx, summary, theme);
+                        card(cx, theme, move |cx| {
+                            cx.hstack(move |cx| {
+                                fact(cx, "text.bubble", "Language", &language, theme);
+                                fact(cx, "banknote", "Currency", &currency, theme);
                             })
-                            .aspect_ratio(1.0)
-                            .width(Dimension::Percent(100.0))
-                            .min_width(Dimension::Px(0.0))
-                            .min_height(Dimension::Px(44.0))
-                            .background(theme.stage)
-                            .a11y_label(spoken)
-                            .a11y_role(A11yRole::Button)
-                            .interactive_press()
-                            .on_tap(move || app.router.push(Route::Gallery(city_id)));
+                            .flex_wrap(true)
+                            .width(Dimension::Percent(100.0));
+                            divider(cx, theme);
+                            cx.hstack(move |cx| {
+                                fact(cx, season.symbol(), "Best season", season.months(), theme);
+                                fact(cx, "wallet.pass", "A day costs", &money(budget.per_day(), &unit), theme);
+                            })
+                            .flex_wrap(true)
+                            .width(Dimension::Percent(100.0));
+                        })
+                        .gap(0.0)
+                        .padding(Theme::inset(theme.xs));
+                        StatusBanner::info(visa, theme).title("Getting in").mount(cx);
+                        interest_row(cx, &interests, theme);
+
+                    },
+                    move |cx| {
+                        if cities.is_empty() {
+                            crate::ui::nothing_here(
+                                cx,
+                                "building.2",
+                                "No cities yet",
+                                "Nothing in this country has been written up.",
+                                theme,
+                                None,
+                            );
+                        } else {
+                            section_heading(cx, "WHERE TO GO", theme, None);
+                            for city in &cities {
+                                city_card(cx, app, city);
+                            }
+                            section_heading(cx, "IN PICTURES", theme, None);
+                            let tiles = cities.clone();
+                            ResponsiveGrid::columns(2, 3, 4).gap(2.0).mount(cx, move |cx| {
+                                for city in tiles {
+                                    let (city_id, city_name) = (city.id, city.name.clone());
+                                    let tile_seed = 200 + city_id;
+                                    let spoken = alt_text(&city_name);
+                                    cx.zstack(move |cx| {
+                                        plate(cx, tile_seed, &city_name, theme).a11y_hidden(true);
+                                    })
+                                    .aspect_ratio(1.0)
+                                    .width(Dimension::Percent(100.0))
+                                    .min_width(Dimension::Px(0.0))
+                                    .min_height(Dimension::Px(44.0))
+                                    .background(theme.stage)
+                                    .a11y_label(spoken)
+                                    .a11y_role(A11yRole::Button)
+                                    .interactive_press()
+                                    .on_tap(move || app.router.push(Route::Gallery(city_id)));
+                                }
+                            });
                         }
-                    });
-                }
+                    },
+                );
             });
         },
     );
@@ -143,11 +151,10 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
     let (rail_unit, row_unit) = (unit.clone(), unit.clone());
     let has_highlights = !highlights.is_empty();
     let active = cx.create_signal(0usize);
-    let rail = (cx.viewport().width * 0.70).clamp(200.0, 320.0);
-    // The stage is the card: a 3:2 picture and the three lines under it, grown with the type. A
-    // stage taller than that is a band of nothing between the cards and the dots, which is what
-    // the emulator showed.
-    let rail_stage = rail * 2.0 / 3.0 + 108.0 * cx.viewport().font_scale;
+    // The stage is the card. One taller than that leaves a band of nothing between the cards and the dots.
+    let usual = (cx.viewport().width * 0.70).clamp(200.0, 320.0);
+    let (rail, rail_stage) =
+        crate::ui::rail_size(cx.viewport(), theme, usual, attractions.iter().map(|a| a.name.as_str()));
 
     super::collapsing(
         cx,
@@ -167,27 +174,35 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
         },
         move |cx| {
             super::column(cx, theme, move |cx| {
-                prose(cx, summary, theme);
-                card(cx, theme, move |cx| {
-                    cx.hstack(move |cx| {
-                        fact(cx, "thermometer.medium", "Warmest", &temperature(warmth, units), theme);
-                        fact(cx, "calendar", "Worth", &days(ideal), theme);
-                        fact(cx, "wallet.pass", "A day", &money(cost, &unit), theme);
-                    })
-                    .flex_wrap(true)
-                    .width(Dimension::Percent(100.0));
-                })
-                .gap(0.0)
-                .padding(Theme::inset(theme.xs));
-                interest_row(cx, &interests, theme);
-                if let Some(country) = country {
-                    let (country_id, label) = (country.id, format!("More of {}", country.name));
-                    ListRow::new(label, theme)
-                        .icon(country.region.symbol())
-                        .subtitle(crate::ui::country_line(&country))
-                        .mount(cx, move || app.router.push(Route::Country(country_id)));
-                }
+                two_columns(
+                    cx,
+                    theme,
+                    move |cx| {
+                        prose(cx, summary, theme);
+                    },
+                    move |cx| {
+                        card(cx, theme, move |cx| {
+                            cx.hstack(move |cx| {
+                                fact(cx, "thermometer.medium", "Warmest", &temperature(warmth, units), theme);
+                                fact(cx, "calendar", "Worth", &days(ideal), theme);
+                                fact(cx, "wallet.pass", "A day", &money(cost, &unit), theme);
+                            })
+                            .flex_wrap(true)
+                            .width(Dimension::Percent(100.0));
+                        })
+                        .gap(0.0)
+                        .padding(Theme::inset(theme.xs));
+                        interest_row(cx, &interests, theme);
+                        if let Some(country) = country {
+                            let (country_id, label) = (country.id, format!("More of {}", country.name));
+                            ListRow::new(label, theme)
+                                .icon(country.region.symbol())
+                                .subtitle(crate::ui::country_line(&country))
+                                .mount(cx, move || app.router.push(Route::Country(country_id)));
+                        }
 
+                    },
+                );
                 if has_highlights {
                     section_heading(cx, "HIGHLIGHTS", theme, None);
                 }
@@ -227,50 +242,58 @@ pub fn city(cx: &mut UiContext<'_>, app: App, id: u32) {
                     );
                     return;
                 }
-                section_heading(cx, "EVERYTHING TO SEE", theme, None);
-                for attraction in &attractions {
-                    let attraction_id = attraction.id;
-                    ListRow::new(attraction.name.clone(), theme)
-                        .icon("mappin.and.ellipse")
-                        .subtitle(attraction_line(attraction, &row_unit))
-                        .mount(cx, move || app.router.push(Route::Attraction(attraction_id)));
-                }
-                // The map teaser: a plan of the city with its pins, as a card that opens the map.
-                section_heading(cx, "ON THE MAP", theme, None);
                 let pins = attractions.len();
-                cx.hstack(move |cx| {
-                    cx.zstack(move |cx| {
-                        Icon::system("map", 22.0, theme.accent).mount(cx).a11y_hidden(true);
-                    })
-                    .width(Dimension::Px(48.0))
-                    .height(Dimension::Px(48.0))
-                    .justify_content(Justify::Center)
-                    .align_items(Align::Center)
-                    .corner_radius(theme.radius_card)
-                    .background(theme.accent_soft);
-                    cx.vstack(move |cx| {
-                        cx.text(format!("{pins} places, plotted"))
-                            .text_style(TextStyle::body(theme).weight(700));
-                        cx.text("A drawn plan, not a real map.")
-                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                    })
-                    .gap(2.0)
-                    .flex_grow(1.0)
-                    .min_width(Dimension::Px(0.0));
-                    Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
-                })
-                .gap(theme.m)
-                .align_items(Align::Center)
-                .padding(Theme::inset(theme.l))
-                .width(Dimension::Percent(100.0))
-                .corner_radius(theme.radius_card)
-                .background(theme.surface_elevated)
-                .border(theme.hairline_width, theme.hairline)
-                .a11y_group()
-                .a11y_label(format!("Map of this city, {pins} places plotted"))
-                .a11y_role(A11yRole::Button)
-                .interactive_press()
-                .on_tap(move || app.router.push(Route::Map(id)));
+                two_columns(
+                    cx,
+                    theme,
+                    move |cx| {
+                        section_heading(cx, "EVERYTHING TO SEE", theme, None);
+                        for attraction in &attractions {
+                            let attraction_id = attraction.id;
+                            ListRow::new(attraction.name.clone(), theme)
+                                .icon("mappin.and.ellipse")
+                                .subtitle(attraction_line(attraction, &row_unit))
+                                .mount(cx, move || app.router.push(Route::Attraction(attraction_id)));
+                        }
+                    },
+                    move |cx| {
+                        // The map teaser: a plan of the city with its pins, as a card that opens the map.
+                        section_heading(cx, "ON THE MAP", theme, None);
+                        cx.hstack(move |cx| {
+                            cx.zstack(move |cx| {
+                                Icon::system("map", 22.0, theme.accent).mount(cx).a11y_hidden(true);
+                            })
+                            .width(Dimension::Px(48.0))
+                            .height(Dimension::Px(48.0))
+                            .justify_content(Justify::Center)
+                            .align_items(Align::Center)
+                            .corner_radius(theme.radius_card)
+                            .background(theme.accent_soft);
+                            cx.vstack(move |cx| {
+                                cx.text(format!("{pins} places, plotted"))
+                                    .text_style(TextStyle::body(theme).weight(700));
+                                cx.text("A drawn plan, not a real map.")
+                                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                            })
+                            .gap(2.0)
+                            .flex_grow(1.0)
+                            .min_width(Dimension::Px(0.0));
+                            Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+                        })
+                        .gap(theme.m)
+                        .align_items(Align::Center)
+                        .padding(Theme::inset(theme.l))
+                        .width(Dimension::Percent(100.0))
+                        .corner_radius(theme.radius_card)
+                        .background(theme.surface_elevated)
+                        .border(theme.hairline_width, theme.hairline)
+                        .a11y_group()
+                        .a11y_label(format!("Map of this city, {pins} places plotted"))
+                        .a11y_role(A11yRole::Button)
+                        .interactive_press()
+                        .on_tap(move || app.router.push(Route::Map(id)));
+                    },
+                );
             });
         },
     );
@@ -324,45 +347,53 @@ pub fn attraction(cx: &mut UiContext<'_>, app: App, id: u32) {
                 }
             });
             super::column(cx, theme, move |cx| {
-                cx.vstack(move |cx| {
-                    cx.text(kind.to_uppercase()).text_style(
-                        TextStyle::caption(theme).weight(800).color(theme.accent).letter_spacing(0.1),
-                    );
-                    editorial_title(cx, name.clone(), theme);
-                    cx.text(format!("{tagline} \u{b7} {city_name}"))
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                })
-                .gap(theme.xs)
-                .width(Dimension::Percent(100.0));
-                prose(cx, summary, theme);
-                card(cx, theme, move |cx| {
-                    cx.hstack(move |cx| {
-                        fact(cx, "clock", "Allow", &duration(minutes), theme);
-                        fact(cx, "ticket", "Entry", &entry_price(price, &unit), theme);
-                    })
-                    .flex_wrap(true)
-                    .width(Dimension::Percent(100.0));
-                    divider(cx, theme);
-                    key_value_row(cx, "Open", hours, false, theme);
-                })
-                .gap(0.0)
-                .padding(Theme::inset(theme.xs));
-                StatusBanner::info(tip, theme).title("Worth knowing").mount(cx);
-                interest_row(cx, &interests, theme);
-                button(cx, "Add to a list", ButtonVariant::Secondary, theme)
-                    .width(Dimension::Percent(100.0))
-                    .on_tap(move || app.filing.set(Some(place)));
+                two_columns(
+                    cx,
+                    theme,
+                    move |cx| {
+                        cx.vstack(move |cx| {
+                            cx.text(kind.to_uppercase()).text_style(
+                                TextStyle::caption(theme).weight(800).color(theme.accent).letter_spacing(0.1),
+                            );
+                            editorial_title(cx, name.clone(), theme);
+                            cx.text(format!("{tagline} \u{b7} {city_name}"))
+                                .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                        })
+                        .gap(theme.xs)
+                        .width(Dimension::Percent(100.0));
+                        prose(cx, summary, theme);
+                        card(cx, theme, move |cx| {
+                            cx.hstack(move |cx| {
+                                fact(cx, "clock", "Allow", &duration(minutes), theme);
+                                fact(cx, "ticket", "Entry", &entry_price(price, &unit), theme);
+                            })
+                            .flex_wrap(true)
+                            .width(Dimension::Percent(100.0));
+                            divider(cx, theme);
+                            key_value_row(cx, "Open", hours, false, theme);
+                        })
+                        .gap(0.0)
+                        .padding(Theme::inset(theme.xs));
+                    },
+                    move |cx| {
+                        StatusBanner::info(tip, theme).title("Worth knowing").mount(cx);
+                        interest_row(cx, &interests, theme);
+                        button(cx, "Add to a list", ButtonVariant::Secondary, theme)
+                            .width(Dimension::Percent(100.0))
+                            .on_tap(move || app.filing.set(Some(place)));
 
-                if !nearby.is_empty() {
-                    section_heading(cx, "ALSO IN THIS CITY", theme, None);
-                    for other in &nearby {
-                        let other_id = other.id;
-                        ListRow::new(other.name.clone(), theme)
-                            .icon("mappin.and.ellipse")
-                            .subtitle(other.tagline.clone())
-                            .mount(cx, move || app.router.push(Route::Attraction(other_id)));
-                    }
-                }
+                        if !nearby.is_empty() {
+                            section_heading(cx, "ALSO IN THIS CITY", theme, None);
+                            for other in &nearby {
+                                let other_id = other.id;
+                                ListRow::new(other.name.clone(), theme)
+                                    .icon("mappin.and.ellipse")
+                                    .subtitle(other.tagline.clone())
+                                    .mount(cx, move || app.router.push(Route::Attraction(other_id)));
+                            }
+                        }
+                    },
+                );
             });
         },
     );

@@ -1056,3 +1056,33 @@ fn a_child_that_must_not_be_pressed_says_so_only_where_a_row_can_wrap() {
     let _ = engine.compute(&mut rt, &mut MockTextMeasurer::new());
     assert_eq!(engine.frame(name).expect("laid out").width, 40.0, "as before: the other child stays on the screen");
 }
+
+/// Four tiles with padding: the longest word of each stays whole in every line they make.
+#[test]
+fn padded_tiles_of_a_row_that_wraps_keep_their_words() {
+    for width in (260..=420).step_by(4) {
+        let mut rt = Runtime::with_viewport(Viewport { width: width as f32, height: 900.0, font_scale: 2.0, safe_insets: Insets::ZERO, ..Viewport::default() });
+        let mut texts = Vec::new();
+        rt.build(|cx| {
+            cx.hstack(|cx| {
+                for label in ["Continental", "Collector", "Organised", "Planner"] {
+                    cx.vstack(|cx| texts.push((label, cx.text(label).font_size(11.0).font_weight(700).id())))
+                        .align_items(Align::Center)
+                        .padding(Insets::all(12.0))
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
+                }
+            })
+            .flex_wrap(true)
+            .gap(8.0)
+            .width(Dimension::Percent(100.0));
+        });
+        let mut engine = LayoutEngine::new();
+        let _ = engine.compute(&mut rt, &mut MockTextMeasurer::new());
+        for (label, id) in texts {
+            let frame = engine.frame(id).expect("laid out");
+            let whole = label.len() as f32 * 22.0 * 0.63;
+            assert!(frame.width + 0.5 >= whole, "{label} at {width}: {} of {whole}", frame.width);
+        }
+    }
+}

@@ -206,7 +206,7 @@ pub(crate) fn to_taffy_style(
         && presses(layout.min_width)
     {
         if row_wraps {
-            style.min_size.width = LengthPercentageAuto::auto().into();
+            style.min_size.width = LengthPercentageAuto::auto();
             if layout.max_width == Dimension::Auto {
                 style.max_size.width = percent(1.0);
             }

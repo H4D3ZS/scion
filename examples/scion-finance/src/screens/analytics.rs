@@ -7,7 +7,7 @@ use crate::domain::report;
 use crate::domain::search::Filter;
 use crate::format::{compact_money, delta_percent, money, month_title, percent};
 use crate::routes::Route;
-use crate::ui::{App, category_badge, name_width, nothing_here, section_heading, transaction_row};
+use crate::ui::{App, category_badge, nothing_here, section_heading, transaction_row};
 
 /// 16 — the month's spending, by share and by size.
 pub fn analytics(cx: &mut UiContext<'_>, app: App) {
@@ -59,82 +59,88 @@ fn month_figures(cx: &mut UiContext<'_>, app: App, at: Day) {
             color: theme.ink_muted,
         });
     }
-    card(cx, theme, move |cx| {
-        donut_chart(cx, &segments, 180.0, "Spent", compact_money(spent, &total_unit), theme);
-        if let Some(delta) = delta_percent(spent, before) {
-            status_pill(
-                cx,
-                format!("{delta} on last month"),
-                if spent > before { Tone::Danger } else { Tone::Success },
-                theme,
-            );
-        }
-    })
-    .gap(theme.s)
-    .align_items(Align::Center);
+    two_columns(
+        cx,
+        theme,
+        move |cx| {
+            card(cx, theme, move |cx| {
+                donut_chart(cx, &segments, 180.0, "Spent", compact_money(spent, &total_unit), theme);
+                if let Some(delta) = delta_percent(spent, before) {
+                    status_pill(
+                        cx,
+                        format!("{delta} on last month"),
+                        if spent > before { Tone::Danger } else { Tone::Success },
+                        theme,
+                    );
+                }
+            })
+            .gap(theme.s)
+            .align_items(Align::Center);
 
-    section_heading(cx, "BY CATEGORY", theme, None);
-    let rows = by_category.clone();
-    let row_unit = unit.clone();
-    let name_room = name_width(cx.viewport());
-    card(cx, theme, move |cx| {
-        for (index, (category, amount)) in rows.iter().enumerate() {
-            if index > 0 {
-                divider(cx, theme);
-            }
-            let (category, amount) = (*category, *amount);
-            let share = if spent > 0 { amount as f32 / spent as f32 } else { 0.0 };
-            let unit = row_unit.clone();
-            cx.vstack(move |cx| {
-                cx.hstack(move |cx| {
-                    category_badge(cx, category, 32.0, theme);
+        },
+        move |cx| {
+            section_heading(cx, "BY CATEGORY", theme, None);
+            let rows = by_category.clone();
+            let row_unit = unit.clone();
+            card(cx, theme, move |cx| {
+                for (index, (category, amount)) in rows.iter().enumerate() {
+                    if index > 0 {
+                        divider(cx, theme);
+                    }
+                    let (category, amount) = (*category, *amount);
+                    let share = if spent > 0 { amount as f32 / spent as f32 } else { 0.0 };
+                    let unit = row_unit.clone();
                     cx.vstack(move |cx| {
-                        cx.text(category.label()).text_style(TextStyle::body(theme).weight(600));
-                        cx.text(percent(share))
-                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
-                    })
-                    .gap(2.0)
-                    .width(Dimension::Px(name_room))
-                    .flex_grow(1.0)
-                    .min_width(Dimension::Px(0.0));
-                    cx.text(money(amount, &unit))
-                        .text_style(TextStyle::body(theme).weight(700).tabular())
-                        .max_lines(1);
-                })
-                .flex_wrap(true)
-                .gap(theme.s)
-                .align_items(Align::Center)
-                .width(Dimension::Percent(100.0));
-                cx.zstack(move |cx| {
-                    cx.view(|_| {})
-                        .width(Dimension::Percent((share * 100.0).clamp(1.0, 100.0)))
+                        cx.hstack(move |cx| {
+                            category_badge(cx, category, 32.0, theme);
+                            cx.vstack(move |cx| {
+                                cx.text(category.label()).text_style(TextStyle::body(theme).weight(600));
+                                cx.text(percent(share))
+                                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary).tabular());
+                            })
+                            .gap(2.0)
+                            .flex_grow(1.0)
+                            .min_width(Dimension::Px(0.0));
+                            cx.text(money(amount, &unit))
+                                .text_style(TextStyle::body(theme).weight(700).tabular())
+                                .max_lines(1);
+                        })
+                        .flex_wrap(true)
+                        .gap(theme.s)
+                        .align_items(Align::Center)
+                        .width(Dimension::Percent(100.0));
+                        cx.zstack(move |cx| {
+                            cx.view(|_| {})
+                                .width(Dimension::Percent((share * 100.0).clamp(1.0, 100.0)))
+                                .height(Dimension::Px(6.0))
+                                .corner_radius(3.0)
+                                .background(category.color());
+                        })
+                        .width(Dimension::Percent(100.0))
                         .height(Dimension::Px(6.0))
                         .corner_radius(3.0)
-                        .background(category.color());
-                })
-                .width(Dimension::Percent(100.0))
-                .height(Dimension::Px(6.0))
-                .corner_radius(3.0)
-                .justify_content(Justify::Start)
-                .background(theme.chip_bg);
+                        .justify_content(Justify::Start)
+                        .background(theme.chip_bg);
+                    })
+                    .gap(theme.xs)
+                    .padding(Theme::inset_vh(theme.s, theme.m))
+                    .width(Dimension::Percent(100.0))
+                    .entrance_stagger(index, DEFAULT_STAGGER_MS)
+                    .a11y_group()
+                    .a11y_label(format!("{}, {}, {}", category.label(), money(amount, &row_unit), percent(share)))
+                    .a11y_role(A11yRole::Button)
+                    .interactive_press()
+                    .on_tap(move || router.push(Route::CategoryDetail(category)));
+                }
             })
-            .gap(theme.xs)
-            .padding(Theme::inset_vh(theme.s, theme.m))
-            .width(Dimension::Percent(100.0))
-            .entrance_stagger(index, DEFAULT_STAGGER_MS)
-            .a11y_group()
-            .a11y_label(format!("{}, {}, {}", category.label(), money(amount, &row_unit), percent(share)))
-            .a11y_role(A11yRole::Button)
-            .interactive_press()
-            .on_tap(move || router.push(Route::CategoryDetail(category)));
-        }
-    })
-    .gap(0.0)
-    .padding(Insets::all(0.0));
+            .gap(0.0)
+            .padding(Insets::all(0.0));
 
-    button(cx, "Income against expense", ButtonVariant::Secondary, theme)
-        .width(Dimension::Percent(100.0))
-        .on_tap(move || router.push(Route::CashFlow));
+            button(cx, "Income against expense", ButtonVariant::Secondary, theme)
+                .width(Dimension::Percent(100.0))
+                .on_tap(move || router.push(Route::CashFlow));
+        },
+    );
 }
 
 /// The month this screen and the budget pages are looking at.
@@ -185,84 +191,89 @@ pub fn category_detail(cx: &mut UiContext<'_>, app: App, category: Category) {
     let average = if totals.is_empty() { 0 } else { totals.iter().sum::<i64>() / totals.len() as i64 };
     let lines = store.transactions(&Filter { categories: vec![category], ..Filter::default() });
 
-    super::pushed(cx, app, category.label(), move |cx| {
+    super::pushed_wide(cx, app, category.label(), move |cx| {
         let unit = currency.clone();
         let summary_unit = unit.clone();
-        // What "$112.92" needs. Where large type leaves less beside the pill, the pill goes below.
-        let headline_room = (88.0 * cx.viewport().font_scale).min(230.0);
-        card(cx, theme, move |cx| {
-            cx.hstack(move |cx| {
-                category_badge(cx, category, 48.0, theme);
-                let headline = money(this_month, &summary_unit);
-                let pill = compact_money(average, &summary_unit);
-                cx.vstack(move |cx| {
-                    cx.text(headline)
-                        .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6))
-                        .max_lines(1);
-                    cx.text("this month").text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                })
-                .gap(2.0)
-                .width(Dimension::Px(headline_room))
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-                status_pill(
-                    cx,
-                    format!("avg {pill}"),
-                    if this_month > average { Tone::Warning } else { Tone::Success },
-                    theme,
-                );
-            })
-            .flex_wrap(true)
-            .gap(theme.m)
-            .align_items(Align::Center)
-            .width(Dimension::Percent(100.0));
-        });
+        two_columns(
+            cx,
+            theme,
+            move |cx| {
+                card(cx, theme, move |cx| {
+                    cx.hstack(move |cx| {
+                        category_badge(cx, category, 48.0, theme);
+                        let headline = money(this_month, &summary_unit);
+                        let pill = compact_money(average, &summary_unit);
+                        cx.vstack(move |cx| {
+                            cx.text(headline)
+                                .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6))
+                                .max_lines(1);
+                            cx.text("this month").text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                        })
+                        .gap(2.0)
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
+                        status_pill(
+                            cx,
+                            format!("avg {pill}"),
+                            if this_month > average { Tone::Warning } else { Tone::Success },
+                            theme,
+                        );
+                    })
+                    .flex_wrap(true)
+                    .gap(theme.m)
+                    .align_items(Align::Center)
+                    .width(Dimension::Percent(100.0));
+                });
 
-        section_heading(cx, "SIX MONTHS", theme, None);
-        let bars: Vec<ChartBar> = labels
-            .iter()
-            .zip(&totals)
-            .map(|(label, amount)| ChartBar {
-                label: label.clone(),
-                value: *amount as f32 / 100.0,
-                color: Some(category.color()),
-            })
-            .collect();
-        card(cx, theme, move |cx| {
-            bar_chart(cx, &bars, 170.0, theme);
-        });
+                section_heading(cx, "SIX MONTHS", theme, None);
+                let bars: Vec<ChartBar> = labels
+                    .iter()
+                    .zip(&totals)
+                    .map(|(label, amount)| ChartBar {
+                        label: label.clone(),
+                        value: *amount as f32 / 100.0,
+                        color: Some(category.color()),
+                    })
+                    .collect();
+                card(cx, theme, move |cx| {
+                    bar_chart(cx, &bars, 170.0, theme);
+                });
 
-        // Who this category was paid to, biggest first.
-        let merchants = report::payees(&lines, 5);
-        if !merchants.is_empty() {
-            section_heading(cx, "WHERE IT WENT", theme, None);
-            let merchant_unit = unit.clone();
-            card(cx, theme, move |cx| {
-                for (index, (name, total)) in merchants.iter().enumerate() {
-                    if index > 0 {
-                        divider(cx, theme);
+            },
+            move |cx| {
+                // Who this category was paid to, biggest first.
+                let merchants = report::payees(&lines, 5);
+                if !merchants.is_empty() {
+                    section_heading(cx, "WHERE IT WENT", theme, None);
+                    let merchant_unit = unit.clone();
+                    card(cx, theme, move |cx| {
+                        for (index, (name, total)) in merchants.iter().enumerate() {
+                            if index > 0 {
+                                divider(cx, theme);
+                            }
+                            key_value_row(cx, name.clone(), money(*total, &merchant_unit), true, theme);
+                        }
+                    })
+                    .gap(0.0);
+                }
+
+                section_heading(cx, "EVERY LINE", theme, None);
+                if lines.is_empty() {
+                    nothing_here(cx, "tray", "Nothing here", "No spending in this category yet.", theme);
+                    return;
+                }
+                card(cx, theme, move |cx| {
+                    for (index, t) in lines.iter().take(30).enumerate() {
+                        if index > 0 {
+                            divider(cx, theme);
+                        }
+                        transaction_row(cx, t, app, true);
                     }
-                    key_value_row(cx, name.clone(), money(*total, &merchant_unit), true, theme);
-                }
-            })
-            .gap(0.0);
-        }
-
-        section_heading(cx, "EVERY LINE", theme, None);
-        if lines.is_empty() {
-            nothing_here(cx, "tray", "Nothing here", "No spending in this category yet.", theme);
-            return;
-        }
-        card(cx, theme, move |cx| {
-            for (index, t) in lines.iter().take(30).enumerate() {
-                if index > 0 {
-                    divider(cx, theme);
-                }
-                transaction_row(cx, t, app, true);
-            }
-        })
-        .gap(0.0)
-        .padding(Insets::all(0.0));
+                })
+                .gap(0.0)
+                .padding(Insets::all(0.0));
+            },
+        );
     });
 }
 
@@ -278,70 +289,74 @@ pub fn cash_flow(cx: &mut UiContext<'_>, app: App) {
     let total_in: i64 = flow.iter().map(|(_, earned, _)| *earned).sum();
     let total_out: i64 = flow.iter().map(|(_, _, spent)| *spent).sum();
 
-    super::pushed(cx, app, "Cash flow", move |cx| {
+    super::pushed_wide(cx, app, "Cash flow", move |cx| {
         let unit = currency.clone();
         let tile_unit = unit.clone();
-        // What "$9.5k" needs with the tile's padding. Where three do not fit side by side the last goes below.
-        let tile = 32.0 + (76.0 * cx.viewport().font_scale).min(240.0);
-        cx.hstack(move |cx| {
-            stat_tile(cx, "In", compact_money(total_in, &tile_unit), theme)
-                .width(Dimension::Px(tile))
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-            stat_tile(cx, "Out", compact_money(total_out, &tile_unit), theme)
-                .width(Dimension::Px(tile))
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-            stat_tile(cx, "Kept", compact_money(total_in - total_out, &tile_unit), theme)
-                .width(Dimension::Px(tile))
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-        })
-        .flex_wrap(true)
-        .gap(theme.s)
-        .width(Dimension::Percent(100.0));
-
-        section_heading(cx, "SIX MONTHS", theme, None);
-        let series = vec![
-            LineSeries { label: "In".into(), points: earned, color: Some(theme.success), fill: true },
-            LineSeries { label: "Out".into(), points: spent, color: Some(theme.danger), fill: false },
-        ];
-        card(cx, theme, move |cx| {
-            line_chart(cx, &label_refs, &series, 200.0, theme);
-        });
-
-        section_heading(cx, "MONTH BY MONTH", theme, None);
-        let table_unit = unit.clone();
-        let name_room = name_width(cx.viewport());
-        card(cx, theme, move |cx| {
-            for (index, (month, earned, spent)) in flow.iter().enumerate() {
-                if index > 0 {
-                    divider(cx, theme);
-                }
-                let kept = earned - spent;
-                let unit = table_unit.clone();
+        two_columns(
+            cx,
+            theme,
+            move |cx| {
                 cx.hstack(move |cx| {
-                    cx.text(month_title(*month))
-                        .text_style(TextStyle::body(theme).weight(600))
-                        .width(Dimension::Px(name_room))
+                    stat_tile(cx, "In", compact_money(total_in, &tile_unit), theme)
+                        .width(Dimension::Auto)
                         .flex_grow(1.0)
                         .min_width(Dimension::Px(0.0));
-                    status_pill(
-                        cx,
-                        money(kept, &unit),
-                        if kept >= 0 { Tone::Success } else { Tone::Danger },
-                        theme,
-                    );
+                    stat_tile(cx, "Out", compact_money(total_out, &tile_unit), theme)
+                        .width(Dimension::Auto)
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
+                    stat_tile(cx, "Kept", compact_money(total_in - total_out, &tile_unit), theme)
+                        .width(Dimension::Auto)
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
                 })
                 .flex_wrap(true)
                 .gap(theme.s)
-                .align_items(Align::Center)
-                .padding(Theme::inset_vh(theme.s, theme.m))
-                .min_height(Dimension::Px(48.0))
                 .width(Dimension::Percent(100.0));
-            }
-        })
-        .gap(0.0)
-        .padding(Insets::all(0.0));
+
+                section_heading(cx, "SIX MONTHS", theme, None);
+                let series = vec![
+                    LineSeries { label: "In".into(), points: earned, color: Some(theme.success), fill: true },
+                    LineSeries { label: "Out".into(), points: spent, color: Some(theme.danger), fill: false },
+                ];
+                card(cx, theme, move |cx| {
+                    line_chart(cx, &label_refs, &series, 200.0, theme);
+                });
+
+            },
+            move |cx| {
+                section_heading(cx, "MONTH BY MONTH", theme, None);
+                let table_unit = unit.clone();
+                card(cx, theme, move |cx| {
+                    for (index, (month, earned, spent)) in flow.iter().enumerate() {
+                        if index > 0 {
+                            divider(cx, theme);
+                        }
+                        let kept = earned - spent;
+                        let unit = table_unit.clone();
+                        cx.hstack(move |cx| {
+                            cx.text(month_title(*month))
+                                .text_style(TextStyle::body(theme).weight(600))
+                                .flex_grow(1.0)
+                                .min_width(Dimension::Px(0.0));
+                            status_pill(
+                                cx,
+                                money(kept, &unit),
+                                if kept >= 0 { Tone::Success } else { Tone::Danger },
+                                theme,
+                            );
+                        })
+                        .flex_wrap(true)
+                        .gap(theme.s)
+                        .align_items(Align::Center)
+                        .padding(Theme::inset_vh(theme.s, theme.m))
+                        .min_height(Dimension::Px(48.0))
+                        .width(Dimension::Percent(100.0));
+                    }
+                })
+                .gap(0.0)
+                .padding(Insets::all(0.0));
+            },
+        );
     });
 }

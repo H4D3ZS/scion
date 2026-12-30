@@ -43,6 +43,7 @@ pub use crate::motion_compose::{
 };
 pub use scion_layout::motion::reduced_motion;
 
+use crate::fit::Fit;
 use crate::icon::Icon;
 use crate::theme::Theme;
 use crate::typography::{TextStyle, Typography};
@@ -391,6 +392,11 @@ pub fn swipe_action_row<'a>(
     content: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
     let actions_width = SWIPE_ACTION_WIDTH * actions.len() as f32;
+    // A pill is as wide as the finger pulls it. Where one word is wider, all of them show a larger symbol alone, and the word
+    // is what a screen reader says.
+    let caption = TextStyle::caption(theme).weight(700);
+    let fit = Fit::of(cx.viewport());
+    let has_words = actions.iter().all(|action| fit.word(&action.label, caption) <= SWIPE_ACTION_WIDTH);
     let content_id: Rc<Cell<Option<NodeId>>> = Rc::new(Cell::new(None));
     let content_slot = Rc::clone(&content_id);
     let row = cx
@@ -402,9 +408,10 @@ pub fn swipe_action_row<'a>(
                     let symbol = action.symbol.clone();
                     let label = action.label.clone();
                     cx.vstack(move |cx| {
-                        Icon::system(symbol, 20.0, ink).mount(cx);
-                        cx.text(label)
-                            .text_style(TextStyle::caption(theme).weight(700).color(ink));
+                        Icon::system(symbol, if has_words { 20.0 } else { 28.0 }, ink).mount(cx);
+                        if has_words {
+                            cx.text(label).text_style(caption.color(ink));
+                        }
                     })
                     .a11y_label(action.label)
                     .a11y_role(A11yRole::Button)
@@ -543,6 +550,8 @@ fn parallax_header<'a>(
                     cx.hstack(move |cx| {
                         cx.text(title)
                             .text_style(TextStyle::title(theme))
+                            // One line: the whole title stands large in the header that has scrolled away.
+                            .max_lines(1)
                             .text_align(if chrome > 0.0 { TextAlign::Center } else { TextAlign::Start })
                             .flex_grow(1.0)
                             .min_width(Dimension::Px(0.0));

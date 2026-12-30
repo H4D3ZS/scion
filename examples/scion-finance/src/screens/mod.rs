@@ -72,8 +72,26 @@ fn build(cx: &mut UiContext<'_>, app: App, route: &Route) {
     }
 }
 
-/// A pushed screen: the bar with its back button, then the body.
+/// The widest a list or a form is. It is read from top to bottom, and a row as wide as a tablet takes the amount away from
+/// its name.
+const READING_WIDTH: f32 = 640.0;
+
+/// A pushed list or form: the bar with its back button, then the body, no wider than a page.
 pub fn pushed(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
+    pushed_wide(cx, app, title, move |cx| reading(cx, app.theme, body));
+}
+
+/// `body` in the middle of a wide window, and as it is on a phone.
+fn reading(cx: &mut UiContext<'_>, theme: Theme, body: impl FnOnce(&mut UiContext<'_>)) {
+    if Fit::of(cx.viewport()).room() > READING_WIDTH {
+        ReadableContainer::new(theme).max_width(READING_WIDTH).padding(0.0).mount(cx, body);
+    } else {
+        body(cx);
+    }
+}
+
+/// A pushed screen that has something for the whole width, such as [`two_columns`].
+pub fn pushed_wide(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
     let (theme, router) = (app.theme, app.router);
     let title = title.to_string();
     PageScaffold::new(theme).mount(cx, move |cx| {

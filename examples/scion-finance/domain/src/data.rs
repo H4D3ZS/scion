@@ -870,7 +870,7 @@ pub fn generate(today: Day, seed: u64) -> Ledger {
         Alert { id: 2, kind: AlertKind::BillDue, title: "Fibrelink is due in 3 days".into(), body: "$59.00 will leave Everyday on the 14th.".into(), date: today, read: false },
         Alert { id: 3, kind: AlertKind::GoalReached, title: "New laptop is fully funded".into(), body: "$2,600.00 saved. You can spend it whenever you like.".into(), date: today.months_ago(0), read: false },
         Alert { id: 4, kind: AlertKind::Insight, title: "Groceries are down 12%".into(), body: "You spent $84.00 less on groceries than last month.".into(), date: today, read: true },
-        Alert { id: 5, kind: AlertKind::Insight, title: "Six subscriptions, $276 a year".into(), body: "Forge IDE has not been used since March.".into(), date: today, read: true },
+        Alert { id: 5, kind: AlertKind::Insight, title: "Six subscriptions cost $276 a year".into(), body: "Forge IDE has not been used since March.".into(), date: today, read: true },
     ];
 
     Ledger {

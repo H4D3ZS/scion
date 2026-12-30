@@ -163,6 +163,7 @@ fn handle(cx: &mut UiContext<'_>, store: Store, router: Router<Route>, theme: Th
         month: cx.create_signal(store.today.first_of_month()),
         query: cx.create_signal(String::new()),
         confirm_delete: cx.create_signal(None),
+        chosen: cx.create_signal(None),
     }
 }
 

@@ -41,9 +41,11 @@ pub fn saved(cx: &mut UiContext<'_>, app: App) {
                 PlaceKind::Attraction => "PLACES",
             };
             section_heading(cx, heading, theme, None);
-            for place in places {
-                saved_row(cx, app, place);
-            }
+            ResponsiveGrid::with_min_width(280.0).gap(theme.m).mount(cx, move |cx| {
+                for place in places {
+                    saved_row(cx, app, place);
+                }
+            });
         }
     });
 }

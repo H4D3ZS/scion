@@ -14,7 +14,7 @@ pub fn accounts(cx: &mut UiContext<'_>, app: App) {
     let (theme, store, router) = (app.theme, app.store, app.router);
     let currency = store.currency();
 
-    super::pushed(cx, app, "Accounts", move |cx| {
+    super::pushed_wide(cx, app, "Accounts", move |cx| {
         let total = store.net_worth();
         let unit = currency.clone();
         card(cx, theme, move |cx| {
@@ -25,6 +25,7 @@ pub fn accounts(cx: &mut UiContext<'_>, app: App) {
         })
         .gap(theme.xs);
 
+        ResponsiveGrid::with_min_width(300.0).gap(theme.m).mount(cx, move |cx| {
         for kind in AccountKind::ALL {
             let group = store.accounts_of(kind);
             if group.is_empty() {
@@ -32,6 +33,7 @@ pub fn accounts(cx: &mut UiContext<'_>, app: App) {
             }
             let sum = balances::total(&group);
             let unit = currency.clone();
+            cx.vstack(move |cx| {
             section_heading(cx, kind.label(), theme, None);
             card(cx, theme, move |cx| {
                 for (index, account) in group.iter().enumerate() {
@@ -48,16 +50,22 @@ pub fn accounts(cx: &mut UiContext<'_>, app: App) {
                     cx.text(money(sum, &unit))
                         .text_style(TextStyle::caption(theme).weight(700).tabular().color(theme.ink_secondary));
                 })
+                .flex_wrap(true)
                 .align_items(Align::Center)
                 .padding(Theme::inset_vh(theme.s, theme.m))
                 .width(Dimension::Percent(100.0));
             })
             .gap(0.0)
             .padding(Insets::all(0.0));
+            })
+            .gap(theme.xs)
+            .width(Dimension::Percent(100.0));
         }
+        });
 
         button(cx, "Add an account", ButtonVariant::Secondary, theme)
             .width(Dimension::Percent(100.0))
+            .max_width(Dimension::Px(420.0))
             .on_tap(move || router.push(Route::AccountForm(None)));
     });
 }
@@ -80,75 +88,83 @@ pub fn account_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
     let title = name.clone();
     let unit = currency.clone();
 
-    super::pushed(cx, app, &title, move |cx| {
-        card(cx, theme, move |cx| {
-            cx.hstack(move |cx| {
-                cx.zstack(move |cx| {
-                    Icon::system(kind.symbol(), 22.0, color).mount(cx);
-                })
-                .width(Dimension::Px(48.0))
-                .height(Dimension::Px(48.0))
-                .justify_content(Justify::Center)
-                .align_items(Align::Center)
-                .corner_radius(16.0)
-                .background(theme.tint_on_surface(color, 0x22));
-                cx.vstack(move |cx| {
-                    cx.text(name).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
-                    cx.text(format!("{} · •••• {last4}", kind.label()))
+    super::pushed_wide(cx, app, &title, move |cx| {
+        two_columns(
+            cx,
+            theme,
+            move |cx| {
+                card(cx, theme, move |cx| {
+                    cx.hstack(move |cx| {
+                        cx.zstack(move |cx| {
+                            Icon::system(kind.symbol(), 22.0, color).mount(cx);
+                        })
+                        .width(Dimension::Px(48.0))
+                        .height(Dimension::Px(48.0))
+                        .justify_content(Justify::Center)
+                        .align_items(Align::Center)
+                        .corner_radius(16.0)
+                        .background(theme.tint_on_surface(color, 0x22));
+                        cx.vstack(move |cx| {
+                            cx.text(name).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
+                            cx.text(format!("{} · •••• {last4}", kind.label()))
+                                .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                        })
+                        .gap(2.0)
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
+                        icon_button(cx, "square.and.pencil", "Edit account", theme.ink_secondary, theme)
+                            .on_tap(move || router.push(Route::AccountForm(Some(id))));
+                    })
+                    .gap(theme.m)
+                    .align_items(Align::Center)
+                    .width(Dimension::Percent(100.0));
+                    divider(cx, theme);
+                    cx.text(money(balance, &unit))
+                        .text_style(
+                            TextStyle::display(theme)
+                                .weight(800)
+                                .tabular()
+                                .color(if balance < 0 { theme.danger } else { theme.ink }),
+                        )
+                        .max_lines(1);
+                    cx.text(if kind.is_liability() { "Owed" } else { "Available" })
                         .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                 })
-                .gap(2.0)
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-                icon_button(cx, "square.and.pencil", "Edit account", theme.ink_secondary, theme)
-                    .on_tap(move || router.push(Route::AccountForm(Some(id))));
-            })
-            .gap(theme.m)
-            .align_items(Align::Center)
-            .width(Dimension::Percent(100.0));
-            divider(cx, theme);
-            cx.text(money(balance, &unit))
-                .text_style(
-                    TextStyle::display(theme)
-                        .weight(800)
-                        .tabular()
-                        .color(if balance < 0 { theme.danger } else { theme.ink }),
-                )
-                .max_lines(1);
-            cx.text(if kind.is_liability() { "Owed" } else { "Available" })
-                .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-        })
-        .gap(theme.s);
+                .gap(theme.s);
 
-        if history.len() > 1 {
-            section_heading(cx, "LAST 30 DAYS", theme, None);
-            let points: Vec<f32> = history.iter().map(|c| *c as f32 / 100.0).collect();
-            let series = [LineSeries {
-                label: "Balance".into(),
-                points,
-                color: Some(color),
-                fill: true,
-            }];
-            card(cx, theme, move |cx| {
-                line_chart(cx, &["30d ago", "20d", "10d", "Today"], &series, 160.0, theme);
-            });
-        }
-
-        section_heading(cx, "ACTIVITY", theme, None);
-        if moves.is_empty() {
-            nothing_here(cx, "tray", "Nothing through here yet", "Transactions on this account show up here.", theme);
-            return;
-        }
-        card(cx, theme, move |cx| {
-            for (index, t) in moves.iter().take(25).enumerate() {
-                if index > 0 {
-                    divider(cx, theme);
+                if history.len() > 1 {
+                    section_heading(cx, "LAST 30 DAYS", theme, None);
+                    let points: Vec<f32> = history.iter().map(|c| *c as f32 / 100.0).collect();
+                    let series = [LineSeries {
+                        label: "Balance".into(),
+                        points,
+                        color: Some(color),
+                        fill: true,
+                    }];
+                    card(cx, theme, move |cx| {
+                        line_chart(cx, &["30d ago", "20d", "10d", "Today"], &series, 160.0, theme);
+                    });
                 }
-                transaction_row(cx, t, app, false);
-            }
-        })
-        .gap(0.0)
-        .padding(Insets::all(0.0));
+
+            },
+            move |cx| {
+                section_heading(cx, "ACTIVITY", theme, None);
+                if moves.is_empty() {
+                    nothing_here(cx, "tray", "Nothing through here yet", "Transactions on this account show up here.", theme);
+                    return;
+                }
+                card(cx, theme, move |cx| {
+                    for (index, t) in moves.iter().take(25).enumerate() {
+                        if index > 0 {
+                            divider(cx, theme);
+                        }
+                        transaction_row(cx, t, app, false);
+                    }
+                })
+                .gap(0.0)
+                .padding(Insets::all(0.0));
+            },
+        );
     });
 }
 

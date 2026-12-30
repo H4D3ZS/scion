@@ -46,6 +46,7 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
                     theme,
                 );
             })
+            .flex_wrap(true)
             .gap(theme.s)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0));
@@ -59,6 +60,7 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
             nothing_here(cx, "target", "No budgets yet", "Set a limit on a category and this screen keeps score.", theme);
         }
 
+        ResponsiveGrid::with_min_width(300.0).gap(theme.m).mount(cx, move |cx| {
         for (index, (budget, at)) in worst_first(progress, today).into_iter().enumerate() {
             let (id, category, carry_over) = (budget.id, budget.category, budget.carry_over);
             let unit = unit.clone();
@@ -94,6 +96,7 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
                     .gap(2.0)
                     .align_items(Align::End);
                 })
+                .flex_wrap(true)
                 .gap(theme.s)
                 .align_items(Align::Center)
                 .width(Dimension::Percent(100.0));
@@ -107,9 +110,11 @@ pub fn budgets(cx: &mut UiContext<'_>, app: App) {
             .interactive_press()
             .on_tap(move || router.push(Route::Budget(id)));
         }
+        });
 
         button(cx, "New budget", ButtonVariant::Primary, theme)
             .width(Dimension::Percent(100.0))
+            .max_width(Dimension::Px(420.0))
             .on_tap(move || router.push(Route::BudgetForm(None)));
 
         // A limit is what not to pass; a goal is what to reach. They live one tap apart.
@@ -160,115 +165,123 @@ pub fn budget_detail(cx: &mut UiContext<'_>, app: App, id: u32) {
         ..Filter::default()
     });
 
-    super::pushed(cx, app, category.label(), move |cx| {
+    super::pushed_wide(cx, app, category.label(), move |cx| {
         let unit = currency.clone();
         let hero_unit = unit.clone();
         let used = money(at.spent, &hero_unit);
         let cap = money(at.cap, &hero_unit);
-        card(cx, theme, move |cx| {
-            cx.hstack(move |cx| {
-                category_badge(cx, category, 48.0, theme);
-                cx.vstack(move |cx| {
-                    cx.text(format!("{used} of {cap}"))
-                        .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6));
-                    cx.text(format!("{set_as} · day {} of {days}", today.day))
-                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
-                })
-                .gap(2.0)
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-            })
-            .gap(theme.m)
-            .align_items(Align::Center)
-            .width(Dimension::Percent(100.0));
-            budget_bar(cx, at, theme);
-            cx.hstack(move |cx| {
-                status_pill(
-                    cx,
-                    format!("{} used", percent_used(at.ratio())),
-                    if at.is_over() { Tone::Danger } else { Tone::Success },
-                    theme,
-                );
-                status_pill(
-                    cx,
-                    format!("{} expected by now", percent(at.expected)),
-                    Tone::Neutral,
-                    theme,
-                );
-            })
-            .gap(theme.xs)
-            .wrap()
-            .width(Dimension::Percent(100.0));
-        })
-        .gap(theme.s);
-
-        section_heading(cx, "ON COURSE FOR", theme, None);
-        let projection_unit = unit.clone();
-        card(cx, theme, move |cx| {
-            cx.hstack(move |cx| {
-                cx.vstack(move |cx| {
-                    cx.text(money(projected.spent, &projection_unit))
-                        .text_style(
-                            TextStyle::display(theme)
-                                .weight(800)
-                                .tabular()
-                                .color(if projected.is_over() { theme.danger } else { theme.ink }),
-                        )
-                        .max_lines(1);
-                    cx.text(if projected.is_over() {
-                        "which is over the limit"
-                    } else {
-                        "which stays inside the limit"
+        two_columns(
+            cx,
+            theme,
+            move |cx| {
+                card(cx, theme, move |cx| {
+                    cx.hstack(move |cx| {
+                        category_badge(cx, category, 48.0, theme);
+                        cx.vstack(move |cx| {
+                            cx.text(format!("{used} of {cap}"))
+                                .text_style(TextStyle::title(theme).weight(800).tabular().max_scale(1.6));
+                            cx.text(format!("{set_as} · day {} of {days}", today.day))
+                                .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                        })
+                        .gap(2.0)
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
                     })
-                    .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                    .gap(theme.m)
+                    .align_items(Align::Center)
+                    .width(Dimension::Percent(100.0));
+                    budget_bar(cx, at, theme);
+                    cx.hstack(move |cx| {
+                        status_pill(
+                            cx,
+                            format!("{} used", percent_used(at.ratio())),
+                            if at.is_over() { Tone::Danger } else { Tone::Success },
+                            theme,
+                        );
+                        status_pill(
+                            cx,
+                            format!("{} expected by now", percent(at.expected)),
+                            Tone::Neutral,
+                            theme,
+                        );
+                    })
+                    .gap(theme.xs)
+                    .wrap()
+                    .width(Dimension::Percent(100.0));
                 })
-                .gap(2.0)
-                .flex_grow(1.0)
-                .min_width(Dimension::Px(0.0));
-                Icon::system(
-                    if projected.is_over() { "exclamationmark.triangle.fill" } else { "checkmark.seal.fill" },
-                    26.0,
-                    if projected.is_over() { theme.danger } else { theme.success },
-                )
-                .mount(cx);
-            })
-            .gap(theme.s)
-            .align_items(Align::Center)
-            .width(Dimension::Percent(100.0));
-        });
+                .gap(theme.s);
 
-        section_heading(cx, "SIX MONTHS", theme, None);
-        let bars: Vec<ChartBar> = history
-            .iter()
-            .map(|(label, amount)| ChartBar {
-                label: label.clone(),
-                value: *amount as f32 / 100.0,
-                color: Some(if *amount > at.cap { theme.danger } else { category.color() }),
-            })
-            .collect();
-        card(cx, theme, move |cx| {
-            bar_chart(cx, &bars, 170.0, theme);
-        });
+                section_heading(cx, "ON COURSE FOR", theme, None);
+                let projection_unit = unit.clone();
+                card(cx, theme, move |cx| {
+                    cx.hstack(move |cx| {
+                        cx.vstack(move |cx| {
+                            cx.text(money(projected.spent, &projection_unit))
+                                .text_style(
+                                    TextStyle::display(theme)
+                                        .weight(800)
+                                        .tabular()
+                                        .color(if projected.is_over() { theme.danger } else { theme.ink }),
+                                )
+                                .max_lines(1);
+                            cx.text(if projected.is_over() {
+                                "which is over the limit"
+                            } else {
+                                "which stays inside the limit"
+                            })
+                            .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
+                        })
+                        .gap(2.0)
+                        .flex_grow(1.0)
+                        .min_width(Dimension::Px(0.0));
+                        Icon::system(
+                            if projected.is_over() { "exclamationmark.triangle.fill" } else { "checkmark.seal.fill" },
+                            26.0,
+                            if projected.is_over() { theme.danger } else { theme.success },
+                        )
+                        .mount(cx);
+                    })
+                    .gap(theme.s)
+                    .align_items(Align::Center)
+                    .width(Dimension::Percent(100.0));
+                });
 
-        section_heading(cx, "THIS MONTH", theme, None);
-        if lines.is_empty() {
-            nothing_here(cx, "tray", "Nothing yet", "No spending against this budget this month.", theme);
-        } else {
-            card(cx, theme, move |cx| {
-                for (index, t) in lines.iter().take(20).enumerate() {
-                    if index > 0 {
-                        divider(cx, theme);
-                    }
-                    transaction_row(cx, t, app, true);
+                section_heading(cx, "SIX MONTHS", theme, None);
+                let bars: Vec<ChartBar> = history
+                    .iter()
+                    .map(|(label, amount)| ChartBar {
+                        label: label.clone(),
+                        value: *amount as f32 / 100.0,
+                        color: Some(if *amount > at.cap { theme.danger } else { category.color() }),
+                    })
+                    .collect();
+                card(cx, theme, move |cx| {
+                    bar_chart(cx, &bars, 170.0, theme);
+                });
+
+            },
+            move |cx| {
+                section_heading(cx, "THIS MONTH", theme, None);
+                if lines.is_empty() {
+                    nothing_here(cx, "tray", "Nothing yet", "No spending against this budget this month.", theme);
+                } else {
+                    card(cx, theme, move |cx| {
+                        for (index, t) in lines.iter().take(20).enumerate() {
+                            if index > 0 {
+                                divider(cx, theme);
+                            }
+                            transaction_row(cx, t, app, true);
+                        }
+                    })
+                    .gap(0.0)
+                    .padding(Insets::all(0.0));
                 }
-            })
-            .gap(0.0)
-            .padding(Insets::all(0.0));
-        }
 
-        button(cx, "Edit budget", ButtonVariant::Secondary, theme)
-            .width(Dimension::Percent(100.0))
-            .on_tap(move || router.push(Route::BudgetForm(Some(id))));
+                button(cx, "Edit budget", ButtonVariant::Secondary, theme)
+                    .width(Dimension::Percent(100.0))
+                    .on_tap(move || router.push(Route::BudgetForm(Some(id))));
+            },
+        );
     });
 }
 

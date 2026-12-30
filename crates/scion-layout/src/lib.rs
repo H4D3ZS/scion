@@ -24,7 +24,7 @@ pub use crate::style::{
 };
 mod traits;
 
-pub use crate::engine::LayoutEngine;
+pub use crate::engine::{LayoutEngine, ends_a_line};
 pub use crate::glyph_cache::{CachedTextMeasurer, GlyphRunCache};
 pub use crate::hit::{HitShape, MIN_TOUCH_TARGET, hit_test_frame, hit_test_shape};
 pub use crate::measure::{MockTextMeasurer, TextMeasurer, register_fonts};

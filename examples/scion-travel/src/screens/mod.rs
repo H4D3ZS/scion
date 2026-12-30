@@ -69,8 +69,23 @@ fn build(cx: &mut UiContext<'_>, app: App, route: &Route) {
     }
 }
 
-/// A pushed screen: the bar with its back button, then the body.
+/// The widest a list or a form is. It is read from top to bottom, and a row as wide as a tablet is a long way for the eye.
+const READING_WIDTH: f32 = 640.0;
+
+/// A pushed list or form: the bar with its back button, then the body, no wider than a page.
 pub fn pushed(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
+    let theme = app.theme;
+    pushed_wide(cx, app, title, move |cx| {
+        if Fit::of(cx.viewport()).room() > READING_WIDTH {
+            ReadableContainer::new(theme).max_width(READING_WIDTH).padding(0.0).mount(cx, body);
+        } else {
+            body(cx);
+        }
+    });
+}
+
+/// A pushed screen that has something for the whole width, such as [`two_columns`].
+pub fn pushed_wide(cx: &mut UiContext<'_>, app: App, title: &str, body: impl FnOnce(&mut UiContext<'_>)) {
     let (theme, router) = (app.theme, app.router);
     let title = title.to_string();
     PageScaffold::new(theme).mount(cx, move |cx| {
@@ -206,7 +221,7 @@ pub fn collapsing(
 
 /// A gutter-padded column, for the text of an immersive screen whose media is edge to edge.
 pub fn column(cx: &mut UiContext<'_>, theme: Theme, body: impl FnOnce(&mut UiContext<'_>)) {
-    let gutter = if cx.viewport().width >= 390.0 { 20.0 } else { 16.0 };
+    let gutter = (cx.viewport().usable_width() - Fit::of(cx.viewport()).room()) / 2.0;
     cx.vstack(body)
         .gap(theme.m)
         .padding(Theme::inset_vh(theme.l, gutter))

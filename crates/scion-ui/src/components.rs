@@ -21,6 +21,7 @@ use scion_layout::motion::{MotionKind, MotionTransform, is_played};
 use crate::blocks::commerce::PAGED_TAG;
 use crate::physics::{FeedbackStyle, Tactile};
 use crate::chrome::{GLASS_DOCK_TAG, SHEET_CONTENT_TAG};
+use crate::fit::{Fit, card_inset, fixed_place, row_or_column};
 use crate::icon::Icon;
 use crate::theme::{Elevated, Elevation, Theme};
 use crate::motion::{self, MotionModifiers, Spring, scroll_to_x};
@@ -556,9 +557,10 @@ pub fn card<'a>(
     theme: Theme,
     children: impl FnOnce(&mut UiContext<'_>),
 ) -> NodeBuilder<'a> {
+    let inset = card_inset(cx.viewport(), theme);
     cx.vstack(children)
         .elevated(theme, Elevation::Card)
-        .padding(Theme::inset(theme.l))
+        .padding(Theme::inset(inset))
         .gap(theme.m)
         .width(Dimension::Percent(100.0))
 }
@@ -576,6 +578,10 @@ pub fn empty_state<'a>(
     let icon = icon.into();
     let title = title.into();
     let subtitle = subtitle.into();
+    // The air at the sides gives way to a long word at large type.
+    let fit = Fit::of(cx.viewport());
+    let longest = fit.word(&title, TextStyle::label(theme).size(theme.title).weight(700)).max(fit.word(&subtitle, TextStyle::body(theme)));
+    let side = theme.xl.min(((fit.room() - longest) / 2.0).max(0.0));
     cx.vstack(move |cx| {
         Icon::system(icon, 40.0, theme.ink_secondary).mount(cx);
         cx.text(title)
@@ -590,7 +596,7 @@ pub fn empty_state<'a>(
     .align_items(Align::Center)
     .justify_content(Justify::Center)
     .gap(theme.m)
-    .padding(Theme::inset(theme.xl))
+    .padding(Theme::inset_vh(theme.xl, side))
     .width(Dimension::Percent(100.0))
 }
 
@@ -617,9 +623,6 @@ pub(crate) fn app_bar_inner<'a>(
     theme: Theme,
     back: Option<(String, impl Fn() + 'static)>,
 ) -> NodeBuilder<'a> {
-    // Side by side the two were pressed at large type until both broke inside a word. Where the button leaves the title less
-    // than this, the title gets a line of its own.
-    let title_room = (150.0 * cx.viewport().font_scale).min(260.0);
     cx.hstack(move |cx| {
         if let Some((label, back)) = back {
             let spoken = label.clone();
@@ -651,9 +654,10 @@ pub(crate) fn app_bar_inner<'a>(
             .font_size(theme.title)
             .font_weight(700)
             .text_color(theme.ink)
-            .width(Dimension::Px(title_room))
-            .flex_grow(1.0);
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0));
     })
+    // Where the button leaves too little for a word of the title, the title gets a line of its own.
     .flex_wrap(true)
     .align_items(Align::Center)
     .gap(theme.s)
@@ -928,6 +932,11 @@ pub fn badge<'a>(
         .padding(Theme::inset_vh(theme.xs, theme.s))
 }
 
+/// Initials in a circle of `size`. The circle does not grow with the type, so they stop where two letters fill it.
+pub(crate) fn initials_style(font_size: f32, size: f32, theme: Theme) -> TextStyle {
+    fixed_place(TextStyle::label(theme).size(font_size).weight(700).color(theme.accent_ink), "MW", size * 0.84)
+}
+
 /// A circular accent avatar with centered initials.
 pub fn avatar<'a>(
     cx: &'a mut UiContext<'_>,
@@ -936,11 +945,9 @@ pub fn avatar<'a>(
     theme: Theme,
 ) -> NodeBuilder<'a> {
     let initials = initials.into();
+    let style = initials_style(size * 0.4, size, theme);
     cx.vstack(move |cx| {
-        cx.text(initials)
-            .font_size(size * 0.4)
-            .font_weight(700)
-            .text_color(theme.accent_ink);
+        cx.text(initials).text_style(style).max_lines(1);
     })
     .a11y_role(A11yRole::Image)
     .width(Dimension::Px(size))
@@ -960,11 +967,9 @@ pub fn avatar_reactive<'a>(
     size: f32,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    let style = initials_style((size * 0.4).min(theme.body), size, theme);
     cx.vstack(move |cx| {
-        cx.reactive_text(initials)
-            .font_size((size * 0.4).min(theme.body))
-            .font_weight(700)
-            .text_color(theme.accent_ink);
+        cx.reactive_text(initials).text_style(style).max_lines(1);
     })
     .a11y_role(A11yRole::Image)
     .width(Dimension::Px(size))
@@ -1060,6 +1065,10 @@ impl ListRow {
             (None, Some(tr)) => format!("{label}, {tr}"),
             (None, None) => label.clone(),
         };
+        let inset = card_inset(cx.viewport(), theme);
+        let (has_symbol, has_chevron) = row_ornaments(cx, &label, theme);
+        let icon = icon.filter(|_| has_symbol);
+        let chevron = chevron && has_chevron;
         let row = cx
             .hstack(move |cx| {
                 if let Some(sym) = icon {
@@ -1067,26 +1076,34 @@ impl ListRow {
                         .mount(cx)
                         .a11y_hidden(true);
                 }
-                cx.vstack(move |cx| {
-                    cx.text(label)
-                        .font_size(theme.body)
-                        .font_weight(600)
-                        .text_color(theme.ink);
-                    if let Some(sub) = subtitle {
-                        cx.text(sub)
+                // The value goes below the label where both do not fit, and the chevron stays at the edge.
+                cx.hstack(move |cx| {
+                    cx.vstack(move |cx| {
+                        cx.text(label)
+                            .font_size(theme.body)
+                            .font_weight(600)
+                            .text_color(theme.ink);
+                        if let Some(sub) = subtitle {
+                            cx.text(sub)
+                                .font_size(theme.meta)
+                                .text_color(theme.ink_secondary);
+                        }
+                    })
+                    .gap(2.0)
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0));
+                    if let Some(tr) = trailing {
+                        cx.text(tr)
                             .font_size(theme.meta)
+                            .font_weight(600)
                             .text_color(theme.ink_secondary);
                     }
                 })
-                .gap(2.0)
+                .flex_wrap(true)
+                .align_items(Align::Center)
+                .gap(theme.xs)
                 .flex_grow(1.0)
                 .min_width(Dimension::Px(0.0));
-                if let Some(tr) = trailing {
-                    cx.text(tr)
-                        .font_size(theme.meta)
-                        .font_weight(600)
-                        .text_color(theme.ink_secondary);
-                }
                 if chevron {
                     Icon::system("chevron.right", 14.0, theme.ink_secondary)
                         .mount(cx)
@@ -1109,7 +1126,7 @@ impl ListRow {
             row.background(theme.surface_elevated)
                 .border(theme.hairline_width, theme.hairline)
                 .corner_radius(theme.radius_card)
-                .padding(Theme::inset(theme.l))
+                .padding(Theme::inset(inset))
         }
     }
 }
@@ -1124,14 +1141,20 @@ pub fn list_row<'a>(
     let icon = icon.into();
     let label = label.into();
     let a11y = label.clone();
+    let (has_symbol, has_chevron) = row_ornaments(cx, &label, theme);
+    let inset = card_inset(cx.viewport(), theme);
     cx.hstack(move |cx| {
-        Icon::system(icon, 20.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+        if has_symbol {
+            Icon::system(icon, 20.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+        }
         cx.text(label)
             .font_size(theme.body)
             .font_weight(600)
             .text_color(theme.ink)
             .flex_grow(1.0);
-        Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+        if has_chevron {
+            Icon::system("chevron.right", 14.0, theme.ink_secondary).mount(cx).a11y_hidden(true);
+        }
     })
     .a11y_group()
     .a11y_label(a11y)
@@ -1142,8 +1165,36 @@ pub fn list_row<'a>(
     .border(theme.hairline_width, theme.hairline)
     .corner_radius(theme.radius_card)
     .min_height(theme.min_hit)
-    .padding(Theme::inset(theme.l))
+    .padding(Theme::inset(inset))
     .width(Dimension::Percent(100.0))
+    .haptic(HapticStyle::Light)
+    .touch_feedback(theme)
+}
+
+/// Whether the symbol in front of `label`, and the chevron after it, leave its longest word whole. They only decorate a row
+/// that is a button by its role, so they are the parts that go: the symbol first.
+fn row_ornaments(cx: &UiContext<'_>, label: &str, theme: Theme) -> (bool, bool) {
+    // The narrowest such row: grouped, in a card.
+    let fit = Fit::of(cx.viewport()).in_card(theme).within_padding(theme.xs);
+    let word = fit.word(label, TextStyle::label(theme).size(theme.body).weight(600));
+    (fit.beside(theme.m, &[20.0, word, 14.0]), fit.beside(theme.m, &[word, 14.0]))
+}
+
+/// An action that is only a word, beside a heading or a sentence: "See all". 44 points to the finger, with the word in the
+/// middle of their height, and no room of its own on either side, so it ends where the row ends.
+pub fn link_button<'a>(cx: &'a mut UiContext<'_>, label: impl Into<String>, theme: Theme) -> NodeBuilder<'a> {
+    let label = label.into();
+    let spoken = label.clone();
+    cx.hstack(move |cx| {
+        cx.text(label).text_style(TextStyle::label(theme).weight(600).color(theme.accent));
+    })
+    .a11y_group()
+    .a11y_label(spoken)
+    .a11y_role(A11yRole::Button)
+    .align_items(Align::Center)
+    .justify_content(Justify::End)
+    .min_height(theme.min_hit)
+    .min_width(Dimension::Px(theme.min_hit))
     .haptic(HapticStyle::Light)
     .touch_feedback(theme)
 }
@@ -2098,6 +2149,16 @@ impl AlertDialog {
         } else {
             ButtonVariant::Primary
         };
+        let inset = card_inset(cx.viewport(), theme);
+        // Both as wide as the longer label, in a card that is no wider than this.
+        let vp = cx.viewport();
+        let fit = Fit::of(vp).within((vp.usable_width() - 2.0 * theme.l).min(DIALOG_WIDTH)).within_padding(inset);
+        let half = [Some(&confirm_label), cancel_label.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|label| fit.line(label, TextStyle::body(theme).weight(700)) + 2.0 * theme.l)
+            .fold(0.0, f32::max);
+        let beside = cancel_label.is_none() || fit.beside(theme.s, &[half, half]);
 
         cx.overlay(visible, self.dismiss_on_backdrop, move |cx| {
             cx.vstack(move |cx| {
@@ -2110,33 +2171,26 @@ impl AlertDialog {
                     cx.text(message)
                         .font_size(theme.body)
                         .text_color(theme.ink_secondary);
-                    cx.hstack(move |cx| {
+                    row_or_column(cx, beside, theme.s, move |cx| {
                         if let Some(cancel) = cancel_label {
                             button(cx, cancel, ButtonVariant::Secondary, theme)
-                                .width(Dimension::Auto)
-                                .flex_grow(1.0)
                                 .min_width(Dimension::Px(0.0))
                                 .on_tap(move || visible.set(false));
                         }
                         button(cx, confirm_label, confirm_variant, theme)
-                            .width(Dimension::Auto)
-                            .flex_grow(1.0)
                             .min_width(Dimension::Px(0.0))
                             .on_tap(move || {
                                 on_confirm();
                                 visible.set(false);
                             });
-                    })
-                    .gap(theme.s)
-                    .width(Dimension::Percent(100.0))
-                    .min_width(Dimension::Px(0.0));
+                    });
                 })
                 .a11y_role(A11yRole::Alert)
                 .gap(theme.m)
-                .padding(Theme::inset(theme.l))
+                .padding(Theme::inset(inset))
                 .elevated(theme, Elevation::Overlay)
                 .width(Dimension::Percent(100.0))
-                .max_width(Dimension::Px(360.0))
+                .max_width(Dimension::Px(DIALOG_WIDTH))
                 .min_width(Dimension::Px(0.0));
             })
             .width(Dimension::Percent(100.0))
@@ -2173,18 +2227,30 @@ pub fn alert_dialog<'a>(
 // Navigation & Controls
 // ---------------------------------------------------------------------------
 
-/// A segmented control with equal-width tabs and a spring-animated active pill.
+/// The widest an [`AlertDialog`] is.
+const DIALOG_WIDTH: f32 = 360.0;
+
+/// A segmented control with equal-width tabs and a spring-animated active pill. Where the labels do not fit in equal parts of
+/// one line, it is a group of the same tabs in as many lines as they need, and the chosen one is filled in place.
 #[derive(Clone, Debug)]
 pub struct SegmentedControl<'s> {
     pub(crate) segments: &'s [&'s str],
     pub(crate) theme: Theme,
+    room: Option<f32>,
 }
 
 impl<'s> SegmentedControl<'s> {
     /// Creates a [`SegmentedControl`] from slice of segment labels styled by `theme`.
     #[must_use]
     pub const fn new(segments: &'s [&'s str], theme: Theme) -> Self {
-        Self { segments, theme }
+        Self { segments, theme, room: None }
+    }
+
+    /// Says how wide the control is where that is less than a card on a page, as in one pane of two.
+    #[must_use]
+    pub const fn within(mut self, room: f32) -> Self {
+        self.room = Some(room);
+        self
     }
 
     /// Mounts the segmented control bound two-way to `selected` with a spring-sliding thumb pill
@@ -2200,10 +2266,18 @@ impl<'s> SegmentedControl<'s> {
         let track_width = Rc::new(Cell::new(0.0_f32));
         let thumb_width = Rc::clone(&track_width);
         let pad = theme.xs;
+        let fit = Fit::of(cx.viewport()).in_card(theme);
+        let fit = self.room.map_or(fit, |room| fit.within(room)).within_padding(pad);
+        let label = TextStyle::label(theme).weight(700);
+        let widest = labels.iter().map(|l| fit.line(l, label) + 2.0 * theme.s).fold(0.0, f32::max);
+        let in_one_line = fit.beside(0.0, &vec![widest; count]);
+        let slides = in_one_line && is_played();
+        // Half the height of one line, so a group of several is a card with round corners and not a capsule.
+        let radius = if in_one_line { theme.radius_pill } else { theme.radius_pill.min(theme.min_hit / 2.0 + pad) };
 
         cx.zstack(move |cx| {
             // Spring-animated sliding thumb pill (native hosts with motion player).
-            if is_played() {
+            if slides {
                 let thumb_id = cx
                     .view(|_| {})
                     .height(Dimension::Px(theme.min_hit))
@@ -2235,7 +2309,10 @@ impl<'s> SegmentedControl<'s> {
             cx.hstack(move |cx| {
                 for (i, label) in labels.into_iter().enumerate() {
                     let a11y = label.clone();
-                    cx.button(label)
+                    let segment = cx.button(label);
+                    // In several lines a label is as wide as it is, and all share what is left of their line.
+                    let segment = if in_one_line { segment.min_width(Dimension::Px(0.0)) } else { segment };
+                    segment
                         .a11y_label(a11y)
                         .a11y_role(A11yRole::Tab)
                         .font_size(theme.meta)
@@ -2243,14 +2320,13 @@ impl<'s> SegmentedControl<'s> {
                         .min_height(theme.min_hit)
                         .padding(Theme::inset_vh(theme.s, theme.s))
                         .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0))
                         .corner_radius(theme.radius_pill)
                         .transition(Spring::tactile().transition())
                         .haptic(HapticStyle::Light)
                         .reactive(move |patch| {
                             let active = selected.get() == i;
                             patch.set_a11y_state(A11yState::selected(active));
-                            let show_bg = active && !is_played();
+                            let show_bg = active && !slides;
                             patch.set_background(BackgroundStyle {
                                 color_rgba: if show_bg {
                                     theme.surface_elevated
@@ -2274,6 +2350,7 @@ impl<'s> SegmentedControl<'s> {
                         .on_tap(move || selected.set(i));
                 }
             })
+            .flex_wrap(!in_one_line)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0))
             .min_width(Dimension::Px(0.0));
@@ -2281,7 +2358,7 @@ impl<'s> SegmentedControl<'s> {
         .padding(Theme::inset(pad))
         .background(theme.chip_bg)
         .border(theme.hairline_width, theme.hairline)
-        .corner_radius(theme.radius_pill)
+        .corner_radius(radius)
         .width(Dimension::Percent(100.0))
         .min_width(Dimension::Px(0.0))
         .reactive(move |patch| {
@@ -3556,8 +3633,7 @@ impl ProgressBar {
                             .font_size(theme.meta)
                             .font_weight(600)
                             .text_color(theme.ink_secondary)
-                            .flex_grow(1.0)
-                            .min_width(Dimension::Px(0.0));
+                            .flex_grow(1.0);
                     } else {
                         cx.view(|_| {}).flex_grow(1.0);
                     }
@@ -3571,6 +3647,7 @@ impl ProgressBar {
                             .text_color(theme.ink);
                     }
                 })
+                .flex_wrap(true)
                 .align_items(Align::Center)
                 .gap(theme.s)
                 .width(Dimension::Percent(100.0))

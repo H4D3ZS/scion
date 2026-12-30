@@ -17,6 +17,7 @@ use super::{compact_count, grouped, hairline, icon_button, ink_on};
 use crate::components::{ButtonVariant, avatar, button};
 use crate::hero::{self, Heroic};
 use crate::rich;
+use crate::fit::{Fit, card_inset};
 use crate::icon::Icon;
 use crate::motion::{self, Kinetic, animated_counter, like_burst};
 use crate::theme::{Elevated, Elevation, Theme};
@@ -77,6 +78,10 @@ pub fn story_rail<'a>(
     on_open: impl Fn(usize) + Clone + 'static,
 ) -> NodeBuilder<'a> {
     let stories = stories.to_vec();
+    // The rail scrolls, so a story is as wide as its name needs, up to twice the ring.
+    let fit = Fit::of(cx.viewport());
+    let longest = stories.iter().map(|s| fit.word(&s.name, TextStyle::caption(theme))).fold(0.0, f32::max);
+    let name_room = longest.clamp(STORY_RING + 6.0, 2.0 * STORY_RING);
     cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
         for (i, story) in stories.into_iter().enumerate() {
             let open = on_open.clone();
@@ -137,13 +142,13 @@ pub fn story_rail<'a>(
                     } else {
                         theme.ink
                     }))
-                    .max_width(STORY_RING + 6.0);
+                    .max_width(name_room);
             })
             .a11y_label(a11y)
             .a11y_role(A11yRole::Button)
             .align_items(Align::Center)
             .gap(theme.xs)
-            .width(Dimension::Px(STORY_RING + 8.0))
+            .width(Dimension::Px(name_room + 2.0))
             .flex_shrink(0.0)
             .interactive_press()
             .entrance(i, motion::DEFAULT_STAGGER_MS)
@@ -603,6 +608,7 @@ fn post_card_impl<'a>(
     let post = post.clone();
     let expanded = cx.create_signal(false);
     let long = post.body.chars().count() > POST_PREVIEW_CHARS;
+    let side = card_inset(cx.viewport(), theme);
     cx.vstack(move |cx| {
         cx.hstack(|cx| {
             avatar(cx, post.initials.clone(), 40.0, theme);
@@ -700,6 +706,7 @@ fn post_card_impl<'a>(
             cx.text(format!("{} comments", compact_count(comments)))
                 .text_style(TextStyle::caption(theme).tabular());
         })
+        .flex_wrap(true)
         .tag("reaction-summary")
         .align_items(Align::Center)
         .gap(theme.s)
@@ -730,6 +737,7 @@ fn post_card_impl<'a>(
             cx.view(|_| {}).flex_grow(1.0);
             pop_toggle(cx, "bookmark", "bookmark.fill", theme.accent, saved, "Save post", theme);
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .gap(theme.m)
         .width(Dimension::Percent(100.0));
@@ -739,8 +747,8 @@ fn post_card_impl<'a>(
     .padding(Insets {
         top: theme.l,
         bottom: theme.xs,
-        left: theme.l,
-        right: theme.l,
+        left: side,
+        right: side,
     })
     .elevated(theme, Elevation::Card)
     .width(Dimension::Percent(100.0))
@@ -1089,6 +1097,7 @@ pub fn profile_header<'a>(
             }
         })
         .tag("profile-stats")
+        .flex_wrap(true)
         .gap(theme.s)
         .width(Dimension::Percent(100.0));
         cx.hstack(move |cx| {
@@ -1115,6 +1124,7 @@ pub fn profile_header<'a>(
                 .min_width(Dimension::Px(0.0))
                 .on_tap(|| {});
         })
+        .flex_wrap(true)
         .gap(theme.s)
         .width(Dimension::Percent(100.0));
     })
@@ -1181,6 +1191,8 @@ pub fn composer_bar<'a>(
                 .on_tap(open);
             }
         })
+        .flex_wrap(true)
+        .gap(theme.xs)
         .width(Dimension::Percent(100.0));
     })
     .tag("composer-bar")

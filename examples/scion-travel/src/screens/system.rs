@@ -53,8 +53,6 @@ pub fn documents(cx: &mut UiContext<'_>, app: App) {
                             .text_style(TextStyle::caption(theme).color(theme.ink_secondary));
                     })
                     .gap(2.0)
-                    // What a name keeps beside the pill. Where large type leaves less, the pill goes to the next line.
-                    .width(Dimension::Px(120.0))
                     .flex_grow(1.0)
                     .min_width(Dimension::Px(0.0));
                     status_pill(
@@ -117,15 +115,12 @@ pub fn notifications(cx: &mut UiContext<'_>, app: App) {
             .text_style(TextStyle::body(theme).weight(600))
             .flex_grow(1.0);
             if unread > 0 {
-                cx.text("Mark all read")
-                    .text_style(TextStyle::label(theme).weight(700).color(theme.accent))
+                link_button(cx, "Mark all read", theme)
                     .a11y_label("Mark all alerts read")
-                    .a11y_role(A11yRole::Button)
-                    .min_height(theme.min_hit)
-                    .min_width(Dimension::Px(theme.min_hit))
                     .on_tap(move || store.mark_all_read());
             }
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .width(Dimension::Percent(100.0));
 
@@ -286,85 +281,92 @@ pub fn traveller(cx: &mut UiContext<'_>, app: App) {
     let unread = store.unread_alerts();
 
     super::root(cx, app, "You", move |cx| {
-        cx.hstack(move |cx| {
-            avatar(cx, initials(&name), 64.0, theme);
-            cx.vstack(move |cx| {
-                cx.text(name.clone()).text_style(TextStyle::title(theme).weight(800)).max_lines(1);
-                cx.text(if interests.is_empty() {
-                    "Nothing picked yet".to_string()
-                } else {
-                    format!("{interests} \u{b7} {} pace", me.pace.label().to_lowercase())
+        two_columns(
+            cx,
+            theme,
+            move |cx| {
+                cx.hstack(move |cx| {
+                    avatar(cx, initials(&name), 64.0, theme);
+                    cx.vstack(move |cx| {
+                        cx.text(name.clone()).text_style(TextStyle::title(theme).weight(800)).max_lines(1);
+                        cx.text(if interests.is_empty() {
+                            "Nothing picked yet".to_string()
+                        } else {
+                            format!("{interests} \u{b7} {} pace", me.pace.label().to_lowercase())
+                        })
+                        .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
+                        .max_lines(2);
+                    })
+                    .gap(theme.xs)
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0));
                 })
-                .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                .max_lines(2);
-            })
-            .gap(theme.xs)
-            .flex_grow(1.0)
-            .min_width(Dimension::Px(0.0));
-        })
-        .gap(theme.m)
-        .align_items(Align::Center)
-        .width(Dimension::Percent(100.0));
+                .gap(theme.m)
+                .align_items(Align::Center)
+                .width(Dimension::Percent(100.0));
 
-        cx.hstack(move |cx| {
-            let tile = crate::ui::tile_width(cx.viewport());
-            for (label, figure, symbol) in
-                [("Countries", visited_count.to_string(), "globe"), ("Saved", saved.to_string(), "bookmark"), ("Days planned", planned_days.to_string(), "calendar")]
-            {
-                StatTile::new(label, figure, theme).icon(symbol).mount(cx).width(tile).flex_grow(1.0);
-            }
-        })
-        .flex_wrap(true)
-        .gap(theme.s)
-        .width(Dimension::Percent(100.0));
+                cx.hstack(move |cx| {
+                    for (label, figure, symbol) in
+                        [("Countries", visited_count.to_string(), "globe"), ("Saved", saved.to_string(), "bookmark"), ("Days planned", planned_days.to_string(), "calendar")]
+                    {
+                        StatTile::new(label, figure, theme).icon(symbol).mount(cx).width(Dimension::Auto).flex_grow(1.0);
+                    }
+                })
+                .flex_wrap(true)
+                .gap(theme.s)
+                .width(Dimension::Percent(100.0));
 
-        if !regions.is_empty() {
-            section_heading(cx, "WHERE YOU HAVE BEEN", theme, None);
-            cx.hstack(move |cx| {
-                for region in regions {
-                    status_pill(cx, region, Tone::Accent, theme);
+                if !regions.is_empty() {
+                    section_heading(cx, "WHERE YOU HAVE BEEN", theme, None);
+                    cx.hstack(move |cx| {
+                        for region in regions {
+                            status_pill(cx, region, Tone::Accent, theme);
+                        }
+                    })
+                    .gap(theme.xs)
+                    .flex_wrap(true)
+                    .width(Dimension::Percent(100.0));
                 }
-            })
-            .gap(theme.xs)
-            .flex_wrap(true)
-            .width(Dimension::Percent(100.0));
-        }
 
-        section_heading(cx, "BADGES", theme, None);
-        cx.hstack(move |cx| {
-            for badge in Badge::ALL {
-                badge_tile(cx, badge, badge.is_earned(tally), theme);
-            }
-        })
-        .gap(theme.s)
-        .flex_wrap(true)
-        .width(Dimension::Percent(100.0));
+                section_heading(cx, "BADGES", theme, None);
+                cx.hstack(move |cx| {
+                    for badge in Badge::ALL {
+                        badge_tile(cx, badge, badge.is_earned(tally), theme);
+                    }
+                })
+                .gap(theme.s)
+                .flex_wrap(true)
+                .width(Dimension::Percent(100.0));
 
-        section_heading(cx, "SETTINGS", theme, None);
-        ListRow::new("What you are after", theme)
-            .icon("heart")
-            .subtitle("Interests and pace")
-            .mount(cx, move || editing.set(true));
-        ListRow::new("Documents", theme)
-            .icon("doc.text")
-            .subtitle(format!("{} recorded", store.documents().len()))
-            .mount(cx, move || router.push(Route::Documents));
-        ListRow::new("Alerts", theme)
-            .icon("bell")
-            .subtitle(match unread {
-                0 => "All read".to_string(),
-                n => format!("{n} unread"),
-            })
-            .mount(cx, move || router.push(Route::Notifications));
-        ListRow::new("Lists", theme)
-            .icon("list.bullet.rectangle")
-            .subtitle(format!("{lists} of them"))
-            .mount(cx, move || router.push(Route::Lists));
-        ListRow::new("Settings", theme)
-            .icon("gearshape")
-            .subtitle("Appearance, units, data")
-            .mount(cx, move || router.push(Route::Settings));
+            },
+            move |cx| {
+                section_heading(cx, "SETTINGS", theme, None);
+                ListRow::new("What you are after", theme)
+                    .icon("heart")
+                    .subtitle("Interests and pace")
+                    .mount(cx, move || editing.set(true));
+                ListRow::new("Documents", theme)
+                    .icon("doc.text")
+                    .subtitle(format!("{} recorded", store.documents().len()))
+                    .mount(cx, move || router.push(Route::Documents));
+                ListRow::new("Alerts", theme)
+                    .icon("bell")
+                    .subtitle(match unread {
+                        0 => "All read".to_string(),
+                        n => format!("{n} unread"),
+                    })
+                    .mount(cx, move || router.push(Route::Notifications));
+                ListRow::new("Lists", theme)
+                    .icon("list.bullet.rectangle")
+                    .subtitle(format!("{lists} of them"))
+                    .mount(cx, move || router.push(Route::Lists));
+                ListRow::new("Settings", theme)
+                    .icon("gearshape")
+                    .subtitle("Appearance, units, data")
+                    .mount(cx, move || router.push(Route::Settings));
 
+            },
+        );
         BottomSheet::new(theme).title("What you are after").detents(vec![0.5, 0.85]).mount(
             cx,
             editing,
@@ -413,7 +415,7 @@ fn badge_tile(cx: &mut UiContext<'_>, badge: Badge, earned: bool, theme: Theme) 
     .justify_content(Justify::Center)
     .padding(Theme::inset(theme.m))
     .flex_grow(1.0)
-    .min_width(Dimension::Px(84.0))
+    .min_width(Dimension::Px(0.0))
     .corner_radius(theme.radius_card)
     .background(if earned { theme.accent_soft } else { theme.surface_elevated })
     .border(theme.hairline_width, theme.hairline)

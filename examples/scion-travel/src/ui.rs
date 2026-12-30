@@ -180,17 +180,13 @@ pub fn section_heading(cx: &mut UiContext<'_>, title: &str, theme: Theme, action
     let title = title.to_string();
     cx.hstack(move |cx| {
         cx.text(title)
-            .text_style(TextStyle::label(theme).weight(800).color(theme.ink_secondary).letter_spacing(0.08));
-        Spacer::new(cx);
+            .text_style(TextStyle::label(theme).weight(800).color(theme.ink_secondary).letter_spacing(0.08))
+            .flex_grow(1.0);
         if let Some((label, on_tap)) = action {
-            cx.text(label.to_string())
-                .text_style(TextStyle::label(theme).weight(700).color(theme.accent))
-                .a11y_role(A11yRole::Button)
-                .min_height(theme.min_hit)
-                .min_width(Dimension::Px(theme.min_hit))
-                .on_tap(on_tap);
+            link_button(cx, label, theme).on_tap(on_tap);
         }
     })
+    .flex_wrap(true)
     .align_items(Align::Center)
     .width(Dimension::Percent(100.0));
 }
@@ -323,19 +319,25 @@ pub fn rail_card(cx: &mut UiContext<'_>, app: App, city: &City, width: f32) {
         .gap(theme.s);
 }
 
-/// The width of one of three small tiles: three in a row at the usual size on an ordinary phone, and fewer where the type is larger, so
-/// that "Travelling" stays one word.
+/// How wide and how high the cards of a rail are: `usual` points, and as much more as the longest word of a name needs.
+/// Under the 3:2 picture stand the name, what it is, and the line below that.
 #[must_use]
-pub fn tile_width(viewport: Viewport) -> Dimension {
-    Dimension::Px(32.0 + (76.0 * viewport.font_scale).clamp(76.0, 230.0))
+pub fn rail_size<'a>(viewport: Viewport, theme: Theme, usual: f32, names: impl Iterator<Item = &'a str>) -> (f32, f32) {
+    let fit = Fit::of(viewport);
+    let title = TextStyle::title(theme).weight(700);
+    let word = names.map(|name| fit.word(name, title)).fold(0.0, f32::max);
+    let width = (word + 2.0 * theme.l).clamp(usual, usual.max(viewport.usable_width() - theme.s));
+    // A name may take two lines, and does so at large type.
+    let lines = if viewport.font_scale > 1.2 { 140.0 } else { 108.0 };
+    (width, width * 2.0 / 3.0 + lines * viewport.font_scale)
 }
 
 /// One cell of a facts strip: a symbol, what it is, and what it says.
 pub fn fact(cx: &mut UiContext<'_>, symbol: &str, label: &str, value: &str, theme: Theme) {
     let (symbol, label, value) = (symbol.to_string(), label.to_string(), value.to_string());
     let spoken = format!("{label}: {value}");
-    // Three stand side by side at the usual size. With larger type the row wraps: a price without its end is another price.
-    let room = (84.0 * cx.viewport().font_scale).clamp(84.0, 200.0);
+    // One figure, however many parts: "1h 30m" without its end is another time.
+    let value = value.replace(' ', "\u{a0}");
     cx.vstack(move |cx| {
         Icon::system(symbol, 18.0, theme.accent).mount(cx).a11y_hidden(true);
         cx.text(value).text_style(TextStyle::body(theme).weight(700)).max_lines(1);
@@ -344,7 +346,6 @@ pub fn fact(cx: &mut UiContext<'_>, symbol: &str, label: &str, value: &str, them
             .max_lines(2);
     })
     .gap(theme.xs)
-    .width(Dimension::Px(room))
     .flex_grow(1.0)
     .min_width(Dimension::Px(0.0))
     .padding(Theme::inset_vh(theme.m, theme.s))

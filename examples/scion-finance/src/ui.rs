@@ -34,6 +34,8 @@ pub struct App {
     pub query: Signal<String>,
     /// The transaction a swipe is asking to delete, if any.
     pub confirm_delete: Signal<Option<u32>>,
+    /// The transaction that stands beside the ledger on a wide window.
+    pub chosen: Signal<Option<u32>>,
 }
 
 impl App {
@@ -78,17 +80,14 @@ pub type HeadingAction<'a> = (&'a str, Box<dyn Fn()>);
 pub fn section_heading(cx: &mut UiContext<'_>, title: &str, theme: Theme, action: Option<HeadingAction<'_>>) {
     let title = title.to_string();
     cx.hstack(move |cx| {
-        cx.text(title).text_style(TextStyle::label(theme).color(theme.ink_secondary).letter_spacing(0.06));
-        Spacer::new(cx);
+        cx.text(title)
+            .text_style(TextStyle::label(theme).color(theme.ink_secondary).letter_spacing(0.06))
+            .flex_grow(1.0);
         if let Some((label, on_tap)) = action {
-            cx.text(label.to_string())
-                .text_style(TextStyle::label(theme).color(theme.accent))
-                .a11y_role(A11yRole::Button)
-                .min_height(theme.min_hit)
-                .min_width(Dimension::Px(theme.min_hit))
-                .on_tap(on_tap);
+            link_button(cx, label, theme).on_tap(on_tap);
         }
     })
+    .flex_wrap(true)
     .align_items(Align::Center)
     .width(Dimension::Percent(100.0));
 }
@@ -135,17 +134,9 @@ pub fn category_badge(cx: &mut UiContext<'_>, category: Category, size: f32, the
     .border(theme.hairline_width, theme.tint_on_surface(category.color(), 0x44));
 }
 
-/// The width a name keeps beside an amount: about ten letters, however large the type. Where less is left, the amount goes to
-/// the next line. Pressed to nothing, the name would have a letter in each line, or none. At the usual size an amount of
-/// five figures still fits beside it on the narrowest phone.
-#[must_use]
-pub fn name_width(viewport: Viewport) -> f32 {
-    (96.0 * viewport.font_scale).clamp(96.0, 190.0)
-}
-
 /// One line of a transactions list: who, what, when, how much.
 ///
-/// `on_tap` opens it. The row is 64pt, which is what the virtual lists are told.
+/// The amount goes below the name where the longest word of the name would not stay whole beside it.
 pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_account: bool) {
     let theme = app.theme;
     let currency = app.currency();
@@ -156,7 +147,6 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
         format!("{} · {}", category.label(), short_date(date))
     };
     let name = format!("{merchant}, {}, {}", money(amount, &currency), short_date(date));
-    let name_room = name_width(cx.viewport());
     cx.hstack(move |cx| {
         category_badge(cx, category, 40.0, theme);
         cx.vstack(move |cx| {
@@ -164,7 +154,6 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
             cx.text(subtitle).text_style(TextStyle::caption(theme).color(theme.ink_secondary)).max_lines(1);
         })
         .gap(2.0)
-        .width(Dimension::Px(name_room))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
         cx.vstack(move |cx| {
@@ -196,20 +185,20 @@ pub fn transaction_row(cx: &mut UiContext<'_>, t: &Transaction, app: App, show_a
 /// told when the filter changes them.
 pub type Rows = Signal<Rc<Vec<Transaction>>>;
 
-/// Whether an amount of five figures leaves a name less than [`name_width`] in a row of a list. A recycled row cannot wrap
-/// by itself: its height is given before it is laid out.
-fn stacks_amounts(viewport: Viewport) -> bool {
-    // The margins of the screen and of the row, the badge, and the gaps on both sides of the name.
-    let beside_the_badge = viewport.width - 120.0;
-    let amount = 100.0 * viewport.font_scale;
-    beside_the_badge - amount < name_width(viewport)
+/// Whether a name of ten letters has no room beside an amount of five figures in a row of a list. A recycled row cannot
+/// wrap by itself: its height is given before it is laid out.
+fn stacks_amounts(viewport: Viewport, theme: Theme) -> bool {
+    let fit = Fit::of(viewport).within_padding(theme.m);
+    let name = fit.line("ten lettrs", TextStyle::body(theme).weight(600));
+    let amount = fit.line("-$1,234.56", TextStyle::body(theme).weight(700));
+    !fit.beside(theme.m, &[40.0, name, amount])
 }
 
 /// How high a [`transaction_cell`] is. A recycled list has to know before a row is laid out, and a row grows with the
 /// type in it: two lines, or three where the amount goes below the name.
 #[must_use]
-pub fn transaction_cell_height(viewport: Viewport) -> f32 {
-    let lines = if stacks_amounts(viewport) { 72.0 } else { 48.0 };
+pub fn transaction_cell_height(viewport: Viewport, theme: Theme) -> f32 {
+    let lines = if stacks_amounts(viewport, theme) { 72.0 } else { 48.0 };
     16.0 + lines * viewport.font_scale.max(1.0)
 }
 
@@ -231,12 +220,14 @@ fn amount_in_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows, app:
 /// A recycled cell is built once and then reused for whatever row scrolls into it, so every part
 /// of this one is written from `index` inside a `reactive` closure rather than from a borrowed
 /// [`Transaction`]. [`transaction_row`] is the plain version, for the short lists.
-pub fn transaction_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows, app: App) {
+///
+/// Where one of them is `shown` beside the list, a tap shows another one there. Otherwise it opens the screen of its own.
+pub fn transaction_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows, app: App, shown: Option<Signal<Option<u32>>>) {
     let theme = app.theme;
     let row = move |i: usize| rows.with(|rows| rows.get(i).cloned());
-    let is_stacked = stacks_amounts(cx.viewport());
+    let is_stacked = stacks_amounts(cx.viewport(), theme);
     // The card fills the height the list gives it. Real type is lower than what the list reckons with.
-    let height = transaction_cell_height(cx.viewport());
+    let height = transaction_cell_height(cx.viewport(), theme);
 
     cx.hstack(move |cx| {
         cx.zstack(move |cx| {
@@ -296,9 +287,17 @@ pub fn transaction_cell(cx: &mut UiContext<'_>, index: Signal<usize>, rows: Rows
     .a11y_group()
     .a11y_role(A11yRole::Button)
     .interactive_press()
+    .reactive(move |patch| {
+        let Some(shown) = shown else { return };
+        let is_shown = row(index.get()).is_some_and(|t| shown.get() == Some(t.id));
+        patch.set_a11y_state(A11yState::selected(is_shown));
+        patch.set_background_color(if is_shown { theme.accent_soft } else { theme.transparent });
+    })
     .on_tap(move || {
-        if let Some(t) = row(index.get_untracked()) {
-            app.router.push(Route::Transaction(t.id));
+        let Some(t) = row(index.get_untracked()) else { return };
+        match shown {
+            Some(shown) => shown.set(Some(t.id)),
+            None => app.router.push(Route::Transaction(t.id)),
         }
     });
 }
@@ -311,7 +310,6 @@ pub fn account_row(cx: &mut UiContext<'_>, account: &crate::data::Account, app: 
         (account.id, account.name.clone(), account.kind, account.last4.clone(), account.balance);
     let color = tint(account.tint, theme);
     let label = format!("{name}, {}", money(balance, &currency));
-    let name_room = name_width(cx.viewport());
     cx.hstack(move |cx| {
         cx.zstack(move |cx| {
             Icon::system(kind.symbol(), 20.0, color).mount(cx);
@@ -327,7 +325,6 @@ pub fn account_row(cx: &mut UiContext<'_>, account: &crate::data::Account, app: 
             cx.text(format!("•••• {last4}")).text_style(TextStyle::caption(theme).color(theme.ink_secondary));
         })
         .gap(2.0)
-        .width(Dimension::Px(name_room))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
         cx.text(money(balance, &currency)).text_style(

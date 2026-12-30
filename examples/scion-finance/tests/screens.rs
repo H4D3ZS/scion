@@ -256,3 +256,80 @@ fn every_screen_can_be_reached_from_another_one() {
         assert!(navigated, "{name} is built by screens::screen but nothing navigates to it");
     }
 }
+
+/// An unfolded phone, a tablet upright and on its side.
+const WIDE: [f32; 3] = [673.0, 834.0, 1194.0];
+
+#[test]
+fn every_screen_fits_a_wide_window() {
+    let mut problems = Vec::new();
+    for route in every_screen() {
+        for width in WIDE {
+            let h = screen(&route, viewport(width, false));
+            problems.extend(h.audit(&format!("{} @ {width}pt", route.title())));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// Where the first text that reads `text` is.
+fn place(h: &Harness, text: &str) -> Frame {
+    let found = h.rt.nodes().find(|(id, n)| n.text.as_deref() == Some(text) && !h.hidden(*id));
+    found.and_then(|(id, _)| h.layout.frame(id)).unwrap_or_else(|| panic!("{text:?} is not shown: {:?}", h.texts()))
+}
+
+#[test]
+fn a_wide_window_shows_the_transaction_beside_the_ledger() {
+    for width in WIDE {
+        set_today(TODAY);
+        unlock();
+        let vp = viewport(width, false);
+        let mut handle = None;
+        let mut h = Harness::mount(vp, Preset::Fintech.theme(false).surface, |rt| {
+            rt.build(|cx| {
+                let store = Store::in_memory(cx, TODAY);
+                handle = Some(build_screen(cx, store, &Route::Transactions));
+            });
+        });
+        let app = handle.expect("built");
+        assert!(place(&h, "Edit").x > place(&h, "Spending").x + 300.0, "{width} pt: the newest one is open beside the list");
+        let newest = app.chosen.get_untracked().expect("something is chosen");
+        // The rows of the list that are not chosen, from the top.
+        let mut rows: Vec<(f32, NodeId)> = (h.rt.nodes())
+            .filter(|(id, n)| n.a11y_role == A11yRole::Button && n.a11y_state.selected == Some(false) && !h.hidden(*id))
+            .filter_map(|(id, _)| h.layout.frame(id).map(|frame| (frame.y, id)))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(rows.len() > 2 && h.rt.tap(rows[1].1), "{width} pt: {} rows", rows.len());
+        h.relayout();
+        let chosen = app.chosen.get_untracked().expect("something is chosen");
+        assert_ne!(chosen, newest, "{width} pt");
+        assert!(h.shows("Edit") && h.shows("Spending"), "{width} pt: the list stays");
+        // A change builds the screen again, and must not lose what was chosen.
+        app.store.recategorize(chosen, Category::Travel);
+        h.relayout();
+        assert_eq!(app.chosen.get_untracked(), Some(chosen), "{width} pt");
+        // One that is deleted makes room for the newest.
+        app.store.delete_transaction(chosen);
+        h.relayout();
+        assert!(app.chosen.get_untracked().is_some_and(|id| id != chosen) && h.shows("Edit"), "{width} pt");
+    }
+    let h = screen(&Route::Transactions, viewport(430.0, false));
+    assert!(!h.shows("Recategorize"), "a phone has the list alone");
+}
+
+#[test]
+fn what_a_phone_shows_below_each_other_a_tablet_shows_in_two_columns() {
+    for (route, first, second) in [
+        (Route::Dashboard, "Net worth", "BUDGETS"),
+        (Route::CashFlow, "SIX MONTHS", "MONTH BY MONTH"),
+        (Route::Profile, "APPEARANCE", "SECURITY"),
+    ] {
+        let wide = screen(&route, viewport(834.0, false));
+        assert!(place(&wide, second).x >= place(&wide, first).x + 380.0, "{}: beside each other", route.title());
+        let phone = screen(&route, viewport(393.0, false));
+        assert!(place(&phone, second).y > place(&phone, first).y, "{}: below each other", route.title());
+        let large = screen(&route, Viewport { font_scale: 2.0, ..viewport(834.0, false) });
+        assert!(place(&large, second).y > place(&large, first).y, "{}: large type is one column again", route.title());
+    }
+}

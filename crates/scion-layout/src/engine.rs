@@ -280,6 +280,7 @@ impl LayoutEngine {
                 );
                 let pad_h = pad.left + pad.right;
                 let pad_v = pad.top + pad.bottom;
+                let mut word = 0.0;
                 let mut max_width = resolve_max_width(layout_input).map(|w| (w - pad_h).max(0.0));
 
                 let traits = crate::TextTraits::parse(node.text_style.font_family.as_deref());
@@ -291,7 +292,8 @@ impl LayoutEngine {
                 {
                     let size = node.resolved_font_size(&viewport) * font_scale;
                     let text = node.text.as_deref().unwrap_or("");
-                    max_width = Some(longest_word(measurer, text, size, node.text_style.weight, traits));
+                    word = longest_word(measurer, text, size, node.text_style.weight, traits);
+                    max_width = Some(word);
                 }
                 let measured = match node.kind {
                     WidgetKind::Text if traits.rich => {
@@ -386,7 +388,8 @@ impl LayoutEngine {
                     WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput
                 );
                 let (outer_w, outer_h) = if is_text_leaf {
-                    (measured.0 + pad_h, measured.1 + pad_v)
+                    // Not the width that was drawn, which a rounding error would make too narrow for the word.
+                    (measured.0.max(word) + pad_h, measured.1 + pad_v)
                 } else {
                     measured
                 };
@@ -627,11 +630,17 @@ impl LayoutEngine {
     }
 }
 
+/// Whether a line may end at `c`. Not at a space that was written to keep two parts together, as in "1h 30m".
+#[must_use]
+pub fn ends_a_line(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{A0}' | '\u{202F}' | '\u{2007}')
+}
+
 /// The width of the longest word of `text`, rounded up so that the word fits in it.
 fn longest_word(measurer: &mut dyn TextMeasurer, text: &str, size: f32, weight: u16, traits: crate::TextTraits) -> f32 {
     let one_line = crate::TextTraits { max_lines: 1, rich: false, ..traits };
     let mut widest = |text: &str, size: f32, weight: u16| {
-        let words = text.split_whitespace().map(|word| {
+        let words = text.split(ends_a_line).map(|word| {
             // Scripts without spaces, from Thai on, break anywhere. A few letters keep them from standing in a column.
             let end = word.char_indices().filter(|(_, c)| *c >= '\u{0E00}').nth(4).map_or(word.len(), |(at, _)| at);
             measurer.measure_with_traits(&word[..end], size, weight, one_line, None).0

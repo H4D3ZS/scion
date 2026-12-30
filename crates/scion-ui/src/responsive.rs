@@ -12,6 +12,7 @@ use scion_core::{
     Signal, SizeClass, SpringConfig, UiContext, Viewport, WidthClass,
 };
 
+use crate::fit::{Fit, in_room};
 use crate::motion::MotionModifiers;
 use crate::theme::Theme;
 
@@ -254,9 +255,13 @@ impl ResponsiveGrid {
                 .select(compact, medium, expanded)
                 .max(1);
         }
-        let bp = Breakpoint::from_viewport(viewport);
-        let inner = (viewport.usable_width() - 2.0 * bp.gutter()).max(1.0);
-        self.resolve_columns(inner)
+        self.resolve_columns(Fit::of(*viewport).room().max(1.0))
+    }
+
+    /// The width of one of `columns` cells in `inner` points.
+    fn cell_width(self, columns: usize, inner: f32) -> f32 {
+        let columns = columns.max(1) as f32;
+        ((inner - self.gap.max(0.0) * (columns - 1.0)) / columns).max(1.0)
     }
 
     /// Mounts a CSS-Grid-backed responsive grid (`AutoGrid`) where hidden children collapse out
@@ -269,7 +274,7 @@ impl ResponsiveGrid {
     ) -> NodeBuilder<'a> {
         let vp = cx.viewport();
         let bp = Breakpoint::from_viewport(&vp);
-        let inner = (vp.usable_width() - 2.0 * bp.gutter()).max(1.0);
+        let inner = Fit::of(vp).room().max(1.0);
         let effective_min = match self.columns_override {
             Some((compact, medium, expanded)) => {
                 let cols = bp.select(compact, medium, expanded).max(1) as f32;
@@ -278,8 +283,9 @@ impl ResponsiveGrid {
             }
             None => self.min_item_width.max(1.0).min(inner),
         };
+        let cell = self.cell_width(self.columns_for_viewport(&vp), inner);
         let builder = cx
-            .auto_grid(effective_min, children)
+            .auto_grid(effective_min, |cx| in_room(cx, cell, children))
             .gap(self.gap)
             .width(Dimension::Percent(100.0))
             .min_width(Dimension::Px(0.0));
@@ -305,6 +311,7 @@ impl ResponsiveGrid {
         let vp = cx.viewport();
         let cols = self.columns_for_viewport(&vp);
         let gap = self.gap;
+        let cell = self.cell_width(cols, Fit::of(vp).room());
 
         cx.vstack(|cx| {
             for (row_idx, chunk) in items.chunks(cols).enumerate() {
@@ -313,7 +320,7 @@ impl ResponsiveGrid {
                     for (col_idx, item) in chunk.iter().enumerate() {
                         let idx = base_idx + col_idx;
                         cx.vstack(|cx| {
-                            render_item(cx, idx, item);
+                            in_room(cx, cell, |cx| render_item(cx, idx, item));
                         })
                         .flex_grow(1.0)
                         .min_width(Dimension::Px(0.0));
@@ -350,6 +357,18 @@ pub struct PageScaffold {
     dock_clearance: Option<f32>,
     scroll_y: Option<Signal<f32>>,
 }
+
+/// The margin [`PageScaffold`] keeps on each side of a window `width` points wide: on phones 16 below 390 points (SE, mini)
+/// and 20 from there (Pro, Pro Max, landscape), but 16 again where the type is so large that a word needs the difference.
+pub(crate) fn page_gutter(width: f32, font_scale: f32) -> f32 {
+    match Breakpoint::from_width(width) {
+        Breakpoint::Compact if width >= 390.0 && font_scale < LARGE_TYPE => Breakpoint::MEDIUM_GUTTER,
+        size => size.gutter(),
+    }
+}
+
+/// From here on margins give way to words: a line holds about ten letters on a phone.
+pub(crate) const LARGE_TYPE: f32 = 2.0;
 
 impl PageScaffold {
     /// Default centered maximum content width on [`Breakpoint::Expanded`] (`840pt`).
@@ -521,14 +540,9 @@ impl PageScaffold {
             .dock_clearance
             .unwrap_or(if has_footer { theme.l } else { 0.0 });
         let bp = cx.breakpoint();
-        // Compact phones: 16pt below 390pt (SE, mini), 20pt from 390pt (Pro, Pro Max, landscape).
-        let width = cx.viewport().width;
-        let compact_gutter = if width >= 390.0 {
-            Breakpoint::MEDIUM_GUTTER
-        } else {
-            Breakpoint::COMPACT_GUTTER
-        };
-        let initial_gutter = if bp.is_compact() { compact_gutter } else { bp.gutter() };
+        let Viewport { width, font_scale, .. } = cx.viewport();
+        let compact_gutter = page_gutter(width.min(Breakpoint::COMPACT_MAX_EXCLUSIVE - 1.0), font_scale);
+        let initial_gutter = page_gutter(width, font_scale);
         let has_header = header.is_some();
         // Top inset is owned once, by the safe-top spacer above the column: an app bar sits
         // `safe.top + 8`, a bare page starts its first heading at `safe.top + 12` (16 wide).
@@ -738,11 +752,13 @@ impl MasterDetail {
         let gap = self.gap;
         let split_on_medium = self.split_at <= Breakpoint::COMPACT_MAX_EXCLUSIVE;
         let layout_spring = self.layout_spring;
-        let _ = self.theme;
+        let page = Fit::of(cx.viewport()).room();
+        let splits = cx.viewport().usable_width() >= self.split_at;
+        let (master_room, detail_room) = if splits { (master_w, page - master_w - gap) } else { (page, page) };
 
         cx.adaptive_stack(self.split_at, move |cx| {
             let mut master_node = cx
-                .vstack(master)
+                .vstack(|cx| in_room(cx, master_room, master))
                 .gap(self.theme.m)
                 .width(Dimension::Percent(100.0))
                 .min_width(Dimension::Px(0.0))
@@ -758,7 +774,7 @@ impl MasterDetail {
             let _ = master_node;
 
             let mut detail_node = cx
-                .vstack(detail)
+                .vstack(|cx| in_room(cx, detail_room, detail))
                 .gap(self.theme.m)
                 .width(Dimension::Percent(100.0))
                 .min_width(Dimension::Px(0.0))
@@ -821,8 +837,9 @@ impl ReadableContainer {
         let max_w = self.max_width;
         let pad = self.padding;
         let gap = self.theme.m;
+        let room = Fit::of(cx.viewport()).room().min(max_w) - 2.0 * pad;
         cx.vstack(move |cx| {
-            cx.vstack(body)
+            cx.vstack(|cx| in_room(cx, room, body))
                 .gap(gap)
                 .width(Dimension::Percent(100.0))
                 .max_width(Dimension::Px(max_w))

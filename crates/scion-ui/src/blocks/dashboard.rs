@@ -256,9 +256,9 @@ pub fn activity_ledger_row<'a>(
             status_pill(cx, item.status.0, item.status.1, theme);
         })
         .align_items(Align::End)
-        .gap(theme.xs)
-        .flex_shrink(0.0);
+        .gap(theme.xs);
     })
+    .flex_wrap(true)
     .tag("ledger-row")
     .a11y_label(a11y)
     .a11y_role(A11yRole::Button)
@@ -300,6 +300,7 @@ pub fn data_list_card<'a>(
                     .on_tap(on_action);
             }
         })
+        .flex_wrap(true)
         .align_items(Align::Center)
         .min_height(theme.min_hit)
         .width(Dimension::Percent(100.0));
@@ -332,12 +333,11 @@ pub fn key_value_row<'a>(
             .text_style(TextStyle::body(theme).color(theme.ink_secondary))
             .flex_grow(1.0);
         let style = TextStyle::body(theme).weight(600);
-        cx.text(value)
-            .text_style(if tabular { style.tabular() } else { style })
-            .flex_shrink(1.0)
-            .min_width(Dimension::Px(0.0));
+        cx.text(value).text_style(if tabular { style.tabular() } else { style });
     })
     .tag("key-value-row")
+    // The value goes below its key where the two do not fit in one line.
+    .flex_wrap(true)
     .align_items(Align::Center)
     .gap(theme.m)
     .min_height(36.0)
