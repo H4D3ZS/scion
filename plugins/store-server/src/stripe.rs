@@ -123,8 +123,12 @@ const TOLERANCE_S: u64 = 300;
 /// secret, and reads it.
 ///
 /// # Errors
-/// When the signature does not fit, or was made more than five minutes ago: then somebody sends an old one again.
+/// When the signature does not fit, or was made more than five minutes ago: then somebody sends an old one again. Also with an
+/// empty secret, which anybody can sign with: a variable of the server was not set.
 pub fn webhook(body: &str, header: &str, secret: &str, now_ms: u64) -> Result<Event, Doubt> {
+    if secret.trim().is_empty() {
+        return Err(Wrong::Form("the secret of the webhook is empty").into());
+    }
     let mut at = None;
     let mut signatures = Vec::new();
     for part in header.split(',') {
@@ -175,6 +179,7 @@ mod tests {
         assert_eq!(webhook(&paid.replace("4990", "1"), &header, "secret", NOW), Err(Doubt::Failed(Wrong::Signature)));
         assert_eq!(webhook(&paid, &header, "another", NOW), Err(Doubt::Failed(Wrong::Signature)));
         assert!(webhook(&paid, &header, "secret", NOW + 301_000).is_err(), "sent again later");
+        assert!(webhook(&paid, &sign(&paid, "", NOW / 1000), "", NOW).is_err(), "a secret that nobody set");
         for header in ["", "t=1", "v1=00", "t=x,v1=zz"] {
             assert!(webhook(&paid, header, "secret", NOW).is_err(), "{header}");
         }
