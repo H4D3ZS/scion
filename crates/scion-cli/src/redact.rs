@@ -427,16 +427,16 @@ pub(crate) fn hide_known(value: &mut Value, secrets: &[String]) {
 pub(crate) use scion_core::secrets::mask_debug;
 
 /// File types that hold a key and nothing else.
-const KEY_FILES: &[&str] = &["p8", "p12", "pfx", "pem", "key", "jks", "keystore", "mobileprovision"];
+const KEY_FILES: &[&str] = &["p8", "p12", "pfx", "pem", "key", "ppk", "jks", "keystore", "mobileprovision"];
 
 /// Whether files with this extension hold only a key.
 pub(crate) fn is_key_file(extension: &str) -> bool {
     KEY_FILES.iter().any(|key| extension.eq_ignore_ascii_case(key))
 }
 
-/// The name that `text` ends with, without quotes around it.
+/// The name that `text` ends with, without quotes around it: `"password"`, `config["password"]`.
 fn last_name(text: &str) -> &str {
-    let text = text.trim_end().trim_end_matches(['"', '\'']);
+    let text = text.trim_end().trim_end_matches(['"', '\'', ']']);
     text.rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))).next().unwrap_or_default()
 }
 
@@ -466,11 +466,16 @@ impl<I: Iterator<Item = std::ops::Range<usize>>> Cover<I> {
     }
 }
 
-/// Where the signs are in `line`, `=` or `:`, that give a value to the name of a secret.
+/// Where the signs are in `line` that give a value to the name of a secret: `=`, `:`, the second of `:=`, and behind
+/// a name in quotes the second of `=>`.
 fn names_before_signs(line: &str) -> impl Iterator<Item = usize> {
     let signs = line.char_indices().filter(|(_, c)| matches!(c, '=' | ':'));
     signs.filter_map(|(at, sign)| {
         let (left, right) = (&line[..at], &line[at + 1..]);
+        if sign == '=' && right.starts_with('>') {
+            return (left.trim_end().ends_with(['"', '\'']) && names_a_secret(last_name(left))).then_some(at + 1);
+        }
+        let left = if sign == '=' { left.strip_suffix(':').unwrap_or(left) } else { left };
         let compares = right.starts_with(['=', '>']) || left.ends_with(['=', '!', '<', '>']);
         let in_a_path = sign == ':' && (right.starts_with(':') || left.ends_with(':'));
         // `API_KEY: &str`: the name stands before the type.
@@ -480,19 +485,62 @@ fn names_before_signs(line: &str) -> impl Iterator<Item = usize> {
     })
 }
 
+/// The texts in quotes in `line` that a secret is given to without a sign: `keyPassword "…"` in Gradle,
+/// `("API_KEY", "…")` in a call, and `"--password", "…"` in a list of arguments.
+fn texts_after_names(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let (mut at, mut named, mut in_call) = (0, false, false);
+    while let Some(start) = line[at..].find(['"', '\'']).map(|start| at + start) {
+        let quote = if line[start..].starts_with('"') { '"' } else { '\'' };
+        let len = over_lines::closing(&line[start + 1..], quote);
+        if start + 1 + len == line.len() {
+            break;
+        }
+        let (text, before) = (&line[start + 1..start + 1 + len], line[..start].trim_end());
+        // Groovy calls without brackets: `resValue 'string', 'api_key', '…'`.
+        let after_a_word = before.len() < start && before.ends_with(|c: char| c.is_alphanumeric());
+        let by_a_word = after_a_word && names_a_secret(last_name(before));
+        // What an app says has spaces: `field("password", "Enter your password")`.
+        let by_a_text = named && !text.contains(char::is_whitespace);
+        if by_a_word || by_a_text {
+            found.push(start + 1..start + 1 + len);
+        }
+        at = start + len + 2;
+        // A list of names, `["token", "secret"]`, gives nothing to any of them.
+        in_call = before.ends_with('(') || after_a_word || in_call && before.ends_with(',');
+        named = (in_call || text.starts_with('-')) && names_a_secret(text) && line[at..].trim_start().starts_with(',');
+    }
+    found
+}
+
+/// The word behind `-p` or `-P` where that is a password: `security unlock-keychain -p …`, `sshpass -p …`.
+fn after_password_flags(line: &str) -> Option<std::ops::Range<usize>> {
+    if !line.contains("keychain") && !line.contains("sshpass") {
+        return None;
+    }
+    let flag = [" -p ", " -P "].iter().filter_map(|flag| line.find(flag)).min()? + 4;
+    let start = line.len() - line[flag..].trim_start().len();
+    let len = line[start..].find(char::is_whitespace).unwrap_or(line.len() - start);
+    let is_value = !line[start..].trim_start_matches(['"', '\'']).starts_with('$');
+    is_value.then_some(start..start + len)
+}
+
 /// Where the values stand that `line` gives to names of secrets with spaces around the sign: `password = ".."`,
 /// `const API_KEY: &str = ".."`, `password : ..`. `mask_secrets` looks for the forms of a log, without them.
 fn assigned_secrets(line: &str) -> Vec<std::ops::Range<usize>> {
     let value_after = |at: usize| {
         let (left, right) = (&line[..at], &line[at + 1..]);
         let (before, after) = (left.ends_with(char::is_whitespace), right.starts_with(char::is_whitespace));
-        let spaced = if line[at..].starts_with('=') { before || after } else { before && after };
+        let spaced = if line[at..].starts_with(':') { before && after } else { before || after || left.ends_with([':', '=']) };
         let value = right.trim_start();
         let is_value = !value.is_empty() && !value.starts_with(['<', '$']);
         let start = line.len() - value.len();
         (spaced && is_value).then(|| start..start + assigned_len(value))
     };
-    names_before_signs(line).filter_map(value_after).collect()
+    let given = names_before_signs(line).filter_map(value_after);
+    let mut found: Vec<_> = given.chain(texts_after_names(line)).chain(after_password_flags(line)).collect();
+    found.sort_by_key(|value| value.start);
+    found
 }
 
 /// The length of the value that `text` starts with. A quoted one ends with its quote, if nothing is done with it
@@ -526,6 +574,8 @@ fn mask_line_secrets(line: &str) -> String {
 struct FileKind {
     /// An `.env` file, in which every value is taken for a secret.
     is_env: bool,
+    /// A file that is made to hold credentials. Nothing of it is shown.
+    is_vault: bool,
     extension: String,
 }
 
@@ -533,7 +583,12 @@ impl FileKind {
     fn of(path: &str) -> Self {
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
         let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_string()).unwrap_or_default();
-        Self { is_env: name.starts_with(".env"), extension }
+        const VAULTS: &[&str] = &[
+            ".netrc", "_netrc", ".npmrc", ".yarnrc", ".pypirc", ".pgpass", ".my.cnf", ".git-credentials", ".htpasswd", ".dockercfg", ".dockerconfigjson",
+            "credentials", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+        ];
+        let is_vault = VAULTS.contains(&name.as_str()) || is_key_file(&extension);
+        Self { is_env: name.starts_with(".env") || matches!(extension.as_str(), "env" | "tfvars"), is_vault, extension }
     }
 
     /// Whether it is a program. There a name and a type look like a label and its value.
@@ -556,11 +611,17 @@ impl FileKind {
 /// A line of a file of this `kind` without the credentials in it. In a program a name and a type look like a
 /// label and its value (`token: &str`), so there only string literals and recognisable tokens are masked.
 fn mask_file_line(kind: &FileKind, line: &str) -> String {
+    if kind.is_vault && !line.trim().is_empty() {
+        return REDACTION_PLACEHOLDER.to_string();
+    }
     if kind.is_env {
-        return match line.split_once('=') {
-            Some((key, value)) if !value.trim().is_empty() => format!("{key}={REDACTION_PLACEHOLDER}"),
+        // A value that is commented out is no less one. A sentence is none.
+        let is_name = |name: &str| !name.trim().contains(char::is_whitespace);
+        let sign = line.find(['=', ':']).filter(|sign| !line.trim_start().starts_with('#') || is_name(line[..*sign].trim_start().trim_start_matches('#')));
+        return match sign.filter(|sign| !line[sign + 1..].trim().is_empty()) {
+            Some(sign) => format!("{}{REDACTION_PLACEHOLDER}", &line[..=sign]),
             // A comment can hold one too.
-            _ => mask_line_secrets(line),
+            None => mask_line_secrets(line),
         };
     }
     let masked = mask_line_secrets(line);
@@ -585,9 +646,14 @@ fn mask_file_line(kind: &FileKind, line: &str) -> String {
 
 /// The lines of a file of this `kind` without `known` secrets and without those that [stand on several](over_lines).
 fn lines_without_known<'a>(kind: &FileKind, text: &'a str, known: &'a [String]) -> impl Iterator<Item = String> + use<'a> {
-    let hidden = over_lines::find(kind, text);
+    /// A longer line was written by a tool. It says nothing to a reader, and masking it takes long.
+    const LONGEST: usize = 64 * 1024;
+    let hidden = if kind.is_vault { Vec::new() } else { over_lines::find(kind, text) };
     over_lines::lines(text).into_iter().map(move |range| {
         let line = &text[range.clone()];
+        if line.len() > LONGEST {
+            return format!("[a line of {} bytes, not shown]", line.len());
+        }
         let first = hidden.partition_point(|part| part.end <= range.start);
         let parts: Vec<_> = hidden[first..].iter().take_while(|part| part.start < range.end).collect();
         if parts.is_empty() {
@@ -614,10 +680,11 @@ pub(crate) fn mask_file(path: &str, text: &str, known: &[String]) -> String {
 /// The lines of [`mask_file`] that contain `query`, with their index. What decides is the masked line. Were it
 /// the line in the file, a hit for `password = "h` would say that the password starts with an h.
 pub(crate) fn find_in_file(path: &str, text: &str, known: &[String], query: &str) -> Vec<(usize, String)> {
-    // Masking puts asterisks over a line, and only in `.env` files other text. So a line without the query has
-    // it after masking only if the query has an asterisk, and the slow part can be left out.
+    // Masking puts asterisks over a line, and other text only in `.env` files and in those that hold credentials
+    // alone. So a line without the query has it after masking only if the query has an asterisk, and the slow part
+    // can be left out.
     let kind = FileKind::of(path);
-    let masking_adds_no_hit = !query.contains('*') && !kind.is_env;
+    let masking_adds_no_hit = !query.contains('*') && !kind.is_env && !kind.is_vault;
     let mut found = Vec::new();
     for (at, line) in lines_without_known(&kind, text, known).enumerate() {
         if masking_adds_no_hit && !line.contains(query) {
@@ -636,12 +703,13 @@ pub(crate) fn find_in_file(path: &str, text: &str, known: &[String], query: &str
 pub(crate) fn uncovers(path: &str, old: &str, new: &str, known: &[String]) -> bool {
     let (was, is) = (mask_file(path, old, known), mask_file(path, new, known));
     let mut shown_as: HashMap<&str, HashSet<&str>> = HashMap::new();
+    // A carriage return at the end belongs to the line or to its end, as what stands behind it changes.
     for (line, shown) in old.lines().zip(was.lines()) {
-        shown_as.entry(line).or_default().insert(shown);
+        shown_as.entry(line.trim_end_matches('\r')).or_default().insert(shown.trim_end_matches('\r'));
     }
     // What could be read of the same line anywhere before is no secret.
     let is_new = |line: &str, shown: &str| shown_as.get(line).is_some_and(|before| before.iter().all(|before| shows_more(line, before, shown)));
-    new.lines().zip(is.lines()).any(|(line, shown)| is_new(line, shown))
+    new.lines().zip(is.lines()).any(|(line, shown)| is_new(line.trim_end_matches('\r'), shown.trim_end_matches('\r')))
 }
 
 /// Whether `shown` has a character of `line` that is hidden in `before`. Masking puts an asterisk in the place of
@@ -654,21 +722,26 @@ fn shows_more(line: &str, before: &str, shown: &str) -> bool {
     line.chars().zip(before.chars()).zip(shown.chars()).any(|((c, before), shown)| before != c && shown == c)
 }
 
-/// Takes the credentials and `known` secrets out of every string in `value`.
+/// Takes the credentials and `known` secrets out of every string in `value`, as [`mask_file`] takes them out of a
+/// file, and every string that is given to the name of one, also in a list.
 pub(crate) fn mask_value(value: &mut Value, known: &[String]) {
-    match value {
-        Value::String(text) => *text = mask_secrets(text),
-        Value::Array(items) => items.iter_mut().for_each(|item| mask_value(item, known)),
-        Value::Object(map) => {
-            for (key, item) in map.iter_mut() {
-                match item {
-                    Value::String(text) if names_a_secret(key) => *text = REDACTION_PLACEHOLDER.to_string(),
-                    _ => mask_value(item, known),
-                }
+    fn mask(value: &mut Value, known: &[String], named: bool) {
+        match value {
+            Value::String(text) if named => *text = REDACTION_PLACEHOLDER.to_string(),
+            Value::String(text) => {
+                let end = if text.ends_with('\n') { "\n" } else { "" };
+                *text = mask_file("", text, known) + end;
             }
+            Value::Array(items) => items.iter_mut().for_each(|item| mask(item, known, named)),
+            Value::Object(map) => {
+                // `{"name": "API_KEY", "value": ".."}`
+                let given = ["name", "key", "id"].iter().any(|key| map.get(*key).and_then(Value::as_str).is_some_and(names_a_secret));
+                map.iter_mut().for_each(|(key, item)| mask(item, known, named || names_a_secret(key) || given && key == "value"));
+            }
+            _ => {}
         }
-        _ => {}
     }
+    mask(value, known, false);
     hide_known(value, known);
 }
 
@@ -714,6 +787,32 @@ mod tests {
         let token = format!("ghp_{}", "hunter2".repeat(5));
         for (path, line) in [
             (".env", "ANYTHING=hunter2".to_string()),
+            (".env", "ANYTHING: hunter2".to_string()),
+            (".env", "# ANYTHING=hunter2".to_string()),
+            ("prod.env", "export ANYTHING=hunter2".to_string()),
+            ("prod.tfvars", "region = \"hunter2\"".to_string()),
+            (".netrc", "machine x login ada password hunter2".to_string()),
+            ("home/.npmrc", "//registry.example.com/:_auth=hunter2".to_string()),
+            (".pgpass", "db:5432:app:ada:hunter2".to_string()),
+            ("app/build.gradle", "        keyPassword \"hunter2\"".to_string()),
+            ("app/build.gradle", "        storePassword 'hunter2'".to_string()),
+            ("app/build.gradle", "buildConfigField(\"String\", \"API_KEY\", \"hunter2\")".to_string()),
+            ("app/build.gradle", "buildConfigField 'String', 'API_KEY', '\"hunter2\"'".to_string()),
+            ("A.kt", "buildConfigField(\"String\", \"API_KEY\", \"\\\"hunter2\\\"\")".to_string()),
+            ("ci.sh", "security unlock-keychain -p hunter2 login.keychain".to_string()),
+            ("ci.sh", "sshpass -p 'hunter2' ssh x".to_string()),
+            ("compose.yml", "  SECRET_KEY_BASE: hunter2".to_string()),
+            ("a.py", "config[\"password\"] = \"hunter2\"".to_string()),
+            ("a.py", "password := \"hunter2\"".to_string()),
+            ("a.go", "\tapiKey := \"hunter2\"".to_string()),
+            ("a.php", "    'password' => 'hunter2',".to_string()),
+            ("a.php", "define('DB_PASSWORD', 'hunter2');".to_string()),
+            ("a.rs", "unsafe { std::env::set_var(\"API_KEY\", \"hunter2\") };".to_string()),
+            ("a.json", "[\"--password\", \"hunter2\"]".to_string()),
+            ("a.config", "\"Server=db;User=ada;Pwd=hunter2;\"".to_string()),
+            ("README.md", "**Password:** hunter2".to_string()),
+            ("a.swift", "let secretKey = \"hunter2\"".to_string()),
+            ("a.kt", "val apiKey: String = \"hunter2\"".to_string()),
             ("android/key.properties", "storePassword=hunter2".to_string()),
             ("src/a.rs", r#"let config = Config { password: "hunter2" };"#.to_string()),
             ("src/a.rs", format!("// {token}")),
@@ -737,6 +836,9 @@ mod tests {
             r#"if password == "" { return }"#,
             r#"let tokens = ["a", "b"];"#,
             r#"let token = ""; let title = "Sign in";"#,
+            r#"cx.text_field("password", "Enter your password")"#,
+            r#"for name in ["token", "secret", "password"] {"#,
+            r#""password" => "shown","#.trim_start_matches('"').trim_start_matches("password"),
             r#"Some(password) => "shown","#,
         ] {
             assert_eq!(mask_file_line("src/a.rs", line), line);
@@ -767,6 +869,19 @@ mod tests {
         // A program that only names the first line of a key goes on being a program.
         let code = "let first = \"-----BEGIN PRIVATE KEY-----\";\nlet next = first.len();";
         assert_eq!(mask_file("a.rs", code, &[]), code);
+    }
+
+    #[test]
+    fn a_value_in_json_is_masked_as_a_line_of_a_file_is() {
+        let mut value = serde_json::json!({
+            "password": ["hunter2"], "api_key": {"v": "hunter2"}, "title": "ada",
+            "env": [{"name": "API_KEY", "value": "hunter2"}, {"name": "USER", "value": "ada"}],
+            "symptoms": ["password = \"hunter2\"", "ada <password>hunter2</password>\n", "-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----"],
+        });
+        mask_value(&mut value, &[]);
+        let shown = value.to_string();
+        assert!(!shown.contains("hunter2") && shown.matches("ada").count() == 3, "{shown}");
+        assert!(shown.contains("</password>\\n"), "a text keeps its last line break: {shown}");
     }
 
     #[test]

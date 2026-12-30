@@ -4,35 +4,42 @@
 
 use crate::redact::REDACTION_PLACEHOLDER;
 
-/// Names whose value is a credential, as a flag, a variable or a query parameter.
+/// Ends of names whose value is a credential, as a flag, a variable or a query parameter. Without the signs between
+/// the words: `apikey` is `API_KEY`, `api-key`, `api.key` and `GMSApiKey`.
 const SECRET_NAMES: &[&str] = &[
-    "TOKEN",
-    "SECRET",
-    "PASSWORD",
-    "PASSWD",
-    "PASSPHRASE",
-    "STOREPASS",
-    "KEYPASS",
-    "API_KEY",
-    "API-KEY",
-    "ACCESS_KEY",
-    "PRIVATE_KEY",
-    "PRIVATE-KEY",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "passphrase",
+    "storepass",
+    "keypass",
+    "apikey",
+    "accesskey",
+    "accountkey",
+    "authkey",
+    "encryptionkey",
+    "jwtkey",
+    "masterkey",
+    "privatekey",
+    "requirepass",
+    "secretkey",
+    "secretkeybase",
+    "signingkey",
 ];
 
-/// The short form in variables and flags. In another case it is an ordinary name: `render_pass`.
-const PASS_NAMES: &[&str] = &["_PASS", "-pass"];
+/// The short forms in variables and flags. In another case they are ordinary names: `render_pass`, and the `PWD` of
+/// a shell is a directory.
+const SHORT_NAMES: &[&str] = &["_PASS", "-pass", "_PWD", "_pwd", "-pwd", "Pwd"];
 
 /// Whether the value of a flag, variable or field with this name is a credential.
 #[must_use]
 pub fn names_a_secret(name: &str) -> bool {
-    let short = PASS_NAMES.iter().any(|pass| name.ends_with(pass));
-    let name = name.as_bytes();
-    short || SECRET_NAMES.iter().any(|secret| {
-        name.len()
-            .checked_sub(secret.len())
-            .is_some_and(|at| name[at..].eq_ignore_ascii_case(secret.as_bytes()))
-    })
+    let ends_with = |secret: &str| {
+        let mut letters = name.bytes().rev().filter(|b| !matches!(b, b'_' | b'-' | b'.'));
+        secret.bytes().rev().all(|wanted| letters.next().is_some_and(|b| b.eq_ignore_ascii_case(&wanted)))
+    };
+    SHORT_NAMES.iter().any(|short| name.ends_with(short)) || SECRET_NAMES.iter().any(|secret| ends_with(secret))
 }
 
 /// An address as a log may have it: without the query and the fragment, where a ticket can be, and without the
@@ -57,7 +64,11 @@ fn starts_with_a_value(rest: &str) -> bool {
         rest.strip_prefix(word)
             .is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric()))
     });
+    // A reference is no value: `${{ secrets.TOKEN }}`, `$(pass show x)`, `{{ token }}`.
     let other = [
+        "${",
+        "$(",
+        "{{",
         "//",
         "\\n",
         "\\r",
@@ -86,8 +97,13 @@ const TOKEN_PREFIXES: &[&str] = &[
 ];
 
 /// The same for tokens that may contain dashes.
-const DASHED_TOKEN_PREFIXES: &[&str] =
-    &["sk-", "sk_live_", "rk_live_", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "xapp-", "glpat-", "AIza", "ASIA", "npm_", "hf_"];
+const DASHED_TOKEN_PREFIXES: &[&str] = &[
+    "sk-", "sk_live_", "rk_live_", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "xapp-", "glpat-", "AIza", "ASIA", "npm_", "hf_",
+    "AGE-SECRET-KEY-",
+];
+
+/// How a key or a certificate begins in Base64: as PEM that was encoded once more, and as the DER inside of it.
+const KEY_PREFIXES: &[&str] = &["LS0tLS1CRUdJTi", "MII", "MIG", "MHcC", "MC4C"];
 
 /// Where `body` holds a token that needs no label to be recognised.
 #[must_use]
@@ -105,6 +121,20 @@ pub fn bare_tokens(body: &str) -> Vec<(usize, usize)> {
             let len = body[at..].find(|c| !part(c)).unwrap_or(body.len() - at);
             scanned = at + len;
             if len >= 20 && body[at..scanned].contains(|c: char| c.is_ascii_digit()) {
+                spans.push((at, scanned));
+            }
+        }
+    }
+    for prefix in KEY_PREFIXES {
+        let mut scanned = 0;
+        for (at, _) in body.match_indices(prefix) {
+            let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
+            if at < scanned || body[..at].ends_with(part) && !body[..at].ends_with('=') {
+                continue;
+            }
+            scanned = at + body[at..].find(|c| !part(c)).unwrap_or(body.len() - at);
+            // The shortest key there is has 64 characters, and nobody says `MII` with that many.
+            if scanned - at >= 40 {
                 spans.push((at, scanned));
             }
         }
@@ -184,10 +214,10 @@ fn mask_private_keys(input: &str) -> String {
 fn quoted_len(text: &str) -> Option<usize> {
     let slashes = text.len() - text.trim_start_matches('\\').len();
     let quote = text[slashes..].chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let line = text.lines().next()?;
     let start = slashes + 1;
-    line.char_indices().find_map(|(at, c)| {
-        let before = line.get(start..at)?;
+    // Not line by line: a file can be one line, with a value at every step of the way.
+    text.char_indices().take_while(|(_, c)| *c != '\n').find_map(|(at, c)| {
+        let before = text.get(start..at)?;
         let escapes = before.len() - before.trim_end_matches('\\').len();
         (c == quote && escapes == slashes).then_some(at)
     })
@@ -203,7 +233,7 @@ pub fn mask_secrets(input: &str) -> String {
     let mut previous = "";
     let mut line_ended = false;
     let mut offset = 0;
-    // The end of a quoted value, which can hold spaces.
+    // The end of a quoted value, which can hold spaces and so go on in the next words.
     let mut quoted_until = 0;
     for word in input.split_inclusive(char::is_whitespace) {
         let body = word.trim_end();
@@ -227,8 +257,10 @@ pub fn mask_secrets(input: &str) -> String {
             previous.starts_with('-') && names_a_secret(previous) && !body.starts_with(['<', '-']) && !indirection;
         let mut spans = bare_tokens(body);
         let quotes = ['"', '\'', '\\'];
+        // `**Password:**` in Markdown.
         let labelled = !line_ended
             && previous
+                .trim_end_matches('*')
                 .strip_suffix(':')
                 .is_some_and(|name| names_a_secret(name.trim_end_matches(quotes)))
             && starts_with_a_value(rest);
@@ -254,12 +286,20 @@ pub fn mask_secrets(input: &str) -> String {
                 spans.push((start, start + user.len()));
             }
         }
-        for (start, _) in &spans {
+        let goes_on_until = quoted_until;
+        // Up to here a value is known to go, with whatever quotes there are inside it.
+        let mut closes = 0;
+        for (start, end) in &mut spans {
             if let Some(len) = quoted_len(&rest[*start..]) {
-                quoted_until = quoted_until.max(word_start + start + len);
+                quoted_until = quoted_until.max(word_start + *start + len);
+                // What stands behind its last quote is something else.
+                *end = (*start + len).min(*end);
+                closes = closes.max(*end);
             }
         }
         for (start, end) in &mut spans {
+            // A value of nothing but quotes ends where it begins.
+            *end = (*end).max(*start);
             *start += body[*start..*end].len() - body[*start..*end].trim_start_matches(['"', '\'', '`', '\\']).len();
         }
         spans.sort_unstable();
@@ -270,11 +310,11 @@ pub fn mask_secrets(input: &str) -> String {
                 masking = masking.max(end);
             }
             let quote = matches!(c, '"' | '\'' | '`' | '\\');
-            if quote {
+            if quote && at >= closes {
                 masking = 0;
             }
-            let in_quotes = word_start + at < quoted_until && !quote && c != '\n';
-            out.push(if at < masking || in_quotes { '*' } else { c });
+            let in_quotes = word_start + at < goes_on_until && c != '\n';
+            out.push(if (at < masking || in_quotes) && !quote { '*' } else { c });
         }
         // Alignment may put more than one space before a value.
         if !body.is_empty() || word.ends_with('\n') {
@@ -464,6 +504,45 @@ mod tests {
         ] {
             let shown = mask_debug(text);
             assert!(!shown.contains("hunter2") && !shown.contains("80085") && shown.contains("ada"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_known_however_its_words_are_joined() {
+        for name in [
+            "token", "API_KEY", "api-key", "api.key", "apiKey", "GMSApiKey", "SECRET_KEY", "secretKey", "SigningKey", "JWT_KEY", "AccountKey",
+            "SharedAccessKey", "-storepass", "DB_PASS", "--ks-pass", "SMTP_PWD", "Pwd", "x.y.token",
+        ] {
+            assert!(names_a_secret(name), "{name}");
+        }
+        for name in ["tokens", "render_pass", "PWD", "OLDPWD", "key", "public_key", "monkey", "keyboard", "", "_", "password_hint"] {
+            assert!(!names_a_secret(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_masked_and_what_stands_around_it_is_not() {
+        for (text, wanted) in [
+            (r#"{"user":"ada","password":"x\"y","city":"rome"}"#, r#"{"user":"ada","password":"*\"*","city":"rome"}"#),
+            (r#"{"password":"","token":"x y","city":"rome"}"#, r#"{"password":"","token":"* *","city":"rome"}"#),
+            (r#"{"a":"password","b":{"api.key":"x","c":["d"]}}"#, r#"{"a":"password","b":{"api.key":"*","c":["d"]}}"#),
+            (r#"a:"b" password:"x yz" c:"d""#, r#"a:"b" password:"* **" c:"d""#),
+            ("**Password:** hunter2, and more", "**Password:** ******** and more"),
+            ("GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}"),
+        ] {
+            assert_eq!(mask_secrets(text), wanted);
+        }
+    }
+
+    #[test]
+    fn a_key_in_base64_needs_no_name() {
+        let der = format!("MIIEvQIBADANBgkq{}==", "hunter2+/".repeat(5));
+        let pem = format!("LS0tLS1CRUdJTi{}", "hunter2".repeat(6));
+        for text in [der.clone(), format!("k: {der}"), format!("K=\"{pem}\""), format!("tls.key: {pem} ada"), format!("AGE-SECRET-KEY-1{}", "HUNTER2".repeat(4))] {
+            assert!(!mask_secrets(&text).to_lowercase().contains("hunter2"), "{text}");
+        }
+        for text in ["MIIEvQ is how a key begins", "sha256 MIDDLE", "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"] {
+            assert_eq!(mask_secrets(text), text);
         }
     }
 

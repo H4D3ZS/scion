@@ -613,10 +613,12 @@ pub fn parse_unified_diff(diff: &str) -> Result<Vec<FileDiff>, String> {
 }
 
 /// Applies `hunks` to `original`, requiring exact context matches (searched first at the
-/// declared line, then anywhere in the file when the position drifted).
+/// declared line, then anywhere in the file when the position drifted). A line that stays is the same to the byte,
+/// with the end it had, and a new one ends as most lines of the file do.
 fn apply_hunks(original: &str, hunks: &[Hunk], rel: &str) -> Result<String, String> {
     let had_trailing_newline = original.ends_with('\n') || original.is_empty();
-    let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
+    let (mut lines, mut ends): (Vec<String>, Vec<&'static str>) = original.split_inclusive('\n').map(line_and_end).unzip();
+    let usual = if ends.iter().filter(|end| **end == "\r\n").count() * 2 > ends.len() { "\r\n" } else { "\n" };
     let mut offset: isize = 0;
     for (hi, hunk) in hunks.iter().enumerate() {
         let old_lines: Vec<&str> = hunk
@@ -625,14 +627,6 @@ fn apply_hunks(original: &str, hunks: &[Hunk], rel: &str) -> Result<String, Stri
             .filter_map(|l| match l {
                 HunkLine::Context(s) | HunkLine::Remove(s) => Some(s.as_str()),
                 HunkLine::Add(_) => None,
-            })
-            .collect();
-        let new_lines: Vec<String> = hunk
-            .lines
-            .iter()
-            .filter_map(|l| match l {
-                HunkLine::Context(s) | HunkLine::Add(s) => Some(s.clone()),
-                HunkLine::Remove(_) => None,
             })
             .collect();
         let declared = if hunk.old_count == 0 {
@@ -655,14 +649,47 @@ fn apply_hunks(original: &str, hunks: &[Hunk], rel: &str) -> Result<String, Stri
                 hunk.old_count
             ));
         };
-        lines.splice(at..at + old_lines.len(), new_lines.iter().cloned());
+        let (mut new_lines, mut new_ends) = (Vec::new(), Vec::new());
+        let mut old = at;
+        for line in &hunk.lines {
+            match line {
+                HunkLine::Context(text) => {
+                    new_lines.push(text.clone());
+                    new_ends.push(ends[old]);
+                    old += 1;
+                }
+                HunkLine::Remove(_) => old += 1,
+                HunkLine::Add(text) => {
+                    new_lines.push(text.clone());
+                    new_ends.push(usual);
+                }
+            }
+        }
         offset += new_lines.len() as isize - old_lines.len() as isize;
+        lines.splice(at..old, new_lines);
+        ends.splice(at..old, new_ends);
     }
-    let mut out = lines.join("\n");
-    if had_trailing_newline && !out.is_empty() {
-        out.push('\n');
-    }
-    Ok(out)
+    let last = lines.len().saturating_sub(1);
+    let pieces = lines.iter().zip(&ends).enumerate().flat_map(|(nth, (line, end))| {
+        let end = match (*end, nth == last) {
+            (_, true) if !had_trailing_newline => "",
+            // It was the last line, without an end, and is not any more.
+            ("", _) => usual,
+            (end, _) => end,
+        };
+        [line.as_str(), end]
+    });
+    Ok(pieces.collect())
+}
+
+/// A line of a file without its end, and the end, as [`str::lines`] tells them apart.
+fn line_and_end(line: &str) -> (String, &'static str) {
+    let (text, end) = match (line.strip_suffix("\r\n"), line.strip_suffix('\n')) {
+        (Some(text), _) => (text, "\r\n"),
+        (_, Some(text)) => (text, "\n"),
+        _ => (line, ""),
+    };
+    (text.to_string(), end)
 }
 
 /// Finds `needle` in `haystack`, preferring the occurrence nearest `guess`.
@@ -851,6 +878,14 @@ mod tests {
             assert!(err.contains("masked as a secret") || !root.join(name).exists(), "{name}: {err}");
             assert!(ws.read_text(name).is_err() || !ws.masked(name, yaml).contains("hunter2"), "{name}");
         }
+        // A carriage return belongs to the line or to its end, as what stands behind it changes.
+        for (file, text, body) in [
+            ("r.txt", "-----BEGIN PRIVATE KEY-----\nhunter2\r\r\n-----END PRIVATE KEY-----\n", "@@ -1,1 +0,0 @@\n------BEGIN PRIVATE KEY-----\n"),
+            ("r.yaml", "password:\n  hunter2\r", "@@ -1,1 +1,1 @@\n-password:\n+note:\n@@ -2,0 +3,1 @@\n+x: 1\n"),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+            assert!(patch(file, body).unwrap_err().contains("masked as a secret"), "{file}");
+        }
         assert_eq!(fs::read_to_string(root.join("k.txt")).unwrap(), key);
         assert_eq!(fs::read_to_string(root.join("a.yaml")).unwrap(), yaml);
         // A line that is put into the key hides nothing less, and the rest of the file is free.
@@ -1001,6 +1036,26 @@ mod tests {
         assert_eq!(fs::read_to_string(outside.join("victim.txt")).unwrap(), "safe\n");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    /// A patch of one line used to rewrite the ends of all the others.
+    #[test]
+    fn a_patch_leaves_the_ends_of_the_other_lines_alone() {
+        let apply = |original: &str, body: &str| {
+            let diff = parse_unified_diff(&format!("--- a/f\n+++ b/f\n{body}")).unwrap();
+            apply_hunks(original, &diff[0].hunks, "f").unwrap()
+        };
+        let change = "@@ -2,1 +2,2 @@\n-b\n+B\n+b2\n";
+        for (original, wanted) in [
+            ("a\nb\nc\n", "a\nB\nb2\nc\n"),
+            ("a\r\nb\r\nc\r\n", "a\r\nB\r\nb2\r\nc\r\n"),
+            ("a\r\nb\nc\nd", "a\r\nB\nb2\nc\nd"),
+            ("a\r\nb", "a\r\nB\nb2"),
+        ] {
+            assert_eq!(apply(original, change), wanted, "{original:?}");
+        }
+        assert_eq!(apply("a\r\nb\r\nc", "@@ -3,1 +3,2 @@\n c\n+d\n"), "a\r\nb\r\nc\r\nd");
+        assert_eq!(apply("a\nb\n", "@@ -1,2 +0,0 @@\n-a\n-b\n"), "");
     }
 
     #[test]

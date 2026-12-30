@@ -13,7 +13,7 @@ type Ranges = Vec<Range<usize>>;
 /// Where `text`, which is a file of this `kind`, holds such secrets: apart from each other and in order.
 pub(super) fn find(kind: &FileKind, text: &str) -> Ranges {
     let lines = lines(text);
-    let mut found = private_keys(text, &lines, kind.is_program());
+    let mut found = private_keys(text, &lines);
     found.extend(values_over_lines(text, &lines, kind));
     if kind.is_yaml() {
         found.extend(named_by_a_value(text, &lines, kind));
@@ -49,79 +49,97 @@ fn next_char(text: &str, at: usize) -> usize {
 
 // --- Private keys ---------------------------------------------------------------------------------
 
+/// What a program can have around a part of a text that it puts together: `"…" +`, `"…" .`, `'…',`, `("…");`.
+const JOINTS: [char; 13] = ['"', '\'', '`', '+', '.', ',', '&', ';', '(', ')', '\\', ' ', '\t'];
+
+/// Where the end of a key or certificate is named in `line`: `-----END`, and in the form of SSH2 `---- END`.
+fn ends_key(line: &str) -> Option<usize> {
+    line.find("-----END ").or_else(|| line.find("---- END "))
+}
+
 /// Whether `line` begins a private key that goes on below it, and whether nothing else can: then the first line stands
 /// alone, or a string that is put together line by line ends with it. `None` if it begins none.
 fn begins_key(line: &str) -> Option<bool> {
-    let begun = &line[line.rfind("-----BEGIN ")?..];
+    let begun = &line[line.rfind("-----BEGIN ").or_else(|| line.rfind("---- BEGIN "))?..];
     let label = &begun[begun.find("PRIVATE KEY")?..];
-    if label.contains("-----END ") {
+    if ends_key(label).is_some() {
         return None;
     }
-    let after = label["PRIVATE KEY".len()..].trim_start_matches(" BLOCK").trim_start_matches('-').trim();
+    let after = label["PRIVATE KEY".len()..].trim_start_matches(" BLOCK").trim_start().trim_start_matches('-').trim();
     let goes_on = after.strip_prefix("\\n").or(after.strip_prefix("\\r\\n"));
-    Some(after.is_empty() || goes_on.is_some_and(|rest| rest.trim_matches(['"', '\'', '`', '+', '\\', ' ']).is_empty()))
+    Some(after.is_empty() || goes_on.is_some_and(|rest| rest.trim_matches(JOINTS).is_empty()))
+}
+
+fn is_base64(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')
 }
 
 /// Whether `line` can be one of the lines between the first and the last of a private key, also where a program
 /// quotes it.
 fn is_key_body(line: &str) -> bool {
-    let line = line.trim().trim_matches(['"', '\'', ',', '+', ' ', '\\']).trim_end_matches("\\n");
-    let header = ["Proc-Type:", "DEK-Info:", "Version:", "Comment:", "Hash:"].iter().any(|name| line.starts_with(name));
-    header || line.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    let inner = line.trim_matches(JOINTS).trim_end_matches("\\n").trim();
+    let header = ["Proc-Type:", "DEK-Info:", "Version:", "Comment:", "Hash:"].iter().any(|name| inner.starts_with(name));
+    header || line.trim().is_empty() || !inner.is_empty() && inner.chars().all(is_base64)
 }
 
-/// The private keys in `lines`, each from below its first line to its last one, or to the end of the file. Whatever
-/// stands in between is a part of it: a comment put there does not uncover the rest.
+/// The private keys in `lines`. Where the first line stands alone and the last one follows, whatever is in between is
+/// a part of it: a comment put there does not uncover the rest.
 ///
-/// A program that names the first line of a key, or holds one in a string on one line, goes on being a program. There
-/// only what looks like a key is taken for one: all lines without a break, and long ones anywhere.
-fn private_keys(text: &str, lines: &[Range<usize>], is_code: bool) -> Ranges {
+/// Elsewhere the first line is only named, or the key is put together by a program, or cut off. There what looks like
+/// a key is taken for one: the lines without a break, and every long piece of Base64, in whatever code it stands.
+fn private_keys(text: &str, lines: &[Range<usize>]) -> Ranges {
     enum Key {
         No,
         Whole,
-        Perhaps { unbroken: bool },
+        Perhaps { unbroken: bool, left: usize },
     }
-    /// The shortest line of a key that no word of a program is.
+    /// The lines of a key have 64 characters, or 70 or 76, and no word of a program has so many.
     const LONG: usize = 40;
     /// More lines than the longest key has.
     const MOST: usize = 200;
-    const END: &str = "-----END ";
     let mut key = Key::No;
     let mut found = Vec::new();
     for (nth, range) in lines.iter().enumerate() {
         let line = &text[range.clone()];
-        let end = line.find(END);
+        let end = ends_key(line);
         match key {
-            Key::No => {}
             Key::Whole => found.push(range.start..end.map_or(range.end, |end| range.start + end)),
-            Key::Perhaps { ref mut unbroken } if end.is_none() => {
-                let body = is_key_body(line);
-                *unbroken &= body;
-                if body && (*unbroken || line.trim().len() >= LONG) {
+            Key::Perhaps { ref mut unbroken, ref mut left } if end.is_none() && *left > 0 => {
+                *left -= 1;
+                *unbroken &= is_key_body(line);
+                if *unbroken {
                     found.push(range.clone());
+                } else {
+                    let pieces = line.split(|c| !is_base64(c)).filter(|piece| piece.len() >= LONG);
+                    found.extend(pieces.map(|piece| piece.as_ptr() as usize - text.as_ptr() as usize).map(|at| at..at + line_piece(text, at)));
                 }
             }
-            Key::Perhaps { .. } => {}
+            _ => {}
         }
         if end.is_some() {
             key = Key::No;
         }
         // Behind the end of a certificate the next thing can begin on the same line.
-        let rest = line.rfind(END).map_or(line, |end| &line[end + END.len()..]);
+        let rest = line.rfind("END ").filter(|_| end.is_some()).map_or(line, |end| &line[end..]);
         if !matches!(key, Key::Whole)
             && let Some(alone) = begins_key(rest)
         {
-            let ends = || lines[nth + 1..].iter().take(MOST).any(|line| text[line.clone()].contains(END));
-            key = if alone && (!is_code || ends()) { Key::Whole } else { Key::Perhaps { unbroken: true } };
+            let ends = || lines[nth + 1..].iter().take(MOST).any(|line| ends_key(&text[line.clone()]).is_some());
+            key = if alone && ends() { Key::Whole } else { Key::Perhaps { unbroken: true, left: MOST } };
         }
     }
     found
 }
 
+/// How long the piece of Base64 is that begins at `at` in `text`.
+fn line_piece(text: &str, at: usize) -> usize {
+    text[at..].find(|c| !is_base64(c)).unwrap_or(text.len() - at)
+}
+
 // --- Texts in quotes ----------------------------------------------------------------------------------
 
 /// Where the first `quote` in `text` stands that is not escaped, or the end of `text`.
-fn closing(text: &str, quote: char) -> usize {
+pub(super) fn closing(text: &str, quote: char) -> usize {
     let mut escaped = false;
     let close = text.char_indices().find(|(_, c)| {
         let closes = *c == quote && !escaped;
@@ -147,6 +165,19 @@ fn quoted(text: &str, quotes: &[char]) -> Option<Range<usize>> {
     }
     let quote = text.chars().next().filter(|c| quotes.contains(c))?;
     Some(1..1 + closing(&text[1..], quote))
+}
+
+/// The place behind the line with the word that ends a here-document, `<<EOT`, which `value` begins on the line that
+/// ends at `end`. `None` if it begins none.
+fn heredoc_end(text: &str, value: &str, end: usize) -> Option<usize> {
+    let word = value.strip_prefix("<<")?.trim_start_matches(['<', '-', '~']).trim_start_matches(['"', '\'']);
+    let (word, rest) = word.split_at(word.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(word.len()));
+    if word.is_empty() || !rest.trim_matches(['"', '\'', ')', ';', ' ']).is_empty() {
+        return None;
+    }
+    let below = lines(&text[end..]);
+    let last = below.iter().skip(1).find(|line| text[end..][(*line).clone()].trim() == word);
+    Some(last.map_or(text.len(), |line| end + line.start))
 }
 
 /// Whether `line`, which begins outside of any quotes, ends between two.
@@ -247,8 +278,9 @@ fn deeper<'a>(text: &'a str, lines: &'a [Range<usize>], nth: usize, key: usize) 
     })
 }
 
-/// What stands below line `nth` of the value that follows the sign at `sign` in it.
-fn value_below(text: &str, lines: &[Range<usize>], nth: usize, sign: usize, kind: &FileKind) -> Ranges {
+/// What stands below line `nth` of the value that follows the sign at `sign` in it. `in_a_text` says that the sign
+/// stands between quotes itself.
+fn value_below(text: &str, lines: &[Range<usize>], nth: usize, sign: usize, in_a_text: bool, kind: &FileKind) -> Ranges {
     let (range, quotes) = (&lines[nth], kind.quotes());
     let line = &text[range.clone()];
     let value = line[sign + 1..].trim();
@@ -256,7 +288,10 @@ fn value_below(text: &str, lines: &[Range<usize>], nth: usize, sign: usize, kind
     let mut found = Vec::new();
     let is_open = |line: &str| line.trim_end().ends_with(['=', ':', '(', '+', '\\']);
     let is_prose = kind.is_program() && is_comment(line);
-    if kind.is_program() && !is_prose && ends_in_quotes(&line[..sign]) && !line.trim_end().ends_with([':', '=']) {
+    if let Some(end) = heredoc_end(text, value, range.end) {
+        return once(range.end..end).collect();
+    }
+    if kind.is_program() && !is_prose && in_a_text && !line.trim_end().ends_with([':', '=']) {
         // The name stands in a text itself, and the value ends with that text, which may be below.
         let end = if ends_in_quotes(line) { range.end + closing(&text[range.end..], '"') } else { range.end };
         return once(range.end..end).collect();
@@ -272,6 +307,8 @@ fn value_below(text: &str, lines: &[Range<usize>], nth: usize, sign: usize, kind
         for next in lines[nth + 1..].iter().take_while(|next| next.start < end) {
             found.extend(literals(text, next, quotes, false));
         }
+        // Up to its end the list is read, also if nothing is in it.
+        found.push(end..end);
         return found;
     }
     if kind.is_yaml() && line[sign..].starts_with(':') {
@@ -280,8 +317,7 @@ fn value_below(text: &str, lines: &[Range<usize>], nth: usize, sign: usize, kind
     let below = lines[nth + 1..].iter().filter(|line| !text[(*line).clone()].trim().is_empty());
     if kind.is_program() {
         // An expression that goes on over lines, as formatters break it, or a string that does. Or one in a comment.
-        let named_in_a_text = ends_in_quotes(&line[..sign]);
-        let (mut open, mut inside) = (is_open(line), !is_prose && !named_in_a_text && ends_in_quotes(line));
+        let (mut open, mut inside) = (is_open(line), !is_prose && !in_a_text && ends_in_quotes(line));
         for next in below {
             let shown = &text[next.clone()];
             if open && !inside && !is_prose && is_comment(shown) {
@@ -339,15 +375,18 @@ fn yaml_below(text: &str, lines: &[Range<usize>], nth: usize, value: &str, kind:
 
 /// The values of secrets that begin or go on below the line with the name.
 fn values_over_lines(text: &str, lines: &[Range<usize>], kind: &FileKind) -> Ranges {
+    /// A longer line was written by a tool, which goes on in the same line and not below it.
+    const LONGEST: usize = 4096;
     let mut found: Ranges = Vec::new();
     let mut hidden_to = 0;
     for (nth, range) in lines.iter().enumerate() {
-        if range.start < hidden_to {
+        if range.start < hidden_to || range.len() > LONGEST {
             continue;
         }
         let line = &text[range.clone()];
         // Most lines of most files end what they say, and are not looked at.
         let goes_on = line.trim_end().ends_with(['=', ':', '(', '+', '\\'])
+            || line.contains("<<")
             || lines.get(nth + 1).is_some_and(|next| text[next.clone()].trim_start().starts_with('+'))
             || line.contains('[')
             || kind.quotes().iter().any(|quote| line.matches(*quote).count() % 2 == 1);
@@ -356,7 +395,7 @@ fn values_over_lines(text: &str, lines: &[Range<usize>], kind: &FileKind) -> Ran
         }
         let signs: Vec<usize> = if kind.is_env { line.find('=').into_iter().collect() } else { names_before_signs(line).collect() };
         for sign in signs {
-            for value in value_below(text, lines, nth, sign, kind) {
+            for value in value_below(text, lines, nth, sign, ends_in_quotes(&line[..sign]), kind) {
                 hidden_to = hidden_to.max(value.end);
                 found.push(value);
             }
@@ -406,7 +445,7 @@ fn named_by_a_value(text: &str, lines: &[Range<usize>], kind: &FileKind) -> Rang
         for other in item {
             if let Some((_, VALUE, sign, _)) = beside(other) {
                 found.push(lines[other].start + sign + 1..lines[other].end);
-                found.extend(value_below(text, lines, other, sign, kind));
+                found.extend(value_below(text, lines, other, sign, false, kind));
             }
         }
     }
@@ -436,6 +475,11 @@ fn named_in_braces(text: &str) -> Ranges {
         let object = &text[open + 1..];
         let object = &object[..object.find(['{', '}']).unwrap_or(object.len())];
         let members = members(object);
+        // A key as JSON (RFC 7517) has the private parts under names of a letter or two.
+        if members.iter().any(|(key, _)| *key == "kty") {
+            let private = members.iter().filter(|(key, _)| ["d", "p", "q", "dp", "dq", "qi", "k"].contains(key));
+            found.extend(private.map(|(_, value)| open + 1 + value.start..open + 1 + value.end));
+        }
         if members.iter().any(|(key, value)| NAMING.contains(key) && names_a_secret(object[value.clone()].trim_end())) {
             let values = members.iter().filter(|(key, _)| *key == VALUE);
             found.extend(values.map(|(_, value)| open + 1 + value.start..open + 1 + value.end));
@@ -448,7 +492,9 @@ fn named_in_braces(text: &str) -> Ranges {
 
 fn is_markup(text: &str, kind: &FileKind) -> bool {
     const NAMES: &[&str] = &["xml", "plist", "entitlements", "xcprivacy", "html", "svg", "storyboard", "xib", "config", "resx", "xaml"];
-    NAMES.contains(&kind.extension.as_str()) || text.trim_start().starts_with("<?xml")
+    // A text of no kind can quote some, as a log or an entry of the knowledge base does.
+    let quotes_some = matches!(kind.extension.as_str(), "" | "txt" | "md" | "log") && text.contains("</");
+    NAMES.contains(&kind.extension.as_str()) || quotes_some || text.trim_start().starts_with("<?xml")
 }
 
 /// The name of an element or attribute without its namespace.
@@ -527,7 +573,8 @@ fn elements(text: &str) -> Ranges {
         }
         let name = local_name(tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or_default());
         let attributes = attributes(tag, open + 1);
-        let by_name = names_a_secret(name);
+        // .NET writes a key as an element with one for each of its numbers.
+        let by_name = names_a_secret(name) || name == "RSAKeyValue";
         let by_attribute = attributes.iter().any(|(key, value)| NAMING.contains(key) && names_a_secret(&text[value.clone()]));
         let below_its_key = std::mem::take(&mut named) && !matches!(name, "key" | "dict");
         if by_attribute || by_name {
@@ -538,7 +585,11 @@ fn elements(text: &str) -> Ranges {
         if !is_wanted || tag.ends_with('/') || EMPTY.contains(&name) {
             continue;
         }
-        let content = at..find(at, if name == "array" { "</array" } else { "</" });
+        let content = at..find(at, match name {
+            "array" => "</array",
+            "RSAKeyValue" => "</RSAKeyValue",
+            _ => "</",
+        });
         if name == "key" {
             named = names_a_secret(text[content.clone()].trim());
         }
@@ -571,14 +622,27 @@ mod tests {
         for path in ["a.txt", "a.toml", "a.rs", "a.md"] {
             masked(path, key);
         }
-        masked("a.txt", "-----BEGIN RSA PRIVATE KEY-----\nhunter2\nnot the end\nhunter2");
+        // Cut off: what looks like a key is hidden, and what does not is not.
+        let long = "hunter2hunter2hunter2hunter2hunter2hunter2";
+        masked("a.txt", &format!("-----BEGIN RSA PRIVATE KEY-----\nhunter2\nada, not the end\n{long}\nada"));
+        masked("a.txt", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: \"x\"\nhunter2\n---- END SSH2 ENCRYPTED PRIVATE KEY ----\nada");
         masked("a.txt", "ada\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\nhunter2 -----END PGP PRIVATE KEY BLOCK-----\nada");
         masked("A.java", "String K = \"-----BEGIN PRIVATE KEY-----\\n\" +\n    // ours\n    \"hunter2\\n\" +\n    \"-----END PRIVATE KEY-----\"; // ada");
         // `cat certificate key` where the first has no line break at its end, and two keys in the same way.
         for between in ["CERTIFICATE", "PRIVATE KEY"] {
             masked("a.txt", &format!("ada\n-----END {between}----------BEGIN PRIVATE KEY-----\nhunter2\n# x y\nhunter2\n-----END PRIVATE KEY-----\nada"));
         }
-        let long = "hunter2hunter2hunter2hunter2hunter2hunter2";
+        // However a program puts it together.
+        for (path, before, after) in [
+            ("a.php", "    \"", "\\n\" ."),
+            ("A.java", "sb.append(\"", "\\n\");"),
+            ("a.sh", "echo '", "' >> key"),
+            ("a.py", "    '", "\\n'"),
+            ("a.vb", "    \"", "\" & vbLf & _"),
+        ] {
+            let (first, last) = ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----");
+            masked(path, &format!("ada\n{before}{first}{after}\n{before}{long}{after}\n{before}{long}{after}\n{before}{last}{after}\nada"));
+        }
         masked("a.js", &format!("const k = [\"-----BEGIN PRIVATE KEY-----\",\n  \"hunter2\",\n  // ada\n  \"{long}\",\n  \"-----END PRIVATE KEY-----\"];\nada();"));
         // A program and a text that name the line are not keys.
         for text in [
@@ -641,6 +705,8 @@ mod tests {
             ("notes.txt", "Password:\nhunter2\nand ada"),
             ("a.sh", "PASSWORD=\"hunter2\nhunter2\"\necho ada"),
             (".env", "ANYTHING=\"hunter2\nhunter2\"\n# ada"),
+            ("a.tf", "db_password = <<-EOT\n  hunter2\n  hunter2\nEOT\nuser = \"ada\""),
+            ("a.sh", "PASSWORD=$(cat <<'X'\nada\nX\n)\nAPI_KEY=<<X\nhunter2\nX\nada"),
             ("src/a.rs", "const API_KEY: &str =\n    \"hunter2\";\nlet ada = 1;"),
             ("src/a.rs", "let password = String::from(\n    \"hunter2\",\n);\nlet user = \"ada\";"),
             ("src/a.rs", "let token = r#\"hunter2\n\"hunter2\" \"#; let ada = 1;"),
@@ -672,6 +738,8 @@ mod tests {
             ("a.yaml", "- name: API_KEY\n  from:\n    value: ada\n\n  # ours\n  value: \"hunter2\"\nada: 1"),
             ("a.yaml", "env: [{name: API_KEY, value: hunter2}, {name: USER, value: ada}]"),
             ("a.json", "[{\"name\": \"API_KEY\", \"value\": \"hunter2\"}, {\"name\": \"USER\", \"value\": \"ada\"}]"),
+            ("a.json", "{\"kty\": \"RSA\", \"kid\": \"ada\", \"d\": \"hunter2\",\n  \"p\": \"hunter2\"}"),
+            ("a.json", "{\"user\":\"ada\",\"password\":\"hunter2\",\"city\":\"ada\"}"),
             ("a.json", "[{\n  \"value\": \"hunter2\",\n  \"name\": \"API_KEY\"\n}, {\n  \"value\": \"ada\",\n  \"name\": \"USER\"\n}]"),
         ] {
             masked(path, text);
@@ -703,6 +771,7 @@ mod tests {
             ("settings.xml", "<!-- <password>hunter2</password> ada -->"),
             ("settings.xml", "<a><![CDATA[Don't <b]]></a><!-- can't --><password>hunter2</password> ada"),
             ("settings.xml", "<password value=\"hunter2\"/><user value=\"ada\"/>"),
+            ("a.xml", "<RSAKeyValue><Modulus>hunter2</Modulus><D>hunter2</D></RSAKeyValue><a>ada</a>"),
             ("a.html", "<script>if (a<b && c) { /* don't */ }</script><password>hunter2</password> ada"),
             ("AndroidManifest.xml", "<meta-data\n  android:name=\"com.example.API_KEY\"\n  android:value=\"hunter2\"/><a>ada</a>"),
             ("web.config", "<add value='hunter2' key='Password'/><add key=\"User\" value=\"ada\"/>"),
@@ -739,14 +808,22 @@ mod tests {
             ("a.json", "{\"name\": \"a\"},\n"),
             ("a.yaml", "- name: a\n  value: b\n"),
             ("a.rs", "let a = [\n"),
-            // All on one line, as a tool writes it.
+            // All on one line, as a tool writes it, and with half a pair of quotes at every step.
             ("a.js", "a={b:\"c\"};"),
+            ("a.js", "token:'"),
+            // A list that nobody closes.
+            ("a.rs", "password=[\n"),
         ] {
             let text = one.repeat(1_000_000 / one.len());
             assert!(super::find(&FileKind::of(path), &text).is_empty(), "{path}");
+            assert!(!mask_file(path, &text, &[]).is_empty(), "{path}");
         }
+        // A line as long as is shown, with a value at every step.
+        let long = "token:\"hunter2\",".repeat(3_000);
+        masked("a.js", &long);
+        assert!(!mask_file("a.js", &long.repeat(20), &[]).contains("hunter2"));
         let took = started.elapsed();
-        assert!(took.as_secs() < 30, "{took:?} for six files of 1 MB");
+        assert!(took.as_secs() < 30, "{took:?} for eight files of 1 MB");
     }
 
     #[test]
