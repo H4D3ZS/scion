@@ -42,6 +42,8 @@ public abstract class ScionPlugin {
         private final long id;
         private final ScionPlugins.Sink sink;
         private boolean open = true;
+        private boolean begun;
+        private boolean stopped;
         private Runnable stop;
 
         Call(long id, String args, ScionPlugins.Sink sink) {
@@ -108,16 +110,35 @@ public abstract class ScionPlugin {
             stop.run();
         }
 
+        /** Whether the work may start. The app can go while a call waits for its thread. */
+        synchronized boolean begin() {
+            begun = !stopped;
+            return begun;
+        }
+
         void cancel() {
             Runnable stop;
+            boolean ran;
             synchronized (this) {
+                stopped = true;
+                ran = begun;
                 stop = this.stop;
                 this.stop = null;
             }
-            if (stop != null) {
-                stop.run();
+            if (!ran) {
+                notExecuted("stopped", "stopped before it began");
+                return;
             }
-            inconclusive("stopped", "stopped while it ran");
+            try {
+                if (stop != null) {
+                    stop.run();
+                }
+            } catch (Throwable error) {
+                Log.e("Scion", "the stop of a call", error);
+            } finally {
+                // Rust waits for this one.
+                inconclusive("stopped", "stopped while it ran");
+            }
         }
 
         private void end(String outcome, String code, String message) {

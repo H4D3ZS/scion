@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.View;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -108,6 +109,9 @@ final class ScionPlugins {
         ScionPlugin.Call call = new ScionPlugin.Call(id, args, sink);
         CALLS.put(id, call);
         Runnable work = () -> {
+            if (!call.begin()) {
+                return;
+            }
             switch (method) {
                 case "permission.status":
                     status(adapter.permissionsOf(argument(args)), call);
@@ -147,15 +151,45 @@ final class ScionPlugins {
     static View makeView(Context context, String slug, String view, String params) throws Exception {
         ScionPlugin adapter = adapter(slug);
         ScionPlugin.ViewMaker maker = adapter == null ? null : adapter.viewMaker(view);
-        return maker == null ? null : maker.make(context, params);
+        if (maker == null) {
+            return null;
+        }
+        try {
+            return maker.make(context, params);
+        } catch (Throwable error) {
+            // The rest of the frame is still to be mounted.
+            Log.e("Scion", slug + " makes " + view, error);
+            return new Failed(context);
+        }
     }
 
     static void updateView(View mounted, String slug, String view, String params) throws Exception {
-        adapter(slug).viewMaker(view).update(mounted, params);
+        if (mounted instanceof Failed) {
+            return;
+        }
+        try {
+            adapter(slug).viewMaker(view).update(mounted, params);
+        } catch (Throwable error) {
+            Log.e("Scion", slug + " updates " + view, error);
+        }
     }
 
     static void removeView(View mounted, String slug, String view) throws Exception {
-        adapter(slug).viewMaker(view).remove(mounted);
+        if (mounted instanceof Failed) {
+            return;
+        }
+        try {
+            adapter(slug).viewMaker(view).remove(mounted);
+        } catch (Throwable error) {
+            Log.e("Scion", slug + " removes " + view, error);
+        }
+    }
+
+    /** Where an adapter could not make its view. */
+    static final class Failed extends View {
+        Failed(Context context) {
+            super(context);
+        }
     }
 
     // Permissions, the same way for every plugin.

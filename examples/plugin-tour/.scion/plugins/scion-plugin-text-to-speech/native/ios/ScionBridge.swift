@@ -75,7 +75,15 @@ final class ScionCall {
         lock.lock()
         let isOpen = open
         lock.unlock()
-        if isOpen { send("event", value) }
+        guard isOpen else { return }
+        if let text = ScionCall.json("event", value) { return reply(id, text) }
+        // The app hears the end below and waits no longer, so what makes the events has to stop too.
+        lock.lock()
+        let stop = self.stop
+        self.stop = nil
+        lock.unlock()
+        end("event", value)
+        stop?()
     }
 
     /// Runs when the app no longer waits: stop the work, and say how it ended if you know. It runs at once if
@@ -105,19 +113,16 @@ final class ScionCall {
         lock.unlock()
         guard isFirst else { return }
         ScionCall.running.remove(id)
-        send(key, value)
+        // Without text the work was done, and what it returned cannot be told.
+        reply(id, ScionCall.json(key, value)
+            ?? "{\"inconclusive\":{\"code\":\"unreadable_reply\",\"message\":\"the answer is no JSON\"}}")
     }
 
-    private func send(_ key: String, _ value: Any) {
+    private static func json(_ key: String, _ value: Any) -> String? {
         let message = [key: value]
         guard JSONSerialization.isValidJSONObject(message),
-              let data = try? JSONSerialization.data(withJSONObject: message),
-              let text = String(data: data, encoding: .utf8) else {
-            // The work was done, and what it returned cannot be told.
-            reply(id, "{\"inconclusive\":{\"code\":\"unreadable_reply\",\"message\":\"the answer is no JSON\"}}")
-            return
-        }
-        reply(id, text)
+              let data = try? JSONSerialization.data(withJSONObject: message) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     /// The calls that have not ended, for `cancel`.
@@ -178,7 +183,7 @@ extension ScionPluginTextToSpeech {
     @objc(scionInvoke:method:args:reply:)
     public static func scionInvoke(_ id: UInt64, method: String, args: String, reply: @escaping (UInt64, String) -> Void) {
         let call = ScionCall(id, args, reply)
-        guard ScionCall.running.add(id, call) else { return call.cancel() }
+        guard ScionCall.running.add(id, call) else { return call.notExecuted("stopped", "stopped before it began") }
         let permission = call.args["permission"] as? String ?? ""
         let work: Work<ScionCall>?
         switch method {

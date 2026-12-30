@@ -110,7 +110,10 @@ public final class ImageEditorPlugin extends ScionPlugin {
         boolean clear = picture.hasAlpha();
         File file = new File(context().getCacheDir(), UUID.randomUUID() + (clear ? ".png" : ".jpg"));
         try (FileOutputStream out = new FileOutputStream(file)) {
-            picture.compress(clear ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, 92, out);
+            if (!picture.compress(clear ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, 92, out)) {
+                call.fail("not_written", "Android could not write the picture");
+                return;
+            }
         }
         call.pass(new JSONObject().put("path", file.getPath()).put("width", picture.getWidth()).put("height", picture.getHeight()).toString());
     }

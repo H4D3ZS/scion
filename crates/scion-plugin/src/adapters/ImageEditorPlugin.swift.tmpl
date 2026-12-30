@@ -70,10 +70,12 @@ public final class ScionPluginImageEditor: NSObject {
     }
 
     private static func save(_ call: ScionCall, _ picture: UIImage, opaque: Bool) {
-        let data = opaque ? picture.jpegData(compressionQuality: 0.92) : picture.pngData()
+        guard let data = opaque ? picture.jpegData(compressionQuality: 0.92) : picture.pngData(), !data.isEmpty else {
+            return call.fail("not_written", "iOS could not write the picture")
+        }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(opaque ? "jpg" : "png")")
         do {
-            try (data ?? Data()).write(to: file)
+            try data.write(to: file)
         } catch {
             return call.fail("not_written", error.localizedDescription)
         }

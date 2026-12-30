@@ -163,7 +163,7 @@ public class Handler {
 }
 "#,
     ),
-    ("android/view/View.java", "package android.view; public class View { public String shows; }"),
+    ("android/view/View.java", "package android.view; public class View { public String shows; public View() {} public View(android.content.Context c) {} }"),
     ("android/util/Log.java", "package android.util; public class Log { public static int e(String t, String m, Throwable e) { return 0; } }"),
     (
         "dev/scion/plugin/test_lamp/TestLampPlugin.java",
@@ -185,6 +185,8 @@ public final class TestLampPlugin extends ScionPlugin {
             call.onStop(() -> stopped += "watch");
         });
         method("undo call -> nothing", call -> call.onStop(() -> call.notExecuted("in_time", "nothing was sent")));
+        method("delete call -> nothing", call -> { stopped += "deleted"; call.pass(); });
+        method("jam call -> nothing", call -> call.onStop(() -> { throw new IllegalStateException("an adapter's mistake"); }));
         missing("dim call by:float -> nothing", "needs Android 15");
         permission("camera", "android.permission.CAMERA");
         permission("place", "android.permission.FINE", "android.permission.COARSE");
@@ -195,6 +197,14 @@ public final class TestLampPlugin extends ScionPlugin {
         view("bulb", new ViewMaker() {
             @Override public View make(Context context, String params) { View view = new View(); view.shows = params; return view; }
             @Override public void update(View view, String params) { view.shows = params; }
+        });
+        view("cracked", new ViewMaker() {
+            @Override public View make(Context context, String params) { throw new IllegalStateException("no glass"); }
+        });
+        view("loose", new ViewMaker() {
+            @Override public View make(Context context, String params) { return new View(); }
+            @Override public void update(View view, String params) { throw new IllegalStateException("fell"); }
+            @Override public void remove(View view) { throw new IllegalStateException("fell"); }
         });
         missingView("map", "not written yet");
     }
@@ -244,8 +254,8 @@ public final class PluginJvmHarness {
         same("no adapter", ScionPlugins.describe("absent"), null);
         same("the description", ScionPlugins.describe("test-lamp"),
                 "{\"contract\":1,\"plugin\":\"test-lamp\",\"methods\":[\"level call -> level:float\",\"switch call on:bool -> nothing\","
-                + "\"burn call -> nothing\",\"watch stream -> level:float\",\"undo call -> nothing\"],"
-                + "\"permissions\":[\"camera\",\"place\",\"mic\",\"later\"],\"hooks\":[\"background\",\"launch\"],\"views\":[\"bulb\"],"
+                + "\"burn call -> nothing\",\"watch stream -> level:float\",\"undo call -> nothing\",\"delete call -> nothing\",\"jam call -> nothing\"],"
+                + "\"permissions\":[\"camera\",\"place\",\"mic\",\"later\"],\"hooks\":[\"background\",\"launch\"],\"views\":[\"bulb\",\"cracked\",\"loose\"],"
                 + "\"missing\":{\"method dim\":\"needs Android 15\",\"view map\":\"not written yet\"}}");
 
         hears("an answer", call("level", "{}", false), "{\"passed\":{\"level\":0.5}}");
@@ -274,16 +284,22 @@ public final class PluginJvmHarness {
         // A screen that opens and closes before the main thread comes to its call.
         TestLampPlugin.stopped = "";
         Handler.waiting = new java.util.ArrayList<>();
-        long early = call("watch", "{}", true);
-        ScionPlugins.cancel(early);
-        hears("it ended before it began", early, "{\"inconclusive\":{\"code\":\"stopped\",\"message\":\"stopped while it ran\"}}");
+        for (String method : new String[] {"watch", "delete"}) {
+            long early = call(method, "{}", true);
+            ScionPlugins.cancel(early);
+            hears("it ended before it began", early, "{\"not_executed\":{\"code\":\"stopped\",\"message\":\"stopped before it began\"}}");
+        }
         for (Runnable work : Handler.waiting) work.run();
         Handler.waiting = null;
-        same("what the adapter then starts is stopped", TestLampPlugin.stopped, "watch");
+        same("the adapter never hears of it", TestLampPlugin.stopped, "");
         silent("and nobody hears of it");
         long undo = call("undo", "{}", true);
         ScionPlugins.cancel(undo);
         hears("an adapter that knows says so", undo, "{\"not_executed\":{\"code\":\"in_time\",\"message\":\"nothing was sent\"}}");
+
+        long jam = call("jam", "{}", true);
+        ScionPlugins.cancel(jam);
+        hears("a stop that throws ends the call", jam, "{\"inconclusive\":{\"code\":\"stopped\",\"message\":\"stopped while it ran\"}}");
 
         permission("before anybody asked", "status", "camera", "{\"passed\":{\"status\":\"not_asked\"}}");
         long ask = call("permission.request", "{\"permission\":\"camera\"}", true);
@@ -317,6 +333,14 @@ public final class PluginJvmHarness {
         ScionPlugins.updateView(view, "test-lamp", "bulb", "{\"w\":2}");
         same("an update", view.shows, "{\"w\":2}");
         ScionPlugins.removeView(view, "test-lamp", "bulb");
+        // An exception here would leave the rest of the frame unmounted.
+        View cracked = ScionPlugins.makeView(activity, "test-lamp", "cracked", "{}");
+        same("an empty view for one that failed", cracked instanceof ScionPlugins.Failed, true);
+        ScionPlugins.updateView(cracked, "test-lamp", "cracked", "{}");
+        ScionPlugins.removeView(cracked, "test-lamp", "cracked");
+        View loose = ScionPlugins.makeView(activity, "test-lamp", "loose", "{}");
+        ScionPlugins.updateView(loose, "test-lamp", "loose", "{}");
+        ScionPlugins.removeView(loose, "test-lamp", "loose");
         same("no maker", ScionPlugins.makeView(activity, "test-lamp", "map", ""), null);
 
         same("a pair of surrogates", ScionPlugin.quote("a\ud83d\ude00"), "\"a\\ud83d\\ude00\"");
