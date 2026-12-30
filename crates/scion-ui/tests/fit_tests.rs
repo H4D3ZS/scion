@@ -312,3 +312,21 @@ fn the_pill_of_a_segmented_control_is_on_the_choice_from_the_first_frame_on() {
         }
     }
 }
+
+/// Apple draws a bold "100%" with digits of one width at 3.07 times the font size. The mock takes less, so this asks for the size.
+#[test]
+fn a_full_ring_has_room_for_its_figure_at_every_type_size() {
+    for size in [56.0, 72.0, 132.0] {
+        for (width, scale) in SCREENS {
+            let shown = Shown::new(width, scale, |cx, theme| {
+                let full = cx.create_signal(1.0f32);
+                progress_ring(cx, full, size, "", theme);
+            });
+            let (_, figure) = shown.rt.nodes().find(|(_, n)| n.text.as_deref() == Some("100%")).expect("a figure");
+            let traits = TextTraits::parse(figure.text_style.font_family.as_deref());
+            let drawn = 3.07 * figure.text_style.font_size * traits.effective_font_scale(scale);
+            let inside = size - 2.0 * scion_ui::controls::ring_label_inset(size);
+            assert!(drawn <= inside + 0.1, "a ring of {size} at {scale}x: {drawn} in {inside}");
+        }
+    }
+}

@@ -41,14 +41,14 @@ The demo (`hello-lippie`) had 12 and the starters of `scion new` 47, which nobod
 | "Hello, " and an empty profile without a name; "next In 4 days"; a chip "All" that did nothing | *closed* |
 | A form opened on "Monthly" and the pill was on "Weekly" until it was touched | *closed*, with a test that failed before |
 | From right to left the chevrons pointed as before, and the pins of the map stood at one edge | *closed*, with a test for the map |
-| "100%" cut in its ring from 1.75 times on: Apple's bold digits are 0.70 of the font size wide, and 0.63 was reckoned | *closed*, with the measured widths in a test |
+| "100%" cut in its ring from 1.75 times on: Apple's bold digits are 0.70 of the font size wide, and 0.63 was reckoned | repaired after the last tour, with a test on the ring; the picture of it is *not executed* |
 
 ## Not mine to repair, seen in the same pictures
 
 - A text field without a background paints its own over the boxes of a passcode and in a search field, and a progress bar is 4 points high where 8 were asked for (iOS host, both in the
   record of the Mac host).
 - A picture that should run under the status bar begins below it (iOS host).
-- A button's title is one line on iOS: "Income against expense" is cut in its middle at the largest type (iOS host). The headless audit expects two. It is the only kind of cut text that is left: 8 findings, four titles.
+- A button's title is one line on iOS: "Income against expense" is cut in its middle at the largest type (iOS host). The headless audit expects two. Those are 8 findings, four titles. The only other cut text of the last tour was "100%" in a ring, 5 findings.
 - A carousel turns by the width of the window and not of its card (iOS host).
 
 ## What it cost in truth
