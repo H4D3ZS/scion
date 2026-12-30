@@ -119,6 +119,8 @@ public final class PlayBillingTest {
 
         Asked(String method, String args) {
             call = new ScionPlugin.Call(++number, args, (id, json) -> { said.add(json); return true; });
+            // As the runner does. A call that never began is *not executed* when it is stopped, and no money has moved.
+            if (!call.begin()) throw new AssertionError(method + " was stopped before it began");
             ((ScionPlugin) plugin).run(method, call);
         }
 
