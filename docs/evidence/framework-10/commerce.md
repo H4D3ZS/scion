@@ -50,9 +50,15 @@ Measured with Xcode 26.3 on macOS 26.2, in Xcode's test world. The App Store can
 5. The status list can be empty for a moment after a purchase, and `Storefront.updates` fires at every start.
 6. Xcode counts transactions from 0 again when they are deleted, so there the ledger's key has the time in it.
 7. A subscription that is refunded while it is in its grace period goes on being listed, and as in grace. The app follows the store.
-8. StoreKitTest needs three things and no Xcode project: the entitlement `get-task-allow`, a bundle that LaunchServices knows, and a running
+8. The system answers questions about a subscription from a copy, and brings it up to date when it likes: a changed renewal took
+   from one second to more than ten. `AppStore.sync()` makes it ask, and **waits for a person to sign in**.
+9. StoreKitTest needs three things and no Xcode project: the entitlement `get-task-allow`, a bundle that LaunchServices knows, and a running
    application. What it sets up stays with the bundle id, so **an app without any test code finds it**. It exists for macOS only, not for
-   Mac Catalyst. `setSimulatedError(nil, forAPI: .purchase)` breaks every later purchase; only a reset clears.
+   Mac Catalyst. `setSimulatedError(nil, forAPI: .purchase)` breaks every later purchase; only a reset clears. What was cleared can come back
+   while a failed payment is retried, so each run of the two suites is an app with a bundle id of its own.
+
+Both suites failed once in a full run, on 9 and 8 above, after they had passed. They wait for a state now and not for a time, and passed four
+and five times in a row.
 
 ## Decisions
 

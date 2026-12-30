@@ -71,7 +71,10 @@ fn the_adapter_says_what_apples_storekit_does() {
     for dir in ["Contents/MacOS", "Contents/Resources"] {
         fs::create_dir_all(app.join(dir)).unwrap();
     }
-    fs::copy(here("tests/host/Info.plist"), app.join("Contents/Info.plist")).unwrap();
+    // Apple's store of a test belongs to a bundle id. Each run is an app that has never bought anything.
+    let plist = fs::read_to_string(here("tests/host/Info.plist")).unwrap();
+    let plist = plist.replace("dev.scion.storekit-test", &format!("dev.scion.storekit-test-{}", std::process::id()));
+    fs::write(app.join("Contents/Info.plist"), plist).unwrap();
     fs::copy(here("tests/host/Shop.storekit"), app.join("Contents/Resources/Shop.storekit")).unwrap();
     // It is a template by name, so that nobody takes the source of a test for a part of an app.
     let main = out.join("main.swift");

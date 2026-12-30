@@ -28,11 +28,11 @@ fn here(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
 }
 
-fn plist(executable: &str, more: &str) -> String {
+fn plist(executable: &str, id: &str, more: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
          \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\
-         <key>CFBundleExecutable</key><string>{executable}</string><key>CFBundleIdentifier</key><string>dev.scion.paywall</string>\
+         <key>CFBundleExecutable</key><string>{executable}</string><key>CFBundleIdentifier</key><string>{id}</string>\
          <key>CFBundleName</key><string>{executable}</string><key>CFBundlePackageType</key><string>APPL</string>\
          <key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>1</string>\
          <key>LSMinimumSystemVersion</key><string>14.0</string>{more}</dict></plist>\n"
@@ -43,20 +43,23 @@ fn plist(executable: &str, more: &str) -> String {
 struct Bundle {
     path: PathBuf,
     executable: PathBuf,
+    name: &'static str,
+    more: &'static str,
 }
 
 impl Bundle {
-    fn new(work: &Path, name: &str, more: &str) -> Self {
+    fn new(work: &Path, name: &'static str, more: &'static str) -> Self {
         let path = work.join(format!("{name}.app"));
         fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
         fs::create_dir_all(path.join("Contents/Resources")).unwrap();
-        fs::write(path.join("Contents/Info.plist"), plist(name, more)).unwrap();
         fs::copy(here("Shop.storekit"), path.join("Contents/Resources/Shop.storekit")).unwrap();
-        Self { executable: path.join("Contents/MacOS").join(name), path }
+        Self { executable: path.join("Contents/MacOS").join(name), path, name, more }
     }
 
-    /// Without the entitlement StoreKit does not listen to a test, and without the registration it does not know the app.
-    fn sign(&self) {
+    /// Makes it the app `id`. Without the entitlement StoreKit does not listen to a test, and without the registration it
+    /// does not know the app.
+    fn become_app(&self, id: &str) {
+        fs::write(self.path.join("Contents/Info.plist"), plist(self.name, id, self.more)).unwrap();
         let entitlements = here("../../plugins/storekit2/tests/host/host.entitlements");
         run(Command::new("codesign").args(["-s", "-", "--force", "--entitlements"]).arg(entitlements).arg(&self.path));
         run(Command::new(REGISTER).arg("-f").arg(&self.path));
@@ -150,7 +153,6 @@ fn the_app_sells_over_apples_storekit() {
     let mut swiftc = Command::new("xcrun");
     swiftc.args(["--sdk", "macosx", "swiftc", "-target", "arm64-apple-macos14.0", "-framework", "StoreKitTest", "-F"]).arg(&frameworks);
     run(swiftc.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(&frameworks).arg(&main).arg("-o").arg(&keeper.executable));
-    keeper.sign();
     let store = |words: &[&str]| run(Command::new(&keeper.executable).args(words));
 
     let mut cargo = Command::new(env!("CARGO"));
@@ -170,12 +172,20 @@ fn the_app_sells_over_apples_storekit() {
          </array></dict></dict>",
     );
     fs::copy(executable, &app.executable).unwrap();
-    app.sign();
+    // Apple's store of a test belongs to a bundle id, and what was cleared can come back when a retry of a payment is still
+    // on its way. So each part is an app of its own, with a store nobody has used.
+    let run_id = std::process::id();
+    let part = |name: &str| {
+        let id = format!("dev.scion.paywall.{name}-{run_id}");
+        keeper.become_app(&id);
+        app.become_app(&id);
+        let _ = fs::remove_file(work.join("book.json"));
+        run(Command::new(&keeper.executable).arg("open"));
+    };
     let book = work.join("book.json");
-    let _ = fs::remove_file(&book);
 
     // Buys, and every purchase is finished.
-    store(&["open"]);
+    part("buys");
     let mut shown = Running::start(&app, &book, "buy coins_100,buy pro_monthly");
     shown.until("prices", &["pro_monthly $4.99", "lifetime $99.99"]);
     shown.until("coins", &["coins 100"]);
@@ -191,8 +201,7 @@ fn the_app_sells_over_apples_storekit() {
     drop(shown);
 
     // The next start: nothing is given a second time, and a purchase that was made meanwhile is there.
-    store(&["open"]);
-    let _ = fs::remove_file(&book);
+    part("restarts");
     let mut shown = Running::start(&app, &book, "buy coins_100");
     shown.until("coins again", &["coins 100"]);
     shown.until("driven", &["driven"]);
@@ -206,8 +215,7 @@ fn the_app_sells_over_apples_storekit() {
     drop(shown);
 
     // A parent is asked, and says yes.
-    store(&["open"]);
-    let _ = fs::remove_file(&book);
+    part("asks");
     store(&["ask"]);
     let mut shown = Running::start(&app, &book, "buy lifetime");
     shown.until("waiting", &["Waiting(", "lifetime"]);
@@ -216,19 +224,16 @@ fn the_app_sells_over_apples_storekit() {
     drop(shown);
 
     // A subscription is paid back, and another ends by itself.
-    store(&["open"]);
-    let _ = fs::remove_file(&book);
+    part("pays-back");
     let mut shown = Running::start(&app, &book, "buy pro_monthly");
     shown.until("subscribed again", &["bought", "pro_monthly"]);
     store(&["refund", "pro_monthly"]);
     shown.until("paid back too", &["selling"]);
     drop(shown);
-    store(&["open"]);
-    let _ = fs::remove_file(&book);
+    part("ends");
     let mut shown = Running::start(&app, &book, "buy pro_yearly");
     shown.until("subscribed for a year", &["bought", "pro_yearly"]);
     store(&["expire", "pro_yearly"]);
     shown.until("ended", &["selling", "Expired"]);
     drop(shown);
-    store(&["open"]);
 }
