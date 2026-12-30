@@ -163,7 +163,8 @@ pub(crate) fn update_platform_view(mounted: &MountedPlatformView, params: &str, 
 
 /// Runs the slot's unmount handler and detaches the view.
 pub(crate) fn unmount_platform_view(mounted: MountedPlatformView, mtm: MainThreadMarker) {
-    let handlers = PLATFORM_VIEWS.with(|views| views.borrow().get(&mounted.slot).cloned());
+    // When the process ends, the thread may have given up the list before the views. Then nobody is left to tell.
+    let handlers = PLATFORM_VIEWS.try_with(|views| views.borrow().get(&mounted.slot).cloned()).ok().flatten();
     if let Some(unmount) = handlers.as_ref().and_then(|h| h.unmount.as_ref()) {
         unmount(&mounted.view, mtm);
     }
