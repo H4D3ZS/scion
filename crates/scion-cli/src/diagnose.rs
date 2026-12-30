@@ -2187,7 +2187,10 @@ fn from_report(doc: &Value) -> Vec<Diagnosis> {
         let class = match known {
             Some(
                 ViolationKind::HorizontalOverflow
+                | ViolationKind::ControlCovered
                 | ViolationKind::InteractiveOverlap
+                | ViolationKind::NativeFrameDiffers
+                | ViolationKind::OffScreen
                 | ViolationKind::SiblingOverlap
                 | ViolationKind::TextTruncation
                 | ViolationKind::TouchTargetTooSmall
@@ -2265,6 +2268,18 @@ fn verify_fix(kind: ViolationKind) -> &'static str {
         }
         ViolationKind::DeepLinkPassesGate => {
             "Open links with `Router::handle_deep_link`, which keeps them until the gate opens, and never with `Router::push`."
+        }
+        ViolationKind::NativeFrameDiffers => {
+            "UIKit did not take the frame Rust computed. If the view is one of the app's own (`platform_view`), do not set its frame or constraints there; otherwise it is a fault of the host."
+        }
+        ViolationKind::OffScreen => {
+            "Let the content scroll (`cx.scroll_view`), or let the row wrap: at this size it does not fit the window."
+        }
+        ViolationKind::ControlCovered => {
+            "Look at what the message says the touch reaches: a bar, an overlay or a sheet lies over the control. Give the content room below it, or close what covers it."
+        }
+        ViolationKind::PictureChanged => {
+            "Look at the picture of the difference. If the change is meant, write new pictures with `scion verify --native --baseline <dir> --write-baseline`."
         }
         ViolationKind::ReleaseLinksInterpreter => {
             "Build the release without the `ota`, `hot-reload` and `devtools` features, and drop the dependency that pulls the interpreter in."

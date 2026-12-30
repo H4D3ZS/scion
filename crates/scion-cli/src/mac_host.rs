@@ -134,9 +134,14 @@ pub fn check_target() -> Result<(), String> {
 /// When the files cannot be written or `codesign` fails.
 pub fn stage(project_root: &Path, package: &str, bin: &Path) -> Result<PathBuf, String> {
     let bundle = crate::paths::scion_home().join("cache").join("mac").join(format!("{package}.app"));
+    stage_as(project_root, package, bin, &bundle)
+}
+
+/// [`stage`], as `bundle`.
+pub(crate) fn stage_as(project_root: &Path, package: &str, bin: &Path, bundle: &Path) -> Result<PathBuf, String> {
     let fail = |at: &Path, e: std::io::Error| format!("{}: {e}", at.display());
     if bundle.exists() {
-        fs::remove_dir_all(&bundle).map_err(|e| fail(&bundle, e))?;
+        fs::remove_dir_all(bundle).map_err(|e| fail(bundle, e))?;
     }
     let contents = bundle.join("Contents");
     let program = contents.join("MacOS").join(package);
@@ -152,14 +157,24 @@ pub fn stage(project_root: &Path, package: &str, bin: &Path) -> Result<PathBuf, 
 
     let signed = Command::new("codesign")
         .args(["--force", "--sign", "-"])
-        .arg(&bundle)
-        .stderr(Stdio::piped())
+        .arg(bundle)
         .output()
         .map_err(|e| format!("failed to run codesign: {e}"))?;
     if !signed.status.success() {
         return Err(format!("ad-hoc codesign failed: {}", String::from_utf8_lossy(&signed.stderr).trim()));
     }
-    Ok(bundle)
+    Ok(bundle.to_path_buf())
+}
+
+/// The program of `bundle`, to be run in `window` with a home of its own: what the container is on a phone, so that the
+/// app never writes into the home of whoever runs it. The app ends with this process.
+pub(crate) fn command(bundle: &Path, window: Window) -> Result<Command, String> {
+    let mut command = Command::new(bundle.join("Contents").join("MacOS").join(bundle.file_stem().unwrap_or_default()));
+    let home = bundle.with_extension("home");
+    fs::create_dir_all(home.join("tmp")).map_err(|e| format!("{}: {e}", home.display()))?;
+    command.env("HOME", &home).env("CFFIXED_USER_HOME", &home).env("TMPDIR", home.join("tmp"));
+    command.envs(window.environment()).env("SCION_MAC_TIED", "1").stdin(Stdio::null());
+    Ok(command)
 }
 
 /// An `Info.plist` for a phone as one that macOS takes. What only a phone or a store reads is left out.
@@ -212,19 +227,12 @@ impl Running {
         environment: &[(&str, String)],
         line: Option<fn(&str)>,
     ) -> Result<Self, String> {
-        let name = bundle.file_stem().unwrap_or_default();
-        let program = bundle.join("Contents").join("MacOS").join(name);
-        let mut command = Command::new(&program);
-        // What the container is on a phone: the app never writes into the home of whoever runs it.
-        let home = bundle.with_extension("home");
-        fs::create_dir_all(home.join("tmp")).map_err(|e| format!("{}: {e}", home.display()))?;
-        command.env("HOME", &home).env("CFFIXED_USER_HOME", &home).env("TMPDIR", home.join("tmp"));
-        command.envs(window.environment()).env("SCION_MAC_TIED", "1").envs(environment.iter().cloned());
-        command.stdin(Stdio::null());
+        let mut command = command(bundle, window)?;
+        command.envs(environment.iter().cloned());
         if line.is_some() {
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
         }
-        let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+        let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", bundle.display()))?;
         if let Some(line) = line {
             let (out, err) = (child.stdout.take(), child.stderr.take());
             std::thread::spawn(move || out.into_iter().for_each(|out| pass_on(out, line)));
@@ -265,6 +273,41 @@ impl Drop for Running {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+/// Has the app that `scion dev` shows on this Mac write a picture of its window to `out`, and the tree of its native
+/// views beside it, as `.json`. The app draws it itself, so no permission to record the screen is needed.
+///
+/// # Errors
+/// When no app is shown, or it does not answer.
+pub fn screenshot(out: &Path) -> Result<String, String> {
+    let apps = crate::paths::scion_home().join("cache").join("mac");
+    let running = |home: &Path| {
+        let pid = fs::read_to_string(home.join("tmp").join("scion-mac.pid")).ok()?;
+        let alive = Command::new("ps").args(["-o", "comm=", "-p", pid.trim()]).output().ok()?;
+        let program = String::from_utf8_lossy(&alive.stdout).into_owned();
+        let changed = fs::metadata(home.join("tmp").join("scion-mac.pid")).and_then(|file| file.modified()).ok()?;
+        program.contains(".app/Contents/MacOS/").then_some(changed)
+    };
+    let homes = fs::read_dir(&apps).into_iter().flatten().flatten().map(|entry| entry.path());
+    // The one that was started last.
+    let home = homes
+        .filter_map(|home| Some((running(&home)?, home)))
+        .max()
+        .map(|(_, home)| home)
+        .ok_or("no app is shown on this Mac: start one with `scion dev --platform ios --device mac`")?;
+    let out = std::path::absolute(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let _ = fs::remove_file(&out);
+    let wanted = home.join("tmp").join("scion-picture-wanted");
+    fs::write(&wanted, out.display().to_string()).map_err(|e| format!("{}: {e}", wanted.display()))?;
+    for _ in 0..100 {
+        if out.is_file() {
+            return Ok(out.display().to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(&wanted);
+    Err(format!("the app of {} did not answer in ten seconds", home.display()))
 }
 
 fn pass_on(from: impl std::io::Read, line: fn(&str)) {

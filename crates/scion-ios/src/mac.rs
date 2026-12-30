@@ -2,7 +2,7 @@
 //!
 //! This is the same UIKit host, built for Mac Catalyst. A window there has the size its scene lets it have, and the
 //! safe area of a title bar, so a phone's size and insets are set here. Nothing of this is in a build for a phone,
-//! nor in a release build: the module is compiled for `macabi` with debug assertions, and for nothing else.
+//! nor in a release build: the module is compiled for `macabi` with debug assertions (`cfg(scion_mac)`), and for nothing else.
 
 use objc2::rc::Retained;
 use objc2::msg_send;
@@ -16,6 +16,11 @@ const WINDOW: &str = "SCION_MAC_WINDOW";
 const INSETS: &str = "SCION_MAC_INSETS";
 /// Set by the terminal that started the app: the app ends when that process does.
 const TIED: &str = "SCION_MAC_TIED";
+
+/// The file in the app's temporary directory that holds its process number, while it runs.
+const RUNNING: &str = "scion-mac.pid";
+/// The file there that asks for a picture. It holds the path to write it to.
+const PICTURE_WANTED: &str = "scion-picture-wanted";
 
 /// Two numbers with `between` them.
 fn pair(name: &str, between: char) -> Option<(f64, f64)> {
@@ -62,9 +67,21 @@ pub(crate) fn follow_parent() {
         return;
     }
     let parent = std::os::unix::process::parent_id();
+    // How `scion device screenshot --platform ios --id mac` finds this app, and leaves what it wants.
+    let _ = std::fs::write(std::env::temp_dir().join(RUNNING), std::process::id().to_string());
     std::thread::spawn(move || {
+        let wanted = std::env::temp_dir().join(PICTURE_WANTED);
         while std::os::unix::process::parent_id() == parent {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            if let Ok(to) = std::fs::read_to_string(&wanted)
+                && std::fs::remove_file(&wanted).is_ok()
+            {
+                dispatch2::DispatchQueue::main().exec_async(move || {
+                    if let Err(why) = crate::app::capture::as_it_is(std::path::Path::new(&to)) {
+                        eprintln!("[scion] no picture: {why}");
+                    }
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
         }
         quit(0);
     });
@@ -78,7 +95,7 @@ pub(crate) fn window_closed() {
 }
 
 /// Ends the process now. `exit` would destroy the thread's app state while UIKit still calls into it.
-fn quit(code: i32) -> ! {
+pub(crate) fn quit(code: i32) -> ! {
     unsafe extern "C" {
         fn _exit(code: i32) -> !;
     }

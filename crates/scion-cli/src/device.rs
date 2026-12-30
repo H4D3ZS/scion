@@ -183,7 +183,7 @@ pub fn screenshot_device(platform: &str, id: &str, out_path: &Path) -> Result<St
     }
     match platform {
         "ios" if id == crate::mac_host::DEVICE => {
-            Err("this Mac is not photographed: `scion verify --native` writes a picture of every screen of an app".to_string())
+            crate::mac_host::screenshot(out_path)
         }
         "ios" => {
             let status = Command::new("xcrun")

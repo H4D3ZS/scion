@@ -235,10 +235,16 @@ fn controls_that_cover_each_other_are_reported_and_stacked_plain_views_are_not()
 
 /// Kinds that no scene can reach, with what does reach them. One here is still covered; it is just
 /// not covered from a built tree.
-const NOT_FROM_A_SCENE: &[(ViolationKind, &str)] = &[(
-    ViolationKind::ReleaseLinksInterpreter,
-    "reads the symbols of a built binary, not a tree: `ship_tests.rs` and `hot_release_audit.rs`",
-)];
+const NOT_FROM_A_SCENE: &[(ViolationKind, &str)] = &[
+    (
+        ViolationKind::ReleaseLinksInterpreter,
+        "reads the symbols of a built binary, not a tree: `ship_tests.rs` and `hot_release_audit.rs`",
+    ),
+    (ViolationKind::NativeFrameDiffers, "read from UIKit's views, not from an arena: `native_verify.rs`"),
+    (ViolationKind::OffScreen, "the same: `native_verify.rs`"),
+    (ViolationKind::ControlCovered, "the same: `native_verify.rs`"),
+    (ViolationKind::PictureChanged, "compares pictures: the tests in `verify/native/baseline.rs`"),
+];
 
 /// "$2.\u{2026}" stood on the first screen of a reference app at large type, and the audit passed: the text was inside its frame.
 #[test]

@@ -260,6 +260,13 @@ COMMANDS:
                                         Route::every_route (--all-screens: fail when it declares
                                         none; --screen: only that one; --reference: hello-lippie;
                                         --summary: failing scenarios in full, passing ones by name)
+    verify --native [--dir <path>] [--screen <route>] [--look <name,...>] [--out <dir>]
+           [--baseline <dir> [--write-baseline]] [--summary]
+                                        The same screens in the real UIKit host on this Mac: a
+                                        picture and the tree of native views of each, in light,
+                                        dark, large type, right to left and four sizes; what is
+                                        cut, covered, off the screen, too small or without a label
+                                        there; and what changed since the pictures in --baseline
     devtools [--port 9339] [--http-port 9340] [--tui | --json [--seconds N]] [--no-open]
                                         Live profiler + inspector for a running debug app (browser
                                         dashboard; adb forward for Android, direct for Simulator)
@@ -1068,10 +1075,53 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
     }
 }
 
+/// `scion verify --native`: every screen in the UIKit host on this Mac.
+fn cmd_verify_native(args: &[String], project_root: &std::path::Path) -> ExitCode {
+    use scion_cli::verify::native::{NativeOptions, verify_native};
+    let options = NativeOptions {
+        screen: resolve_initial_screen(flag_value(args, "--screen").as_deref()),
+        looks: flag_value(args, "--look").iter().flat_map(|names| names.split(',')).map(|name| name.trim().to_string()).collect(),
+        out: flag_value(args, "--out").map(PathBuf::from),
+        baseline: flag_value(args, "--baseline").map(PathBuf::from),
+        write_baseline: has_flag(args, "--write-baseline"),
+    };
+    match verify_native(project_root, &options) {
+        Ok(report) => {
+            eprintln!(
+                "scion verify --native: {} screens, {} pictures in {}, {} blocking findings (tier: {})",
+                report.screens.len(),
+                report.total_scenarios,
+                report.pictures,
+                report.total_violations,
+                report.tier
+            );
+            let passed = report.passed;
+            let report = serde_json::to_value(&report).unwrap_or_default();
+            let report = if has_flag(args, "--summary") { scion_cli::mcp::compact_verify_report(report) } else { report };
+            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+            if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+        Err(err) => {
+            println!("{}", serde_json::json!({ "passed": false, "error": err }));
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_verify(args: &[String]) -> ExitCode {
     let project_root = flag_value(args, "--dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    if has_flag(args, "--native") {
+        return cmd_verify_native(args, &project_root);
+    }
+    if let Some(native) = ["--look", "--out", "--baseline", "--write-baseline"].into_iter().find(|flag| args.iter().any(|arg| arg == flag)) {
+        let err = format!("{native} belongs to `scion verify --native`");
+        println!("{}", serde_json::json!({ "passed": false, "error": err }));
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
     let scope = match resolve_initial_screen(flag_value(args, "--screen").as_deref()) {
         Some(_) if has_flag(args, "--all-screens") => {
             let err = "--screen and --all-screens ask for different things: give one of them";

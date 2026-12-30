@@ -232,10 +232,13 @@ pub(crate) fn read_viewport_from_window(
         safe_insets,
         keyboard_height,
     );
-    Viewport {
+    let viewport = Viewport {
         direction: read_layout_direction(),
         ..viewport
-    }
+    };
+    #[cfg(scion_mac)]
+    let viewport = crate::app::capture::seen(viewport);
+    viewport
 }
 
 /// Whether `root_view` is dark, as the view controller that owns it has it. UIKit gives a controller its new

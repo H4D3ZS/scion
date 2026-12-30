@@ -32,6 +32,8 @@ use scion_core::ingress::{HostCell, Ingress, IngressSink};
 
 #[cfg(feature = "motion-acceptance")]
 mod probe;
+#[cfg(scion_mac)]
+pub mod capture;
 
 #[cfg(debug_assertions)]
 fn log_to_ios_console(message: &str) {
@@ -920,6 +922,8 @@ impl scion_core::MainThreadWaker for IosWaker {
 fn run_tasks_in_background(runtime: &Runtime) {
     runtime.set_waker(std::sync::Arc::new(IosWaker));
     runtime.set_task_spawner(std::sync::Arc::new(|task: Box<dyn FnOnce() + Send>| {
+        #[cfg(scion_mac)]
+        let task = capture::counted(task);
         std::thread::spawn(task);
     }));
 }
@@ -1310,7 +1314,7 @@ define_class!(
             let window = SCENE_WINDOW.with(|cell| cell.borrow_mut().take());
             release_runtime(Shown::Window);
             drop(window);
-            #[cfg(all(target_env = "macabi", debug_assertions))]
+            #[cfg(scion_mac)]
             crate::mac::window_closed();
         }
 
@@ -1456,7 +1460,7 @@ fn bootstrap_window_for_scene(
     window_scene: &UIWindowScene,
     mtm: MainThreadMarker,
 ) -> Retained<UIWindow> {
-    #[cfg(all(target_env = "macabi", debug_assertions))]
+    #[cfg(scion_mac)]
     crate::mac::size_scene(window_scene);
     let window = UIWindow::initWithWindowScene(mtm.alloc(), window_scene);
     let root_vc = ScionRootViewController::new(mtm);
@@ -1470,7 +1474,7 @@ fn bootstrap_window_for_scene(
     window.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
     window.setRootViewController(Some(nav_vc.as_ref()));
     window.makeKeyAndVisible();
-    #[cfg(all(target_env = "macabi", debug_assertions))]
+    #[cfg(scion_mac)]
     crate::mac::inset(&root_vc, &window);
 
     // Kept for the next connection: iOS may disconnect a backgrounded scene and connect a new one
@@ -1480,6 +1484,8 @@ fn bootstrap_window_for_scene(
     let previous = APP_STATE.with(|cell| cell.uninstall().ok().flatten());
     drop(previous);
     SHOWN.with(|shown| shown.set(Shown::Window));
+    #[cfg(scion_mac)]
+    capture::begin(&window, &root_view, &nav_vc);
     let state = boot_state(window.clone(), root_view, Some(nav_vc), builder, mtm);
     APP_STATE.with(|cell| {
         drop(cell.install(state));
@@ -1684,7 +1690,7 @@ pub fn run_ios_app(builder: impl Fn(&mut Runtime) + 'static) -> ! {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     scion_core::devtools::mark_process_start();
     let mtm = MainThreadMarker::new().expect("run_ios_app must be called on the iOS main thread");
-    #[cfg(all(target_env = "macabi", debug_assertions))]
+    #[cfg(scion_mac)]
     crate::mac::follow_parent();
     // Ensure both delegate classes are registered with the Objective-C runtime before launch.
     let _ = ScionSceneDelegate::class();

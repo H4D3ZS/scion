@@ -1,0 +1,467 @@
+//! `scion verify --native`: every screen of an app in the real UIKit host, on this Mac.
+//!
+//! The headless audit measures text with a mock and mounts nothing. Here Apple's text, controls and materials are what
+//! is judged. A small program is generated, which opens each declared route in each of the [`LOOKS`] and writes a
+//! picture and the tree of native views; [`findings`] reads the trees and [`baseline`] compares the pictures.
+//!
+//! It is UIKit in a window of a Mac, not an iPhone: what it says is of the tier "catalyst".
+
+pub mod baseline;
+pub mod findings;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{AuditViolation, HarnessSlot, TierSummary, VerifyOutcome, ViolationKind};
+use crate::mac_host::{self, WINDOWS, Window};
+
+/// One way a screen is looked at.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    /// Its name, and that of the files.
+    pub name: &'static str,
+    /// Which of [`WINDOWS`].
+    window: usize,
+    dark: bool,
+    font_scale: f32,
+    rtl: bool,
+}
+
+const fn look(name: &'static str, window: usize, dark: bool, font_scale: f32, rtl: bool) -> Look {
+    Look { name, window, dark, font_scale, rtl }
+}
+
+/// The largest text of an iPhone: a body of 53 points instead of 17.
+const LARGEST: f32 = 53.0 / 17.0;
+
+/// Chosen, not multiplied out: every size once in its usual state, the usual phone in every state, and enlarged text
+/// where it has least room.
+pub const LOOKS: [Look; 11] = [
+    look("phone-light", 0, false, 1.0, false),
+    look("phone-dark", 0, true, 1.0, false),
+    look("phone-light-1.75x", 0, false, 1.75, false),
+    look("phone-light-largest", 0, false, LARGEST, false),
+    look("phone-dark-largest", 0, true, LARGEST, false),
+    look("phone-light-rtl", 0, false, 1.0, true),
+    look("small-light", 1, false, 1.0, false),
+    look("small-dark-1.75x", 1, true, 1.75, false),
+    look("large-light", 2, false, 1.0, false),
+    look("tablet-light", 3, false, 1.0, false),
+    look("tablet-dark-1.75x", 3, true, 1.75, false),
+];
+
+/// How long a screen may keep the program from saying anything.
+const SILENCE: Duration = Duration::from_secs(45);
+
+/// What to look at.
+#[derive(Clone, Debug, Default)]
+pub struct NativeOptions {
+    /// One route by its id, or by its name with the state: `goals [empty]`.
+    pub screen: Option<String>,
+    /// The names of some of [`LOOKS`]; all of them when it is empty.
+    pub looks: Vec<String>,
+    /// Where the pictures and trees go.
+    pub out: Option<PathBuf>,
+    /// Pictures to compare with.
+    pub baseline: Option<PathBuf>,
+    /// Write the pictures to [`Self::baseline`] instead of comparing.
+    pub write_baseline: bool,
+}
+
+/// One screen in one look.
+#[derive(Clone, Debug, Serialize)]
+pub struct NativeScenario {
+    /// `<screen> on <look>`.
+    pub name: String,
+    /// The route.
+    pub route: String,
+    /// The picture. The tree is beside it, as `.json`.
+    pub picture: String,
+    /// `passed`, `failed`, also for one that ended the app, or `inconclusive` for one that never held still.
+    pub outcome: VerifyOutcome,
+    /// Why it did not pass, when no finding says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Whether it passed.
+    pub passed: bool,
+    /// Blocking findings on it.
+    pub violation_count: usize,
+}
+
+/// The report of `scion verify --native`. The parts it shares with the headless one have the same names.
+#[derive(Clone, Debug, Serialize)]
+pub struct NativeReport {
+    /// No blocking finding, and every screen was seen.
+    pub passed: bool,
+    /// What kind of evidence this is.
+    pub tier: &'static str,
+    /// The app.
+    pub app: String,
+    /// The system UIKit came from.
+    pub system: String,
+    /// Where the pictures and trees are.
+    pub pictures: String,
+    /// Screens the app declares.
+    pub screens: Vec<String>,
+    /// Those it says cannot be shown without a device, and why.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unsupported: BTreeMap<String, String>,
+    /// Pictures taken.
+    pub total_scenarios: usize,
+    /// Blocking findings.
+    pub total_violations: usize,
+    /// Findings of each tier.
+    pub tiers: TierSummary,
+    /// Findings of each kind, blocking or not.
+    pub kinds: BTreeMap<&'static str, usize>,
+    /// Each screen in each look.
+    pub scenarios: Vec<NativeScenario>,
+    /// Every finding.
+    pub violations: Vec<AuditViolation>,
+    /// Where the mock that the headless audit measures with, and Apple, disagree.
+    pub measuring: findings::Measuring,
+    /// The comparison with stored pictures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<baseline::Comparison>,
+    /// What this cannot show or did not look at.
+    pub not_judged: Vec<String>,
+}
+
+/// What a line of the generated program says.
+#[derive(Default)]
+struct Told {
+    /// Name, route id and directory of each declared screen.
+    declared: Vec<(String, Option<String>, String)>,
+    unsupported: BTreeMap<String, String>,
+    /// The pictures that were taken, and whether each held still.
+    ended: BTreeMap<usize, bool>,
+    /// The one that was begun last.
+    begun: Option<usize>,
+    /// Those the program did not survive, and how it ended.
+    lost: BTreeMap<usize, String>,
+    done: bool,
+}
+
+/// Shows and audits the app at `root`.
+///
+/// # Errors
+/// When this is no Mac with the target, the app cannot be built, or its program says nothing at all.
+pub fn verify_native(root: &Path, options: &NativeOptions) -> Result<NativeReport, String> {
+    mac_host::check_target()?;
+    if options.write_baseline && options.baseline.is_none() {
+        return Err("--write-baseline needs --baseline <dir>, the directory to write to".to_string());
+    }
+    let looks: Vec<Look> = LOOKS.into_iter().filter(|l| options.looks.is_empty() || options.looks.iter().any(|n| n == l.name)).collect();
+    if let Some(unknown) = options.looks.iter().find(|name| !LOOKS.iter().any(|look| look.name == **name)) {
+        let names: Vec<&str> = LOOKS.iter().map(|look| look.name).collect();
+        return Err(format!("--look has no `{unknown}`; it is one of {}", names.join(", ")));
+    }
+    let app = super::project_app(root)?;
+    let (bundle, _slot) = build(&app)?;
+    let out = options.out.clone().unwrap_or_else(|| app.kept_in.join("native"));
+    let out = std::path::absolute(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+
+    let told = photograph(&bundle, &looks, options.screen.as_deref(), &out)?;
+    if told.declared.is_empty() {
+        return Err(match &options.screen {
+            Some(screen) => format!("the app declares no screen `{screen}`"),
+            None => "the app declares no screen that can be shown".to_string(),
+        });
+    }
+    let report = judge(&app.package, &looks, &told, &out, options);
+    let page = out.join("index.html");
+    fs::write(&page, album(&report, &looks)).map_err(|e| format!("{}: {e}", page.display()))?;
+    Ok(report)
+}
+
+/// All pictures on one page, a row for each screen, with what was found on each below it.
+fn album(report: &NativeReport, looks: &[Look]) -> String {
+    let safe = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let mut page = format!(
+        "<!doctype html><meta charset=utf-8><title>{0}</title><style>body{{font:13px system-ui;margin:24px}}h2{{margin:28px 0 8px}}\
+         .row{{display:flex;gap:14px;overflow-x:auto}}figure{{margin:0;flex:none;width:240px}}img{{width:100%;border:1px solid #8888}}\
+         .failed img{{border-color:#c00}}li{{color:#c00}}li.note{{color:#777}}ul{{padding-left:16px}}</style><h1>{0}</h1>\
+         <p>UIKit in a window of a Mac ({1}), not an iPhone. {2} pictures, {3} blocking findings.\n",
+        safe(&report.app),
+        safe(&report.system),
+        report.total_scenarios,
+        report.total_violations
+    );
+    for row in report.scenarios.chunks(looks.len().max(1)) {
+        page.push_str(&format!("<h2>{}</h2><div class=row>\n", safe(row.first().map_or("", |scenario| &scenario.route))));
+        for scenario in row {
+            let class = if scenario.passed { "passed" } else { "failed" };
+            let look = scenario.name.rsplit(" on ").next().unwrap_or_default();
+            page.push_str(&format!(
+                "<figure class={class}><a href=\"{0}\"><img loading=lazy src=\"{0}\"></a><figcaption>{1}<ul>",
+                safe(&scenario.picture),
+                safe(look)
+            ));
+            page.extend(scenario.reason.iter().map(|reason| format!("<li>{}</li>", safe(reason))));
+            for found in report.violations.iter().filter(|found| found.scenario == scenario.name) {
+                let class = if found.blocks() { "fault" } else { "note" };
+                page.push_str(&format!("<li class={class}>{}: {}</li>", found.kind, safe(&found.message)));
+            }
+            page.push_str("</ul></figcaption></figure>\n");
+        }
+        page.push_str("</div>\n");
+    }
+    page
+}
+
+/// Generates the program, builds it and puts it in a bundle. The slot is held for as long as the bundle is used.
+fn build(app: &super::ProjectApp) -> Result<(PathBuf, HarnessSlot), String> {
+    let slots = crate::storage::reclaim::harness_dir().join("native");
+    let slot = HarnessSlot::take(&slots).map_err(|e| format!("{}: {e}", slots.display()))?;
+    let harness = &slot.dir;
+    let _slot_lock = crate::build_lock::hold_directory(harness, "scion verify --native")?;
+    let krate = |name: &str| format!("{name} = {{ path = {:?} }}\n", app.checkout.join("crates").join(name).display().to_string());
+    let manifest = format!(
+        "# Generated by `scion verify --native`: shows `{package}::build_app` in the UIKit host on a Mac.\n\
+         [package]\nname = \"scion-verify-harness\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
+         [workspace]\n\n[dependencies]\n{package} = {{ path = {:?} }}\n{}{}{}\n\
+         [profile.dev]\ndebug = 0\n\n[profile.dev.package.\"*\"]\nopt-level = 1\n",
+        app.root.display().to_string(),
+        krate("scion-core"),
+        krate("scion-ios"),
+        krate("scion-router"),
+        package = app.package,
+    );
+    let main = include_str!("native/harness.rs.txt").replace("{{app}}", &app.lib);
+    super::write_harness(harness, &manifest, &main)?;
+    let kept = app.kept_in.join("native-Cargo.lock");
+    super::take_versions(app, harness, &kept)?;
+
+    let mut cargo = Command::new("cargo");
+    cargo.args(["build", "--quiet", "--target", mac_host::TARGET, "--manifest-path"]).arg(harness.join("Cargo.toml")).current_dir(harness);
+    let bin = {
+        let _lock = crate::build_lock::hold(harness, None, "scion verify --native")?;
+        crate::ship::cargo_artifact(&mut cargo, "scion-verify-harness", None, "the app does not build for this Mac")?
+    };
+    super::keep_versions(harness, &kept);
+    let bundle = mac_host::stage_as(&app.root, &app.package, &bin, &harness.join(format!("{}.app", app.package)))?;
+    Ok((bundle, slot))
+}
+
+/// Runs the program until it has taken every picture. When a screen ends it, the next one begins a new run.
+fn photograph(bundle: &Path, looks: &[Look], screen: Option<&str>, out: &Path) -> Result<Told, String> {
+    let mut told = Told::default();
+    let mut skip = 0;
+    loop {
+        let mut args: Vec<String> = vec!["--out".into(), out.display().to_string(), "--skip".into(), skip.to_string()];
+        for look in looks {
+            let Window { width, height, top, bottom } = WINDOWS[look.window].1;
+            let (dark, rtl) = (u8::from(look.dark), u8::from(look.rtl));
+            args.push("--look".into());
+            args.push(format!("{};{width};{height};{top};{bottom};{dark};{};{rtl}", look.name, look.font_scale));
+        }
+        if let Some(screen) = screen {
+            args.extend(["--screen".into(), screen.to_string()]);
+        }
+        told.begun = None;
+        let ending = run_once(bundle, &args, &mut told)?;
+        if told.done {
+            return Ok(told);
+        }
+        // It ended in the middle of a picture. That one is lost, and the ones after it are not.
+        let Some(at) = told.begun else { return Err(format!("the app ended before it showed a screen: {ending}")) };
+        told.lost.insert(at, ending);
+        skip = at + 1;
+    }
+}
+
+/// One run of the program. Returns how it ended.
+fn run_once(bundle: &Path, args: &[String], told: &mut Told) -> Result<String, String> {
+    let mut command = mac_host::command(bundle, WINDOWS[0].1)?;
+    command.args(args).env("SCION_DEVTOOLS", "0").env_remove(super::INITIAL_SCREEN_ENV);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start the app: {e}"))?;
+    let (tx, lines) = mpsc::channel();
+    let out = child.stdout.take();
+    std::thread::spawn(move || {
+        for line in out.into_iter().flat_map(|out| BufReader::new(out).lines()).map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let err = child.stderr.take();
+    // The end of what it complains about says why it ended.
+    let complaints = std::thread::spawn(move || {
+        let mut last = Vec::new();
+        for line in err.into_iter().flat_map(|err| BufReader::new(err).split(b'\n')).map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line).into_owned();
+            if line.contains("panicked") || line.contains("Terminating app") {
+                last.clear();
+            }
+            if last.len() < 6 && !line.trim().is_empty() {
+                last.push(line);
+            }
+        }
+        last.join(" ")
+    });
+    let hung = loop {
+        match lines.recv_timeout(SILENCE) {
+            Ok(line) => told.hear(&line),
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                break true;
+            }
+            Err(RecvTimeoutError::Disconnected) => break false,
+        }
+    };
+    let status = child.wait().map_err(|e| format!("the app was lost: {e}"))?;
+    let complaints = complaints.join().unwrap_or_default();
+    Ok(if hung {
+        format!("it said nothing for {} seconds and was ended", SILENCE.as_secs())
+    } else {
+        format!("the app ended with {status}: {complaints}")
+    })
+}
+
+impl Told {
+    fn hear(&mut self, line: &str) {
+        let Ok(line) = serde_json::from_str::<Value>(line) else { return };
+        let number = |key: &str| line[key].as_u64().and_then(|n| usize::try_from(n).ok());
+        if let Some(name) = line["declared"].as_str() {
+            if let Some(why) = line["unsupported"].as_str() {
+                self.unsupported.insert(name.to_string(), why.to_string());
+            } else if !self.declared.iter().any(|(known, ..)| known == name) {
+                let id = line["id"].as_str().map(str::to_string);
+                self.declared.push((name.to_string(), id, line["dir"].as_str().unwrap_or("launch").to_string()));
+            }
+        } else if let Some(at) = number("begin") {
+            self.begun = Some(at);
+        } else if let Some(at) = number("end") {
+            self.ended.insert(at, line["still"] == true);
+            if let Some(error) = line["error"].as_str() {
+                self.lost.insert(at, error.to_string());
+            }
+        } else if line["done"] == true {
+            self.done = true;
+        }
+    }
+}
+
+/// Reads what was written and makes the report of it.
+fn judge(app: &str, looks: &[Look], told: &Told, out: &Path, options: &NativeOptions) -> NativeReport {
+    let mut violations: Vec<AuditViolation> = Vec::new();
+    let mut scenarios = Vec::new();
+    let mut measuring = findings::Measuring::default();
+    let (mut unreached, mut sheets) = (0, 0);
+    let mut pictures = Vec::new();
+    for (at, (name, id, dir)) in told.declared.iter().enumerate() {
+        for (look_at, look) in looks.iter().enumerate() {
+            let number = at * looks.len() + look_at;
+            let scenario = format!("{name} on {}", look.name);
+            let picture = Path::new(dir).join(format!("{}.png", look.name));
+            let tree = fs::read_to_string(out.join(&picture).with_extension("json")).ok();
+            let tree = tree.and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(Value::is_object);
+            let mut found = Vec::new();
+            let reason = match (told.lost.get(&number), told.ended.get(&number), &tree) {
+                (Some(why), ..) => Some(why.clone()),
+                (None, None, _) => Some("no picture was taken".to_string()),
+                (None, Some(_), None) => Some("its tree of views cannot be read".to_string()),
+                (None, Some(still), Some(tree)) => {
+                    let read = findings::read(&scenario, id.as_deref(), tree);
+                    found = read.violations;
+                    unreached += read.unreached;
+                    sheets += read.sheets;
+                    measuring.add(read.measured);
+                    pictures.push((scenario.clone(), name.clone(), picture.clone()));
+                    (!still).then(|| "it never held still, so its picture is one of many".to_string())
+                }
+            };
+            for violation in &mut found {
+                violation.route = Some(name.clone());
+            }
+            let count = found.iter().filter(|v| v.blocks()).count();
+            let outcome = match (&reason, count) {
+                (_, 1..) => VerifyOutcome::Failed,
+                // The app did not survive this screen, or the picture could not be written.
+                (Some(_), 0) if told.lost.contains_key(&number) => VerifyOutcome::Failed,
+                (Some(_), 0) => VerifyOutcome::Inconclusive,
+                (None, 0) => VerifyOutcome::Passed,
+            };
+            violations.append(&mut found);
+            scenarios.push(NativeScenario {
+                name: scenario,
+                route: name.clone(),
+                picture: picture.display().to_string(),
+                outcome,
+                reason,
+                passed: outcome == VerifyOutcome::Passed,
+                violation_count: count,
+            });
+        }
+    }
+    measuring.finish();
+
+    let comparison = options.baseline.as_ref().map(|dir| {
+        if options.write_baseline { baseline::write(dir, out, &pictures) } else { baseline::compare(dir, out, &pictures) }
+    });
+    for changed in comparison.iter().flat_map(|comparison| &comparison.changed) {
+        let mut violation = AuditViolation::new(&changed.scenario, ViolationKind::PictureChanged, 0, None, changed.message());
+        violation.route = Some(changed.route.clone());
+        if let Some(scenario) = scenarios.iter_mut().find(|scenario| scenario.name == changed.scenario) {
+            (scenario.outcome, scenario.passed) = (VerifyOutcome::Failed, false);
+            scenario.violation_count += 1;
+        }
+        violations.push(violation);
+    }
+
+    let mut kinds = BTreeMap::new();
+    for violation in &violations {
+        *kinds.entry(violation.kind.as_str()).or_insert(0) += 1;
+    }
+    let mut not_judged = vec![
+        "an iPhone: this is UIKit in a window of a Mac, with the idiom of an iPad. No keyboard comes up, the status bar and \
+         the home indicator are not drawn, and nothing here says how fast a phone is"
+            .to_string(),
+        "what moves: motion has ended before a picture is taken, and a material shows what lies behind it at rest".to_string(),
+    ];
+    if unreached > 0 {
+        not_judged.push(format!(
+            "touch on {unreached} controls over all scenarios that lie outside the window, under a bar or behind a row until \
+             something is scrolled or swiped; their frames, texts and labels were judged"
+        ));
+    }
+    if sheets > 0 {
+        not_judged.push(format!(
+            "the size and the heights of {sheets} sheets: on a Mac UIKit shows a sheet in a window of its own, as large as it \
+             likes; what is in it was judged, and its picture ends in .sheet.png"
+        ));
+    }
+    let total_violations = violations.iter().filter(|v| v.blocks()).count();
+    let baseline_holds = comparison.as_ref().is_none_or(baseline::Comparison::holds);
+    NativeReport {
+        passed: total_violations == 0 && baseline_holds && scenarios.iter().all(|scenario| scenario.passed),
+        tier: "catalyst",
+        app: app.to_string(),
+        system: mac_host::device().map(|device| device.version).unwrap_or_default(),
+        pictures: out.display().to_string(),
+        screens: told.declared.iter().map(|(name, ..)| name.clone()).collect(),
+        unsupported: told.unsupported.clone(),
+        total_scenarios: scenarios.len(),
+        total_violations,
+        tiers: TierSummary::of(&violations),
+        kinds,
+        scenarios,
+        violations,
+        measuring,
+        baseline: comparison,
+        not_judged,
+    }
+}

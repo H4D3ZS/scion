@@ -903,6 +903,24 @@ impl IosMounter {
         self.views.get(&id).map(Retained::as_ref)
     }
 
+    /// Every node with its view.
+    #[cfg(scion_mac)]
+    pub(crate) fn mounted_views(&self) -> impl Iterator<Item = (NodeId, &UIView)> {
+        self.views.iter().map(|(id, view)| (*id, &**view))
+    }
+
+    /// Whether the children of `id` are a row and the actions that lie behind it until it is swiped.
+    #[cfg(scion_mac)]
+    pub(crate) fn is_swipe_row(&self, id: NodeId) -> bool {
+        self.swipe_rows.contains_key(&id)
+    }
+
+    /// How the text of `id` sits in its view.
+    #[cfg(scion_mac)]
+    pub(crate) fn text_fit(&self, id: NodeId, mtm: MainThreadMarker) -> Option<async_text::Fit> {
+        self.texts.fit(id, mtm)
+    }
+
     /// The views of removed nodes that are still playing their exit.
     #[cfg(feature = "motion-acceptance")]
     pub(crate) fn ghost_views(&self) -> impl Iterator<Item = &UIView> {

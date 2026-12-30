@@ -65,8 +65,10 @@ pub mod fonts;
 #[cfg(target_os = "ios")]
 pub(crate) mod launch;
 // `scion dev --device mac`: a debug build for Mac Catalyst, and never one for a phone.
-#[cfg(all(target_os = "ios", target_env = "macabi", debug_assertions))]
+#[cfg(scion_mac)]
 pub(crate) mod mac;
+#[cfg(scion_mac)]
+pub use app::capture;
 #[cfg(target_os = "ios")]
 pub mod measure;
 #[cfg(target_os = "ios")]

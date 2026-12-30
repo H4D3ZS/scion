@@ -271,6 +271,32 @@ fn render_title(job: &Job) -> Option<Retained<UIImage>> {
     Some(unsafe { renderer.imageWithActions(RcBlock::as_ptr(&draw)) })
 }
 
+/// How a text sits in its view.
+#[cfg(scion_mac)]
+pub(crate) struct Fit {
+    /// Width of the widest line and height of all that are shown, padding included.
+    pub needs: (f32, f32),
+    /// Lines the whole text takes in this width.
+    pub lines: usize,
+    /// Whether less than the whole text is shown.
+    pub cut: bool,
+    /// The first word that two lines share.
+    pub broken: Option<String>,
+}
+
+/// The word around `end`, when a line ends inside one. Scripts that are written without spaces break anywhere.
+#[cfg(scion_mac)]
+fn word_across(units: &[u16], end: usize) -> Option<String> {
+    let letter = |unit: &u16| char::from_u32(u32::from(*unit)).is_some_and(|c| c.is_alphanumeric() && u32::from(c) < 0x2E80);
+    if end == 0 || end >= units.len() || !letter(&units[end - 1]) || !letter(&units[end]) {
+        return None;
+    }
+    let blank = |unit: &u16| char::from_u32(u32::from(*unit)).is_some_and(char::is_whitespace);
+    let from = units[..end].iter().rposition(blank).map_or(0, |at| at + 1);
+    let to = units[end..].iter().position(blank).map_or(units.len(), |at| end + at);
+    Some(String::from_utf16_lossy(&units[from..to]))
+}
+
 fn inset(bounds: CGRect, insets: Insets) -> CGRect {
     let (left, top) = (CGFloat::from(insets.left), CGFloat::from(insets.top));
     CGRect::new(
@@ -548,6 +574,49 @@ impl TextViews {
             font_size: unsafe { font.pointSize() } as f32,
             needed_width: fitted.width as f32 + across,
             needed_height: fitted.height as f32 + down,
+        })
+    }
+
+    /// How the text of `id` sits in the view it is drawn into: from the lines that are drawn, not from what was measured
+    /// for the layout.
+    #[cfg(scion_mac)]
+    pub(crate) fn fit(&self, id: NodeId, mtm: MainThreadMarker) -> Option<Fit> {
+        let entry = self.entries.get(&id).filter(|entry| entry.rich_label.is_none())?;
+        let font = &entry.font.as_ref()?.0;
+        let has = entry.view.bounds().size;
+        let (across, down) = (entry.insets.left + entry.insets.right, entry.insets.top + entry.insets.bottom);
+        let string = text_layout::attributed(&entry.text, font, None, &entry.setting);
+        let free = Setting { max_lines: 0, ..entry.setting };
+        if entry.title {
+            let line = text_layout::lay_out(&string, font, &free, 1.0e6);
+            let needs = (line.width.ceil() as f32 + across, line.height as f32 + down);
+            return Some(Fit { needs, lines: 1, cut: line.width.ceil() > has.width, broken: None });
+        }
+        let scale = self.scale.max(1.0);
+        let width = ((has.width - CGFloat::from(across)) * scale - 0.001).ceil() / scale;
+        let lines = text_layout::lay_out(&string, font, &free, width);
+        let shown = if entry.setting.max_lines == 0 { lines.lines.len() } else { lines.lines.len().min(entry.setting.max_lines) };
+        let height = if entry.setting.is_plain() {
+            let label = UILabel::new(mtm);
+            // SAFETY: a valid font, set on the main thread.
+            unsafe { label.setFont(Some(font)) };
+            label.setNumberOfLines(0);
+            label.setText(Some(&NSString::from_str(&entry.text)));
+            label.sizeThatFits(CGSize::new(width, CGFloat::MAX)).height
+        } else {
+            text_layout::lay_out(&string, font, &entry.setting, width).height
+        };
+        let units: Vec<u16> = entry.text.encode_utf16().collect();
+        let broken = lines.lines.iter().take(shown.saturating_sub(usize::from(shown < lines.lines.len()))).find_map(|line| {
+            // SAFETY: a valid line; its range lies inside the string.
+            let range = unsafe { line.line.string_range() };
+            word_across(&units, usize::try_from(range.location + range.length).ok()?)
+        });
+        Some(Fit {
+            needs: (lines.width as f32 + across, height as f32 + down),
+            lines: lines.lines.len(),
+            cut: shown < lines.lines.len(),
+            broken,
         })
     }
 

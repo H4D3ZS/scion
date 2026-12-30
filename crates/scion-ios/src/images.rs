@@ -417,6 +417,11 @@ pub(crate) fn forget(node: u64) {
 }
 
 /// Forgets every node, before another tree is mounted that uses their numbers again. The pictures stay.
+#[cfg(scion_mac)]
+pub(crate) fn is_loading() -> bool {
+    PIPELINE.with(|pipeline| !pipeline.borrow().pending.is_empty())
+}
+
 pub(crate) fn forget_all() {
     PIPELINE.with(|cell| {
         let mut pipeline = cell.borrow_mut();
