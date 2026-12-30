@@ -106,6 +106,25 @@ def handed_over(command):
         shutil.rmtree(h, ignore_errors=True)
 
 
+def without_a_guard(guard):
+    """What the shim does when the storage guard is not there, or is broken: its exit, and whether it blamed the disk."""
+    h = home(False)
+    try:
+        if guard:
+            write(h / "other/bin/scion-guard", guard)
+        session = subprocess.Popen(["sleep", "30"])
+        try:
+            done = subprocess.run([str(h / "checkout/scripts/gate/bin/cargo"), "build"], cwd=h, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20,
+                                  env=env(h, SCION_GATE_HOME=f"{h}/other", SCION_STORAGE_GUARDED="1", SCION_STORAGE_MARK=f"{h}/mark", SCION_STORAGE_GUARD_PID=str(session.pid)))
+            blamed = "EXHAUSTED" in done.stdout or (h / "mark").exists() or session.poll() is not None or (h / "ran").exists()
+            return done.returncode, blamed, done.stdout.strip()
+        finally:
+            session.kill()
+            session.wait()
+    finally:
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def main():
     faults = []
 
@@ -131,6 +150,11 @@ def main():
     times = [handed_over(command) for command in ("audit", "build")]
     judge(times == [1, 1], "a stand-in for cargo hands over to the shim: the real one runs once",
           f"a stand-in for cargo hands over to the shim: the real one ran {times} times")
+
+    for what, guard, want in (("no storage guard", None, 127), ("a broken storage guard", "#!/bin/bash\necho broken >&2; exit 3\n", 3)):
+        got, blamed, said = without_a_guard(guard)
+        judge(got == want and not blamed and "nothing is built" in said, f"{what}: exit {got}, nothing is built, and it does not blame the disk",
+              f"{what}: exit {got}, expected {want}\n{said[-600:]}")
 
     suite = ["bash", "-c", "cargo build || { echo 'test a ... FAILED'; exit 101; }"]  # A runner that turns Cargo's words into a failed test.
     for what, when, want, storage in (("a full disk before the start", "start", 75, True), ("a full disk in the middle of a suite", "inside", 75, True),
