@@ -15,12 +15,9 @@ OUT_APK="${3:-target/android/${APP_CRATE}.apk}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNNER_DIR="$ROOT_DIR/templates/android-runner"
+# The JDK, the SDK and the NDK of this machine, wherever they are. What is set already stays.
+set +eu; . "$ROOT_DIR/scripts/gate/env.sh"; set -eu
 ANDROID_SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-
-if ! command -v java >/dev/null 2>&1 && [ -x "/Volumes/WD-SSD/Android/jdk17/bin/java" ]; then
-    export JAVA_HOME="/Volumes/WD-SSD/Android/jdk17"
-    export PATH="$JAVA_HOME/bin:$PATH"
-fi
 
 PLATFORM_JAR="$(ls -1 "$ANDROID_SDK"/platforms/android-*/android.jar | sort -V | tail -n 1)"
 BUILD_TOOLS="$(ls -1d "$ANDROID_SDK"/build-tools/* | sort -V | tail -n 1)"

@@ -228,7 +228,6 @@ fn installed_jdks() -> Vec<PathBuf> {
         jdks.sort();
         homes.extend(jdks);
     }
-    homes.push(PathBuf::from("/Volumes/WD-SSD/Android/jdk17"));
     homes
 }
 

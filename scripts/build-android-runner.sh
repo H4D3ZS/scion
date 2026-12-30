@@ -6,21 +6,13 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNNER_DIR="$ROOT_DIR/templates/android-runner"
-ANDROID_SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 
-# Locate JDK 17+ (`javac` & `jar`)
-if command -v javac >/dev/null 2>&1; then
-    JAVAC="$(command -v javac)"
-    JAR="$(command -v jar)"
-elif [ -x "/Volumes/WD-SSD/Android/jdk17/bin/javac" ]; then
-    export JAVA_HOME="/Volumes/WD-SSD/Android/jdk17"
-    export PATH="$JAVA_HOME/bin:$PATH"
-    JAVAC="$JAVA_HOME/bin/javac"
-    JAR="$JAVA_HOME/bin/jar"
-else
-    echo "error: javac not found (install JDK 17+ or set JAVA_HOME)" >&2
-    exit 1
-fi
+# The JDK and the SDK of this machine, wherever they are. macOS has a /usr/bin/javac also where there is no JDK.
+set +eu; . "$ROOT_DIR/scripts/gate/env.sh"; set -eu
+ANDROID_SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+[ -n "${JAVA_HOME:-}" ] || { echo "error: no JDK 21 that works on this machine (docs/SETUP.md)" >&2; exit 1; }
+JAVAC="$JAVA_HOME/bin/javac"
+JAR="$JAVA_HOME/bin/jar"
 
 PLATFORM_JAR="$(ls -1 "$ANDROID_SDK"/platforms/android-*/android.jar | sort -V | tail -n 1)"
 BUILD_TOOLS="$(ls -1d "$ANDROID_SDK"/build-tools/* | sort -V | tail -n 1)"
@@ -66,12 +58,15 @@ SOURCES_SHA256="$(runner_sources_sha256)"
     "$RUNNER_DIR/src/dev/scion/runner/ScionPlugin.java" \
     "$RUNNER_DIR/src/dev/scion/runner/ScionPlugins.java"
 
-# Package classes.jar + ScionActivity.aar
-"$JAR" cf "$TMP_OUT/aar/classes.jar" -C "$TMP_OUT/classes" .
+# Package classes.jar + ScionActivity.aar. One date, one order and no word about the JDK, so that whoever builds them again
+# gets the same bytes and can compare them with scion.lock.
+(cd "$TMP_OUT/classes" && "$JAR" --create --no-manifest --date=2026-01-01T00:00:00Z --file "$TMP_OUT/aar/classes.jar" \
+    $(find . -name '*.class' | LC_ALL=C sort))
 # Not the AndroidManifest.xml beside it, which is an app's: a host would get its launcher icon and permissions.
 cp "$RUNNER_DIR/library-manifest.xml" "$TMP_OUT/aar/AndroidManifest.xml"
 rm -f "$RUNNER_DIR/ScionActivity.aar" # zip would keep entries that are no longer built.
-(cd "$TMP_OUT/aar" && zip -q -r "$RUNNER_DIR/ScionActivity.aar" AndroidManifest.xml classes.jar)
+(cd "$TMP_OUT/aar" && export TZ=UTC && touch -t 202601010000 AndroidManifest.xml classes.jar \
+    && zip -q -X "$RUNNER_DIR/ScionActivity.aar" AndroidManifest.xml classes.jar)
 
 # Precompile classes.dex directly via d8 (min API 24)
 "$D8" --min-api 24 --lib "$PLATFORM_JAR" --output "$RUNNER_DIR" "$TMP_OUT/aar/classes.jar"
