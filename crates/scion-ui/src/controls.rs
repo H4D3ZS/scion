@@ -921,6 +921,13 @@ pub fn calendar_picker<'a>(
     calendar_picker_marked(cx, selected, today, |_| false, theme)
 }
 
+/// What `scion verify` reports beside a day that is narrower than 44 points, and does not fail on. Seven of them are 308
+/// points, and a phone of 320 has not that many left between the edges of a page and of a card. Apple's own calendar
+/// has days of 40 there, and WCAG 2.2 AA asks for 24. A day is 44 points tall on every phone.
+const NARROW_DAY: &str = "justify:seven days of 44 pt do not fit beside each other on a phone this narrow";
+/// What a page and the picker keep free on both sides of the days together.
+const EDGES: f32 = 48.0;
+
 /// A month grid that also marks days, with a dot under the number: the days a bill falls on, the
 /// days something is booked. `marked` is asked for every day drawn, including as the month moves.
 pub fn calendar_picker_marked<'a>(
@@ -933,6 +940,7 @@ pub fn calendar_picker_marked<'a>(
     let marked: Rc<dyn Fn(CalendarDate) -> bool> = Rc::new(marked);
     let initial = selected.get_untracked();
     let month_anchor = cx.use_state(CalendarDate::new(initial.year, initial.month, 1));
+    let is_narrow = cx.viewport().width < 7.0 * theme.min_hit + EDGES;
 
     cx.vstack(move |cx| {
         // Month header + prev/next buttons.
@@ -946,6 +954,7 @@ pub fn calendar_picker_marked<'a>(
             .a11y_role(A11yRole::Button)
             .width(Dimension::Px(theme.min_hit))
             .height(Dimension::Px(theme.min_hit))
+            .flex_shrink(0.0)
             .align_items(Align::Center)
             .justify_content(Justify::Center)
             .haptic(HapticStyle::Light)
@@ -957,7 +966,8 @@ pub fn calendar_picker_marked<'a>(
             })
             .a11y_role(A11yRole::Header)
             .text_style(TextStyle::title(theme))
-            .flex_grow(1.0);
+            .flex_grow(1.0)
+            .min_width(Dimension::Px(0.0));
 
             cx.vstack(|cx| {
                 Icon::system("chevron.right", 16.0, theme.ink)
@@ -968,6 +978,7 @@ pub fn calendar_picker_marked<'a>(
             .a11y_role(A11yRole::Button)
             .width(Dimension::Px(theme.min_hit))
             .height(Dimension::Px(theme.min_hit))
+            .flex_shrink(0.0)
             .align_items(Align::Center)
             .justify_content(Justify::Center)
             .haptic(HapticStyle::Light)
@@ -1008,7 +1019,7 @@ pub fn calendar_picker_marked<'a>(
                     };
                     let dot_marked = Rc::clone(&week_marked);
                     let label_marked = Rc::clone(&week_marked);
-                    cx.vstack(move |cx| {
+                    let day = cx.vstack(move |cx| {
                         cx.reactive_text(move || {
                             cell_date().map_or_else(String::new, |d| d.day.to_string())
                         })
@@ -1087,6 +1098,9 @@ pub fn calendar_picker_marked<'a>(
                             selected.set(dt);
                         }
                     });
+                    if is_narrow {
+                        day.tag(NARROW_DAY);
+                    }
                 }
             })
             .width(Dimension::Percent(100.0));

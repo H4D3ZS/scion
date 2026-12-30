@@ -92,6 +92,8 @@ pub fn status_pill<'a>(
         .corner_radius(theme.radius_pill.min(10.0))
         .padding(Insets::symmetric(3.0, theme.s))
         .flex_shrink(0.0)
+        // Large type makes it wider than the screen. It goes on in a second line then.
+        .max_width(Dimension::Percent(100.0))
 }
 
 /// A 44pt icon-only button announced to VoiceOver as `a11y`.

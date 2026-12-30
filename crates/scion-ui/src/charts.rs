@@ -403,6 +403,8 @@ pub fn donut_chart<'a>(
     );
 
     let legend_segments = segments.clone();
+    // What the names need. Where the ring leaves less, the legend stands under it.
+    let legend_width = (100.0 * cx.viewport().font_scale).clamp(100.0, 240.0);
     cx.hstack(move |cx| {
         // Layered arcs rotated sequentially around the ring.
         cx.zstack(move |cx| {
@@ -504,6 +506,7 @@ pub fn donut_chart<'a>(
         })
         .gap(theme.s)
         .padding(Insets::symmetric(0.0, theme.xs))
+        .width(Dimension::Px(legend_width))
         .flex_grow(1.0)
         .min_width(Dimension::Px(0.0));
     })
@@ -511,6 +514,8 @@ pub fn donut_chart<'a>(
     .a11y_group()
     .a11y_label(summary)
     .a11y_role(A11yRole::Image)
+    .flex_wrap(true)
+    .justify_content(Justify::Center)
     .align_items(Align::Center)
     .gap(theme.l)
     .width(Dimension::Percent(100.0))
