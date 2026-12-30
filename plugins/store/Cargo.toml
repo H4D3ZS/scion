@@ -1,0 +1,27 @@
+[package]
+name = "scion-plugin-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Purchases, subscriptions and what they open, over the App Store and Google Play, with a fake store for tests."
+
+[features]
+# The fake store in an optimized build, for a test. `scion check` refuses an app that ships it: a fake store in a
+# release is free content for everybody.
+fake-store = []
+
+[dependencies]
+scion-core.workspace = true
+scion-layout.workspace = true
+scion-net = { workspace = true, features = ["json"] }
+scion-platform.workspace = true
+scion-plugin.workspace = true
+scion-plugin-play-billing.workspace = true
+scion-plugin-storekit2.workspace = true
+scion-store-contract.workspace = true
+scion-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

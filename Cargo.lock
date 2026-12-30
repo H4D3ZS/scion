@@ -3039,6 +3039,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-plugin-play-billing"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "scion-store-contract",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-store"
+version = "0.1.0"
+dependencies = [
+ "scion-core",
+ "scion-layout",
+ "scion-net",
+ "scion-platform",
+ "scion-plugin",
+ "scion-plugin-play-billing",
+ "scion-plugin-storekit2",
+ "scion-store-contract",
+ "scion-ui",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "scion-plugin-storekit2"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "scion-store-contract",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-remote"
 version = "0.1.0"
 dependencies = [

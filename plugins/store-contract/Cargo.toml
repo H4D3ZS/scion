@@ -9,6 +9,8 @@ description = "Products, prices, purchases and access, as the app and its server
 
 [dependencies]
 serde.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true
 
 [package.metadata.scion]

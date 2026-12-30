@@ -1,0 +1,341 @@
+// The adapter over the real classes of Play Billing 9.2.1 on a desktop JVM, with a client that a test writes in
+// place of the one that talks to the Play app. `../jvm.rs` fetches the library, compiles and runs it.
+//
+// It says what the adapter makes of each word of the library. Whether Play says those words, and what its screen
+// looks like, needs a phone and an account.
+
+package dev.scion.runner;
+
+import android.app.Activity;
+import android.content.Context;
+import com.android.billingclient.api.*;
+import com.android.billingclient.api.BillingClient.BillingResponseCode;
+import com.android.billingclient.api.SubscriptionManagementActionFlowParams.SubscriptionManagementAction;
+import dev.scion.plugin.play_billing.PlayBillingPlugin;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.*;
+import org.json.JSONObject;
+
+public final class PlayBillingTest {
+    /** Play, as the test says. */
+    static final class FakePlay extends BillingClient {
+        PurchasesUpdatedListener listener;
+        BillingClientStateListener connecting;
+        boolean isReady;
+        int connections, opens;
+        int answer = BillingResponseCode.OK, opening = BillingResponseCode.OK;
+        final Map<String, ProductDetails> products = new LinkedHashMap<>();
+        final Map<String, List<Purchase>> owned = new HashMap<>();
+        final Set<String> features = new HashSet<>();
+        final List<String> asked = new ArrayList<>();
+        BillingFlowParams flow;
+
+        void connect(int code) {
+            isReady = code == BillingResponseCode.OK;
+            connecting.onBillingSetupFinished(result(code));
+        }
+
+        @Override public int getConnectionState() { return isReady ? ConnectionState.CONNECTED : ConnectionState.DISCONNECTED; }
+        @Override public BillingResult isFeatureSupported(String feature) { return result(features.contains(feature) ? 0 : -2); }
+        @Override public boolean isReady() { return isReady; }
+        @Override public void startConnection(BillingClientStateListener listener) { connections++; connecting = listener; }
+        @Override public void endConnection() { isReady = false; }
+        @Override public BillingResult launchBillingFlow(Activity activity, BillingFlowParams params) { opens++; flow = params; return result(opening); }
+        @Override public void queryPurchasesAsync(QueryPurchasesParams params, PurchasesResponseListener then) {
+            String kind = strings(params).contains("subs") ? "subs" : "inapp";
+            asked.add("owned " + kind);
+            then.onQueryPurchasesResponse(result(answer), owned.getOrDefault(kind, List.of()));
+        }
+        @Override public void queryProductDetailsAsync(QueryProductDetailsParams params, ProductDetailsResponseListener then) {
+            Set<String> ids = strings(params);
+            List<ProductDetails> found = new ArrayList<>();
+            for (ProductDetails product : products.values()) if (ids.contains(product.getProductId())) found.add(product);
+            then.onProductDetailsResponse(result(answer), QueryProductDetailsResult.create(found, List.of()));
+        }
+        @Override public void consumeAsync(ConsumeParams params, ConsumeResponseListener then) {
+            asked.add("consume " + params.getPurchaseToken());
+            then.onConsumeResponse(result(answer), params.getPurchaseToken());
+        }
+        @Override public void acknowledgePurchase(AcknowledgePurchaseParams params, AcknowledgePurchaseResponseListener then) {
+            asked.add("acknowledge " + params.getPurchaseToken());
+            then.onAcknowledgePurchaseResponse(result(answer));
+        }
+        @Override public BillingResult showInAppMessages(Activity activity, InAppMessageParams params, InAppMessageResponseListener then) {
+            then.onInAppMessageResponse(new InAppMessageResult(InAppMessageResult.InAppMessageResponseCode.SUBSCRIPTION_STATUS_UPDATED, "t"));
+            return result(answer);
+        }
+        @Override public Set<SubscriptionManagementAction> getSupportedSubscriptionManagementActions() { throw new AssertionError(); }
+        @Override public void launchSubscriptionManagementActionFlow(Activity a, SubscriptionManagementActionFlowParams p, SubscriptionManagementActionFlowResponseListener l) { throw new AssertionError(); }
+        @Override public void getBillingConfigAsync(GetBillingConfigParams p, BillingConfigResponseListener l) { l.onBillingConfigResponse(result(12), null); }
+        @Override public void isAlternativeBillingOnlyAvailableAsync(AlternativeBillingOnlyAvailabilityListener l) { throw new AssertionError(); }
+        @Override public void createAlternativeBillingOnlyReportingDetailsAsync(AlternativeBillingOnlyReportingDetailsListener l) { throw new AssertionError(); }
+        @Override public BillingResult showAlternativeBillingOnlyInformationDialog(Activity a, AlternativeBillingOnlyInformationDialogListener l) { throw new AssertionError(); }
+        @Override public void isExternalOfferAvailableAsync(ExternalOfferAvailabilityListener l) { throw new AssertionError(); }
+        @Override public void createExternalOfferReportingDetailsAsync(ExternalOfferReportingDetailsListener l) { throw new AssertionError(); }
+        @Override public BillingResult showExternalOfferInformationDialog(Activity a, ExternalOfferInformationDialogListener l) { throw new AssertionError(); }
+        @Override public void isBillingProgramAvailableAsync(int p, BillingProgramAvailabilityListener l) { throw new AssertionError(); }
+        @Override public void createBillingProgramReportingDetailsAsync(BillingProgramReportingDetailsParams p, BillingProgramReportingDetailsListener l) { throw new AssertionError(); }
+        @Override public void launchExternalLink(Activity a, LaunchExternalLinkParams p, LaunchExternalLinkResponseListener l) { throw new AssertionError(); }
+        @Override public void showBillingProgramInformationDialog(Activity a, BillingProgramInformationDialogParams p, BillingProgramInformationDialogListener l) { throw new AssertionError(); }
+        @Override public void getBillingChoiceInfoAsync(GetBillingChoiceInfoParams p, BillingChoiceInfoResponseListener l) { throw new AssertionError(); }
+    }
+
+    static BillingResult result(int code) {
+        return BillingResult.newBuilder().setResponseCode(code).setDebugMessage("said " + code).build();
+    }
+
+    /** Every text inside a value of the library, whose parameters have no getters. */
+    static Set<String> strings(Object of) {
+        Set<String> found = new HashSet<>();
+        collect(of, found, Collections.newSetFromMap(new IdentityHashMap<>()));
+        return found;
+    }
+
+    private static void collect(Object of, Set<String> found, Set<Object> seen) {
+        if (of == null || of instanceof ProductDetails || !seen.add(of)) return;
+        if (of instanceof String) { found.add((String) of); return; }
+        if (of instanceof Iterable) { for (Object item : (Iterable<?>) of) collect(item, found, seen); return; }
+        if (!of.getClass().getName().startsWith("com.android.billingclient")) return;
+        for (Class<?> at = of.getClass(); at != null; at = at.getSuperclass()) {
+            for (Field field : at.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) continue;
+                try {
+                    field.setAccessible(true);
+                    collect(field.get(of), found, seen);
+                } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+            }
+        }
+    }
+
+    final FakePlay play = new FakePlay();
+    final PlayBillingPlugin plugin = new PlayBillingPlugin((context, listener) -> { play.listener = listener; return play; });
+    private static long number;
+
+    /** A call and what was said to it. */
+    final class Asked {
+        final List<String> said = new ArrayList<>();
+        final ScionPlugin.Call call;
+
+        Asked(String method, String args) {
+            call = new ScionPlugin.Call(++number, args, (id, json) -> { said.add(json); return true; });
+            plugin.run(method, call);
+        }
+
+        /** `blocked offline`, `passed`. */
+        String end() throws Exception {
+            if (said.isEmpty()) return "nothing";
+            JSONObject last = new JSONObject(said.get(said.size() - 1));
+            String state = (String) last.keys().next();
+            JSONObject value = last.optJSONObject(state);
+            return value != null && value.has("code") ? state + " " + value.getString("code") : state;
+        }
+
+        JSONObject passed() throws Exception { return new JSONObject(said.get(said.size() - 1)).getJSONObject("passed"); }
+    }
+
+    static int checks;
+
+    static void same(Object got, Object want, String what) {
+        checks++;
+        if (!Objects.equals(got, want)) throw new AssertionError(what + ": " + got + ", and not " + want);
+    }
+
+    static Purchase purchase(String token, String product, int state, boolean acknowledged) throws Exception {
+        return new Purchase("{\"orderId\":\"GPA.1\",\"packageName\":\"app\",\"productId\":\"" + product + "\",\"purchaseTime\":7,\"purchaseState\":" + state
+                + ",\"purchaseToken\":\"" + token + "\",\"quantity\":3,\"acknowledged\":" + acknowledged + ",\"obfuscatedAccountId\":\"u-1\"}", "sig");
+    }
+
+    static final String PRO = "{\"productId\":\"pro\",\"type\":\"subs\",\"title\":\"Pro (App)\",\"name\":\"Pro\",\"description\":\"All of it\",\"subscriptionOfferDetails\":["
+            + offer("monthly", "trial", "tok-trial", phase(0, "P1W", 3) + "," + phase(4990000, "P1M", 1)) + ","
+            + offer("monthly", null, "tok-monthly", phase(4990000, "P1M", 1)) + "," + offer("yearly", null, "tok-yearly", phase(49990000, "P1Y", 1)) + "]}";
+    static final String COINS = "{\"productId\":\"coins\",\"type\":\"inapp\",\"title\":\"Coins (App)\",\"name\":\"100 coins\",\"description\":\"\","
+            + "\"oneTimePurchaseOfferDetails\":{\"priceAmountMicros\":990000,\"priceCurrencyCode\":\"EUR\",\"formattedPrice\":\"0,99 €\",\"offerIdToken\":\"tok-coins\"}}";
+
+    static String offer(String plan, String id, String token, String phases) {
+        return "{\"basePlanId\":\"" + plan + "\"," + (id == null ? "" : "\"offerId\":\"" + id + "\",") + "\"offerIdToken\":\"" + token + "\",\"offerTags\":[],\"pricingPhases\":[" + phases + "]}";
+    }
+
+    static String phase(long micros, String period, int recurrence) {
+        return "{\"priceAmountMicros\":" + micros + ",\"priceCurrencyCode\":\"EUR\",\"formattedPrice\":\"x\",\"billingPeriod\":\"" + period + "\",\"recurrenceMode\":" + recurrence + ",\"billingCycleCount\":0}";
+    }
+
+    PlayBillingTest(boolean isReady) throws Exception {
+        play.isReady = isReady;
+        play.products.put("pro", TestDetails.of(PRO));
+        play.products.put("coins", TestDetails.of(COINS));
+        ScionPlugins.attach(new Activity());
+    }
+
+    Asked buyCoins() { return new Asked("purchase", "{\"product\":\"coins\",\"subscription\":false}"); }
+
+    Asked buyPro(String more) { return new Asked("purchase", "{\"product\":\"pro\",\"subscription\":true" + more + "}"); }
+
+    interface Scenario { void run() throws Exception; }
+
+    static void scenario(String name, Scenario scenario) throws Exception {
+        try { scenario.run(); } catch (Throwable error) { throw new AssertionError(name, error); }
+        System.out.println("passed " + name);
+    }
+
+    public static void main(String[] arguments) throws Exception {
+        scenario("one_connection_for_all_who_wait", () -> {
+            PlayBillingTest test = new PlayBillingTest(false);
+            Asked first = test.new Asked("owned", "{}"), second = test.new Asked("consume", "{\"token\":\"t\"}");
+            same(test.play.connections, 1, "connections");
+            same(first.end() + second.end(), "nothingnothing", "before there is one");
+            test.play.connect(BillingResponseCode.OK);
+            same(first.end() + " " + second.end(), "passed passed", "after it");
+        });
+        scenario("no_connection_ends_all_who_wait", () -> {
+            for (int[] code : new int[][] {{3, 0}, {12, 1}, {2, 1}, {-2, 2}}) {
+                PlayBillingTest test = new PlayBillingTest(false);
+                Asked first = test.new Asked("owned", "{}"), second = test.buyCoins();
+                test.play.connect(code[0]);
+                String want = List.of("blocked store_unavailable", "blocked offline", "unsupported feature").get(code[1]);
+                same(first.end(), want, "code " + code[0]);
+                same(second.end(), want, "a purchase, code " + code[0]);
+                // The next one tries again, and is not told that a screen is open.
+                Asked third = test.buyCoins();
+                same(test.play.connections, 2, "it connects again");
+                test.play.connect(BillingResponseCode.OK);
+                same(test.play.opens + third.end(), "1nothing", "and opens the screen");
+            }
+        });
+        scenario("products_with_every_offer", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            JSONObject found = test.new Asked("products", "{\"one_time\":[\"coins\"],\"subscriptions\":[\"pro\"]}").passed();
+            same(found.getJSONArray("products").length(), 2, "products");
+            JSONObject coins = found.getJSONArray("products").getJSONObject(0), pro = found.getJSONArray("products").getJSONObject(1);
+            same(coins.getJSONObject("price").getString("display"), "0,99 €", "Play's own text");
+            same(coins.getJSONObject("price").getLong("micros"), 990000L, "a whole number");
+            same(pro.getJSONArray("offers").length(), 3, "offers");
+            JSONObject trial = pro.getJSONArray("offers").getJSONObject(0);
+            same(trial.getString("id") + trial.getString("base_plan") + trial.getString("token"), "trialmonthlytok-trial", "the offer");
+            same(trial.getJSONArray("phases").getJSONObject(0).getString("period"), "P1W", "its first phase");
+            same(pro.getBoolean("subscription"), true, "it is one");
+            same(pro.getString("name"), "Pro", "the name, without the app's");
+        });
+        scenario("a_purchase_is_told_to_the_call_and_to_the_listeners", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            Asked events = test.new Asked("events", "{}");
+            Asked bought = test.new Asked("purchase", "{\"product\":\"coins\",\"subscription\":false,\"account\":\"u-1\"}");
+            same(bought.end(), "nothing", "while the screen is open");
+            same(strings(test.play.flow).contains("u-1"), true, "Play is told whose it is");
+            test.play.listener.onPurchasesUpdated(result(0), List.of(purchase("t", "coins", 0, false)));
+            JSONObject purchase = bought.passed().getJSONArray("purchases").getJSONObject(0);
+            same(purchase.getString("token") + purchase.getInt("state") + purchase.getInt("quantity") + purchase.getBoolean("acknowledged"), "t13false", "the purchase");
+            same(purchase.getString("account") + purchase.getString("signature") + purchase.getString("order_id"), "u-1sigGPA.1", "its proof");
+            same(new JSONObject(purchase.getString("json")).getString("purchaseToken"), "t", "as Play signed it");
+            same(events.said.size(), 1, "the listener heard it too");
+        });
+        scenario("a_purchase_that_waits_says_so", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            Asked bought = test.buyCoins();
+            test.play.listener.onPurchasesUpdated(result(0), List.of(purchase("t", "coins", 4, false)));
+            same(bought.passed().getJSONArray("purchases").getJSONObject(0).getInt("state"), Purchase.PurchaseState.PENDING, "pending");
+        });
+        scenario("each_code_before_the_screen_and_after_it", () -> {
+            Object[][] table = {
+                {1, "not_executed user_cancelled", "not_executed user_cancelled"}, {7, "blocked already_owned", "blocked already_owned"},
+                {3, "blocked store_unavailable", "blocked store_unavailable"}, {-2, "unsupported feature", "unsupported feature"},
+                {4, "blocked not_for_sale", "blocked not_for_sale"}, {5, "failed developer_error", "failed developer_error"},
+                {8, "failed not_found", "failed not_found"},
+                // Before the screen nothing was sent. After it money may have moved.
+                {12, "blocked offline", "inconclusive no_answer"}, {2, "blocked offline", "inconclusive no_answer"},
+                {-1, "blocked offline", "inconclusive no_answer"}, {-3, "blocked offline", "inconclusive no_answer"},
+                {6, "failed play", "inconclusive no_answer"}, {4711, "failed play", "inconclusive no_answer"},
+            };
+            for (Object[] row : table) {
+                PlayBillingTest test = new PlayBillingTest(true);
+                test.play.opening = (int) row[0];
+                same(test.buyCoins().end(), row[1], "before, " + row[0]);
+                test.play.opening = 0;
+                Asked open = test.buyCoins();
+                test.play.listener.onPurchasesUpdated(result((int) row[0]), null);
+                same(open.end(), row[2], "after, " + row[0]);
+            }
+        });
+        scenario("yes_without_a_purchase_is_no_yes", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            Asked bought = test.buyCoins();
+            test.play.listener.onPurchasesUpdated(result(0), null);
+            same(bought.end(), "inconclusive no_answer", "nobody knows");
+        });
+        scenario("one_screen_at_a_time", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            Asked first = test.buyCoins();
+            same(test.buyCoins().end(), "not_executed busy", "the second");
+            test.play.listener.onPurchasesUpdated(result(1), null);
+            same(first.end() + " " + test.buyCoins().end(), "not_executed user_cancelled nothing", "and then the next");
+        });
+        scenario("it_never_picks_between_two_prices", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            same(test.buyPro("").end(), "not_executed choose_offer", "two plans and no word");
+            same(test.buyPro(",\"offer_token\":\"old\"").end(), "not_executed choose_offer", "a token that is not there");
+            same(test.play.opens, 0, "no screen");
+            for (String[] row : new String[][] {{",\"base_plan\":\"yearly\"", "tok-yearly"}, {",\"base_plan\":\"monthly\"", "tok-monthly"}, {",\"offer_token\":\"tok-trial\"", "tok-trial"}}) {
+                test.buyPro(row[0]);
+                same(strings(test.play.flow).contains(row[1]), true, row[0]);
+                test.play.listener.onPurchasesUpdated(result(1), null);
+            }
+        });
+        scenario("a_plan_takes_the_place_of_another", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            test.buyPro(",\"base_plan\":\"yearly\",\"replaces\":\"old-token\",\"mode\":1");
+            same(strings(test.play.flow).contains("old-token"), true, "the old one");
+        });
+        scenario("owned_has_both_kinds_and_what_is_on_hold", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            test.play.features.add(BillingClient.FeatureType.INCLUDE_SUSPENDED_SUBSCRIPTIONS);
+            test.play.owned.put("inapp", List.of(purchase("a", "coins", 0, false)));
+            test.play.owned.put("subs", List.of(purchase("b", "pro", 0, true)));
+            JSONObject owned = test.new Asked("owned", "{}").passed();
+            same(owned.getJSONArray("purchases").length(), 2, "both");
+            same(owned.getJSONArray("purchases").getJSONObject(1).getBoolean("acknowledged"), true, "acknowledged");
+            same(test.play.asked, List.of("owned inapp", "owned subs"), "asked");
+            test.play.answer = BillingResponseCode.NETWORK_ERROR;
+            same(test.new Asked("owned", "{}").end(), "blocked offline", "an error is no empty list");
+        });
+        scenario("delivered", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            same(test.new Asked("acknowledge", "{\"token\":\"a\"}").end() + test.new Asked("consume", "{\"token\":\"c\"}").end(), "passedpassed", "said");
+            same(test.play.asked, List.of("acknowledge a", "consume c"), "asked");
+            test.play.answer = BillingResponseCode.ITEM_NOT_OWNED;
+            same(test.new Asked("consume", "{\"token\":\"c\"}").end(), "failed not_found", "twice");
+            test.play.answer = BillingResponseCode.SERVICE_DISCONNECTED;
+            same(test.new Asked("acknowledge", "{\"token\":\"a\"}").end(), "blocked offline", "offline, to be said again");
+        });
+        scenario("no_screen_to_show_it_on", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            ScionPlugins.attach(new Context() {});
+            same(test.buyCoins().end(), "blocked no_activity", "no activity");
+            ScionPlugins.attach(new Activity());
+            same(test.buyCoins().end(), "nothing", "and the next opens");
+        });
+        scenario("nobody_waits_and_the_purchase_is_told_all_the_same", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            Asked events = test.new Asked("events", "{}"), bought = test.buyCoins();
+            bought.call.cancel();
+            same(bought.end(), "inconclusive stopped", "money may have moved");
+            test.play.listener.onPurchasesUpdated(result(0), List.of(purchase("t", "coins", 0, false)));
+            same(events.said.size(), 1, "the listener has it");
+            events.call.cancel();
+            same(events.end(), "passed", "and ends");
+        });
+        scenario("the_rest", () -> {
+            PlayBillingTest test = new PlayBillingTest(true);
+            same(test.new Asked("messages", "{}").passed().getString("token"), "t", "Play's message changed a subscription");
+            same(test.new Asked("country", "{}").end(), "blocked offline", "country");
+            same(test.new Asked("supports", "{\"feature\":\"subscriptions\"}").passed().getBoolean("yes"), false, "a feature");
+            same(test.new Asked("products", "{\"one_time\":[\"nope\"],\"subscriptions\":[]}").passed().getJSONArray("products").length(), 0, "nothing");
+            same(new Asked2(test).end, "blocked not_for_sale", "a product nobody has");
+        });
+        System.out.println(checks + " checks");
+    }
+
+    private static final class Asked2 {
+        final String end;
+        Asked2(PlayBillingTest test) throws Exception { end = test.new Asked("purchase", "{\"product\":\"nope\",\"subscription\":false}").end(); }
+    }
+}

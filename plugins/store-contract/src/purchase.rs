@@ -14,8 +14,6 @@ pub enum Shop {
     AppStore,
     /// Google Play.
     Play,
-    /// The fake store of a test or a debug build. A server refuses it.
-    Fake,
 }
 
 /// Which of a store's worlds a purchase belongs to. Two of them are never mixed: a purchase in a test world

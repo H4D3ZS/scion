@@ -48,6 +48,13 @@ impl Drop for Timer {
     }
 }
 
+/// The time of the seekable [`VirtualClock`](crate::VirtualClock) of the active runtime: the one [`sleep_ms`]
+/// waits on, which a test moves. It is not the time of day.
+#[must_use]
+pub fn now_ms() -> u64 {
+    active_clock_hub().borrow().clock.now_ms()
+}
+
 /// Completes after `delay_ms` on the seekable [`VirtualClock`](crate::VirtualClock) without polling
 /// every frame, and leaves no timer behind when it is dropped before that. Use inside
 /// [`UiContext::spawn`](crate::UiContext::spawn) for deterministic retries, debounces, and timed

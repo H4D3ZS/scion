@@ -33,7 +33,10 @@ members = [
     "examples/scion-commerce-wasm",
     "examples/android-contract-probe",
     "examples/plugin-probe",
+    "plugins/play-billing",
+    "plugins/store",
     "plugins/store-contract",
+    "plugins/storekit2",
     "apps/scion-go",
     "apps/scion-remote",
 ]
@@ -79,6 +82,9 @@ scion-ui = { path = "crates/scion-ui", version = "0.1.0" }
 scion = { package = "scion-framework", path = "crates/scion", version = "0.1.0" }
 scion-net = { path = "crates/scion-net", version = "0.1.0", default-features = false }
 scion-ios-deploy = { path = "crates/scion-ios-deploy", version = "0.1.0" }
+scion-plugin-play-billing = { path = "plugins/play-billing", version = "0.1.0" }
+scion-plugin-store = { path = "plugins/store", version = "0.1.0" }
+scion-plugin-storekit2 = { path = "plugins/storekit2", version = "0.1.0" }
 scion-store-contract = { path = "plugins/store-contract", version = "0.1.0" }
 
 [profile.dev]

@@ -115,7 +115,7 @@ pub use crate::runtime::{
     HOOK_TAG, NodeBuilder, ROUTE_TAG, Runtime, UiContext, UiPoster, after_ms, frame_loop,
     on_play_end,
 };
-pub use crate::timer::sleep_ms;
+pub use crate::timer::{now_ms, sleep_ms};
 pub use crate::semantics::{SemanticsIssue, SemanticsNode, SemanticsRole};
 pub use crate::signal::{Signal, announce_screen, dismiss_keyboard};
 pub use crate::symbols::{SYMBOL_DRAWINGS, SYMBOL_NAMES, has_symbol};

@@ -1,0 +1,9 @@
+# StoreKit 2. Written by hand: `scion plugin add store` uses this crate as it is.
+
+[plugin]
+name = "scion-plugin-storekit2"
+version = "0.1.0"
+native = ["ios"]
+
+[ios]
+frameworks = ["StoreKit"]

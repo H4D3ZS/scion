@@ -1,0 +1,10 @@
+# Google Play Billing. Written by hand: `scion plugin add store` uses this crate as it is.
+
+[plugin]
+name = "scion-plugin-play-billing"
+version = "0.1.0"
+native = ["android"]
+
+[android]
+permissions = ["com.android.vending.BILLING"]
+maven = ["com.android.billingclient:billing:9.2.1"]

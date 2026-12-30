@@ -1,0 +1,326 @@
+// The adapter against Apple's own StoreKit code on this Mac: `StoreKitTest` with `Shop.storekit`. No account, no
+// phone, no Simulator, no network and no money. `../apple_storekit.rs` compiles and runs it.
+//
+// It says what StoreKit does and what the adapter makes of it. It says nothing about UIKit's sheet, and nothing about
+// the App Store: these transactions are signed by Xcode's certificate.
+
+import AppKit
+import StoreKit
+import StoreKitTest
+
+setbuf(stdout, nil)
+
+typealias Json = [String: Any]
+
+/// One answer: which of the six states, and what came with it.
+struct Answer {
+    let state: String
+    let value: Any
+    var code: String { (value as? Json)?["code"] as? String ?? "" }
+    func list(_ name: String) -> [Json] { (value as? Json)?[name] as? [Json] ?? [] }
+    var transaction: Json { ((value as? Json)?["transaction"] as? Json)?["json"] as? Json ?? [:] }
+    var refused: String? { ((value as? Json)?["transaction"] as? Json)?["refused"] as? String }
+}
+
+func parse(_ text: String) -> Answer {
+    let message = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? Json ?? [:]
+    return Answer(state: message.keys.first ?? "nothing", value: message.values.first ?? "")
+}
+
+var number: UInt64 = 0
+
+func call(_ method: String, _ args: Json = [:]) async -> Answer {
+    number += 1
+    let id = number
+    let text = String(decoding: try! JSONSerialization.data(withJSONObject: args), as: UTF8.self)
+    return await withCheckedContinuation { done in
+        ScionPluginStorekit2.scionInvoke(id, method: method, args: text) { _, answer in done.resume(returning: parse(answer)) }
+    }
+}
+
+func buy(_ product: String, _ more: Json = [:]) async -> Answer {
+    await call("purchase", ["product": product, "quantity": 1].merging(more) { $1 })
+}
+
+/// What the stream said. It is opened once, as an app opens it.
+final class Heard {
+    private let lock = NSLock()
+    private var events: [Json] = []
+    var ended = ""
+    let id: UInt64 = 1_000_000
+
+    init() {
+        ScionPluginStorekit2.scionInvoke(id, method: "events", args: "{}") { [self] _, text in
+            let answer = parse(text)
+            lock.lock()
+            if answer.state == "event" { events.append(answer.value as? Json ?? [:]) } else { ended = answer.state }
+            lock.unlock()
+        }
+    }
+
+    func clear() { lock.lock(); events = []; lock.unlock() }
+
+    func all(_ kind: String) -> [Json] {
+        lock.lock(); defer { lock.unlock() }
+        return events.filter { $0["kind"] as? String == kind }.compactMap { $0["value"] as? Json }
+    }
+
+    /// The first event of this kind that fits, for as long as it takes, up to ten seconds.
+    func wait(_ kind: String, _ fits: (Json) -> Bool) async -> Json? {
+        for _ in 0..<100 {
+            if let found = all(kind).first(where: fits) { return found }
+            await pause(0.1)
+        }
+        return nil
+    }
+}
+
+func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+
+func json(_ event: Json?) -> Json { event?["json"] as? Json ?? [:] }
+
+var failures = 0
+var checks = 0
+
+func expect(_ holds: Bool, _ what: String, _ got: Any = "") {
+    checks += 1
+    if !holds { failures += 1; print("  NOT SO: \(what). It was: \(got)") }
+}
+
+func same<T: Equatable>(_ got: T?, _ want: T, _ what: String) { expect(got == want, what, got.map { "\($0)" } ?? "nothing") }
+
+@available(macOS 15.0, *)
+@MainActor func run(_ session: SKTestSession, _ only: String?) async {
+    let heard = Heard()
+    func scenario(_ name: String, _ body: () async throws -> Void) async {
+        guard only == nil || only == name else { return }
+        // This also takes back the simulated errors. Setting one for a purchase to nil does not: in Xcode 26.3 every
+        // purchase after that ends as unknown.
+        session.resetToDefaultState()
+        session.clearTransactions()
+        session.disableDialogs = true
+        await pause(0.2)
+        heard.clear()
+        let before = failures
+        do { try await body() } catch { expect(false, "it runs to its end", error) }
+        print("\(failures == before ? "passed" : "FAILED") \(name)")
+    }
+    func status() async -> Json { await call("statuses", ["groups": ["20000001"]]).list("statuses").first ?? [:] }
+    func last() -> UInt { session.allTransactions().map(\.identifier).max() ?? 0 }
+
+    await scenario("products") {
+        let products = await call("products", ["ids": ["coins_100", "lifetime", "pro_monthly", "pro_yearly", "season", "nope"]]).list("products")
+        same(products.count, 5, "the one Apple does not know is left out, without an error")
+        let price = products.first { $0["id"] as? String == "lifetime" }?["price"] as? Json
+        same(price?["display"] as? String, "$1,299.99", "the text is Apple's")
+        same(price?["amount"] as? String, "1299.99", "the amount is a decimal and no float")
+        let monthly = products.first { $0["id"] as? String == "pro_monthly" }?["subscription"] as? Json
+        same(monthly?["group"] as? String, "20000001", "the group")
+        same(monthly?["period"] as? String, "P1M", "the period")
+        let offer = (monthly?["offers"] as? [Json])?.first
+        same(offer?["payment"] as? String, "FreeTrial", "the introductory offer")
+        same(offer?["period"] as? String, "P1W", "its period")
+        same(monthly?["new_customer"] as? Bool, true, "nobody had it yet")
+        let types = Set(products.compactMap { $0["type"] as? String })
+        same(types, ["Consumable", "Non-Consumable", "Auto-Renewable Subscription", "Non-Renewing Subscription"], "the four kinds")
+    }
+    await scenario("buy_and_finish") {
+        let account = UUID().uuidString.lowercased()
+        let bought = await buy("coins_100", ["quantity": 3, "account": account])
+        same(bought.state, "passed", "bought")
+        same(bought.transaction["quantity"] as? Int, 3, "three are three")
+        same((bought.transaction["appAccountToken"] as? String)?.lowercased(), account, "the account comes back")
+        same(bought.transaction["price"] as? Int, 2970, "the price is in thousandths, for all three")
+        expect(bought.refused == nil, "StoreKit believes it")
+        let id = bought.transaction["transactionId"] as? String ?? ""
+        same(await call("unfinished").list("transactions").count, 1, "it is there until somebody finishes it")
+        same(await call("owned").list("transactions").count, 0, "a consumable is not among what is owned")
+        same(await call("finish", ["id": id]).state, "passed", "finished")
+        same(await call("unfinished").list("transactions").count, 0, "and gone")
+        same(await call("finish", ["id": id]).code, "not_found", "nobody finishes it twice")
+    }
+    await scenario("cancelled") {
+        try await session.setSimulatedError(.generic(.userCancelled), forAPI: .purchase)
+        let end = await buy("coins_100")
+        same(end.state, "not_executed", "an answer and no error")
+        same(end.code, "user_cancelled", "by name")
+    }
+    await scenario("ask_to_buy_approved") {
+        session.askToBuyEnabled = true
+        let end = await buy("lifetime")
+        same(end.state + " " + end.code, "inconclusive awaiting_action", "it waits")
+        same(await call("unfinished").list("transactions").count, 0, "there is no transaction yet")
+        try session.approveAskToBuyTransaction(identifier: last())
+        let came = await heard.wait("transaction") { json($0)["productId"] as? String == "lifetime" }
+        expect(came != nil, "it comes as an event")
+        same(await call("owned").list("transactions").count, 1, "and is owned")
+    }
+    await scenario("ask_to_buy_declined") {
+        session.askToBuyEnabled = true
+        same(await buy("lifetime").code, "awaiting_action", "it waits")
+        try session.declineAskToBuyTransaction(identifier: last())
+        await pause(1.5)
+        same(heard.all("transaction").count, 0, "Apple says nothing at all")
+        same(await call("owned").list("transactions").count, 0, "nothing is owned")
+        session.askToBuyEnabled = false
+        same(await buy("lifetime").state, "passed", "and it can be bought all the same")
+    }
+    await scenario("interrupted") {
+        session.interruptedPurchasesEnabled = true
+        let end = await buy("lifetime")
+        print("  an interrupted purchase ends as: \(end.state) \(end.code)")
+        expect(end.state != "passed", "it is not bought yet", end.state)
+        session.interruptedPurchasesEnabled = false
+        try session.resolveIssueForTransaction(identifier: last())
+        let came = await heard.wait("transaction") { json($0)["productId"] as? String == "lifetime" }
+        expect(came != nil, "it comes as an event once it was resolved")
+    }
+    await scenario("renew") {
+        let first = await buy("pro_monthly").transaction
+        same(await status()["state"] as? Int, 1, "active")
+        try session.forceRenewalOfSubscription(productIdentifier: "pro_monthly")
+        let id = first["transactionId"] as? String
+        let next = json(await heard.wait("transaction") { json($0)["transactionId"] as? String != id })
+        same(next["originalTransactionId"] as? String, first["originalTransactionId"] as? String ?? "", "the same line")
+        same(next["transactionReason"] as? String, "RENEWAL", "a renewal")
+    }
+    await scenario("expire") {
+        _ = await buy("pro_monthly")
+        try session.expireSubscription(productIdentifier: "pro_monthly")
+        await pause(0.5)
+        same(await status()["state"] as? Int, 2, "expired")
+        same(await call("owned").list("transactions").count, 0, "not owned")
+    }
+    await scenario("retry_and_repaired") {
+        _ = await buy("pro_monthly")
+        session.shouldEnterBillingRetryOnRenewal = true
+        try session.forceRenewalOfSubscription(productIdentifier: "pro_monthly")
+        await pause(0.5)
+        let now = await status()
+        same(now["state"] as? Int, 3, "a payment failed, without grace")
+        same((now["renewal"] as? Json)?["isInBillingRetryPeriod"] as? Bool, true, "Apple goes on trying")
+        same(await call("owned").list("transactions").count, 0, "it opens nothing")
+        session.shouldEnterBillingRetryOnRenewal = false
+        try session.resolveIssueForTransaction(identifier: last())
+        await pause(0.5)
+        same(await status()["state"] as? Int, 1, "repaired")
+    }
+    await scenario("grace") {
+        _ = await buy("pro_monthly")
+        session.billingGracePeriodIsEnabled = true
+        session.shouldEnterBillingRetryOnRenewal = true
+        try session.forceRenewalOfSubscription(productIdentifier: "pro_monthly")
+        await pause(0.5)
+        let now = await status()
+        same(now["state"] as? Int, 4, "grace")
+        expect((now["renewal"] as? Json)?["gracePeriodExpiresDate"] is Int, "with its end", now["renewal"] ?? "")
+        same(await call("owned").list("transactions").count, 1, "it still opens everything")
+        expect(await heard.wait("status") { $0["state"] as? Int == 4 } != nil, "and it is said as an event")
+    }
+    await scenario("refund") {
+        for product in ["coins_100", "lifetime", "pro_monthly"] {
+            heard.clear()
+            let bought = await buy(product).transaction
+            let id = bought["transactionId"] as? String ?? ""
+            _ = await call("finish", ["id": id])
+            try session.refundTransaction(identifier: UInt(id) ?? 0)
+            let taken = json(await heard.wait("transaction") { json($0)["revocationDate"] != nil })
+            same(taken["transactionId"] as? String, id, "\(product): the refund names the purchase")
+            print("  \(product): reason \(taken["revocationReason"] ?? "-"), type \(taken["revocationType"] ?? "-"), share \(taken["revocationPercentage"] ?? "-")")
+        }
+        same(await call("owned").list("transactions").count, 0, "nothing is owned")
+        same(await status()["state"] as? Int, 5, "revoked")
+    }
+    await scenario("price_increase") {
+        _ = await buy("pro_monthly")
+        func consent() async -> Int? { (await status()["renewal"] as? Json)?["priceIncreaseStatus"] as? Int }
+        try session.requestPriceIncreaseConsentForTransaction(identifier: last())
+        await pause(0.5)
+        same(await consent(), 0, "it waits for the customer's word")
+        try session.consentToPriceIncreaseForTransaction(identifier: last())
+        await pause(0.5)
+        same(await consent(), 1, "they said yes")
+        try session.requestPriceIncreaseConsentForTransaction(identifier: last())
+        try session.declinePriceIncreaseForTransaction(identifier: last())
+        await pause(0.5)
+        same((await status()["renewal"] as? Json)?["autoRenewStatus"] as? Int, 0, "they said no, and it does not renew")
+        same(await status()["state"] as? Int, 1, "and stays open until its date")
+    }
+    await scenario("verification_fails") {
+        try await session.setSimulatedError(.verification(.invalidSignature), forAPI: .verification)
+        let end = await buy("coins_100")
+        same(end.state, "passed", "the transaction is handed on")
+        same(end.refused, "invalidSignature", "with the reason why nobody should believe it")
+        expect(await call("unfinished").list("transactions").allSatisfy { $0["refused"] is String }, "also in the list")
+    }
+    await scenario("errors") {
+        let offline = URLError(.notConnectedToInternet)
+        try await session.setSimulatedError(.generic(.networkError(offline)), forAPI: .loadProducts)
+        let products = await call("products", ["ids": ["season"]])
+        same(products.state + " " + products.code, "blocked offline", "products, offline")
+        try await session.setSimulatedError(nil, forAPI: .loadProducts)
+        for (error, state, code) in [
+            (SKTestFailures.Purchase.generic(.networkError(offline)), "inconclusive", "no_answer"),
+            (.generic(.unknown), "inconclusive", "no_answer"),
+            (.generic(.systemError(offline)), "inconclusive", "no_answer"),
+            (.generic(.notEntitled), "blocked", "not_entitled"),
+            (.generic(.notAvailableInStorefront), "unsupported", "not_in_this_country"),
+            (.purchase(.purchaseNotAllowed), "blocked", "payments_restricted"),
+            (.purchase(.productUnavailable), "blocked", "not_for_sale"),
+            (.purchase(.invalidOfferSignature), "failed", "offer"),
+        ] {
+            try await session.setSimulatedError(error, forAPI: .purchase)
+            let end = await buy("coins_100")
+            same(end.state + " " + end.code, "\(state) \(code)", "\(error)")
+        }
+        same(await buy("nope").code, "not_for_sale", "a product nobody has")
+    }
+    await scenario("a_pass_is_listed_for_ever") {
+        same(await buy("season").state, "passed", "bought")
+        same(json(await call("owned").list("transactions").first)["expiresDate"] == nil, true, "Apple does not say when it ends")
+    }
+    await scenario("the_stream_ends") {
+        ScionPluginStorekit2.scionCancel(heard.id)
+        await pause(0.2)
+        same(heard.ended, "passed", "whoever stops it hears that it is over")
+        _ = await buy("coins_100")
+        same(heard.all("transaction").count, 0, "and nothing after it")
+    }
+}
+
+final class Delegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_: Notification) {
+        // A sheet needs a window, also when nobody sees it.
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.orderFront(nil)
+        Task { @MainActor in
+            guard #available(macOS 15.0, *) else { print("needs macOS 15"); exit(2) }
+            do {
+                let session = try SKTestSession(contentsOf: Bundle.main.url(forResource: "Shop", withExtension: "storekit")!)
+                let word = CommandLine.arguments.dropFirst().first
+                switch word {
+                case "leave":
+                    // Buys and ends without finishing, as an app that crashes.
+                    session.resetToDefaultState(); session.clearTransactions(); session.disableDialogs = true
+                    same(await buy("coins_100").state, "passed", "bought")
+                case "find":
+                    let heard = Heard()
+                    same(json(await call("unfinished").list("transactions").first)["productId"] as? String, "coins_100", "the next start finds it")
+                    let came = await heard.wait("transaction") { json($0)["productId"] as? String == "coins_100" }
+                    expect(came != nil, "and it also comes as an event, once, by itself")
+                    print("passed restart_with_an_unfinished_transaction")
+                default:
+                    await run(session, word)
+                }
+            } catch { print("  NOT SO: the session opens. It was: \(error)"); failures += 1 }
+            print("\(checks) checks, \(failures) failed")
+            exit(failures == 0 ? 0 : 1)
+        }
+    }
+}
+
+DispatchQueue.main.asyncAfter(deadline: .now() + 100) { print("FAILED: it takes too long"); exit(3) }
+let delegate = Delegate()
+NSApplication.shared.delegate = delegate
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.run()
