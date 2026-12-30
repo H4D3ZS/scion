@@ -78,6 +78,7 @@ step python3 scripts/run-tests.py --min 3 -- -p scion-cli --test release_tests -
 step python3 scripts/run-tests.py --min 5 -- -p scion-cli --test native_verify -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --lib verify::native -- --ignored
 step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit
+step cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push --test mac_push
 # Added 2026-12-30 with the native halves of the plugins: Scion's own commands compile their Swift, Java and Kotlin, and an
 # app on this Mac gets answers from them. Gradle and the two Java tests below load pinned libraries from Google and Maven.
 step python3 scripts/run-tests.py --min 3 -- -p scion-cli --lib xcode::adapters -- --ignored
@@ -86,6 +87,7 @@ step python3 scripts/run-tests.py --min 3 -- -p scion-cli --lib gradle -- --igno
 step python3 scripts/run-tests.py --min 2 -- -p scion-plugin-storekit2 --test apple_storekit -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p store-paywall --test catalyst -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-play-billing --test jvm -- --ignored
+step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-fcm --test jvm -- --ignored
 step python3 scripts/run-tests.py --min 1 -- -p scion-plugin-revenuecat --test compiles -- --ignored
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture
 # Added 2026-12-30: what each kind of motion costs. Only a release build is held to the frame budget.

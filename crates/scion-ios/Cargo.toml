@@ -88,3 +88,10 @@ scion-net.workspace = true
 name = "mac_exit"
 harness = false
 test = false
+
+# As above.
+[[test]]
+name = "mac_push"
+harness = false
+test = false
+required-features = ["sdk-background-push"]

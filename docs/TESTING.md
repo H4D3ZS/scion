@@ -85,6 +85,9 @@ name and reason of each ignored test.
 | `a_release_build_has_nothing_of_it`, `planted_faults_are_found_in_uikit`, `what_uikit_draws_is_there_on_the_first_frame`, `an_app_in_a_window_is_built_for_the_size_and_insets_of_the_phone`, `a_plugin_of_the_app_has_its_native_half` | build apps for this Mac and show them in its UIKit; they need the target `aarch64-apple-ios-macabi` and a logged-in Mac | `cargo test -p scion-cli --test native_verify -- --ignored` |
 | `the_program_empties_no_home_but_the_one_made_for_it` | builds the program of the native audit and opens it as a person would | `cargo test -p scion-cli --lib verify::native -- --ignored` |
 | `mac_exit` | needs UIKit on the main thread, so it has no harness and is not run by default | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit` |
+| `mac_push` | the same, and it hands the delegate what Apple's push service would | `cargo test -p scion-ios --target aarch64-apple-ios-macabi --features sdk-background-push --test mac_push` |
+| `what_the_library_brings_reaches_the_runner` | fetches Google's messaging library, 1.5 MB | `cargo test -p scion-plugin-fcm --test jvm -- --ignored` |
+| `xcode_builds_every_kind_of_extension`, `xcode_reads_the_app_intents_out_of_the_app` | have Xcode build, unsigned | `cargo test -p scion-cli --test release_tests -- --ignored xcode_` |
 | `what_a_with_and_a_delivery_cost` | prints timings of the event ingress and asserts nothing about them | `cargo test --release -p scion-core --lib what_a_with_and_a_delivery_cost -- --ignored --nocapture` |
 | `frame_cost_by_node_count` | prints timings and asserts nothing about them | `cargo test --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture` |
 | `print_the_calls` | prints the runner calls that `p6_runner_calls.rs` reads, for an audit, and asserts nothing | `cargo test -p scion-android --test p6_runner_calls -- --ignored --nocapture` |

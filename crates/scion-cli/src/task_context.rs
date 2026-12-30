@@ -181,6 +181,9 @@ const PHRASES: &[(&str, &str)] = &[
 const CAPABILITY_WORDS: &[(&str, &[&str])] = &[
     ("permissions", &["permission", "permissions"]),
     ("push", &["notification", "notifications", "reminder", "remind", "icon badge"]),
+    ("background-push", &["silent push", "background push"]),
+    ("transfers", &["background download", "background upload", "download in the background"]),
+    ("app-group", &["home screen widget", "app group", "share extension"]),
     ("camera", &["take a photo", "take a picture", "qr", "barcode", "torch", "flashlight", "selfie"]),
     ("photos", &["photo library", "photo picker", "gallery", "avatar", "profile picture", "choose a photo", "pick a photo"]),
     ("media-library", &["gallery", "save to photos", "to the photo library", "to the gallery"]),
