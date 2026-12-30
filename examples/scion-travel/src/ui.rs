@@ -227,6 +227,8 @@ pub fn stage<'a>(
                 .width(Dimension::Percent(100.0))
                 .height(Dimension::Px((height * 0.36).clamp(56.0, 170.0)))
                 .gradient(Gradient::with_stops(GradientShape::Linear { angle_deg: 90.0 }, [(clear, 0.0), (clear | 0x73, 0.5), (dark, 1.0)]))
+                // Under the band by a point, or a height that is no whole pixel leaves a line of the picture between the two.
+                .margin(Insets { bottom: -1.0, ..Insets::ZERO })
                 .a11y_hidden(true);
             cx.vstack(caption)
                 .gap(2.0)

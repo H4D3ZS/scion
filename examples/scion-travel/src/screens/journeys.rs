@@ -275,10 +275,15 @@ pub fn day(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize) {
                     return;
                 }
                 let last = today.stops.len() - 1;
+                // A stop that begins before another one is over says so, on the later of the two.
+                let ends: Vec<(String, u32)> =
+                    today.stops.iter().map(|stop| (store.describe(stop.place).0, stop.at_minute + store.length_of(stop.place))).collect();
                 cx.vstack(move |cx| {
                     for (position, stop) in today.stops.into_iter().enumerate() {
+                        let before = ends[..position].iter().filter(|(_, end)| *end > stop.at_minute).max_by_key(|(_, end)| *end);
+                        let clash = before.map(|(name, end)| format!("{name} takes until {}", clock(*end)));
                         let (id, minute, written) = (stop.id, stop.at_minute, stop.note.clone());
-                        stop_on_line(cx, app, (journey_id, index), stop, position == last, move |what| {
+                        stop_on_line(cx, app, (journey_id, index), stop, clash, position == last, move |what| {
                             at.set(Some(id));
                             match what {
                                 Change::Note => {
@@ -286,7 +291,7 @@ pub fn day(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize) {
                                     writing.set(true);
                                 }
                                 Change::Time => {
-                                    time.set(TimeOfDay::new((minute / 60) as u8, (minute % 60) as u8));
+                                    time.set(time_at(minute));
                                     timing.set(true);
                                 }
                             }
@@ -309,16 +314,53 @@ pub fn day(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize) {
     });
     BottomSheet::new(theme).title("When").detents(vec![0.4, 0.75]).mount_native(cx, timing, move |cx| {
         native_time_picker(cx, "Starts at", time, theme);
+        what_is_in_the_way(cx, app, (journey_id, index), move || {
+            let stop = at.get()?;
+            let place = store.journey_day(journey_id, index)?.stops.into_iter().find(|held| held.id == stop)?.place;
+            Some((minute_of(time.get()), store.length_of(place), Some(stop)))
+        });
         button(cx, "Move it", ButtonVariant::Primary, theme).width(Dimension::Percent(100.0)).on_tap(move || {
             let Some(stop) = at.get() else { return };
             timing.set(false);
-            let to = i32::from(time.get().hour) * 60 + i32::from(time.get().minute);
+            let to = minute_of(time.get()) as i32;
             let held = store.journey_day(journey_id, index).and_then(|day| day.stops.into_iter().find(|s| s.id == stop));
             if let Some(held) = held {
                 store.nudge_stop(journey_id, index, stop, to - held.at_minute as i32);
             }
         });
     });
+}
+
+/// A minute of the day as the time control has it.
+fn time_at(minute: u32) -> TimeOfDay {
+    TimeOfDay::new((minute / 60 % 24) as u8, (minute % 60) as u8)
+}
+
+/// The minute of the day that the time control shows.
+fn minute_of(time: TimeOfDay) -> u32 {
+    u32::from(time.hour) * 60 + u32::from(time.minute)
+}
+
+/// A line under a time, there only while something else is planned for it. `wanted` is when, for how long, and which stop it is that
+/// moves.
+fn what_is_in_the_way(
+    cx: &mut UiContext<'_>,
+    app: App,
+    (journey, day): (u32, usize),
+    wanted: impl Fn() -> Option<(u32, u32, Option<u32>)> + Clone + 'static,
+) {
+    let (theme, store) = (app.theme, app.store);
+    let taken = move || {
+        let _ = store.revision();
+        let (at, length, except) = wanted()?;
+        store.in_the_way(journey, day, at, length, except)
+    };
+    let is_free = taken.clone();
+    cx.reactive_text(move || {
+        taken().map_or_else(String::new, |(name, from, to)| format!("{name} is planned from {} to {}.", clock(from), clock(to)))
+    })
+    .text_style(TextStyle::label(theme).weight(500).color(Tone::Warning.colors(theme).1))
+    .reactive(move |patch| patch.set_hidden(is_free().is_none()));
 }
 
 /// What is to be changed about a stop, in a sheet.
@@ -334,6 +376,7 @@ fn stop_on_line(
     app: App,
     (journey, day): (u32, usize),
     stop: Stop,
+    clash: Option<String>,
     is_last: bool,
     change: impl Fn(Change) + Clone + 'static,
 ) {
@@ -345,12 +388,17 @@ fn stop_on_line(
         _ => what,
     };
     let picture = of_place(place);
-    let spoken = format!("{when} at {name}, {line}");
+    let spoken = match &clash {
+        Some(clash) => format!("{when} at {name}, {line}. {clash}"),
+        None => format!("{when} at {name}, {line}"),
+    };
     let fit = Fit::of(cx.viewport());
     let time_style = TextStyle::body(theme).weight(700).tabular().color(theme.accent);
     let time_width = fit.line("00:00", time_style) + 2.0;
     // Large type leaves no room for a line at the side.
-    let is_narrow = !fit.beside(theme.m, &[time_width, 14.0, 180.0]);
+    // The words share their line with the button that has the menu, in a card.
+    let words = fit.word("Restaurant", TextStyle::body(theme).weight(600)).max(110.0) + theme.min_hit + theme.s + 2.0 * theme.m;
+    let is_narrow = !fit.beside(theme.m, &[time_width, 14.0, words]);
     let title = fills(fit.within_padding(theme.m), TextStyle::body(theme).weight(600), &name);
     let named = name.clone();
     let menu = cx.create_signal(false);
@@ -405,6 +453,9 @@ fn stop_on_line(
             .gap(theme.s)
             .align_items(Align::Center)
             .width(Dimension::Percent(100.0));
+            if let Some(clash) = clash {
+                status_pill(cx, clash, Tone::Warning, theme).align_self(Align::Start);
+            }
             if !note.is_empty() {
                 cx.text(note).text_style(TextStyle::body(theme).family("serif").color(theme.ink).line_height(1.4));
             }
@@ -454,13 +505,24 @@ pub fn add_stop(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize)
     });
     // The choice is a field too, so one submit decides the screen.
     let picked = Field::new(cx, "", vec![Rule::required("Choose somewhere to go")]);
-    let time = cx.create_signal(TimeOfDay::new(9, 0));
+    // It begins at the first time that is free for as long as the place takes, until somebody says another one.
+    let length = move || chosen.get().map_or(60, |(kind, id)| store.length_of(PlaceRef::new(kind, id)));
+    let offered = cx.create_signal(time_at(store.first_free(journey_id, index, 60)));
+    let time = cx.create_signal(offered.get_untracked());
+    cx.use_effect(move || {
+        let free = time_at(store.first_free(journey_id, index, length()));
+        if time.get_untracked() == offered.get_untracked() {
+            time.set_if_changed(free);
+        }
+        offered.set_if_changed(free);
+    });
     let note = Field::plain(cx, "");
     let form = Form::new(cx, vec![picked]);
 
     super::form(cx, app, "Add a stop", move |cx| {
         card(cx, theme, move |cx| {
             native_time_picker(cx, "Starts at", time, theme);
+            what_is_in_the_way(cx, app, (journey_id, index), move || Some((minute_of(time.get()), length(), None)));
         })
         .padding(Theme::inset_vh(theme.xs, theme.l));
 
@@ -543,7 +605,7 @@ pub fn add_stop(cx: &mut UiContext<'_>, app: App, journey_id: u32, index: usize)
                     picked.set_error("Choose somewhere to go");
                     return;
                 };
-                let minute = u32::from(time.get().hour) * 60 + u32::from(time.get().minute);
+                let minute = minute_of(time.get());
                 store.add_stop(journey_id, index, PlaceRef::new(kind, id), minute, note.value.get());
                 app.confirm(StatusKind::Success, "Stop added");
                 super::close(app);
@@ -680,7 +742,7 @@ pub fn checklist(cx: &mut UiContext<'_>, app: App, id: u32) {
                     "Nothing listed",
                     "Write down what you would hate to forget.",
                     theme,
-                    Some(("Add something", Box::new(move || adding.set(true)))),
+                    Some(("Add an item", Box::new(move || adding.set(true)))),
                 );
                 return;
             }

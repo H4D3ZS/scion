@@ -279,7 +279,11 @@ fn a_stop_is_added_from_the_day_it_is_for_and_lands_in_time_order() {
     assert_eq!(app.router.current(), Route::AddStop(1, 0));
     assert!(h.enter("Countries, cities, sights", "Senhora"), "nowhere to search: {:?}", h.texts());
     assert!(h.tap("Senhora do Monte, Lisbon", A11yRole::Button), "{:?}", h.texts());
-    assert!(h.tap("Increase hour", A11yRole::None), "no way to set the hour");
+    // Belém Tower is planned from nine to ten, so ten is what it offers.
+    assert!(!h.shows("is planned from"), "{:?}", h.texts());
+    assert!(h.tap("Decrease hour", A11yRole::None), "no way to set the hour");
+    assert!(h.shows("Belém Tower is planned from 09:00 to 10:00"), "{:?}", h.texts());
+    assert!(h.tap("Increase hour", A11yRole::None) && !h.shows("is planned from"));
     assert!(h.tap("30 minutes", A11yRole::None), "nor the minute");
     assert!(h.enter("Note", "Bring water") && h.tap_text("Add it"));
 
@@ -288,6 +292,17 @@ fn a_stop_is_added_from_the_day_it_is_for_and_lands_in_time_order() {
     let added = store.journey_day(1, 0).expect("the day").stops[1].clone();
     assert_eq!((added.place, added.note.as_str()), (PlaceRef::new(PlaceKind::Attraction, 3), "Bring water"));
     assert!(h.shows("10:30") && h.shows("Bring water"), "it is not on the day: {:?}", h.texts());
+}
+
+#[test]
+fn a_day_says_what_overlaps() {
+    let (mut h, store) = driven(Route::Day(1, 0), phone());
+    assert!(!h.shows("takes until"), "{:?}", h.texts());
+    store.add_stop(1, 0, PlaceRef::new(PlaceKind::Attraction, 3), 9 * 60 + 30, "");
+    h.relayout();
+    assert!(h.shows("Belém Tower takes until 10:00"), "{:?}", h.texts());
+    let problems = h.audit("a day with an overlap");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 #[test]
@@ -415,8 +430,16 @@ fn the_collapsing_hero_is_wired_to_the_scroll_it_collapses_with() {
     // Clause 8: the hero header follows the scroll offset. The contract is a queued
     // `AttachParallax` against the scroller, with the header and the compact bar it fades in.
     let _ = scion_layout::motion::drain();
+    let _ = scion::scion_core::motion::drain_requests();
     let (h, _store) = driven(Route::City(1), phone());
     let queued = scion_layout::motion::drain();
+    let bars: Vec<_> = scion::scion_core::motion::drain_requests()
+        .into_iter()
+        .filter_map(|request| match request {
+            scion::motion::MotionRequest::ScrollMotion { binding, .. } => Some(binding),
+            _ => None,
+        })
+        .collect();
     let parallax = queued
         .iter()
         .find(|c| matches!(c.kind, MotionKind::AttachParallax { .. }))
@@ -434,9 +457,13 @@ fn the_collapsing_hero_is_wired_to_the_scroll_it_collapses_with() {
         below(&h, *header).iter().any(|id| h.rt.get_node(*id).is_some_and(|n| n.kind == WidgetKind::Image)),
         "there is no picture in what collapses"
     );
-    let bar = title.expect("nothing fades in as the hero collapses");
-    let said: Vec<_> = below(&h, bar).iter().filter_map(|id| h.rt.get_node(*id)?.text.clone()).collect();
+    // The bar comes as the last of the picture goes under it, which is later than the host would have it by itself.
+    assert_eq!(*title, None);
+    let fades = bars.iter().find(|bar| bar.maps[0].channel == scion::motion::Channel::Opacity).expect("no bar");
+    let said: Vec<_> = below(&h, fades.target).iter().filter_map(|id| h.rt.get_node(*id)?.text.clone()).collect();
     assert_eq!(said, ["Lisbon"], "the compact bar does not name the city");
+    let whole = fades.maps[0].input[1];
+    assert!(whole > header_height - 140.0 && whole < header_height - 40.0, "it is there at {whole} of {header_height}");
     let usual = scion_travel::ui::hero_height(phone(), theme_for(false), "Portugal", "Lisbon", "Seven hills and a river that acts like a sea");
     assert!((*header_height - usual).abs() < 0.5, "the header is {header_height}pt");
 }

@@ -191,6 +191,33 @@ pub fn add_day(journey: &mut Journey) {
     journey.days.push(JourneyDay { date, city, stops: Vec::new() });
 }
 
+/// When the first stop of a day begins, unless it is said otherwise, and when the last one should be over.
+const MORNING: u32 = 9 * 60;
+const EVENING: u32 = 21 * 60;
+
+/// The stop that takes some of the time from `at` on, for `length` minutes, if one does. `length_of` is how long a place takes, and
+/// `except` is a stop that does not count, because it is the one that moves.
+#[must_use]
+pub fn in_the_way(
+    day: &JourneyDay,
+    at: u32,
+    length: u32,
+    except: Option<u32>,
+    length_of: impl Fn(PlaceRef) -> u32,
+) -> Option<&Stop> {
+    let others = day.stops.iter().filter(|stop| Some(stop.id) != except);
+    others.into_iter().find(|stop| at < stop.at_minute + length_of(stop.place) && stop.at_minute < at + length)
+}
+
+/// The first time of a day at which `length` minutes are free, on a half hour. A day that is full begins again after its last stop.
+#[must_use]
+pub fn first_free(day: &JourneyDay, length: u32, length_of: impl Fn(PlaceRef) -> u32) -> u32 {
+    let is_free = |at: &u32| in_the_way(day, *at, length, None, &length_of).is_none();
+    let in_the_day = (MORNING..=EVENING.saturating_sub(length)).step_by(30).find(is_free);
+    let after_the_last = || day.stops.iter().map(|stop| stop.at_minute + length_of(stop.place)).max().unwrap_or(MORNING);
+    in_the_day.unwrap_or_else(|| after_the_last().next_multiple_of(30).min(LATEST as u32))
+}
+
 /// Adds a stop to a day, in time order.
 pub fn add_stop(day: &mut JourneyDay, place: PlaceRef, at_minute: u32, note: String) {
     let id = day.stops.iter().map(|s| s.id).max().unwrap_or(0) + 1;
@@ -237,6 +264,25 @@ mod tests {
 
     fn dates(journey: &Journey) -> Vec<Day> {
         journey.days.iter().map(|d| d.date).collect()
+    }
+
+    #[test]
+    fn a_new_stop_begins_when_there_is_time_for_it() {
+        let mut plan = day(Day::new(2027, 1, 22), 0);
+        let an_hour = |_| 60;
+        assert_eq!(first_free(&plan, 60, an_hour), 9 * 60, "an empty day begins in the morning");
+        for at in [9 * 60, 12 * 60 + 30, 17 * 60] {
+            add_stop(&mut plan, PlaceRef::new(PlaceKind::City, 1), at, String::new());
+        }
+        assert_eq!(first_free(&plan, 60, an_hour), 10 * 60);
+        assert_eq!(first_free(&plan, 180, an_hour), 13 * 60 + 30, "three hours are not free before lunch");
+        assert_eq!(first_free(&plan, 300, an_hour), 18 * 60, "and five only after the last one");
+
+        let first = plan.stops[0].id;
+        assert_eq!(in_the_way(&plan, 9 * 60 + 30, 30, None, an_hour).map(|stop| stop.id), Some(first));
+        assert_eq!(in_the_way(&plan, 8 * 60 + 30, 60, None, an_hour).map(|stop| stop.id), Some(first));
+        assert_eq!(in_the_way(&plan, 10 * 60, 60, None, an_hour), None, "one ends as the other begins");
+        assert_eq!(in_the_way(&plan, 9 * 60, 60, Some(first), an_hour), None, "nothing is in its own way");
     }
 
     #[test]

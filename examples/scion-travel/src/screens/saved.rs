@@ -29,7 +29,7 @@ fn saved_places(cx: &mut UiContext<'_>, app: App) {
             "Nothing saved yet",
             "Tap the bookmark on any country, city or sight and it turns up here.",
             theme,
-            Some(("Find somewhere", Box::new(move || router.switch_tab(0)))),
+            Some(("Look around", Box::new(move || router.switch_tab(0)))),
         );
         return;
     }
@@ -197,7 +197,7 @@ fn list_places(cx: &mut UiContext<'_>, app: App, id: u32) {
             "Nothing in it",
             "Open a place and choose \u{201c}Add to a list\u{201d}.",
             theme,
-            Some(("Find somewhere", Box::new(move || app.router.switch_tab(0)))),
+            Some(("Look around", Box::new(move || app.router.switch_tab(0)))),
         );
         return;
     }

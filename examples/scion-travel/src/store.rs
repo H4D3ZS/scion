@@ -511,6 +511,28 @@ impl Store {
         });
     }
 
+    /// How long a place takes, in minutes. A city or a country is a walk of an hour.
+    #[must_use]
+    pub fn length_of(self, place: PlaceRef) -> u32 {
+        let sight = (place.kind == PlaceKind::Attraction).then(|| self.attraction(place.id)).flatten();
+        sight.map_or(60, |sight| sight.minutes)
+    }
+
+    /// The first time of a day at which `length` minutes are free.
+    #[must_use]
+    pub fn first_free(self, journey: u32, day: usize, length: u32) -> u32 {
+        self.journey_day(journey, day).map_or(9 * 60, |day| trip::first_free(&day, length, |place| self.length_of(place)))
+    }
+
+    /// What is planned already for some of the time from `at` on: its name, and when it begins and ends. `except` is the stop that
+    /// moves.
+    #[must_use]
+    pub fn in_the_way(self, journey: u32, day: usize, at: u32, length: u32, except: Option<u32>) -> Option<(String, u32, u32)> {
+        let day = self.journey_day(journey, day)?;
+        let stop = trip::in_the_way(&day, at, length, except, |place| self.length_of(place))?;
+        Some((self.describe(stop.place).0, stop.at_minute, stop.at_minute + self.length_of(stop.place)))
+    }
+
     /// Takes a stop off a day.
     pub fn remove_stop(self, journey: u32, day: usize, stop: u32) {
         self.update_journey(journey, move |j| {
