@@ -87,6 +87,7 @@ pub fn navigation_bar<'a>(
                 });
             }
         })
+        .flex_wrap(false)
         .width(Dimension::Percent(100.0));
     })
     .tag("navigation-bar")

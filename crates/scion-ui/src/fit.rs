@@ -1,7 +1,7 @@
 //! Whether texts fit beside each other (`scion_ui::fit`).
 //!
-//! Most rows need nothing from here: in a row with `.flex_wrap(true)` the layout itself measures the words with the
-//! platform's text engine, and what does not fit goes to the next line. [`Fit`] is for what has to be decided while the
+//! Most rows need nothing from here: the layout itself measures the words with the platform's text engine, and where one
+//! would break, the row gives way. [`Fit`] is for what has to be decided while the
 //! tree is built, because the two forms are not the same nodes: a segmented control with a sliding thumb or a group in
 //! several lines, buttons beside or below each other, the height of a recycled row.
 //!

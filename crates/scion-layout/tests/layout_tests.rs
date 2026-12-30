@@ -753,7 +753,8 @@ fn equal_column_row_uses_zero_flex_basis_regardless_of_text_length() {
                     .id();
                 right_id = cx
                     .vstack(|cx| {
-                        cx.text("An extraordinarily long product title that would otherwise dominate flex-basis: auto")
+                        // Every word of it fits half of the row: one that did not would get more (give_way_tests.rs).
+                        cx.text("An unusually long product title that would otherwise dominate flex-basis: auto")
                             .font_size(16.0);
                     })
                     .flex_grow(1.0)

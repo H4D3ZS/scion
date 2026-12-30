@@ -2249,7 +2249,7 @@ fn verify_fix(kind: ViolationKind) -> &'static str {
         }
         ViolationKind::TextTruncation => "Never fix a text node's height; let it measure.",
         ViolationKind::ValueCut | ViolationKind::WordBroken => {
-            "Let the row wrap: `.flex_wrap(true)` on it and `.flex_grow(1.0)` on the text. Nothing in a row that wraps is pressed narrower than its longest word; what does not fit goes to the next line. Buttons: `row_or_column` with `Fit`. A text whose place is fixed by what it belongs to, such as a figure in a ring: `fixed_place(style, widest, width)`."
+            "A row gives way by itself, so something forbids it: a `.height(..)` on the row or on a card around it (use `.min_height(..)`), `.flex_wrap(false)`, or a width of the text's own. Buttons: `row_or_column` with `Fit`. A text whose place is fixed by what it belongs to, such as a figure in a ring: `fixed_place(style, widest, width)`."
         }
         ViolationKind::SiblingOverlap | ViolationKind::InteractiveOverlap => {
             "Remove fixed sizes and negative margins; overlap only inside `Stack`."

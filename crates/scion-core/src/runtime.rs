@@ -3707,6 +3707,7 @@ impl<'a> NodeBuilder<'a> {
     pub fn flex_wrap(self, wrap: bool) -> Self {
         if let Some(node) = self.runtime.nodes.get_mut(self.id) {
             node.layout.flex_wrap = wrap;
+            node.layout.never_wraps = !wrap;
             self.runtime.layout_dirty = true;
         }
         self

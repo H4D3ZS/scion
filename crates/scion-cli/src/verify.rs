@@ -19,7 +19,7 @@ use scion_core::{
 };
 use scion_layout::{
     AvailableSpace, HitShape, LayoutEngine, MockTextMeasurer, ScrollSnapAlign, ScrollSnapTarget,
-    TaffySize, TextMeasurer, TextTraits, compute_scroll_snap, hit_test_shape,
+    TaffySize, TextMeasurer, TextTraits, breaks_nowhere, compute_scroll_snap, hit_test_shape, is_value,
 };
 use scion_ota::{DualTargetReport, OtaLimits, ParityStep, run_dual_target_parity, sha256_hex};
 use serde::{Deserialize, Serialize};
@@ -1887,18 +1887,6 @@ const PLACEHOLDER_TELLS: [&str; 8] = [
 
 /// What the margins of a screen take from a word at least.
 const SCREEN_MARGINS: f32 = 32.0;
-
-/// Whether `text` is an amount, a count or a time, and not a sentence with a number in it.
-fn is_value(text: &str) -> bool {
-    let digits = text.chars().filter(char::is_ascii_digit).count();
-    digits > 0 && digits >= text.chars().filter(|c| c.is_alphabetic()).count()
-}
-
-/// Whether a line can only break around `word`. Not so for an address, a compound, and the scripts that are written without
-/// spaces.
-fn breaks_nowhere(word: &str) -> bool {
-    word.chars().count() > 1 && word.chars().all(|c| !scion_layout::needs_no_space(c) && !matches!(c, '-' | '/' | '@' | '_' | '\u{AD}'))
-}
 
 fn placeholder_tell(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();

@@ -3,14 +3,15 @@
 use std::collections::{BTreeSet, HashMap};
 
 use scion_core::component::Extent;
-use scion_core::{Frame, Insets, MutationOp, NodeId, Runtime, ScrollAxis, Size, UiNode, Viewport, WidgetKind};
+use scion_core::{Dimension, Frame, Insets, MutationOp, NodeId, Runtime, ScrollAxis, Size, UiNode, Viewport, WidgetKind};
 use taffy::prelude::{AvailableSpace, Layout, Size as TaffySize, TaffyTree};
 use taffy::{LayoutInput, LayoutOutput, RunMode};
 
+use crate::give_way::{Fits, Given, Pressed, breaks_a_word, most_room, rows_over};
 use crate::hit::hit_test_frame;
 use crate::measure::TextMeasurer;
 use crate::snap::{snap_frame, snap_size};
-use crate::style::{button_yields_width, to_taffy_style};
+use crate::style::{KeepsWords, keeps_words, taffy_style};
 
 /// Inset of a [`WidgetKind::RichTextInput`]'s text from its frame, matching `UITextView`'s default
 /// and applied as padding on Android.
@@ -19,7 +20,7 @@ const TEXT_AREA_INSET: f32 = 8.0;
 /// Engine-internal maps keyed by arena / taffy ids, hashed with [`KeyHasher`]: the keys are
 /// generational indices, so SipHash buys nothing, and it is a large share of an OTA guest's
 /// first-frame fuel.
-type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
+pub(crate) type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
 
 /// Single geometry authority wrapping `taffy 0.16.1` synchronized 1:1 with `scion-core`'s
 /// flat `SlotMap<NodeId, UiNode>` arena.
@@ -40,6 +41,17 @@ pub struct LayoutEngine {
     /// Hash of each text leaf's measurement inputs (text, size, weight, family, font scale; never
     /// color): a leaf is re-measured only when one of them changes.
     last_measure_keys: FastMap<NodeId, u64>,
+    /// The rows that gave way to keep their words whole. Empty on nearly every screen at the usual size of the type.
+    pub(crate) rows: FastMap<NodeId, Given>,
+    /// A width in which every word of a text is known to be whole, so that nothing is measured to find out again.
+    whole_in: FastMap<NodeId, f32>,
+    /// The texts whose word is kept in a row that wraps, and which stand in another row besides: whether the word is one that
+    /// has to break wherever it stands.
+    pub(crate) nested: FastMap<NodeId, bool>,
+    /// Those of them that no longer keep their word, because it pushed its neighbour out.
+    pub(crate) let_break: FastMap<NodeId, ()>,
+    /// The window of the last pass, and the space it was given.
+    last_window: Option<(Viewport, TaffySize<AvailableSpace>)>,
 }
 
 impl Default for LayoutEngine {
@@ -64,6 +76,11 @@ impl LayoutEngine {
             last_text_insets: FastMap::default(),
             last_scale_factor: None,
             last_measure_keys: FastMap::default(),
+            rows: FastMap::default(),
+            whole_in: FastMap::default(),
+            nested: FastMap::default(),
+            let_break: FastMap::default(),
+            last_window: None,
         }
     }
 
@@ -71,6 +88,12 @@ impl LayoutEngine {
     #[inline]
     pub fn taffy_node_count(&self) -> usize {
         self.scion_to_taffy.len()
+    }
+
+    /// How many rows gave way in the last pass to keep a word whole, by pressing a longer text or by wrapping.
+    #[inline]
+    pub fn rows_that_gave_way(&self) -> usize {
+        self.rows.len()
     }
 
     /// Returns the mirrored `taffy::NodeId` corresponding to a `scion-core` [`NodeId`].
@@ -106,7 +129,13 @@ impl LayoutEngine {
     /// Synchronizes `TaffyTree<NodeId>` 1:1 with `runtime`'s `SlotMap<NodeId, UiNode>`:
     /// removes deleted nodes, inserts new nodes, updates styles, and syncs child order.
     pub fn sync(&mut self, runtime: &Runtime) {
+        let _ = self.sync_changes(runtime);
+    }
+
+    /// [`Self::sync`], and the nodes that have another style, content or children than before.
+    fn sync_changes(&mut self, runtime: &Runtime) -> Vec<NodeId> {
         let viewport = runtime.viewport();
+        let mut changed = Vec::new();
 
         // 1. Remove any mirrored nodes that no longer exist in `scion-core`'s SlotMap.
         let stale_ids: Vec<NodeId> = self
@@ -118,6 +147,7 @@ impl LayoutEngine {
 
         for scion_id in stale_ids {
             if let Some(taffy_id) = self.scion_to_taffy.remove(&scion_id) {
+                changed.extend(self.taffy.parent(taffy_id).and_then(|parent| self.taffy_to_scion.get(&parent)));
                 self.taffy_to_scion.remove(&taffy_id);
                 let _ = self.taffy.remove(taffy_id);
             }
@@ -126,6 +156,10 @@ impl LayoutEngine {
             self.last_content_sizes.remove(&scion_id);
             self.last_text_insets.remove(&scion_id);
             self.last_measure_keys.remove(&scion_id);
+            self.rows.remove(&scion_id);
+            self.whole_in.remove(&scion_id);
+            self.nested.remove(&scion_id);
+            self.let_break.remove(&scion_id);
         }
 
         // Collect live node IDs in deterministic order.
@@ -141,32 +175,26 @@ impl LayoutEngine {
             let Some(node) = runtime.get_node(scion_id) else {
                 continue;
             };
-            let parent_node = node.parent.and_then(|pid| runtime.get_node(pid));
-            let parent_layout = parent_node.map(|p| p.resolved_layout(&viewport));
-            let mut style = to_taffy_style(
-                node,
-                &crate::style::edges(runtime, node, &viewport),
-                parent_node.map(|p| p.kind),
-                parent_layout.as_ref(),
-                parent_node.and_then(|p| p.tag.as_deref()),
-            );
-
-            if button_yields_width(runtime, node, &viewport) {
-                style.size.width = taffy::prelude::auto();
-                // Shrinking is by share of the text's full width: a long draft would crush the label.
-                style.flex_shrink = 0.0;
-                style.max_size.width = taffy::prelude::percent(1.0);
-            }
-
+            let style = taffy_style(runtime, node, &viewport, &self.rows);
             let measure_key = measure_key(node, &viewport, runtime.font_generation());
             if let Some(&taffy_id) = self.scion_to_taffy.get(&scion_id) {
                 // An unchanged style is not re-set, so taffy's caches keep every untouched subtree
                 // (a theme switch or one changed label lays out only what moved).
-                if self.taffy.style(taffy_id).ok() != Some(&style) {
+                if let Ok(was) = self.taffy.style(taffy_id)
+                    && *was != style
+                {
+                    // Whether a text keeps its longest word hangs on the rows above it.
+                    let other_rows = was.flex_wrap != style.flex_wrap || was.flex_direction != style.flex_direction;
                     let _ = self.taffy.set_style(taffy_id, style);
+                    changed.push(scion_id);
+                    if other_rows {
+                        self.ask_again_below(runtime, scion_id);
+                    }
                 }
                 if self.last_measure_keys.insert(scion_id, measure_key) != Some(measure_key) {
                     let _ = self.taffy.mark_dirty(taffy_id);
+                    self.whole_in.remove(&scion_id);
+                    changed.push(scion_id);
                 }
             } else if let Ok(taffy_id) = self.taffy.new_leaf_with_context(style, scion_id) {
                 self.scion_to_taffy.insert(scion_id, taffy_id);
@@ -197,8 +225,50 @@ impl LayoutEngine {
 
             if needs_update {
                 let _ = self.taffy.set_children(parent_taffy_id, &desired_children);
+                changed.push(scion_id);
             }
         }
+        changed
+    }
+
+    /// Styles `row` and its children again after the row gave way or no longer does. What a text below it answered about its
+    /// narrowest width was for the row as it was.
+    pub(crate) fn restyle_row(&mut self, runtime: &Runtime, viewport: &Viewport, row: NodeId) {
+        let Some(node) = runtime.get_node(row) else { return };
+        for id in std::iter::once(row).chain(node.children.iter().copied()) {
+            if let (Some(node), Some(&taffy_id)) = (runtime.get_node(id), self.scion_to_taffy.get(&id)) {
+                let style = taffy_style(runtime, node, viewport, &self.rows);
+                if self.taffy.style(taffy_id).ok() != Some(&style) {
+                    let _ = self.taffy.set_style(taffy_id, style);
+                }
+            }
+        }
+        self.ask_again_below(runtime, row);
+    }
+
+    /// Forgets what the texts below `id` answered about their widths.
+    fn ask_again_below(&mut self, runtime: &Runtime, id: NodeId) {
+        let mut below = runtime.get_node(id).map_or_else(Vec::new, |node| node.children.clone());
+        while let Some(id) = below.pop() {
+            let Some(node) = runtime.get_node(id) else { continue };
+            if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
+            {
+                self.ask_again(id);
+            }
+            below.extend_from_slice(&node.children);
+        }
+    }
+
+    /// Forgets what the text `id` answered about its widths.
+    pub(crate) fn ask_again(&mut self, id: NodeId) {
+        self.nested.remove(&id);
+        if let Some(&taffy_id) = self.scion_to_taffy.get(&id) {
+            let _ = self.taffy.mark_dirty(taffy_id);
+        }
+    }
+
+    pub(crate) fn taffy_layout(&self, id: NodeId) -> Option<&Layout> {
+        self.taffy.layout(*self.scion_to_taffy.get(&id)?).ok()
     }
 
     /// Synchronizes with `runtime`, runs `taffy` layout using `measurer` against
@@ -249,7 +319,7 @@ impl LayoutEngine {
         measurer: &mut dyn TextMeasurer,
         available_space: TaffySize<AvailableSpace>,
     ) -> Vec<MutationOp> {
-        self.sync(runtime);
+        let changed = self.sync_changes(runtime);
 
         let Some(root_scion_id) = runtime.root() else {
             runtime.clear_layout_dirty();
@@ -261,154 +331,19 @@ impl LayoutEngine {
         };
 
         let viewport = runtime.viewport();
-
-        let _ = self.taffy.compute_layout_with_measure(
-            root_taffy_id,
-            available_space,
-            |layout_input: LayoutInput,
-             _taffy_id: taffy::NodeId,
-             node_context: Option<&mut NodeId>,
-             _style: &taffy::Style|
-             -> LayoutOutput {
-                if layout_input.run_mode == RunMode::PerformHiddenLayout {
-                    return LayoutOutput::HIDDEN;
-                }
-                let Some(&scion_id) = node_context.as_deref() else {
-                    return LayoutOutput::from_outer_size(TaffySize::ZERO);
-                };
-                let Some(node) = runtime.get_node(scion_id) else {
-                    return LayoutOutput::from_outer_size(TaffySize::ZERO);
-                };
-
-                // Leaf padding is laid out *around* the measured text: wrap within the content
-                // box, then report the padded outer size. taffy's measure contract treats the
-                // returned size as the final border box, so padding must be added here or it
-                // silently vanishes from every pill, chip, and label.
-                let pad = crate::style::leaf_padding(
-                    node.kind,
-                    &node.resolved_layout(&viewport),
-                    &viewport,
-                );
-                let pad_h = pad.left + pad.right;
-                let pad_v = pad.top + pad.bottom;
-                let mut word = 0.0;
-                let mut max_width = resolve_max_width(layout_input).map(|w| (w - pad_h).max(0.0));
-
-                let traits = crate::TextTraits::parse(node.text_style.font_family.as_deref());
-                let font_scale = traits.effective_font_scale(viewport.font_scale);
-                if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
-                    && layout_input.known_dimensions.width.is_none()
-                    && layout_input.available_space.width == AvailableSpace::MinContent
-                    && crate::style::keeps_words(runtime, node, &viewport)
-                {
-                    let size = node.resolved_font_size(&viewport) * font_scale;
-                    let text = node.text.as_deref().unwrap_or("");
-                    word = longest_word(measurer, text, size, node.text_style.weight, traits);
-                    max_width = Some(word);
-                }
-                let measured = match node.kind {
-                    WidgetKind::Text if traits.rich => {
-                        let spans = crate::rich::decode(node.text.as_deref().unwrap_or(""));
-                        let scaled_font = node.resolved_font_size(&viewport) * font_scale;
-                        measurer.measure_rich(
-                            &spans,
-                            scaled_font,
-                            node.text_style.weight,
-                            traits,
-                            max_width,
-                        )
-                    }
-                    WidgetKind::Text | WidgetKind::Button => {
-                        let text = node.text.as_deref().unwrap_or("");
-                        let scaled_font = node.resolved_font_size(&viewport) * font_scale;
-                        measurer.measure_with_traits(
-                            text,
-                            scaled_font,
-                            node.text_style.weight,
-                            traits,
-                            max_width,
-                        )
-                    }
-                    WidgetKind::TextInput => {
-                        let traits = traits.for_input();
-                        let sample = node
-                            .text
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .or(node.placeholder.as_deref())
-                            .unwrap_or(" ");
-                        let scaled_font = node.resolved_font_size(&viewport) * font_scale;
-                        measurer.measure_with_traits(
-                            sample,
-                            scaled_font,
-                            node.text_style.weight,
-                            traits,
-                            max_width,
-                        )
-                    }
-                    WidgetKind::RichTextInput => {
-                        let traits = traits.for_input();
-                        let text = node
-                            .text
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(" ");
-                        let font = node.resolved_font_size(&viewport) * font_scale;
-                        let weight = node.text_style.weight;
-                        let wrap = max_width.map(|w| (w - 2.0 * TEXT_AREA_INSET).max(0.0));
-                        let (width, height) = measurer.measure_with_traits(text, font, weight, traits, wrap);
-                        let (_, line) = measurer.measure_with_traits(" ", font, weight, traits, None);
-                        (
-                            width + 2.0 * TEXT_AREA_INSET,
-                            height.max(line * f32::from(node.min_lines)) + 2.0 * TEXT_AREA_INSET,
-                        )
-                    }
-                    WidgetKind::Image => {
-                        let aspect = node.resolved_layout(&viewport).aspect_ratio;
-                        match (
-                            layout_input.known_dimensions.width,
-                            layout_input.known_dimensions.height,
-                            aspect,
-                        ) {
-                            (Some(w), Some(h), _) => (w, h),
-                            (Some(w), None, Some(r)) if r > 0.0 => (w, w / r),
-                            (None, Some(h), Some(r)) if r > 0.0 => (h * r, h),
-                            (Some(w), None, None) => (w, w),
-                            (None, Some(h), None) => (h, h),
-                            (None, None, Some(r)) if r > 0.0 => {
-                                let w = max_width.unwrap_or(100.0);
-                                (w, w / r)
-                            }
-                            _ => (0.0, 0.0),
-                        }
-                    }
-                    kind if matches!(kind.component().extent, Extent::Wide(..)) => {
-                        let (width, height) = measurer.control_size(node.kind);
-                        match layout_input.available_space.width {
-                            AvailableSpace::Definite(place) => (place, height),
-                            AvailableSpace::MinContent => (width / 2.0, height),
-                            AvailableSpace::MaxContent => (width, height),
-                        }
-                    }
-                    // Its own size, or nothing where the app gives none.
-                    _ => measurer.control_size(node.kind),
-                };
-
-                let is_text_leaf = matches!(
-                    node.kind,
-                    WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput
-                );
-                let (outer_w, outer_h) = if is_text_leaf {
-                    // Not the width that was drawn, which a rounding error would make too narrow for the word.
-                    (measured.0.max(word) + pad_h, measured.1 + pad_v)
-                } else {
-                    measured
-                };
-                let width = layout_input.known_dimensions.width.unwrap_or(outer_w);
-                let height = layout_input.known_dimensions.height.unwrap_or(outer_h);
-                LayoutOutput::from_outer_size(TaffySize { width, height })
-            },
-        );
+        let window = Some((viewport, available_space));
+        let resized = std::mem::replace(&mut self.last_window, window) != window;
+        self.release(runtime, &viewport, &changed, resized);
+        loop {
+            let pressed = self.lay_out(runtime, measurer, root_taffy_id, available_space, &viewport);
+            if self.give_way(runtime, &viewport, &pressed) {
+                continue;
+            }
+            if !self.other_room() {
+                break;
+            }
+            self.release(runtime, &viewport, &[], true);
+        }
 
         // The platform turns points into pixels when it applies an op, so at a new density even an
         // unchanged frame has to be sent again.
@@ -443,6 +378,201 @@ impl LayoutEngine {
 
         runtime.clear_layout_dirty();
         ops
+    }
+
+    /// One pass of `taffy` over the tree as it is styled. Returns the texts and buttons in which a word breaks.
+    fn lay_out(
+        &mut self,
+        runtime: &Runtime,
+        measurer: &mut dyn TextMeasurer,
+        root: taffy::NodeId,
+        available_space: TaffySize<AvailableSpace>,
+        viewport: &Viewport,
+    ) -> Vec<Pressed> {
+        let mut pressed = Vec::new();
+        let Self { taffy, rows, whole_in, nested, let_break, .. } = self;
+        let _ = taffy.compute_layout_with_measure(
+            root,
+            available_space,
+            |layout_input: LayoutInput,
+             _taffy_id: taffy::NodeId,
+             node_context: Option<&mut NodeId>,
+             _style: &taffy::Style|
+             -> LayoutOutput {
+                if layout_input.run_mode == RunMode::PerformHiddenLayout {
+                    return LayoutOutput::HIDDEN;
+                }
+                let Some(&scion_id) = node_context.as_deref() else {
+                    return LayoutOutput::from_outer_size(TaffySize::ZERO);
+                };
+                let Some(node) = runtime.get_node(scion_id) else {
+                    return LayoutOutput::from_outer_size(TaffySize::ZERO);
+                };
+
+                // Leaf padding is laid out *around* the measured text: wrap within the content
+                // box, then report the padded outer size. taffy's measure contract treats the
+                // returned size as the final border box, so padding must be added here or it
+                // silently vanishes from every pill, chip, and label.
+                let pad = crate::style::leaf_padding(
+                    node.kind,
+                    &node.resolved_layout(viewport),
+                    viewport,
+                );
+                let pad_h = pad.left + pad.right;
+                let pad_v = pad.top + pad.bottom;
+                let mut word = 0.0;
+                let mut max_width = resolve_max_width(layout_input).map(|w| (w - pad_h).max(0.0));
+
+                let traits = crate::TextTraits::parse(node.text_style.font_family.as_deref());
+                let font_scale = traits.effective_font_scale(viewport.font_scale);
+                if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
+                    && layout_input.known_dimensions.width.is_none()
+                    && layout_input.available_space.width == AvailableSpace::MinContent
+                    && let keeps = keeps_words(runtime, node, viewport, rows)
+                    && keeps != KeepsWords::No
+                    && !let_break.contains_key(&scion_id)
+                {
+                    let size = node.resolved_font_size(viewport) * font_scale;
+                    let text = node.text.as_deref().unwrap_or("");
+                    word = longest_word(measurer, text, size, node.text_style.weight, traits);
+                    // A word that is wider than any place it could get breaks. In a row that wraps it still asks for a line
+                    // of its own.
+                    let most = most_room(runtime, node, viewport, available_space.width.into_option()) - pad_h;
+                    let breaks = word > most;
+                    if breaks {
+                        word = if keeps == KeepsWords::InWrappingRow { most.max(0.0) } else { 0.0 };
+                    }
+                    max_width = Some(word);
+                    if !rows_over(runtime, scion_id, viewport).is_empty() {
+                        nested.insert(scion_id, breaks);
+                    }
+                }
+                let measured = match node.kind {
+                    WidgetKind::Text if traits.rich => {
+                        let spans = crate::rich::decode(node.text.as_deref().unwrap_or(""));
+                        let scaled_font = node.resolved_font_size(viewport) * font_scale;
+                        measurer.measure_rich(
+                            &spans,
+                            scaled_font,
+                            node.text_style.weight,
+                            traits,
+                            max_width,
+                        )
+                    }
+                    WidgetKind::Text | WidgetKind::Button => {
+                        let text = node.text.as_deref().unwrap_or("");
+                        let scaled_font = node.resolved_font_size(viewport) * font_scale;
+                        measurer.measure_with_traits(
+                            text,
+                            scaled_font,
+                            node.text_style.weight,
+                            traits,
+                            max_width,
+                        )
+                    }
+                    WidgetKind::TextInput => {
+                        let traits = traits.for_input();
+                        let sample = node
+                            .text
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .or(node.placeholder.as_deref())
+                            .unwrap_or(" ");
+                        let scaled_font = node.resolved_font_size(viewport) * font_scale;
+                        measurer.measure_with_traits(
+                            sample,
+                            scaled_font,
+                            node.text_style.weight,
+                            traits,
+                            max_width,
+                        )
+                    }
+                    WidgetKind::RichTextInput => {
+                        let traits = traits.for_input();
+                        let text = node
+                            .text
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(" ");
+                        let font = node.resolved_font_size(viewport) * font_scale;
+                        let weight = node.text_style.weight;
+                        let wrap = max_width.map(|w| (w - 2.0 * TEXT_AREA_INSET).max(0.0));
+                        let (width, height) = measurer.measure_with_traits(text, font, weight, traits, wrap);
+                        let (_, line) = measurer.measure_with_traits(" ", font, weight, traits, None);
+                        (
+                            width + 2.0 * TEXT_AREA_INSET,
+                            height.max(line * f32::from(node.min_lines)) + 2.0 * TEXT_AREA_INSET,
+                        )
+                    }
+                    WidgetKind::Image => {
+                        let aspect = node.resolved_layout(viewport).aspect_ratio;
+                        match (
+                            layout_input.known_dimensions.width,
+                            layout_input.known_dimensions.height,
+                            aspect,
+                        ) {
+                            (Some(w), Some(h), _) => (w, h),
+                            (Some(w), None, Some(r)) if r > 0.0 => (w, w / r),
+                            (None, Some(h), Some(r)) if r > 0.0 => (h * r, h),
+                            (Some(w), None, None) => (w, w),
+                            (None, Some(h), None) => (h, h),
+                            (None, None, Some(r)) if r > 0.0 => {
+                                let w = max_width.unwrap_or(100.0);
+                                (w, w / r)
+                            }
+                            _ => (0.0, 0.0),
+                        }
+                    }
+                    kind if matches!(kind.component().extent, Extent::Wide(..)) => {
+                        let (width, height) = measurer.control_size(node.kind);
+                        match layout_input.available_space.width {
+                            AvailableSpace::Definite(place) => (place, height),
+                            AvailableSpace::MinContent => (width / 2.0, height),
+                            AvailableSpace::MaxContent => (width, height),
+                        }
+                    }
+                    // Its own size, or nothing where the app gives none.
+                    _ => measurer.control_size(node.kind),
+                };
+
+                // No word is wider than the line it stands in, so where that fits nothing has to be looked at.
+                if max_width.is_none() && matches!(node.kind, WidgetKind::Text | WidgetKind::Button) {
+                    whole_in.insert(scion_id, measured.0);
+                }
+
+                let is_text_leaf = matches!(
+                    node.kind,
+                    WidgetKind::Text | WidgetKind::Button | WidgetKind::TextInput
+                );
+                let (outer_w, outer_h) = if is_text_leaf {
+                    // Not the width that was drawn, which a rounding error would make too narrow for the word.
+                    (measured.0.max(word) + pad_h, measured.1 + pad_v)
+                } else {
+                    measured
+                };
+                let width = layout_input.known_dimensions.width.unwrap_or(outer_w);
+                let height = layout_input.known_dimensions.height.unwrap_or(outer_h);
+                if matches!(node.kind, WidgetKind::Text | WidgetKind::Button)
+                    && layout_input.run_mode == RunMode::PerformLayout
+                    && whole_in.get(&scion_id).is_none_or(|enough| width - pad_h + 0.1 < *enough)
+                {
+                    let size = node.resolved_font_size(viewport) * font_scale;
+                    // A text of a width of its own has that width in every row.
+                    let own_width = matches!(node.resolved_layout(viewport).width, Dimension::Px(_));
+                    let may_give_way = || !own_width && !rows_over(runtime, scion_id, viewport).is_empty();
+                    let most = || most_room(runtime, node, viewport, available_space.width.into_option()) - pad_h;
+                    match breaks_a_word(measurer, node, size, traits, width - pad_h, may_give_way, most) {
+                        Fits::Yes => {
+                            whole_in.insert(scion_id, width - pad_h);
+                        }
+                        Fits::No => pressed.push((scion_id, width)),
+                        Fits::NotAsked => {}
+                    }
+                }
+                LayoutOutput::from_outer_size(TaffySize { width, height })
+            },
+        );
+        pressed
     }
 
     /// Deterministic screen-space hit-testing over the snapped layout tree.
@@ -669,7 +799,7 @@ fn resolve_max_width(layout_input: LayoutInput) -> Option<f32> {
 /// Fx-style multiply-rotate hasher for [`measure_key`] and [`FastMap`]: change-detection keys
 /// and arena ids need no DoS resistance.
 #[derive(Default)]
-struct KeyHasher(u64);
+pub(crate) struct KeyHasher(u64);
 
 impl std::hash::Hasher for KeyHasher {
     fn write(&mut self, bytes: &[u8]) {

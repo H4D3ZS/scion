@@ -119,6 +119,8 @@ pub fn data_table<'a>(cx: &'a mut UiContext<'_>, columns: &[TableColumn], rows: 
                     });
                 }
             })
+            // The columns stand below each other.
+            .flex_wrap(false)
             .align_items(Align::Center)
             .gap(theme.m)
             .padding(Insets::symmetric(0.0, theme.m))
@@ -135,6 +137,7 @@ pub fn data_table<'a>(cx: &'a mut UiContext<'_>, columns: &[TableColumn], rows: 
                             .min_width(Dimension::Px(0.0));
                     }
                 })
+                .flex_wrap(false)
                 .align_items(Align::Center)
                 .gap(theme.m)
                 .padding(Insets::symmetric(theme.s, theme.m))

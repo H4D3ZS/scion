@@ -408,11 +408,12 @@ enforces the width rule (SCION022) and the orientation rule (SCION023).
 `scion verify` fails on an amount without its end (`value_cut`) and on a word broken inside (`word_broken`). A small phone at
 the usual size and a large one at 1.5x are the same problem, so decide by what fits and never by a type size.
 
-- **Let the row wrap.** `.flex_wrap(true)` on the row, `.flex_grow(1.0)` on the text. The layout measures the words with the
-  platform's text engine; nothing is pressed narrower than its longest word, and what does not fit goes to the next line.
-  With `.flex_grow(1.0)` alone the text asks for its whole line first: right for a label beside a value. Add
-  `.min_width(Dimension::Px(0.0))` and it asks for its longest word only, and equal children stay equal: right for a name with
-  `.max_lines(1)`, and for tiles.
+- **A row does it by itself.** `.flex_grow(1.0)` on the text is all it needs. Where a word would break, the long text takes more
+  lines beside its neighbour, and where the words do not fit beside each other the row wraps. `.flex_wrap(false)` forbids it,
+  for a row that is one line by its nature: tabs, the days of a week, the columns of a table. A row with a height is left alone
+  too, so give it `.min_height(..)` instead.
+- **`.flex_wrap(true)` is for a row of many**, such as chips and tiles: each asks for its whole line first. Add
+  `.min_width(Dimension::Px(0.0))` to a growing child and it asks for its longest word only, and equal children stay equal.
 - **`Fit` answers it while you build**, for two forms that are not the same nodes:
   `Fit::of(cx.viewport()).in_card(theme).beside(gap, &[a, b])`, with `fit.line(text, style)` and `fit.word(text, style)` for
   the widths. `row_or_column(cx, beside, gap, |cx| ..)` puts two `button(..)`s beside or below each other.
@@ -1290,7 +1291,7 @@ means the log proves the cause; treat `probable` as a lead to confirm. `scion kn
 | verify `horizontal_overflow` | Drop fixed widths; use `.width(Dimension::Percent(100.0))`, `.flex_grow(1.0)` with `.min_width(Dimension::Px(0.0))`, or `.wrap()` on rows. `button(..)` is 100% wide: in a row, give it `.width(Dimension::Auto)`. |
 | verify `touch_target_too_small` | `.min_height(theme.min_hit)` (and `.min_width` for icon buttons). A `switch` takes touches around it, inside its container only: give the row 44pt and centre it. |
 | verify `text_truncation` | Never fix a text node's height; let it measure (Dynamic Type is audited up to 3.1x). |
-| verify `value_cut` / `word_broken` | An amount without its end is another amount, and a word in two pieces is hard to read. In a row, `.flex_wrap(true)` on the row and `.flex_grow(1.0)` on the text is enough: nothing in a row that wraps is pressed narrower than its longest word, and what does not fit goes to the next line. Buttons: `row_or_column` with `Fit`. See "Words stay whole" in `responsive.md`. |
+| verify `value_cut` / `word_broken` | An amount without its end is another amount, and a word in two pieces is hard to read. A row gives way by itself, so something forbids it: a `.height(..)` on the row or on a card around it (use `.min_height(..)`), `.flex_wrap(false)`, or a width of the text's own. Buttons: `row_or_column` with `Fit`. See "Words stay whole" in `responsive.md`. |
 | verify `sibling_overlap` / `interactive_overlap` | Remove fixed sizes or negative margins in `Row`/`Column`; overlap only inside `Stack` (ZStack). |
 | verify `zero_area` | Look for a 100% wide sibling, such as `button(..)`, and give it `.width(Dimension::Auto)`. Give empty decorative views a size or remove them. A text that is empty on purpose needs `.a11y_hidden(true)`. |
 | verify `missing_a11y_label` | `.a11y_label("Close")` on icon-only controls. |

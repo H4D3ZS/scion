@@ -360,7 +360,7 @@ fn cases() -> Cases {
     builder(c, "fluid_gap", row, |n| n.fluid_gap(4.0, 5.0, 40.0));
     builder(c, "align_items", row, |n| n.align_items(Align::End));
     builder(c, "justify_content", row, |n| n.justify_content(Justify::End));
-    builder(c, "layout", view, |n| n.layout(LayoutStyle { height: Dimension::Px(70.0), ..LayoutStyle::default() }));
+    builder(c, "layout", view, |n| n.layout(LayoutStyle { height: Dimension::Px(70.0), never_wraps: true, ..LayoutStyle::default() }));
     on_screen(c, "ignore_safe_area", |n| n.ignore_safe_area());
     on_screen(c, "avoid_keyboard", |n| n.avoid_keyboard(KeyboardBehavior::PadBottom));
     builder(
@@ -644,7 +644,7 @@ fn layout_fields(a: &LayoutStyle, b: &LayoutStyle) -> Vec<&'static str> {
         LayoutStyle {
             container, padding, padding_logical, margin, margin_logical, gap, width, height, width_pct, height_pct,
             min_width, min_height, max_width, max_height, aspect_ratio, fluid_font_size, fluid_padding, fluid_gap,
-            flex_grow, flex_shrink, flex_wrap, align_items, align_self, justify_content, ignore_safe_area,
+            flex_grow, flex_shrink, flex_wrap, never_wraps, align_items, align_self, justify_content, ignore_safe_area,
             avoid_keyboard, scroll_axis,
         },
         a,

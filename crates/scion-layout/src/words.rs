@@ -23,6 +23,20 @@ pub fn needs_no_space(c: char) -> bool {
         | '\u{20000}'..='\u{3FFFF}')
 }
 
+/// Whether a line can only break around `word`. Not so for an address, a compound, and the scripts that are written without
+/// spaces.
+#[must_use]
+pub fn breaks_nowhere(word: &str) -> bool {
+    word.chars().nth(1).is_some() && word.chars().all(|c| !needs_no_space(c) && !matches!(c, '-' | '/' | '@' | '_' | '\u{AD}'))
+}
+
+/// Whether `text` is an amount, a count or a time, and not a sentence with a number in it.
+#[must_use]
+pub fn is_value(text: &str) -> bool {
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    digits > 0 && digits >= text.chars().filter(|c| c.is_alphabetic()).count()
+}
+
 /// As many letters of such a script stay together. One would be enough for a line, and a text would stand in a column.
 const TOGETHER: usize = 4;
 

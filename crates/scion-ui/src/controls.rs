@@ -1046,6 +1046,7 @@ pub fn calendar_picker_marked<'a>(
                 .min_width(Dimension::Px(0.0));
             }
         })
+        .flex_wrap(false)
         .width(Dimension::Percent(100.0));
 
         // 6 fixed week rows (42 cells), reactively updated when `month_anchor` changes.
@@ -1150,6 +1151,7 @@ pub fn calendar_picker_marked<'a>(
                     }
                 }
             })
+            .flex_wrap(false)
             .width(Dimension::Percent(100.0));
         }
     })

@@ -580,6 +580,8 @@ pub struct LayoutStyle {
     pub flex_shrink: f32,
     /// Whether flex children wrap onto multiple lines (`FlexWrap::Wrap`).
     pub flex_wrap: bool,
+    /// Whether the app said `.flex_wrap(false)`: the row stays one line even where a word breaks in it.
+    pub never_wraps: bool,
     /// Cross-axis alignment.
     pub align_items: Align,
     /// Optional per-child cross-axis alignment override (`align-self`).
@@ -618,6 +620,7 @@ impl Default for LayoutStyle {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_wrap: false,
+            never_wraps: false,
             align_items: Align::Stretch,
             align_self: None,
             justify_content: Justify::Start,
@@ -956,6 +959,7 @@ fn apply_responsive_layout(target: &mut LayoutStyle, style: &ResponsiveStyle) {
     }
     if let Some(flex_wrap) = style.flex_wrap {
         target.flex_wrap = flex_wrap;
+        target.never_wraps = !flex_wrap;
     }
     if let Some(align_items) = style.align_items {
         target.align_items = align_items;

@@ -11,6 +11,9 @@ use taffy::prelude::{
 };
 use taffy::{Direction, Overflow, Point};
 
+use crate::engine::FastMap;
+use crate::give_way::Given;
+
 /// Translates a `scion-core` [`UiNode`] and live [`Viewport`] into a `taffy::Style`.
 ///
 /// - Applies [`UiNode::resolved_layout`] (evaluating `ResponsiveRule`s, `FluidValue` padding/gap,
@@ -31,12 +34,13 @@ use taffy::{Direction, Overflow, Point};
 /// - `justify_content` places the children of a `ZStack` across it, `align_items` from top to bottom.
 /// - [`scion_core::LayoutDirection::Rtl`] mirrors rows, grids, and start/end alignment. Safe-area
 ///   insets stay physical.
-pub(crate) fn to_taffy_style(
+fn to_taffy_style(
     node: &UiNode,
     edges: &Edges,
     parent_kind: Option<WidgetKind>,
     parent_layout: Option<&LayoutStyle>,
     parent_tag: Option<&str>,
+    keeps_words: bool,
 ) -> Style {
     let Edges { viewport, bar } = edges;
     let layout = node.resolved_layout(viewport);
@@ -192,9 +196,9 @@ pub(crate) fn to_taffy_style(
     // (`320pt`–`360pt`) wrap/shrink cleanly instead of pushing sibling controls off-screen.
     //
     // A row that wraps has another way out: what does not fit goes to the next line. There a text or a growing child keeps
-    // its longest word (`keeps_words`), and no word is wider than the row itself.
+    // its longest word (`keeps_words`), and no word is wider than the row itself. A row that gave way does the same.
     let parent_is_row = is_row(parent_container, viewport);
-    let row_wraps = parent_is_row && parent_layout.is_some_and(|parent| parent.flex_wrap);
+    let row_wraps = parent_is_row && (keeps_words || parent_layout.is_some_and(|parent| parent.flex_wrap));
     let presses = |min_width: Dimension| {
         min_width == Dimension::Auto || (row_wraps && layout.flex_grow > 0.0 && min_width == Dimension::Px(0.0))
     };
@@ -274,19 +278,59 @@ pub(crate) fn to_taffy_style(
     style
 }
 
-/// Whether `node` stands in a row that wraps, however deep. Its narrowest width is then that of its longest word, and
-/// anywhere else it is nothing.
-pub(crate) fn keeps_words(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> bool {
-    std::iter::successors(node.parent, |&id| runtime.get_node(id).and_then(|node| node.parent))
-        .filter_map(|id| runtime.get_node(id))
-        .take_while(|node| node.kind != WidgetKind::Screen)
-        .any(|node| {
-            let layout = node.resolved_layout(viewport);
-            layout.flex_wrap && is_row(Some(layout.container), viewport)
-        })
+/// The style of `node` as it stands in the tree, and in `rows` that gave way.
+pub(crate) fn taffy_style(runtime: &Runtime, node: &UiNode, viewport: &Viewport, rows: &FastMap<NodeId, Given>) -> Style {
+    let parent = node.parent.and_then(|id| runtime.get_node(id));
+    let parent_layout = parent.map(|parent| parent.resolved_layout(viewport));
+    let given = parent.and_then(|parent| rows.get(&parent.id));
+    let mut style = to_taffy_style(
+        node,
+        &edges(runtime, node, viewport),
+        parent.map(|parent| parent.kind),
+        parent_layout.as_ref(),
+        parent.and_then(|parent| parent.tag.as_deref()),
+        given.is_some(),
+    );
+    if rows.get(&node.id).is_some_and(|row| row.lines) {
+        style.flex_wrap = FlexWrap::Wrap;
+    }
+    if given.is_none_or(|row| !row.lines) && button_yields_width(runtime, node, viewport) {
+        style.size.width = taffy::prelude::auto();
+        // Shrinking is by share of the text's full width: a long draft would crush the label.
+        style.flex_shrink = 0.0;
+        style.max_size.width = percent(1.0);
+    }
+    style
 }
 
-fn is_row(container: Option<ContainerKind>, viewport: &Viewport) -> bool {
+/// Whether a text keeps its longest word, and because of what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeepsWords {
+    /// Its narrowest width is nothing.
+    No,
+    /// It stands in a row that gave way.
+    InGivenRow,
+    /// It stands in a row that the app lets wrap.
+    InWrappingRow,
+}
+
+/// Whether `node` stands in a row that wraps or gave way, however deep. Its narrowest width is then that of its longest word.
+pub(crate) fn keeps_words(runtime: &Runtime, node: &UiNode, viewport: &Viewport, rows: &FastMap<NodeId, Given>) -> KeepsWords {
+    let above = std::iter::successors(node.parent, |&id| runtime.get_node(id).and_then(|node| node.parent));
+    let mut keeps = KeepsWords::No;
+    for node in above.filter_map(|id| runtime.get_node(id)).take_while(|node| node.kind != WidgetKind::Screen) {
+        let layout = node.resolved_layout(viewport);
+        if layout.flex_wrap && is_row(Some(layout.container), viewport) {
+            return KeepsWords::InWrappingRow;
+        }
+        if rows.contains_key(&node.id) {
+            keeps = KeepsWords::InGivenRow;
+        }
+    }
+    keeps
+}
+
+pub(crate) fn is_row(container: Option<ContainerKind>, viewport: &Viewport) -> bool {
     match container {
         Some(ContainerKind::HStack) => true,
         Some(ContainerKind::AdaptiveStack { breakpoint_width }) => {
@@ -303,7 +347,7 @@ fn is_row(container: Option<ContainerKind>, viewport: &Viewport) -> bool {
 /// `flex_grow` of its own, its parent is a row that does not wrap, and a visible sibling has
 /// `flex_grow > 0` and is a text, a text input or a container of one. A spacer or a container of
 /// buttons does not count, and a button in a column is untouched. Such a button does not shrink.
-pub(crate) fn button_yields_width(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> bool {
+fn button_yields_width(runtime: &Runtime, node: &UiNode, viewport: &Viewport) -> bool {
     if node.kind != WidgetKind::Button {
         return false;
     }
