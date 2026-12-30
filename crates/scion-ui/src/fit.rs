@@ -24,7 +24,9 @@ const BOLD_LETTER: f32 = 0.63;
 const FIRST_SQUARE: char = '\u{1100}';
 /// Letters that alone are much wider than the others: "We", "100%".
 const WIDE: [char; 5] = ['M', 'W', 'm', 'w', '%'];
-const WIDE_LETTER: f32 = 0.95;
+const WIDE_LETTER: f32 = 1.0;
+/// A bold digit of one width. Apple draws "100%" at 3.07 times the font size.
+const BOLD_DIGIT: f32 = 0.71;
 
 thread_local! {
     /// The width [`in_room`] was told, while its children are built.
@@ -220,6 +222,7 @@ fn width_at(text: &str, style: TextStyle, size: f32) -> f32 {
         FIRST_SQUARE.. => 1.0,
         // In a longer text the narrow letters make up for them.
         _ if few && WIDE.contains(&c) => WIDE_LETTER,
+        '0'..='9' if few && style.tabular && style.weight >= 600 => BOLD_DIGIT,
         _ => letter,
     }).sum();
     (em * size).ceil()
@@ -294,6 +297,16 @@ mod tests {
         let scale = title_that_fits(on(3.1), style, "New transaction").max_scale.expect("limited");
         assert!((1.75..2.6).contains(&scale), "it grows, and no further than the page is wide: {scale}");
         assert!(title_that_fits(on(3.1), style, "Alerts").max_scale.expect("limited") > 3.0, "a short one as far as any text");
+    }
+
+    /// The widths that Apple's text engine gave for these on 30 December 2026, in a ring of 56 points and a column of a month.
+    #[test]
+    fn a_short_figure_is_not_reckoned_narrower_than_it_is_drawn() {
+        let bold = TextStyle::title(Theme::light()).size(13.0).tabular();
+        assert!(width_at("100%", bold, 13.0) >= 39.86 && width_at("68%", bold, 13.0) >= 31.08);
+        assert!(width_at("100%", bold, 14.17) >= 43.4);
+        let day = TextStyle::caption(Theme::light()).weight(700);
+        assert!(width_at("We", day, 34.0) > 32.0, "it broke in 32 points");
     }
 
     #[test]

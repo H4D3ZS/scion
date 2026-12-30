@@ -96,8 +96,7 @@ pub fn journeys(cx: &mut UiContext<'_>, app: App) {
                 cx.hstack(move |cx| {
                     cx.text(line)
                         .text_style(TextStyle::caption(theme).color(theme.ink_secondary))
-                        .flex_grow(1.0)
-                        .min_width(Dimension::Px(0.0));
+                        .flex_grow(1.0);
                     if total > 0 {
                         cx.text(format!("{packed}/{total} packed"))
                             .text_style(TextStyle::caption(theme).weight(700).color(theme.accent))

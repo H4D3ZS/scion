@@ -424,6 +424,12 @@ the usual size and a large one at 1.5x are the same problem, so decide by what f
 - **Type stops growing only where the place cannot grow**: a day in the seven columns of a month, a figure in a ring, a label
   under its bar. `fixed_place(style, widest, width)` lets it grow until it fills the place. Not for a label, a body text or a
   button.
+- A bar's title and `empty_state` grow until their longest word fills the page; `title_that_fits` does it for a title of your own.
+- **Wide windows:** `two_columns(cx, theme, |cx| .., |cx| ..)` is two columns where both hold about 28 letters in a line, and one below
+  the other everywhere else, so a phone needs no code of its own. `MasterDetail` keeps a list beside what is chosen in it. Both tell
+  `Fit` how much room there is; a `cx.dynamic` inside says it again with `in_room`.
+- `edge_to_edge(strip, Fit::of(cx.viewport()).margin())` lets a strip that scrolls sideways reach both edges of the window.
+- `chevron_forward(cx.viewport())` and `chevron_back(..)` point the way one reads.
 - Write a figure of two parts with a space that does not break (`"1h\u{a0}30m"`).
 
 ### 6. Bottom tabs
