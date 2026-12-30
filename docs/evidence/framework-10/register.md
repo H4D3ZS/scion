@@ -6,11 +6,11 @@ One package owns its files while it works. A row changes when something is on th
 
 | Package | What it has to prove | Owns | State |
 |---|---|---|---|
-| `mac-host` | An iOS app runs, reloads and is audited natively on a Mac, without a Simulator or a phone; a planted native fault is found | the Mac target of the CLI, native capture in `scion-ios` | at work |
+| `mac-host` | An iOS app runs, reloads and is audited natively on a Mac, without a Simulator or a phone; a planted native fault is found | the Mac target of the CLI, native capture in `scion-ios` | on the branch, 30 December. Faults planted in an app are found in UIKit; 73 screens in 11 looks, with 150 faults for the packages below; 2,662 workspace tests. The gate has steps for it and has not run on it yet. [Record](mac-host.md) |
 | `adaptive-ui` | No word is broken and no amount is cut on any of 73 screens at any type size, while the check blocks; both apps look finished on the emulator and in wide windows | `scion-ui` without native bars, the three example apps, the rules of `scion verify` | at work |
 | `native-adapters` | A plugin's Swift half, and a Kotlin or Java half with a Maven library, is compiled by Scion's own commands and has run | `scion-plugin`, adapter builds, the plugin hosts | at work |
 | `commerce` | A demo app buys, restores, renews and loses access correctly, with a fake store and with Apple's own StoreKit code on a Mac, without an account or money | `plugins/` for both stores, the server's half | at work |
-| `native-ios` | Alerts, menus, pickers, search, large titles, tab bars and sheets are UIKit's own, seen in light, dark and at large type | the controls of `scion-ios` | after `mac-host` |
+| `native-ios` | Alerts, menus, pickers, search, large titles, tab bars and sheets are UIKit's own, seen in light, dark and at large type | the controls of `scion-ios` | at work |
 | `motion-performance` | What motion is missing exists; startup, scrolling, mounting and memory are measured before and after each change | the motion engine, `benchmarks/` | next |
 | `push-background-extensions` | A notification is routed, background work runs, an extension is built, on what can be run without an account | `sdk::push`, background, extension targets | after `native-adapters` |
 | `android-native` | Android's own controls where the platform has them; Material 3 Expressive as an option that costs nothing when it is off | `scion-android`, the runner | after `native-adapters` |

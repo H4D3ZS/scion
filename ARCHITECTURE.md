@@ -138,7 +138,7 @@ The API digest changes with any public declaration.
 | `scion-agent-protocol` | Unified clean-room Rust client protocol for remote coding-agent servers. | 38 | `2a74c231832c` |
 | `scion-ai` | `scion-ai`: streaming chat and embeddings from a language model, behind one trait. | 24 | `dfebc0f063eb` |
 | `scion-android` | Batched 3-buffer packed-array JNI bridge and native Android view mounter. | 174 | `10ae622ccafe` |
-| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 725 | `e0570f7bf62c` |
+| `scion-cli` | Project Scion developer toolchain (`scion new`, `scion doctor`, `scion check`, `scion api`, `scion docs --llms`, `scion device`, `scion dev`, `scion mcp`, `scion verify`, `scion ship`, `scion open`, `scion sdk`, `scion plugin`, `scion skills`, `scion cache`, `scion clean`, `scion diagnose`, `scion knowledge`, `scion build-lock`, and `scion gc`). | 750 | `eebc08f02824` |
 | `scion-codesign` |  | 87 | `2936b8615684` |
 | `scion-commerce-wasm` | Interactive Scion Commerce storefront & checkout demo compiled to `wasm32-unknown-unknown`. | 9 | `02eb352cefa8` |
 | `scion-core` | Flat `SlotMap<NodeId, UiNode>` arena, `Copy` `Signal<T>` handles with fine-grained dependency tracking, responsive `Viewport`, seekable `VirtualClock`, and minimal-delta `MutationOp` emission. | 477 | `7535d2fa0b00` |
@@ -147,7 +147,7 @@ The API digest changes with any public declaration.
 | `scion-gallery` | the living catalog of Scion's first-party design system. | 15 | `4356a1606c84` |
 | `scion-gallery-wasm` | `wasm32-unknown-unknown` browser showcase wrapper for `scion_gallery`. | 1 | `7a58fb664bb1` |
 | `scion-go` | Scion Go — live `.wasm` QR preview client + embedded Agent Cockpit. | 19 | `e3e779e7f06e` |
-| `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 128 | `c273a7866be7` |
+| `scion-ios` | Pure-Rust UIKit view mounter, `UIApplicationMain` bootstrap, `UILabel::sizeThatFits` text measurement, and live OS observers via `objc2` / `objc2-ui-kit`. | 133 | `b39296f4ad6d` |
 | `scion-ios-deploy` | Pure-Rust, cross-platform iOS developer signing, device discovery, installation, launch, and log streaming. | 78 | `5e6ed958a70e` |
 | `scion-layout` | Responsive `taffy 0.16.1` layout engine for Project Scion. | 77 | `c7d97e91ff36` |
 | `scion-net` | `scion::net`: `async` HTTP, Server-Sent Events and WebSockets for Scion apps. | 41 | `ee2a8f97d8c7` |
