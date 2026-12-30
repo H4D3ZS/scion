@@ -2218,6 +2218,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-tour"
+version = "0.1.0"
+dependencies = [
+ "scion-framework",
+ "scion-plugin-app-tracking",
+ "scion-plugin-apple-fm",
+ "scion-plugin-apple-mapkit",
+ "scion-plugin-calendar",
+ "scion-plugin-contacts",
+ "scion-plugin-image-editor",
+ "scion-plugin-passkeys",
+ "scion-plugin-pdf-kit",
+ "scion-plugin-rating-prompt",
+ "scion-plugin-text-to-speech",
+ "scion-plugin-vision-ocr",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3032,7 +3050,71 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-plugin-app-tracking"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-apple-fm"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-apple-mapkit"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-calendar"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-contacts"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
 name = "scion-plugin-device-power"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-image-editor"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-passkeys"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-pdf-kit"
 version = "0.1.0"
 dependencies = [
  "scion-plugin",
@@ -3045,6 +3127,14 @@ version = "0.1.0"
 dependencies = [
  "scion-plugin",
  "scion-store-contract",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-rating-prompt"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
  "serde_json",
 ]
 
@@ -3093,6 +3183,22 @@ version = "0.1.0"
 dependencies = [
  "scion-core",
  "scion-plugin-store",
+]
+
+[[package]]
+name = "scion-plugin-text-to-speech"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "scion-plugin-vision-ocr"
+version = "0.1.0"
+dependencies = [
+ "scion-plugin",
+ "serde_json",
 ]
 
 [[package]]

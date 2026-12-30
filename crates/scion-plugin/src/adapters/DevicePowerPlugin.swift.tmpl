@@ -67,7 +67,7 @@ public final class ScionPluginDevicePower: NSObject {
         let level = Self.level()
         let battery = UIDevice.current.batteryState
         return [
-            "level": level.map { ($0 * 100).rounded() / 100 as Any } ?? NSNull(),
+            "level": orNull(level.map { ($0 * 100).rounded() / 100 }),
             "charging": battery == .charging || battery == .full,
             "low_power": ProcessInfo.processInfo.isLowPowerModeEnabled,
             "thermal": thermal(),

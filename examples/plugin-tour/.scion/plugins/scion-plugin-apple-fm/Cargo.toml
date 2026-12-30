@@ -1,0 +1,10 @@
+[package]
+name = "scion-plugin-apple-fm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Apple Intelligence on-device foundation models"
+
+[dependencies]
+scion-plugin = { path = "../../../../../crates/scion-plugin" }
+serde_json = "1.0"

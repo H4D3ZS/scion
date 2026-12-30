@@ -33,6 +33,7 @@ members = [
     "examples/scion-commerce-wasm",
     "examples/android-contract-probe",
     "examples/plugin-probe",
+    "examples/plugin-tour",
     "examples/store-paywall",
     "plugins/play-billing",
     "plugins/revenuecat",

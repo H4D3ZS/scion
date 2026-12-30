@@ -1267,8 +1267,8 @@ fn missing_text(missing: &Missing) -> String {
                 out.push_str(" Its Android half is written, and `scion dev` and `scion ship` compile it into the app.");
             } else if entry.platforms.android {
                 out.push_str(
-                    " It is a contract without a native half. For Android write it in Java in `native/android/` of the \
-                     plugin's crate, where `scion dev` and `scion ship` compile it, without Maven libraries.",
+                    " It is a contract without a native half. For Android write it in Java or Kotlin in `native/android/` of \
+                     the plugin's crate, where every Android build compiles it; `scion plugin lock` pins its Maven libraries.",
                 );
             }
             if entry.platforms.ios {

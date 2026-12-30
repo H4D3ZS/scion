@@ -1,0 +1,10 @@
+[package]
+name = "scion-plugin-text-to-speech"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Speech synthesis with the system voices"
+
+[dependencies]
+scion-plugin = { path = "../../../../../crates/scion-plugin" }
+serde_json = "1.0"

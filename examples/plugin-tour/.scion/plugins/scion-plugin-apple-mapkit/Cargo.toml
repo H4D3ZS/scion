@@ -1,0 +1,10 @@
+[package]
+name = "scion-plugin-apple-mapkit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native MKMapView maps, annotations and local search on iOS"
+
+[dependencies]
+scion-plugin = { path = "../../../../../crates/scion-plugin" }
+serde_json = "1.0"

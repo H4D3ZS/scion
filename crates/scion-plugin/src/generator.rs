@@ -26,11 +26,20 @@ const ANDROID_ADAPTER_KOTLIN: &str = include_str!("templates/android_adapter.kt.
 /// app that adds the plugin has a plugin that works.
 ///
 /// The `.tmpl` extension keeps them clear of `scion check`'s ban on native code, which this crate is not exempt from.
-const WRITTEN: [(&str, Option<&str>, Option<&str>); 1] = [(
-    "device-power",
-    Some(include_str!("adapters/DevicePowerPlugin.swift.tmpl")),
-    Some(include_str!("adapters/DevicePowerPlugin.java.tmpl")),
-)];
+const WRITTEN: [(&str, Option<&str>, Option<&str>); 12] = [
+    ("device-power", Some(include_str!("adapters/DevicePowerPlugin.swift.tmpl")), Some(include_str!("adapters/DevicePowerPlugin.java.tmpl"))),
+    ("text-to-speech", Some(include_str!("adapters/TextToSpeechPlugin.swift.tmpl")), Some(include_str!("adapters/TextToSpeechPlugin.java.tmpl"))),
+    ("vision-ocr", Some(include_str!("adapters/VisionOcrPlugin.swift.tmpl")), None),
+    ("apple-mapkit", Some(include_str!("adapters/AppleMapkitPlugin.swift.tmpl")), None),
+    ("pdf-kit", Some(include_str!("adapters/PdfKitPlugin.swift.tmpl")), Some(include_str!("adapters/PdfKitPlugin.java.tmpl"))),
+    ("image-editor", Some(include_str!("adapters/ImageEditorPlugin.swift.tmpl")), Some(include_str!("adapters/ImageEditorPlugin.java.tmpl"))),
+    ("apple-fm", Some(include_str!("adapters/AppleFmPlugin.swift.tmpl")), None),
+    ("app-tracking", Some(include_str!("adapters/AppTrackingPlugin.swift.tmpl")), None),
+    ("contacts", Some(include_str!("adapters/ContactsPlugin.swift.tmpl")), Some(include_str!("adapters/ContactsPlugin.java.tmpl"))),
+    ("calendar", Some(include_str!("adapters/CalendarPlugin.swift.tmpl")), Some(include_str!("adapters/CalendarPlugin.java.tmpl"))),
+    ("passkeys", Some(include_str!("adapters/PasskeysPlugin.swift.tmpl")), Some(include_str!("adapters/PasskeysPlugin.java.tmpl"))),
+    ("rating-prompt", Some(include_str!("adapters/RatingPromptPlugin.swift.tmpl")), Some(include_str!("adapters/RatingPromptPlugin.java.tmpl"))),
+];
 
 /// Secret value held by a generated Tier A `MockPlugin`.
 const MOCK_SECRET: &str = "mock";
@@ -160,6 +169,9 @@ pub fn plugin_manifest(entry: &PluginEntry) -> String {
             string_array(&entry.android_permissions),
             string_array(&entry.android_maven_deps)
         );
+        if let Some(sdk) = entry.android_min_sdk {
+            let _ = writeln!(out, "min_sdk = {sdk}");
+        }
         if !entry.android_components.is_empty() {
             let components = string_array(&entry.android_components);
             let _ = writeln!(out, "activities = {components}");
@@ -900,9 +912,84 @@ pub fn written_android(entry: &PluginEntry) -> Option<&'static str> {
     written(entry, |(.., java)| *java)
 }
 
+/// Whether every half that `entry` has a phone for is written.
+pub(crate) fn is_written(entry: &PluginEntry) -> bool {
+    (!entry.platforms.ios || written_ios(entry).is_some()) && (!entry.platforms.android || written_android(entry).is_some())
+}
+
 /// The Swift between Scion and the iOS half of `entry`: its calls, and the class methods the host looks for.
 pub fn ios_bridge(entry: &PluginEntry) -> String {
     render(IOS_BRIDGE, &[("SLUG", &entry.slug), ("PASCAL", &native_name(&entry.slug))])
+}
+
+/// What `scion plugin new` begins with when nobody names a method: one call and one stream that work on both phones.
+pub const SAMPLE: [&str; 2] = ["hello call main name:text -> greeting:text", "ticks stream main latest -> count:int"];
+
+/// The bodies of [`SAMPLE`], by the line of the table: Swift, Java, Kotlin.
+const SAMPLE_BODIES: [(&str, [&str; 3]); 2] = [
+    ("hello call name:text -> greeting:text", [
+        r#".does { call in
+            call.pass(["greeting": "Hello \(call.text("name") ?? ""), from \(UIDevice.current.systemName)"])
+        }"#,
+        r#"call -> {
+            String name = new JSONObject(call.args).getString("name");
+            call.pass(new JSONObject().put("greeting", "Hello " + name + ", from Android").toString());
+        }"#,
+        r#"{ call ->
+            val name = JSONObject(call.args).getString("name")
+            call.pass(JSONObject().put("greeting", "Hello $name, from Android").toString())
+        }"#,
+    ]),
+    ("ticks stream -> count:int", [
+        r#".does { call in
+            var count = 0
+            let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+                count += 1
+                call.event(["count": count])
+            }
+            call.onStop {
+                DispatchQueue.main.async { timer.invalidate() }
+                call.pass()
+            }
+        }"#,
+        r#"call -> {
+            Handler main = new Handler(Looper.getMainLooper());
+            Runnable tick = new Runnable() {
+                private int count;
+
+                @Override
+                public void run() {
+                    call.event("{\"count\":" + ++count + "}");
+                    main.postDelayed(this, 1000);
+                }
+            };
+            main.postDelayed(tick, 1000);
+            call.onStop(() -> {
+                main.removeCallbacks(tick);
+                call.pass();
+            });
+        }"#,
+        r#"{ call ->
+            val main = Handler(Looper.getMainLooper())
+            var count = 0
+            val tick = object : Runnable {
+                override fun run() {
+                    count += 1
+                    call.event("{\"count\":$count}")
+                    main.postDelayed(this, 1000)
+                }
+            }
+            main.postDelayed(tick, 1000)
+            call.onStop {
+                main.removeCallbacks(tick)
+                call.pass()
+            }
+        }"#,
+    ]),
+];
+
+fn sample_body(line: &str, language: usize) -> Option<&'static str> {
+    SAMPLE_BODIES.iter().find(|(known, _)| *known == line).map(|(_, bodies)| bodies[language])
 }
 
 /// The reason an adapter gives for a method nobody has written.
@@ -923,7 +1010,9 @@ pub fn ios_adapter(entry: &PluginEntry) -> String {
         .map(|framework| format!("import {framework}\n"))
         .collect();
     let missing = format!(".missing({})", quote(NOT_WRITTEN));
-    let methods = swift_table(native_methods(entry).into_iter().map(|(line, _)| format!("{}: {missing}", quote(&line))));
+    let methods = swift_table(native_methods(entry).into_iter().map(|(line, _)| {
+        format!("{}: {}", quote(&line), sample_body(&line, 0).unwrap_or(&missing))
+    }));
     let permissions = named(entry, is_permission);
     let permissions = swift_table(permissions.map(|name| format!("{}: (status: {missing}, request: {missing})", quote(name))));
     let hooks = named(entry, |kind| *kind == OperationKind::Hook);
@@ -956,7 +1045,24 @@ pub fn android_adapter(entry: &PluginEntry, language: AndroidLanguage) -> String
         maven.push('\n');
     }
     let why = quote(NOT_WRITTEN);
-    let methods = native_methods(entry).into_iter().map(|(line, _)| format!("        missing({}, {why}){end}\n", quote(&line))).collect::<String>();
+    let mut has_sample = false;
+    let mut row = |line: String| match (sample_body(&line, if language == AndroidLanguage::Java { 1 } else { 2 }), language) {
+        (None, _) => format!("        missing({}, {why}){end}\n", quote(&line)),
+        (Some(body), AndroidLanguage::Java) => {
+            has_sample = true;
+            format!("        method({}, {body});\n", quote(&line))
+        }
+        (Some(body), AndroidLanguage::Kotlin) => {
+            has_sample = true;
+            format!("        method({}) {body}\n", quote(&line))
+        }
+    };
+    let methods = native_methods(entry).into_iter().map(|(line, _)| row(line)).collect::<String>();
+    let imports = if has_sample {
+        ["android.os.Handler", "android.os.Looper", "dev.scion.runner.ScionPlugin", "org.json.JSONObject"].map(|name| format!("import {name}{end}\n")).concat()
+    } else {
+        format!("import dev.scion.runner.ScionPlugin{end}\n")
+    };
     let mut permissions = String::new();
     for op in &entry.operations {
         if let OperationKind::Permission { android, .. } = &op.kind {
@@ -974,6 +1080,7 @@ pub fn android_adapter(entry: &PluginEntry, language: AndroidLanguage) -> String
             ("IDENT", &ident(&entry.slug)),
             ("PASCAL", &native_name(&entry.slug)),
             ("MAVEN", &maven),
+            ("IMPORTS", &imports),
             ("METHODS", &methods),
             ("PERMISSIONS", &permissions),
             ("HOOKS", &rows("missingHook", OperationKind::Hook)),

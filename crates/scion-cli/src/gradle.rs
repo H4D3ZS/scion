@@ -17,7 +17,7 @@ use crate::paths::{find_android_sdk, find_tool_in_path, home_dir, scion_home};
 use crate::plugin::{PluginManifest, discover_app_plugins, sha256_hex, sha256_path_recursive};
 use crate::release::{copy_guest, find_by_extension, run_logged};
 use crate::ship::{AndroidFormat, ShipOptions, TempDirGuard, android_manifest, apply_jdk_env};
-use crate::store_audit::{MIN_ANDROID_SDK, MIN_ANDROID_TARGET_SDK};
+use crate::store_audit::MIN_ANDROID_TARGET_SDK;
 use crate::xcode::{cached_plugin_archive, write_file};
 
 /// Compiles Kotlin by itself since version 9.
@@ -330,7 +330,7 @@ android {{
 
     defaultConfig {{
         applicationId = {id}
-        minSdk = {MIN_ANDROID_SDK}
+        minSdk = {min}
         targetSdk = {MIN_ANDROID_TARGET_SDK}
         versionCode = {code}
         versionName = {name}
@@ -347,6 +347,7 @@ dependencies {{
     implementation(fileTree("libs") {{ include("*.jar", "*.aar") }})
 {libraries}}}
 "#,
+        min = adapters.min_sdk(),
         code = opts.build_number,
         name = quote(&opts.version),
     )

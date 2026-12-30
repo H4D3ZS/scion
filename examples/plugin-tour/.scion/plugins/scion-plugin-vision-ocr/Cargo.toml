@@ -1,0 +1,10 @@
+[package]
+name = "scion-plugin-vision-ocr"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "On-device text recognition with Apple Vision"
+
+[dependencies]
+scion-plugin = { path = "../../../../../crates/scion-plugin" }
+serde_json = "1.0"

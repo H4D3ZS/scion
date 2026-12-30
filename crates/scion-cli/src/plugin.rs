@@ -56,6 +56,9 @@ pub struct AndroidPluginConfig {
     /// `native/android/` uses. Gradle resolves them, and an app with none never comes to Gradle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub maven: Vec<String>,
+    /// The lowest Android its library runs on, when that is not Scion's own lowest. The app then has it too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_sdk: Option<u32>,
     /// Optional download URL for a prebuilt versioned `.aar` archive.
     pub aar_url: Option<String>,
     /// Required lowercase hex SHA-256 digest pinning the `.aar` archive.
@@ -336,6 +339,7 @@ fn assign_scalar(manifest: &mut PluginManifest, section: &str, key: &str, value:
         ("ios.entitlements", _) => {
             manifest.ios.entitlements.insert(key.to_string(), value);
         }
+        ("android", "min_sdk") => manifest.android.min_sdk = value.parse().ok(),
         ("android", "aar_url") => manifest.android.aar_url = Some(value),
         ("android", "aar_sha256") => manifest.android.aar_sha256 = Some(value),
         _ => {}
@@ -1007,8 +1011,10 @@ const USAGE: &str = "usage: scion plugin <command>
     info <slug>
     add <slug>... [--dir <app>] [--force] [--kotlin]
         `add store` is purchases and subscriptions over the App Store and Google Play (docs/COMMERCE.md)
-    new <name> [--dir <app>] [--methods a,b] [--streams c] [--category <cat>] [--ios-frameworks X,Y] [--kotlin]
-        Scaffold a native plugin (Rust API, a Swift adapter and a Java one, with one table of methods)
+    new <name> [--dir <app>] [--methods <methods>] [--streams c] [--category <cat>] [--ios-frameworks X,Y] [--kotlin]
+        Scaffold a native plugin: Rust API, a Swift adapter and a Java one with one table of methods, and a test.
+        <methods> is \"pay call main cents:int -> receipt:text; status stream -> state:text\", or names: pay,refund.
+        Without any it has a call and a stream that work on both phones, to begin from.
     lock [--dir <app>] [--package <name>]
         Resolve the Swift packages and Maven libraries of the app's plugins, and keep what they are in the app
     --kotlin writes the Android adapter in Kotlin. `scion dev` and `scion ship` compile Java and no Kotlin.";
@@ -1258,8 +1264,35 @@ fn add_command(args: &[String]) -> Result<String, String> {
 // `scion plugin new`: the typed native plugin contract
 // ---------------------------------------------------------------------------
 
+/// The operations of a plugin that somebody writes: lines as the catalogue has them, separated by `;`, or only names,
+/// whose methods then take and return JSON. Nothing at all gives a call and a stream that work.
+fn custom_operations(methods: Option<&str>, streams: Option<&str>) -> Result<Vec<Operation>, String> {
+    let lines: Vec<String> = match (methods, streams) {
+        (None, None) => generator::SAMPLE.map(str::to_string).to_vec(),
+        (Some(methods), None) if methods.contains("->") => methods.split(';').map(|line| line.trim().to_string()).filter(|line| !line.is_empty()).collect(),
+        (_, _) => {
+            let named = |names: Option<&str>, kind: &str| -> Vec<String> {
+                names.unwrap_or_default().split(',').map(str::trim).filter(|name| !name.is_empty()).map(|name| format!("{name} {kind}")).collect()
+            };
+            [named(methods, "call"), named(streams, "stream")].concat()
+        }
+    };
+    if lines.is_empty() {
+        return Err("name at least one method: --methods pay,refund [--streams status], or none of the two for an example".to_string());
+    }
+    lines
+        .iter()
+        .map(|line| {
+            let operation = Operation::parse(line, PluginTier::TierB)?;
+            let name = &operation.name;
+            let ok = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && name.starts_with(|c: char| c.is_ascii_lowercase());
+            if ok { Ok(operation) } else { Err(format!("method '{name}' must be snake_case")) }
+        })
+        .collect()
+}
+
 /// Builds the catalog-shaped entry for a hand-written Tier B plugin called `name`.
-fn custom_entry(name: &str, methods: &[&str], streams: &[&str], category: Category, ios_frameworks: &[String]) -> Result<PluginEntry, String> {
+fn custom_entry(name: &str, operations: Vec<Operation>, category: Category, ios_frameworks: &[String]) -> Result<PluginEntry, String> {
     let valid = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && name.chars().next().is_some_and(|c| c.is_ascii_lowercase());
     if !valid {
@@ -1267,20 +1300,6 @@ fn custom_entry(name: &str, methods: &[&str], streams: &[&str], category: Catego
     }
     if JAVA_WORDS.contains(&name) {
         return Err(format!("plugin name '{name}' is a word of Java, and its Android adapter is in a package of that name"));
-    }
-    let mut operations = Vec::new();
-    for (kind, names) in [(OperationKind::Call, methods), (OperationKind::Stream, streams)] {
-        for method in names {
-            let ok = method.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-                && method.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-            if !ok {
-                return Err(format!("method '{method}' must be snake_case"));
-            }
-            operations.push(Operation { name: (*method).to_string(), kind: kind.clone() });
-        }
-    }
-    if operations.is_empty() {
-        return Err("name at least one method: --methods pay,refund [--streams status]".to_string());
     }
     let display = name
         .split('-')
@@ -1290,6 +1309,14 @@ fn custom_entry(name: &str, methods: &[&str], streams: &[&str], category: Catego
         })
         .collect::<Vec<_>>()
         .join(" ");
+    let (mut ios_plist_keys, mut android_permissions) = (Vec::new(), Vec::new());
+    for operation in &operations {
+        if let OperationKind::Permission { ios, android } = &operation.kind {
+            let why = format!("Say here why the app asks for the {} permission.", operation.name);
+            ios_plist_keys.extend(ios.iter().map(|key| PlistEntry { key: key.clone(), value: PlistValue::Text(why.clone()) }));
+            android_permissions.extend(android.iter().cloned());
+        }
+    }
     let mut entry = PluginEntry {
         slug: name.to_string(),
         name: display.clone(),
@@ -1298,10 +1325,11 @@ fn custom_entry(name: &str, methods: &[&str], streams: &[&str], category: Catego
         summary: format!("{display}: a native SDK behind the typed Scion plugin contract"),
         platforms: Platforms { ios: true, android: true, web: false },
         ios_frameworks: ios_frameworks.to_vec(),
-        ios_plist_keys: Vec::new(),
+        ios_plist_keys,
         ios_entitlements: Vec::new(),
-        android_permissions: Vec::new(),
+        android_permissions,
         android_maven_deps: Vec::new(),
+        android_min_sdk: None,
         android_components: Vec::new(),
         env_secrets: Vec::new(),
         optional_secrets: Vec::new(),
@@ -1311,12 +1339,18 @@ fn custom_entry(name: &str, methods: &[&str], streams: &[&str], category: Catego
         quickstart_snippet: String::new(),
         caveats: scion_plugin::Caveats::default(),
     };
-    entry.quickstart_snippet = format!(
-        "use scion_plugin_{ident}::*;\n\nfn demo() -> Result<(), PluginError> {{\n    let plugin = {ty}::linked()?;\n    let _ = plugin.{first}(&json!({{}}))?;\n    Ok(())\n}}\n",
-        ident = name.replace('-', "_"),
-        ty = generator::type_name(&entry),
-        first = methods.first().or(streams.first()).copied().unwrap_or("call"),
-    );
+    entry.check_operations()?;
+    let (ident, ty) = (name.replace('-', "_"), generator::type_name(&entry));
+    entry.quickstart_snippet = if entry.is_typed() {
+        format!(
+            "use scion_plugin_{ident}::{{NativeFailure, {ty}}};\n\n/// The plugin in this app, or why nothing of it can work here.\npub fn quickstart() -> Result<{ty}, NativeFailure> {{\n    {ty}::linked()\n}}\n"
+        )
+    } else {
+        format!(
+            "use scion_plugin_{ident}::*;\n\nfn demo() -> Result<(), PluginError> {{\n    let plugin = {ty}::linked()?;\n    let _ = plugin.{first}(&json!({{}}))?;\n    Ok(())\n}}\n",
+            first = entry.operations.first().map_or("call", |op| op.name.as_str()),
+        )
+    };
     Ok(entry)
 }
 
@@ -1337,9 +1371,8 @@ fn plugin_readme(entry: &PluginEntry, language: AndroidLanguage) -> String {
     let build = match language {
         AndroidLanguage::Java => "Every Scion build compiles both adapters into the app: the Swift with Xcode, the Java with a JDK.",
         AndroidLanguage::Kotlin => {
-            "Every iOS build compiles the Swift into the app, with Xcode. No Scion build has a Kotlin compiler, and one\n\
-             that finds the Kotlin file refuses the app: build it into an `.aar`, and pin that in `scion-plugin.toml` with\n\
-             its https URL and SHA-256."
+            "Every Scion build compiles both adapters into the app: the Swift with Xcode, the Kotlin with Gradle. Run\n\
+             `scion plugin lock` once, and commit what it writes."
         }
     };
     let ty = pascal_case(&entry.slug);
@@ -1384,18 +1417,17 @@ fn new_command(args: &[String]) -> Result<String, String> {
     let [name] = names.as_slice() else {
         return Err(format!("expected exactly one plugin name\n{USAGE}"));
     };
-    let split = |key: &str| -> Vec<&str> {
-        flags.get(key).map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
-    };
     let category: Category = flags.get("--category").copied().unwrap_or("hardware").parse()?;
-    let frameworks: Vec<String> = split("--ios-frameworks").into_iter().map(str::to_string).collect();
-    let entry = custom_entry(name, &split("--methods"), &split("--streams"), category, &frameworks)?;
+    let frameworks = flags.get("--ios-frameworks").copied().unwrap_or_default().split(',').map(str::trim);
+    let frameworks: Vec<String> = frameworks.filter(|name| !name.is_empty()).map(str::to_string).collect();
+    let operations = custom_operations(flags.get("--methods").copied(), flags.get("--streams").copied())?;
+    let entry = custom_entry(name, operations, category, &frameworks)?;
     let dir = Path::new(flags.get("--dir").copied().unwrap_or("."));
     let language = language(&flags);
     let added = new_plugin(dir, &entry, language)?;
     let (extension, compiled) = match language {
-        AndroidLanguage::Java => ("java", "`scion dev` and `scion ship` compile it"),
-        AndroidLanguage::Kotlin => ("kt", "no Scion build compiles Kotlin, and an Android build refuses the app until it is a pinned .aar"),
+        AndroidLanguage::Java => ("java", "every Android build compiles it"),
+        AndroidLanguage::Kotlin => ("kt", "every Android build compiles it, with Gradle: run `scion plugin lock` once"),
     };
     Ok(format!(
         "+ {slug}: scaffolded {path}\n    - Rust API: {path}/src/lib.rs ({ty}::linked())\n    - iOS adapter: {path}/native/ios/{ty}Plugin.swift (every iOS build compiles it)\n    - Android adapter: {path}/native/android/{ty}Plugin.{extension} ({compiled})\n    - Guide: {path}/README.md\nUpdated Cargo.toml and scion.toml.\n",
@@ -1944,28 +1976,28 @@ fn adapter_notes(entry: &PluginEntry, language: AndroidLanguage) -> Vec<String> 
     let mut notes = Vec::new();
     let name = pascal_case(&entry.slug);
     // The one that both hosts bring.
-    if entry.standing() == Standing::Partial {
+    if entry.crate_name() == crate::android_adapters::BUILT_IN {
         return notes;
     }
     if entry.platforms.android {
         let blocked = "Until it is in the app every method is blocked on Android";
+        let libraries = entry.android_maven_deps.join(", ");
+        let gradle = "Run `scion plugin lock` once, for Gradle, and commit what it writes";
         notes.push(if generator::written_android(entry).is_some() {
             let stays = if language == AndroidLanguage::Kotlin { ", in Java whatever `--kotlin` says" } else { "" };
-            format!("Android: the adapter is written{stays} (native/android/{name}Plugin.java), and `scion dev` and `scion ship` compile it into the app")
-        } else if let Some(library) = entry.android_maven_deps.first() {
-            format!(
-                "Android: write the adapter (start from adapters/android/) and build it with {library} into an .aar that \
-                 scion-plugin.toml pins: Scion compiles adapters without Maven libraries. {blocked}"
-            )
-        } else if language == AndroidLanguage::Kotlin {
-            format!(
-                "Android: write the adapter (start from adapters/android/) and build it into an .aar that \
-                 scion-plugin.toml pins: no Scion build compiles Kotlin. {blocked}"
-            )
+            let over = if libraries.is_empty() { String::new() } else { format!(" over {libraries}. {gradle}") };
+            format!("Android: the adapter is written{stays} (native/android/{name}Plugin.java), and every Android build compiles it into the app{over}")
         } else {
+            let file = if language == AndroidLanguage::Kotlin { format!("{name}Plugin.kt") } else { format!("{name}Plugin.java") };
+            let with = match (libraries.is_empty(), language) {
+                (true, AndroidLanguage::Java) => String::new(),
+                (true, AndroidLanguage::Kotlin) => format!(", with Gradle. {gradle}"),
+                (false, _) => format!(" with {libraries}. {gradle}"),
+            };
+            let with = with.trim_end_matches('.');
             format!(
-                "Android: write the adapter: start from adapters/android/{name}Plugin.java.tmpl and save it as \
-                 native/android/{name}Plugin.java, where `scion dev` and `scion ship` compile it. {blocked}"
+                "Android: write the adapter: start from adapters/android/{file}.tmpl and save it as native/android/{file}, \
+                 where every Android build compiles it{with}. {blocked}"
             )
         });
     }
@@ -1998,6 +2030,15 @@ fn relative_path(from: &Path, to: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_defect_of_an_entry_is_said_to_whoever_adds_it() {
+        let source = include_str!("../../scion-plugin/catalog.toml");
+        let planted = source.replacen("slug = \"livekit\"\n", "slug = \"livekit\"\ndefects = [\"min-sdk\"]\n", 1);
+        let catalog = PluginCatalog::parse(&planted).unwrap();
+        let notes = follow_ups(catalog.get("livekit").unwrap(), &PluginManifest::default(), PluginOrigin::Generated, AndroidLanguage::Java);
+        assert!(notes.iter().any(|note| note.starts_with("the entry is defective: its Android library needs a newer Android")), "{notes:?}");
+    }
 
     #[test]
     fn insert_key_appends_once_and_preserves_the_rest() {

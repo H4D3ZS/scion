@@ -47,6 +47,8 @@ pub(crate) struct Adapters {
     libraries: Vec<(String, String)>,
     /// `(plugin, url)` of each `.aar` they pin.
     archives: Vec<(String, String)>,
+    /// The lowest Android that the libraries run on, when one needs a newer one than Scion.
+    min_sdk: Option<u32>,
     /// What a developer should know about the plugins that bring nothing.
     pub notes: Vec<String>,
 }
@@ -73,6 +75,16 @@ pub(crate) fn find(project_root: &Path, package: &str) -> Result<Adapters, Strin
                 ));
             }
             continue;
+        }
+        if let Some(sdk) = android.min_sdk.filter(|sdk| *sdk > MIN_ANDROID_SDK) {
+            if android.maven.is_empty() && android.aar_url.is_none() {
+                return Err(format!(
+                    "{}: min_sdk = {sdk} is for a library that needs it, and there is none. Say missing(.., \"needs a newer \
+                     Android\") in the adapter instead, and the app runs on older phones without that method",
+                    plugin.name
+                ));
+            }
+            found.min_sdk = found.min_sdk.max(Some(sdk));
         }
         for library in android.maven {
             let module = check_coordinate(&library).map_err(|why| format!("{}: maven has \"{library}\": {why}", plugin.name))?;
@@ -162,6 +174,11 @@ impl Adapters {
     /// The coordinates of the Maven libraries, each once.
     pub(crate) fn coordinates(&self) -> BTreeSet<&str> {
         self.libraries.iter().map(|(_, library)| library.as_str()).collect()
+    }
+
+    /// The lowest Android an app with these adapters runs on.
+    pub(crate) fn min_sdk(&self) -> u32 {
+        self.min_sdk.unwrap_or(MIN_ANDROID_SDK)
     }
 
     /// The directories that Gradle compiles.
@@ -396,6 +413,15 @@ mod tests {
     }
 
     #[test]
+    fn a_library_can_ask_for_a_newer_android_and_an_adapter_alone_cannot() {
+        let app = App::new("maven = [\"com.pay:sdk:1.0\"]\nmin_sdk = 26");
+        app.write("plugins/pay/native/android/PayPlugin.java", PAY);
+        assert_eq!(app.find().unwrap().min_sdk(), 26);
+        app.write("plugins/pay/scion-plugin.toml", "[plugin]\nname = \"scion-plugin-pay\"\nnative = [\"android\"]\n[android]\nmin_sdk = 26\n");
+        assert!(app.find().unwrap_err().contains("missing(.., \"needs a newer Android\")"));
+    }
+
+    #[test]
     fn a_plugin_that_brings_nothing_is_named() {
         let nothing = App::new("maven = [\"com.pay:sdk:1.0\"]").find().unwrap();
         assert!(nothing.notes.len() == 1 && nothing.notes[0].contains("scion-plugin-pay: it has no Android adapter"), "{:?}", nothing.notes);
@@ -487,6 +513,10 @@ mod tests {
         let source = ScionSource::Spec("version = \"0.1\"".into());
         let catalog = PluginCatalog::builtin().unwrap();
         for entry in catalog.entries().iter().filter(|e| e.tier != PluginTier::TierA && e.platforms.android) {
+            // Written, over a library that only Gradle brings.
+            if written_android(entry).is_some() && !entry.android_maven_deps.is_empty() {
+                continue;
+            }
             let files = generate(entry, &source);
             let java = written_android(entry).map_or_else(|| scion_plugin::generator::android_adapter(entry, AndroidLanguage::Java), str::to_string);
             assert!(files.values().any(|text| *text == java), "{}", entry.slug);
@@ -499,7 +529,7 @@ mod tests {
             adapters.classes.push((entry.crate_name(), format!("dev/scion/plugin/{}/{name}Plugin", entry.slug.replace('-', "_"))));
         }
         let count = adapters.sources.len();
-        assert_eq!(count, 100, "every native entry of the catalogue that is for Android");
+        assert_eq!(count, 98, "every native entry of the catalogue that is for Android, but the two over a Maven library");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let dexes = adapters.dex(&sdk, &root, work.path()).unwrap();
         assert_eq!((dexes.len(), adapters.notes.len()), (1, 0), "{:?}", adapters.notes);

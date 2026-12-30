@@ -4,6 +4,9 @@
 import Foundation
 import UIKit
 
+/// `value` as JSON has it: a field that is absent is `null`.
+func orNull(_ value: Any?) -> Any { value ?? NSNull() }
+
 enum Work<Input> {
     case does((Input) -> Void)
     /// With the reason that the app is told, such as "needs iOS 17".
@@ -36,6 +39,16 @@ final class ScionCall {
         self.reply = reply
     }
 
+    func text(_ name: String) -> String? { args[name] as? String }
+    func int(_ name: String) -> Int? { (args[name] as? NSNumber)?.intValue }
+    func double(_ name: String) -> Double? { (args[name] as? NSNumber)?.doubleValue }
+    func bool(_ name: String) -> Bool? { (args[name] as? NSNumber)?.boolValue }
+    /// A file, named by its path or by its `file://` address.
+    func file(_ name: String) -> URL? {
+        guard let text = text(name), !text.isEmpty else { return nil }
+        return text.hasPrefix("file://") ? URL(string: text) : URL(fileURLWithPath: text)
+    }
+
     func pass(_ value: Any = NSNull()) { end("passed", value) }
     /// It ran, and the answer was no.
     func fail(_ code: String, _ message: String) { end("failed", ["code": code, "message": message]) }
@@ -47,6 +60,15 @@ final class ScionCall {
     func blocked(_ code: String, _ message: String) { end("blocked", ["code": code, "message": message]) }
     /// It was sent, and nobody knows how it ended.
     func inconclusive(_ code: String, _ message: String) { end("inconclusive", ["code": code, "message": message]) }
+
+    /// What a sheet of the system is shown over. Ask on the main thread.
+    static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        var top = (scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first)?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
 
     /// One event of a stream. Nothing is sent after the end.
     func event(_ value: Any) {

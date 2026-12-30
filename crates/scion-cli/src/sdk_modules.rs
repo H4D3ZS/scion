@@ -456,6 +456,7 @@ pub fn manifests_for(
                 activities: m.android_components.iter().map(|s| s.to_string()).collect(),
                 queries: m.android_queries.iter().map(|s| s.to_string()).collect(),
                 maven: Vec::new(),
+                min_sdk: None,
                 aar_url: None,
                 aar_sha256: None,
             },

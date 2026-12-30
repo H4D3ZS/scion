@@ -139,13 +139,14 @@ fn add_wires_three_tiers_into_an_app_that_compiles() {
     for expected in ["+ paymongo: generated", "PAYMONGO_PUBLIC_KEY", "MBXAccessToken", "pin the vendor SDK"] {
         assert!(output.contains(expected), "missing {expected} in:\n{output}");
     }
-    // Adding a native plugin is not having one: both native entries say what is still missing on each phone, the
-    // HTTP one does not. A Scion build compiles Java for Android, with no library of a vendor, and nothing for iOS.
+    // Adding a native plugin is not having one: the entry that nobody wrote says what is still missing on each phone,
+    // the one that is written says that it is, and the HTTP one says nothing of the kind.
     for (said, times) in [
-        ("Until it is in the app every method is blocked on Android", 2),
-        ("where every iOS build compiles them. Until it is in the app every method is blocked on iOS", 2),
-        ("save it as native/android/ContactsPlugin.java, where `scion dev` and `scion ship` compile it", 1),
-        ("build it with com.mapbox.maps:android:11.8.0 into an .aar", 1),
+        ("Until it is in the app every method is blocked on Android", 1),
+        ("where every iOS build compiles them. Until it is in the app every method is blocked on iOS", 1),
+        ("the adapter is written (native/android/ContactsPlugin.java)", 1),
+        ("the adapter is written (native/ios/ContactsPlugin.swift)", 1),
+        ("where every Android build compiles it with com.mapbox.maps:android:11.8.0. Run `scion plugin lock` once", 1),
     ] {
         assert_eq!(output.matches(said).count(), times, "{said}:\n{output}");
     }
@@ -214,14 +215,14 @@ fn drives_every_tier() {
     assert_eq!(payments.create_payment_method(&json!({})).unwrap()["id"], "pm_1");
     assert!(http.recorded_requests()[0].url.ends_with("/payment_methods"));
 
-    let (contacts, _) = scion_plugin_contacts::MockPlugin::new()
-        .with_response("list_contacts", json!({ "ok": true }))
-        .build();
-    assert_eq!(contacts.list_contacts(&json!({})).unwrap()["ok"], true);
+    let native = scion_plugin_contacts::ScriptedNative::new().answers("list_contacts", json!({ "contacts": [{ "given": "Ada" }] }));
+    let (contacts, _) = scion_plugin_contacts::ContactsPlugin::scripted(native);
+    assert_eq!(contacts.list_contacts(5).wait().unwrap().contacts[0]["given"], "Ada");
 
-    let (map, native) = scion_plugin_mapbox::MockPlugin::new().with_response("set_camera", json!({})).build();
-    map.set_camera(&json!({ "zoom": 12 })).unwrap();
-    assert_eq!(native.recorded_calls()[0].0, "set_camera");
+    let native = scion_plugin_mapbox::ScriptedNative::new().answers("move_camera", json!(null));
+    let (map, native) = scion_plugin_mapbox::MapboxPlugin::scripted(native);
+    map.move_camera("main", 48.85, 2.35, 12.0, true).wait().unwrap();
+    assert_eq!(native.calls()[0].0, "move_camera");
 }
 "#,
     );
@@ -481,8 +482,8 @@ fn info_shows_everything_needed_to_integrate() {
     let livekit = stdout(&["plugin", "info", "livekit"]);
     for expected in [
         "Tier:       C (Native Artifact)",
-        "Standing:   defective (no-view): the entry itself is wrong, and an adapter would inherit it",
-        "- it is something to look at, and the entry declares no native view",
+        "Standing:   missing: the contract is there and nobody has written the native half",
+        "Note:       The parameter of `participant` is JSON",
         "NSCameraUsageDescription = The camera is used",
         "UIBackgroundModes = [audio]",
         "android.permission.RECORD_AUDIO",
@@ -579,27 +580,54 @@ fn plugin_new_scaffolds_a_swift_and_a_java_adapter() {
     let word = scion(&["plugin", "new", "native", "--dir", app.0.to_str().unwrap(), "--methods", "pay"]);
     assert!(!word.status.success());
     assert!(String::from_utf8_lossy(&word.stderr).contains("a word of Java"));
-    let none = scion(&["plugin", "new", "wallet", "--dir", app.0.to_str().unwrap()]);
+    let none = scion(&["plugin", "new", "wallet", "--dir", app.0.to_str().unwrap(), "--methods", ""]);
     assert!(!none.status.success());
     assert!(String::from_utf8_lossy(&none.stderr).contains("at least one method"));
 }
 
-/// Kotlin is there for who asks, and what it costs is said: no Scion build compiles it.
+/// With no method named it has two that work, on both phones and in either language of Android. With types in the
+/// line it has the client that is awaited, and a permission brings its keys.
+#[test]
+fn plugin_new_begins_with_something_that_works() {
+    let app = App::local("sample");
+    let dir = app.0.to_str().unwrap();
+    stdout(&["plugin", "new", "greeter", "--dir", dir]);
+    stdout(&["plugin", "new", "greeter-two", "--dir", dir, "--kotlin"]);
+    let read = |plugin: &str, file: &str| app.read(&format!("plugins/scion-plugin-{plugin}/{file}"));
+    for (plugin, file) in [("greeter", "native/ios/GreeterPlugin.swift"), ("greeter", "native/android/GreeterPlugin.java"), ("greeter-two", "native/android/GreeterTwoPlugin.kt")] {
+        let adapter = read(plugin, file);
+        assert!(adapter.contains("hello call name:text -> greeting:text") && adapter.contains("ticks stream -> count:int"), "{adapter}");
+        assert!(!adapter.contains("missing(\"hello") && !adapter.contains("{{") && !adapter.contains(": .missing"), "{adapter}");
+    }
+    assert!(read("greeter", "src/lib.rs").contains("pub fn hello(&self, name: &str) -> Reply<HelloReply>"));
+
+    let methods = "lens permission NSCameraUsageDescription android.permission.CAMERA; preview view; snap call main -> jpeg:bytes";
+    stdout(&["plugin", "new", "lens", "--dir", dir, "--methods", methods]);
+    let manifest = read("lens", "scion-plugin.toml");
+    assert!(manifest.contains("\"NSCameraUsageDescription\" = \"Say here why") && manifest.contains("android.permission.CAMERA"), "{manifest}");
+    assert!(read("lens", "src/lib.rs").contains("pub fn preview_view(&self)"));
+    let error = stderr_of_failure(&["plugin", "new", "odd", "--dir", dir, "--methods", "pay call cents:number -> nothing"]);
+    assert!(error.contains("malformed field 'cents:number'"), "{error}");
+    let report = run_check(&app.0, false);
+    assert!(report.passed, "{:?}", report.diagnostics);
+}
+
+/// Kotlin is there for who asks, and what it costs is said: Gradle compiles it.
 #[test]
 fn kotlin_is_written_only_when_asked_for() {
     let app = App::local("kotlin");
     let dir = app.0.to_str().unwrap();
     let new = stdout(&["plugin", "new", "wallet", "--dir", dir, "--methods", "pay", "--kotlin"]);
-    assert!(new.contains("native/android/WalletPlugin.kt (no Scion build compiles Kotlin"), "{new}");
+    assert!(new.contains("native/android/WalletPlugin.kt (every Android build compiles it, with Gradle"), "{new}");
     let wallet = "plugins/scion-plugin-wallet";
     assert!(app.read(&format!("{wallet}/native/android/WalletPlugin.kt")).contains("class WalletPlugin : ScionPlugin(\"wallet\")"));
     assert!(app.read(&format!("{wallet}/src/lib.rs")).contains("include_str!(\"../native/android/WalletPlugin.kt\")"));
-    assert!(app.read(&format!("{wallet}/README.md")).contains("No Scion build has a Kotlin compiler"));
+    assert!(app.read(&format!("{wallet}/README.md")).contains("scion plugin lock"));
     assert!(!app.0.join(wallet).join("native/android/WalletPlugin.java").exists());
 
-    let added = stdout(&["plugin", "add", "contacts", "device-power", "--dir", dir, "--kotlin"]);
-    assert!(added.contains("no Scion build compiles Kotlin. Until it is in the app every method is blocked on Android"), "{added}");
-    assert!(app.0.join(".scion/plugins/scion-plugin-contacts/adapters/android/ContactsPlugin.kt.tmpl").is_file());
+    let added = stdout(&["plugin", "add", "ble", "device-power", "--dir", dir, "--kotlin"]);
+    assert!(added.contains("compiles it, with Gradle. Run `scion plugin lock` once"), "{added}");
+    assert!(app.0.join(".scion/plugins/scion-plugin-ble/adapters/android/BlePlugin.kt.tmpl").is_file());
     // The one that is written is in Java, and saying Kotlin does not lose it.
     assert!(added.contains("the adapter is written, in Java whatever `--kotlin` says"), "{added}");
     assert!(app.0.join(".scion/plugins/scion-plugin-device-power/native/android/DevicePowerPlugin.java").is_file());
@@ -656,8 +684,7 @@ fn add_refuses_what_the_framework_has_and_what_cannot_be_built() {
     let output = stdout(&["plugin", "add", "paymongo", "mapbox", "onesignal", "--dir", dir]);
     for expected in [
         "tested against a generated mock only",
-        "the entry is defective: it is something to look at, and the entry declares no native view",
-        "the entry is defective: the entry sets `aps-environment` itself",
+        "note: The view's parameters are JSON",
         "note: On iOS, images, delivery receipts and badges need a notification service extension",
     ] {
         assert!(output.contains(expected), "missing {expected} in:\n{output}");

@@ -1,0 +1,10 @@
+[package]
+name = "scion-plugin-rating-prompt"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native App Store and Play Store review prompt"
+
+[dependencies]
+scion-plugin = { path = "../../../../../crates/scion-plugin" }
+serde_json = "1.0"

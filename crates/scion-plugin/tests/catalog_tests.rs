@@ -206,7 +206,7 @@ fn privacy_sensitive_plugins_declare_their_usage_descriptions_and_permissions() 
     const TRACKING: &str = "NSUserTrackingUsageDescription";
     let ios: &[(&str, &[&str])] = &[
         (CAMERA, &[
-            "camera", "qr-scanner", "doc-scanner", "ar-view", "face-liveness", "vision-ocr",
+            "camera", "qr-scanner", "doc-scanner", "ar-view", "face-liveness",
             "mlkit-ocr", "mediapipe", "kyc-persona", "livekit", "daily-webrtc", "agora",
             "twilio-rtc",
         ]),
@@ -229,7 +229,6 @@ fn privacy_sensitive_plugins_declare_their_usage_descriptions_and_permissions() 
         ("NSCalendarsFullAccessUsageDescription", &["calendar"]),
         // Scion apps run on iOS 15 and 16, which still read the older key.
         ("NSCalendarsUsageDescription", &["calendar"]),
-        ("NSRemindersUsageDescription", &["calendar"]),
         ("NSMotionUsageDescription", &["compass-motion"]),
         (TRACKING, &[
             "app-tracking", "admob", "applovin-max", "unity-levelplay", "branch", "appsflyer",
@@ -243,6 +242,11 @@ fn privacy_sensitive_plugins_declare_their_usage_descriptions_and_permissions() 
                 "{slug} must declare {key}"
             );
         }
+    }
+
+    // They read files, and events. Text for a question that nothing asks would tell the user and App Review otherwise.
+    for (slug, key) in [("vision-ocr", CAMERA), ("image-editor", "NSPhotoLibraryAddUsageDescription"), ("calendar", "NSRemindersUsageDescription")] {
+        assert!(entry(slug).ios_plist_keys.iter().all(|p| p.key != key), "{slug} has no call that needs {key}");
     }
 
     let android: &[(&str, &[&str])] = &[
@@ -361,11 +365,10 @@ fn every_entry_has_a_standing_and_none_is_verified_on_every_phone() {
             *defects.entry(defect.key()).or_default() += 1;
         }
     }
-    let expected = [("defective", 24), ("delegated", 14), ("missing", 69), ("partial", 40), ("unsupported", 2), ("verified-android", 1)];
-    assert_eq!(counts, BTreeMap::from(expected), "one ran on Android, nothing is verified on every phone, and 150 in all");
+    let expected = [("delegated", 14), ("missing", 82), ("partial", 51), ("unsupported", 2), ("verified-android", 1)];
+    assert_eq!(counts, BTreeMap::from(expected));
     assert_eq!(counts.values().sum::<usize>(), 150);
-    let expected = [("coordinates", 2), ("firebase-key", 6), ("min-sdk", 1), ("no-view", 11), ("push-environment", 7)];
-    assert_eq!(defects, BTreeMap::from(expected));
+    assert_eq!(defects, BTreeMap::new(), "the 24 entries that were wrong are corrected");
 
     // What the framework has is named, and is there.
     let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scion-platform/src/sdk");
@@ -386,13 +389,21 @@ fn every_entry_has_a_standing_and_none_is_verified_on_every_phone() {
     }
 
     // The standing is read from the entry where it can be, so it cannot be forgotten.
-    assert_eq!(entry("fcm").defects(), [Defect::PushEnvironment, Defect::FirebaseKey]);
-    assert_eq!(entry("health-connect").standing(), Standing::Defective(vec![Defect::MinSdk]));
+    let source = include_str!("../catalog.toml");
+    let planted = source
+        .replace("ios_entitlements = [\"aps-environment=development\"]", "ios_entitlements = [\"aps-environment=production\"]")
+        .replace("env_secrets = [\"ONESIGNAL_APP_ID\"]", "env_secrets = [\"ONESIGNAL_APP_ID\", \"FIREBASE_API_KEY\"]")
+        .replace("android_min_sdk = \"26\"", "defects = [\"min-sdk\"]");
+    let planted = PluginCatalog::parse(&planted).unwrap();
+    let planted = |slug: &str| planted.get(slug).unwrap();
+    assert_eq!(planted("onesignal").defects(), [Defect::PushEnvironment, Defect::FirebaseKey]);
+    assert_eq!(planted("health-connect").standing(), Standing::Defective(vec![Defect::MinSdk]));
     // A defect does not hide that the framework has it, and the other way round.
-    assert!(matches!(entry("apns").standing(), Standing::Delegated { .. }));
-    assert_eq!(entry("apns").defects(), [Defect::PushEnvironment]);
-    // The only plugin whose native half exists, and nobody has run it against a phone's keychain from here.
+    assert!(matches!(planted("apns").standing(), Standing::Delegated { .. }));
+    assert_eq!(planted("apns").defects(), [Defect::PushEnvironment]);
+    // Both hosts bring its native half, and nobody has run it against a phone's keychain from here.
     assert_eq!(entry("secure-storage").standing(), Standing::Partial);
+    assert_eq!(entry("health-connect").android_min_sdk, Some(26));
     // It has a half on both phones, and one of them has run. The word `verified` alone would cover the other.
     let power = entry("device-power").standing();
     let Standing::VerifiedOn { phone: Phone::Android, not_on: Phone::Ios, evidence } = &power else { panic!("{power:?}") };
@@ -410,8 +421,8 @@ fn a_vendor_sdk_is_not_listed_as_the_operating_system() {
     assert_eq!(entry("revenuecat").android_maven_deps, ["com.revenuecat.purchases:purchases:11.12.0"]);
     assert_eq!(entry("onesignal").android_maven_deps, ["com.onesignal:OneSignal:5.11.2"]);
     for slug in ["adapty", "qonversion"] {
-        assert!(entry(slug).android_maven_deps.is_empty(), "{slug}: Play Billing is not the vendor's library");
-        assert_eq!(entry(slug).defects(), [Defect::Coordinates], "{slug}");
+        let libraries = &entry(slug).android_maven_deps;
+        assert!(libraries.len() == 1 && libraries[0].starts_with(&format!("io.{slug}")), "{slug}: Play Billing is not the vendor's library: {libraries:?}");
     }
     for slug in ["revenuecat", "adapty", "qonversion", "onesignal"] {
         assert_eq!(entry(slug).tier, PluginTier::TierC, "{slug}");
@@ -428,9 +439,10 @@ fn a_caveat_the_entry_contradicts_is_refused() {
     };
     // From the start of a line: the head of the file shows the same lines in a comment.
     for (from, to, why) in [
-        ("\ndefects = [\"min-sdk\"]", "\ndefects = [\"firebase-key\"]", "read from the entry itself"),
-        ("\ndefects = [\"min-sdk\"]", "\ndefects = [\"slow\"]", "unknown defect"),
-        ("\ndefects = [\"min-sdk\"]", "\ndefects = [\"min-sdk\", \"min-sdk\"]", "listed twice"),
+        ("\nandroid_min_sdk = \"26\"", "\ndefects = [\"firebase-key\"]", "read from the entry itself"),
+        ("\nandroid_min_sdk = \"26\"", "\ndefects = [\"slow\"]", "unknown defect"),
+        ("\nandroid_min_sdk = \"26\"", "\ndefects = [\"min-sdk\", \"min-sdk\"]", "listed twice"),
+        ("\nandroid_min_sdk = \"26\"", "\nandroid_min_sdk = \"eight\"", "no number of an Android API"),
         ("\ndelegated_to = \"sdk::camera\"", "\ndelegated_to = \"\"", "must be a string that says something"),
         ("\ndelegated_to = \"sdk::camera\"", "\ndelegated_to = \"sdk::camera\"\nunsupported = \"x\"", "not both"),
     ] {
@@ -462,10 +474,7 @@ fn a_caveat_the_entry_contradicts_is_refused() {
         assert!(error.contains(why), "{to}: {error}");
     }
     // An entry that names its library has its coordinates.
-    let adapty = "slug = \"adapty\"";
-    let at = source.find(adapty).unwrap();
-    let rest = source[at..].replacen("android_maven_deps = []", "android_maven_deps = [\"io.adapty:android-sdk:1.0.0\"]", 1);
-    let error = PluginCatalog::parse(&format!("{}{rest}", &source[..at])).map(|_| ()).unwrap_err().to_string();
+    let error = refused("slug = \"adapty\"\n", "slug = \"adapty\"\ndefects = [\"coordinates\"]\n").unwrap_err();
     assert!(error.contains("'coordinates' is listed and the entry names a library"), "{error}");
 }
 
@@ -492,5 +501,5 @@ fn the_readme_gives_the_standing_of_the_catalogue_as_it_is() {
         let said = format!(" {} {words}", count(key));
         assert!(line.contains(&said) || line.contains(&format!("entries,{said}")), "the README does not say `{}`: {line}", said.trim());
     }
-    assert!(line.contains("Of the 150 entries") && line.contains("on iOS every native plugin is *blocked*"), "{line}");
+    assert!(line.contains("Of the 150 entries") && line.contains("until an adapter is written its plugin is *blocked*"), "{line}");
 }

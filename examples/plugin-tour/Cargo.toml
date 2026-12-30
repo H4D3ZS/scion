@@ -1,0 +1,25 @@
+[package]
+name = "plugin-tour"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "One section for each plugin of the catalogue whose native half is written, with what its calls answered and in which of the six states."
+
+[lib]
+name = "plugin_tour"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+scion.workspace = true
+scion-plugin-text-to-speech = { path = ".scion/plugins/scion-plugin-text-to-speech" }
+scion-plugin-vision-ocr = { path = ".scion/plugins/scion-plugin-vision-ocr" }
+scion-plugin-apple-mapkit = { path = ".scion/plugins/scion-plugin-apple-mapkit" }
+scion-plugin-pdf-kit = { path = ".scion/plugins/scion-plugin-pdf-kit" }
+scion-plugin-image-editor = { path = ".scion/plugins/scion-plugin-image-editor" }
+scion-plugin-apple-fm = { path = ".scion/plugins/scion-plugin-apple-fm" }
+scion-plugin-app-tracking = { path = ".scion/plugins/scion-plugin-app-tracking" }
+scion-plugin-contacts = { path = ".scion/plugins/scion-plugin-contacts" }
+scion-plugin-calendar = { path = ".scion/plugins/scion-plugin-calendar" }
+scion-plugin-passkeys = { path = ".scion/plugins/scion-plugin-passkeys" }
+scion-plugin-rating-prompt = { path = ".scion/plugins/scion-plugin-rating-prompt" }

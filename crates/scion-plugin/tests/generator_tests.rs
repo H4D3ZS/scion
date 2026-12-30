@@ -92,11 +92,23 @@ fn output_is_deterministic_safe_and_complete() {
     }
 }
 
-/// An adapter with a body has run (`verified_on` in the catalogue).
+/// These have a native half with a body. The catalogue says of each where it has run, if it has.
 #[test]
 fn a_written_adapter_comes_as_a_source_and_only_with_its_own_table() {
-    let written: Vec<&str> = entries().iter().filter(|entry| written_android(entry).is_some()).map(|entry| entry.slug.as_str()).collect();
-    assert_eq!(written, ["device-power"]);
+    let written = |of: fn(&PluginEntry) -> Option<&'static str>| {
+        let mut slugs: Vec<&str> = entries().iter().filter(|entry| of(entry).is_some()).map(|entry| entry.slug.as_str()).collect();
+        slugs.sort_unstable();
+        slugs.join(" ")
+    };
+    assert_eq!(written(written_ios), "app-tracking apple-fm apple-mapkit calendar contacts device-power image-editor passkeys pdf-kit rating-prompt text-to-speech vision-ocr");
+    assert_eq!(written(written_android), "calendar contacts device-power image-editor passkeys pdf-kit rating-prompt text-to-speech");
+    // A half that is written is there for every phone the entry is for, and has a body for each line or says why not.
+    for entry in entries().iter().filter(|entry| written_ios(entry).is_some() || written_android(entry).is_some()) {
+        assert_eq!((written_ios(entry).is_some(), written_android(entry).is_some()), (entry.platforms.ios, entry.platforms.android), "{}", entry.slug);
+        for source in [written_ios(entry), written_android(entry)].into_iter().flatten() {
+            assert!(!source.contains("not written yet"), "{}", entry.slug);
+        }
+    }
     let power = entries().iter().find(|entry| entry.slug == "device-power").unwrap();
     for language in [AndroidLanguage::Java, AndroidLanguage::Kotlin] {
         let files = generate_in(power, &source(), language);
@@ -115,15 +127,18 @@ fn a_written_adapter_comes_as_a_source_and_only_with_its_own_table() {
     assert_eq!((written_ios(&other), written_android(&other)), (None, None));
 }
 
-/// `examples/plugin-probe` ran on a device with the crate that `scion plugin add device-power` writes. If the
-/// generator or the adapter changes, the probe has to have the new one (`scion plugin add device-power --force
-/// --dir examples/plugin-probe`), and what was seen on the device was seen with the old one.
+/// `examples/plugin-probe` and `examples/plugin-tour` run the crates that `scion plugin add` writes, one for each entry
+/// with a body. If the generator or an adapter changes, they have to have the new one (`scion plugin add <slug>
+/// --force --dir examples/plugin-tour`), and what was seen on a device was seen with the old one.
 #[test]
-fn the_probe_has_the_crate_that_the_generator_writes() {
-    let power = entries().iter().find(|entry| entry.slug == "device-power").unwrap();
-    let dir = workspace_root().join("examples/plugin-probe/.scion/plugins/scion-plugin-device-power");
-    for (path, contents) in generate(power, &ScionSource::Path("../../../../../crates".into())) {
-        assert_eq!(fs::read_to_string(dir.join(&path)).unwrap_or_default(), contents, "{path}");
+fn the_examples_have_the_crates_that_the_generator_writes() {
+    let written = entries().iter().filter(|entry| written_ios(entry).is_some() || written_android(entry).is_some());
+    for entry in written {
+        let app = if entry.slug == "device-power" { "plugin-probe" } else { "plugin-tour" };
+        let dir = workspace_root().join("examples").join(app).join(".scion/plugins").join(entry.crate_name());
+        for (path, contents) in generate(entry, &ScionSource::Path("../../../../../crates".into())) {
+            assert_eq!(fs::read_to_string(dir.join(&path)).unwrap_or_default(), contents, "{}: {path}", entry.slug);
+        }
     }
 }
 

@@ -1,0 +1,96 @@
+[app]
+name = "Plugin Tour"
+bundle_id = "dev.scion.plugin-tour"
+
+[ota.allowed_plugins]
+text-to-speech = true
+vision-ocr = true
+apple-mapkit = true
+pdf-kit = true
+image-editor = true
+apple-fm = true
+app-tracking = true
+contacts = true
+calendar = true
+passkeys = true
+rating-prompt = true
+
+[plugins.text-to-speech]
+crate = "scion-plugin-text-to-speech"
+tier = "B"
+path = ".scion/plugins/scion-plugin-text-to-speech"
+
+[plugins.vision-ocr]
+crate = "scion-plugin-vision-ocr"
+tier = "B"
+path = ".scion/plugins/scion-plugin-vision-ocr"
+
+[plugins.apple-mapkit]
+crate = "scion-plugin-apple-mapkit"
+tier = "B"
+path = ".scion/plugins/scion-plugin-apple-mapkit"
+
+[plugins.apple-mapkit.ios.info_plist]
+"NSLocationWhenInUseUsageDescription" = "Your location is used to show where you are and what is nearby."
+
+[plugins.pdf-kit]
+crate = "scion-plugin-pdf-kit"
+tier = "B"
+path = ".scion/plugins/scion-plugin-pdf-kit"
+
+[plugins.image-editor]
+crate = "scion-plugin-image-editor"
+tier = "B"
+path = ".scion/plugins/scion-plugin-image-editor"
+
+[plugins.apple-fm]
+crate = "scion-plugin-apple-fm"
+tier = "B"
+path = ".scion/plugins/scion-plugin-apple-fm"
+
+[plugins.app-tracking]
+crate = "scion-plugin-app-tracking"
+tier = "B"
+path = ".scion/plugins/scion-plugin-app-tracking"
+
+[plugins.app-tracking.ios.info_plist]
+"NSUserTrackingUsageDescription" = "Your device identifier is used to measure and personalize the ads you see."
+
+[plugins.contacts]
+crate = "scion-plugin-contacts"
+tier = "B"
+path = ".scion/plugins/scion-plugin-contacts"
+
+[plugins.contacts.ios.info_plist]
+"NSContactsUsageDescription" = "Your contacts are used to find and invite people you know."
+
+[plugins.contacts.android]
+permissions = ["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"]
+
+[plugins.calendar]
+crate = "scion-plugin-calendar"
+tier = "B"
+path = ".scion/plugins/scion-plugin-calendar"
+
+[plugins.calendar.ios.info_plist]
+"NSCalendarsFullAccessUsageDescription" = "Your calendar is used to show and add events that you choose."
+"NSCalendarsUsageDescription" = "Your calendar is used to show and add events that you choose."
+
+[plugins.calendar.android]
+permissions = ["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"]
+
+[plugins.passkeys]
+crate = "scion-plugin-passkeys"
+tier = "B"
+path = ".scion/plugins/scion-plugin-passkeys"
+
+[plugins.passkeys.ios.entitlements]
+"com.apple.developer.associated-domains" = ["webcredentials:example.com"]
+
+[plugins.passkeys.android]
+permissions = ["android.permission.INTERNET"]
+
+[plugins.rating-prompt]
+crate = "scion-plugin-rating-prompt"
+tier = "B"
+path = ".scion/plugins/scion-plugin-rating-prompt"

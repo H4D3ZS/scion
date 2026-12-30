@@ -35,8 +35,10 @@
 # These optional lines say what the other fields cannot:
 #   delegated_to = "sdk::camera"   the framework has it; `scion plugin add` refuses the entry and names the module
 #   unsupported  = "..."           it needs something no Scion build makes; refused as well
-#   defects      = ["no-view"]     also "min-sdk" and "coordinates". A literal `aps-environment` and a
-#                                  FIREBASE_API_KEY read at run time are defects too, and are read from the entry
+#   defects      = ["no-view"]     also "min-sdk" and "coordinates". An `aps-environment` other than `development`,
+#                                  which only asks for push, and a FIREBASE_API_KEY read at run time are defects
+#                                  too, and are read from the entry
+#   android_min_sdk = "26"         the lowest Android its library runs on, when that is not Scion's own lowest
 #   verified     = "docs/..."      where the evidence is that an HTTP client ran against the real service. No entry has it
 #   verified_on  = ["android docs/..."]  the same for a native half, phone by phone: what ran on Android says
 #                                  nothing of iOS, and the standing then says "verified on Android only"
@@ -165,12 +167,11 @@ category = "payments"
 tier = "C"
 summary = "Adapty paywalls, subscription profiles and A/B tested offers over native billing"
 platforms = ["ios", "android"]
-defects = ["coordinates"]
 ios_frameworks = ["StoreKit"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
-android_maven_deps = []
+android_maven_deps = ["io.adapty:android-sdk:4.9.1"]
 env_secrets = ["ADAPTY_PUBLIC_SDK_KEY"]
 operations = ["get_paywall call", "make_purchase call", "restore_purchases call", "get_profile call"]
 quickstart_snippet = '''
@@ -218,12 +219,11 @@ category = "payments"
 tier = "C"
 summary = "Qonversion subscription products, entitlements and experiments over native billing"
 platforms = ["ios", "android"]
-defects = ["coordinates"]
 ios_frameworks = ["StoreKit"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "com.android.vending.BILLING"]
-android_maven_deps = []
+android_maven_deps = ["io.qonversion.android.sdk:sdk:9.8.0"]
 env_secrets = ["QONVERSION_PROJECT_KEY"]
 operations = ["offerings call", "purchase call", "check_entitlements call", "restore_purchases call"]
 quickstart_snippet = '''
@@ -545,20 +545,22 @@ category = "auth"
 tier = "B"
 summary = "WebAuthn passkey registration and assertion"
 platforms = ["ios", "android"]
+note = "Options and credentials are the JSON of WebAuthn, as a server speaks it. The domain has to name the app, and the app the domain."
 ios_frameworks = ["AuthenticationServices"]
 ios_plist_keys = []
 ios_entitlements = ["com.apple.developer.associated-domains=[webcredentials:example.com]"]
 android_permissions = ["android.permission.INTERNET"]
-android_maven_deps = ["androidx.credentials:credentials:1.3.0", "androidx.credentials:credentials-play-services-auth:1.3.0"]
+android_maven_deps = ["androidx.credentials:credentials:1.5.0", "androidx.credentials:credentials-play-services-auth:1.5.0"]
 env_secrets = []
-operations = ["register call", "authenticate call"]
+operations = ["register call main deadline=none options:json -> credential:json", "authenticate call main deadline=none options:json -> credential:json"]
 quickstart_snippet = '''
-use scion_plugin_passkeys::{PasskeysPlugin, PluginError, json};
+use scion_plugin_passkeys::{NativeFailure, PasskeysPlugin, json};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = PasskeysPlugin::linked()?;
-    let result = plugin.register(&json!({ "challenge": "base64url-challenge", "rp_id": "example.com" }))?;
-    println!("{result}");
+    let options = json!({ "rpId": "example.com", "challenge": "c2VydmVyIGNoYWxsZW5nZQ" });
+    let signed = plugin.authenticate(&options).await?;
+    println!("{}", signed.credential);
     Ok(())
 }
 '''
@@ -626,19 +628,19 @@ category = "auth"
 tier = "C"
 summary = "Firebase Authentication email, phone and federated sign-in"
 platforms = ["ios", "android"]
+note = "Firebase takes its project from GoogleService-Info.plist on iOS and from the google-services values on Android, which are in the app and no secret."
 ios_frameworks = ["FirebaseAuth", "FirebaseCore"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET"]
 android_maven_deps = ["com.google.firebase:firebase-auth:23.1.0"]
-env_secrets = ["FIREBASE_API_KEY"]
+env_secrets = []
 operations = ["sign_in_with_email call", "sign_in_with_credential call", "verify_phone_number call", "sign_out call", "watch_auth_state stream"]
 quickstart_snippet = '''
-use scion_plugin_firebase_auth::{Credentials, FirebaseAuthPlugin, PluginError, SecureStorage, json};
+use scion_plugin_firebase_auth::{FirebaseAuthPlugin, PluginError, json};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub fn quickstart() -> Result<(), PluginError> {
     let plugin = FirebaseAuthPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
     let result = plugin.sign_in_with_email(&json!({ "email": "user@example.com", "password": "correct horse" }))?;
     println!("{result}");
     Ok(())
@@ -906,19 +908,19 @@ category = "backend"
 tier = "C"
 summary = "Cloud Firestore realtime documents with offline persistence"
 platforms = ["ios", "android"]
+note = "Firebase takes its project from GoogleService-Info.plist on iOS and from the google-services values on Android, which are in the app and no secret."
 ios_frameworks = ["FirebaseFirestore", "FirebaseCore"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
 android_maven_deps = ["com.google.firebase:firebase-firestore:25.1.1"]
-env_secrets = ["FIREBASE_API_KEY"]
+env_secrets = []
 operations = ["get_document call", "set_document call", "query call", "delete_document call", "watch_query stream"]
 quickstart_snippet = '''
-use scion_plugin_firestore::{Credentials, FirestorePlugin, PluginError, SecureStorage, json};
+use scion_plugin_firestore::{FirestorePlugin, PluginError, json};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub fn quickstart() -> Result<(), PluginError> {
     let plugin = FirestorePlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
     let result = plugin.get_document(&json!({ "path": "users/user_1" }))?;
     println!("{result}");
     Ok(())
@@ -932,19 +934,19 @@ category = "backend"
 tier = "C"
 summary = "Firebase Realtime Database synchronized JSON tree"
 platforms = ["ios", "android"]
+note = "Firebase takes its project from GoogleService-Info.plist on iOS and from the google-services values on Android, which are in the app and no secret."
 ios_frameworks = ["FirebaseDatabase", "FirebaseCore"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
 android_maven_deps = ["com.google.firebase:firebase-database:21.0.0"]
-env_secrets = ["FIREBASE_API_KEY"]
+env_secrets = []
 operations = ["get_value call", "set_value call", "update_children call", "watch_value stream"]
 quickstart_snippet = '''
-use scion_plugin_firebase_rtdb::{Credentials, FirebaseRtdbPlugin, PluginError, SecureStorage, json};
+use scion_plugin_firebase_rtdb::{FirebaseRtdbPlugin, PluginError, json};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub fn quickstart() -> Result<(), PluginError> {
     let plugin = FirebaseRtdbPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
     let result = plugin.get_value(&json!({ "path": "rooms/room_1" }))?;
     println!("{result}");
     Ok(())
@@ -1272,7 +1274,7 @@ platforms = ["ios"]
 delegated_to = "sdk::push"
 ios_frameworks = ["UserNotifications", "UIKit"]
 ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
-ios_entitlements = ["aps-environment=production"]
+ios_entitlements = ["aps-environment=development"]
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
@@ -1295,20 +1297,19 @@ category = "messaging"
 tier = "C"
 summary = "Firebase Cloud Messaging tokens, topics and messages"
 platforms = ["ios", "android"]
-note = "On Android it needs a service class and a newer DataStore for 16 KB pages."
+note = "Firebase takes its project from GoogleService-Info.plist on iOS and from the google-services values on Android, which are in the app and no secret. On Android it also needs a service class and a newer DataStore for 16 KB pages."
 ios_frameworks = ["FirebaseMessaging", "FirebaseCore", "UserNotifications"]
 ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
-ios_entitlements = ["aps-environment=production"]
+ios_entitlements = ["aps-environment=development"]
 android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
 android_maven_deps = ["com.google.firebase:firebase-messaging:24.1.0"]
-env_secrets = ["FIREBASE_API_KEY"]
+env_secrets = []
 operations = ["request_permission call", "get_token call", "subscribe_to_topic call", "watch_messages stream"]
 quickstart_snippet = '''
-use scion_plugin_fcm::{Credentials, FcmPlugin, PluginError, SecureStorage, json};
+use scion_plugin_fcm::{FcmPlugin, PluginError, json};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub fn quickstart() -> Result<(), PluginError> {
     let plugin = FcmPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
     let result = plugin.request_permission(&json!({ "provisional": false }))?;
     println!("{result}");
     Ok(())
@@ -1325,7 +1326,7 @@ platforms = ["ios", "android"]
 note = "On iOS, images, delivery receipts and badges need a notification service extension, and no Scion build makes one."
 ios_frameworks = ["UserNotifications", "UIKit"]
 ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
-ios_entitlements = ["aps-environment=production"]
+ios_entitlements = ["aps-environment=development"]
 android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
 android_maven_deps = ["com.onesignal:OneSignal:5.11.2"]
 env_secrets = ["ONESIGNAL_APP_ID"]
@@ -1381,7 +1382,7 @@ summary = "Braze customer engagement push, in-app messages and content cards"
 platforms = ["ios", "android"]
 ios_frameworks = ["BrazeKit", "BrazeUI"]
 ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
-ios_entitlements = ["aps-environment=production"]
+ios_entitlements = ["aps-environment=development"]
 android_permissions = ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"]
 android_maven_deps = ["com.braze:android-sdk-ui:33.1.0"]
 env_secrets = ["BRAZE_API_KEY"]
@@ -1436,7 +1437,7 @@ summary = "CleverTap engagement profiles, events and push campaigns"
 platforms = ["ios", "android"]
 ios_frameworks = ["CleverTapSDK"]
 ios_plist_keys = ["UIBackgroundModes=[remote-notification]"]
-ios_entitlements = ["aps-environment=production"]
+ios_entitlements = ["aps-environment=development"]
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.POST_NOTIFICATIONS"]
 android_maven_deps = ["com.clevertap.android:clevertap-android-sdk:7.0.3"]
 env_secrets = ["CLEVERTAP_ACCOUNT_TOKEN"]
@@ -1518,7 +1519,7 @@ platforms = ["ios"]
 unsupported = "a Live Activity is drawn by a widget extension of the app, and the one kind of extension a Scion build makes is a notification service, in a build with Xcode and with no plugin's adapter in it"
 ios_frameworks = ["ActivityKit", "WidgetKit"]
 ios_plist_keys = ["NSSupportsLiveActivities=true"]
-ios_entitlements = ["aps-environment=production"]
+ios_entitlements = ["aps-environment=development"]
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
@@ -1572,19 +1573,19 @@ category = "analytics"
 tier = "C"
 summary = "Firebase Crashlytics native crash reporting"
 platforms = ["ios", "android"]
+note = "Firebase takes its project from GoogleService-Info.plist on iOS and from the google-services values on Android, which are in the app and no secret."
 ios_frameworks = ["FirebaseCrashlytics", "FirebaseCore"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET"]
 android_maven_deps = ["com.google.firebase:firebase-crashlytics:19.3.0", "com.google.firebase:firebase-crashlytics-ndk:19.3.0"]
-env_secrets = ["FIREBASE_API_KEY"]
+env_secrets = []
 operations = ["record_error call", "log call", "set_user_id call", "set_custom_key call"]
 quickstart_snippet = '''
-use scion_plugin_crashlytics::{CrashlyticsPlugin, Credentials, PluginError, SecureStorage, json};
+use scion_plugin_crashlytics::{CrashlyticsPlugin, PluginError, json};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub fn quickstart() -> Result<(), PluginError> {
     let plugin = CrashlyticsPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
     let result = plugin.record_error(&json!({ "message": "checkout failed" }))?;
     println!("{result}");
     Ok(())
@@ -1822,19 +1823,19 @@ category = "analytics"
 tier = "C"
 summary = "Firebase and Google Analytics event logging"
 platforms = ["ios", "android"]
+note = "Firebase takes its project from GoogleService-Info.plist on iOS and from the google-services values on Android, which are in the app and no secret."
 ios_frameworks = ["FirebaseAnalytics", "FirebaseCore"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"]
 android_maven_deps = ["com.google.firebase:firebase-analytics:22.1.2"]
-env_secrets = ["FIREBASE_API_KEY"]
+env_secrets = []
 operations = ["log_event call", "set_user_property call", "set_user_id call"]
 quickstart_snippet = '''
-use scion_plugin_firebase_analytics::{Credentials, FirebaseAnalyticsPlugin, PluginError, SecureStorage, json};
+use scion_plugin_firebase_analytics::{FirebaseAnalyticsPlugin, PluginError, json};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub fn quickstart() -> Result<(), PluginError> {
     let plugin = FirebaseAnalyticsPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
     let result = plugin.log_event(&json!({ "name": "purchase", "params": { "value": 9.99 } }))?;
     println!("{result}");
     Ok(())
@@ -1994,21 +1995,22 @@ category = "maps"
 tier = "B"
 summary = "Native MKMapView maps, annotations and local search on iOS"
 platforms = ["ios"]
-defects = ["no-view"]
+note = "The view's parameters are JSON: latitude, longitude, span_meters, markers, style, shows_user, name. For shows_user ask with `sdk::location` first."
 ios_frameworks = ["MapKit", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
 ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["set_region call", "add_annotations call", "search call", "watch_region stream"]
+operations = ["map view", "search call main query:text latitude:float? longitude:float? -> places:json[]", "directions call main from_latitude:float from_longitude:float to_latitude:float to_longitude:float walking:bool -> meters:float seconds:float points:json[]", "watch_map stream main samples -> map:text event:text marker:text? latitude:float longitude:float span_meters:float"]
 quickstart_snippet = '''
-use scion_plugin_apple_mapkit::{AppleMapkitPlugin, PluginError, json};
+use scion_plugin_apple_mapkit::{AppleMapkitPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+/// Mount the slot with `cx.platform_view_with(plugin.map_view()?, r#"{"latitude":48.85,"longitude":2.35,"span_meters":4000}"#)`.
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = AppleMapkitPlugin::linked()?;
-    let result = plugin.set_region(&json!({ "latitude": 14.5995, "longitude": 120.9842, "span": 0.05 }))?;
-    println!("{result}");
+    let found = plugin.search("museum", Some(48.85), Some(2.35)).await?;
+    println!("{} places", found.places.len());
     Ok(())
 }
 '''
@@ -2020,22 +2022,20 @@ category = "maps"
 tier = "C"
 summary = "Google Maps SDK map views, markers and camera control"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "The view's parameters are JSON: latitude, longitude, zoom, markers, style and name, which tells two maps apart in `watch_map`."
 ios_frameworks = ["GoogleMaps", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"]
 android_maven_deps = ["com.google.android.gms:play-services-maps:19.0.0"]
 env_secrets = ["GOOGLE_MAPS_API_KEY"]
-operations = ["set_camera call", "add_markers call", "add_polyline call", "watch_map_events stream"]
+operations = ["map view", "move_camera call main map:text latitude:float longitude:float zoom:float animated:bool -> nothing", "watch_map stream main samples -> map:text event:text marker:text? latitude:float longitude:float zoom:float"]
 quickstart_snippet = '''
-use scion_plugin_google_maps::{Credentials, GoogleMapsPlugin, PluginError, SecureStorage, json};
+use scion_plugin_google_maps::{GoogleMapsPlugin, NativeFailure};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = GoogleMapsPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
-    let result = plugin.set_camera(&json!({ "latitude": 14.5995, "longitude": 120.9842, "zoom": 12 }))?;
-    println!("{result}");
+    plugin.move_camera("main", 48.85, 2.35, 12.0, true).await?;
     Ok(())
 }
 '''
@@ -2047,22 +2047,20 @@ category = "maps"
 tier = "C"
 summary = "Mapbox vector maps, styles and camera animations"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "The view's parameters are JSON: latitude, longitude, zoom, markers, style and name, which tells two maps apart in `watch_map`."
 ios_frameworks = ["MapboxMaps", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "MBXAccessToken=REPLACE_WITH_MAPBOX_PUBLIC_TOKEN"]
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"]
 android_maven_deps = ["com.mapbox.maps:android:11.8.0"]
 env_secrets = ["MAPBOX_PUBLIC_TOKEN"]
-operations = ["set_camera call", "set_style call", "add_annotations call", "watch_map_events stream"]
+operations = ["map view", "move_camera call main map:text latitude:float longitude:float zoom:float animated:bool -> nothing", "watch_map stream main samples -> map:text event:text marker:text? latitude:float longitude:float zoom:float"]
 quickstart_snippet = '''
-use scion_plugin_mapbox::{Credentials, MapboxPlugin, PluginError, SecureStorage, json};
+use scion_plugin_mapbox::{MapboxPlugin, NativeFailure};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = MapboxPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
-    let result = plugin.set_camera(&json!({ "latitude": 14.5995, "longitude": 120.9842, "zoom": 12 }))?;
-    println!("{result}");
+    plugin.move_camera("main", 48.85, 2.35, 12.0, true).await?;
     Ok(())
 }
 '''
@@ -2074,21 +2072,20 @@ category = "maps"
 tier = "C"
 summary = "MapLibre Native open-source vector maps"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "The view's parameters are JSON: latitude, longitude, zoom, markers, style and name, which tells two maps apart in `watch_map`."
 ios_frameworks = ["MapLibre", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby."]
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"]
 android_maven_deps = ["org.maplibre.gl:android-sdk:11.6.1"]
 env_secrets = []
-operations = ["set_camera call", "set_style call", "add_annotations call", "watch_map_events stream"]
+operations = ["map view", "move_camera call main map:text latitude:float longitude:float zoom:float animated:bool -> nothing", "watch_map stream main samples -> map:text event:text marker:text? latitude:float longitude:float zoom:float"]
 quickstart_snippet = '''
-use scion_plugin_maplibre::{MaplibrePlugin, PluginError, json};
+use scion_plugin_maplibre::{MaplibrePlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = MaplibrePlugin::linked()?;
-    let result = plugin.set_camera(&json!({ "latitude": 14.5995, "longitude": 120.9842, "zoom": 12 }))?;
-    println!("{result}");
+    plugin.move_camera("main", 48.85, 2.35, 12.0, true).await?;
     Ok(())
 }
 '''
@@ -2232,22 +2229,22 @@ category = "maps"
 tier = "C"
 summary = "Mapbox Navigation turn-by-turn voice guidance"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "`navigation` is the vendor's own guidance view. Navigation goes on in the background, so Android shows a notification for it."
 ios_frameworks = ["MapboxNavigationCore", "MapboxNavigationUIKit", "CoreLocation"]
 ios_plist_keys = ["NSLocationWhenInUseUsageDescription=Your location is used to show where you are and what is nearby.", "NSLocationAlwaysAndWhenInUseUsageDescription=Your location is used in the background to alert you when you arrive at or leave a place.", "UIBackgroundModes=[location,audio]", "MBXAccessToken=REPLACE_WITH_MAPBOX_PUBLIC_TOKEN"]
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_LOCATION", "android.permission.POST_NOTIFICATIONS"]
 android_maven_deps = ["com.mapbox.navigationcore:android:3.5.0"]
 env_secrets = ["MAPBOX_PUBLIC_TOKEN"]
-operations = ["request_route call", "start_navigation call", "stop_navigation call", "watch_progress stream"]
+operations = ["navigation view", "request_route call from_latitude:float from_longitude:float to_latitude:float to_longitude:float -> meters:float seconds:float geometry:text", "start_navigation call main -> nothing", "stop_navigation call main -> nothing", "watch_progress stream main latest -> meters_left:float seconds_left:float instruction:text? meters_to_turn:float?"]
 quickstart_snippet = '''
-use scion_plugin_turn_by_turn::{Credentials, PluginError, SecureStorage, TurnByTurnPlugin, json};
+use scion_plugin_turn_by_turn::{NativeFailure, TurnByTurnPlugin};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = TurnByTurnPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
-    let result = plugin.request_route(&json!({ "origin": [120.98, 14.59], "destination": [121.05, 14.55] }))?;
-    println!("{result}");
+    let route = plugin.request_route(48.85, 2.35, 48.87, 2.30).await?;
+    println!("{} m", route.meters);
+    plugin.start_navigation().await?;
     Ok(())
 }
 '''
@@ -2391,20 +2388,22 @@ category = "media"
 tier = "B"
 summary = "On-device image crop, rotate, resize and filter"
 platforms = ["ios", "android"]
-ios_frameworks = ["CoreImage", "ImageIO", "Photos"]
-ios_plist_keys = ["NSPhotoLibraryAddUsageDescription=Edited images that you save are added to your photo library."]
+note = "The filters are grayscale, sepia, invert, brightness and contrast. `sdk::media_library` saves the result among the photos."
+ios_frameworks = ["CoreImage"]
+ios_plist_keys = []
 ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["crop call", "resize call", "rotate call", "apply_filter call", "save_to_library call"]
+operations = ["crop call path:text x:int y:int width:int height:int -> path:text width:int height:int", "resize call path:text width:int height:int -> path:text width:int height:int", "rotate call path:text quarter_turns:int -> path:text width:int height:int", "apply_filter call path:text filter:text amount:float -> path:text width:int height:int"]
 quickstart_snippet = '''
-use scion_plugin_image_editor::{ImageEditorPlugin, PluginError, json};
+use scion_plugin_image_editor::{ImageEditorPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = ImageEditorPlugin::linked()?;
-    let result = plugin.crop(&json!({ "uri": "file:///photo.jpg", "x": 0, "y": 0, "width": 512, "height": 512 }))?;
-    println!("{result}");
+    let small = plugin.resize("/photo.jpg", 640, 480).await?;
+    let gray = plugin.apply_filter(&small.path, "grayscale", 1.0).await?;
+    println!("{}", gray.path);
     Ok(())
 }
 '''
@@ -2607,21 +2606,22 @@ category = "media"
 tier = "B"
 summary = "PDF rendering, page thumbnails and text extraction"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "The view's parameters are JSON: path, and page counted from 0. Android has the text of a page since Android 15."
 ios_frameworks = ["PDFKit"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["open call", "render_page call", "extract_text call"]
+operations = ["document view", "page_count call path:text -> pages:int", "page_text call path:text page:int -> text:text", "render_page call main path:text page:int width:int -> png:bytes width:int height:int", "watch_document stream main latest -> page:int pages:int"]
 quickstart_snippet = '''
-use scion_plugin_pdf_kit::{PdfKitPlugin, PluginError, json};
+use scion_plugin_pdf_kit::{NativeFailure, PdfKitPlugin};
 
-pub fn quickstart() -> Result<(), PluginError> {
+/// Mount the slot with `cx.platform_view_with(plugin.document_view()?, r#"{"path":"/manual.pdf"}"#)`.
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = PdfKitPlugin::linked()?;
-    let result = plugin.open(&json!({ "uri": "file:///document.pdf" }))?;
-    println!("{result}");
+    let first = plugin.page_text("/manual.pdf", 0).await?;
+    println!("{}", first.text);
     Ok(())
 }
 '''
@@ -2683,21 +2683,21 @@ category = "media"
 tier = "B"
 summary = "Augmented-reality world tracking and object placement"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "`place_anchor` takes a point of the view, in its own units, and answers with no id when there is no surface behind it."
 ios_frameworks = ["ARKit", "RealityKit"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to place virtual objects in your surroundings."]
 ios_entitlements = []
 android_permissions = ["android.permission.CAMERA"]
 android_maven_deps = ["com.google.ar:core:1.47.0"]
 env_secrets = []
-operations = ["start_session call", "place_anchor call", "remove_anchor call", "watch_planes stream"]
+operations = ["scene view", "place_anchor call main x:float y:float -> id:text?", "remove_anchor call main id:text -> nothing", "watch_planes stream main latest -> planes:json[]"]
 quickstart_snippet = '''
-use scion_plugin_ar_view::{ArViewPlugin, PluginError, json};
+use scion_plugin_ar_view::{ArViewPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = ArViewPlugin::linked()?;
-    let result = plugin.start_session(&json!({ "plane_detection": "horizontal" }))?;
-    println!("{result}");
+    let anchor = plugin.place_anchor(180.0, 320.0).await?;
+    println!("{:?}", anchor.id);
     Ok(())
 }
 '''
@@ -2819,20 +2819,22 @@ category = "ai"
 tier = "B"
 summary = "Apple Intelligence on-device foundation models"
 platforms = ["ios"]
+note = "It needs iOS 26 and a device with Apple Intelligence turned on. Each event of the stream has the whole text so far."
 ios_frameworks = ["FoundationModels"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["availability call", "respond call", "stream_response stream"]
+operations = ["availability call -> available:bool reason:text?", "respond call deadline=none prompt:text instructions:text? -> text:text", "stream_response stream latest prompt:text instructions:text? -> text:text"]
 quickstart_snippet = '''
-use scion_plugin_apple_fm::{AppleFmPlugin, PluginError, json};
+use scion_plugin_apple_fm::{AppleFmPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = AppleFmPlugin::linked()?;
-    let result = plugin.availability(&json!({ "locale": "en" }))?;
-    println!("{result}");
+    if plugin.availability().await?.available {
+        println!("{}", plugin.respond("Name three fruits", None).await?.text);
+    }
     Ok(())
 }
 '''
@@ -2944,20 +2946,21 @@ category = "ai"
 tier = "B"
 summary = "On-device text recognition with Apple Vision"
 platforms = ["ios"]
-ios_frameworks = ["Vision", "VisionKit"]
-ios_plist_keys = ["NSCameraUsageDescription=The camera is used to analyze what you point it at, on this device."]
+note = "It reads a picture that is a file. A live camera picture is not in it: `sdk::camera` takes the picture."
+ios_frameworks = ["Vision"]
+ios_plist_keys = []
 ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["recognize_text call", "supported_languages call", "watch_live_text stream"]
+operations = ["recognize_text call path:text languages:text[] -> text:text lines:json[]", "supported_languages call -> languages:text[]"]
 quickstart_snippet = '''
-use scion_plugin_vision_ocr::{PluginError, VisionOcrPlugin, json};
+use scion_plugin_vision_ocr::{NativeFailure, VisionOcrPlugin};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = VisionOcrPlugin::linked()?;
-    let result = plugin.recognize_text(&json!({ "uri": "file:///receipt.jpg", "languages": ["en-US"] }))?;
-    println!("{result}");
+    let page = plugin.recognize_text("file:///receipt.jpg", &["en-US"]).await?;
+    println!("{}", page.text);
     Ok(())
 }
 '''
@@ -3020,20 +3023,21 @@ category = "ai"
 tier = "B"
 summary = "Speech synthesis with the system voices"
 platforms = ["ios", "android"]
+note = "`rate` and `pitch` are multiples of the voice's own. `voice` is a voice's id or a language such as en-US."
 ios_frameworks = ["AVFAudio"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["speak call", "stop call", "voices call", "watch_utterances stream"]
+operations = ["speak call main deadline=none text:text voice:text? rate:float? pitch:float? -> finished:bool", "stop call main -> nothing", "voices call main language:text? -> voices:json[]", "watch_speech stream main samples -> event:text start:int? length:int?"]
 quickstart_snippet = '''
-use scion_plugin_text_to_speech::{PluginError, TextToSpeechPlugin, json};
+use scion_plugin_text_to_speech::{NativeFailure, TextToSpeechPlugin};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = TextToSpeechPlugin::linked()?;
-    let result = plugin.speak(&json!({ "text": "Hello from Scion", "voice": "en-US" }))?;
-    println!("{result}");
+    let spoken = plugin.speak("Hello from Scion", Some("en-US"), None, None).await?;
+    println!("said to the end: {}", spoken.finished);
     Ok(())
 }
 '''
@@ -3145,22 +3149,22 @@ category = "rtc"
 tier = "C"
 summary = "LiveKit WebRTC audio, video and data rooms"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "The parameter of `participant` is JSON with `id`: whose video it shows, and the user's own without one."
 ios_frameworks = ["LiveKit", "AVFoundation"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio]"]
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.BLUETOOTH_CONNECT"]
 android_maven_deps = ["io.livekit:livekit-android:2.11.0"]
 env_secrets = ["LIVEKIT_ACCESS_TOKEN"]
-operations = ["connect call", "set_camera_enabled call", "set_microphone_enabled call", "disconnect call", "watch_room stream"]
+operations = ["participant view", "connect call deadline=none url:text -> room:text", "set_camera_enabled call enabled:bool -> nothing", "set_microphone_enabled call enabled:bool -> nothing", "disconnect call -> nothing", "watch_room stream ordered -> event:text participant:text?"]
 quickstart_snippet = '''
-use scion_plugin_livekit::{Credentials, LivekitPlugin, PluginError, SecureStorage, json};
+use scion_plugin_livekit::{LivekitPlugin, NativeFailure};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = LivekitPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
-    let result = plugin.connect(&json!({ "url": "wss://project.livekit.cloud" }))?;
-    println!("{result}");
+    let joined = plugin.connect("wss://example.livekit.cloud").await?;
+    println!("{}", joined.room);
+    plugin.set_camera_enabled(true).await?;
     Ok(())
 }
 '''
@@ -3172,22 +3176,22 @@ category = "rtc"
 tier = "C"
 summary = "Daily WebRTC video calls"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "The parameter of `participant` is JSON with `id`: whose video it shows, and the user's own without one."
 ios_frameworks = ["Daily", "AVFoundation"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio,voip]"]
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS"]
 android_maven_deps = ["co.daily:client:0.26.0"]
 env_secrets = ["DAILY_MEETING_TOKEN"]
-operations = ["join call", "leave call", "set_inputs_enabled call", "watch_participants stream"]
+operations = ["participant view", "join call deadline=none url:text -> participant:text", "leave call -> nothing", "set_inputs_enabled call camera:bool microphone:bool -> nothing", "watch_participants stream latest -> participants:json[]"]
 quickstart_snippet = '''
-use scion_plugin_daily_webrtc::{Credentials, DailyWebrtcPlugin, PluginError, SecureStorage, json};
+use scion_plugin_daily_webrtc::{DailyWebrtcPlugin, NativeFailure};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = DailyWebrtcPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
-    let result = plugin.join(&json!({ "url": "https://team.daily.co/room" }))?;
-    println!("{result}");
+    let joined = plugin.join("https://example.daily.co/room").await?;
+    println!("{}", joined.participant);
+    plugin.set_inputs_enabled(true, true).await?;
     Ok(())
 }
 '''
@@ -3199,22 +3203,21 @@ category = "rtc"
 tier = "C"
 summary = "Agora real-time voice, video and live streaming"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "The parameter of `video` is JSON with `uid`: whose video it shows, and the user's own for 0."
 ios_frameworks = ["AgoraRtcKit", "AVFoundation"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio]"]
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.BLUETOOTH_CONNECT"]
 android_maven_deps = ["io.agora.rtc:full-sdk:4.5.0"]
 env_secrets = ["AGORA_APP_ID", "AGORA_TOKEN?"]
-operations = ["join_channel call", "leave_channel call", "mute_local_audio call", "watch_events stream"]
+operations = ["video view", "join_channel call deadline=none channel:text uid:int -> uid:int", "leave_channel call -> nothing", "mute_local_audio call muted:bool -> nothing", "watch_events stream ordered -> event:text uid:int?"]
 quickstart_snippet = '''
-use scion_plugin_agora::{AgoraPlugin, Credentials, PluginError, SecureStorage, json};
+use scion_plugin_agora::{AgoraPlugin, NativeFailure};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = AgoraPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
-    let result = plugin.join_channel(&json!({ "channel": "room_1", "uid": 0 }))?;
-    println!("{result}");
+    let joined = plugin.join_channel("lobby", 0).await?;
+    println!("{}", joined.uid);
     Ok(())
 }
 '''
@@ -3226,22 +3229,21 @@ category = "rtc"
 tier = "C"
 summary = "Twilio Programmable Video and Voice"
 platforms = ["ios", "android"]
-defects = ["no-view"]
+note = "The parameter of `video` is JSON with `participant`: whose video it shows, and the user's own without one."
 ios_frameworks = ["TwilioVideo", "TwilioVoice", "AVFoundation"]
 ios_plist_keys = ["NSCameraUsageDescription=The camera is used to share your video during calls.", "NSMicrophoneUsageDescription=The microphone is used so that others can hear you during calls.", "UIBackgroundModes=[audio,voip]"]
 ios_entitlements = []
 android_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.BLUETOOTH_CONNECT"]
 android_maven_deps = ["com.twilio:video-android:7.8.0", "com.twilio:voice-android:6.7.1"]
 env_secrets = ["TWILIO_ACCESS_TOKEN"]
-operations = ["connect_room call", "start_call call", "disconnect call", "watch_events stream"]
+operations = ["video view", "connect_room call deadline=none room:text -> room:text", "start_call call deadline=none to:text -> call:text", "disconnect call -> nothing", "watch_events stream ordered -> event:text participant:text?"]
 quickstart_snippet = '''
-use scion_plugin_twilio_rtc::{Credentials, PluginError, SecureStorage, TwilioRtcPlugin, json};
+use scion_plugin_twilio_rtc::{NativeFailure, TwilioRtcPlugin};
 
-pub fn quickstart<S: SecureStorage>(keychain: &S) -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = TwilioRtcPlugin::linked()?;
-    plugin.configure(&Credentials::load(keychain)?)?;
-    let result = plugin.connect_room(&json!({ "room": "daily-standup" }))?;
-    println!("{result}");
+    let joined = plugin.connect_room("lobby").await?;
+    println!("{}", joined.room);
     Ok(())
 }
 '''
@@ -3339,7 +3341,7 @@ summary = "PushKit VoIP push token registration and wake-ups"
 platforms = ["ios"]
 ios_frameworks = ["PushKit", "CallKit"]
 ios_plist_keys = ["UIBackgroundModes=[voip]"]
-ios_entitlements = ["aps-environment=production"]
+ios_entitlements = ["aps-environment=development"]
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
@@ -3492,20 +3494,20 @@ category = "growth"
 tier = "B"
 summary = "Native App Store and Play Store review prompt"
 platforms = ["ios", "android"]
+note = "The system decides whether it shows the question and tells nobody, so a call that passed says that it was asked."
 ios_frameworks = ["StoreKit"]
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = []
 android_maven_deps = ["com.google.android.play:review:2.0.2"]
 env_secrets = []
-operations = ["request_review call", "open_store_page call"]
+operations = ["request_review call main -> nothing", "open_store_page call main app_id:text -> nothing"]
 quickstart_snippet = '''
-use scion_plugin_rating_prompt::{PluginError, RatingPromptPlugin, json};
+use scion_plugin_rating_prompt::{NativeFailure, RatingPromptPlugin};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = RatingPromptPlugin::linked()?;
-    let result = plugin.request_review(&json!({ "after_launches": 5 }))?;
-    println!("{result}");
+    plugin.request_review().await?;
     Ok(())
 }
 '''
@@ -3696,13 +3698,13 @@ category = "hardware"
 tier = "C"
 summary = "Android Health Connect activity and vitals records"
 platforms = ["android"]
-defects = ["min-sdk"]
-note = "The library is an alpha and needs Android 8 (API 26); Scion supports Android 7 (API 24)."
+android_min_sdk = "26"
+note = "Its library needs Android 8, so an app that has this plugin does too. The app also has to show why it reads health data, in an activity of its own."
 ios_frameworks = []
 ios_plist_keys = []
 ios_entitlements = []
 android_permissions = ["android.permission.health.READ_STEPS", "android.permission.health.READ_HEART_RATE", "android.permission.health.WRITE_STEPS"]
-android_maven_deps = ["androidx.health.connect:connect-client:1.1.0-alpha11"]
+android_maven_deps = ["androidx.health.connect:connect-client:1.1.0"]
 env_secrets = []
 operations = ["request_permission call", "read_records call", "insert_records call"]
 quickstart_snippet = '''
@@ -3723,20 +3725,22 @@ category = "hardware"
 tier = "B"
 summary = "Address book reading, search and contact picker"
 platforms = ["ios", "android"]
+note = "A contact is JSON: id, given, family, phones, emails. The picker is iOS only and needs no permission."
 ios_frameworks = ["Contacts", "ContactsUI"]
 ios_plist_keys = ["NSContactsUsageDescription=Your contacts are used to find and invite people you know."]
 ios_entitlements = []
 android_permissions = ["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"]
 android_maven_deps = []
 env_secrets = []
-operations = ["request_permission call", "list_contacts call", "search call", "pick_contact call", "create_contact call"]
+operations = ["contacts permission NSContactsUsageDescription android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS", "list_contacts call limit:int -> contacts:json[]", "search_contacts call name:text -> contacts:json[]", "create_contact call given:text family:text phone:text? email:text? -> id:text", "delete_contact call id:text -> nothing", "pick_contact call main deadline=none -> contact:json"]
 quickstart_snippet = '''
-use scion_plugin_contacts::{ContactsPlugin, PluginError, json};
+use scion_plugin_contacts::{ContactsPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = ContactsPlugin::linked()?;
-    let result = plugin.request_permission(&json!({ "fields": ["name", "phone"] }))?;
-    println!("{result}");
+    println!("{:?}", plugin.request_contacts().await?);
+    let found = plugin.search_contacts("Ada").await?;
+    println!("{} people", found.contacts.len());
     Ok(())
 }
 '''
@@ -3746,22 +3750,24 @@ slug = "calendar"
 name = "Calendar"
 category = "hardware"
 tier = "B"
-summary = "Calendar events and reminders"
+summary = "Calendar events"
 platforms = ["ios", "android"]
-ios_frameworks = ["EventKit", "EventKitUI"]
-ios_plist_keys = ["NSCalendarsFullAccessUsageDescription=Your calendar is used to show and add events that you choose.", "NSCalendarsUsageDescription=Your calendar is used to show and add events that you choose.", "NSRemindersFullAccessUsageDescription=Your reminders are used to show and add tasks that you choose.", "NSRemindersUsageDescription=Your reminders are used to show and add tasks that you choose."]
+note = "An event is JSON: id, title, starts_ms, ends_ms, is_all_day, place, calendar. Reminders are not in it: Android has none."
+ios_frameworks = ["EventKit"]
+ios_plist_keys = ["NSCalendarsFullAccessUsageDescription=Your calendar is used to show and add events that you choose.", "NSCalendarsUsageDescription=Your calendar is used to show and add events that you choose."]
 ios_entitlements = []
 android_permissions = ["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"]
 android_maven_deps = []
 env_secrets = []
-operations = ["request_permission call", "list_events call", "create_event call", "delete_event call"]
+operations = ["calendar permission NSCalendarsFullAccessUsageDescription NSCalendarsUsageDescription android.permission.READ_CALENDAR android.permission.WRITE_CALENDAR", "list_events call from_ms:int to_ms:int -> events:json[]", "create_event call title:text starts_ms:int ends_ms:int place:text? notes:text? -> id:text", "delete_event call id:text -> nothing"]
 quickstart_snippet = '''
-use scion_plugin_calendar::{CalendarPlugin, PluginError, json};
+use scion_plugin_calendar::{CalendarPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = CalendarPlugin::linked()?;
-    let result = plugin.request_permission(&json!({ "reminders": false }))?;
-    println!("{result}");
+    println!("{:?}", plugin.request_calendar().await?);
+    let event = plugin.create_event("Tea", 1_800_000_000_000, 1_800_003_600_000, None, None).await?;
+    println!("{}", event.id);
     Ok(())
 }
 '''
@@ -4014,14 +4020,14 @@ ios_entitlements = []
 android_permissions = []
 android_maven_deps = []
 env_secrets = []
-operations = ["status call", "request_authorization call"]
+operations = ["tracking permission NSUserTrackingUsageDescription", "advertising_id call -> id:text?"]
 quickstart_snippet = '''
-use scion_plugin_app_tracking::{AppTrackingPlugin, PluginError, json};
+use scion_plugin_app_tracking::{AppTrackingPlugin, NativeFailure};
 
-pub fn quickstart() -> Result<(), PluginError> {
+pub async fn quickstart() -> Result<(), NativeFailure> {
     let plugin = AppTrackingPlugin::linked()?;
-    let result = plugin.status(&json!({ "include_idfa": false }))?;
-    println!("{result}");
+    println!("{:?}", plugin.request_tracking().await?);
+    println!("{:?}", plugin.advertising_id().await?.id);
     Ok(())
 }
 '''

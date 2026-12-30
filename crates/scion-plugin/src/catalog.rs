@@ -424,7 +424,8 @@ pub struct Operation {
 }
 
 impl Operation {
-    fn parse(raw: &str, tier: PluginTier) -> Result<Self, String> {
+    /// Reads one line of `operations`, for an entry of `tier`.
+    pub fn parse(raw: &str, tier: PluginTier) -> Result<Self, String> {
         let words: Vec<&str> = raw.split_whitespace().collect();
         let kind = match (tier, &words[..]) {
             (PluginTier::TierA, [_, method, path, rest @ ..]) if path.starts_with('/') => {
@@ -566,8 +567,8 @@ impl AuthSpec {
 pub enum Defect {
     /// It is something to look at, and its contract declares no native view.
     NoView,
-    /// It sets `aps-environment` itself. The provisioning profile decides that, and adding a plugin must
-    /// not decide what a store build is signed for.
+    /// It names a push service. The provisioning profile decides which one an app is signed for, so a plugin
+    /// only asks for push, with `aps-environment=development`, and the signer writes the one that is right.
     PushEnvironment,
     /// It reads `FIREBASE_API_KEY` as a secret at run time. It is no secret, and Firebase starts on
     /// Android before Rust could hand it over.
@@ -598,8 +599,8 @@ impl Defect {
         match self {
             Self::NoView => "it is something to look at, and the entry declares no native view: there are calls and nothing to show",
             Self::PushEnvironment => {
-                "the entry sets `aps-environment` itself; the provisioning profile decides that, and a plugin must not \
-                 decide what a store build is signed for"
+                "the entry names a push service; the provisioning profile decides which one, and a plugin only asks for \
+                 push, with `aps-environment=development`"
             }
             Self::FirebaseKey => {
                 "the entry reads FIREBASE_API_KEY as a secret at run time; it is no secret, and Firebase starts on \
@@ -679,8 +680,8 @@ pub enum Standing {
         /// Where the evidence is.
         evidence: String,
     },
-    /// It works as far as it was tried: an HTTP client against a mock that the same generator writes,
-    /// or a native half that both hosts bring. Nobody has run it against the service.
+    /// It is written and works as far as it was tried: an HTTP client against a mock that the same generator
+    /// writes, a native half that both hosts bring, or one that compiles. Nobody has run it against the real thing.
     Partial,
     /// The entry itself is wrong.
     Defective(Vec<Defect>),
@@ -727,7 +728,7 @@ impl Standing {
                 let (on, off) = (phone.name(), not_on.name());
                 format!("verified on {on} only ({evidence}): on {off} nothing of it has run")
             }
-            Self::Partial => "partial: tested against a generated mock only; nobody has run it against the service".to_string(),
+            Self::Partial => "partial: it is written, and tried against a generated mock only; nobody has run it against the real thing".to_string(),
             Self::Defective(defects) => {
                 let what: Vec<&str> = defects.iter().map(|defect| defect.key()).collect();
                 format!("defective ({}): the entry itself is wrong, and an adapter would inherit it", what.join(", "))
@@ -764,6 +765,8 @@ pub struct PluginEntry {
     pub android_permissions: Vec<String>,
     /// Maven coordinates.
     pub android_maven_deps: Vec<String>,
+    /// The lowest Android its library runs on, when that is not Scion's own lowest.
+    pub android_min_sdk: Option<u32>,
     /// XML fragments for the manifest's `<application>` element.
     pub android_components: Vec<String>,
     /// `SecureStorage` keys the plugin reads.
@@ -800,7 +803,8 @@ impl PluginEntry {
 
     /// What is wrong with the entry: what the catalogue says, and what its own fields show.
     pub fn defects(&self) -> Vec<Defect> {
-        let sets_push = self.ios_entitlements.iter().any(|entry| entry.key == "aps-environment");
+        let asks = PlistValue::Text("development".to_string());
+        let sets_push = self.ios_entitlements.iter().any(|entry| entry.key == "aps-environment" && entry.value != asks);
         let firebase = self.tier != PluginTier::TierA && self.env_secrets.iter().any(|key| key == "FIREBASE_API_KEY");
         Defect::ALL
             .into_iter()
@@ -828,7 +832,7 @@ impl PluginEntry {
             Standing::Verified { evidence: evidence.clone() }
         } else if let Some(standing) = self.verified_on() {
             standing
-        } else if self.tier == PluginTier::TierA || self.slug == BUILT_IN {
+        } else if self.tier == PluginTier::TierA || self.slug == BUILT_IN || crate::generator::is_written(self) {
             Standing::Partial
         } else {
             Standing::Missing
@@ -860,7 +864,10 @@ impl PluginEntry {
     }
 
     /// What the parser of one operation cannot see: that they fit each other and the rest of the entry.
-    fn check_operations(&self) -> Result<(), String> {
+    ///
+    /// # Errors
+    /// What does not fit.
+    pub fn check_operations(&self) -> Result<(), String> {
         let untyped = |op: &&Operation| matches!(op.kind, OperationKind::Call | OperationKind::Stream);
         if self.is_typed() && let Some(op) = self.operations.iter().find(untyped) {
             return Err(format!("'{}' has no types and others have; give it '->' too", op.name));
@@ -1162,6 +1169,11 @@ impl Table {
             summary: self.required("summary")?,
             platforms,
             ios_frameworks: self.list("ios_frameworks")?,
+            android_min_sdk: match self.take("android_min_sdk") {
+                None => None,
+                Some(Field::Text(sdk)) => Some(sdk.parse().map_err(|_| format!("'android_min_sdk' is no number of an Android API: {sdk}"))?),
+                Some(Field::List(_)) => return Err("'android_min_sdk' must be a string".to_string()),
+            },
             ios_plist_keys: parse_plist(self.list("ios_plist_keys")?)?,
             ios_entitlements: parse_plist(self.list("ios_entitlements")?)?,
             android_permissions: self.list("android_permissions")?,

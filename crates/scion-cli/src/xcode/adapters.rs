@@ -177,6 +177,7 @@ impl<'a> Target<'a> {
 /// What Apple calls a target.
 #[derive(Debug)]
 struct Platform {
+    arch: &'static str,
     sdk: &'static str,
     /// The directory of Swift's compatibility libraries in the toolchain.
     swift: &'static str,
@@ -187,9 +188,12 @@ struct Platform {
 impl Platform {
     fn of(triple: &str) -> Result<Self, String> {
         match triple {
-            "aarch64-apple-ios" => Ok(Self { sdk: "iphoneos", swift: "iphoneos", suffix: "" }),
-            "aarch64-apple-ios-sim" => Ok(Self { sdk: "iphonesimulator", swift: "iphonesimulator", suffix: "-simulator" }),
-            "aarch64-apple-ios-macabi" => Ok(Self { sdk: "macosx", swift: "macosx", suffix: "-macabi" }),
+            "aarch64-apple-ios" => Ok(Self { arch: "arm64", sdk: "iphoneos", swift: "iphoneos", suffix: "" }),
+            "aarch64-apple-ios-sim" => Ok(Self { arch: "arm64", sdk: "iphonesimulator", swift: "iphonesimulator", suffix: "-simulator" }),
+            "aarch64-apple-ios-macabi" => Ok(Self { arch: "arm64", sdk: "macosx", swift: "macosx", suffix: "-macabi" }),
+            // A Mac with an Intel processor.
+            "x86_64-apple-ios" => Ok(Self { arch: "x86_64", sdk: "iphonesimulator", swift: "iphonesimulator", suffix: "-simulator" }),
+            "x86_64-apple-ios-macabi" => Ok(Self { arch: "x86_64", sdk: "macosx", swift: "macosx", suffix: "-macabi" }),
             _ => Err(format!("no adapter can be compiled for `{triple}`")),
         }
     }
@@ -244,7 +248,7 @@ impl Toolchain {
         }
         command.env_remove("SDKROOT").args(["--sdk", self.platform.sdk, tool]);
         if tool == "swiftc" || tool.starts_with("clang") {
-            command.arg("-target").arg(format!("arm64-apple-ios{}{}", target.minimum, self.platform.suffix));
+            command.arg("-target").arg(format!("{}-apple-ios{}{}", self.platform.arch, target.minimum, self.platform.suffix));
         }
         command
     }
@@ -715,7 +719,7 @@ mod tests {
         assert_eq!(envs, [("IPHONEOS_DEPLOYMENT_TARGET", Some("15.0")), ("SDKROOT", None)]);
     }
 
-    /// Runs `bin` as an app on this Mac until it has said `lines` or half a minute is over, and returns what it said.
+    /// Runs `bin` as an app on this Mac until it has said `lines` or a minute is over, and returns what it said.
     fn run_app(bin: &Path, lines: &[&str]) -> String {
         use std::io::{BufRead, BufReader};
         let dir = TempDirGuard::new("catalyst_app").unwrap();
@@ -736,7 +740,7 @@ mod tests {
         let (send, said) = std::sync::mpsc::channel();
         let out = BufReader::new(app.stdout.take().unwrap());
         std::thread::spawn(move || out.lines().map_while(Result::ok).try_for_each(|line| send.send(line)));
-        let (mut all, end) = (String::new(), std::time::Instant::now() + std::time::Duration::from_secs(30));
+        let (mut all, end) = (String::new(), std::time::Instant::now() + std::time::Duration::from_secs(60));
         while !lines.iter().all(|line| all.contains(line)) {
             let Ok(line) = said.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) else { break };
             all += &format!("{line}\n");
@@ -745,6 +749,38 @@ mod tests {
         let _ = app.wait();
         println!("{all}");
         all
+    }
+
+    /// What `scion plugin new` writes runs as it is: an app with it is made, built for this Mac and asked.
+    #[test]
+    #[ignore = "builds an app and opens it on this Mac"]
+    fn a_new_plugin_works_on_uikit_before_a_line_of_it_is_written() {
+        let app = TempDirGuard::new("new_plugin").unwrap();
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
+        let write = |path: &str, text: String| {
+            fs::create_dir_all(app.path().join("src")).unwrap();
+            fs::write(app.path().join(path), text).unwrap();
+        };
+        write(
+            "Cargo.toml",
+            format!("[package]\nname = \"greeting\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nscion = {{ path = \"{}\" }}\n", crates.join("scion").display()),
+        );
+        let main = "use scion::prelude::*;\nuse scion_plugin_greeter::GreeterPlugin;\n\nfn main() {\n    scion::run_app(|rt: &mut Runtime| {\n        rt.build(|cx| {\n            \
+                    cx.screen(|cx| {\n                match GreeterPlugin::linked() {\n                    Ok(plugin) => cx.spawn(async move {\n                        \
+                    println!(\"hello: {:?}\", plugin.hello(\"Ada\").await.map(|it| it.greeting));\n                        let mut ticks = plugin.watch();\n                        \
+                    println!(\"tick: {:?}\", ticks.next().await.map(|it| it.map(|it| it.count)));\n                    }),\n                    \
+                    Err(failure) => println!(\"{}\", failure.text()),\n                }\n            })\n            .id();\n        });\n    });\n}\n";
+        write("src/main.rs", main.replace("plugin.watch()", "plugin.ticks()"));
+        let new = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())).args(["run", "-q", "-p", "scion-cli", "--bin", "scion", "--", "plugin", "new", "greeter", "--dir"]).arg(app.path()).current_dir(&crates).output().unwrap();
+        assert!(new.status.success(), "{}", String::from_utf8_lossy(&new.stderr));
+
+        let linked = find(app.path(), "greeting", Archives::LeftOut).unwrap().compile(CATALYST).unwrap();
+        let mut cargo = Command::new("cargo");
+        cargo.args([linked.verb(), "--target", CATALYST.triple, "-p", "greeting"]).current_dir(app.path());
+        linked.finish(&mut cargo, "greeting");
+        let bin = crate::ship::cargo_artifact(&mut cargo, "greeting", None, "the Catalyst build failed").unwrap();
+        let said = run_app(&bin, &["hello: ", "tick: "]);
+        assert!(said.contains("hello: Ok(\"Hello Ada, from") && said.contains("tick: Some(Ok(1))"), "{said}");
     }
 
     /// `examples/plugin-probe` on UIKit, as a Mac Catalyst app: with its adapter, with one that lacks a method, and
@@ -797,6 +833,55 @@ mod tests {
         let absent = build(&Linked::default());
         let said = run_app(&absent.path().join("probe"), &["linked: "]);
         assert!(said.contains("linked: blocked (adapter_missing)"), "{said}");
+    }
+
+    /// `examples/plugin-tour` on UIKit: every plugin whose native half is written, and what it must answer on any Mac.
+    /// What depends on this Mac's network, settings or permissions is printed, and is for whoever reads it.
+    #[test]
+    #[ignore = "builds an app and opens it on this Mac"]
+    fn the_tour_of_the_written_plugins_answers_on_uikit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut adapters = find(&root, "plugin-tour", Archives::LeftOut).unwrap();
+        assert_eq!((adapters.halves.len(), adapters.notes.len()), (11, 0));
+        let linked = adapters.compile(CATALYST).unwrap();
+        assert!(adapters.notes.is_empty(), "{:?}", adapters.notes);
+        let mut cargo = Command::new("cargo");
+        cargo.args([linked.verb(), "--target", CATALYST.triple, "-p", "plugin-tour"]).current_dir(&root);
+        linked.finish(&mut cargo, "plugin-tour");
+        let bin = crate::ship::cargo_artifact(&mut cargo, "plugin-tour", None, "the Catalyst build failed").unwrap();
+        let expected = [
+            "text-to-speech.speak: passed finished=true",
+            "text-to-speech.speak (a voice that is not there): failed (no_voice)",
+            "text-to-speech.watch_speech: passed started",
+            "text-to-speech.watch_speech: passed finished",
+            "vision-ocr.recognize_text: passed 3 lines: Corner Bakery | Bread 4.50 | TOTAL 42.00",
+            "vision-ocr.recognize_text (no file): failed (no_file)",
+            "pdf-kit.page_count: passed 2",
+            "pdf-kit.page_text: passed Second page",
+            "pdf-kit.render_page: passed 306 x 396, png=true",
+            "pdf-kit.page_text (page 9): failed (no_page)",
+            "image-editor.crop: passed 300 x 200",
+            "image-editor.crop (outside): failed (outside)",
+            "image-editor.resize: passed 320 x 200",
+            "image-editor.rotate: passed 200 x 320",
+            "image-editor.apply_filter sepia: passed 320 x 200",
+            "image-editor.apply_filter vintage: unsupported (no_filter)",
+            "apple-mapkit.watch_map: passed paris",
+            "apple-mapkit.search: ",
+            "apple-mapkit.directions: ",
+            "apple-fm.availability: ",
+            "apple-fm.respond: ",
+            "app-tracking.tracking_access: passed",
+            "app-tracking.advertising_id: passed",
+            "contacts.contacts_access: passed",
+            "contacts.search_contacts: ",
+            "calendar.calendar_access: passed",
+            "calendar.list_events: ",
+            "rating-prompt.open_store_page (no number): failed (app_id)",
+        ];
+        let said = run_app(&bin, &expected);
+        let missing: Vec<&str> = expected.into_iter().filter(|line| !said.contains(line)).collect();
+        assert!(missing.is_empty(), "{missing:#?} is not in\n{said}");
     }
 
     #[test]
