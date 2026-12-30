@@ -178,6 +178,65 @@ fn toast_queue_advances_fifo_on_virtual_clock_and_invokes_action() {
     assert!(rt.enter(|| queue.is_empty()));
 }
 
+/// It filled the window: in a stack as large as the window everything that does not say otherwise is.
+#[test]
+fn a_message_covers_no_more_than_itself() {
+    let theme = Theme::light();
+    let safe_insets = Insets { top: 62.0, bottom: 34.0, ..Insets::ZERO };
+    let mut rt = Runtime::with_viewport(Viewport { width: 402.0, height: 874.0, safe_insets, ..Viewport::default() });
+    let queue = rt.build(|cx| {
+        let queue = ToastQueue::create(cx);
+        cx.zstack(move |cx| {
+            cx.view(|_| {}).width(Dimension::Percent(100.0)).height(Dimension::Percent(100.0));
+            toast_host_over(cx, queue, theme, 49.0);
+        })
+        .width(Dimension::Percent(100.0))
+        .height(Dimension::Percent(100.0));
+        queue
+    });
+    rt.enter(|| queue.show(StatusKind::Success, "Stop added"));
+    rt.flush_mutations();
+    let mut layout = scion_layout::LayoutEngine::new();
+    let _ = layout.compute(&mut rt, &mut scion_layout::MockTextMeasurer::new());
+    let pill = rt.nodes().find(|(_, n)| n.tag.as_deref() == Some("toast-host")).map(|(id, _)| id).expect("the message");
+    for id in [pill, rt.get_node(pill).and_then(|n| n.parent).expect("its place")] {
+        let frame = layout.frame(id).expect("laid out");
+        assert!(frame.height >= 44.0 && frame.height < 80.0, "{frame:?}");
+        assert!(frame.y + frame.height <= 874.0 - 34.0 - 49.0, "it lies over the tab bar: {frame:?}");
+        assert!(frame.x >= 0.0 && frame.x + frame.width <= 402.0, "{frame:?}");
+    }
+}
+
+/// A timer ends with what started it, so a message that a form sent as it closed never went away again.
+#[test]
+fn a_message_goes_when_the_page_that_sent_it_has_gone() {
+    let theme = Theme::light();
+    let mut rt = Runtime::new();
+    let (queue, page) = rt.build(|cx| {
+        let queue = ToastQueue::create(cx);
+        let page = cx.create_signal(0u32);
+        cx.vstack(move |cx| {
+            cx.dynamic(ContainerKind::VStack, move || page.get(), move |cx, _| {
+                cx.button("Save").on_tap(move || {
+                    queue.show(StatusKind::Success, "Saved");
+                    page.set(page.get_untracked() + 1);
+                })
+            });
+            toast_host(cx, queue, theme);
+        });
+        (queue, page)
+    });
+    rt.flush_mutations();
+    let save = |rt: &Runtime| rt.nodes().find(|(_, n)| n.text.as_deref() == Some("Save")).map(|(id, _)| id).expect("a button");
+    let button = save(&rt);
+    assert!(rt.tap(button));
+    rt.flush_mutations();
+    assert_eq!((rt.enter(|| page.get_untracked()), rt.enter(|| queue.len())), (1, 1));
+    assert!(rt.get_node(button).is_none(), "the button that sent it is still there");
+    rt.advance_clock(ToastQueue::DEFAULT_DURATION_MS);
+    assert!(rt.enter(|| queue.is_empty()), "the message stays for good");
+}
+
 #[test]
 fn carousel_sets_paged_tag_and_dot_taps_emit_scroll_to_x() {
     let _ = motion::drain();

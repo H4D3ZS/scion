@@ -1694,10 +1694,22 @@ impl ToastQueue {
 
     /// Creates a new [`ToastQueue`] scoped to `cx`.
     pub fn create(cx: &mut UiContext<'_>) -> Self {
-        Self {
-            items: cx.use_state(Vec::new()),
-            next_id: cx.use_state(1u64),
-        }
+        let queue = Self { items: cx.use_state(Vec::new()), next_id: cx.use_state(1u64) };
+        // The time of a message runs here and not where it was sent from. A timer ends with the part of the page that started it,
+        // and that part is often gone at once: a form that closes on "Saved", a list that is built again without its row.
+        let timed = Cell::new(0u64);
+        cx.use_effect(move || {
+            let head = queue.items.with(|items| items.first().map(|item| (item.id, item.duration_ms)));
+            let Some((id, duration_ms)) = head.filter(|(_, duration_ms)| *duration_ms > 0) else { return };
+            if timed.replace(id) != id {
+                after_ms(duration_ms, move || {
+                    if queue.items.get_untracked().first().is_some_and(|item| item.id == id) {
+                        queue.dismiss();
+                    }
+                });
+            }
+        });
+        queue
     }
 
     /// Enqueues a toast with [`Self::DEFAULT_DURATION_MS`].
@@ -1738,7 +1750,6 @@ impl ToastQueue {
     ) {
         let id = self.next_id.get_untracked();
         self.next_id.set(id.wrapping_add(1).max(1));
-        let was_empty = self.items.get_untracked().is_empty();
         self.items.update(|q| {
             q.push(ToastItem {
                 id,
@@ -1749,41 +1760,15 @@ impl ToastQueue {
                 action,
             });
         });
-        if was_empty && duration_ms > 0 {
-            self.arm_timer(id, duration_ms);
-        }
     }
 
-    fn arm_timer(self, head_id: u64, duration_ms: u64) {
-        after_ms(duration_ms, move || {
-            let matches_head = self
-                .items
-                .get_untracked()
-                .first()
-                .is_some_and(|item| item.id == head_id);
-            if matches_head {
-                self.dismiss();
+    /// Dismisses the currently visible head toast. The next one in the queue has its time from then on.
+    pub fn dismiss(self) {
+        self.items.update(|items| {
+            if !items.is_empty() {
+                items.remove(0);
             }
         });
-    }
-
-    /// Dismisses the currently visible head toast and arms the timer for the next queued toast.
-    pub fn dismiss(self) {
-        let next_head = {
-            let mut next = None;
-            self.items.update(|q| {
-                if !q.is_empty() {
-                    q.remove(0);
-                }
-                next = q.first().map(|item| (item.id, item.duration_ms));
-            });
-            next
-        };
-        if let Some((next_id, duration_ms)) = next_head
-            && duration_ms > 0
-        {
-            self.arm_timer(next_id, duration_ms);
-        }
     }
 
     /// Returns the number of queued toasts (including the visible head).
@@ -1806,6 +1791,30 @@ pub fn toast_host<'a>(
     queue: ToastQueue,
     theme: Theme,
 ) -> NodeBuilder<'a> {
+    toast_host_over(cx, queue, theme, 0.0)
+}
+
+/// [`toast_host`] with `clearance` points kept free under the message, for a tab bar that floats there.
+pub fn toast_host_over<'a>(
+    cx: &'a mut UiContext<'_>,
+    queue: ToastQueue,
+    theme: Theme,
+    clearance: f32,
+) -> NodeBuilder<'a> {
+    let below = cx.viewport().safe_insets.bottom + theme.m + clearance;
+    // As high as the message and no higher. In a stack that fills the window everything else is stretched over all of it.
+    // What is kept free is a margin, so that a touch on it goes to what is there.
+    cx.vstack(move |cx| {
+        toast_pill(cx, queue, theme);
+    })
+    .align_self(Align::End)
+    .align_items(Align::Center)
+    .padding(Insets::symmetric(0.0, theme.l))
+    .margin(Insets { bottom: below, ..Insets::ZERO })
+    .width(Dimension::Percent(100.0))
+}
+
+fn toast_pill<'a>(cx: &'a mut UiContext<'_>, queue: ToastQueue, theme: Theme) -> NodeBuilder<'a> {
     let items = queue.items;
     cx.hstack(move |cx| {
         cx.view(|_| {})
