@@ -192,15 +192,27 @@ impl IosMounter {
         }
     }
 
-    /// Whether a controller is on its way in or out, and UIKit would drop another one. Asks for a flush when
-    /// that should be over.
+    /// Whether UIKit would drop a controller that is presented now: another one is on its way in or out, or the
+    /// app is just starting and its window is not there yet. Asks for a flush when that should be over.
     pub(super) fn must_wait(&self) -> bool {
-        let Some(top) = self.root_container.window().and_then(|window| window.rootViewController()) else { return false };
-        let up = std::iter::successors(top.presentedViewController(), |shown| shown.presentedViewController());
-        let moves = up.into_iter().any(|shown| shown.isBeingPresented() || shown.isBeingDismissed());
-        if moves {
+        /// How often a window is waited for: two seconds and a half. An app has one long before, and an embedded
+        /// screen that nobody shows may never have one.
+        const PATIENCE: u8 = 20;
+        let waits = match self.root_container.window().and_then(|window| window.rootViewController()) {
+            Some(top) => {
+                self.native.no_window.set(0);
+                std::iter::successors(top.presentedViewController(), |shown| shown.presentedViewController())
+                    .any(|shown| shown.isBeingPresented() || shown.isBeingDismissed())
+            }
+            None => {
+                let times = self.native.no_window.get().saturating_add(1);
+                self.native.no_window.set(times);
+                times <= PATIENCE
+            }
+        };
+        if waits {
             crate::app::flush_later(std::time::Duration::from_millis(120));
         }
-        moves
+        waits
     }
 }

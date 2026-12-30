@@ -17,9 +17,10 @@
 //!   unless the node sets one explicitly, as with `UILabel`.
 //! - **Rich text** (`scion_layout::rich`: spans and links) keeps a real `UILabel`, hosted inside
 //!   the view and filling it, so attributed rendering and link hit-testing are unchanged.
-//! - **Button titles** (`ScionButton`) are a title-mode view filling the button: one line, centered
-//!   and middle-truncated as `UIButton` places its `titleLabel`, and not an accessibility element
-//!   (the button reads its title).
+//! - **Button titles** (`ScionButton`) are a title-mode view filling the button: centered, on one line as
+//!   `UIButton` places its `titleLabel`, on more where the button is too narrow for that and high enough
+//!   ([`wrapped_title`]), and middle-truncated otherwise. They are not an accessibility element (the button
+//!   reads its title).
 //!
 //! 100% public UIKit API; one `CALayer` per text node, as with `UILabel`.
 
@@ -38,7 +39,7 @@ use objc2_foundation::NSString;
 use objc2_ui_kit::{
     NSAttributedStringNSExtendedStringDrawing,
     NSLineBreakMode, NSObjectUIAccessibility,
-    NSStringDrawingOptions, NSTextAlignment, UIAccessibilityTraitStaticText,
+    NSStringDrawingOptions, NSTextAlignment, UIAccessibilityTraitStaticText, UIColor,
     UIAccessibilityTraits,
     UIFont, UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat,
     UIImage, UILabel, UIView, UIViewAutoresizing,
@@ -220,8 +221,49 @@ fn render(job: &Job) -> Option<Retained<UIImage>> {
     Some(unsafe { renderer.imageWithActions(RcBlock::as_ptr(&draw)) })
 }
 
+/// The lines of a title that does not fit on one, and where they begin at the side. The layout measures a title as
+/// text that wraps and makes the button as high as that. `None` where wrapping would not help: a single word, or a
+/// button that is too low.
+fn wrapped_title(text: &str, font: &UIFont, color: Option<&UIColor>, setting: &Setting, size: CGSize) -> Option<(text_layout::Lines, CGFloat)> {
+    /// Kept clear at both sides where there is room for it: a button does not say what its own padding is.
+    const SIDE: CGFloat = 8.0;
+    if !text.trim().contains(char::is_whitespace) {
+        return None;
+    }
+    let centered = Setting { align: NSTextAlignment::Center, max_lines: 0, ..*setting };
+    let string = text_layout::attributed(text, font, color, &centered);
+    [SIDE, 0.0].into_iter().find_map(|side| {
+        let block = text_layout::lay_out(&string, font, &centered, size.width - 2.0 * side);
+        (block.lines.len() > 1 && block.height <= size.height + 0.5).then_some((block, side))
+    })
+}
+
+/// Draws a title on the lines [`wrapped_title`] made of it.
+fn render_wrapped(job: &Job, block: text_layout::Lines, side: CGFloat) -> Retained<UIImage> {
+    let s = job.scale;
+    let round = move |v: CGFloat| (v * s).round() / s;
+    let top = round((job.size.height - block.height) / 2.0).max(0.0);
+    let format = UIGraphicsImageRendererFormat::new();
+    format.setScale(s);
+    format.setOpaque(false);
+    let size = CGSize::new(round(job.size.width), round(job.size.height));
+    let renderer = UIGraphicsImageRenderer::initWithSize_format(UIGraphicsImageRenderer::alloc(), size, &format);
+    let draw = RcBlock::new(move |context: std::ptr::NonNull<UIGraphicsImageRendererContext>| {
+        // SAFETY: the renderer passes a live context for the duration of the block.
+        let cg = unsafe { context.as_ref() }.CGContext();
+        CGContext::set_text_matrix(Some(&cg), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
+        for line in &block.lines {
+            CGContext::set_text_position(Some(&cg), side + line.x, round(top + line.baseline));
+            // SAFETY: drawing a valid line into the current context.
+            unsafe { line.line.draw(&cg) };
+        }
+    });
+    // SAFETY: the block runs synchronously and only draws.
+    unsafe { renderer.imageWithActions(RcBlock::as_ptr(&draw)) }
+}
+
 /// Draws `job.text` the way `UIButton` draws its title: a one-line `UILabel` sized to fit (whole
-/// points), centered in the button and middle-truncated when it does not fit. Safe on any thread.
+/// points), centered in the button. One that does not fit wraps, or is middle-truncated. Safe on any thread.
 fn render_title(job: &Job) -> Option<Retained<UIImage>> {
     let color = uicolor_from_rgba(job.color);
     let attributed = |text: &str| text_layout::attributed(text, &job.font.0, Some(&color), &job.setting);
@@ -232,6 +274,11 @@ fn render_title(job: &Job) -> Option<Retained<UIImage>> {
     let round = |v: CGFloat| (v * s).round() / s;
     // SAFETY: null out-pointers are allowed.
     let width = unsafe { line.typographic_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+    if width.ceil() > job.size.width
+        && let Some((block, side)) = wrapped_title(&job.text, &job.font.0, Some(&color), &job.setting, job.size)
+    {
+        return Some(render_wrapped(job, block, side));
+    }
     // The label is sized to fit in whole points, and centered with its origin rounded to the
     // pixel grid (`UIButton.titleLabel` frames, checked on @3x).
     let (line, label_width) = if width.ceil() > job.size.width {
@@ -562,7 +609,14 @@ impl TextViews {
         let scale = self.scale.max(1.0);
         let inner = entry.view.bounds().size.width - CGFloat::from(across);
         let width = if entry.title { CGFloat::MAX } else { (inner * scale - 0.001).ceil() / scale };
-        let fitted = if entry.title || entry.setting.is_plain() {
+        let has = entry.view.bounds().size;
+        let one_line = label.sizeThatFits(CGSize::new(CGFloat::MAX, CGFloat::MAX)).width;
+        let wrapped = (entry.title && one_line > has.width)
+            .then(|| wrapped_title(&entry.text, font, None, &entry.setting, has))
+            .flatten();
+        let fitted = if let Some((block, _)) = wrapped {
+            CGSize::new(block.width, block.height)
+        } else if entry.title || entry.setting.is_plain() {
             label.sizeThatFits(CGSize::new(width, CGFloat::MAX))
         } else {
             let string = text_layout::attributed(&entry.text, font, None, &entry.setting);
@@ -589,6 +643,12 @@ impl TextViews {
         let free = Setting { max_lines: 0, ..entry.setting };
         if entry.title {
             let line = text_layout::lay_out(&string, font, &free, 1.0e6);
+            if line.width.ceil() > has.width
+                && let Some((block, side)) = wrapped_title(&entry.text, font, None, &entry.setting, has)
+            {
+                let needs = ((block.width + 2.0 * side) as f32, block.height as f32);
+                return Some(Fit { needs, lines: block.lines.len(), cut: false, broken: None });
+            }
             let needs = (line.width.ceil() as f32 + across, line.height as f32 + down);
             return Some(Fit { needs, lines: 1, cut: line.width.ceil() > has.width, broken: None });
         }

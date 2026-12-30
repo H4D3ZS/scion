@@ -22,14 +22,15 @@ use objc2_core_graphics::{CGDataProvider, CGFont};
 use objc2_core_text::CTFontManagerRegisterGraphicsFont;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use objc2_ui_kit::{
-    UIFont, UIFontDescriptor, UIFontDescriptorFamilyAttribute, UIFontDescriptorFeatureSettingsAttribute,
+    UIAccessibilityIsBoldTextEnabled, UIFont, UIFontDescriptor, UIFontDescriptorFamilyAttribute,
+    UIFontDescriptorFeatureSettingsAttribute,
     UIFontDescriptorSystemDesignMonospaced, UIFontDescriptorSystemDesignRounded, UIFontDescriptorSystemDesignSerif,
     UIFontDescriptorTraitsAttribute, UIFontFeatureSelectorIdentifierKey, UIFontFeatureTypeIdentifierKey, UIFontWeightTrait,
 };
 use scion_core::FontWeight;
 use scion_layout::{FontFamily, TextTraits};
 
-use crate::common::css_weight_to_uikit_weight;
+use crate::common::{bolder, css_weight_to_uikit_weight};
 
 /// Fonts by family, size, weight and tabular digits. One request, one `UIFont` instance: text
 /// rendering tells fonts apart by pointer.
@@ -44,9 +45,15 @@ thread_local! {
 ///
 /// A family is, in this order: `rounded`, `serif` or `monospace` (the system's own designs), a
 /// font the app registered, a font installed on the device, or else the system font.
+///
+/// UIKit makes only its own labels bolder for Bold Text, and most of Scion's text is not one. So the font is made
+/// so here, for measuring and for drawing. A change of the setting shows when the app starts again.
 pub(crate) fn font(traits: &TextTraits, size: CGFloat, weight: u16) -> Retained<UIFont> {
     /// Sizes animate through Dynamic Type changes only, so a full cache is a rare event.
     const MAX_FONTS: usize = 256;
+    /// Read once: text that is drawn already would keep its weight, and a page would show both.
+    static BOLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let weight = if *BOLD.get_or_init(|| UIAccessibilityIsBoldTextEnabled()) { bolder(weight) } else { weight };
     let size = size.max(1.0);
     let tabular = traits.tabular_numerals;
     let Some(family) = traits.family else {

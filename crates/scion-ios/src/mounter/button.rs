@@ -72,7 +72,10 @@ impl ScionButton {
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(ButtonIvars::default());
         // SAFETY: `initWithFrame:` is UIView's designated initializer (a custom-type button).
-        unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] }
+        let button: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] };
+        // The pointer of a trackpad takes the shape of the button. Nobody sees it on a phone.
+        button.setPointerInteractionEnabled(true);
+        button
     }
 
     /// Adopts the title view drawn by `TextViews`.

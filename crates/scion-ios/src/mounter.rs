@@ -45,11 +45,12 @@ use objc2_ui_kit::{
     NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
     UIAccessibilityIdentification, UIAccessibilityIsReduceMotionEnabled, UIAccessibilityPostNotification,
     UIAccessibilityScreenChangedNotification, UIActivityIndicatorView,
-    UIColor, UIControl, UIControlEvents, UIEdgeInsets, UIGestureRecognizerState, UIImage,
+    UIColor, UIControl, UIControlEvents, UIDevice, UIEdgeInsets, UIPointerInteraction, UIUserInterfaceIdiom, UIGestureRecognizerState, UIImage,
     UIImageView, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UILabel,
     UILongPressGestureRecognizer, UINavigationController,
     UINotificationFeedbackGenerator, UINotificationFeedbackType, UIRefreshControl, UIReturnKeyType, UIScrollEdgeElementContainerInteraction,
-    UIScrollView, UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode,
+    UIScrollView, UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDecelerationRateFast, UIScrollViewDecelerationRateNormal, UIScrollViewDelegate,
+    UIScrollViewKeyboardDismissMode,
     UISelectionFeedbackGenerator, UISemanticContentAttribute, UISwitch, UITraitCollection, UITraitEnvironment,
     UITextField, UITextView, UIUserInterfaceStyle, UIView, UIViewAnimating,
     UIViewAnimatingPosition, UIViewAnimationCurve, UIViewAnimationOptions, UIViewContentMode,
@@ -411,6 +412,9 @@ pub struct ScrollDelegateIvars {
     live: Cell<bool>,
     /// Scroll container node id for `.on_scroll_motion` sample forwarding (`0` = not armed).
     motion_node: Cell<u64>,
+    /// Where a paged scroller stops, and the offset the drag began at.
+    stops: RefCell<Vec<f32>>,
+    dragged_from: Cell<CGFloat>,
 }
 
 define_class!(
@@ -446,6 +450,22 @@ define_class!(
             }
         }
 
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn will_begin_dragging(&self, scroll_view: &UIScrollView) {
+            self.ivars().dragged_from.set(scroll_view.contentOffset().x);
+        }
+
+        #[unsafe(method(scrollViewWillEndDragging:withVelocity:targetContentOffset:))]
+        fn will_end_dragging(&self, scroll_view: &UIScrollView, velocity: CGPoint, target: std::ptr::NonNull<CGPoint>) {
+            let stops = self.ivars().stops.borrow();
+            if !stops.is_empty() {
+                let (from, at) = (self.ivars().dragged_from.get() as f32, scroll_view.contentOffset().x as f32);
+                let rest = crate::paging::rest(&stops, from, at, velocity.x as f32);
+                // SAFETY: UIKit passes a point that it reads again when this returns.
+                unsafe { (*target.as_ptr()).x = rest.into() };
+            }
+        }
+
         #[unsafe(method(scrollViewDidEndDecelerating:))]
         fn did_end_decelerating(&self, scroll_view: &UIScrollView) {
             self.emit(scroll_view);
@@ -476,6 +496,8 @@ impl ScionScrollDelegate {
             header_h: Cell::new(0.0),
             live: Cell::new(false),
             motion_node: Cell::new(0),
+            stops: RefCell::default(),
+            dragged_from: Cell::new(0.0),
         });
         // SAFETY: `NSObject`'s `init` is valid after `set_ivars`.
         unsafe { msg_send![super(this), init] }
@@ -2025,7 +2047,27 @@ impl IosMounter {
         animator.startAnimation();
     }
 
-    fn set_content_size(&self, id: NodeId, width: f32, height: f32, runtime: &Runtime) {
+    /// Has a paged scroller stop at its cards, where those are not as wide as it is.
+    fn fit_pages(&mut self, id: NodeId, runtime: &Runtime) {
+        if runtime.get_node(id).and_then(|node| node.tag.as_deref()) != Some(TAG_PAGED) {
+            return;
+        }
+        let stops = crate::paging::stops(runtime, id);
+        let whole = stops.is_empty();
+        if let Some(scroll) = self.views.get(&id).and_then(|view| view.downcast_ref::<UIScrollView>()) {
+            scroll.setPagingEnabled(whole);
+            // SAFETY: immutable constants of UIKit's.
+            scroll.setDecelerationRate(unsafe {
+                if whole { UIScrollViewDecelerationRateNormal } else { UIScrollViewDecelerationRateFast }
+            });
+        }
+        if let Some(delegate) = self.scroll_delegate(id) {
+            delegate.ivars().stops.replace(stops);
+        }
+    }
+
+    fn set_content_size(&mut self, id: NodeId, width: f32, height: f32, runtime: &Runtime) {
+        self.fit_pages(id, runtime);
         let Some(view) = self.views.get(&id) else {
             return;
         };
@@ -2570,6 +2612,13 @@ impl IosMounter {
                 }
                 view.setUserInteractionEnabled(true);
                 view.addGestureRecognizer(&recognizer);
+                // A trackpad finds a card as it finds a button. One for each card is wasted on a phone.
+                if UIDevice::currentDevice(self.mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Pad
+                    && !self.overlays.contains(&id)
+                {
+                    let pointer = UIPointerInteraction::initWithDelegate(self.mtm.alloc(), None);
+                    view.addInteraction(ProtocolObject::from_ref(&*pointer));
+                }
                 self.targets.insert((id, event), target);
             } else {
                 log_unsupported_once(&format!("`{event:?}` on a view"));

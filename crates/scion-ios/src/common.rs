@@ -51,6 +51,17 @@ pub fn css_weight_to_uikit_weight(weight: u16) -> f64 {
     }
 }
 
+/// `weight` for someone who has Bold Text on: a step up for what is regular, less for what is bold already, as
+/// the system's own text does it.
+#[must_use]
+pub fn bolder(weight: u16) -> u16 {
+    match weight {
+        0..=399 => weight + 200,
+        400..=599 => weight.max(500) + 100,
+        _ => (weight + 100).min(900),
+    }
+}
+
 /// Maps an Apple `UIContentSizeCategory` identifier string to a Dynamic Type `font_scale` multiplier.
 ///
 /// The size of body text at that setting over the 17 points of the default one, from the Dynamic Type

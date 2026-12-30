@@ -447,3 +447,13 @@ fn the_status_bar_goes_with_the_app_and_not_with_the_phone() {
     let rebuilt = flush.find("self.rebuild();").unwrap();
     assert!(rebuilt < flush.find("follow_appearance(self.runtime.viewport().dark_mode)").expect("the flush reports it"));
 }
+
+/// With Bold Text on nothing gets lighter, what was heavier stays heavier, and there is always a weight for it.
+#[test]
+fn bold_text_makes_every_weight_heavier() {
+    use scion_ios::common::bolder;
+    assert_eq!([400, 500, 600, 700, 900].map(bolder), [600, 600, 700, 800, 900]);
+    for weight in (100..=900).step_by(50) {
+        assert!((weight..=900).contains(&bolder(weight)) && bolder(weight) <= bolder(weight + 50));
+    }
+}

@@ -33,10 +33,12 @@ pub enum Page {
     Toolbar,
     /// Two sheets, one after the other.
     SheetsInARow,
+    /// Cards that are narrower than the window, one page each, and buttons whose titles need two lines.
+    Cards,
 }
 
 impl Page {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::BarsPhoto,
         Self::BarsWhite,
         Self::BarsBlack,
@@ -58,6 +60,7 @@ impl Page {
         Self::LargeTitle,
         Self::Toolbar,
         Self::SheetsInARow,
+        Self::Cards,
     ];
 }
 
@@ -323,6 +326,39 @@ fn two_sheets(cx: &mut UiContext<'_>, theme: Theme) {
     });
 }
 
+fn cards(cx: &mut UiContext<'_>, theme: Theme) {
+    paper(cx, theme, move |cx| {
+        cx.scroll_view(ScrollAxis::Horizontal, move |cx| {
+            for (i, colour) in [0x2E86ABFF, 0xE4572EFF, 0x5B2A86FF, 0x29BF12FF].into_iter().enumerate() {
+                cx.vstack(move |cx| {
+                    cx.text(format!("Card {}", i + 1)).font_size(22.0).font_weight(700).text_color(0xFFFFFFFF);
+                })
+                .padding(Theme::inset(20.0))
+                .background(colour)
+                .corner_radius(20.0)
+                .width(290.0)
+                .height(180.0)
+                .flex_shrink(0.0);
+            }
+        })
+        .tag("scion:paged")
+        .gap(12.0)
+        .height(180.0)
+        .width(Dimension::Percent(100.0));
+        cx.hstack(move |cx| {
+            for title in ["Add to calendar", "Share with friends"] {
+                button(cx, title, ButtonVariant::Secondary, theme)
+                    .width(Dimension::Auto)
+                    .flex_grow(1.0)
+                    .min_width(Dimension::Px(0.0))
+                    .max_width(Dimension::Px(120.0));
+            }
+        })
+        .gap(12.0)
+        .width(Dimension::Percent(100.0));
+    });
+}
+
 struct Slow;
 
 impl Bloc for Slow {
@@ -475,6 +511,7 @@ fn screen(cx: &mut UiContext<'_>, page: &Page) {
             .height(Dimension::Percent(100.0));
         }
         Page::SheetsInARow => two_sheets(cx, theme),
+        Page::Cards => cards(cx, theme),
         Page::Alert => paper(cx, theme, move |cx| {
             let open = cx.create_signal(true);
             alert(cx, open, theme, || {});

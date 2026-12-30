@@ -48,6 +48,8 @@ pub(super) struct Natives {
     hosted: Option<Hosted>,
     /// Detents of the sheet the router's ops say is open, and whether it comes animated.
     router_sheet: Option<(Vec<f32>, bool)>,
+    /// How often a window was waited for in a row.
+    pub(super) no_window: Cell<u8>,
     /// The scroll view under each bar that follows one.
     pub(super) scrollers: HashMap<NodeId, NodeId>,
     /// The plain colour each bar of Liquid Glass lies over, where the app painted one.
@@ -267,9 +269,8 @@ impl MountedBar {
     }
 
     fn follow(&self, scroller: Option<&UIScrollView>) {
-        match &self.view {
-            BarView::Title(chrome) => chrome.follow(scroller),
-            _ => {}
+        if let BarView::Title(chrome) = &self.view {
+            chrome.follow(scroller);
         }
     }
 

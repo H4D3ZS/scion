@@ -24,6 +24,7 @@ pub mod hook_bus;
 pub mod image_requests;
 pub mod native;
 pub mod navigation;
+pub mod paging;
 pub mod spoken;
 #[cfg(all(
     target_os = "ios",
