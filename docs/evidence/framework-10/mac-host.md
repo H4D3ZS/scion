@@ -110,7 +110,6 @@ So the Mac is good for layout, text, labels, touch and the app's own drawing. Ba
 - **Hot reload of Finance lands on the tab "You"** and not on the introduction it was on. The guest starts without the app's gate, which is a gap of the reload on every
   device, and not of this host.
 - `scion verify --native` runs on a Mac only. The program it generates also runs on a Simulator (that is how §6 was made), and no command starts it there.
-- A gate step for the two rows of TESTING.md that need a Mac, and for the lint of `aarch64-apple-ios-macabi`.
 
 ## 8. What this cannot show
 

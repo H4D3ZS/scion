@@ -81,11 +81,11 @@ jobs:
           git checkout --detach FETCH_HEAD
       - uses: ./.github/actions/scion-toolchain
         with:
-          targets: aarch64-apple-ios aarch64-apple-ios-sim
+          targets: aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
       - name: Clippy per target and feature set
         run: |
           set -euo pipefail
-          for target in aarch64-apple-ios-sim aarch64-apple-ios; do
+          for target in aarch64-apple-ios-sim aarch64-apple-ios aarch64-apple-ios-macabi; do
             cargo clippy -p scion-ios --target "$target" --all-targets --no-deps -- -D warnings
             for features in hot-reload ota hot-reload,ota devtools; do
               cargo clippy -p scion-ios --target "$target" --all-targets --features "$features" --no-deps -- -D warnings

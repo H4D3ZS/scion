@@ -90,7 +90,7 @@ name and reason of each ignored test.
 | `launch` in Travel's `tests/cold_launch.rs` | must start in a process of its own, so the other tests of that file run it and it never runs by itself | `cargo test -p scion-travel --test cold_launch` (through those tests) |
 | five doc examples marked `ignore` (`AiSkill`, `DeepLinkTable`, `hero`, `rich`, `shader`) | fragments that need an app around them | not runnable |
 
-The first five are steps of the acceptance gate. The two rows for a Mac are not yet. The third and the fourth were in no step until December 2026, so no gate had ever run them.
+The first seven are steps of the acceptance gate. The third and the fourth were in no step until December 2026, so no gate had ever run them. The gate sets `SCION_REQUIRE_JVM` and `SCION_REQUIRE_IOS`: a JDK or a target that is missing is a failure there. Without them such a test says `not executed` and ends well, so read what it wrote.
 
 ## The harness the example apps share
 

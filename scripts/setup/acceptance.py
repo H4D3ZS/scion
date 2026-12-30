@@ -151,6 +151,7 @@ def targets(m):
     else:
         m.expect("targets", "the iOS host for a phone", ["cargo", "check", "-p", "scion-ios", "--target", "aarch64-apple-ios"])
         m.expect("targets", "the iOS host for the Simulator", ["cargo", "check", "-p", "scion-ios", "--target", "aarch64-apple-ios-sim"])
+        m.expect("targets", "the iOS host for a window on this Mac", ["cargo", "check", "-p", "scion-ios", "--target", "aarch64-apple-ios-macabi"])
     m.expect("targets", "a wasm guest", ["cargo", "check", "-p", "hello-lippie-wasm", "--target", "wasm32-unknown-unknown"])
 
 

@@ -61,7 +61,8 @@ fn found(binary: &Path) -> Vec<&'static str> {
 fn release_app_binaries_carry_no_hot_reload_code() {
     let targets = Command::new("rustup").args(["target", "list", "--installed"]).output().unwrap();
     if !String::from_utf8_lossy(&targets.stdout).contains("aarch64-apple-ios-sim") {
-        eprintln!("skipped: aarch64-apple-ios-sim is not installed");
+        assert!(std::env::var_os("SCION_REQUIRE_IOS").is_none(), "SCION_REQUIRE_IOS is set, and aarch64-apple-ios-sim is not installed");
+        eprintln!("not executed: aarch64-apple-ios-sim is not installed");
         return;
     }
     let debug = build(false, true).expect("debug binary");

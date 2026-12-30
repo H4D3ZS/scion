@@ -122,6 +122,15 @@ fn a_tab_whose_title_uikit_cuts_is_found() {
     assert_eq!(kinds(&[title]), ["text_truncation"]);
 }
 
+/// Whether this computer can show an iOS app. Where it cannot, nothing below is executed, and the gate, which sets
+/// `SCION_REQUIRE_IOS`, fails.
+fn can_run() -> bool {
+    let Err(why) = scion_cli::mac_host::check_target() else { return true };
+    assert!(std::env::var_os("SCION_REQUIRE_IOS").is_none(), "SCION_REQUIRE_IOS is set, and nothing was executed: {why}");
+    eprintln!("not executed: {why}");
+    false
+}
+
 /// Strings that only the host in a window on a Mac has, and what looks at it.
 const MARKERS: [&str; 3] = ["SCION_MAC_WINDOW", "scion-picture-wanted", "touch_reaches"];
 
@@ -145,8 +154,7 @@ fn hello(release: bool) -> PathBuf {
 #[test]
 #[ignore = "slow: builds an app for this Mac in release"]
 fn a_release_build_has_nothing_of_it() {
-    if let Err(why) = scion_cli::mac_host::check_target() {
-        eprintln!("skipped: {why}");
+    if !can_run() {
         return;
     }
     let found = |program: PathBuf| -> Vec<&str> {
@@ -203,8 +211,7 @@ pub fn build_app(rt: &mut Runtime) {{
 #[ignore = "slow: builds an app for this Mac twice and shows it"]
 fn planted_faults_are_found_in_uikit() {
     use scion_cli::verify::native::{NativeOptions, verify_native};
-    if let Err(why) = scion_cli::mac_host::check_target() {
-        eprintln!("skipped: {why}");
+    if !can_run() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("scion-planted-{}", std::process::id()));
@@ -257,8 +264,7 @@ fn views<'a>(view: &'a Value, keep: &dyn Fn(&Value) -> bool, found: &mut Vec<&'a
 #[ignore = "slow: builds an app for this Mac and shows it"]
 fn what_uikit_draws_is_there_on_the_first_frame() {
     use scion_cli::verify::native::{NativeOptions, verify_native};
-    if let Err(why) = scion_cli::mac_host::check_target() {
-        eprintln!("skipped: {why}");
+    if !can_run() {
         return;
     }
     let out = std::env::temp_dir().join(format!("scion-native-rows-{}", std::process::id()));
@@ -300,9 +306,8 @@ fn what_uikit_draws_is_there_on_the_first_frame() {
 #[test]
 #[ignore = "slow: builds an app for this Mac and shows it"]
 fn an_app_in_a_window_is_built_for_the_size_and_insets_of_the_phone() {
-    use scion_cli::mac_host::{Running, Window, check_target, screenshot, stage};
-    if let Err(why) = check_target() {
-        eprintln!("skipped: {why}");
+    use scion_cli::mac_host::{Running, Window, screenshot, stage};
+    if !can_run() {
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();

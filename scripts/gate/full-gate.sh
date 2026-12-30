@@ -18,7 +18,8 @@
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); cd "$here/../.." || exit 2
 . "$here/env.sh"; . "$here/storage.sh"
 export PATH=$here/bin:$PATH  # Cargo under the storage guard
-export SCION_REQUIRE_JVM=1 PYTHONDONTWRITEBYTECODE=1  # A missing JDK is a failure here, not a skipped test
+# A missing JDK or iOS target is a failure here, not a skipped test.
+export SCION_REQUIRE_JVM=1 SCION_REQUIRE_IOS=1 PYTHONDONTWRITEBYTECODE=1
 [ -p /dev/stdout ] && echo "WARNING: the output is a pipe. The exit status you will see is that of its last command, not of this gate."
 rc=0; failed=0  # Every step's exit code is kept.
 [ -n "${SCION_STORAGE_MARK:-}" ] || { export SCION_STORAGE_MARK=$(mktemp -u); trap 'rm -f "$SCION_STORAGE_MARK"' EXIT; }
@@ -38,7 +39,8 @@ step cargo clippy --workspace --all-targets --no-deps -- -D warnings
 # The last of the feature sets, added 2026-12-30: every `sdk-*` feature, `voice` and `background`. No lint had
 # compiled them, and the first time one did it found a deprecated call. A feature added to the crate goes here.
 IOS_SDK=sdk-permissions,sdk-push,sdk-haptics,sdk-secure-store,sdk-filesystem,sdk-sqlite,sdk-clipboard,sdk-device,sdk-network,sdk-biometrics,sdk-location,sdk-share,sdk-browser,sdk-system-ui,sdk-document-picker,sdk-camera,sdk-photos,sdk-media-library,sdk-audio,sdk-video,voice,background
-for t in aarch64-apple-ios-sim aarch64-apple-ios; do
+# The third shows an iOS app in a window on this Mac (`scion dev --device mac`, `scion verify --native`).
+for t in aarch64-apple-ios-sim aarch64-apple-ios aarch64-apple-ios-macabi; do
   step cargo clippy -p scion-ios --target $t --all-targets --no-deps -- -D warnings
   # `motion-acceptance` was added on 2026-12-30: the review of candidate C3 found that no step compiled it.
   for f in hot-reload ota hot-reload,ota devtools motion-acceptance $IOS_SDK; do step cargo clippy -p scion-ios --target $t --all-targets --features $f --no-deps -- -D warnings; done
@@ -71,6 +73,10 @@ step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test a8_separation -
 # Added 2026-12-30 with the app-extension target: Xcode itself reads the generated project and builds the
 # extension, unsigned and for a device. It needs Xcode, and neither an account nor a simulator.
 step python3 scripts/run-tests.py --min 1 -- -p scion-cli --test release_tests -- --ignored
+# Added 2026-12-30: what only UIKit can say, in a window on this Mac, so somebody has to be logged in. Faults planted in
+# an app are found there, its bars and sheet are there on the first frame, and a release build has nothing of all this.
+step python3 scripts/run-tests.py --min 4 -- -p scion-cli --test native_verify -- --ignored
+step cargo test -p scion-ios --target aarch64-apple-ios-macabi --test mac_exit
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-android --test motion_alloc_tests -- --ignored --nocapture
 # Added 2026-12-30: what each kind of motion costs. Only a release build is held to the frame budget.
 step python3 scripts/run-tests.py --min 1 -- --release -p scion-cli --lib motion_cost -- --nocapture
