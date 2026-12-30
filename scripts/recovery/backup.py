@@ -11,7 +11,9 @@ create   Every branch, tag, stash and worktree head, pushed or not, as one git b
          path per line, relative to the home folder. Private folders are named there and never in this script. The repository
          is only read, except for refs/backup/*, which keep detached worktrees and stashes reachable for the bundle.
          A worktree that git cannot read, or whose folder is gone, stops it: its uncommitted work would be missing and
-         nobody would know. --without says that you know. Ignored files, such as an .env, are listed and not saved.
+         nobody would know. --without says that you know. A worktree that changes meanwhile stops it, too. Ignored files,
+         such as an .env, and nested repositories are listed and not saved. Not even listed are empty folders, and ignored
+         ones named target, node_modules or __pycache__. Until it is complete the folder's name ends in .partial.
 seal     AES-256, by macOS itself, so that a fresh Mac opens it without installing anything. It asks for the passphrase twice,
          or reads it from the file, and passes it on standard input: it is on no command line and in no log. Whoever loses
          it loses the backup.
@@ -21,16 +23,17 @@ verify   Hashes every file against the manifest, fetches the bundle into an empt
 
 A backup can hold old credentials and private notes. Seal it before it leaves the machine. Deleting one revokes nothing.
 """
-import argparse, datetime, getpass, hashlib, json, os, pathlib, shutil, subprocess, sys, tarfile, tempfile
+import argparse, datetime, getpass, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tarfile, tempfile, unicodedata
 
-SCHEMA = 2  # 1 compared patches and not files.
+SCHEMA = 3  # 1 compared patches and not files; 2 had no whole files beside a patch.
 HOME = pathlib.Path.home()
 GATE_HOME = pathlib.Path(os.environ.get("SCION_GATE_HOME", HOME / ".scion-gate"))
 # Large and made again by a build, or a key that must not travel.
 LEFT_OUT = {"wt", "backup", "fresh", "bin", "remote.env"}
 # `git diff` follows the settings of whoever runs it. A patch has to apply on another machine all the same.
-PATCH = ("diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/")
-STATUS = ("status", "--porcelain", "--untracked-files=all", "--no-renames", "-z")
+PATCH = ("-c", "core.fileMode=true", "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/",
+         "--dst-prefix=b/", "--unified=3", "--inter-hunk-context=0")
+STATUS = ("-c", "core.fileMode=true", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", "--no-renames", "-z")
 GUIDES = ("RESTORE.md", "SETUP.md", "FRESH_MACHINE_ACCEPTANCE.md", "PRIVATE_HISTORY_SYNC.md", "SCION_MACHINE_RECOVERY_REPORT.md")
 
 
@@ -69,7 +72,7 @@ def worktrees(repo):
         row[key] = value
     names = set()
     for row in rows:
-        name = pathlib.Path(row["worktree"]).name
+        name = re.sub(r"[^\w.-]+", "_", pathlib.Path(row["worktree"]).name).strip(".") or "worktree"
         while name in names:
             name += "-2"
         names.add(name)
@@ -92,19 +95,34 @@ def pack(target, base, names, follow=False):
 
 
 def content(path):
-    """What a file holds, to compare it with its copy: its bytes and whether it can be run, where a link leads, or None without a file."""
+    """What a file holds, to compare it with its copy: its bytes and whether it can be run, or where a link leads. Of a folder, each file."""
     if path.is_symlink():
         return f"a link to {os.readlink(path)}"
     if path.is_dir():
         return {str(p.relative_to(path)): content(p) for p in sorted(path.rglob("*")) if p.is_symlink() or not p.is_dir()}
-    if not path.exists():
-        return None
     return sha256(path) + (", executable" if path.stat().st_mode & 0o100 else "")
+
+
+def contents(root, names):
+    """The content of each of `names` under `root`; None for one that is not there. A Mac also finds `a` when asked for `A`, so
+    the names are looked up in the folders."""
+    listed, plain = {}, lambda name: unicodedata.normalize("NFC", name)
+
+    def there(folder, parts):
+        if folder not in listed:
+            listed[folder] = {plain(n) for n in os.listdir(folder)} if folder.is_dir() and not folder.is_symlink() else set()
+        return plain(parts[0]) in listed[folder] and (len(parts) == 1 or there(folder / parts[0], parts[1:]))
+    return {name: content(root / name) if there(root, pathlib.PurePath(name).parts) else None for name in names}
 
 
 def within(path, folders):
     path = path.resolve()
     return any(folder == path or folder in path.parents for folder in folders)
+
+
+def whole_files(tree):
+    """The tracked files that are changed and still there, by name."""
+    return [row[3:] for row in tree["status"] if row[:2] != "??" and isinstance(tree["contents"][row[3:]], str)]
 
 
 def links_out(folder):
@@ -174,11 +192,19 @@ def create(args):
     asked_for = [(HOME / line).resolve() for line in wanted if (HOME / line).exists()]
 
     os.umask(0o077)  # It is readable by its owner alone until it is sealed.
-    out = pathlib.Path(args.out).expanduser() / f"scion-backup-{now:%Y-%m-%dT%H%MZ}"
+    complete = pathlib.Path(args.out).expanduser() / f"scion-backup-{now:%Y-%m-%dT%H%MZ}"
+    out = complete.with_name(complete.name + ".partial")
+    if complete.exists():
+        sys.exit(f"{complete} exists")
     out.mkdir(parents=True)
     (out / "repo").mkdir()
     for tree in trees:
         git(repo, "update-ref", f"refs/backup/worktree/{tree['name']}", tree["HEAD"])
+        # What a rebase or a merge in progress has set aside is a commit that no ref names.
+        for state in ("rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"):
+            aside = pathlib.Path(tree["worktree"]) / git(tree["worktree"], "rev-parse", "--git-path", state).strip() if tree["status"] is not None else None
+            if aside and aside.is_file() and aside.read_text().strip():
+                git(repo, "update-ref", f"refs/backup/set-aside/{tree['name']}", aside.read_text().strip())
     # Only the newest stash has a ref of its own.
     for number, stash in enumerate(git(repo, "stash", "list", "--format=%H").split()):
         git(repo, "update-ref", f"refs/backup/stash/{number}", stash)
@@ -195,6 +221,8 @@ def create(args):
         if tree["status"] is not None:
             # Whole folders at once, and never what a build makes: thousands of files that nobody misses.
             ignored = git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z").split("\0")
+            # A repository inside the repository is a commit id here, and its own commits and files are nowhere.
+            tree["nested_and_not_saved"] = [row.partition("\t")[2] for row in git(path, "ls-files", "--stage", "-z").split("\0") if row.startswith("160000 ")]
             tree["ignored_and_not_saved"] = sorted(n for n in ignored if n and not {"target", "node_modules", "__pycache__"} & set(pathlib.PurePath(n).parts)
                                                    and not within(path / n, asked_for))
         if not tree["status"]:
@@ -202,13 +230,14 @@ def create(args):
         at = out / "uncommitted" / tree["name"]
         at.mkdir(parents=True)
         diff = lambda *what: subprocess.run(["git", "-C", str(path), *PATCH, *what], capture_output=True, check=True, env=sees[tree["name"]]).stdout
-        tree["contents"] = {row[3:]: content(path / row[3:]) for row in tree["status"]}
+        tree["contents"] = contents(path, [row[3:] for row in tree["status"]])
         (at / "changes.diff").write_bytes(diff("HEAD"))
         staged = diff("--cached")
         if staged and diff():  # A file that was staged and changed again has two versions, and the first is in no file.
             (at / "staged.diff").write_bytes(staged)
         untracked = [n for n in git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if n]
         pack(at / "untracked.tar", path, untracked)
+        pack(at / "changed.tar", path, whole_files(tree))  # Not every change can be a patch that applies.
     (out / "repo/worktrees.json").write_text(json.dumps(trees, indent=1) + "\n")
 
     missing = []
@@ -216,7 +245,7 @@ def create(args):
     if not (GATE_HOME.is_dir() and pack(out / "gate/gate-home.tar", real, sorted(p.name for p in real.iterdir() if p.name not in LEFT_OUT))):
         missing.append(f"the gate's state, {GATE_HOME}")
     elif LEFT_OUT & {p.name for p in real.iterdir()}:
-        missing.append(f"in the gate's state, a key or made again by a build: {', '.join(sorted(LEFT_OUT & {p.name for p in real.iterdir()}))}")
+        missing.append(f"in the gate's state, a key or made again by `scripts/gate/setup.sh` and a build: {', '.join(sorted(LEFT_OUT & {p.name for p in real.iterdir()}))}")
     for number, line in enumerate(wanted, 1):
         name = "".join(c if c.isalnum() or c in "-." else "_" for c in line).strip("._") or "extra"
         if not pack(out / "extra" / f"{number:02}-{name}.tar", HOME, [line], follow=True):
@@ -244,6 +273,17 @@ def create(args):
             shutil.copy2(repo / "docs" / name, out / name)
     shutil.copy2(__file__, out / "backup.py")
 
+    moved = []
+    for tree in trees:  # An edit after its worktree was read is in no file here, and nothing else would say so.
+        if tree["status"] is not None:
+            path = pathlib.Path(tree["worktree"])
+            now_there, why = uncommitted(tree, sees[tree["name"]])
+            if why or now_there != tree["status"] or contents(path, tree.get("contents", {})) != tree.get("contents", {}):
+                moved.append(f"  {tree['name']} ({tree['worktree']}){': ' + why if why else ''}")
+    if moved:
+        sys.exit("No backup was made. These worktrees changed while it ran, so the last changes would be missing:\n" + "\n".join(moved)
+                 + f"\nStop what works there and try again. {out} is incomplete: delete it.")
+
     unpushed = git(repo, "rev-list", "--count", "--branches", "--tags", "--not", "--remotes").strip()
     files = sorted(p for p in out.rglob("*") if p.is_file())
     manifest = {
@@ -258,13 +298,15 @@ def create(args):
         "worktrees_with_uncommitted_work": [t["name"] for t in trees if t["status"]],
         "commits_on_no_remote": int(unpushed),
         "not_in_it": missing + [f"the uncommitted work of {t['name']}: {t['not_saved']}" for t in trees if t["not_saved"]]
+        + [f"nested repositories of {t['name']}, with their own commits and changes: {', '.join(t['nested_and_not_saved'])}" for t in trees if t.get("nested_and_not_saved")]
         + [f"ignored files of {t['name']}: {', '.join(t['ignored_and_not_saved'])}" for t in trees if t.get("ignored_and_not_saved")],
         "sensitive": "May hold old credentials and private notes. Keep it encrypted. Deleting it revokes nothing.",
         "files": {str(p.relative_to(out)): {"bytes": p.stat().st_size, "sha256": sha256(p)} for p in files},
     }
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    out.rename(complete)
     size = sum(f["bytes"] for f in manifest["files"].values())
-    print(f"created {out}: {len(files)} files, {size / 2**30:.2f} GiB, {manifest['refs']} refs, {manifest['worktrees']} worktrees "
+    print(f"created {complete}: {len(files)} files, {size / 2**30:.2f} GiB, {manifest['refs']} refs, {manifest['worktrees']} worktrees "
           f"({len(manifest['worktrees_with_uncommitted_work'])} with uncommitted work), {unpushed} commits on no remote")
     for what in manifest["not_in_it"]:
         names = what.split(", ")
@@ -314,6 +356,12 @@ def seal(args):
     return code
 
 
+def unpack(archive, into):
+    with tarfile.open(archive) as tar:
+        # Its checksum was compared. A newer Python would refuse a link that leads out of the worktree.
+        tar.extractall(into, **({"filter": "fully_trusted"} if hasattr(tarfile, "fully_trusted_filter") else {}))
+
+
 def restore(folder, manifest, work, report, faults):
     """The repository from the bundle alone, and the uncommitted work on top of it, into `work`."""
     repo = work / "scion"
@@ -339,18 +387,26 @@ def restore(folder, manifest, work, report, faults):
         if not tree["status"]:
             continue
         at, saved = work / "worktrees" / tree["name"], folder / "uncommitted" / tree["name"]
-        git(repo, "worktree", "add", "--quiet", "--detach", at, tree["HEAD"])
+        git(repo, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", at, tree["HEAD"])
         if (saved / "changes.diff").stat().st_size:
             done = subprocess.run(["git", "-C", str(at), "apply", "--binary", "--whitespace=nowarn", str(saved / "changes.diff")], capture_output=True, text=True)
-            if done.returncode:
-                faults.append(f"{tree['name']}: the saved changes do not apply: {done.stderr.strip()[-200:]}")
+            if done.returncode:  # A name that changed only its capitals, or a file near a gigabyte.
+                report.setdefault("put_back_as_whole_files", []).append(f"{tree['name']}: the patch does not apply: {done.stderr.strip()[-200:]}")
+                for name, held in tree["contents"].items():
+                    old = at / name
+                    if not isinstance(held, str) and (old.is_symlink() or old.is_file()):
+                        old.unlink()
+                        for folder_ in old.relative_to(at).parents:
+                            if folder_ != pathlib.PurePath(".") and not any((at / folder_).iterdir()):
+                                (at / folder_).rmdir()
+                if (saved / "changed.tar").is_file():
+                    unpack(saved / "changed.tar", at)
         if (saved / "untracked.tar").is_file():
-            with tarfile.open(saved / "untracked.tar") as tar:
-                # Its checksum was compared. A newer Python would refuse a link that leads out of the worktree.
-                tar.extractall(at, **({"filter": "fully_trusted"} if hasattr(tarfile, "fully_trusted_filter") else {}))
+            unpack(saved / "untracked.tar", at)
         # What was staged comes back unstaged, and git words a patch by its settings and by the size of the repository: the files are
         # compared, not the patches. A file that is changed here and was not there is as wrong as one that is missing.
-        wrong = [name for name, held in tree["contents"].items() if content(at / name) != held]
+        came = contents(at, tree["contents"])
+        wrong = [name for name, held in tree["contents"].items() if came[name] != held]
         wrong += sorted({row[3:] for row in git(at, *STATUS).split("\0") if row} - set(tree["contents"]))
         if wrong:
             faults.append(f"{tree['name']}: {len(wrong)} of {len(tree['contents'])} files are not as they were: {', '.join(wrong[:12])}")
@@ -370,7 +426,8 @@ def verify(args):
     faults, report = [], {"made_utc": manifest["made_utc"], "commit": manifest["commit"]}
 
     there = {str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()} - {"MANIFEST.json"}
-    there = {n for n in there if not n.startswith(".")}  # What macOS leaves on a volume.
+    # What macOS leaves on a volume, in a folder somebody opened, and beside every file on a disk of another system.
+    there = {n for n in there if not n.startswith(".") and not pathlib.PurePath(n).name.startswith((".DS_Store", "._"))}
     faults += [f"missing: {n}" for n in sorted(set(manifest["files"]) - there)] + [f"not in the manifest: {n}" for n in sorted(there - set(manifest["files"]))]
     good = 0
     for name, want in manifest["files"].items():
@@ -431,8 +488,8 @@ def main():
     args = parser.parse_args()
     try:
         return {"create": create, "seal": seal, "verify": verify}[args.command](args)
-    except Failed as why:
-        sys.exit(str(why))
+    except (Failed, OSError) as why:
+        sys.exit(f"{args.command} stopped: {why}")
 
 
 if __name__ == "__main__":

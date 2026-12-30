@@ -102,7 +102,7 @@ class Backup(unittest.TestCase):
         self.assertIn("~/not-there", told)
         self.assertIn("ignored files of checkout: .env", told)
         self.assertNotIn("target", told)
-        self.assertIn("in the gate's state, a key or made again by a build: remote.env", told)
+        self.assertIn("in the gate's state, a key or made again by `scripts/gate/setup.sh` and a build: remote.env", told)
         inside = {}
         for tar in (folder / "extra").iterdir():
             with tarfile.open(tar) as archive:
@@ -182,7 +182,7 @@ class Backup(unittest.TestCase):
         (self.side / "away").symlink_to("/nowhere/at/all")
         # Settings under which `git diff` writes a patch that no `git apply` takes.
         for key, value in (("core.abbrev", "12"), ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.external", "false"), ("color.ui", "always"),
-                           ("status.renames", "copies"), ("core.quotePath", "false")):
+                           ("status.renames", "copies"), ("core.quotePath", "false"), ("diff.context", "0"), ("core.fileMode", "false")):
             self.git("config", key, value)
         folder, into = self.make(), self.home / "restored"
         report = json.loads(self.backup("verify", folder, "--into", into))
@@ -192,6 +192,89 @@ class Backup(unittest.TestCase):
                          ["staged\n", "a name like a rename\n", "not ASCII\n", "forced\n", "moved.txt\n" * 20])
         self.assertEqual([(back / name).exists() for name in ("moved.txt", "gone.txt")], [False, False])
         self.assertEqual((os.readlink(back / "link"), os.readlink(back / "away"), (back / "run.sh").stat().st_mode & 0o100), ("kept.txt", "/nowhere/at/all", 0o100))
+
+    def test_a_change_that_no_patch_can_carry_comes_back_as_whole_files(self):
+        """Where capitals do not count, a patch cannot rename a file to itself in other capitals, and then nothing of it applies."""
+        (self.side / "folder").mkdir()
+        (self.side / "folder/one.txt").write_text("one\n")
+        (self.side / "file.txt").write_text("a file\n")
+        (self.side / "deep").mkdir()
+        (self.side / "deep/er.txt").write_text("deeper\n")
+        self.git("add", ".", at=self.side)
+        self.git("commit", "-qm", "more", at=self.side)
+        self.git("mv", "side.txt", "SIDE.txt", at=self.side)
+        self.git("mv", "deep", "between", at=self.side)
+        self.git("mv", "between", "Deep", at=self.side)
+        shutil.rmtree(self.side / "folder")
+        (self.side / "folder").write_text("a file where a folder was\n")
+        (self.side / "file.txt").unlink()
+        (self.side / "file.txt").mkdir()
+        (self.side / "file.txt/two.txt").write_text("a folder where a file was\n")
+        folder, into = self.make(), self.home / "restored"
+        report = json.loads(self.backup("verify", folder, "--into", into))
+        self.assertEqual((report["result"], report["uncommitted_work"]), ("passed", "1 of 1 worktrees put back"))
+        back = into / "worktrees/side"
+        self.assertEqual(sorted(p.name for p in back.iterdir() if p.name != ".git"), ["Deep", "SIDE.txt", "file.txt", "folder", "kept.txt", "new"])
+        self.assertEqual([(back / name).read_text() for name in ("SIDE.txt", "Deep/er.txt", "kept.txt", "folder", "file.txt/two.txt")],
+                         ["a commit on no branch\n", "deeper\n", "first\nchanged\n", "a file where a folder was\n", "a folder where a file was\n"])
+
+    def test_a_repository_inside_the_repository_is_named(self):
+        """It is a commit id in the outer one: its files and its own commits were gone, and `verify` said passed."""
+        nested = self.side / "nested"
+        self.git("init", "-q", "--object-format=sha256", str(nested))
+        (nested / "inner.txt").write_text("inner\n")
+        self.git("add", ".", at=nested)
+        self.git("commit", "-qm", "inner", at=nested)
+        self.git("add", "nested", at=self.side)
+        self.git("commit", "-qm", "a link", at=self.side)
+        told = json.loads((self.make() / "MANIFEST.json").read_text())["not_in_it"]
+        self.assertIn("nested repositories of side, with their own commits and changes: nested", told)
+
+    def test_what_a_rebase_has_set_aside_comes_along(self):
+        self.git("switch", "-qc", "topic", at=self.side)
+        self.git("commit", "-qam", "topic", at=self.side)
+        (self.repo / "kept.txt").write_text("first\nother\n")
+        self.git("commit", "-qam", "conflict")
+        (self.side / "side.txt").write_text("set aside\n")
+        main = self.git("rev-parse", "HEAD").strip()
+        done = subprocess.run(["git", "rebase", "--autostash", main], cwd=self.side, env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0, "the rebase has to stop at the conflict")
+        folder, into = self.make(), self.home / "restored"
+        self.backup("verify", folder, "--into", into)
+        self.assertEqual(self.git("show", "refs/backup/set-aside/side:side.txt", at=into / "scion"), "set aside\n")
+
+    def test_a_worktree_that_changes_while_it_runs_stops_the_backup(self):
+        """A worktree that was clean at first was not looked at again: a later edit was in no file, and nothing said so."""
+        (self.home / "bin").mkdir()
+        real = shutil.which("git")
+        (self.home / "bin/git").write_text(f'#!/bin/sh\n[ "$3" = bundle ] && echo late >> "{self.repo}/kept.txt"\nexec "{real}" "$@"\n')
+        (self.home / "bin/git").chmod(0o755)
+        self.env["PATH"] = f"{self.home / 'bin'}:{self.env['PATH']}"
+        said = self.backup("create", "--repo", self.repo, "--out", self.home / "out", want=1)
+        self.assertIn("No backup was made", said)
+        self.assertIn("checkout", said)
+        self.assertEqual([p.suffix for p in (self.home / "out").iterdir()], [".partial"])
+
+    def test_what_cannot_be_read_ends_in_a_message_and_no_folder_that_looks_whole(self):
+        (self.side / "new/picture.bin").chmod(0)
+        said = self.backup("create", "--repo", self.repo, "--out", self.home / "out", want=1)
+        self.assertIn("create stopped: ", said)
+        self.assertNotIn("Traceback", said)
+        self.assertFalse(any(p.suffix != ".partial" for p in (self.home / "out").glob("*")))
+
+    def test_neither_the_machine_nor_a_disk_makes_a_good_backup_look_bad(self):
+        self.git("worktree", "add", "-q", "--detach", str(self.home / "my side"))
+        (self.home / "my side/kept.txt").write_text("in a folder with a space\n")
+        folder = self.make()
+        (folder / "repo/.DS_Store").write_text("Finder was here\n")
+        (folder / "repo/._refs.txt").write_text("so was a disk of another system\n")
+        (self.home / "hooks").mkdir()
+        (self.home / "hooks/post-checkout").write_text("#!/bin/sh\necho hooked > hooked.txt\n")
+        (self.home / "hooks/post-checkout").chmod(0o755)
+        (self.home / "gitconfig").write_text(f"[core]\n\thooksPath = {self.home / 'hooks'}\n")
+        self.env["GIT_CONFIG_GLOBAL"] = str(self.home / "gitconfig")
+        report = json.loads(self.backup("verify", folder))
+        self.assertEqual((report["faults"], report["uncommitted_work"]), ([], "2 of 2 worktrees put back"))
 
     def test_work_that_comes_back_different_is_found(self):
         folder = self.make()

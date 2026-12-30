@@ -60,14 +60,23 @@ Made on 30 December 2026 at 13:01 (05:01 UTC) with [`scripts/recovery/backup.py`
 worktrees, byte for byte; 30 of 30 files with the recorded SHA-256. *Passed*, no fault. What is not in it, it says: two ignored build
 folders and one ignored lockfile.
 
-**To seal it,** on the Mac that has it. It asks for a passphrase twice, encrypts with AES-256, tries a wrong passphrase, and restores
-from the sealed image once more:
+**To seal it,** on the Mac that has it: this takes the newest backup there is. It asks for a passphrase twice, encrypts with
+AES-256, tries a wrong passphrase, and restores from the sealed image once more:
 
 ```sh
-python3 ~/scion-recovery/scion-backup-2026-12-30T0501Z/backup.py seal ~/scion-recovery/scion-backup-2026-12-30T0501Z
+cd ~/scion-recovery && b=$(ls -d scion-backup-*Z | tail -1) && python3 "$b/backup.py" seal "$b"
 ```
 
-[`RESTORE.md`](RESTORE.md) is the way back. The image needs nothing but macOS and its passphrase, which nobody but the
+**Independent restorations.** Twice a verifier who had made neither the backup nor its script followed the guide in an empty home
+folder, with the public repository and the backup folder alone. Both times every branch, tag and worktree came back at its recorded
+commit, the uncommitted work was identical file by file, and the archived files matched their originals. The first test found four faults
+around it, in the guide and in what the script says about damage. The second found none that touches this repository, and broke the
+script on purpose with small ones: a repository nested in another was dropped without a word, an edit made while the backup ran
+could be missed, and some settings made a good backup look bad. All of this is repaired, and each has a test (21 in all).
+*Not executed:* opening an encrypted image, and all of it on another machine.
+
+[`RESTORE.md`](RESTORE.md) is the way back. A copy of this report inside a backup was written before that backup was made, and describes
+the one before it: what you hold stands in its own `MANIFEST.json`. The image needs nothing but macOS and its passphrase, which nobody but the
 owner has.
 
 **It is a secret for as long as it exists.** It holds private notes in which a credential was once written. Encrypting or

@@ -24,7 +24,7 @@ cd /Volumes/scion-backup-<time>
 | `repo/scion-all.bundle` | every branch, tag and worktree head, pushed or not | step 2 |
 | `repo/refs.txt`, `repo/worktrees.json` | what the bundle must contain; which worktree was where | step 4 |
 | `repo/dot-git.tar` | the raw `.git`, with reflogs, should the bundle ever fall short | |
-| `uncommitted/<worktree>/` | `changes.diff` and `untracked.tar` | step 3 |
+| `uncommitted/<worktree>/` | `changes.diff`, `untracked.tar`, and in `changed.tar` the changed files whole | step 3 |
 | `gate/gate-home.tar` | logs, rounds, session evidence and scripts of the gate's state directory | step 5 |
 | `extra/<number>-<name>.tar` | private folders that were named when the backup was made; paths are relative to the home folder | step 5 |
 | `machine/facts.txt` | toolchain and SDK versions of the old machine | |
@@ -33,9 +33,10 @@ cd /Volumes/scion-backup-<time>
 
 **What is not in it** stands in `MANIFEST.json` under `not_in_it`, and step 4 prints it again: files that git ignores, such
 as an `.env`, are listed there by name and were not saved, and so is every folder that was asked for and was not there,
-every link in a private folder that leads out of it, and the parts of the gate's state that are a key or that a build makes
-again. **It cannot name what nobody asked for:** the keychain, signing keys, other projects, and the data of your apps are
-yours to save.
+every link in a private folder that leads out of it, every repository nested in a worktree, and the parts of the gate's
+state that are a key or that are made again. Not listed at all are empty folders, and ignored ones called `target`,
+`node_modules` or `__pycache__`. **It cannot name what nobody asked for:** the keychain, signing keys, other projects, and
+the data of your apps are yours to save.
 
 ## 2. The repository
 
@@ -65,6 +66,7 @@ done                                                   # it refuses the branch y
   the reports are found only there.
 - `refs/backup/worktree/<name>` is the commit that worktree was on, also when no branch had it.
 - `refs/backup/stash/<number>` are the stashes, 0 the newest, if there were any: `git stash apply refs/backup/stash/0`.
+- `refs/backup/set-aside/<name>` is what a rebase or merge in progress had set aside in that worktree, if one was.
 - `refs/t3/*` are checkpoints that an editor made by itself. Several hundred commits are found only there.
 - **What is not public stays so.** `git push` with no refspec pushes the current branch alone. Do not push `history/*`,
   `wip/*`, `lane04/*`, `t3/*`, `refs/t3/*` or `refs/backup/*` to the public repository.
@@ -84,7 +86,9 @@ cd ../restored/<name>
 ```
 
 What was staged comes back unstaged. Where a file was staged and then changed again, `staged.diff` beside it has the
-staged version.
+staged version. A patch cannot carry every change: a name that changed only its capitals on a Mac, or a file near a
+gigabyte. If it does not apply, nothing of it does; `verify` in step 4 then takes the whole files, and with
+`--into <empty folder>` it leaves every worktree there as it was.
 
 ## 4. Prove it
 
@@ -125,10 +129,11 @@ scripts/recovery/backup.py create --out ~/scion-recovery --extra <a file with on
 scripts/recovery/backup.py seal ~/scion-recovery/scion-backup-<time>
 ```
 
-`create` stops when it cannot read the uncommitted work of a worktree, for instance because its folder was renamed or its
-disk is not mounted: a backup without it would look whole. Repair the worktree (`git worktree repair <path>`), or name it
-with `--without` if you know that nothing is lost; the manifest then says so. `seal` makes the encrypted image and checks
-it from the inside. **The folder that `create` made stays and is not encrypted: delete it once the image is safe in
+**Stop what works in the checkout and its worktrees first.** `create` stops when one of them changes while it runs, and
+when it cannot read the uncommitted work of one, for instance because its folder was renamed or its disk is not mounted: a
+backup without it would look whole. Repair the worktree (`git worktree repair <path>`), or name it with `--without` if you
+know that nothing is lost; the manifest then says so. A folder whose name ends in `.partial` is not a backup. `seal` makes
+the encrypted image and checks it from the inside. **The folder that `create` made stays and is not encrypted: delete it once the image is safe in
 another place.**
 
 ## 7. Credentials
