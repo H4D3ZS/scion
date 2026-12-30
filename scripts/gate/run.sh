@@ -14,11 +14,32 @@ name=$1; shift
 . "$here/env.sh"
 dir=$SCION_GATE_HOME; log=$dir/logs/$name.log; mkdir -p "$dir/logs"
 [ -x "$dir/bin/scion-guard" ] || { echo "no storage guard in $dir/bin: run scripts/gate/setup.sh once"; exit 2; }
+gave_way=99
 if [ "${SCION_GATE_HELD:-}" != 1 ]; then
-  export SCION_GATE_HELD=1
-  if [ -x /usr/bin/lockf ]; then exec /usr/bin/lockf -k "$dir/cargo.lock" "$here/run.sh" "$name" "$@"; fi  # macOS
-  if command -v flock >/dev/null; then exec flock "$dir/cargo.lock" "$here/run.sh" "$name" "$@"; fi        # Linux
-  echo "neither lockf nor flock is here, so nothing would keep two builds apart"; exit 2
+  if [ -x /usr/bin/lockf ]; then lock=(/usr/bin/lockf -k -s -t 10)  # macOS
+  elif command -v flock >/dev/null; then lock=(flock -w 10)         # Linux
+  else echo "neither lockf nor flock is here, so nothing would keep two builds apart"; exit 2; fi
+  # macOS keeps the order of those who wait, and still never woke one that waited for an hour while others ran. So each draws
+  # a ticket that sorts by its arrival, asks again every ten seconds, and gives the lock back while an older one waits.
+  mkdir -p "$dir/queue"; patience=${SCION_GATE_PATIENCE:-60}
+  export SCION_GATE_HELD=1 SCION_GATE_TICKET=$dir/queue/$(date +%s).$(printf %07d $$)
+  : > "$SCION_GATE_TICKET"; trap 'rm -f "$SCION_GATE_TICKET"' EXIT
+  while :; do
+    [ $patience = 0 ] && export SCION_GATE_FIRST=1  # The older one has not come for a minute.
+    "${lock[@]}" "$dir/cargo.lock" "$here/run.sh" "$name" "$@"; code=$?
+    [ -e "$SCION_GATE_TICKET" ] || exit $code  # Its turn had come.
+    [ $code = $gave_way ] && { patience=$((patience - 1)); /bin/sleep 1; }
+  done
+fi
+if [ -n "${SCION_GATE_TICKET:-}" ]; then
+  waits(){ [ -e "$1" ] && kill -0 "$((10#${1##*.}))" 2>/dev/null; }  # Its caller has not gone.
+  waits "$SCION_GATE_TICKET" || exit $gave_way
+  for older in "$dir"/queue/*; do
+    [ "$older" = "$SCION_GATE_TICKET" ] && break
+    waits "$older" || { rm -f "$older"; continue; }
+    [ "${SCION_GATE_FIRST:-}" = 1 ] || exit $gave_way
+  done
+  rm -f "$SCION_GATE_TICKET"; unset SCION_GATE_TICKET SCION_GATE_FIRST
 fi
 # Two gigabytes for each job: a machine that swaps is slower than one that waits.
 memory=$( { sysctl -n hw.memsize || awk '/MemTotal/{print $2 * 1024}' /proc/meminfo; } 2>/dev/null)

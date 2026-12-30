@@ -6,8 +6,9 @@
 2. Its output goes into a pipe, which would report the status of the pipe: it has to warn, and its last line to say FAILED.
 3. run.sh, storage.sh and the Cargo shim run against a disk that is full before the start, or in the middle of a suite:
    that is exit 75 and says so, and is not a failed test. The shim also finds the real Cargo behind a test's stand-in.
+4. Jobs that wait for the lock run in the order they came.
 """
-import os, re, shutil, subprocess, sys, tempfile
+import os, re, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -89,6 +90,44 @@ def full_disk(command, when):
         shutil.rmtree(h, ignore_errors=True)
 
 
+def in_turn():
+    """The order in which jobs ran that came while the lock was held, when the caller of the second was killed as it waited; and
+    whether a job runs at all behind an older one that lives and never comes."""
+    h = home(False)
+    jobs, tickets = [], h / ".scion-gate/queue"
+    try:
+        def job(name, command, **more):
+            jobs.append(subprocess.Popen([str(h / "checkout/scripts/gate/run.sh"), name, "bash", "-c", command], cwd=h, env=env(h, **more), start_new_session=True,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            return jobs[-1]
+
+        def until(holds):
+            end = time.time() + 60
+            while not holds() and time.time() < end:
+                time.sleep(0.02)
+
+        job("holds", f"until [ -e '{h}/go' ]; do /bin/sleep 0.05; done")
+        until((h / ".scion-gate/logs/holds.log").exists)
+        for number, name in enumerate("abcdef", 1):
+            job(name, f"echo {name} >> '{h}/order'")
+            until(lambda: len(list(tickets.iterdir())) == number)
+        jobs[2].kill()
+        jobs[2].wait()
+        (h / "go").touch()
+        for one in jobs:
+            one.wait(timeout=60)
+        (tickets / f"1.{os.getpid():07d}").touch()  # This process is alive and older than all, and wants nothing.
+        job("g", f"echo g >> '{h}/order'", SCION_GATE_PATIENCE="2").wait(timeout=60)
+        return (h / "order").read_text().split()
+    finally:
+        for one in jobs:
+            try:
+                os.killpg(one.pid, 9)
+            except ProcessLookupError:
+                pass
+        shutil.rmtree(h, ignore_errors=True)
+
+
 def handed_over(command):
     """How often the real cargo runs when a stand-in before the shim in PATH hands over to it, as some tests make one."""
     h = home(False)
@@ -146,6 +185,9 @@ def main():
     out = gate("cargo audit", 1)[2]  # It is read through a pipe.
     judge(out.startswith("WARNING: the output is a pipe") and out.rstrip().split("\n")[-1].startswith("full-gate: FAILED, 1 step"),
           "into a pipe: it warns, and its last line says FAILED", "a pipe hides the result\n" + out[-600:])
+
+    order = "".join(in_turn())
+    judge(order == "acdefg", "jobs run in the order they came, not without their caller, and not never", f"jobs that came as a to g, b without its caller, ran as {order}")
 
     times = [handed_over(command) for command in ("audit", "build")]
     judge(times == [1, 1], "a stand-in for cargo hands over to the shim: the real one runs once",
