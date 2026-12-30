@@ -251,6 +251,19 @@ PARTS = {"checkout": checkout, "compile": compile_framework, "doctor": doctor, "
          "release": release, "signing": signing, "documents": documents, "gate": gate}
 
 
+def asked_for(args, parser):
+    """The parts to run. 0 at the end says that all it was asked for passed, so no option may be dropped without a word."""
+    wanted = list(PARTS) if args.only is None else args.only.split(",")
+    if set(wanted) - set(PARTS):
+        parser.error(f"unknown part, not one of {', '.join(PARTS)}")
+    if args.device and "reload" not in wanted:
+        parser.error("--device belongs to the part `reload`, which --only leaves out")
+    if args.gate and "gate" not in wanted:
+        wanted.append("gate")
+    args.gate = args.gate or args.only is not None and "gate" in wanted  # Who names it wants it.
+    return wanted
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", help=", ".join(PARTS))
@@ -259,10 +272,7 @@ def main():
     parser.add_argument("--device", action="store_true")
     parser.add_argument("--out")
     args = parser.parse_args()
-    wanted = args.only.split(",") if args.only else list(PARTS)
-    if set(wanted) - set(PARTS):
-        parser.error(f"unknown part, not one of {', '.join(PARTS)}")
-    args.gate = args.gate or bool(args.only) and "gate" in wanted  # Who names it wants it.
+    wanted = asked_for(args, parser)
     m = Machine(args)
     m.commit = ""
 

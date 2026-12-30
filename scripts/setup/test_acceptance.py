@@ -59,6 +59,27 @@ class Acceptance(unittest.TestCase):
         for state in ("blocked", "inconclusive", "unsupported"):
             self.assertEqual(verdict("passed", state), 2, state)
 
+    def test_what_was_asked_for_is_looked_at_or_refused(self):
+        """`--gate --only checkout` ran no gate, said nothing about it, and ended with 0."""
+        class Refused(Exception):
+            pass
+
+        class Parser:
+            def error(self, why):
+                raise Refused(why)
+
+        def asked(only=None, gate=False, device=False):
+            args = types.SimpleNamespace(only=only, gate=gate, device=device)
+            return acceptance.asked_for(args, Parser()), args.gate
+        self.assertEqual(asked(), (list(acceptance.PARTS), False))
+        self.assertEqual(asked("checkout"), (["checkout"], False))
+        self.assertEqual(asked("checkout", gate=True), (["checkout", "gate"], True))
+        self.assertEqual(asked("gate"), (["gate"], True))
+        self.assertEqual(asked("reload", device=True), (["reload"], False))
+        for wrong in ({"only": "checkout", "device": True}, {"only": ""}, {"only": "checkout,"}, {"only": "chekout"}):
+            with self.assertRaises(Refused, msg=wrong):
+                asked(**wrong)
+
     def test_the_installation_is_added_up_over_every_run(self):
         head = "part\tstate\tseconds\tdetail\n"
         first, second = self.work / "bootstrap-1.tsv", self.work / "bootstrap-2.tsv"

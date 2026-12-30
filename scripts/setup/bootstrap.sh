@@ -26,14 +26,19 @@ esac; shift; done
 
 parts="base xcode rust cargo-tools jdk android cli gate"
 if [ -n "$only" ]; then
-  [ "$only" != ,, ] || { echo "--only wants one or more of: ${parts// /, }"; exit 2; }
-  for name in ${only//,/ }; do case " $parts " in *" $name "*) ;; *) echo "there is no part '$name', only: ${parts// /, }"; exit 2;; esac; done
+  # With a space in it every name is known and none is found, and then nothing is looked at.
+  case $only in *[!a-z,-]*) echo "--only wants names with commas between them and nothing else, of: ${parts// /, }"; exit 2;; esac
+  names=0
+  for name in ${only//,/ }; do
+    case " $parts " in *" $name "*) names=$((names + 1));; *) echo "there is no part '$name', only: ${parts// /, }"; exit 2;; esac
+  done
+  [ $names -gt 0 ] || { echo "--only wants one or more of: ${parts// /, }"; exit 2; }
 fi
 
 home=${SCION_GATE_HOME:-$HOME/.scion-gate}; stamp=$(date -u +%Y-%m-%dT%H%M%SZ); mkdir -p "$home/setup"; record=$home/setup/bootstrap-$stamp.tsv
 export PATH=$HOME/.cargo/bin:$PATH ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
-worst=0
+worst=0 looked=0
 say() { printf '%-12s %-13s %5ss  %s\n' "$1" "$2" "$3" "$4"; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$record"; }
 
 # part <name> <how to see that it is there> <how to install it> <what to do by hand when there is no other way>
@@ -41,6 +46,7 @@ say() { printf '%-12s %-13s %5ss  %s\n' "$1" "$2" "$3" "$4"; printf '%s\t%s\t%s\
 part() {
   local name=$1 look=$2 install=$3 by_hand=${4:-} found began=$SECONDS
   [ -z "$only" ] || case $only in *",$name,"*) ;; *) return;; esac
+  looked=$((looked + 1))
   if found=$($look 2>&1); then say "$name" present 0 "$found"; return; fi
   if [ -n "$by_hand" ]; then say "$name" manual 0 "$found. $by_hand"; [ $worst -lt 2 ] && worst=2; return; fi
   if [ -n "$check" ]; then say "$name" not-executed 0 "$found"; [ $worst -lt 2 ] && worst=2; return; fi
@@ -150,6 +156,7 @@ part android look_android install_android
 part cli look_cli install_cli
 part gate look_gate install_gate
 echo; echo "record: $record"
+[ $looked -gt 0 ] || { echo "no part was looked at"; worst=1; }
 case $worst in
   0) echo "bootstrap: ready. Next: scion doctor, then scripts/setup/acceptance.py";;
   1) echo "bootstrap: FAILED, a part above says where";;

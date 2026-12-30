@@ -90,11 +90,13 @@ class Bootstrap(unittest.TestCase):
         self.assertTrue(ran.exists())
 
     def test_a_part_that_does_not_exist_is_not_ready(self):
-        for only in ("cargo_tools", "rust,jdk21", ""):
+        # A name that nobody has, and lists that name nothing: with a space every name was known and none was looked for.
+        for only in ("cargo_tools", "rust,jdk21", "", "rust jdk", ",", ",,,", " ", "rust, jdk"):
             code, said = self.run_it("--check", "--only", only)
-            self.assertEqual(code, 2, said)
+            self.assertEqual(code, 2, f"{only!r}: {said}")
             self.assertIn("cargo-tools, jdk", said)
             self.assertNotIn("ready", said)
+        self.assertRegex(self.run_it("--check", "--only", ",jdk,")[1], r"(?m)^jdk +not-executed ")
 
     def test_looking_installs_nothing(self):
         code, said = self.run_it("--check", "--only", "rust,jdk,android,cli,gate")
